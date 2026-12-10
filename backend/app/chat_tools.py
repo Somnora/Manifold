@@ -25,6 +25,7 @@ from .auth import current_principal
 from .db import Database
 from .dispatcher import ParameterError, coerce_parameters
 from .orchestrator import LaunchRejected, Orchestrator
+from .run_capsules import manual_job_snapshot
 from .sidecar_client import SidecarError
 from .task_queue import TaskQueue
 from .templates import JobTemplate
@@ -200,10 +201,18 @@ class ChatToolExecutor:
                 created_by=current_principal(), stage="chat tools")
         except LaunchRejected as exc:
             return {"error": exc.detail}
+        # Every submitted job gets a run capsule (Phase 113b): the same
+        # record POST /tasks writes for a job pinned to an instance.
+        snapshot = manual_job_snapshot(
+            template=template, parameters=coerced,
+            launch=self.db.find_launch_by_instance(self.instance_id),
+            target_instance_id=self.instance_id,
+            created_by=current_principal())
         task_id = self.queue.enqueue(
             template=name, parameters=parameters,
             target_instance_id=self.instance_id,
-            created_by=current_principal())
+            created_by=current_principal(),
+            capsule_snapshot=snapshot)
         return {"task": {"id": task_id, "status": "queued",
                          "instance_id": self.instance_id},
                 "note": "poll get_job_status; logs via get_job_logs"}

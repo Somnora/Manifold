@@ -41,7 +41,7 @@ from .sidecar_client import SidecarError
 
 from .config import DATA_ROOT, Settings, load_settings
 from .connections import ConnectionState, MockSSHConnection
-from .db import Database, utcnow
+from .db import LIVE_LAUNCH_STATUSES, Database, utcnow
 from .config import update_env_file
 from .lambda_api import (
     FilesystemInfo,
@@ -93,7 +93,8 @@ from .image_checker import MockImageChecker, RealImageChecker
 from .storage import MockStorage, S3AdapterStorage, StorageClient
 from .task_queue import SQLiteTaskQueue
 from .templates import load_templates, parse_template
-from .run_capsules import build_capsule_snapshot, capsule_markdown
+from .run_capsules import (UNSTORABLE_TEXT, build_capsule_snapshot,
+                           capsule_markdown, model_pin, storable)
 from .hf_lookup import empty_metadata, local_metadata, split_model_ref
 from .model_compiler import (SERVING_TEMPLATES, HardwareOption, PlanRequest,
                              compile_serving_plan, gpu_arch)
@@ -3342,6 +3343,10 @@ def create_app(
 
     @app.post("/tasks", status_code=202)
     async def enqueue_task(req: TaskRequest):
+        # Refused before anything reads it: the run capsule could not be
+        # hashed or stored, and the request would die halfway (a 500).
+        if not storable(req.model_dump()):
+            raise HTTPException(422, UNSTORABLE_TEXT)
         template = templates.get(req.template)
         if template is None:
             raise HTTPException(
@@ -3504,11 +3509,39 @@ def create_app(
         env = snapshot.get("environment") or {}
         auto_manage = bool(env.get("auto_manage"))
         target = env.get("target_instance_id")
+        # A deploy with auto_launch pins its task to the LAUNCH, not to an
+        # instance id (Phase 115). That pin is carried into the replay the
+        # way an instance pin is: dropping it would turn the replay into a
+        # floating job that lands on whatever connected box is free.
+        target_launch_id = (None if auto_manage or target
+                            else env.get("target_launch_id"))
+        pinned_instance = None
         if target and not auto_manage:
             conn = orchestrator.connections.get(target)
             if conn is None or conn.state != ConnectionState.CONNECTED:
                 raise HTTPException(
                     409, f"Original target instance {target} is not connected")
+            pinned_instance = target
+        if target_launch_id:
+            bound = db.get_launch(target_launch_id)
+            if bound is None or bound["status"] not in LIVE_LAUNCH_STATUSES:
+                ended = ("no longer exists" if bound is None
+                         else f"ended as '{bound['status']}'")
+                raise HTTPException(
+                    409, f"This run was bound to launch {target_launch_id}, "
+                         f"which {ended}. A replay does not move a pinned "
+                         f"run to another machine; deploy the model again "
+                         f"to serve it on a new one")
+            # None while the launch is still coming up.
+            pinned_instance = bound.get("lambda_instance_id")
+        if pinned_instance:
+            # A port the pinned box already serves on is refused now, as
+            # POST /tasks does. Queued anyway, the replay would wait
+            # behind a server that never exits, with no error.
+            collisions = serving.port_collisions(
+                template, parameters, templates, db, pinned_instance)
+            if collisions:
+                raise HTTPException(409, "; ".join(collisions))
         replay_provider = env.get("provider") or "lambda"
         if auto_manage:
             replay_req = TaskRequest(
@@ -3537,6 +3570,10 @@ def create_app(
             created_by=current_principal(),
             code_revision=snapshot.get("code_revision"),
             input_artifacts=snapshot.get("input_artifacts") or [],
+            # The same parameters serve the same model, so a deploy's model
+            # provenance block rides along (absent on every other capsule).
+            model_source=snapshot.get("model"),
+            target_launch_id=target_launch_id,
         )
         task_id = queue.enqueue(
             template=template.name,
@@ -3546,6 +3583,7 @@ def create_app(
             region=env.get("region"),
             filesystem=env.get("filesystem"),
             target_instance_id=target if not auto_manage else None,
+            target_launch_id=target_launch_id,
             created_by=current_principal(),
             capsule_snapshot=replay_snapshot,
             parent_capsule_id=capsule_id,
@@ -4523,6 +4561,10 @@ def create_app(
     # -- model serving compiler (Phase 115) ----------------------------------
 
     MODEL_PORT_RANGE = range(8080, 8180)
+    # A card with at least this much memory held is carrying something: an
+    # idle GPU's driver baseline is far below 1 GiB, and no model server
+    # loads into less. Used only to notice work Manifold did not start.
+    GPU_MEMORY_IN_USE_MIB = 1024
 
     def _plan_request(req) -> PlanRequest:
         return PlanRequest(
@@ -4536,9 +4578,11 @@ def create_app(
             max_num_seqs=req.max_num_seqs)
 
     async def _model_metadata(model_ref: str) -> dict:
-        """What is known about the model, never raising. A local path must
-        sit under /data/models (the read-only mount every serving template
-        has); anything else is a 422 here rather than a refusal on the box."""
+        """What is known about the model. A failed lookup is reported in
+        the answer, never raised. The one refusal is a local path outside
+        /data/models (the read-only mount every serving template has): a
+        422 here rather than a refusal on the box. Callers that spend
+        (deploy) must therefore call this BEFORE they launch anything."""
         repo, _quant = split_model_ref(model_ref)
         if repo.startswith("/"):
             if (not repo.startswith("/data/models/")
@@ -4603,27 +4647,139 @@ def create_app(
                 return spec
         return None
 
-    def _policy_block(instance_type: str, region: str | None,
+    def _policy_block(instance_type: str, regions: list[str],
                       rate_usd: float | None,
-                      max_lifetime: float | None = None) -> str:
-        """The policy.yaml refusal a launch of this type would hit, as a
-        sentence, or "" when it would pass (region unknown = first offered).
+                      max_lifetime: float | None = None
+                      ) -> tuple[str, list[str]]:
+        """What policy.yaml says about launching this type in these
+        regions: (the refusal as a sentence, or "" when a launch could
+        pass; the regions it allows).
+
+        allowed_regions is a per-region rule, so a type is refused only
+        when EVERY region it could launch in is refused. With no region to
+        judge (a type with no capacity anywhere) only the rules that do
+        not depend on a region are applied: "policy does not allow region
+        ''" is not a reason anyone can act on.
         Advisory: request_launch enforces it again for real."""
-        denial = orchestrator.policy.allows_launch(
-            instance_type=instance_type, region=region or "",
-            hourly_rate_usd=rate_usd or 0.0,
-            # A lifetime requirement is the deploy request's to meet, not
-            # the machine type's: it is checked for real at launch.
-            max_lifetime_seconds=(max_lifetime if max_lifetime is not None
-                                  else 1.0),
-            role=orchestrator._role_of(current_principal()))
-        return f"policy refuses it: {denial}" if denial else ""
+        policy = orchestrator.policy
+        if not regions:
+            # The same policy with its region rules taken out.
+            policy = replace(
+                policy,
+                launch=replace(policy.launch, allowed_regions=()),
+                roles={name: replace(rules, allowed_regions=())
+                       for name, rules in policy.roles.items()})
+
+        def denial(region: str) -> str | None:
+            return policy.allows_launch(
+                instance_type=instance_type, region=region,
+                hourly_rate_usd=rate_usd or 0.0,
+                # A lifetime requirement is the deploy request's to meet,
+                # not the machine type's: it is checked for real at launch.
+                max_lifetime_seconds=(max_lifetime if max_lifetime is not None
+                                      else 1.0),
+                role=orchestrator._role_of(current_principal()))
+
+        if not regions:
+            reason = denial("")
+            return (f"policy refuses it: {reason}" if reason else ""), []
+        denials = [(region, denial(region)) for region in regions]
+        allowed = [region for region, reason in denials if reason is None]
+        if allowed:
+            return "", allowed
+        return f"policy refuses it: {denials[0][1]}", []
+
+    def _price_basis(provider: str | None) -> tuple[str, str]:
+        """(label, region) for a cloud whose catalog price is a dated list
+        price quoted for one region, not a live meter. ("", "") for a
+        cloud whose price is live. Same source as /instance-types."""
+        if provider == "gcp":
+            from .providers import gcp_catalog
+            return gcp_catalog.PRICE_BASIS, gcp_catalog.PRICE_BASIS_REGION
+        return "", ""
+
+    def _label_prices(plan: dict) -> None:
+        """The money rule (exact or labelled) for plans: wherever a plan
+        shows a dated list price, price_basis and price_basis_region ride
+        next to the number - on each candidate, on the chosen hardware and
+        beside hourly_cost_usd. Absent where the price is live."""
+        def label(row: dict | None) -> None:
+            if not row or row.get("price_usd_per_hour") is None:
+                return
+            basis, basis_region = _price_basis(row.get("provider"))
+            if basis:
+                row["price_basis"] = basis
+                row["price_basis_region"] = basis_region
+
+        for candidate in plan.get("candidates") or []:
+            label(candidate)
+        label(plan.get("hardware"))
+        hardware = plan.get("hardware") or {}
+        if hardware.get("price_basis"):
+            plan["price_basis"] = hardware["price_basis"]
+            plan["price_basis_region"] = hardware["price_basis_region"]
+
+    def _auto_launch_region(provider: str | None, instance_type: str,
+                            hardware: dict) -> str | None:
+        """Where an auto_launch deploy launches when the caller named no
+        region. Regions the cloud reports capacity in come first, then the
+        others the type is sold in. A region policy.yaml refuses is never
+        picked while another would pass. Where the price is quoted for one
+        region (GCP), a zone in that region wins, so the machine launches
+        where the plan's price applies: GCP zones arrive sorted, and the
+        raw first is asia-east1-a (the launch form's rule, Phase 111)."""
+        # hardware can come from a supplied plan, which is data a caller
+        # may have edited: only real region names and a real price are used.
+        listed = []
+        for key in ("regions_with_capacity", "regions_offered"):
+            value = hardware.get(key)
+            if isinstance(value, list):
+                listed += [r for r in value if isinstance(r, str) and r]
+        regions = list(dict.fromkeys(listed))
+        if not regions:
+            return None
+        price = hardware.get("price_usd_per_hour")
+        if isinstance(price, bool) or not isinstance(price, (int, float)):
+            price = None
+        _refusal, allowed = _policy_block(instance_type, regions, price)
+        # All refused: keep the list, so request_launch gives the reason.
+        regions = allowed or regions
+        _basis, basis_region = _price_basis(provider)
+        if basis_region:
+            from .providers.gcp_catalog import zone_to_region
+            priced = [r for r in regions
+                      if zone_to_region(r) == basis_region]
+            regions = priced or regions
+        return regions[0]
+
+    def _price_region_note(provider: str | None, region: str) -> str:
+        """One sentence when a launch lands outside the region its price
+        is quoted for, else "". The price still shows (relative price is
+        how machines are compared); the sentence says it is not that
+        region's rate, as the launch form does."""
+        _basis, basis_region = _price_basis(provider)
+        if not basis_region:
+            return ""
+        from .providers.gcp_catalog import zone_to_region
+        launch_region = zone_to_region(region)
+        if launch_region == basis_region:
+            return ""
+        return (f"the price shown is the list price for {basis_region}; "
+                f"this launch is in {launch_region}, which is priced "
+                f"separately, and Manifold does not have that region's rate")
 
     def _existing_options(specs: dict, only: str | None
                           ) -> tuple[list[HardwareOption], list[dict]]:
         """Connected instances a model server could land on now. Skipped
         ones are listed with the reason (auto-managed lifecycle owns it,
-        still provisioning, or not the one asked for)."""
+        still provisioning, or not the one asked for).
+
+        A box is busy when anything is known to be on it: a running
+        Manifold task, a registered endpoint, an unsettled detached run,
+        or a fresh telemetry sample showing GPU memory held (work nobody
+        told Manifold about). A busy box is sized against the memory the
+        sample shows free, and its verdict is "unknown" without a fresh
+        sample. It is never planned as if it were empty."""
         connected = [iid for iid, conn in orchestrator.connections.items()
                      if conn.state == ConnectionState.CONNECTED]
         if only:
@@ -4648,14 +4804,20 @@ def create_app(
             provider = (launch or {}).get("provider") or "lambda"
             itype = (launch or {}).get("launched_type")
             spec = _spec_named(specs, provider, itype)
-            sample = telemetry.get(iid)
-            gpus = (sample or {}).get("gpu_count") or (
+            sample = telemetry.get(iid) or {}
+            gpus = sample.get("gpu_count") or (
                 spec.gpus if spec is not None else None)
+            # A telemetry row is one sample of the whole box, and its VRAM
+            # columns are the MAX across the cards (see the schema in
+            # db.py). So vram_total_mib is already ONE card's memory and
+            # is never divided by the GPU count; vram_used_mib is the
+            # busiest card's.
+            card_total = sample.get("vram_total_mib")
+            card_used = sample.get("vram_used_mib")
             per_gpu = None
-            if sample and sample.get("vram_total_mib") and gpus:
+            if card_total:
                 # Measured, in the same decimal GB the weights use.
-                per_gpu = round(sample["vram_total_mib"] * 1048576 / 1e9
-                                / gpus, 2)
+                per_gpu = round(card_total * 1048576 / 1e9, 2)
             elif spec is not None and spec.gpus:
                 from .estimates import vram_from_spec
                 total = vram_from_spec(spec)
@@ -4663,13 +4825,30 @@ def create_app(
             rate = (launch or {}).get("hourly_rate_cents")
             if rate is None and spec is not None:
                 rate = spec.price_cents_per_hour
-            mine = [t for t in running if t.get("instance_id") == iid]
+            occupants = [f"{t['template']} ({t['id']})" for t in running
+                         if t.get("instance_id") == iid]
+            occupants += [
+                f"registered endpoint {row['model_id']!r} "
+                f"(port {row['port']})"
+                for row in db.list_registered_endpoints(iid)]
+            occupants += [f"detached run {row['handle']}"
+                          for row in db.open_detached(iid)]
+            measured = (_telemetry_fresh(sample) and card_total is not None
+                        and card_used is not None)
+            holds_memory = measured and card_used >= GPU_MEMORY_IN_USE_MIB
+            busy = bool(occupants) or holds_memory
             free = None
-            if mine and _telemetry_fresh(sample) \
-                    and sample.get("vram_total_mib") is not None \
-                    and sample.get("vram_used_mib") is not None:
-                free = round((sample["vram_total_mib"]
-                              - sample["vram_used_mib"]) * 1048576 / 1e9, 2)
+            if busy and measured:
+                # What the busiest card has free, so the least any one
+                # card has. The compiler sizes a busy box against it.
+                free = round((card_total - card_used) * 1048576 / 1e9, 2)
+            if occupants:
+                busy_note = "already running: " + ", ".join(occupants)
+            elif holds_memory:
+                busy_note = ("GPU memory is held by work Manifold did not "
+                             "start (seen in the last telemetry sample)")
+            else:
+                busy_note = ""
             taken = serving.occupied_ports(templates, db, iid)
             port = next((p for p in MODEL_PORT_RANGE if p not in taken),
                         None)
@@ -4681,22 +4860,23 @@ def create_app(
                 kind="existing", provider=provider,
                 instance_type=itype or "adopted instance (type unknown)",
                 gpus=gpus, vram_per_gpu_gb=per_gpu,
-                gpu_arch=gpu_arch((sample or {}).get("gpu_name"),
+                gpu_arch=gpu_arch(sample.get("gpu_name"),
                                   getattr(spec, "gpu_type", None),
                                   getattr(spec, "description", None), itype),
                 price_usd_per_hour=(rate / 100 if rate is not None
                                     else None),
                 capacity="available",
                 description=getattr(spec, "description", "") or "",
-                instance_id=iid, free_vram_gb=free, busy=bool(mine),
-                busy_note=("already running: " + ", ".join(
-                    f"{t['template']} ({t['id']})" for t in mine))
-                if mine else "",
-                port=port))
+                instance_id=iid, free_vram_gb=free, busy=busy,
+                busy_note=busy_note, port=port))
         return options, skipped
 
-    def _launch_options(specs: dict, only_type: str | None = None
-                        ) -> list[HardwareOption]:
+    def _launch_options(specs: dict, only_type: str | None = None,
+                        region: str | None = None) -> list[HardwareOption]:
+        """Catalog types a plan could launch. region is the one the caller
+        asked to launch in, when it named one: policy is then judged THERE,
+        as request_launch will judge it. Otherwise it is judged in every
+        region the type is offered in."""
         options = []
         for provider, rows in specs.items():
             for spec in rows:
@@ -4710,6 +4890,8 @@ def create_app(
                 # out (Phase 110). So capacity is only claimed for Lambda.
                 reports = provider == "lambda"
                 rate = spec.price_cents_per_hour / 100
+                blocked, _allowed = _policy_block(
+                    spec.name, [region] if region else regions, rate)
                 options.append(HardwareOption(
                     kind="launch", provider=provider, instance_type=spec.name,
                     gpus=spec.gpus,
@@ -4723,14 +4905,13 @@ def create_app(
                     regions_with_capacity=regions if reports else [],
                     regions_offered=regions,
                     description=spec.description,
-                    blocked=_policy_block(spec.name,
-                                          regions[0] if regions else None,
-                                          rate)))
+                    blocked=blocked))
         return options
 
     async def _plan(req, *, instance_id: str | None = None,
                     launch_only: bool = False, provider: str | None = None,
-                    instance_type: str | None = None) -> dict:
+                    instance_type: str | None = None,
+                    region: str | None = None) -> dict:
         plan_req = _plan_request(req)
         model = await _model_metadata(req.model_id)
         registered = [n for n, _ in orchestrator.providers.items()]
@@ -4750,7 +4931,7 @@ def create_app(
             existing, skipped = _existing_options(specs, instance_id)
             options += existing
         if not instance_id:
-            options += _launch_options(specs, instance_type)
+            options += _launch_options(specs, instance_type, region)
             if instance_type and not any(o.kind == "launch"
                                          for o in options):
                 raise HTTPException(
@@ -4782,6 +4963,7 @@ def create_app(
                 f"{skipped[0]['reason']}"))
         plan["catalog_errors"] = catalog_errors
         plan["skipped_instances"] = skipped
+        _label_prices(plan)
         return plan
 
     @app.post("/models/plan")
@@ -4816,6 +4998,9 @@ def create_app(
         validation, port collisions, remote-code policy) - with a run
         capsule recording the model's HuggingFace commit."""
         principal = current_principal()
+        # Before anything is planned or launched (see enqueue_task).
+        if not storable(req.model_dump()):
+            raise HTTPException(422, UNSTORABLE_TEXT)
         launch_bounds = (req.max_active_seconds, req.max_lifetime_seconds,
                          req.idle_timeout_seconds)
         if req.target_instance_id and req.auto_launch:
@@ -4845,7 +5030,11 @@ def create_app(
             plan = await _plan(req, instance_id=req.target_instance_id,
                                launch_only=req.auto_launch,
                                provider=req.provider,
-                               instance_type=req.instance_type)
+                               instance_type=req.instance_type,
+                               # A region only means something for a NEW
+                               # launch; policy is then judged there.
+                               region=(req.region if req.auto_launch
+                                       else None))
             if not plan["deployable"]:
                 raise HTTPException(409, "not deployable: "
                                     + "; ".join(plan["warnings"]))
@@ -4871,6 +5060,28 @@ def create_app(
         orchestrator.guard_remote_code(
             template_name=template_name, parameters=parameters,
             created_by=principal, stage="deploy")
+        # Every check that can refuse runs BEFORE a launch is requested. A
+        # refusal after it would leave a billing machine with no task to
+        # run. For a supplied plan this is where the model is looked up,
+        # and where a local path outside /data/models is refused (422).
+        model_meta = (plan.get("model") or {}) if req.plan is None else \
+            (await _model_metadata(served_ref))
+        revision = parameters.get("revision") or None
+        model_source = {
+            "model_id": model_id,
+            "served_ref": served_ref,
+            "source": model_meta.get("source"),
+            # hf_commit_sha, hf_main_sha, revision, revision_pinned: what
+            # the server loads, kept apart from what the lookup saw.
+            **model_pin(revision=revision,
+                        inspected_sha=model_meta.get("hf_commit_sha"),
+                        local=served_ref.startswith("/")),
+            "gated": model_meta.get("gated"),
+            "engine": plan.get("engine"),
+            "workload": plan.get("workload"),
+            "plan_supplied": req.plan is not None,
+            "purpose": req.purpose,
+        }
 
         target_instance = None
         launch = None
@@ -4882,13 +5093,16 @@ def create_app(
                                          "needs a plan for a launch type")
             instance_type = req.instance_type or hardware.get("instance_type")
             provider = req.provider or hardware.get("provider")
-            region = req.region or next(iter(
-                (hardware.get("regions_with_capacity") or [])
-                + (hardware.get("regions_offered") or [])), None)
+            region = req.region or (
+                _auto_launch_region(provider, instance_type, hardware)
+                if instance_type else None)
             if not instance_type or not region:
                 raise HTTPException(
                     422, "auto_launch needs an instance type and region "
                          "(from the plan, or pass instance_type/region)")
+            price_note = _price_region_note(provider, region)
+            if price_note and isinstance(plan.get("warnings"), list):
+                plan["warnings"].append(price_note)
             launch = await orchestrator.request_launch(
                 instance_type=instance_type, region=region,
                 filesystem=req.filesystem or "",
@@ -4933,22 +5147,6 @@ def create_app(
 
         target_launch = (db.find_launch_by_instance(target_instance)
                          if target_instance else launch)
-        model_meta = (plan.get("model") or {}) if req.plan is None else \
-            (await _model_metadata(served_ref))
-        revision = parameters.get("revision") or None
-        model_source = {
-            "model_id": model_id,
-            "served_ref": served_ref,
-            "source": model_meta.get("source"),
-            "hf_commit_sha": model_meta.get("hf_commit_sha"),
-            "revision": revision,
-            "revision_pinned": bool(revision),
-            "gated": model_meta.get("gated"),
-            "engine": plan.get("engine"),
-            "workload": plan.get("workload"),
-            "plan_supplied": req.plan is not None,
-            "purpose": req.purpose,
-        }
         snapshot = build_capsule_snapshot(
             template=template, parameters=parameters,
             filesystem=((target_launch or {}).get("filesystem")

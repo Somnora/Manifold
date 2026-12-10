@@ -349,8 +349,11 @@ def test_a_supplied_plan_is_recorded_as_what_is_served(tmp_path):
         assert model["plan_supplied"] is True
         # The pin in the parameters was Qwen's; the inspected sha is
         # Mistral's: both are recorded, neither is passed off as the other.
+        # hf_commit_sha is the commit the server is told to load (the
+        # pin); what the lookup saw sits under its own name, hf_main_sha.
         assert model["revision"] == plan["parameters"]["revision"]
-        assert model["hf_commit_sha"] != model["revision"]
+        assert model["hf_commit_sha"] == model["revision"]
+        assert model["hf_main_sha"] != model["revision"]
 
 
 def test_deploy_refuses_a_taken_port(tmp_path):

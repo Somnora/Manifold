@@ -1503,7 +1503,12 @@ class Database:
             "SELECT * FROM run_capsule_results WHERE capsule_id = ?",
             (capsule_id,),
         ).fetchone()
-        return self._capsule_row(row, result)
+        capsule = self._capsule_row(row, result)
+        # Not part of either hashed record: whether the mutable task row is
+        # still there. A capsule with no result and no task can never
+        # settle, and a reader must be able to tell that from "not yet".
+        capsule["task_present"] = self.get_task(row["task_id"]) is not None
+        return capsule
 
     def get_run_capsule_for_task(self, task_id: str) -> dict | None:
         row = self._execute(
@@ -1513,8 +1518,7 @@ class Database:
 
     def list_run_capsules(self, limit: int = 100) -> list[dict]:
         rows = self._execute(
-            """SELECT c.*, r.recorded_at, r.status AS result_status,
-                      r.result_json, r.result_sha256,
+            """SELECT c.*, r.recorded_at, r.result_json, r.result_sha256,
                       t.status AS task_status,
                       CASE WHEN t.id IS NULL THEN 0 ELSE 1 END AS task_present
                  FROM run_capsules c
@@ -1523,7 +1527,7 @@ class Database:
                 ORDER BY c.created_at DESC, c.id DESC LIMIT ?""",
             (max(1, min(limit, 500)),),
         ).fetchall()
-        from .run_capsules import capsule_sha256
+        from .run_capsules import canonical_json, capsule_sha256, sha256_text
         capsules = []
         for row in rows:
             raw = dict(row)
@@ -1545,7 +1549,20 @@ class Database:
                         snapshot=snapshot,
                     ) == raw["capsule_sha256"]
                 ),
-                "status": raw["result_status"] or raw["task_status"] or "pending",
+                # The same check the detail view runs: does the stored
+                # result still match its own hash. None while there is no
+                # result to check.
+                "result_integrity_verified": (
+                    sha256_text(canonical_json(result))
+                    == raw["result_sha256"] if result is not None else None),
+                # The recorded result's status (read from the hashed
+                # record, not from a column outside the hash), else the
+                # live task's status. With neither, the task row was
+                # removed before any result was written: that is its own
+                # state, never "pending" (nothing is left that could run
+                # or settle).
+                "status": ((result or {}).get("status")
+                           or raw["task_status"] or "removed"),
                 "result_recorded_at": raw["recorded_at"],
                 "task_present": bool(raw["task_present"]),
                 "created_by": snapshot.get("created_by"),
@@ -1711,8 +1728,23 @@ class Database:
         return [t for t in self.queued_tasks()
                 if task_id in (t.get("depends_on") or [])]
 
+    REMOVED_BEFORE_RUN = "removed from the queue before it ran"
+
     def delete_task(self, task_id: str) -> None:
-        """Remove one task and its logs (used by the Job History 'remove')."""
+        """Remove one task and its logs (used by the Job History 'remove').
+
+        A QUEUED task is settled first, as 'skipped' with the reason: it
+        never ran and now never will. Its run capsule gets that result in
+        the same step, because once the row is gone nothing can write one
+        and the capsule would read as still waiting forever. A finished
+        task's capsule is already settled, and a legacy row has none; both
+        make finalize_run_capsule a no-op.
+        """
+        task = self.get_task(task_id)
+        if task is not None and task["status"] == "queued":
+            self.update_task(task_id, status="skipped", finished_at=utcnow(),
+                             error=self.REMOVED_BEFORE_RUN)
+        self.finalize_run_capsule(task_id)
         with self._lock:
             self._conn.execute("DELETE FROM task_logs WHERE task_id = ?",
                                (task_id,))

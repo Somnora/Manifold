@@ -38,6 +38,7 @@ from .lambda_api import LambdaAPIError
 from .model_client import ModelClientError
 from .orchestrator import LaunchRejected, Orchestrator, TerminationBlocked
 from .preferences import GATEABLE_ACTIONS
+from .run_capsules import manual_job_snapshot
 from .task_queue import TaskQueue
 from .templates import JobTemplate
 
@@ -636,8 +637,15 @@ class Autopilot:
                 created_by=current_principal(), stage="autopilot")
         except LaunchRejected as exc:
             return {"error": exc.detail}
+        # Every submitted job gets a run capsule (Phase 113b), whoever
+        # submits it: the frozen spec is what dispatch runs, so editing or
+        # deleting the template while this job waits cannot change it.
+        snapshot = manual_job_snapshot(
+            template=template, parameters=coerced, launch=None,
+            target_instance_id=None, created_by=current_principal())
         task_id = self.queue.enqueue(template=name, parameters=parameters,
-                                     created_by=current_principal())
+                                     created_by=current_principal(),
+                                     capsule_snapshot=snapshot)
         return {"task": {"id": task_id, "status": "queued"}}
 
     async def _act_save_template(self, args: dict) -> dict:
