@@ -101,7 +101,7 @@ MODEL_PRESETS = [
         "tier": "H100 80GB",
         "note": "OpenAI's large open-weight reasoner, sized for a single H100.",
     },
-    # -- multi-GPU clusters ----------------------------------------------------
+    # -- single-node, multi-GPU systems ---------------------------------------
     {
         "label": "Hunyuan Hy3 (FP8)",
         "model_id": "tencent/Hy3-FP8",
@@ -109,7 +109,7 @@ MODEL_PRESETS = [
         "tier": "8x H100 640GB",
         "note": "Tencent's 295B MoE (21B active), 256K context. Lambda "
                 "benchmarks it on 4x B200 (not offered on-demand); on-demand "
-                "the 8x H100 cluster carries it with tensor parallel 8.",
+                "one 8x H100 node carries it with tensor parallel 8.",
         "parameters": {"tensor_parallel": 8},
     },
     {
@@ -129,7 +129,7 @@ MODEL_PRESETS = [
         "tier": "8x H100 640GB",
         "note": "StepFun's 198B multimodal MoE (~11B active), 256K context. "
                 "Lambda benchmarks 8x H100 and 8x A100 80GB; either "
-                "on-demand cluster fits with tensor parallel 8.",
+                "on-demand node fits with tensor parallel 8.",
         "parameters": {"tensor_parallel": 8},
     },
     {
@@ -139,7 +139,7 @@ MODEL_PRESETS = [
         "tier": "8x B200 1.4TB",
         "note": "Z.ai's 753B coding MoE (32B active): frontier-class. "
                 "Lambda's benchmark hardware, one HGX B200 system, IS the "
-                "8x B200 cluster (their deploy uses tensor parallel 8).",
+                "8-GPU B200 node (their deploy uses tensor parallel 8).",
         "parameters": {"tensor_parallel": 8},
     },
     {

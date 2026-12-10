@@ -1,3 +1,5 @@
+@/Users/jamesmcshane/Desktop/obsidian-vault/the-eye/Projects/Manifold/claude-context.md
+
 # Manifold — project conventions
 
 Local orchestrator + dashboard for Lambda Cloud GPUs. FastAPI backend is the

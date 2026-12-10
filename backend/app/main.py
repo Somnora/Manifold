@@ -38,7 +38,7 @@ from pydantic import BaseModel, Field
 from .sidecar_client import SidecarError
 
 from .config import DATA_ROOT, Settings, load_settings
-from .connections import MockSSHConnection
+from .connections import ConnectionState, MockSSHConnection
 from .db import Database, utcnow
 from .config import update_env_file
 from .lambda_api import (
@@ -89,7 +89,8 @@ from .sidecar_client import MockSidecarClient
 from .image_checker import MockImageChecker, RealImageChecker
 from .storage import MockStorage, S3AdapterStorage, StorageClient
 from .task_queue import SQLiteTaskQueue
-from .templates import load_templates
+from .templates import load_templates, parse_template
+from .run_capsules import build_capsule_snapshot, capsule_markdown
 from .ide_attach import write_ssh_config_block, get_ide_urls
 from .terminal_sessions import (
     WS_SHELL_GONE,
@@ -290,9 +291,9 @@ class ClusterLaunchRequest(BaseModel):
     connection_mode: str | None = None
     ssh_key_name: str | None = None
     name: str = ""
-    # Explicitly 'lambda', NOT the Phase 102 account default: a cluster's
-    # nodes have to reach each other, so it stays on one proven cloud until
-    # cross-provider clusters are designed. See Orchestrator.launch_cluster.
+    # Explicitly 'lambda', NOT the Phase 102 account default. This legacy
+    # cluster-shaped route now creates exactly one GPU workspace; keeping its
+    # provider stable avoids changing an old caller's cloud by surprise.
     # (There is a second, identical ClusterLaunchRequest nested inside
     # create_app next to the /clusters/launch route. FastAPI resolves the
     # annotation against module globals - see the note on PrincipalRequest -
@@ -342,6 +343,10 @@ class TaskRequest(BaseModel):
     # reference tasks that already exist; immutable after enqueue (which is
     # what makes cycles impossible - see DECISIONS.md).
     depends_on: list[str] = Field(default_factory=list)
+    # Optional provenance supplied by the caller. Manifold records unknowns
+    # as unknown; it never fabricates source or artifact hashes after a run.
+    code_revision: str | None = None
+    input_artifacts: list[dict] = Field(default_factory=list)
 
 
 class CreateFilesystemRequest(BaseModel):
@@ -3236,10 +3241,48 @@ def create_app(
         # Validate NOW so a bad request fails at enqueue, not minutes later
         # on the instance. The dispatcher re-validates before running.
         try:
-            coerce_parameters(template, req.parameters)
+            parameters = coerce_parameters(template, req.parameters)
         except ParameterError as exc:
             raise HTTPException(422, str(exc))
         depends_on = _validate_dependencies(req.depends_on)
+        for artifact in req.input_artifacts:
+            if not isinstance(artifact, dict) or not artifact.get("path"):
+                raise HTTPException(422, "each input artifact requires a path")
+            digest = artifact.get("sha256")
+            if digest is not None and (
+                    not isinstance(digest, str) or len(digest) != 64
+                    or any(c not in "0123456789abcdefABCDEF" for c in digest)):
+                raise HTTPException(422, "input artifact sha256 must be 64 hex characters")
+
+        dependency_graph = []
+        for dep_id in depends_on or []:
+            dep = queue.get(dep_id)
+            dependency_graph.append({
+                "task_id": dep_id,
+                "capsule_id": dep.get("capsule_id") if dep else None,
+                "template": dep.get("template") if dep else None,
+                "status_at_submission": dep.get("status") if dep else None,
+            })
+
+        launch = (db.find_launch_by_instance(req.target_instance_id)
+                  if req.target_instance_id and not req.auto_manage else None)
+        snapshot = build_capsule_snapshot(
+            template=template,
+            parameters=parameters,
+            filesystem=(req.filesystem if req.auto_manage else
+                        (launch or {}).get("filesystem")) or "<filesystem>",
+            auto_manage=req.auto_manage,
+            gpu_type=(req.gpu_type if req.auto_manage else
+                      (launch or {}).get("launched_type")),
+            provider=("lambda" if req.auto_manage else
+                      (launch or {}).get("provider")),
+            region=(req.region if req.auto_manage else (launch or {}).get("region")),
+            target_instance_id=(None if req.auto_manage else req.target_instance_id),
+            dependency_graph=dependency_graph,
+            created_by=current_principal(),
+            code_revision=req.code_revision,
+            input_artifacts=req.input_artifacts,
+        )
 
         if req.auto_manage:
             # Fail fast on a bad GPU/region/filesystem here; the guarded launch
@@ -3250,7 +3293,7 @@ def create_app(
                 template=req.template, parameters=req.parameters,
                 auto_manage=True, gpu_type=req.gpu_type, region=req.region,
                 filesystem=req.filesystem, depends_on=depends_on,
-                created_by=current_principal())
+                created_by=current_principal(), capsule_snapshot=snapshot)
             db.record_audit(
                 current_principal(), "task_enqueue_auto",
                 f"{task_id} ({req.template}) auto-manage "
@@ -3261,7 +3304,8 @@ def create_app(
                                     parameters=req.parameters,
                                     target_instance_id=req.target_instance_id,
                                     depends_on=depends_on,
-                                    created_by=current_principal())
+                                    created_by=current_principal(),
+                                    capsule_snapshot=snapshot)
             db.record_audit(
                 current_principal(), "task_enqueue",
                 f"{task_id} ({req.template})"
@@ -3269,6 +3313,111 @@ def create_app(
                    if req.target_instance_id else "")
                 + (f" after {', '.join(depends_on)}" if depends_on else ""))
         return {"task": queue.get(task_id)}
+
+    @app.get("/run-capsules")
+    async def list_run_capsules(limit: int = 100):
+        return {"capsules": db.list_run_capsules(limit)}
+
+    @app.get("/run-capsules/{capsule_id}")
+    async def get_run_capsule(capsule_id: str):
+        capsule = db.get_run_capsule(capsule_id)
+        if capsule is None:
+            raise HTTPException(404, "Run capsule not found")
+        return {"capsule": capsule}
+
+    @app.get("/run-capsules/{capsule_id}/export")
+    async def export_run_capsule(capsule_id: str, format: str = "json"):
+        capsule = db.get_run_capsule(capsule_id)
+        if capsule is None:
+            raise HTTPException(404, "Run capsule not found")
+        if format == "json":
+            import json as json_module
+            content = json_module.dumps(capsule, indent=2, sort_keys=True,
+                                        ensure_ascii=False) + "\n"
+            media_type = "application/json"
+            extension = "json"
+        elif format in ("md", "markdown"):
+            content = capsule_markdown(capsule)
+            media_type = "text/markdown"
+            extension = "md"
+        else:
+            raise HTTPException(422, "format must be json or markdown")
+        return PlainTextResponse(
+            content, media_type=media_type,
+            headers={"Content-Disposition":
+                     f'attachment; filename="{capsule_id}.{extension}"'},
+        )
+
+    @app.post("/run-capsules/{capsule_id}/replay", status_code=202)
+    async def replay_run_capsule(capsule_id: str):
+        source = db.get_run_capsule(capsule_id)
+        if source is None:
+            raise HTTPException(404, "Run capsule not found")
+        if not source["integrity_verified"] or (
+                source["result"] is not None
+                and not source["result_integrity_verified"]):
+            raise HTTPException(409, "Capsule integrity verification failed")
+        snapshot = source["snapshot"]
+        try:
+            template = parse_template(
+                snapshot["template"]["spec_yaml"],
+                source=f"run capsule {capsule_id}",
+            )
+            parameters = coerce_parameters(template, snapshot["parameters"])
+        except Exception as exc:
+            raise HTTPException(409, f"Frozen template cannot be replayed: {exc}")
+
+        env = snapshot.get("environment") or {}
+        auto_manage = bool(env.get("auto_manage"))
+        target = env.get("target_instance_id")
+        if target and not auto_manage:
+            conn = orchestrator.connections.get(target)
+            if conn is None or conn.state != ConnectionState.CONNECTED:
+                raise HTTPException(
+                    409, f"Original target instance {target} is not connected")
+        if auto_manage:
+            replay_req = TaskRequest(
+                template=template.name,
+                parameters=parameters,
+                auto_manage=True,
+                gpu_type=env.get("gpu_type"),
+                region=env.get("region"),
+                filesystem=env.get("filesystem"),
+            )
+            await _validate_auto_manage(replay_req)
+
+        replay_snapshot = build_capsule_snapshot(
+            template=template,
+            parameters=parameters,
+            filesystem=env.get("filesystem") or "<filesystem>",
+            auto_manage=auto_manage,
+            gpu_type=env.get("gpu_type"),
+            provider=env.get("provider"),
+            region=env.get("region"),
+            target_instance_id=target,
+            # A replay repeats the workload, not the old wait graph. Lineage
+            # is carried by parent_capsule_id and survives deleted task rows.
+            dependency_graph=[],
+            created_by=current_principal(),
+            code_revision=snapshot.get("code_revision"),
+            input_artifacts=snapshot.get("input_artifacts") or [],
+        )
+        task_id = queue.enqueue(
+            template=template.name,
+            parameters=parameters,
+            auto_manage=auto_manage,
+            gpu_type=env.get("gpu_type"),
+            region=env.get("region"),
+            filesystem=env.get("filesystem"),
+            target_instance_id=target if not auto_manage else None,
+            created_by=current_principal(),
+            capsule_snapshot=replay_snapshot,
+            parent_capsule_id=capsule_id,
+        )
+        db.record_audit(current_principal(), "run_capsule_replay",
+                        f"{capsule_id} -> {task_id}")
+        return {"task": queue.get(task_id),
+                "capsule": db.get_run_capsule_for_task(task_id)}
 
     def _validate_dependencies(dep_ids: list[str]) -> list[str] | None:
         """Enqueue-time dependency checks, all 422s (fail at submit, not
@@ -4443,7 +4592,7 @@ def create_app(
             raise HTTPException(400, str(exc))
         return {"breakdown": groups, "mock": mock}
 
-    # -- cluster management --------------------------------------------------------
+    # -- GPU workspaces (legacy cluster-shaped persistence/API) --------------------
 
     class ClusterLaunchRequest(BaseModel):
         instance_type: str

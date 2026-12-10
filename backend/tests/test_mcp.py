@@ -102,6 +102,22 @@ async def test_budget_guard_identical_for_mcp_and_dashboard(mcp_wired, mock_clie
     assert mock_client.launch_calls == []
 
 
+async def test_run_capsules_are_first_class_mcp_tools(mcp_wired):
+    submitted = await mcp_server.run_job(
+        "gpu-smoke", {}, code_revision="git:mcp-test",
+        input_artifacts=[{"path": "input.bin", "sha256": "b" * 64}],
+    )
+    capsule_id = submitted["task"]["capsule_id"]
+    listed = await mcp_server.list_run_capsules()
+    assert any(c["id"] == capsule_id for c in listed["capsules"])
+    fetched = await mcp_server.get_run_capsule(capsule_id)
+    assert fetched["capsule"]["snapshot"]["code_revision"] == "git:mcp-test"
+    exported = await mcp_server.export_run_capsule(capsule_id, "markdown")
+    assert f"# Manifold Run Capsule {capsule_id}" in exported["content"]
+    replayed = await mcp_server.replay_run_capsule(capsule_id)
+    assert replayed["capsule"]["parent_capsule_id"] == capsule_id
+
+
 async def test_region_guard_applies_to_mcp(mcp_wired, mock_client):
     result = await mcp_server.launch_gpu(
         instance_type="gpu_1x_a10", region="us-west-1",

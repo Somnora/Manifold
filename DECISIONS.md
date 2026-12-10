@@ -7167,3 +7167,71 @@ provisioning-timeout message said "answered SSH but did not finish
 provisioning" for `signal == "unknown"`, which means "we could not ask" - a
 distinction the signal function goes out of its way to preserve and the
 message threw away.
+
+## 2026-08-24 — A GPU workspace is one machine until inter-node networking exists
+
+**Decided:** New launches through the legacy `/clusters/launch` contract are
+single-instance GPU workspaces. `node_count` remains in the request for
+backward compatibility, but every value other than exactly `1` is refused
+before provider discovery, policy/budget work, a database row, or any spend.
+The dashboard and MCP descriptions now say “GPU workspace,” remove the node
+count control, and explain that tensor/pipeline parallelism can use multiple
+GPUs *inside the chosen machine*. Existing multi-node rows remain listable and
+terminable so this correction does not strand billing infrastructure.
+
+**Why:** The former screen defaulted to two nodes and advertised elastic
+multi-node inference/training, while all three distributed templates explicitly
+refused their worker paths because Manifold has no secure inter-instance
+rendezvous or data plane. A two-node 8x H100 selection could therefore advertise
+roughly twice the real per-node burn without producing the compute substrate it
+promised. The truthful useful capability already present is a single multi-GPU
+node, including 8-GPU tensor-parallel serving and framework-managed single-node
+training.
+
+**Rejected:** Silently coercing `2` to `1` would change both topology and spend
+semantics without consent. Leaving the controls disabled-but-visible would keep
+the false product promise. Connecting public instance ports merely to make the
+label true would recreate the unauthenticated Ray/vLLM/torchrun exposure removed
+in Phase 74.
+
+**What makes multi-node eligible to return:** a designed private/managed data
+plane, authenticated head discovery and rendezvous, explicit port policy,
+worker bootstrap and membership, failure/rollback semantics, distributed job
+readiness, cost attribution, and real-provider end-to-end tests. Until those
+exist, the capability is absent rather than aspirational.
+
+## 2026-08-24 — Runs get immutable capsules; task history stays operational
+
+**Decided:** Every newly submitted job atomically creates a SHA-256-verified
+run capsule containing the normalized parameters, parameterized and rendered
+template snapshots, image reference/digest when known, requested environment,
+mounts, dependency evidence, caller-provided source revision, and input hashes.
+Dispatch reconstructs the job from that frozen specification, so editing or
+deleting a template while a task waits cannot change what eventually runs.
+Settlement inserts a second hashed record exactly once with status, timestamps,
+instance/launch facts, observed image digest, logs and their hash, output paths,
+explicitly uncaptured output checksums, runtime, and known cost. Unknown facts
+remain null or explicitly `not_captured`; they are never reverse-engineered.
+
+Capsules and terminal results are append-only tables with no update or delete
+surface. Clearing mutable job history still deletes the task rows and their
+operational logs, but the capsule archive and its immutable log copy survive.
+Pre-existing jobs remain honest legacy rows with no capsule rather than gaining
+synthetic provenance after the fact.
+
+**Replay semantics:** Replay always creates a new capsule linked through
+`parent_capsule_id` and executes the frozen workload. It does not reattach the
+old dependency wait graph: those task rows may be gone, and lineage captures
+the causal relationship without making the new workload wait on history. An
+original manual target must still be connected or replay returns a conflict;
+Manifold does not silently move a pinned run. Auto-managed replays retain the
+captured GPU, region, and filesystem request and pass through the normal launch
+guards again.
+
+**Why two records instead of one mutable JSON document:** Submission evidence
+must exist in the same transaction as the queue row, before any dispatcher can
+observe it. Runtime evidence does not exist until settlement. Separate
+insert-only rows preserve both truths without an `UPDATE` exception that would
+make “immutable” depend on caller discipline. Their canonical-JSON hashes make
+accidental database corruption or manual tampering visible through REST, MCP,
+exports, and the Jobs UI.

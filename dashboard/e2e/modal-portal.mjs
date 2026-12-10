@@ -1,4 +1,4 @@
-// Does the Launch Swarm dialog actually escape the cluster panel?
+// Does the Launch Workspace dialog actually escape the workspace panel?
 //
 //   npm run build && npx serve out -l 3111   (or any static server)
 //   npx --yes playwright@1.62 node e2e/modal-portal.mjs
@@ -33,12 +33,12 @@ page.on("pageerror", (e) => console.log("  [page error]", e.message));
 await page.goto(BASE, { waitUntil: "networkidle" });
 
 // The panel is the ancestor that used to trap the dialog.
-const panel = page.locator("div").filter({ hasText: "Elastic GPU Clusters" }).last();
+const panel = page.locator("div").filter({ hasText: "GPU Workspaces" }).last();
 await panel.waitFor({ timeout: 20000 });
 
 const trap = await page.evaluate(() => {
   const h2 = [...document.querySelectorAll("h2")].find((e) =>
-    e.textContent.includes("Elastic GPU Clusters"));
+    e.textContent.includes("GPU Workspaces"));
   const card = h2?.closest("div.relative");
   const cs = card ? getComputedStyle(card) : null;
   return cs ? { backdrop: cs.backdropFilter, overflow: cs.overflow } : null;
@@ -47,35 +47,41 @@ console.log("  panel styles (the trap):", JSON.stringify(trap));
 ok(trap && trap.backdrop !== "none",
    "precondition: the panel really does have a backdrop-filter (the trap is real)");
 
-await page.getByRole("button", { name: /Launch Swarm/i }).first().click();
+await page.getByRole("button", { name: /Launch Workspace/i }).first().click();
 // Target the dialog CARD by its content, not by role= - the buggy version
 // had no role attribute, and a check that can only fail on a missing
 // attribute proves nothing about the layout bug it is meant to catch.
 const dialog = page.locator("div.rounded-2xl").filter({
-  has: page.getByRole("heading", { name: "Launch Swarm", exact: true }),
+  has: page.getByRole("heading", { name: "Launch GPU Workspace", exact: true }),
 }).first();
 await dialog.waitFor({ state: "visible", timeout: 10000 });
 // The dialog animates in (framer-motion: y 10 -> 0, scale 0.95 -> 1). Let
 // it settle, or "before scroll" is measured mid-flight and the scroll
-// assertion reads the animation's tail as movement.
+// assertion reads the animation's tail as movement. Require a sustained
+// stable position as well: the first catalog response may also replace the
+// modal's loading options and reflow it once after opening.
 await page.waitForFunction(() => {
   const h3 = [...document.querySelectorAll("h3")].find(
-    (e) => e.textContent.trim() === "Launch Swarm");
+    (e) => e.textContent.trim() === "Launch GPU Workspace");
   const d = h3?.closest("div.rounded-2xl");
   if (!d) return false;
   const y = d.getBoundingClientRect().top;
-  if (window.__lastY === y) return true;      // two identical frames = settled
-  window.__lastY = y;
-  return false;
-}, { timeout: 5000, polling: 120 });
+  const now = performance.now();
+  if (window.__lastY !== y) {
+    window.__lastY = y;
+    window.__stableSince = now;
+    return false;
+  }
+  return now - (window.__stableSince ?? now) >= 600;
+}, undefined, { timeout: 5000, polling: 120 });
 
 // 1. Not a descendant of the panel.
 const escaped = await page.evaluate(() => {
   const h3 = [...document.querySelectorAll("h3")].find(
-    (e) => e.textContent.trim() === "Launch Swarm");
+    (e) => e.textContent.trim() === "Launch GPU Workspace");
   const d = h3?.closest("div.rounded-2xl");
   const h2 = [...document.querySelectorAll("h2")].find((e) =>
-    e.textContent.includes("Elastic GPU Clusters"));
+    e.textContent.includes("GPU Workspaces"));
   const card = h2?.closest("div.relative");
   // portalled = the dialog's chain reaches <body> without passing through
   // the panel.
@@ -85,7 +91,7 @@ const escaped = await page.evaluate(() => {
                   || d?.parentElement === document.body,
   };
 });
-ok(!escaped.inPanel, "dialog is NOT inside the cluster panel");
+ok(!escaped.inPanel, "dialog is NOT inside the workspace panel");
 ok(escaped.parentIsBody, "dialog is portalled to <body>");
 
 // 2. Fully visible: the whole box within the viewport, and a real size.

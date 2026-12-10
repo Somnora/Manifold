@@ -7,3 +7,9 @@ This version has breaking changes — APIs, conventions, and file structure may 
 This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
 
 <!-- END:nextjs-agent-rules -->
+
+## Repository project context
+
+Canonical Obsidian context file: /Users/jamesmcshane/Desktop/obsidian-vault/the-eye/Projects/Manifold/claude-context.md
+
+The repository root AGENTS.md contains the full project routing instructions. This nested file adds Next.js rules for the dashboard.

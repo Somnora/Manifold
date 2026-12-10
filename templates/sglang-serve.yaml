@@ -65,7 +65,7 @@ parameters:
   - name: tensor_parallel
     type: integer
     default: 1
-    description: Shard the model across this many GPUs (set to 8 on an 8x cluster for big MoE models)
+    description: Shard the model across this many GPUs (set to 8 on one 8-GPU node for big MoE models)
   - name: lora_paths
     type: string
     default: ""

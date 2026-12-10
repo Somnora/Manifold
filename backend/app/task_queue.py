@@ -61,7 +61,9 @@ class TaskQueue(abc.ABC):
                 filesystem: str | None = None,
                 target_instance_id: str | None = None,
                 depends_on: list[str] | None = None,
-                created_by: str | None = None) -> str:
+                created_by: str | None = None,
+                capsule_snapshot: dict | None = None,
+                parent_capsule_id: str | None = None) -> str:
         """Add a task; returns its id.
 
         When auto_manage is set, the dispatcher owns the instance lifecycle
@@ -122,12 +124,15 @@ class SQLiteTaskQueue(TaskQueue):
                 filesystem: str | None = None,
                 target_instance_id: str | None = None,
                 depends_on: list[str] | None = None,
-                created_by: str | None = None) -> str:
+                created_by: str | None = None,
+                capsule_snapshot: dict | None = None,
+                parent_capsule_id: str | None = None) -> str:
         task_id = self._db.create_task(
             template=template, parameters=parameters, auto_manage=auto_manage,
             gpu_type=gpu_type, region=region, filesystem=filesystem,
             target_instance_id=target_instance_id, depends_on=depends_on,
-            created_by=created_by)
+            created_by=created_by, capsule_snapshot=capsule_snapshot,
+            parent_capsule_id=parent_capsule_id)
         self._db.record_task_event(
             task_id, "queued",
             detail=f"after {', '.join(depends_on)}" if depends_on else None)
@@ -152,6 +157,7 @@ class SQLiteTaskQueue(TaskQueue):
             output_paths=output_paths,
             error=error or None,
         )
+        self._db.finalize_run_capsule(task_id)
 
     def mark_skipped(self, task_id: str, reason: str) -> None:
         self._db.update_task(
@@ -160,6 +166,7 @@ class SQLiteTaskQueue(TaskQueue):
             finished_at=utcnow(),
             error=reason,
         )
+        self._db.finalize_run_capsule(task_id)
 
     def append_log(self, task_id: str, line: str) -> None:
         line = collapse_progress(line)

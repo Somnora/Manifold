@@ -40,7 +40,7 @@ from .model_client import ModelClientError
 from .orchestrator import LaunchRejected, Orchestrator, TerminationBlocked
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
-from .templates import JobTemplate, PERSISTENT_TOKEN
+from .templates import JobTemplate, PERSISTENT_TOKEN, parse_template
 from . import volumes
 
 logger = logging.getLogger("manifold.dispatcher")
@@ -1179,12 +1179,33 @@ class Dispatcher:
         forward (never a socket off the backend host), so the port is handed to
         the engine WITH the ManagedConnection, not baked into a URL string.
         """
-        template = self.templates.get(task["template"])
+        template = self._template_for_task(task)
         if template is None or not template.ports:
             return None
         model_id = (task.get("parameters") or {}).get("model_id") \
             or task["template"]
         return model_id, template.ports[0].host
+
+    def _template_for_task(self, task: dict) -> JobTemplate | None:
+        """Prefer the task's frozen executable spec; legacy jobs use live files."""
+        # Small synthetic task shapes are also used by endpoint discovery
+        # and tests; no id means there cannot be persisted capsule evidence.
+        task_id = task.get("id")
+        capsule = (self.db.get_run_capsule_for_task(task_id)
+                   if task_id else None)
+        # Persisted capsules are ordinary dictionaries. A non-dict response
+        # is not evidence (and keeps lightweight/mock DB adapters compatible).
+        if isinstance(capsule, dict):
+            try:
+                return parse_template(
+                    capsule["snapshot"]["template"]["spec_yaml"],
+                    source=f"run capsule {capsule['id']}",
+                )
+            except Exception:  # malformed evidence must fail, never drift live
+                logger.exception("invalid frozen template in capsule %s",
+                                 capsule["id"])
+                return None
+        return self.templates.get(task["template"])
 
     @staticmethod
     def _served_key(instance_id: str, remote_port) -> str:
@@ -1357,7 +1378,7 @@ class Dispatcher:
             f"the gap are in {remote_log})")
         self.db.record_audit("backend", "task_readopt",
                              f"{task_id} on {instance_id}")
-        template = self.templates.get(task["template"])
+        template = self._template_for_task(task)
         outputs = (output_paths_for(template, task["parameters"], filesystem)
                    if template else [])
         while True:
@@ -1444,11 +1465,13 @@ class Dispatcher:
                         conn: ManagedConnection) -> None:
         task_id = task["id"]
         self.db.record_task_event(task_id, "launched", instance_id=instance_id, detail="Assigned to instance")
-        template = self.templates.get(task["template"])
+        template = self._template_for_task(task)
         if template is None:
             self._finish_task(
                 task_id, exit_code=-1, output_paths=[],
-                error=f"template '{task['template']}' no longer exists",
+                error=(f"frozen template for '{task['template']}' is invalid"
+                       if task.get("capsule_id") else
+                       f"template '{task['template']}' no longer exists"),
             )
             return
 

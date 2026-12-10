@@ -237,8 +237,8 @@ def test_autopilot_launch_stays_on_lambda_after_a_flip(
 
 
 def test_cluster_launch_stays_on_lambda(client, mock_client):
-    """Clusters are deliberately explicit-lambda: nodes have to reach each
-    other, and only the Lambda path is proven multi-node."""
+    """The legacy /clusters route remains explicitly Lambda-pinned while it
+    creates one truthfully described GPU workspace."""
     use_mock_gcp(client)
     set_default_provider(client, "gcp")
 

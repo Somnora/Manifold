@@ -20,8 +20,8 @@ const useHydrated = () =>
 // 2026-08-14): `position: fixed` is NOT relative to the viewport when any
 // ancestor has a transform, filter, backdrop-filter, perspective, or
 // `will-change` naming one. Such an ancestor becomes the containing block
-// for its fixed-position descendants. The Elastic GPU Clusters panel is
-// `backdrop-blur-md overflow-hidden`, so its "Launch Swarm" dialog was
+// for its fixed-position descendants. The GPU Workspaces panel is
+// `backdrop-blur-md overflow-hidden`, so its launch dialog was
 // positioned against the PANEL and then clipped to it: a horizontal sliver
 // of a dialog that scrolled away with the card and could not be read or
 // used.

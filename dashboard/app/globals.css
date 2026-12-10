@@ -145,6 +145,82 @@ main h2 {
   animation: cursor-blink 1.2s steps(1) infinite;
 }
 
+/* Recording aid: a portal-mounted pointer that cannot be clipped by the
+   sticky header's backdrop filter. It never executes tour targets; the pulse
+   is a visual annotation only. Real pointer events still reach the app. */
+body.demo-cursor-active,
+body.demo-cursor-active * {
+  cursor: none !important;
+}
+
+.demo-cursor {
+  transform: translate3d(72vw, 34vh, 0);
+  filter: drop-shadow(0 2px 2px rgb(0 0 0 / 0.65));
+  will-change: transform;
+}
+
+.demo-cursor-label {
+  position: absolute;
+  left: 24px;
+  top: 27px;
+  max-width: 15rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid rgb(45 212 191 / 0.35);
+  border-radius: 0.4rem;
+  background: rgb(6 6 8 / 0.92);
+  padding: 0.3rem 0.5rem;
+  color: #d5d5dd;
+  font-family: var(--font-jbmono), ui-monospace, monospace;
+  font-size: 0.67rem;
+  line-height: 1;
+  transition: opacity 160ms ease;
+}
+
+@keyframes demo-cursor-click {
+  0% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(0.25);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.65);
+  }
+}
+
+.demo-cursor-click {
+  position: fixed;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 2px solid #2dd4bf;
+  border-radius: 9999px;
+  box-shadow: 0 0 18px rgb(45 212 191 / 0.42);
+  animation: demo-cursor-click 620ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.demo-cursor-target {
+  outline: 2px solid rgb(45 212 191 / 0.55) !important;
+  outline-offset: 3px;
+  transition:
+    outline-color 180ms ease,
+    transform 120ms ease !important;
+}
+
+.demo-cursor-pressed {
+  transform: scale(0.975);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .demo-cursor-click {
+    animation-duration: 1ms;
+  }
+  .demo-cursor-target,
+  .demo-cursor-pressed {
+    transition: none !important;
+  }
+}
+
 /* Buttons and links ease between states instead of snapping. */
 button,
 a,

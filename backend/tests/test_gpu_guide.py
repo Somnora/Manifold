@@ -103,14 +103,14 @@ def test_fits_arithmetic_matches_its_stated_basis():
 
 def test_multi_gpu_rungs_state_the_one_box_truth():
     """The honesty caveat from the README must ride on every multi-GPU
-    rung: one machine, tensor parallel for serving, and clusters are NOT
-    distributed training."""
+    rung: one machine, tensor parallel for serving, and no claim that
+    separate machines have been connected into a distributed cluster."""
     guide = gpu_guide.build_guide(catalog())
     b200 = next(r for r in guide["rungs"]
                 if r["instance_type"] == "gpu_8x_b200_sxm6")
     assert "8 GPUs in ONE machine" in b200["note"]
     assert "tensor_parallel=8" in b200["note"]
-    assert "not distributed training" in b200["note"]
+    assert "does not currently connect separate machines" in b200["note"]
 
 
 def test_a_card_this_file_never_met_still_gets_true_numbers():

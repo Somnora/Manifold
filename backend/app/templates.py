@@ -369,6 +369,12 @@ def render_template(template: JobTemplate, parameters: dict, filesystem: str = "
     if template.network:
         rendered_dict["network"] = template.network
 
+    if template.user:
+        rendered_dict["user"] = template.user
+
+    if template.entrypoint:
+        rendered_dict["entrypoint"] = template.entrypoint
+
     class Dumper(yaml.SafeDumper):
         pass
     def str_presenter(dumper, data):

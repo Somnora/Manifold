@@ -102,6 +102,23 @@ def test_viewer_cannot_spend_or_act(viewer):
         "/instances/i-x/sidecar/diagnose").status_code == 403
 
 
+def test_capsule_reads_are_viewer_and_replay_is_operator(owner, viewer,
+                                                          operator):
+    submitted = owner.post(
+        "/tasks", json={"template": "gpu-smoke", "parameters": {}})
+    assert submitted.status_code == 202
+    capsule_id = submitted.json()["task"]["capsule_id"]
+    assert viewer.get("/run-capsules").status_code == 200
+    assert viewer.get(f"/run-capsules/{capsule_id}").status_code == 200
+    assert viewer.get(
+        f"/run-capsules/{capsule_id}/export?format=json").status_code == 200
+    assert viewer.post(
+        f"/run-capsules/{capsule_id}/replay").status_code == 403
+    replay = operator.post(f"/run-capsules/{capsule_id}/replay")
+    assert replay.status_code == 202
+    assert replay.json()["capsule"]["parent_capsule_id"] == capsule_id
+
+
 def test_viewer_403_names_have_and_need(viewer):
     body = viewer.post("/instances", json=LAUNCH).json()["detail"]
     assert "watcher" in body and "viewer" in body and "operator" in body

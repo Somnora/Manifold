@@ -966,9 +966,10 @@ class Orchestrator:
         added_count: int,
         created_by: str | None = None,
     ) -> tuple[int, int]:
-        """The concurrency and budget guards, shared by single launches
-        (added_count=1) and whole clusters (added_count=N, judged atomically
-        so N nodes cannot each sneak past a per-node check).
+        """The concurrency and budget guards for newly admitted instances.
+
+        ``added_count`` remains explicit so any future caller reserving more
+        than one instance must have the entire request judged atomically.
 
         Guards run against LIVE state, not our database, so instances
         launched outside Manifold still count toward the limits. fresh=True
@@ -1460,32 +1461,32 @@ class Orchestrator:
         provider: str = "lambda",
         created_by: str | None = None,
     ) -> dict:
-        """Launch a multi-node GPU cluster with head and worker nodes.
+        """Launch one guarded GPU workspace on a single cloud instance.
 
-        created_by (Phase 81; missed in 79's threading): the whole cluster
-        is attributed to one principal, judged atomically against their
-        ceiling here and stamped on every node's launch row below.
+        The cluster rows/API predate the actual networking needed to make
+        separate machines one compute substrate. Keep that durable surface
+        for history and termination, but new launches are deliberately
+        single-node: tensor/pipeline parallelism may use several GPUs INSIDE
+        the chosen instance; Manifold does not connect multiple instances.
 
-        provider stays EXPLICITLY 'lambda' by default and is passed down to
-        every node's request_launch, so a cluster never resolves the Phase
-        102 account default. A cluster is one interconnected unit: nodes
-        split across two clouds could not reach each other, and today only
-        the Lambda path is proven multi-node. Changing this means designing
-        cross-provider clusters first, not flipping a default."""
-        if node_count < 1:
-            raise LaunchRejected(400, "Cluster must have at least 1 node.")
-        if node_count > 16:
+        `node_count` stays in the public contract so an old dashboard or MCP
+        bridge cannot silently reinterpret a former 2-node request as one
+        expensive node. Anything other than exactly 1 is refused before a
+        provider lookup, database row, or spend action.
+        """
+        if node_count != 1:
             raise LaunchRejected(
                 400,
-                f"Cluster of {node_count} nodes refused: the cap is 16 nodes "
-                f"per cluster. Launch a smaller cluster.",
+                f"Multi-node GPU clusters are not available: requested "
+                f"node_count={node_count}. Manifold can launch one "
+                f"multi-GPU instance and use the GPUs inside that machine "
+                f"with tensor or pipeline parallelism; set node_count to 1.",
+                reason_code="multi_node_unsupported",
             )
 
-        # Admit the WHOLE cluster before writing any row. Each node launches
-        # in a detached task, so per-node guards would all see the same
-        # baseline and admit N nodes against a 1-instance limit; guarding
-        # N-at-once here closes that. Rejecting before create_cluster also
-        # means a refused cluster leaves no ghost "provisioning" row behind.
+        # The capability refusal above runs before this provider lookup. That
+        # ordering is part of the safety contract: an unsupported request
+        # neither spends nor leaves a ghost row behind.
         cloud_provider = self.providers.get_provider(provider)
         types = {t.name: t for t in await cloud_provider.list_instance_types()}
         if instance_type not in types:
@@ -1495,8 +1496,7 @@ class Orchestrator:
                 f"Valid types: {', '.join(sorted(types))}",
             )
         # Phase 82: policy first, like the single-launch path - a denied
-        # cluster must leave no ghost row and cost no guard work. Judged
-        # once for the whole cluster (every node shares type and region).
+        # workspace must leave no ghost row and cost no guard work.
         denial = self.policy.allows_launch(
             instance_type=instance_type, region=region,
             hourly_rate_usd=types[instance_type].price_cents_per_hour / 100.0,
@@ -1505,22 +1505,22 @@ class Orchestrator:
         if denial is not None:
             self.db.record_audit(
                 created_by or "api", "policy_denied",
-                f"cluster {node_count}x {instance_type} in {region}: "
+                f"GPU workspace {instance_type} in {region}: "
                 f"{denial}")
             raise LaunchRejected(
-                403, f"Cluster denied by policy: {denial}. The policy file "
+                403, f"GPU workspace denied by policy: {denial}. The policy file "
                      f"is {self.policy.source}.",
                 reason_code="policy")
         await self._guard_capacity(
             cloud_provider=cloud_provider,
             instance_type=instance_type,
             unit_price_cents=types[instance_type].price_cents_per_hour,
-            added_count=node_count,
+            added_count=1,
             created_by=created_by,
         )
 
         cluster_id = uuid.uuid4().hex[:12]
-        cluster_name = name or f"cluster-{cluster_id}"
+        cluster_name = name or f"workspace-{cluster_id}"
 
         # Initialize cluster record in database
         self.db.create_cluster(
@@ -1533,7 +1533,8 @@ class Orchestrator:
         )
 
         try:
-            # 1. Launch head node
+            # The persisted role remains "head" for compatibility with
+            # historical cluster rows and clients; there are no workers.
             head_name = f"{cluster_name}-head"
             head_launch = await self.request_launch(
                 instance_type=instance_type,
@@ -1554,31 +1555,10 @@ class Orchestrator:
             )
             self.db.update_cluster_status(cluster_id, "provisioning", head_instance_id=head_launch["id"])
 
-            # 2. Launch worker nodes
-            for i in range(1, node_count):
-                worker_name = f"{cluster_name}-worker-{i}"
-                worker_launch = await self.request_launch(
-                    instance_type=instance_type,
-                    region=region,
-                    filesystem=filesystem,
-                    connection_mode=connection_mode,
-                    ssh_key_name=ssh_key_name,
-                    name=worker_name,
-                    provider=provider,
-                    created_by=created_by,
-                )
-                self.db.add_cluster_node(
-                    cluster_id=cluster_id,
-                    instance_id=worker_launch["id"],
-                    role="worker",
-                    node_index=i,
-                    status=worker_launch.get("status", "provisioning"),
-                )
         except Exception:
-            # A node was refused mid-loop (a guard race, validation, or a
-            # provider error). A half cluster is worse than none: tear down
-            # the nodes that did launch, mark the cluster failed, and let
-            # the original error reach the caller.
+            # The launch was refused after the durable workspace row was
+            # created. Tear down anything that did launch, mark the row
+            # failed, and let the original error reach the caller.
             logger.exception(
                 "cluster %s failed mid-launch; rolling back", cluster_id)
             try:
@@ -1595,14 +1575,17 @@ class Orchestrator:
                     "cluster %s could not be marked failed", cluster_id)
             raise
 
-        self.db.record_audit("backend", "cluster_launch", f"Launched cluster {cluster_id} with {node_count} nodes")
+        self.db.record_audit(
+            created_by or "backend", "cluster_launch",
+            f"Launched single-node GPU workspace {cluster_id} "
+            f"({instance_type} in {region})")
         return self.db.get_cluster(cluster_id) or {}
 
     async def terminate_cluster(self, cluster_id: str, *, force: bool = False) -> dict:
-        """Safely terminate all instances in a cluster, honoring data-safety hooks."""
+        """Safely terminate every instance persisted in a GPU workspace."""
         cluster = self.db.get_cluster(cluster_id)
         if not cluster:
-            raise LaunchRejected(404, f"Cluster {cluster_id} not found")
+            raise LaunchRejected(404, f"GPU workspace {cluster_id} not found")
 
         reports = []
         for node in cluster.get("nodes", []):
@@ -1640,7 +1623,9 @@ class Orchestrator:
         blocked = any("error" in r for r in reports)
         if not blocked:
             self.db.update_cluster_status(cluster_id, "terminated")
-            self.db.record_audit("backend", "terminate_cluster", f"Cluster {cluster_id} terminated")
+            self.db.record_audit(
+                "backend", "terminate_cluster",
+                f"GPU workspace {cluster_id} terminated")
 
         return {"cluster_id": cluster_id, "terminated": not blocked, "reports": reports}
 

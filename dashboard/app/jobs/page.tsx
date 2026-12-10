@@ -4,12 +4,15 @@ import { useEffect, useState } from "react";
 import {
   api,
   ApiError,
+  downloadRunCapsule,
   type Instance,
   type ModelFit,
   type ModelPreset,
   type Task,
   type Template,
+  type RunCapsule,
 } from "@/lib/api";
+import { ModalPortal } from "@/components/ModalPortal";
 import { usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -62,6 +65,8 @@ export default function JobsPage() {
   const [clearing, setClearing] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [capsule, setCapsule] = useState<RunCapsule | null>(null);
+  const [capsuleBusy, setCapsuleBusy] = useState(false);
   const [auto, setAuto] = useState<AutoManageState>({
     enabled: false,
     gpu_type: "",
@@ -82,6 +87,9 @@ export default function JobsPage() {
   } = usePolling(() => api.tasks(), 2000);
   // Connected instances, for the "Run on" picker (manual jobs, multi-GPU).
   const { data: instances } = usePolling(() => api.instances(), 5000);
+  const { data: capsules, refresh: refreshCapsules } = usePolling(
+    () => api.runCapsules(100), 5000,
+  );
   const connected = (instances ?? []).filter(
     (i: Instance) => i.connection_state === "connected",
   );
@@ -132,7 +140,7 @@ export default function JobsPage() {
   useEffect(() => {
     loadTemplates();
     api.modelPresets().then(setPresets).catch(() => {});
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   const template = templates.find((t) => t.name === selected);
   const isVllm = selected === "vllm-serve";
@@ -149,7 +157,6 @@ export default function JobsPage() {
         connected[0])?.instance_type ?? "");
   useEffect(() => {
     if (!fitModel || !fitInstanceType) {
-      setFit(null);
       return;
     }
     const timer = setTimeout(() => {
@@ -160,6 +167,7 @@ export default function JobsPage() {
     }, 500);
     return () => clearTimeout(timer);
   }, [fitModel, fitInstanceType]);
+  const shownFit = fitModel && fitInstanceType ? fit : null;
 
   async function enqueue(values: Record<string, unknown>) {
     setSubmitting(true);
@@ -207,16 +215,19 @@ export default function JobsPage() {
   }
 
   async function clearHistory() {
-    // Confirmation is load-bearing, not politeness. This deletes task_logs
-    // AND the succeeded-task rows that db.task_durations() reads, so one
+    // Confirmation is load-bearing, not politeness. This deletes operational
+    // task_logs AND the succeeded-task rows that db.task_durations() reads
+    // (the immutable capsule copy survives), so one
     // click silently flips the EstimateWidget on this same page from
     // "measured · N runs" back to "rough · no history yet". "Up to":
     // finished jobs a queued job still depends on are spared.
     if (
       !window.confirm(
         `Clear up to ${history.length} finished job(s)?\n\n` +
-          `This permanently deletes their logs, and the run history that ` +
-          `makes cost estimates "measured" rather than "rough".`,
+          `This removes operational task history and the rows that make cost ` +
+          `estimates "measured" rather than "rough". Capsule snapshots, ` +
+          `terminal logs, hashes, and lineage (for capsule-era jobs) remain ` +
+          `in the archive.`,
       )
     )
       return;
@@ -224,7 +235,7 @@ export default function JobsPage() {
     setError("");
     try {
       const { cleared } = await api.clearFinishedTasks();
-      setNotice(`Cleared ${cleared} finished job(s)`);
+      setNotice(`Cleared ${cleared} finished job(s); run capsules retained`);
       refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -236,8 +247,9 @@ export default function JobsPage() {
   async function removeTask(id: string) {
     if (
       !window.confirm(
-        `Remove job ${id}?\n\nIts logs are permanently deleted, and if it ` +
-          `succeeded it no longer feeds the cost estimate for its template.`,
+        `Remove job ${id}?\n\nIts operational logs are removed, and if it ` +
+          `succeeded it no longer feeds the cost estimate for its template. ` +
+          `Its immutable run capsule, if present, remains in the archive.`,
       )
     )
       return;
@@ -257,6 +269,34 @@ export default function JobsPage() {
       refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
+    }
+  }
+
+  async function openCapsule(id: string) {
+    setCapsuleBusy(true);
+    setError("");
+    try {
+      setCapsule(await api.runCapsule(id));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setCapsuleBusy(false);
+    }
+  }
+
+  async function replayCapsule(id: string) {
+    setCapsuleBusy(true);
+    setError("");
+    try {
+      const replay = await api.replayRunCapsule(id);
+      setNotice(`Queued replay ${replay.task.id} from ${id}`);
+      setCapsule(replay.capsule);
+      refresh();
+      refreshCapsules();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setCapsuleBusy(false);
     }
   }
 
@@ -464,15 +504,15 @@ export default function JobsPage() {
                 </div>
               )}
 
-              {fit && (fit.verdict === "no" || fit.verdict === "tight") && (
+              {shownFit && (shownFit.verdict === "no" || shownFit.verdict === "tight") && (
                 <p
                   className={`rounded border px-3 py-2 text-xs ${
-                    fit.verdict === "no"
+                    shownFit.verdict === "no"
                       ? "border-red-200 bg-red-50 text-red-700"
                       : "border-amber-200 bg-amber-50 text-amber-700"
                   }`}
                 >
-                  {fit.note} Estimated from the model name, so treat it as a
+                  {shownFit.note} Estimated from the model name, so treat it as a
                   sanity check, not a guarantee.
                 </p>
               )}
@@ -537,6 +577,7 @@ export default function JobsPage() {
                 task={t}
                 onRemove={removeTask}
                 onCancel={cancelTask}
+                onCapsule={openCapsule}
               />
             ))}
             {/* "No active jobs." only once the list has actually loaded:
@@ -571,6 +612,7 @@ export default function JobsPage() {
                 task={t}
                 onRemove={removeTask}
                 onCancel={cancelTask}
+                onCapsule={openCapsule}
               />
             ))}
             {history.length === 0 && tasks != null && (
@@ -580,9 +622,159 @@ export default function JobsPage() {
             )}
           </div>
         </div>
+        <div>
+          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-zinc-500">
+            Run capsule archive {capsules && `(${capsules.length})`}
+          </h2>
+          <div className="space-y-2">
+            {(capsules ?? []).map((c) => (
+              <button
+                key={c.id}
+                onClick={() => void openCapsule(c.id)}
+                className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white p-3 text-left text-xs hover:border-violet-300"
+              >
+                <span className="flex items-center gap-2">
+                  <Badge label={c.status} tone={c.status === "succeeded" ? "green" : "zinc"} />
+                  <span className="font-medium text-zinc-700">{c.template_name}</span>
+                  <span className="font-mono text-violet-600">{c.id}</span>
+                  {!c.task_present && <span className="text-zinc-400">history cleared</span>}
+                </span>
+                <span className="font-mono text-zinc-400">
+                  {c.integrity_verified ? "sha256 verified" : "integrity failed"}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
         </div>
       </section>
+      {capsule && (
+        <CapsulePanel
+          capsule={capsule}
+          busy={capsuleBusy}
+          onClose={() => setCapsule(null)}
+          onReplay={replayCapsule}
+        />
+      )}
     </div>
+  );
+}
+
+function CapsulePanel({
+  capsule,
+  busy,
+  onClose,
+  onReplay,
+}: {
+  capsule: RunCapsule;
+  busy: boolean;
+  onClose: () => void;
+  onReplay: (id: string) => void;
+}) {
+  const result = capsule.result;
+  const [exportError, setExportError] = useState("");
+  async function download(format: "json" | "markdown") {
+    setExportError("");
+    try {
+      await downloadRunCapsule(capsule.id, format);
+    } catch (err) {
+      setExportError(err instanceof ApiError ? err.message : String(err));
+    }
+  }
+  return (
+    <ModalPortal onClose={onClose} labelledBy="capsule-title">
+      <div className="absolute inset-0 bg-black/40" onClick={onClose} />
+      <div className="relative z-10 max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl bg-white p-6 shadow-xl">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wide text-violet-600">
+              Immutable run capsule
+            </p>
+            <h2 id="capsule-title" className="mt-1 text-lg font-semibold text-zinc-900">
+              {capsule.snapshot.template.name}
+            </h2>
+            <p className="font-mono text-xs text-zinc-500">{capsule.id}</p>
+          </div>
+          <button onClick={onClose} className="text-sm text-zinc-500 hover:text-zinc-900">
+            Close
+          </button>
+        </div>
+
+        <div className="mt-4 grid gap-3 text-xs sm:grid-cols-2">
+          <div className="rounded border border-zinc-200 p-3">
+            <p className="font-medium text-zinc-700">Submission integrity</p>
+            <p className={capsule.integrity_verified ? "text-emerald-700" : "text-red-700"}>
+              {capsule.integrity_verified ? "SHA-256 verified" : "Verification failed"}
+            </p>
+            <p className="mt-1 break-all font-mono text-zinc-400">{capsule.capsule_sha256}</p>
+          </div>
+          <div className="rounded border border-zinc-200 p-3">
+            <p className="font-medium text-zinc-700">Result</p>
+            <p>{result ? result.status : "pending"}</p>
+            {capsule.result_sha256 && (
+              <p className="mt-1 break-all font-mono text-zinc-400">{capsule.result_sha256}</p>
+            )}
+          </div>
+        </div>
+
+        <dl className="mt-4 grid gap-x-5 gap-y-2 text-xs sm:grid-cols-[9rem_1fr]">
+          <dt className="text-zinc-500">Parent</dt>
+          <dd className="font-mono">{capsule.parent_capsule_id ?? "none"}</dd>
+          <dt className="text-zinc-500">Image</dt>
+          <dd className="break-all font-mono">{capsule.snapshot.template.image_ref}</dd>
+          <dt className="text-zinc-500">Resolved digest</dt>
+          <dd className="break-all font-mono">{result?.resolved_image_digest ?? "not observed"}</dd>
+          <dt className="text-zinc-500">Environment</dt>
+          <dd className="break-all font-mono">{JSON.stringify(result?.actual_environment ?? capsule.snapshot.environment)}</dd>
+          <dt className="text-zinc-500">Parameters</dt>
+          <dd className="break-all font-mono">{JSON.stringify(capsule.snapshot.parameters)}</dd>
+          <dt className="text-zinc-500">Runtime / cost</dt>
+          <dd>
+            {result?.runtime_seconds == null ? "unknown" : formatDuration(result.runtime_seconds)}
+            {result?.actual_cost_cents != null && ` · $${(result.actual_cost_cents / 100).toFixed(2)}`}
+          </dd>
+          <dt className="text-zinc-500">Outputs</dt>
+          <dd className="break-all font-mono">{result?.output_paths.join(", ") || "none recorded"}</dd>
+        </dl>
+
+        <details className="mt-4 rounded border border-zinc-200 p-3 text-xs">
+          <summary className="cursor-pointer font-medium text-zinc-700">Frozen rendered template</summary>
+          <pre className="mt-3 overflow-x-auto whitespace-pre-wrap rounded bg-zinc-950 p-3 text-zinc-100">
+            {capsule.snapshot.template.rendered_yaml}
+          </pre>
+        </details>
+        {result?.logs?.length ? (
+          <details className="mt-3 rounded border border-zinc-200 p-3 text-xs">
+            <summary className="cursor-pointer font-medium text-zinc-700">
+              Immutable logs ({result.logs.length})
+            </summary>
+            <pre className="mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap rounded bg-zinc-950 p-3 text-zinc-100">
+              {result.logs.map((l) => l.line).join("\n")}
+            </pre>
+          </details>
+        ) : null}
+
+        <div className="mt-5 flex flex-wrap gap-2">
+          <button
+            onClick={() => onReplay(capsule.id)}
+            disabled={busy || !capsule.integrity_verified}
+            className="rounded bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-50"
+          >
+            {busy ? "Working..." : "Replay workload"}
+          </button>
+          <button onClick={() => void download("json")} className="rounded border px-3 py-1.5 text-xs">
+            Export JSON
+          </button>
+          <button onClick={() => void download("markdown")} className="rounded border px-3 py-1.5 text-xs">
+            Export Markdown
+          </button>
+          {exportError && <p className="w-full text-xs text-red-700">{exportError}</p>}
+          <p className="w-full text-[11px] text-zinc-400">
+            Replay creates a parent-linked capsule and repeats the frozen workload; it does not reattach the old dependency wait graph.
+          </p>
+        </div>
+      </div>
+    </ModalPortal>
   );
 }
 
@@ -592,10 +784,12 @@ function TaskCard({
   task,
   onRemove,
   onCancel,
+  onCapsule,
 }: {
   task: Task;
   onRemove: (id: string) => void;
   onCancel: (id: string) => void;
+  onCapsule: (id: string) => void;
 }) {
   const [showLogs, setShowLogs] = useState(false);
   const [failTail, setFailTail] = useState<string[] | null>(null);
@@ -726,6 +920,15 @@ function TaskCard({
           >
             {showLogs ? "Hide logs" : "Logs"}
           </button>
+          {task.capsule_id && (
+            <button
+              onClick={() => onCapsule(task.capsule_id!)}
+              title="Open the immutable execution record"
+              className="rounded border border-violet-200 px-2 py-0.5 text-violet-700 hover:bg-violet-50"
+            >
+              Capsule
+            </button>
+          )}
           {canCancel && (
             <button
               onClick={() => onCancel(task.id)}

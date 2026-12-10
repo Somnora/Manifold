@@ -19,16 +19,15 @@ export function ClusterPanel() {
   const { dockInstance } = useTerminalDock();
 
   // Form state
-  const [name, setName] = useState("ray-cluster-01");
+  const [name, setName] = useState("gpu-workspace-01");
   const [gpuType, setGpuType] = useState("gpu_8x_h100_sxm5");
   const [region, setRegion] = useState("us-east-1");
   const [filesystem, setFilesystem] = useState("manifold-data");
-  const [nodeCount, setNodeCount] = useState(2);
   const [launching, setLaunching] = useState(false);
   const [formErr, setFormErr] = useState("");
   const [termBusy, setTermBusy] = useState<string | null>(null);
   // Set when termination was REFUSED: a node's data-rescue could not save
-  // every file, so the cluster kept running. Holds the per-node reasons.
+  // every file, so the workspace kept running. Holds the per-node reasons.
   const [termBlocked, setTermBlocked] = useState<{
     clusterId: string;
     errors: string[];
@@ -38,7 +37,6 @@ export function ClusterPanel() {
     api.instanceTypes().then(setTypes).catch(() => {});
     api.regions().then((r) => {
       setRegions(r);
-      if (r.length > 0 && !region) setRegion(r[0].code);
     }).catch(() => {});
     api.filesystems().then((fs) => {
       setFilesystems(fs);
@@ -56,7 +54,7 @@ export function ClusterPanel() {
         instance_type: gpuType,
         region,
         filesystem,
-        node_count: nodeCount,
+        node_count: 1,
       });
       setShowLaunchModal(false);
       refresh();
@@ -74,7 +72,7 @@ export function ClusterPanel() {
   async function handleTerminate(clusterId: string, force = false) {
     const retrying = termBlocked?.clusterId === clusterId;
     if (!force && !retrying && !confirm(
-      "Terminate this cluster? Each node's unsaved files are rescued first; termination stops if a file can't be saved.",
+      "Terminate this GPU workspace? Its unsaved files are rescued first; termination stops if a file can't be saved.",
     )) return;
     setTermBusy(clusterId);
     try {
@@ -122,32 +120,33 @@ export function ClusterPanel() {
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
               <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
             </span>
-            Elastic GPU Clusters
+            GPU Workspaces
           </h2>
           <p className="text-xs text-zinc-500 mt-0.5">
-            Manage multi-node Ray, vLLM, and DeepSpeed GPU swarms
+            One guarded instance; multi-GPU shapes work inside that machine
           </p>
         </div>
         <button
           onClick={() => setShowLaunchModal(true)}
           className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 transition-colors"
         >
-          + Launch Swarm
+          + Launch Workspace
         </button>
       </div>
 
       {error && (
         <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-          Failed to load clusters: {error}
+          Failed to load GPU workspaces: {error}
         </div>
       )}
 
-      {/* Cluster List */}
+      {/* Workspace list. Existing multi-node rows remain visible so their
+          cost and safe termination controls do not disappear. */}
       <div className="mt-4 space-y-4">
         {!clusters || clusters.length === 0 ? (
           <p className="rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-4 py-3 text-xs text-zinc-500">
-            No active GPU clusters. Launch a multi-node swarm to begin
-            distributed inference or fine-tuning.
+            No GPU workspaces yet. Launch one instance for tensor-parallel
+            serving or single-node multi-GPU training.
           </p>
         ) : (
           clusters.map((c) => (
@@ -178,7 +177,10 @@ export function ClusterPanel() {
                   <div className="flex flex-wrap items-center gap-4 text-xs text-zinc-500">
                     <div className="flex items-center gap-1.5 bg-white px-2 py-1 rounded-md border border-zinc-200">
                       <Cpu className="w-3.5 h-3.5 text-zinc-400" />
-                      <span>{c.node_count}x <strong className="text-zinc-700">{c.gpu_type}</strong></span>
+                      <span>
+                        {c.node_count === 1 ? "1 node" : `${c.node_count} historical nodes`}
+                        {" · "}<strong className="text-zinc-700">{c.gpu_type}</strong>
+                      </span>
                     </div>
                     <div className="flex items-center gap-1.5">
                       <Server className="w-3.5 h-3.5 text-zinc-400" />
@@ -204,27 +206,27 @@ export function ClusterPanel() {
                     <span className="text-amber-700 font-semibold">${getBurnRate(c).toFixed(2)}/hr</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    {/* SSH Head opens a dock terminal to the head node's REAL
-                        cloud instance id. While the head is still booting there
+                    {/* The persisted head opens a dock terminal to the node's
+                        REAL cloud instance id. While it is still booting there
                         is nothing to dial, so show a provisioning chip instead
                         of docking a dead terminal. */}
                     {c.status === "active" && headRealId(c) && (
                       <button
                         onClick={() => dockInstance(headRealId(c)!, c.name || c.id)}
                         className="flex items-center gap-1.5 rounded border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 transition-colors"
-                        title="Open SSH Terminal to Head Node"
+                        title="Open SSH terminal to the workspace node"
                       >
                         <Terminal className="w-3.5 h-3.5" />
-                        SSH Head
+                        SSH Node
                       </button>
                     )}
                     {c.status !== "terminated" && !headRealId(c) && (
                       <span
                         className="flex items-center gap-1.5 rounded border border-zinc-200 px-2.5 py-1 text-xs text-zinc-400"
-                        title="The head node is still booting; SSH will be available once it comes online"
+                        title="The workspace node is still booting; SSH will be available once it comes online"
                       >
                         <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        Head provisioning...
+                        Node provisioning...
                       </span>
                     )}
                     <button
@@ -236,7 +238,7 @@ export function ClusterPanel() {
                       }`}
                     >
                       <Network className="w-3.5 h-3.5" />
-                      {selectedCluster?.id === c.id ? "Hide Topology" : "Topology"}
+                      {selectedCluster?.id === c.id ? "Hide Nodes" : "Nodes"}
                     </button>
                     {c.status !== "terminated" && (
                       <button
@@ -260,8 +262,8 @@ export function ClusterPanel() {
                     Kept running: some files could not be saved
                   </p>
                   <p className="mt-1 text-xs text-amber-800">
-                    Manifold tried to save each node&apos;s scratch files before
-                    shutting the cluster down and could not. It is still billing,
+                    Manifold tried to save each workspace node&apos;s scratch files
+                    before shutting it down and could not. It is still billing,
                     because losing these files is permanent and an extra billing
                     hour is not.
                   </p>
@@ -296,7 +298,8 @@ export function ClusterPanel() {
                 </div>
               )}
 
-              {/* Node Details Expansion - Sleek Tree Topology */}
+              {/* Node details. Historical records may still contain workers;
+                  new workspaces always contain exactly one persisted head. */}
               <AnimatePresence>
                 {selectedCluster?.id === c.id && c.nodes && (
                   <motion.div
@@ -305,12 +308,14 @@ export function ClusterPanel() {
                     exit={{ height: 0, opacity: 0 }}
                     className="mt-5 border-t border-zinc-200 pt-4 overflow-hidden"
                   >
-                    <h4 className="text-[11px] font-semibold text-zinc-500 uppercase tracking-widest mb-3">Cluster Topology Tree</h4>
+                    <h4 className="text-[11px] font-semibold text-zinc-500 uppercase tracking-widest mb-3">Workspace nodes</h4>
                     <div className="relative pl-4 space-y-3">
                       {/* Vertical line connecting head to workers */}
                       <div className="absolute left-6 top-6 bottom-6 w-px bg-gradient-to-b from-zinc-300 via-zinc-200 to-transparent" />
 
-                      {[...c.nodes].sort((a, b) => a.role === "head" ? -1 : 1).map((node: ClusterNode) => (
+                      {[...c.nodes].sort((a, b) => (
+                        a.role === b.role ? 0 : a.role === "head" ? -1 : 1
+                      )).map((node: ClusterNode) => (
                         <div key={node.instance_id ?? `${c.id}-${node.node_index}`} className="relative flex items-center gap-3">
                           {/* Horizontal connector branch */}
                           {node.role === "worker" && (
@@ -372,7 +377,7 @@ export function ClusterPanel() {
           // `fixed` child and then clipped it to a sliver. See ModalPortal.
           <ModalPortal
             onClose={() => setShowLaunchModal(false)}
-            labelledBy="launch-swarm-title"
+            labelledBy="launch-workspace-title"
           >
             <motion.div
               initial={{ opacity: 0 }}
@@ -391,8 +396,13 @@ export function ClusterPanel() {
               className="relative z-10 my-auto max-h-[calc(100vh-2rem)] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl"
             >
               <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-emerald-500 to-teal-400" />
-              <h3 id="launch-swarm-title" className="text-lg font-semibold text-zinc-900 mb-1">Launch Swarm</h3>
-              <p className="text-xs text-zinc-500 mb-5">Provision a high-density multi-node GPU cluster.</p>
+              <h3 id="launch-workspace-title" className="text-lg font-semibold text-zinc-900 mb-1">Launch GPU Workspace</h3>
+              <p className="text-xs text-zinc-500">Provision one guarded cloud instance.</p>
+              <p className="mb-5 mt-2 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs leading-relaxed text-sky-900">
+                Multi-GPU instance types can shard work across GPUs inside this
+                machine. Manifold does not currently connect separate machines
+                for distributed Ray, vLLM, or DeepSpeed jobs.
+              </p>
 
               {formErr && (
                 <div className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
@@ -402,19 +412,19 @@ export function ClusterPanel() {
 
               <form onSubmit={handleLaunch} className="space-y-4 text-sm">
                 <div>
-                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Cluster Name</label>
+                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Workspace Name</label>
                   <input
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-zinc-900 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all placeholder-zinc-400"
-                    placeholder="e.g. ray-cluster-01"
+                    placeholder="e.g. inference-workspace-01"
                     required
                   />
                 </div>
 
                 <div>
-                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Instance GPU Type</label>
+                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">GPU Instance Type</label>
                   <select
                     value={gpuType}
                     onChange={(e) => setGpuType(e.target.value)}
@@ -443,31 +453,18 @@ export function ClusterPanel() {
                   </select>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Node Count</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={128}
-                      value={nodeCount}
-                      onChange={(e) => setNodeCount(parseInt(e.target.value) || 1)}
-                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-zinc-900 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Region</label>
-                    <select
-                      value={region}
-                      onChange={(e) => setRegion(e.target.value)}
-                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-zinc-900 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all"
-                    >
-                      {regions.map((r) => (
-                        <option key={r.code} value={r.code}>{r.name}</option>
-                      ))}
-                      {!regions.length && <option value="us-east-1">US East 1</option>}
-                    </select>
-                  </div>
+                <div>
+                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Region</label>
+                  <select
+                    value={region}
+                    onChange={(e) => setRegion(e.target.value)}
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-zinc-900 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all"
+                  >
+                    {regions.map((r) => (
+                      <option key={r.code} value={r.code}>{r.name}</option>
+                    ))}
+                    {!regions.length && <option value="us-east-1">US East 1</option>}
+                  </select>
                 </div>
 
                 <div>
@@ -492,7 +489,7 @@ export function ClusterPanel() {
                         catalog answers, say so. */}
                     {types[gpuType] ? (
                       <span className="text-emerald-700 font-mono font-medium">
-                        ${(types[gpuType].price_usd_per_hour * nodeCount).toFixed(2)}/hr
+                        ${types[gpuType].price_usd_per_hour.toFixed(2)}/hr
                       </span>
                     ) : (
                       <span className="font-mono text-zinc-400">
@@ -513,7 +510,7 @@ export function ClusterPanel() {
                       disabled={launching}
                       className="rounded-lg bg-emerald-600 px-5 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50 transition-colors"
                     >
-                      {launching ? "Provisioning..." : "Launch Swarm"}
+                      {launching ? "Provisioning..." : "Launch Workspace"}
                     </button>
                   </div>
                 </div>
