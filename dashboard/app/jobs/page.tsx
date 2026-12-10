@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   api,
   ApiError,
@@ -8,6 +8,7 @@ import {
   type Instance,
   type ModelFit,
   type ModelPreset,
+  type ModelStatus,
   type Task,
   type Template,
   type RunCapsule,
@@ -22,6 +23,7 @@ import { TemplateEditor } from "@/components/TemplateEditor";
 import { DistillConfigPanel } from "@/components/DistillConfigPanel";
 import { OwnItLocallyPanel } from "@/components/OwnItLocallyPanel";
 import {
+  AUTO_MANAGE_PROVIDER,
   AutoManageControls,
   type AutoManageState,
 } from "@/components/AutoManageControls";
@@ -42,10 +44,6 @@ function normalizeModelId(raw: string): string {
 // after the container itself has exited (it is still syncing/terminating).
 const TERMINAL_LIFECYCLE = ["done", "failed", "cancelled", "skipped"];
 
-// Serve templates cannot be dependency parents: they never exit on their
-// own, so "after it succeeds" would mean never. The backend enforces this
-// (422) for every template with ports; the picker filters the bundled two.
-const SERVE_TEMPLATES = ["vllm-serve", "sglang-serve"];
 function isActiveJob(t: Task): boolean {
   if (t.status === "queued" || t.status === "running") return true;
   return (
@@ -99,10 +97,27 @@ export default function JobsPage() {
   // non-server jobs are offered - a dep on an already-succeeded task is
   // legal in the API but pointless to click (it is already satisfied).
   const [dependsOn, setDependsOn] = useState<string[]>([]);
+  // Servers cannot be dependency parents: they never exit on their own, so
+  // "after it succeeds" would mean never. The backend refuses one (422) by
+  // the role its template declares, so the picker reads the same role
+  // instead of keeping a list of names: the list it used to keep offered
+  // llamacpp-serve, ray-cluster and vllm-cluster jobs that could only be
+  // refused.
+  const serverTemplates = new Set(
+    templates.filter((t) => t.role === "server").map((t) => t.name),
+  );
+  // Of those, the ones that publish a port: a model API the backend lists
+  // as an endpoint and probes. Those cards get the readiness chip.
+  // ray-cluster is a server with no port, so there is nothing to probe.
+  const apiServerTemplates = new Set(
+    templates
+      .filter((t) => t.role === "server" && (t.ports?.length ?? 0) > 0)
+      .map((t) => t.name),
+  );
   const depCandidates = (tasks ?? []).filter(
     (t) =>
       (t.status === "queued" || t.status === "running") &&
-      !SERVE_TEMPLATES.includes(t.template),
+      !serverTemplates.has(t.template),
   );
   function toggleDep(id: string) {
     setDependsOn((prev) =>
@@ -158,13 +173,18 @@ export default function JobsPage() {
   const fitInstanceType = auto.enabled
     ? auto.gpu_type
     : (fitInstance?.instance_type ?? "");
-  // A running instance knows its cloud; sizing its GPU from another
-  // cloud's catalog reads "unknown" (or worse, a wrong size). The
-  // auto-manage form picks from the default cloud's catalog, which is what
-  // an omitted provider means to the backend.
-  const fitProvider = fitInstance?.provider;
+  // The cloud is always NAMED, never left for the backend to fill in: an
+  // omitted provider means the account's default cloud there, and sizing a
+  // GPU from a catalog it is not in reads "unknown", which silently drops
+  // the "will not fit" warning. A running instance knows its cloud. The
+  // auto-manage form's GPUs come from the one cloud that form lists.
+  const fitProvider = auto.enabled
+    ? AUTO_MANAGE_PROVIDER
+    : fitInstance?.provider;
   useEffect(() => {
-    if (!fitModel || !fitInstanceType) {
+    // No cloud to name (an instance row without one) = no check, rather
+    // than a check against whichever cloud happens to be the default.
+    if (!fitModel || !fitInstanceType || !fitProvider) {
       return;
     }
     const timer = setTimeout(() => {
@@ -175,7 +195,7 @@ export default function JobsPage() {
     }, 500);
     return () => clearTimeout(timer);
   }, [fitModel, fitInstanceType, fitProvider]);
-  const shownFit = fitModel && fitInstanceType ? fit : null;
+  const shownFit = fitModel && fitInstanceType && fitProvider ? fit : null;
 
   async function enqueue(values: Record<string, unknown>) {
     setSubmitting(true);
@@ -188,6 +208,10 @@ export default function JobsPage() {
       const autoConfig =
         auto.enabled && auto.gpu_type && auto.region && auto.filesystem
           ? {
+              // The cloud the form's GPU, region and filesystem were
+              // listed from. Without it the backend resolves the account
+              // default and refuses a type from any other cloud.
+              provider: AUTO_MANAGE_PROVIDER,
               gpu_type: auto.gpu_type,
               region: auto.region,
               filesystem: auto.filesystem,
@@ -482,6 +506,7 @@ export default function JobsPage() {
                 instanceType={
                   auto.enabled && auto.gpu_type ? auto.gpu_type : undefined
                 }
+                provider={AUTO_MANAGE_PROVIDER}
               />
 
               {isVllm && presets.length > 0 && (
@@ -583,6 +608,7 @@ export default function JobsPage() {
               <TaskCard
                 key={t.id}
                 task={t}
+                servesApi={apiServerTemplates.has(t.template)}
                 onRemove={removeTask}
                 onCancel={cancelTask}
                 onCapsule={openCapsule}
@@ -618,6 +644,7 @@ export default function JobsPage() {
               <TaskCard
                 key={t.id}
                 task={t}
+                servesApi={apiServerTemplates.has(t.template)}
                 onRemove={removeTask}
                 onCancel={cancelTask}
                 onCapsule={openCapsule}
@@ -645,10 +672,24 @@ export default function JobsPage() {
                   <Badge label={c.status} tone={c.status === "succeeded" ? "green" : "zinc"} />
                   <span className="font-medium text-zinc-700">{c.template_name}</span>
                   <span className="font-mono text-violet-600">{c.id}</span>
-                  {!c.task_present && <span className="text-zinc-400">history cleared</span>}
+                  {/* "removed" already says the task row is gone. */}
+                  {!c.task_present && c.status !== "removed" && (
+                    <span className="text-zinc-400">history cleared</span>
+                  )}
                 </span>
-                <span className="font-mono text-zinc-400">
-                  {c.integrity_verified ? "sha256 verified" : "integrity failed"}
+                <span className="flex flex-wrap items-center gap-2 font-mono text-zinc-400">
+                  <span>
+                    {c.integrity_verified ? "sha256 verified" : "integrity failed"}
+                  </span>
+                  {/* The result has its own hash. Shown only when the
+                      backend checked it: null (no result yet) and absent
+                      (not reported) are "not known", never a pass. */}
+                  {c.result_integrity_verified === true && (
+                    <span>result verified</span>
+                  )}
+                  {c.result_integrity_verified === false && (
+                    <span className="text-red-700">result integrity failed</span>
+                  )}
                 </span>
               </button>
             ))}
@@ -680,6 +721,10 @@ function CapsulePanel({
   onReplay: (id: string) => void;
 }) {
   const result = capsule.result;
+  // No result AND no task row: nothing is left that could run or settle,
+  // so "pending" would be a promise nobody can keep. Only when the backend
+  // says the task is gone (false); an absent field is not that.
+  const removed = !result && capsule.task_present === false;
   const [exportError, setExportError] = useState("");
   async function download(format: "json" | "markdown") {
     setExportError("");
@@ -718,7 +763,21 @@ function CapsulePanel({
           </div>
           <div className="rounded border border-zinc-200 p-3">
             <p className="font-medium text-zinc-700">Result</p>
-            <p>{result ? result.status : "pending"}</p>
+            <p>{result ? result.status : removed ? "removed" : "pending"}</p>
+            {removed && (
+              <p className="mt-1 text-zinc-500">
+                The job was removed before a result was recorded. It will
+                never settle, and what happened to it is unknown.
+              </p>
+            )}
+            {/* The result's own hash check, beside the submission's. null =
+                no result to check, which is not a pass and prints nothing. */}
+            {capsule.result_integrity_verified === true && (
+              <p className="text-emerald-700">SHA-256 verified</p>
+            )}
+            {capsule.result_integrity_verified === false && (
+              <p className="text-red-700">Verification failed</p>
+            )}
             {capsule.result_sha256 && (
               <p className="mt-1 break-all font-mono text-zinc-400">{capsule.result_sha256}</p>
             )}
@@ -790,11 +849,14 @@ const CANCELLABLE = ["queued", "waiting", "launching", "ready"];
 
 function TaskCard({
   task,
+  servesApi,
   onRemove,
   onCancel,
   onCapsule,
 }: {
   task: Task;
+  // This job's template is a server that publishes a model API.
+  servesApi: boolean;
   onRemove: (id: string) => void;
   onCancel: (id: string) => void;
   onCapsule: (id: string) => void;
@@ -802,14 +864,17 @@ function TaskCard({
   const [showLogs, setShowLogs] = useState(false);
   const [failTail, setFailTail] = useState<string[] | null>(null);
 
-  // A running serve job is reachable at the local OpenAI proxy; ServeStatus
-  // (below) probes readiness and renders the chip + terminal button.
-  const servedModel =
-    task.status === "running" &&
-    (task.template === "vllm-serve" || task.template === "sglang-serve") &&
+  // A running server job is reachable at the local OpenAI proxy; ServeStatus
+  // (below) probes readiness and renders the chip + terminal button. Any
+  // server template with a port qualifies (llamacpp-serve and custom ones
+  // included), not a fixed pair of names.
+  const probeServe = task.status === "running" && servesApi;
+  // What to call the model until the backend has named it. Only for the
+  // tooltip: the terminal button uses the name the backend serves it under.
+  const modelHint =
     typeof task.parameters?.model_id === "string"
-      ? (task.parameters.model_id as string)
-      : "";
+      ? task.parameters.model_id
+      : task.template;
   const instanceId = task.instance_id;
 
   // Stopping a job on purpose is not a failure. The backend deliberately
@@ -915,9 +980,9 @@ function TaskCard({
             </span>
           )}
           <span>{formatDate(task.created_at)}</span>
-          {servedModel && instanceId && (
+          {probeServe && instanceId && (
             <ServeStatus
-              model={servedModel}
+              modelHint={modelHint}
               instanceId={instanceId}
               taskId={task.id}
             />
@@ -1075,28 +1140,64 @@ function TaskLogs({ taskId, live }: { taskId: string; live: boolean }) {
   );
 }
 
+// The model status of ONE job's server, not of "the instance".
+//
+// An instance can run several servers on different ports (Phase 114), and
+// the status route describes only one of them per request: the first to
+// come up, unless a port is named. So a card first finds its own task in
+// the route's `endpoints` list and then asks about that port. Asking with
+// no port and hoping the answer was about this card left every server but
+// the first showing "model loading" for as long as the first one ran.
+//
+// `own` is only ever an answer that names THIS task. It is null when the
+// backend does not list the task as an endpoint at all (nothing there to
+// probe), or when the port changed hands between the two requests.
+async function modelStatusForTask(
+  instanceId: string,
+  taskId: string,
+): Promise<{ own: ModelStatus | null }> {
+  const first = await api.modelStatus(instanceId);
+  if (first.serving && first.task_id === taskId) return { own: first };
+  const endpoint = first.endpoints?.find((e) => e.task_id === taskId);
+  if (!endpoint) return { own: null };
+  const byPort = await api.modelStatus(instanceId, endpoint.port);
+  const mine = byPort.serving && byPort.task_id === taskId;
+  return { own: mine ? byPort : null };
+}
+
 // Readiness chip + "Open in terminal" for a running serve job. Its own
 // component for the same reason as TaskLogs: it polls, so it goes through
 // usePolling, and it only exists while there is a served model to probe.
 // "running" only means the container is up; the model API answers minutes
 // later, once the weights finish downloading and loading.
 function ServeStatus({
-  model,
+  modelHint,
   instanceId,
   taskId,
 }: {
-  model: string;
+  modelHint: string;
   instanceId: string;
   taskId: string;
 }) {
   const { openModelShell } = useTerminalDock();
-  const { data } = usePolling(() => api.modelStatus(instanceId), 5000);
-  // The endpoint reports the ONE serving task on the instance; only trust
-  // its verdict when it is reporting on THIS task's card. A failed probe
-  // (data null) reads as "loading", never as "ready".
-  const mine = data != null && data.serving && data.task_id === taskId;
-  const ready = mine && data.ready;
-  const detail = (mine && data.status_detail) || "";
+  const load = useCallback(
+    () => modelStatusForTask(instanceId, taskId),
+    [instanceId, taskId],
+  );
+  const { data } = usePolling(load, 5000);
+  // The backend answered, and this job is not one of the instance's model
+  // endpoints: there is no readiness to report, so no chip. "Loading" would
+  // be a claim about a probe nobody is running.
+  if (data != null && data.own == null) return null;
+  // No answer yet (data null, also after a first poll that failed) reads as
+  // "loading", never as "ready".
+  const own = data?.own ?? null;
+  const ready = own != null && own.ready;
+  const detail = own?.status_detail || "";
+  // The name the backend serves the model under, which is the one the
+  // proxy routes by. It can differ from the job's parameters (a served
+  // alias; llamacpp-serve has no model_id parameter at all).
+  const model = own?.model_id || modelHint;
   return (
     <>
       <span

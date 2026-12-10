@@ -3,11 +3,24 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   api,
+  LAMBDA_PROVIDER,
   type Filesystem,
   type InstanceTypeInfo,
   type Region,
 } from "@/lib/api";
 import { formatMoney } from "@/lib/format";
+import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
+
+// The cloud every option in this form comes from, and so the cloud the
+// Jobs page must name when it queues the job, sizes the model against the
+// chosen GPU, or prices the run. Exported so those three read it from the
+// form that made the choice instead of each assuming one.
+//
+// It is Lambda because the third step is a Lambda filesystem. Naming it
+// matters: with no provider, the catalog routes answer for Lambda while
+// POST /tasks resolves the account default, and on a GCP-default account
+// every GPU this form offered was refused.
+export const AUTO_MANAGE_PROVIDER = LAMBDA_PROVIDER;
 
 export type AutoManageState = {
   enabled: boolean;
@@ -35,7 +48,11 @@ export function AutoManageControls({
   const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
-    Promise.all([api.instanceTypes(), api.regions(), api.filesystems()])
+    Promise.all([
+      api.instanceTypes(AUTO_MANAGE_PROVIDER),
+      api.regions(AUTO_MANAGE_PROVIDER),
+      api.filesystems(),
+    ])
       .then(([t, r, fs]) => {
         setTypes(t);
         setRegions(r);
@@ -139,6 +156,7 @@ export function AutoManageControls({
 
       {value.enabled && (
         <>
+          <LambdaOnlyNote className="mt-2" />
           {loadError && (
             <p className="mt-2 text-xs text-red-700">{loadError}</p>
           )}

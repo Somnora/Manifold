@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api, ApiError, type Cluster, type ClusterNode, type InstanceTypeInfo, type Region, type Filesystem } from "@/lib/api";
+import { api, ApiError, LAMBDA_PROVIDER, type Cluster, type ClusterNode, type InstanceTypeInfo, type Region, type Filesystem } from "@/lib/api";
+import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
 import { ModalPortal } from "@/components/ModalPortal";
 import { usePolling } from "@/lib/usePolling";
 import { motion, AnimatePresence } from "framer-motion";
@@ -25,6 +26,9 @@ export function ClusterPanel() {
   const [filesystem, setFilesystem] = useState("manifold-data");
   const [launching, setLaunching] = useState(false);
   const [formErr, setFormErr] = useState("");
+  // The launch was admitted, but the spend guard could not list another
+  // cloud and counted it from a floor. Only the launch response says so.
+  const [launchWarning, setLaunchWarning] = useState("");
   const [termBusy, setTermBusy] = useState<string | null>(null);
   // Set when termination was REFUSED: a node's data-rescue could not save
   // every file, so the workspace kept running. Holds the per-node reasons.
@@ -33,9 +37,15 @@ export function ClusterPanel() {
     errors: string[];
   } | null>(null);
 
+  // The launch form is a Lambda form: its storage step is a Lambda
+  // filesystem. So the types, regions and price are asked for BY NAME, and
+  // handleLaunch names the same cloud. Left to defaults the two disagree:
+  // the catalog routes answer for Lambda, the launch route for the account
+  // default, and a GCP-default account was offered a list whose every
+  // option was refused.
   useEffect(() => {
-    api.instanceTypes().then(setTypes).catch(() => {});
-    api.regions().then((r) => {
+    api.instanceTypes(LAMBDA_PROVIDER).then(setTypes).catch(() => {});
+    api.regions(LAMBDA_PROVIDER).then((r) => {
       setRegions(r);
     }).catch(() => {});
     api.filesystems().then((fs) => {
@@ -48,14 +58,18 @@ export function ClusterPanel() {
     e.preventDefault();
     setLaunching(true);
     setFormErr("");
+    setLaunchWarning("");
     try {
-      await api.launchCluster({
+      const launched = await api.launchCluster({
+        // The cloud every option on this form was read from.
+        provider: LAMBDA_PROVIDER,
         name,
         instance_type: gpuType,
         region,
         filesystem,
         node_count: 1,
       });
+      setLaunchWarning(launched.cross_provider_warning ?? "");
       setShowLaunchModal(false);
       refresh();
     } catch (err) {
@@ -96,9 +110,15 @@ export function ClusterPanel() {
     }
   }
 
-  const getBurnRate = (c: Cluster) => {
+  // null = this panel has no rate for the workspace's type, which is not
+  // the same as free. The catalog held here is Lambda's; a workspace an
+  // agent launched on another cloud (a request that names no provider now
+  // follows the account default) is not in it, and neither is anything
+  // before the catalog has answered. That used to print $0.00/hr on a
+  // machine that was billing.
+  const getBurnRate = (c: Cluster): number | null => {
     const typeInfo = types[c.gpu_type];
-    if (!typeInfo) return 0;
+    if (!typeInfo) return null;
     return typeInfo.price_usd_per_hour * c.node_count;
   };
 
@@ -140,6 +160,21 @@ export function ClusterPanel() {
         </div>
       )}
 
+      {launchWarning && (
+        <div className="mt-4 flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+          <span>
+            Workspace launched, but the spend and concurrency check could not
+            see every cloud: {launchWarning}.
+          </span>
+          <button
+            onClick={() => setLaunchWarning("")}
+            className="shrink-0 text-amber-700 hover:text-amber-900"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Workspace list. Existing multi-node rows remain visible so their
           cost and safe termination controls do not disappear. */}
       <div className="mt-4 space-y-4">
@@ -149,7 +184,9 @@ export function ClusterPanel() {
             serving or single-node multi-GPU training.
           </p>
         ) : (
-          clusters.map((c) => (
+          clusters.map((c) => {
+            const burnRate = getBurnRate(c);
+            return (
             <motion.div
               key={c.id}
               initial={{ opacity: 0, y: 10 }}
@@ -203,7 +240,11 @@ export function ClusterPanel() {
                 <div className="flex flex-col items-end gap-2">
                   <div className="text-xs font-mono bg-white px-2.5 py-1 rounded-md border border-zinc-200 text-zinc-700 flex items-center gap-2">
                     <span className="text-zinc-500">Burn Rate:</span>
-                    <span className="text-amber-700 font-semibold">${getBurnRate(c).toFixed(2)}/hr</span>
+                    {burnRate != null ? (
+                      <span className="text-amber-700 font-semibold">${burnRate.toFixed(2)}/hr</span>
+                    ) : (
+                      <span className="text-zinc-400">rate unavailable</span>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     {/* The persisted head opens a dock terminal to the node's
@@ -365,7 +406,8 @@ export function ClusterPanel() {
                 )}
               </AnimatePresence>
             </motion.div>
-          ))
+            );
+          })
         )}
       </div>
 
@@ -398,6 +440,7 @@ export function ClusterPanel() {
               <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-emerald-500 to-teal-400" />
               <h3 id="launch-workspace-title" className="text-lg font-semibold text-zinc-900 mb-1">Launch GPU Workspace</h3>
               <p className="text-xs text-zinc-500">Provision one guarded cloud instance.</p>
+              <LambdaOnlyNote className="mt-1" />
               <p className="mb-5 mt-2 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs leading-relaxed text-sky-900">
                 Multi-GPU instance types can shard work across GPUs inside this
                 machine. Manifold does not currently connect separate machines

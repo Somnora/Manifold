@@ -9,12 +9,21 @@ import { formatMoney } from "@/lib/format";
 // The estimate sharpens as run history accumulates (measured vs rough).
 // When `instanceType` is supplied (auto-manage picks the GPU), the widget
 // follows that choice and hides its own picker so there is one GPU control.
+//
+// `provider` is the cloud the GPU is on. It is required, and the SAME value
+// feeds the picker's catalog and the estimate request: the catalog route
+// answers a missing provider with Lambda's list while /estimate prices
+// against the account's default cloud, so on a GCP-default account the
+// picker listed Lambda types and every estimate came back with no dollar
+// figure.
 export function EstimateWidget({
   template,
   instanceType,
+  provider,
 }: {
   template: string;
   instanceType?: string;
+  provider: string;
 }) {
   const [types, setTypes] = useState<Record<string, InstanceTypeInfo>>({});
   const [pickedGpu, setPickedGpu] = useState("");
@@ -25,7 +34,7 @@ export function EstimateWidget({
 
   useEffect(() => {
     api
-      .instanceTypes()
+      .instanceTypes(provider)
       .then((t) => {
         setTypes(t);
         const withCap = Object.entries(t)
@@ -36,21 +45,21 @@ export function EstimateWidget({
         );
       })
       .catch(() => {});
-  }, []);
+  }, [provider]);
 
   useEffect(() => {
     if (!template || !gpu) return;
     let cancelled = false;
     setLoading(true);
     api
-      .estimate(template, gpu)
+      .estimate(template, gpu, provider)
       .then((e) => !cancelled && setEst(e))
       .catch(() => !cancelled && setEst(null))
       .finally(() => !cancelled && setLoading(false));
     return () => {
       cancelled = true;
     };
-  }, [template, gpu]);
+  }, [template, gpu, provider]);
 
   const options = useMemo(
     () =>

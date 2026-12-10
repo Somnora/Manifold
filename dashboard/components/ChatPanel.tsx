@@ -16,13 +16,32 @@ type Message =
   | { kind: "chat"; role: "user" | "assistant"; content: string; images?: string[] }
   | { kind: "tool"; action: string; ok: boolean; error?: string };
 
-// Chat with the model served on THIS instance (a running vllm-serve job).
+// Chat with a model served on THIS instance (a running server job, or a
+// registered hand-started server).
 // Tools mode (default on): the backend runs a guarded action loop so the
 // model can browse/read the instance's filesystems and queue jobs — replies
 // then arrive turn-at-once. Toggle Tools off for pure token streaming.
 export function ChatPanel({ instanceId }: { instanceId: string }) {
-  const load = useCallback(() => api.modelStatus(instanceId), [instanceId]);
-  const { data: model } = usePolling(load, 5000);
+  // An instance can serve several models, one per port (Phase 114). null =
+  // the backend's default, its first endpoint. Without a way to name
+  // another, a server that was still loading hid a ready model on the same
+  // box, and only the first-listed model could ever be chatted with here.
+  const [pickedPort, setPickedPort] = useState<number | null>(null);
+  const load = useCallback(async () => {
+    const status = await api.modelStatus(instanceId, pickedPort ?? undefined);
+    if (pickedPort == null || status.serving) return status;
+    // The picked server stopped. Go back to the default instead of showing
+    // "no model" while another one may still be serving.
+    setPickedPort(null);
+    return api.modelStatus(instanceId);
+  }, [instanceId, pickedPort]);
+  const { data: model, refresh } = usePolling(load, 5000);
+  const endpoints = model?.endpoints ?? [];
+
+  // A new choice is asked about now, not at the next 5s tick.
+  useEffect(() => {
+    if (pickedPort != null) refresh();
+  }, [pickedPort, refresh]);
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -92,7 +111,14 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
       const resp = await fetch(`${API_BASE}/instances/${instanceId}/chat`, {
         method: "POST",
         headers: { "content-type": "application/json", ...authHeaders() },
-        body: JSON.stringify({ messages: apiHistory(history), tools }),
+        // port: the model this panel is showing. Named so the message goes
+        // to the model in the header, not to whichever endpoint is first
+        // on the instance by the time the request lands.
+        body: JSON.stringify({
+          messages: apiHistory(history),
+          tools,
+          ...(model?.port != null ? { port: model.port } : {}),
+        }),
         signal: abort.signal,
       });
       if (!resp.ok || !resp.body) {
@@ -166,6 +192,28 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
     }
   }
 
+  // Only when there is a choice to make. Rendered above the loading state
+  // as well as the chat: the case it exists for is a loading model in
+  // front of a ready one.
+  const picker =
+    endpoints.length > 1 ? (
+      <label className="mt-3 flex items-center gap-2 text-xs text-zinc-500">
+        Model
+        <select
+          value={model?.port ?? ""}
+          onChange={(e) => setPickedPort(Number(e.target.value))}
+          disabled={streaming}
+          className="rounded border border-zinc-300 bg-white px-2 py-1 font-mono text-xs text-zinc-700"
+        >
+          {endpoints.map((e) => (
+            <option key={e.port} value={e.port}>
+              {e.model_id} (port {e.port})
+            </option>
+          ))}
+        </select>
+      </label>
+    ) : null;
+
   if (!model?.serving) {
     return (
       <div className="mt-3 rounded border border-zinc-100 bg-zinc-50 p-4 text-sm text-zinc-500">
@@ -180,6 +228,8 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
 
   if (!model.ready) {
     return (
+      <>
+      {picker}
       <div className="mt-3 flex items-start gap-3 rounded border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
         <span className="mt-1.5 h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500" />
         <span>
@@ -197,10 +247,13 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
           ) : null}
         </span>
       </div>
+      </>
     );
   }
 
   return (
+    <>
+    {picker}
     <div className="mt-3 overflow-hidden rounded border border-zinc-200">
       <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-3 py-1.5">
         <span className="text-xs text-zinc-500">
@@ -347,5 +400,6 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
         </button>
       </form>
     </div>
+    </>
   );
 }

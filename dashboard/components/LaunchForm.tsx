@@ -265,6 +265,12 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   const [bootstrap, setBootstrap] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  // Set when the launch was ADMITTED but the spend guard could not list
+  // another cloud and counted it from a floor (the instances Manifold
+  // itself started there). The backend says so on the launch response and
+  // nowhere else, so if the form drops it the person spending never sees
+  // that the check was partial.
+  const [launchWarning, setLaunchWarning] = useState("");
   const [provider, setProvider] = useState("lambda");
   // Whether a human has picked a provider on this form. A click always
   // wins: the account default below only SEEDS the tab, and it arrives
@@ -549,8 +555,9 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     e.preventDefault();
     setSubmitting(true);
     setError("");
+    setLaunchWarning("");
     try {
-      await api.launch({
+      const launch = await api.launch({
         provider,
         instance_type: instanceType,
         region,
@@ -570,6 +577,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
         // Sent verbatim (it is code), but a blank one is not sent at all.
         bootstrap: bootstrap.trim() ? bootstrap : undefined,
       });
+      setLaunchWarning(launch.cross_provider_warning ?? "");
       onLaunched();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -1001,6 +1009,12 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
       {error && (
         <p className="mt-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
           {error}
+        </p>
+      )}
+      {launchWarning && (
+        <p className="mt-3 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          Launch started, but the spend and concurrency check could not see
+          every cloud: {launchWarning}.
         </p>
       )}
     </form>

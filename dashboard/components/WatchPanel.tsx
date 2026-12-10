@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   api,
   ApiError,
+  LAMBDA_PROVIDER,
   type Filesystem,
   type InstanceTypeInfo,
   type Region,
@@ -11,6 +12,7 @@ import {
 } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
+import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
 import { formatDate } from "@/lib/format";
 
 // Capacity watches: "tell me when 1x H100 shows up in us-east-3."
@@ -32,8 +34,17 @@ export function WatchPanel() {
     (w) => w.status !== "cancelled",
   );
 
+  // This form creates Lambda watches: the auto-launch step attaches a
+  // Lambda filesystem. The types and regions are asked for BY NAME and
+  // create() names the same cloud, because left to defaults the two
+  // disagree (catalog routes: Lambda; POST /watches: the account default)
+  // and a GCP-default account had every option here refused.
   useEffect(() => {
-    Promise.all([api.instanceTypes(), api.filesystems(), api.regions()])
+    Promise.all([
+      api.instanceTypes(LAMBDA_PROVIDER),
+      api.filesystems(),
+      api.regions(LAMBDA_PROVIDER),
+    ])
       .then(([t, fs, rs]) => {
         setTypes(t);
         setFilesystems(fs);
@@ -61,6 +72,8 @@ export function WatchPanel() {
     setError("");
     try {
       await api.createWatch({
+        // The cloud every option on this form was read from.
+        provider: LAMBDA_PROVIDER,
         instance_type: instanceType,
         region,
         filesystem: autoLaunch ? filesystem : undefined,
@@ -149,6 +162,7 @@ export function WatchPanel() {
           Watch
         </button>
       </form>
+      <LambdaOnlyNote className="mt-2" />
       {autoLaunch && data && !data.auto_launch_enabled && (
         <p className="mt-2 text-xs text-amber-700">
           Note: auto-launch is disabled in config.yaml
@@ -167,6 +181,12 @@ export function WatchPanel() {
                   {types[w.instance_type]?.description ?? w.instance_type} in{" "}
                   {w.region}
                 </span>
+                {/* The list shows every watch, including one an agent
+                    created on another cloud. The form above is Lambda's,
+                    so a watch that is not says whose it is. */}
+                {w.provider && w.provider !== LAMBDA_PROVIDER && (
+                  <Badge label={w.provider} tone="zinc" />
+                )}
                 {w.auto_launch === 1 && (
                   <Badge label="auto-launch" tone="zinc" />
                 )}

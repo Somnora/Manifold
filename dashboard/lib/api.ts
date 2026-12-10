@@ -143,6 +143,21 @@ export type InstanceTypeInfo = {
 
 export type Region = { code: string; name: string };
 
+// The cloud the auto-manage, capacity-watch and GPU-workspace forms work
+// with. Their storage step is a Lambda filesystem (region-locked, listed by
+// /filesystems, which answers for Lambda alone), so they are Lambda forms:
+// they read Lambda's catalog BY NAME and name Lambda again on submit.
+//
+// Both halves use this one constant because the backend answers an omitted
+// provider two different ways. /instance-types and /regions fall back to
+// Lambda; POST /tasks (auto-manage), /watches and /clusters/launch fall
+// back to the account's default cloud (Phase 114). A form that omitted it
+// on both sides offered a GCP-default account Lambda's list and then had
+// every option on it refused as "Unknown gcp instance type". That is why
+// `provider` is a required argument on every call below that takes one:
+// leaving it out is a build error, not a refusal found by the user.
+export const LAMBDA_PROVIDER = "lambda";
+
 // One provider quota row, verbatim: `scope` is "global" or the region
 // Google reported it for, and limit/usage are Google's own numbers.
 export type GcpQuotaRow = {
@@ -308,6 +323,11 @@ export type Instance = {
 export type Launch = {
   id: string;
   provider?: string;
+  // Only on the response to the POST that created the launch, and only
+  // when the spend guard could not list another cloud and counted it from
+  // a floor instead (Phase 114). Absent = every cloud answered. No later
+  // read carries it, so the form that launched has to show it.
+  cross_provider_warning?: string;
   created_at: string;
   requested_type: string;
   launched_type: string | null;
@@ -425,6 +445,16 @@ export type Template = {
   command: string;
   parameters: TemplateParameter[];
   gpu: { min_vram_gib?: number; recommended_types?: string[] };
+  // "server" = runs until stopped (vllm-serve, llamacpp-serve, ray-cluster);
+  // "batch" = exits on its own. Declared by the template and decided by the
+  // backend (Phase 114), so the Jobs page asks this instead of keeping its
+  // own list of server names, which went stale the day llamacpp-serve
+  // shipped. Optional: absent means "not told", never "batch".
+  role?: "server" | "batch";
+  // Published loopback ports. A server with none (ray-cluster) has no API
+  // to probe, so it gets no readiness chip. host/container may still be
+  // unrendered "{{port}}" placeholders here; only the count is used.
+  ports?: { host: number | string; container: number | string }[];
   // Non-fatal advisories (e.g. a floating image tag that may drift).
   warnings?: string[];
   // User-authored template (editable/deletable); yaml is its raw source.
@@ -502,6 +532,14 @@ export type RunCapsuleSummary = {
   template_name: string;
   capsule_sha256: string;
   integrity_verified: boolean;
+  // Does the stored RESULT still match its own hash (integrity_verified
+  // above covers the submission snapshot only). null = there is no result
+  // to check yet; absent = a backend that does not report it. Neither is a
+  // pass, and neither is rendered as one.
+  result_integrity_verified?: boolean | null;
+  // The recorded result's status, else the live task's. "removed" = the
+  // task row is gone and no result was ever written: nothing is left that
+  // could run or settle.
   status: string;
   result_recorded_at: string | null;
   task_present: boolean;
@@ -554,9 +592,48 @@ export type RunCapsule = {
   result_sha256: string | null;
   result_integrity_verified: boolean | null;
   result_recorded_at: string | null;
+  // Is the task row this capsule froze still there. false with no result
+  // means the run can never settle (it is "removed", not "pending").
+  // Absent = a backend that does not say, which the panel treats as
+  // unknown and renders as before.
+  task_present?: boolean;
+};
+
+// One live model server on an instance: a running server job, or a
+// hand-started server the user registered (template null, task_id
+// "ep:<instance>:<port>"). `port` is unique per instance, so it is the
+// selector the model-status and chat routes take.
+export type ServingEndpoint = {
+  instance_id: string;
+  port: number;
+  model_id: string;
+  task_id: string;
+  template: string | null;
+  registered: boolean;
+  since: string | null;
+};
+
+// GET /instances/{id}/model. `serving` = a server is running; `ready` = its
+// API answers. Everything after `ready` describes the ONE endpoint the
+// request selected and is absent when nothing is serving.
+export type ModelStatus = {
+  serving: boolean;
+  ready: boolean;
+  status_detail?: string | null;
+  task_id?: string;
+  template?: string | null;
+  registered?: boolean;
+  model_id?: string;
+  port?: number;
+  // Every endpoint on the instance, whichever one was selected.
+  endpoints?: ServingEndpoint[];
 };
 
 export type AutoManageConfig = {
+  // The cloud gpu_type, region and filesystem belong to. Required: left
+  // out, the backend resolves the account default, which need not be the
+  // cloud whose catalog the form listed.
+  provider: string;
   gpu_type: string;
   region: string;
   filesystem: string;
@@ -568,6 +645,9 @@ export type Watch = {
   instance_type: string;
   region: string;
   filesystem: string | null;
+  // The cloud whose catalog is watched, recorded at creation (Phase 114).
+  // null on a watch created before the column existed.
+  provider?: string | null;
   auto_launch: number;
   status: "watching" | "available" | "launched" | "cancelled";
   last_checked: string | null;
@@ -895,12 +975,18 @@ export type AgentStep = {
 };
 
 export const api = {
-  instanceTypes: (provider?: string) =>
-    request<Record<string, InstanceTypeInfo>>(`/instance-types${provider ? `?provider=${provider}` : ""}`),
+  // provider is required on both catalog reads. The routes still answer
+  // without one (for Lambda), but every submit route now treats a missing
+  // provider as the account default, so a caller that omits it here can be
+  // listing one cloud and submitting to another. See LAMBDA_PROVIDER.
+  instanceTypes: (provider: string) =>
+    request<Record<string, InstanceTypeInfo>>(
+      `/instance-types?provider=${encodeURIComponent(provider)}`,
+    ),
 
-  regions: (provider?: string) =>
+  regions: (provider: string) =>
     request<{ regions: Region[] }>(
-      `/regions${provider ? `?provider=${provider}` : ""}`,
+      `/regions?provider=${encodeURIComponent(provider)}`,
     ).then((r) => r.regions),
 
   // Phase 87: the number that actually gates a first GCP launch. Fresh
@@ -916,6 +1002,8 @@ export const api = {
       body: JSON.stringify({ name, region }),
     }),
 
+  // Lambda's filesystems, always: this route has no provider parameter.
+  // GCP's equivalent is volumes(), below.
   filesystems: () =>
     request<{ filesystems: Filesystem[] }>("/filesystems").then(
       (r) => r.filesystems,
@@ -1114,20 +1202,22 @@ export const api = {
       (r) => r.presets,
     ),
 
-  // provider: the cloud whose catalog the type comes from. Omitted, the
-  // backend uses the account's default cloud.
-  estimate: (template: string, instanceType: string, provider?: string) =>
+  // provider: the cloud whose catalog the type comes from, and required
+  // for the same reason as on instanceTypes. The backend would fill in the
+  // account's default cloud, and a type priced or sized against a catalog
+  // it is not in comes back with no dollar figure and verdict "unknown".
+  estimate: (template: string, instanceType: string, provider: string) =>
     request<Estimate>(
       `/estimate?template=${encodeURIComponent(template)}` +
         `&instance_type=${encodeURIComponent(instanceType)}` +
-        (provider ? `&provider=${encodeURIComponent(provider)}` : ""),
+        `&provider=${encodeURIComponent(provider)}`,
     ),
 
-  modelFit: (model: string, instanceType: string, provider?: string) =>
+  modelFit: (model: string, instanceType: string, provider: string) =>
     request<ModelFit>(
       `/estimate/model-fit?model=${encodeURIComponent(model)}` +
         `&instance_type=${encodeURIComponent(instanceType)}` +
-        (provider ? `&provider=${encodeURIComponent(provider)}` : ""),
+        `&provider=${encodeURIComponent(provider)}`,
     ),
 
   launchUtilization: (launchId: string) =>
@@ -1393,16 +1483,13 @@ export const api = {
       `/audit?limit=${limit}${actor ? `&actor=${encodeURIComponent(actor)}` : ""}`,
     ).then((r) => r.entries),
 
-  modelStatus: (instanceId: string) =>
-    request<{
-      serving: boolean;
-      ready: boolean;
-      status_detail?: string;
-      task_id?: string;
-      template?: string;
-      model_id?: string;
-      port?: number;
-    }>(`/instances/${instanceId}/model`),
+  // An instance can serve several models, one per loopback port (Phase
+  // 114). With no `port` the top-level fields describe the FIRST endpoint;
+  // pass a port (from `endpoints`) to ask about that one instead.
+  modelStatus: (instanceId: string, port?: number) =>
+    request<ModelStatus>(
+      `/instances/${instanceId}/model${port != null ? `?port=${port}` : ""}`,
+    ),
 
   listDir: (instanceId: string, rootName: string, path: string) =>
     request<{
@@ -1519,6 +1606,9 @@ export const api = {
     request<{ watches: Watch[]; auto_launch_enabled: boolean }>("/watches"),
 
   createWatch: (body: {
+    // Required: see LAMBDA_PROVIDER. Left out, the watch is validated
+    // against the account default's catalog, whatever the form listed.
+    provider: string;
     instance_type: string;
     region: string;
     filesystem?: string;
@@ -1595,6 +1685,8 @@ export type Cluster = {
   created_at: string;
   cost_cents?: number;
   nodes?: ClusterNode[];
+  // Launch response only; see Launch.cross_provider_warning.
+  cross_provider_warning?: string;
 };
 
 export type ClusterLaunchRequest = {
@@ -1607,7 +1699,9 @@ export type ClusterLaunchRequest = {
   connection_mode?: string;
   ssh_key_name?: string;
   name?: string;
-  provider?: string;
+  // Required: see LAMBDA_PROVIDER. Left out, the workspace launches on the
+  // account default, whatever cloud the form's types and price came from.
+  provider: string;
 };
 
 
