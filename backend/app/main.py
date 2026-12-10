@@ -697,11 +697,18 @@ def create_app(
     if not mock and lambda_client is None and not settings.api_token:
         settings = replace(settings, api_token=ensure_api_token(env_file))
 
+    # True only when every box's telemetry comes from mock mode's stock
+    # sidecar. That sidecar draws a sine wave of "used" GPU memory (4 to
+    # 18 GiB) so the dashboard chart moves; it measures nothing. The
+    # serving planner must not read it as a sign that something is on an
+    # idle box (see _existing_options).
+    demo_telemetry = False
     if mock:
         shared_sidecar = None
         if sidecar_factory is None:
             shared_sidecar = MockSidecarClient()
             sidecar_factory = lambda conn: shared_sidecar  # noqa: E731
+            demo_telemetry = True
         if model_client_factory is None:
             shared_model = MockModelClient()
             model_client_factory = lambda conn: shared_model  # noqa: E731
@@ -4563,7 +4570,8 @@ def create_app(
     MODEL_PORT_RANGE = range(8080, 8180)
     # A card with at least this much memory held is carrying something: an
     # idle GPU's driver baseline is far below 1 GiB, and no model server
-    # loads into less. Used only to notice work Manifold did not start.
+    # loads into less. Used only to notice memory that nothing Manifold
+    # tracks on the box accounts for.
     GPU_MEMORY_IN_USE_MIB = 1024
 
     def _plan_request(req) -> PlanRequest:
@@ -4752,6 +4760,20 @@ def create_app(
             regions = priced or regions
         return regions[0]
 
+    def _price_phrase(provider: str | None, price) -> str:
+        """A price as it reads inside a sentence: ", $2.00/hr", and where
+        the price is a dated list price for one region (GCP) the sentence
+        says so, because a sentence cannot carry the price_basis field a
+        plan row has. "" when there is no usable price: a supplied plan is
+        data a caller may have edited."""
+        if isinstance(price, bool) or not isinstance(price, (int, float)):
+            return ""
+        _basis, basis_region = _price_basis(provider)
+        if not basis_region:
+            return f", ${price:.2f}/hr"
+        return (f", ${price:.2f}/hr list price for {basis_region}, "
+                f"not a live rate")
+
     def _price_region_note(provider: str | None, region: str) -> str:
         """One sentence when a launch lands outside the region its price
         is quoted for, else "". The price still shows (relative price is
@@ -4776,10 +4798,20 @@ def create_app(
 
         A box is busy when anything is known to be on it: a running
         Manifold task, a registered endpoint, an unsettled detached run,
-        or a fresh telemetry sample showing GPU memory held (work nobody
-        told Manifold about). A busy box is sized against the memory the
+        or a fresh telemetry sample showing GPU memory held that none of
+        those accounts for. A busy box is sized against the memory the
         sample shows free, and its verdict is "unknown" without a fresh
-        sample. It is never planned as if it were empty."""
+        sample. It is never planned as if it were empty.
+
+        Where that unaccounted memory comes from is not known here. It
+        can be a job that ended after the sample was taken, a process
+        started through run_command or the terminal (neither is tracked
+        as an occupant), or work started outside Manifold. So the note
+        says what was seen and never names a cause.
+
+        The one exception is mock mode's stock sidecar (demo_telemetry):
+        its memory figure is a sine wave drawn for the chart, so it is
+        not evidence of anything and an idle mock box stays idle."""
         connected = [iid for iid, conn in orchestrator.connections.items()
                      if conn.state == ConnectionState.CONNECTED]
         if only:
@@ -4835,7 +4867,8 @@ def create_app(
                           for row in db.open_detached(iid)]
             measured = (_telemetry_fresh(sample) and card_total is not None
                         and card_used is not None)
-            holds_memory = measured and card_used >= GPU_MEMORY_IN_USE_MIB
+            holds_memory = (measured and not demo_telemetry
+                            and card_used >= GPU_MEMORY_IN_USE_MIB)
             busy = bool(occupants) or holds_memory
             free = None
             if busy and measured:
@@ -4845,8 +4878,9 @@ def create_app(
             if occupants:
                 busy_note = "already running: " + ", ".join(occupants)
             elif holds_memory:
-                busy_note = ("GPU memory is held by work Manifold did not "
-                             "start (seen in the last telemetry sample)")
+                busy_note = ("GPU memory is in use that no task, endpoint "
+                             "or detached run Manifold tracks accounts for "
+                             "(seen in the last telemetry sample)")
             else:
                 busy_note = ""
             taken = serving.occupied_ports(templates, db, iid)
@@ -5124,9 +5158,9 @@ def create_app(
                 hint = (f"; auto_launch=true would launch "
                         f"{best_launch['instance_type']} "
                         f"({best_launch['provider']}"
-                        + (f", ${best_launch['price_usd_per_hour']:.2f}/hr"
-                           if best_launch.get("price_usd_per_hour")
-                           is not None else "") + ")"
+                        + _price_phrase(best_launch.get("provider"),
+                                        best_launch.get("price_usd_per_hour"))
+                        + ")"
                         if best_launch else "")
                 raise HTTPException(
                     409, "no connected instance fits this model, and "

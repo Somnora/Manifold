@@ -11,12 +11,13 @@ import json
 import time
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Guardrails
 from app.run_capsules import (build_capsule_snapshot, capsule_markdown,
                               model_pin)
-from tests.conftest import wait_for_launch_status
+from tests.conftest import make_settings, wait_for_launch_status
 from tests.test_model_deploy import (connected, counts, deploy_client,
                                      write_policy)
 from tests.test_parallel_dispatch import wait_task
@@ -505,9 +506,48 @@ def test_a_connected_multi_gpu_box_is_planned_with_each_cards_real_vram(
         assert plan["deployable"] is True
 
 
+@pytest.mark.xfail(
+    strict=False,
+    reason=(
+        "Second half of truthfulness#0 / compiler-math#0, and it is NOT "
+        "fixed on this branch. The cause is in app/model_compiler.py, "
+        "which the compiler fix group owns: compute_memory_budget caps a "
+        "whole tensor-parallel replica at ONE card's free memory. The "
+        "route side is done (free_vram_gb is per card, on the busiest "
+        "card). The compiler group's fix (commit ecab61b on its branch) "
+        "sizes the replica per card; with it merged this test passes "
+        "(XPASS), and the mark can then be deleted. If this still reads "
+        "XFAIL after the merge, that fix is missing and the finding is "
+        "half open."
+    ),
+)
+def test_a_busy_multi_gpu_box_is_not_capped_at_one_cards_free_memory(
+        tmp_path):
+    with deploy_client(tmp_path) as client:
+        iid = connected(client, "gpu_8x_a100_80gb_sxm4", "us-east-1")
+        # 8 cards of 81920 MiB. The busiest holds 20 GiB, so every card
+        # has at least 60 GiB free: about 8 x 64 GB across the box.
+        sample(client, iid, used_mib=20 * GIB, total_mib=81920, gpu_count=8,
+               gpu_name="NVIDIA A100-SXM4-80GB")
+        plan = client.post("/models/plan", json={
+            "model_id": "Qwen/Qwen3-30B-A3B", "instance_id": iid}).json()
+        box = candidate_for(plan, iid)
+        # 61 GB of weights fit several cards with 64 GB free on each.
+        assert box["verdict"] != "no", box["memory"]
+        assert plan["deployable"] is True
+        assert not [w for w in plan["warnings"]
+                    if "no single machine in the catalog fits" in w]
+
+
 # =============================================================================
 # truthfulness#1: a box counted as empty unless a Manifold TASK ran on it
 # =============================================================================
+
+
+# The busy note for memory nothing tracked explains. It says what the
+# sample showed; it does not say who is using the memory.
+UNACCOUNTED = ("GPU memory is in use that no task, endpoint or detached run "
+               "Manifold tracks accounts for")
 
 
 def _notes(candidate: dict) -> str:
@@ -555,7 +595,84 @@ def test_gpu_memory_nobody_registered_still_counts(tmp_path):
             "model_id": "Qwen/Qwen3-8B", "instance_id": iid}).json()
         box = candidate_for(plan, iid)
         assert box["verdict"] != "fits", box["memory"]
-        assert "work Manifold did not start" in _notes(box)
+        assert UNACCOUNTED in _notes(box)
+
+
+def test_unaccounted_gpu_memory_is_never_blamed_on_outside_work(tmp_path):
+    """Verifier follow-up. The note used to say the memory was "held by
+    work Manifold did not start". Manifold cannot know that: here the
+    memory was held by Manifold's own job, which settled after the sample
+    was taken. The sample stays fresh for two minutes."""
+    with deploy_client(tmp_path) as client:
+        iid = connected(client)
+        resp = client.post("/tasks", json={
+            "template": "whisper-batch", "target_instance_id": iid,
+            "parameters": {"input_dir": "inbox", "model_size": "small"}})
+        assert resp.status_code == 202, resp.text
+        # The sample the dispatcher would have written mid-run.
+        sample(client, iid, used_mib=20 * GIB, total_mib=H100_CARD_MIB)
+        wait_task(client, resp.json()["task"]["id"], ("succeeded", "failed"))
+        plan = client.post("/models/plan", json={
+            "model_id": "Qwen/Qwen3-8B", "instance_id": iid}).json()
+        notes = _notes(candidate_for(plan, iid))
+        # Still counted: the memory was seen, and nothing tracked explains
+        # it now. But the note states what was seen, not who did it.
+        assert UNACCOUNTED in notes
+        assert "did not start" not in notes
+
+
+def mock_mode_client(tmp_path, monkeypatch) -> TestClient:
+    """The app as MANIFOLD_MOCK=1 builds it: nothing injected, so every
+    box shares the stock demo sidecar and its sine-wave GPU memory."""
+    from app.main import create_app
+    monkeypatch.delenv("MANIFOLD_MOCK_FORCE", raising=False)
+    monkeypatch.delenv("MANIFOLD_MOCK_CAPACITY_FAILURES", raising=False)
+    settings = make_settings(tmp_path, guardrails=Guardrails(
+        max_concurrent_instances=2, max_hourly_spend_usd=40.0))
+    return TestClient(create_app(settings, mock=True))
+
+
+def test_an_idle_mock_mode_box_is_not_planned_as_busy(tmp_path, monkeypatch):
+    """Verifier follow-up. Mock mode's sidecar reports 4 to 18 GiB "used"
+    on every box, a sine wave for the dashboard chart. Read as a
+    measurement it made every idle mock box busy after the first
+    telemetry sample, and a plain deploy onto it went from 202 to 409."""
+    with mock_mode_client(tmp_path, monkeypatch) as client:
+        iid = connected(client)
+        db = client.app.state.orchestrator.db
+        dispatcher = client.app.state.dispatcher
+        # Several samples, so more than one point of the wave is planned.
+        for _ in range(4):
+            client.portal.call(dispatcher._sample_telemetry_once)
+            row = db.latest_telemetry([iid])[iid]
+            # The fixture really is above the threshold: the test bites.
+            assert row["vram_used_mib"] >= 4096
+            plan = client.post("/models/plan", json={
+                "model_id": "Qwen/Qwen3-8B", "instance_id": iid}).json()
+            box = candidate_for(plan, iid)
+            assert UNACCOUNTED not in _notes(box)
+            assert "other work holds GPU memory" not in _notes(box)
+            assert box["verdict"] in ("fits", "tight"), box["memory"]
+            assert plan["deployable"] is True
+        resp = client.post("/models/deploy", json={
+            "model_id": "Qwen/Qwen3-8B", "purpose": "p"})
+        assert resp.status_code == 202, resp.text
+        assert resp.json()["instance_id"] == iid
+
+
+def test_only_the_stock_mock_sidecar_is_treated_as_a_demo_fixture(tmp_path):
+    """The exception is narrow. An app handed its own sidecar (every test
+    harness, and real mode) has its telemetry read as a measurement, so
+    the same sampler and the same figures still count there."""
+    with deploy_client(tmp_path) as client:
+        iid = connected(client)
+        client.portal.call(
+            client.app.state.dispatcher._sample_telemetry_once)
+        row = client.app.state.orchestrator.db.latest_telemetry([iid])[iid]
+        assert row["vram_used_mib"] >= 4096
+        plan = client.post("/models/plan", json={
+            "model_id": "Qwen/Qwen3-8B", "instance_id": iid}).json()
+        assert UNACCOUNTED in _notes(candidate_for(plan, iid))
 
 
 def test_an_idle_box_with_fresh_telemetry_is_still_planned_as_free(tmp_path):
@@ -568,7 +685,7 @@ def test_an_idle_box_with_fresh_telemetry_is_still_planned_as_free(tmp_path):
         box = candidate_for(plan, iid)
         assert box["verdict"] == "fits", box["memory"]
         assert "already running" not in _notes(box)
-        assert "did not start" not in _notes(box)
+        assert UNACCOUNTED not in _notes(box)
         assert plan["hardware"]["instance_id"] == iid
 
 
@@ -709,3 +826,23 @@ def test_a_gcp_launch_outside_the_priced_region_says_so(tmp_path):
                 if "priced separately" in w]
         assert note and "us-central1" in note[0] and "asia-east1" in note[0]
         wait_for_launch_status(client, body["launch"]["id"])
+
+
+def test_a_gcp_price_in_the_deploy_refusal_says_it_is_a_list_price(tmp_path):
+    """Verifier follow-up. The 409 that suggests auto_launch quotes a
+    price inside a sentence, where no price_basis field can ride along."""
+    with gcp_client(tmp_path) as client:
+        resp = client.post("/models/deploy", json={
+            "model_id": "Qwen/Qwen3-8B", "purpose": "p", "provider": "gcp"})
+        assert resp.status_code == 409, resp.text
+        detail = resp.json()["detail"]
+        assert "auto_launch=true would launch" in detail and "(gcp, $" in detail
+        assert "/hr list price for us-central1, not a live rate)" in detail
+        # Lambda's price is the live catalog price: quoted bare.
+        live = client.post("/models/deploy", json={
+            "model_id": "Qwen/Qwen3-8B", "purpose": "p",
+            "provider": "lambda"})
+        assert live.status_code == 409, live.text
+        detail = live.json()["detail"]
+        assert "(lambda, $" in detail and detail.endswith("/hr)")
+        assert "list price" not in detail
