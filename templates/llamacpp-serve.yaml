@@ -45,7 +45,7 @@ command: >
     *) echo "manifold: flash_attn must be on, off or auto" >&2; exit 64 ;;
   esac
 
-  set -- /app/llama-server "$source_flag" "$model" --host 0.0.0.0 --port "$port" --ctx-size "$ctx" --parallel "$parallel" --n-gpu-layers "$ngl" --flash-attn "$fa" --cache-type-k "$cache" --cache-type-v "$cache" --jinja
+  set -- /app/llama-server "$source_flag" "$model" --host 0.0.0.0 --port "$port" --ctx-size "$ctx" --parallel "$parallel" --n-gpu-layers "$ngl" --flash-attn "$fa" --cache-type-k "$cache" --cache-type-v "$cache" --jinja --metrics
 
   if [ -n "$alias" ]; then set -- "$@" --alias "$alias"; fi
 

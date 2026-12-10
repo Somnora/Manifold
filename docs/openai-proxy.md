@@ -1,32 +1,220 @@
-# Using Manifold as an OpenAI-compatible endpoint
+# The /v1 gateway: one address for every client
 
-Manifold exposes an OpenAI-compatible API at `http://localhost:8000/v1`.
-Point any tool that speaks the OpenAI API — OpenClaw, an IDE assistant, a
-script, the `openai` SDK — at that base URL, and it talks to a model
-running on one of your Lambda GPUs. Your private model, your hardware, the
-same API everything already supports.
+Manifold serves a model gateway at `http://localhost:8000/v1`. Point a
+client at it and the client talks to a model running on one of your GPU
+instances (or to a local engine on this machine). The gateway speaks the
+three protocols agent tools use today, so nothing in front of it needs an
+adapter:
+
+| Protocol | Endpoint | Who speaks it |
+| --- | --- | --- |
+| OpenAI Chat Completions | `POST /v1/chat/completions` | the `openai` SDK, OpenClaw, most IDE assistants |
+| Anthropic Messages | `POST /v1/messages`, `POST /v1/messages/count_tokens` | Claude Code, the `anthropic` SDK |
+| OpenAI Responses | `POST /v1/responses` | Codex CLI, the OpenAI Agents SDK |
+| Embeddings | `POST /v1/embeddings` | anything that embeds |
+| Model list | `GET /v1/models` | all of the above |
+
+Your model server (vLLM, SGLang, llama.cpp) only speaks chat completions.
+The gateway translates the other protocols to and from it.
 
 ## How it works
 
-1. Launch an instance and run a `vllm-serve` job on it with the model you
-   want (Jobs page, or `run_job` via MCP). vLLM serves an OpenAI-compatible
-   API on the instance's loopback.
+1. Launch an instance and run a serving job on it (`vllm-serve`,
+   `sglang-serve` or `llamacpp-serve`; the Jobs page, `deploy_model` over
+   MCP, or `POST /models/deploy`). The server listens on the instance's
+   loopback only.
 2. Point your client at `http://localhost:8000/v1`.
-3. Requests route by the `model` field to the instance serving it. The
-   completion streams back over the managed SSH connection.
+3. The gateway resolves the request's `model` to a server, sends the
+   request over the managed SSH connection, and streams the reply back in
+   the protocol the client spoke.
 
-The proxy adds **no new listener** on the instance and **launches nothing**
-— it only reaches models already running (whose launch already cleared the
-budget and concurrency guards). It is a router, not a spender.
+The gateway adds **no listener** on any instance and **launches nothing**.
+It only reaches models that are already running, whose launch already
+cleared the budget and concurrency guards. It is a router, not a spender.
 
-## Endpoints
+Requests ride a pooled tunnel: the first request to a model server opens
+one SSH port forward and one HTTP client, and every later request reuses
+them. The tunnel closes when the SSH session it rides on ends (a dropped
+link, a reconnect, a terminate) and reopens on the next request.
 
-- `GET /v1/models` — every model currently served on a connected instance.
-- `POST /v1/chat/completions` — streaming and non-streaming, all standard
-  OpenAI parameters (`temperature`, `max_tokens`, `top_p`, `stop`, ...)
-  passed straight through to vLLM.
+## Authentication
 
-## Example (the openai Python SDK)
+Every route accepts the credential in either header, because the two
+client families disagree about where it goes:
+
+- `Authorization: Bearer <key>` (OpenAI clients, current Anthropic SDKs,
+  Claude Code with `ANTHROPIC_AUTH_TOKEN`)
+- `x-api-key: <key>` (older Anthropic SDKs, Claude Code with
+  `ANTHROPIC_API_KEY`)
+
+The key is one of two values from Manifold's `.env`:
+
+1. `MANIFOLD_PROXY_KEY`, if you set one: a key you can hand to model
+   clients without giving them the rest of the Manifold API.
+2. Otherwise `MANIFOLD_API_TOKEN`, the backend's own token, or any
+   principal token minted on the Settings page. A principal needs the
+   **operator** role to generate (`chat/completions`, `messages`,
+   `responses`, `embeddings`) and only **viewer** to list models or count
+   tokens.
+
+`.env` lives in the repo root in development and in the app's data folder
+(for example `~/Library/Application Support/Manifold`) for the desktop
+app. The gateway is open when neither value is set, and in mock mode
+(`MANIFOLD_MOCK=1`), where the API token is not enforced anywhere. A
+`MANIFOLD_PROXY_KEY` you set is enforced in every mode.
+
+## Choosing a model
+
+The `model` field is resolved in this order:
+
+1. **An instance id** (`i-abc123`, or `i-abc123:8001` for one port) pins
+   the request to that server.
+2. **A name a server answers to.** The gateway reads each server's own
+   model list, so this covers the base model, a `served_model_name`, and
+   every LoRA adapter loaded on it. The id you deployed under works too.
+3. **An alias** you configured (below).
+4. **A local engine**: `local:ollama/<model>` or `local:lmstudio/<model>`.
+5. **The only model there is.** When exactly one name is served anywhere,
+   any `model` value routes to it. This is what lets Claude Code's
+   `claude-sonnet-4-5` or Codex's `gpt-5-codex` land on your one local
+   model with no configuration.
+
+With two or more different names served, an unknown name is a `404` that
+lists what is available. The gateway never guesses between models. While a
+server is still loading and has not listed its models, an unknown name is
+a `503` ("cannot tell yet") instead, because it may be a name on exactly
+that server.
+
+### LoRA adapters
+
+An adapter is a model name of its own. Ask for it by name and the request
+runs on the adapter; ask for the base model and it runs on the base.
+
+Load one on a running server (started with `enable_lora` set), without
+restarting it:
+
+```bash
+curl -X POST http://localhost:8000/instances/<instance-id>/loras/load \
+  -H "Authorization: Bearer $MANIFOLD_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"lora_name": "coder", "lora_path": "/data/outputs/coder-v1"}'
+```
+
+`lora_path` is a path on the instance and must be inside `/data/outputs/`
+(where `axolotl-finetune` writes adapters) or `/data/models/`. Anything
+else is refused before it reaches the server. `lora_name` is 1 to 64
+characters from letters, digits, `.`, `_` and `-`, and must not already
+mean something to the gateway: an instance id, a model name on another
+server, or an alias (`409`). Unload with
+`POST /instances/<id>/loras/unload` and `{"lora_name": "coder"}`. Over
+MCP the tools are `load_lora_adapter` and `unload_lora_adapter`.
+
+llama.cpp servers cannot load an adapter while running.
+
+### Aliases
+
+An alias is a name clients may ask for, mapped to an ordered list of
+targets. The first target that is usable answers; the next one is the
+fallback when it is not.
+
+```bash
+curl -X PUT http://localhost:8000/gateway/aliases \
+  -H "Authorization: Bearer $MANIFOLD_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"aliases": {
+        "manifold/coder": {"targets": ["coder", "Qwen/Qwen3-8B",
+                                       "local:ollama/qwen3:8b"]},
+        "claude-sonnet-4-5": {"targets": ["Qwen/Qwen3-8B"]}
+      }}'
+```
+
+A target is a served model name, a `local:` engine, or `api:<name>` for a
+frontier API configured under `hub.api_brains`.
+
+**A paid API is never a silent fallback.** An alias that lists an `api:`
+target must also set `"allow_paid": true`, or the save is refused.
+`api:<name>` cannot be requested directly, and an unknown model name never
+falls through to one. Changing aliases needs the admin role and is
+audited.
+
+If something an alias points at is later removed (an API entry deleted
+from `config.yaml`), that alias is listed under `invalid` in
+`GET /gateway/aliases` with the reason, and requests for it are refused
+with a `503` until it is fixed. The other aliases keep working.
+
+Set `"include_local_engines": true` to list running local models in
+`GET /v1/models`. They are routable by `local:` ref either way.
+
+## Claude Code
+
+```bash
+export ANTHROPIC_BASE_URL=http://localhost:8000
+export ANTHROPIC_AUTH_TOKEN=<MANIFOLD_PROXY_KEY or MANIFOLD_API_TOKEN>
+claude
+```
+
+What the gateway does for it:
+
+- Translates the request: system blocks, text and image content,
+  `tool_use` and `tool_result` blocks, tools, `tool_choice`,
+  `stop_sequences` and `thinking`. `cache_control` markers are dropped
+  (a local server caches prompt prefixes on its own), and the translation
+  is deterministic, so the prefix a server has cached stays valid from one
+  turn to the next.
+- Translates the reply: reasoning becomes `thinking` blocks, tool calls
+  become `tool_use` blocks, and usage reports `cache_read_input_tokens`
+  when the server reports cached tokens.
+- Answers `count_tokens` with the model server's own tokenizer when it has
+  one, otherwise with an estimate. The `X-Manifold-Token-Count` response
+  header says which (`tokenizer` or `estimate`).
+- Rewords a context overflow to `prompt is too long`, the phrase Claude
+  Code looks for to compact the conversation and continue.
+- Fits `max_tokens` to the model. Claude Code asks for up to 32,000 output
+  tokens, and a model server refuses any request whose prompt plus
+  `max_tokens` exceeds its context window. When the prompt itself fits,
+  the gateway retries once with the room that is left and reports it in
+  the `X-Manifold-Max-Tokens` response header. (The same applies to the
+  other protocols.)
+- Passes `output_config.format` (a JSON schema) to the model server as
+  structured output.
+
+Limits worth knowing: server-side tools (web search, code execution) are
+not offered to a local model and are named in the
+`X-Manifold-Dropped-Tools` response header; PDF documents are refused;
+`thinking.budget_tokens` is not enforced, because local engines have no
+thinking budget.
+
+## Codex CLI
+
+In `~/.codex/config.toml`:
+
+```toml
+model = "Qwen/Qwen3-8B"
+model_provider = "manifold"
+
+[model_providers.manifold]
+name = "Manifold"
+base_url = "http://localhost:8000/v1"
+env_key = "MANIFOLD_API_TOKEN"
+wire_api = "responses"
+```
+
+The gateway emits the Responses event stream Codex consumes
+(`response.created`, `response.output_item.added`, text and
+function-argument deltas, `response.output_item.done` with each complete
+item, then `response.completed`). Function tools work, including the MCP
+tools Codex groups under `namespace` entries. Built-in tools such as
+`web_search` are dropped and named in `X-Manifold-Dropped-Tools`.
+
+`previous_response_id` is supported: the gateway keeps each response's
+conversation for 24 hours (`gateway.response_ttl_hours`), readable only by
+the credential that created it. Send `"store": false` to keep nothing.
+As with OpenAI, `instructions` are not inherited by the next response;
+system and developer messages sent in `input` are. A conversation larger
+than `gateway.response_max_bytes` is not kept, and the response says so
+(`"store": false`).
+
+## The openai SDK
 
 ```python
 from openai import OpenAI
@@ -35,80 +223,93 @@ from openai import OpenAI
 # (both live in Manifold's .env). Any value works in mock mode.
 client = OpenAI(base_url="http://localhost:8000/v1", api_key="<from .env>")
 
-# See what's available
 print([m.id for m in client.models.list().data])
 
-# Chat
 reply = client.chat.completions.create(
-    model="Qwen/Qwen2.5-7B-Instruct",       # a model you're serving
+    model="Qwen/Qwen3-8B",
     messages=[{"role": "user", "content": "Explain LoRA in one sentence."}],
 )
 print(reply.choices[0].message.content)
 
-# Streaming
-for chunk in client.chat.completions.create(
-    model="Qwen/Qwen2.5-7B-Instruct",
-    messages=[{"role": "user", "content": "Count to five."}],
-    stream=True,
-):
-    print(chunk.choices[0].delta.content or "", end="")
+vectors = client.embeddings.create(model="BAAI/bge-m3", input=["hello"])
 ```
 
-Or point OpenClaw / any OpenAI-compatible tool at:
+Every standard parameter is passed through to the model server.
 
-```
-base_url: http://localhost:8000/v1
-api_key:  (MANIFOLD_PROXY_KEY if set, else MANIFOLD_API_TOKEN from .env)
-model:    <the model id from GET /v1/models>
-```
+## Reliability middleware
 
-## Choosing which model
+Local models get agent protocols slightly wrong in a few predictable
+ways. The gateway corrects only what it can correct without guessing:
 
-The `model` field is resolved in this order:
+- **Inline reasoning.** A reply that begins with `<think>...</think>` has
+  that part moved to the protocol's reasoning field (`reasoning_content`,
+  a `thinking` block, or a reasoning item).
+- **Tool-call syntax.** Arguments wrapped in a markdown code fence, with a
+  trailing comma, or double-encoded as a string are parsed into the JSON
+  they plainly are.
+- **Leaked tool calls.** A `<tool_call>{...}</tool_call>` left in the text
+  becomes a real tool call only when it is complete, names a tool the
+  request declared, carries every field that tool's schema requires,
+  starts its own line outside any code block, and ends the reply. A call
+  the model is only quoting or explaining stays text.
 
-1. An **instance id** — pins the request to that exact instance (useful when
-   two instances serve the same model).
-2. An exact **model id** match (e.g. `Qwen/Qwen2.5-7B-Instruct`). If several
-   instances serve it, the first connected one is used.
-3. If exactly **one** model is being served anywhere, any `model` value
-   routes to it — so a tool with a hardcoded model name still works. The
-   response reports the real served model.
+It never invents a call, never fills in a missing required field, never
+hands out a call the model did not finish (one cut off by the token limit
+is dropped), and never changes arguments beyond syntax. Arguments that still do not parse
+are passed on as the model wrote them (Chat, Responses) or reported as an
+error (Anthropic, where an input must be an object). Every repair is
+counted in the request log.
 
-If nothing is served you get a `503` with a clear message; if you name a
-model that isn't served (and more than one is), a `404` listing what is.
+Send `X-Manifold-Raw: 1` to turn the middleware off for a request. It is
+also off for requests it does not understand: `n` greater than 1, and
+`logprobs`.
 
-## Authentication
+## Several servers for one model
 
-The proxy accepts one of two credentials from `.env`, in this order:
+When two or more servers answer to the same name, the gateway keeps each
+conversation on one of them, because a server reuses the cache of a prompt
+prefix it has already seen. The session key is the client's own cache key
+when it sends one, otherwise the system prompt, tool names and first user
+message.
 
-1. `MANIFOLD_PROXY_KEY`, if you set one - a key you can hand to /v1
-   clients without giving them the full Manifold API.
-2. Otherwise `MANIFOLD_API_TOKEN`, the backend's own API token. Real mode
-   generates this on first start and writes it to `.env`, so a real
-   backend's proxy is protected by default.
+A session moves to another replica only when its own replica reports that
+it is saturated (requests waiting, or the KV cache nearly full) **and**
+another replica is known to be in better shape. Load comes from each
+server's `/metrics` page, read at most every 5 seconds. A replica whose
+metrics cannot be read is never assumed idle. If the chosen replica is
+unreachable (its server is down), or answers that it cannot take the
+request now, the next one is tried. A request that was sent and then timed
+out or lost its connection is not replayed elsewhere: it may have run.
 
-Clients set the active credential as their `api_key` (it is sent as
-`Authorization: Bearer <value>`).
+## What happened: `GET /gateway/metrics`
 
-**Migration note:** before the API token existed, a proxy with no
-`MANIFOLD_PROXY_KEY` was open. Since the token landed, a previously-open
-proxy now requires it: copy `MANIFOLD_API_TOKEN` from `.env` (the repo
-root in development; the app's data folder, e.g.
-`~/Library/Application Support/Manifold`, for the desktop app) into your
-client's `api_key`. Shells opened from the Hub page with a model attached
-get the right key injected automatically.
+One row per request: protocol, requested and resolved model, instance,
+caller, status, prompt, cached and completion tokens, time to first token,
+total time, tokens per second, tool calls and tool repairs. Plus totals
+per protocol and model, and each replica's last-read load with its age.
+Over MCP: `get_gateway_metrics`. `protocol` and `since` filter both the
+rows and the totals.
 
-The proxy is only open when NEITHER value is set, which happens in mock
-mode (`MANIFOLD_MOCK=1`) or if you empty `MANIFOLD_API_TOKEN` yourself.
+A failed request carries an `error_code` and a sentence in `error`. A
+model server's own error text is returned to the client that made the
+request and is not stored, because it can quote the request back. Viewers
+see `error_code` only.
+
+A `null` means "not measured", never zero. A request that was not streamed
+has no time to first token and no tokens per second. A server that reports
+no usage has no token counts. vLLM reports cached tokens only when started
+with `--enable-prompt-tokens-details`, and SGLang with
+`--enable-cache-report`; the bundled templates pass both.
 
 ## Notes and limits
 
-- **Cost is the instance, not the request.** Tokens are free to the proxy;
-  you pay for the GPU by the hour while the `vllm-serve` job runs. Terminate
-  the instance (or stop the job) when you're done. Using the model counts as
-  activity, so an instance won't be idle-terminated mid-conversation.
-- **Embeddings / legacy completions** (`/v1/embeddings`, `/v1/completions`)
-  aren't proxied yet — chat completions only. Add them the same way if a
-  workflow needs them.
-- **One turn, one instance.** The proxy doesn't load-balance across
-  instances; it routes to a single serving instance per request.
+- **Cost is the instance, not the request.** You pay for the GPU by the
+  hour while the serving job runs. Using a model counts as activity, so an
+  instance is not idle-terminated mid-conversation. Terminate it when you
+  are done.
+- **Errors** come back in the envelope of the protocol you spoke. A model
+  that is still loading is a `503` with `Retry-After`.
+- **Legacy completions** (`/v1/completions`) are not served.
+- **Embeddings** need a server that serves them. A vLLM chat server does
+  not; run an embedding model (`vllm serve <model> --runner pooling`) or
+  use a local engine.

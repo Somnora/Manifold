@@ -181,23 +181,29 @@ async def test_dispatch_timeout(mock_client_class):
 
 
 @pytest.mark.asyncio
-@patch("app.model_client.httpx.AsyncClient")
+@patch("app.connections.httpx.AsyncClient")
 async def test_dispatch_rides_managed_ssh_forward(mock_httpx):
     """An instance-served endpoint must reach the model through the managed
     connection's SSH local-port forward (RealModelClient), forwarding the
-    instance's REAL remote port and closing the listener afterwards - never a
-    raw socket off the backend host."""
+    instance's REAL remote port - never a raw socket off the backend host.
+    Since Phase 116 the forward is POOLED: the health probe and the
+    dispatch share one tunnel, and it closes with the connection."""
     mock_http = AsyncMock()
-    mock_httpx.return_value.__aenter__.return_value = mock_http
-    # Health probe: GET /v1/models over the forward.
-    get_resp = MagicMock(status_code=200)
-    get_resp.json.return_value = {"object": "list", "data": [{"id": "served-model"}]}
-    get_resp.raise_for_status = MagicMock()
-    mock_http.get.return_value = get_resp
-    # Dispatch: POST /v1/chat/completions over the forward.
-    post_resp = MagicMock(status_code=200)
-    post_resp.json.return_value = {"choices": [{"message": {"content": "hi"}}]}
-    mock_http.post.return_value = post_resp
+    mock_httpx.return_value = mock_http
+    calls = []
+
+    async def request(method, path, **kwargs):
+        calls.append((method, path, kwargs))
+        resp = MagicMock(status_code=200)
+        if method == "GET":      # health probe: GET /v1/models
+            resp.json.return_value = {"object": "list",
+                                      "data": [{"id": "served-model"}]}
+        else:                    # dispatch: POST /v1/chat/completions
+            resp.json.return_value = {
+                "choices": [{"message": {"content": "hi"}}]}
+        return resp
+
+    mock_http.request.side_effect = request
 
     conn = _FakeManagedConnection()
     engine.register_endpoint("served-model", connection=conn,
@@ -207,15 +213,20 @@ async def test_dispatch_rides_managed_ssh_forward(mock_httpx):
     result = await engine.dispatch("served-model", payload)
 
     assert result["choices"][0]["message"]["content"] == "hi"
-    # Every call rode the forward to the instance's real remote port (8000)...
-    assert conn._ssh.forwards, "dispatch must forward through the managed connection"
-    assert all(f == ("127.0.0.1", 0, "127.0.0.1", 8000)
-               for f in conn._ssh.forwards)
-    # ...and every ephemeral listener was closed afterwards (no leaks).
-    assert conn._ssh.listeners
+    assert [(m, p) for m, p, _ in calls] == [
+        ("GET", "/v1/models"), ("POST", "/v1/chat/completions")]
+    # ONE forward, to the instance's real remote port, served both calls...
+    assert conn._ssh.forwards == [("127.0.0.1", 0, "127.0.0.1", 8000)]
+    assert conn.tunnels.opened == 1 and conn.tunnels.reused == 1
+    # ...its HTTP client points at the local end of the tunnel...
+    assert mock_httpx.call_args.kwargs["base_url"] == "http://127.0.0.1:50000"
+    # ...and the listener closes with the connection (no leaks).
+    assert not conn._ssh.listeners[0].closed
+    await conn.tunnels.aclose()
     assert all(listener.closed for listener in conn._ssh.listeners)
+    mock_http.aclose.assert_awaited()
     # The served model name (not the "local" placeholder) went on the wire.
-    assert mock_http.post.call_args.kwargs["json"]["model"] == "served-model"
+    assert calls[1][2]["json"]["model"] == "served-model"
 
 
 @pytest.mark.asyncio

@@ -34,7 +34,8 @@ from typing import AsyncIterator
 import httpx
 
 from .config import DATA_ROOT, Settings
-from .model_client import ModelClientError
+from .model_client import (ModelClientError, never_reached, sse_events,
+                           sse_lines)
 
 logger = logging.getLogger("manifold.brains")
 
@@ -94,23 +95,69 @@ class ExternalBrainClient:
             self._headers["Authorization"] = f"Bearer {api_key}"
         self._timeout = timeout
 
-    async def chat_completion(self, port: int, payload: dict) -> dict:
+    def _refused(self, status: int, body: str) -> ModelClientError:
+        return ModelClientError(
+            f"brain at {self.base_url} answered {status}: {body[:200]}",
+            status=status, body=body)
+
+    def _unreachable(self, exc: Exception) -> ModelClientError:
+        return ModelClientError(
+            f"brain unreachable at {self.base_url}: "
+            f"{type(exc).__name__}: {exc}".rstrip(": "),
+            unreachable=never_reached(exc))
+
+    async def _post_json(self, path: str, payload: dict) -> dict:
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 resp = await client.post(
-                    f"{self.base_url}/chat/completions",
+                    f"{self.base_url}{path}",
                     json=payload, headers=self._headers,
                 )
         except httpx.HTTPError as exc:
-            raise ModelClientError(f"brain unreachable at {self.base_url}: {exc}")
+            raise self._unreachable(exc)
         if resp.status_code != 200:
+            raise self._refused(resp.status_code, resp.text)
+        try:
+            body = resp.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
             raise ModelClientError(
-                f"brain at {self.base_url} answered {resp.status_code}: "
-                f"{resp.text[:200]}")
-        return resp.json()
+                f"brain at {self.base_url} did not answer with a JSON "
+                f"object", status=resp.status_code, body=resp.text)
+        return body
+
+    async def chat_completion(self, port: int, payload: dict) -> dict:
+        return await self._post_json("/chat/completions", payload)
+
+    async def embeddings(self, port: int, payload: dict) -> dict:
+        """POST <base>/embeddings (Ollama and LM Studio both serve it)."""
+        return await self._post_json("/embeddings", payload)
+
+    async def model_info(self, port: int) -> dict:
+        """GET <base>/models: what this server answers to."""
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(f"{self.base_url}/models",
+                                        headers=self._headers)
+        except httpx.HTTPError as exc:
+            raise self._unreachable(exc)
+        if resp.status_code != 200:
+            raise self._refused(resp.status_code, resp.text)
+        try:
+            body = resp.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            raise ModelClientError(
+                f"brain at {self.base_url} did not answer /models with a "
+                f"JSON object", status=resp.status_code, body=resp.text)
+        return body
 
     async def chat_stream(self, port: int,
                           payload: dict) -> AsyncIterator[str]:
+        """Whole SSE events, each ending in a blank line: the same contract
+        as ModelClient.chat_stream."""
         payload = {**payload, "stream": True}
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
@@ -120,14 +167,11 @@ class ExternalBrainClient:
                 ) as resp:
                     if resp.status_code != 200:
                         body = (await resp.aread()).decode(errors="replace")
-                        raise ModelClientError(
-                            f"brain at {self.base_url} answered "
-                            f"{resp.status_code}: {body[:200]}")
-                    async for line in resp.aiter_lines():
-                        if line:
-                            yield line + "\n\n"
+                        raise self._refused(resp.status_code, body)
+                    async for event in sse_events(sse_lines(resp)):
+                        yield event
         except httpx.HTTPError as exc:
-            raise ModelClientError(f"brain unreachable at {self.base_url}: {exc}")
+            raise self._unreachable(exc)
 
 
 # Frontier CLIs usable as brains. Each entry: how to invoke non-interactive
@@ -255,7 +299,7 @@ class BrainRegistry:
         self._http_get = http_get or self._probe_models
         # Injectable executable lookup for tests.
         self._which = which or which_with_fallback
-        self._local_cache: tuple[float, list[BrainInfo]] | None = None
+        self._local_cache: tuple[float, list] | None = None
 
     # -- discovery ------------------------------------------------------------------
 
@@ -315,22 +359,35 @@ class BrainRegistry:
             ))
         return out
 
-    async def _local_brains(self) -> list[BrainInfo]:
+    PICKER_MODELS_PER_ENDPOINT = 8      # keep the picker sane
+
+    async def _all_local_brains(self) -> list[tuple[str, BrainInfo]]:
+        """(endpoint name, brain) for EVERY model a local engine lists."""
         now = asyncio.get_event_loop().time()
         if self._local_cache and now - self._local_cache[0] < DETECT_CACHE_SECONDS:
             return self._local_cache[1]
-        out: list[BrainInfo] = []
+        out: list[tuple[str, BrainInfo]] = []
         for ep in self.settings.hub.local_endpoints:
             models = await self._http_get(f"{ep.base_url}/models")
             if models is None:
                 continue
-            for model in models[:8]:     # keep the picker sane
-                out.append(BrainInfo(
+            for model in models:
+                out.append((ep.name, BrainInfo(
                     ref=f"local:{ep.name}/{model}", kind="local",
                     label=f"{model} ({ep.name}, this machine)",
                     model=model, detail=ep.base_url,
-                ))
+                )))
         self._local_cache = (now, out)
+        return out
+
+    async def _local_brains(self) -> list[BrainInfo]:
+        """What the brain picker offers: the first few models per engine."""
+        shown: dict[str, int] = {}
+        out = []
+        for endpoint, brain in await self._all_local_brains():
+            shown[endpoint] = shown.get(endpoint, 0) + 1
+            if shown[endpoint] <= self.PICKER_MODELS_PER_ENDPOINT:
+                out.append(brain)
         return out
 
     def _cli_brains(self) -> list[BrainInfo]:
@@ -361,6 +418,17 @@ class BrainRegistry:
                 detail=f"key from {brain.api_key_env}",
             ))
         return out
+
+    async def local_brains(self) -> list[BrainInfo]:
+        """EVERY model the local engines are serving right now (Ollama, LM
+        Studio ...), from the same short-lived probe cache the picker
+        uses. The picker shows only the first few per engine; the /v1
+        gateway routes to any of them."""
+        return [brain for _, brain in await self._all_local_brains()]
+
+    def api_brains(self) -> list[BrainInfo]:
+        """The frontier APIs whose key is configured."""
+        return self._api_brains()
 
     async def list_brains(self) -> list[BrainInfo]:
         return (await self._instance_brains()

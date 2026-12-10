@@ -31,11 +31,14 @@ class SubagentEndpoint:
     (Ollama / LM Studio), which is correctly reached over plain loopback.
 
     `key` is the stable identity used for dedup and deregistration.
+    `engine` is the runtime-LoRA dialect the server speaks ("vllm" or
+    "sglang") when the registrant knows it; None means "find out by asking".
     """
     key: str
     connection: Any = None
     remote_port: Optional[int] = None
     url: Optional[str] = None
+    engine: Optional[str] = None
 
     @property
     def is_local(self) -> bool:
@@ -57,14 +60,17 @@ class LocalSubagentEngine:
         self.endpoints: Dict[str, List[SubagentEndpoint]] = {}
         self.queue = asyncio.Queue()
         self.adapters: Dict[str, str] = {}          # model -> lora_name
-        self.loaded_adapters = set()                # (url, lora_name) pairs
+        self.adapter_paths: Dict[str, str] = {}     # lora_name -> path
+        # (endpoint key, lora_name) pairs known to be loaded on that server.
+        self.loaded_adapters = set()
 
     # -- registry ------------------------------------------------------------
 
     def register_endpoint(self, model: str, connection: Any = None,
                           remote_port: Optional[int] = None,
                           url: Optional[str] = None,
-                          key: Optional[str] = None) -> None:
+                          key: Optional[str] = None,
+                          engine: Optional[str] = None) -> None:
         """Advertise a model endpoint. Pass a ManagedConnection + remote_port
         for an instance-served model (reached over the SSH forward), or a url
         for a local brain. `key` is the stable identity used to deregister
@@ -75,7 +81,8 @@ class LocalSubagentEngine:
         if any(e.key == key for e in endpoints):
             return
         endpoints.append(SubagentEndpoint(
-            key=key, connection=connection, remote_port=remote_port, url=url))
+            key=key, connection=connection, remote_port=remote_port, url=url,
+            engine=engine))
         logger.info(f"Registered subagent endpoint {model} ({key})")
 
     def deregister_endpoint(self, model: str, key: str) -> None:
@@ -88,6 +95,10 @@ class LocalSubagentEngine:
         remaining = [e for e in endpoints if e.key != key]
         if len(remaining) == len(endpoints):
             return
+        # What was loaded on that server says nothing about the next one
+        # to answer on the same key.
+        self.loaded_adapters = {pair for pair in self.loaded_adapters
+                                if pair[0] != key}
         if remaining:
             self.endpoints[model] = remaining
         else:
@@ -168,29 +179,133 @@ class LocalSubagentEngine:
 
     # -- adapters ------------------------------------------------------------
 
-    async def ensure_adapter_loaded(self, url: str, lora_name: str):
-        cache_key = (url, lora_name)
-        if cache_key in self.loaded_adapters:
-            return
-        # Manage dynamic adapter loading on vLLM / SGLang (local url path).
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(
-                    f"{url.rstrip('/')}/v1/lora/adapters/load",
-                    json={"lora_name": lora_name, "lora_path": lora_name}
-                )
-                if resp.status_code < 400:
-                    self.loaded_adapters.add(cache_key)
-                    logger.info(f"Dynamically loaded adapter {lora_name} at {url}")
-                else:
-                    logger.warning(f"Failed to dynamically load {lora_name}: {resp.status_code}")
-        except Exception as e:
-            logger.warning(f"Dynamic adapter loading unsupported or errored: {e}")
+    async def _served_ids(self, endpoint: SubagentEndpoint) -> List[str]:
+        """Every model id the endpoint's server answers to right now. As a
+        side effect, an endpoint registered without an engine learns it
+        from the server's own listing (vLLM and SGLang both sign theirs),
+        because the two name adapters differently in a request."""
+        from .model_client import engine_hint
+        if endpoint.is_local:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.get(
+                    f"{endpoint.url.rstrip('/')}/v1/models")
+                resp.raise_for_status()
+                body = resp.json()
+        else:
+            from .model_client import RealModelClient
+            body = await RealModelClient(endpoint.connection).model_info(
+                endpoint.remote_port)
+        if endpoint.engine is None:
+            endpoint.engine = engine_hint(body)
+        data = body.get("data") if isinstance(body, dict) else None
+        return [m["id"] for m in data or []
+                if isinstance(m, dict) and isinstance(m.get("id"), str)]
 
-    def set_lora_adapter(self, model: str, adapter_name: str):
-        """Multi-LoRA adapter selection."""
+    async def _load_adapter(self, endpoint: SubagentEndpoint, engine: str,
+                            name: str, path: str) -> None:
+        """One load attempt in one engine's dialect. Raises on refusal."""
+        if not endpoint.is_local:
+            from .model_client import RealModelClient
+            await RealModelClient(endpoint.connection).load_lora_adapter(
+                endpoint.remote_port, name, path, engine=engine)
+            return
+        from .model_client import ModelClientError, SGLANG_ADMIN_KEY
+        base = endpoint.url.rstrip("/")
+        body = {"lora_name": name, "lora_path": path}
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            if engine == "sglang":
+                resp = await client.post(
+                    f"{base}/load_lora_adapter", json=body,
+                    headers={"Authorization": f"Bearer {SGLANG_ADMIN_KEY}"})
+            else:
+                resp = await client.post(f"{base}/v1/load_lora_adapter",
+                                         json=body)
+        if resp.status_code >= 400:
+            raise ModelClientError(
+                f"model returned {resp.status_code}: {resp.text[:300]}",
+                status=resp.status_code, body=resp.text)
+
+    async def ensure_adapter_loaded(self, endpoint: SubagentEndpoint,
+                                    lora_name: str,
+                                    lora_path: Optional[str] = None) -> bool:
+        """Make sure `lora_name` is loaded on the endpoint's server; True
+        when it is (already, or after loading it here).
+
+        Works the same over a managed SSH forward (instance-served) and
+        plain loopback (a local server). The server's own model list is
+        asked first: an adapter started with the server, or loaded through
+        POST /instances/{id}/loras/load, is already there. Loading needs a
+        real path. The name is never passed off as one, and the path must
+        be inside the adapter jail (loras.confine_lora_path). vLLM's
+        endpoint is tried first, then SGLang's, unless the endpoint says
+        which engine it is.
+
+        False is not an error here: the request goes on with the adapter's
+        name, and the model server's own "no such model" is the truthful
+        answer when the adapter really is missing.
+        """
+        from .loras import LoraError, confine_lora_path, validate_lora_name
+        from .model_client import ModelClientError
+        cache_key = (endpoint.key, lora_name)
+        if cache_key in self.loaded_adapters:
+            return True
+        try:
+            validate_lora_name(lora_name)
+        except LoraError as exc:
+            logger.warning(f"Not loading adapter {lora_name!r}: {exc}")
+            return False
+        try:
+            if lora_name in await self._served_ids(endpoint):
+                self.loaded_adapters.add(cache_key)
+                return True
+        except Exception as exc:
+            logger.warning(f"Could not list models on {endpoint.describe()} "
+                           f"before loading {lora_name}: {exc}")
+        path = lora_path or self.adapter_paths.get(lora_name)
+        if not path:
+            logger.warning(
+                f"Adapter {lora_name} is not loaded on {endpoint.describe()} "
+                f"and no path is known for it; not loading")
+            return False
+        try:
+            path = confine_lora_path(path)
+        except LoraError as exc:
+            logger.warning(f"Not loading adapter {lora_name}: {exc}")
+            return False
+        engines = [endpoint.engine] if endpoint.engine else ["vllm", "sglang"]
+        for engine_name in engines:
+            try:
+                await self._load_adapter(endpoint, engine_name, lora_name, path)
+            except ModelClientError as exc:
+                if exc.status in (404, 405) and engine_name != engines[-1]:
+                    continue        # not this engine's endpoint: try the next
+                logger.warning(f"Loading adapter {lora_name} on "
+                               f"{endpoint.describe()} failed: {exc}")
+                return False
+            except Exception as exc:
+                logger.warning(f"Loading adapter {lora_name} on "
+                               f"{endpoint.describe()} failed: {exc}")
+                return False
+            self.loaded_adapters.add(cache_key)
+            if endpoint.engine is None:
+                endpoint.engine = engine_name    # the dialect that answered
+            logger.info(f"Loaded adapter {lora_name} on "
+                        f"{endpoint.describe()} ({engine_name})")
+            return True
+        return False
+
+    def set_lora_adapter(self, model: str, adapter_name: str,
+                         adapter_path: Optional[str] = None):
+        """Multi-LoRA adapter selection: requests for `model` go to
+        `adapter_name`. adapter_path (inside /data/outputs/ or
+        /data/models/ on the serving box) lets the engine load it on
+        demand; without one the adapter must already be loaded."""
+        from .loras import confine_lora_path, validate_lora_name
         if not adapter_name or not isinstance(adapter_name, str):
             raise ValueError("Invalid LoRA adapter parameter.")
+        validate_lora_name(adapter_name)
+        if adapter_path is not None:
+            self.adapter_paths[adapter_name] = confine_lora_path(adapter_path)
         self.adapters[model] = adapter_name
 
     # -- request formatting --------------------------------------------------
@@ -217,22 +332,33 @@ class LocalSubagentEngine:
     # -- dispatch ------------------------------------------------------------
 
     def _effective_payload(self, model: str, payload: dict,
-                           lora_name: Optional[str]) -> tuple[dict, Optional[str]]:
+                           lora_name: Optional[str],
+                           engine: Optional[str] = None
+                           ) -> tuple[dict, Optional[str]]:
         """Copy the payload with the real served-model name (or LoRA adapter)
         in its `model` field, and report which adapter (if any) is in play.
-        format_tool_call leaves a placeholder "local" there."""
+        format_tool_call leaves a placeholder "local" there. The adapter is
+        named the way the endpoint's engine expects (loras.upstream_model_name)."""
+        from .loras import upstream_model_name
         adapter = lora_name or self.adapters.get(model)
-        return {**payload, "model": adapter or model}, adapter
+        if not adapter:
+            return {**payload, "model": model}, None
+        return {**payload,
+                "model": upstream_model_name(engine, model, adapter)}, adapter
 
     async def dispatch(self, model: str, payload: dict,
                        lora_name: Optional[str] = None) -> dict:
         endpoint = await self.get_healthy_endpoint(model)
         if endpoint is None:
             raise NoHealthyEndpoint(f"No healthy endpoint for {model}")
-        body, adapter = self._effective_payload(model, payload, lora_name)
+        adapter = lora_name or self.adapters.get(model)
+        if adapter:
+            # First, so the endpoint's engine is known before the adapter
+            # is named in the request (SGLang wants "<base>:<adapter>").
+            await self.ensure_adapter_loaded(endpoint, adapter)
+        body, adapter = self._effective_payload(model, payload, lora_name,
+                                                endpoint.engine)
         if endpoint.is_local:
-            if adapter:
-                await self.ensure_adapter_loaded(endpoint.url, adapter)
             return await self._dispatch_local(endpoint, body)
         return await self._dispatch_over_connection(endpoint, body)
 
@@ -257,9 +383,9 @@ class LocalSubagentEngine:
 
     async def _dispatch_over_connection(self, endpoint: SubagentEndpoint,
                                         body: dict) -> dict:
-        # RealModelClient forwards the instance's loopback port to an ephemeral
-        # local port, POSTs over it, and closes the listener - the same pattern
-        # the chat panel uses. Nothing new listens off-loopback on the box.
+        # RealModelClient rides the managed connection's pooled tunnel to the
+        # instance's loopback port - the same path the chat panel and the /v1
+        # gateway use. Nothing new listens off-loopback on the box.
         from .model_client import ModelClientError, RealModelClient
         try:
             return await RealModelClient(endpoint.connection).chat_completion(
@@ -272,12 +398,16 @@ class LocalSubagentEngine:
         endpoint = await self.get_healthy_endpoint(model)
         if endpoint is None:
             raise NoHealthyEndpoint(f"No healthy endpoint for {model}")
-        body, adapter = self._effective_payload(model, payload, lora_name)
+        adapter = lora_name or self.adapters.get(model)
+        if adapter:
+            # First, so the endpoint's engine is known before the adapter
+            # is named in the request (SGLang wants "<base>:<adapter>").
+            await self.ensure_adapter_loaded(endpoint, adapter)
+        body, adapter = self._effective_payload(model, payload, lora_name,
+                                                endpoint.engine)
         if endpoint.is_local:
-            if adapter:
-                await self.ensure_adapter_loaded(endpoint.url, adapter)
-            async for line in self._stream_local(endpoint, body):
-                yield line
+            async for event in self._stream_local(endpoint, body):
+                yield event
             return
         from .model_client import ModelClientError, RealModelClient
         try:
@@ -289,6 +419,7 @@ class LocalSubagentEngine:
 
     async def _stream_local(self, endpoint: SubagentEndpoint,
                             body: dict) -> AsyncIterator[str]:
+        from .model_client import sse_events, sse_lines
         async with httpx.AsyncClient(timeout=30.0) as client:
             async with client.stream(
                 "POST", f"{endpoint.url.rstrip('/')}/v1/chat/completions",
@@ -298,9 +429,10 @@ class LocalSubagentEngine:
                     raw = (await resp.aread()).decode(errors="replace")
                     raise SubagentDispatchError(
                         f"Subagent stream failed with {resp.status_code}: {raw}")
-                async for line in resp.aiter_lines():
-                    if line:
-                        yield line + "\n"
+                # Whole SSE events, each ending in a blank line: the same
+                # contract as ModelClient.chat_stream.
+                async for event in sse_events(sse_lines(resp)):
+                    yield event
 
 
 # Global instance for shared use

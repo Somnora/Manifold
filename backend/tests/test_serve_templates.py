@@ -253,3 +253,36 @@ def test_deepspeed_cluster_rendered_argv_trains(templates):
     assert args[0] == "torchrun"
     assert "--nnodes=1" in args and "--nproc_per_node=2" in args
     assert args[-1] == "/data/cfg.yaml"
+
+
+# -- Phase 116: what the /v1 gateway needs each server to expose -----------------
+
+
+def test_serve_templates_expose_what_the_gateway_reads(templates):
+    """Replica balancing reads each server's /metrics, and the request log
+    reports cached prompt tokens only when the server reports them. vLLM
+    serves /metrics always but needs a flag for the cache detail; SGLang
+    needs a flag for both; llama.cpp needs one for /metrics."""
+    vllm = run_bootstrap(templates["vllm-serve"], ordered_values(
+        templates["vllm-serve"], vllm_args()))["args"]
+    assert "--enable-prompt-tokens-details" in vllm
+    sglang = run_bootstrap(templates["sglang-serve"], ordered_values(
+        templates["sglang-serve"],
+        {"model_id": "meta-llama/Llama-3.1-8B-Instruct"}))["args"]
+    assert "--enable-metrics" in sglang and "--enable-cache-report" in sglang
+    assert "--metrics" in templates["llamacpp-serve"].command
+
+
+def test_sglang_lora_server_takes_the_loopback_admin_key(templates):
+    """SGLang 1.0 serves its LoRA endpoints only to a caller holding the
+    server's admin key. The template and the client must agree on it, and
+    it is passed only when LoRA is on."""
+    from app.model_client import SGLANG_ADMIN_KEY
+    t = templates["sglang-serve"]
+    plain = run_bootstrap(t, ordered_values(
+        t, {"model_id": "meta-llama/Llama-3.1-8B-Instruct"}))["args"]
+    assert "--admin-api-key" not in plain
+    lora = run_bootstrap(t, ordered_values(
+        t, {"model_id": "meta-llama/Llama-3.1-8B-Instruct",
+            "enable_lora": True, "max_lora_rank": 16}))["args"]
+    assert lora[lora.index("--admin-api-key") + 1] == SGLANG_ADMIN_KEY

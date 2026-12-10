@@ -259,6 +259,34 @@ class StorageSettings:
 
 
 @dataclass(frozen=True)
+class GatewaySettings:
+    """Tunables for the /v1 gateway (Phase 116). See gateway_router.py."""
+    # How long one read of a replica's /metrics page is trusted.
+    metrics_ttl_seconds: float = 5.0
+    # A metrics page slower than this counts as unread (unknown, not idle).
+    metrics_timeout_seconds: float = 1.5
+    # A replica with this many requests WAITING sheds new sessions to a
+    # replica known to be in better shape.
+    shed_waiting: float = 2.0
+    # ... or with its KV cache this full (a fraction, 0-1).
+    shed_kv_usage: float = 0.90
+    # /v1/responses: how long a conversation is kept for
+    # previous_response_id, and the largest one that is kept at all.
+    response_ttl_hours: float = 24.0
+    response_max_bytes: int = 2_000_000
+    # ... and the most the whole store may hold; the oldest go first.
+    response_store_max_bytes: int = 200_000_000
+    # Seconds a stream may go without sending the client anything before
+    # it gets a keep-alive.
+    ping_seconds: float = 10.0
+    # How long a request waits for a model server's readiness probe before
+    # going on with what was last known about it.
+    readiness_wait_seconds: float = 2.0
+    # Rows kept in the proxy_requests table (newest win).
+    request_log_keep: int = 20_000
+
+
+@dataclass(frozen=True)
 class TelemetrySettings:
     # How often the dispatcher records a GPU telemetry sample per connected
     # instance. Backs the post-run utilization verdict; advisory only.
@@ -356,6 +384,7 @@ class Settings:
     autopilot: AutopilotSettings = field(default_factory=AutopilotSettings)
     hub: HubSettings = field(default_factory=HubSettings)
     telemetry: TelemetrySettings = field(default_factory=TelemetrySettings)
+    gateway: GatewaySettings = field(default_factory=GatewaySettings)
     storage: StorageSettings = field(default_factory=StorageSettings)
     diagnostics: DiagnosticsSettings = field(
         default_factory=DiagnosticsSettings)
@@ -466,6 +495,7 @@ def load_settings(
     autopilot = raw.get("autopilot", {})
     hub = raw.get("hub", {})
     telemetry = raw.get("telemetry", {})
+    gateway = raw.get("gateway") or {}
     diagnostics = raw.get("diagnostics", {})
     server = raw.get("server", {})
     idle_spend = raw.get("idle_spend", {})
@@ -561,6 +591,26 @@ def load_settings(
             local_terminal=bool(hub.get("local_terminal", True)),
             terminal_grace_seconds=float(
                 hub.get("terminal_grace_seconds", 28800)),
+        ),
+        gateway=GatewaySettings(
+            metrics_ttl_seconds=float(gateway.get("metrics_ttl_seconds", 5)),
+            metrics_timeout_seconds=float(
+                gateway.get("metrics_timeout_seconds", 1.5)),
+            shed_waiting=float(gateway.get("shed_waiting", 2)),
+            shed_kv_usage=float(gateway.get("shed_kv_usage", 0.90)),
+            # 0 or less: conversations are not kept (store reads false).
+            response_ttl_hours=float(gateway.get("response_ttl_hours", 24)),
+            response_max_bytes=int(
+                gateway.get("response_max_bytes", 2_000_000)),
+            response_store_max_bytes=int(
+                gateway.get("response_store_max_bytes", 200_000_000)),
+            ping_seconds=float(gateway.get("ping_seconds", 10)),
+            readiness_wait_seconds=float(
+                gateway.get("readiness_wait_seconds", 2)),
+            # At least 100: the log is how a failed request is diagnosed,
+            # and "0" must not come to mean "keep everything forever".
+            request_log_keep=max(
+                100, int(gateway.get("request_log_keep", 20_000))),
         ),
         telemetry=TelemetrySettings(
             sample_seconds=float(telemetry.get("sample_seconds", 30)),

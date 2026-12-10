@@ -388,3 +388,23 @@ async def test_model_compiler_tools_go_through_http(mcp_wired):
     status = await mcp_server.get_model_status("i-nothing-here",
                                                note="phase 115 test")
     assert status.get("serving") is False
+
+
+@pytest.mark.asyncio
+async def test_gateway_tools_go_through_http(mcp_wired):
+    """Phase 116: LoRA loading and the gateway's request log are thin HTTP
+    calls. The path jail is the BACKEND's refusal, relayed verbatim."""
+    refused = await mcp_server.load_lora_adapter(
+        "i-nothing-here", "coder", "/data/outputs/coder",
+        note="phase 116 test")
+    assert "error" in refused                         # no such instance
+    metrics = await mcp_server.get_gateway_metrics(note="phase 116 test")
+    assert "error" not in metrics, metrics
+    assert set(metrics) == {"requests", "summary", "replicas"}
+    assert metrics["requests"] == []
+    bad = await mcp_server.get_gateway_metrics(protocol="smoke",
+                                               note="phase 116 test")
+    assert "error" in bad
+    gone = await mcp_server.unload_lora_adapter(
+        "i-nothing-here", "coder", note="phase 116 test")
+    assert "error" in gone

@@ -39,7 +39,7 @@ from .connections import ConnectionState, ManagedConnection
 from .db import LIVE_LAUNCH_STATUSES, Database, utcnow
 from .image_checker import ImageChecker
 from .lambda_api import LambdaClient
-from .model_client import ModelClientError
+from .model_client import ModelClientError, engine_hint, served_models
 from .orchestrator import LaunchRejected, Orchestrator, TerminationBlocked
 from . import serving
 from .subagent_engine import engine as subagent_engine
@@ -1520,7 +1520,14 @@ class Dispatcher:
                     result = {"ready": False, "error": str(exc)}
                 except Exception as exc:   # never let a probe raise into a caller
                     result = {"ready": False, "error": str(exc)}
-            entry = {**result, "checked_at": now, "info": info}
+            # Every name the server answers to (base models AND LoRA
+            # adapters), from its own listing: the /v1 gateway routes by
+            # these (Phase 116). None when the listing was not readable.
+            served = served_models(info) if result["ready"] else None
+            entry = {**result, "checked_at": now, "info": info,
+                     "served": served, "engine": engine_hint(info),
+                     "served_ids": [model for model, _ in served]
+                     if served is not None else None}
             self._readiness[task_id] = entry
         if not entry["ready"]:
             # A server that stopped answering is re-verified when it comes
@@ -1538,8 +1545,28 @@ class Dispatcher:
     AGENT_PROBE_TIMEOUT = 60.0
     AGENT_PROBE_MAX_TOKENS = 64
 
+    def served_models(self, task_id: str) -> list[tuple[str, str | None]] | None:
+        """(served id, parent) pairs from the last readiness probe of this
+        task's server, or None when it is not known (never probed, not
+        ready, or its listing was unreadable)."""
+        entry = self._readiness.get(task_id)
+        return entry.get("served") if entry else None
+
+    def served_engine(self, task_id: str) -> str | None:
+        """"vllm" / "sglang" when the server's own model list says which
+        engine it is, else None."""
+        entry = self._readiness.get(task_id)
+        return entry.get("engine") if entry else None
+
+    def invalidate_readiness(self, task_id: str) -> None:
+        """Forget the cached probe, so the next caller asks the server
+        again. Used when the set of served names just changed (a LoRA
+        adapter was loaded or unloaded)."""
+        self._readiness.pop(task_id, None)
+
     def _readiness_view(self, task_id: str, entry: dict) -> dict:
-        view = {"ready": entry["ready"], "error": entry["error"]}
+        view = {"ready": entry["ready"], "error": entry["error"],
+                "served_ids": entry.get("served_ids")}
         probe = self._agent_probe.get(task_id)
         if entry["ready"] and probe is not None:
             view.update({k: probe[k] for k in AGENT_PROBE_FIELDS})

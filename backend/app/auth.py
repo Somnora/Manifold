@@ -194,6 +194,11 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/principals"): "viewer",
     ("GET", "/policy"): "viewer",
     ("GET", "/v1/models"): "viewer",
+    # The /v1 gateway (Phase 116). Counting tokens reads nothing a viewer
+    # cannot already see and spends no GPU time worth guarding.
+    ("POST", "/v1/messages/count_tokens"): "viewer",
+    ("GET", "/gateway/metrics"): "viewer",
+    ("GET", "/gateway/aliases"): "viewer",
     # -- work ------------------------------------------------------------
     ("POST", "/instances"): "operator",
     ("POST", "/instances/{instance_id}/idle-timeout"): "operator",
@@ -274,7 +279,17 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("DELETE", "/volumes/{name}"): "operator",
     ("DELETE", "/storage/files/{key:path}"): "operator",
     ("POST", "/v1/chat/completions"): "operator",
+    # Every protocol that makes a model generate drives a paid GPU.
+    ("POST", "/v1/messages"): "operator",
+    ("POST", "/v1/responses"): "operator",
+    ("POST", "/v1/embeddings"): "operator",
+    # Loading an adapter changes what a running server answers to.
+    ("POST", "/instances/{instance_id}/loras/load"): "operator",
+    ("POST", "/instances/{instance_id}/loras/unload"): "operator",
     # -- govern ----------------------------------------------------------
+    # Aliases decide where requests go, including whether a paid frontier
+    # API may ever answer one (allow_paid): that is governing.
+    ("PUT", "/gateway/aliases"): "admin",
     ("POST", "/settings/lambda-key"): "admin",
     ("POST", "/settings/gcp-config"): "admin",
     ("POST", "/settings/s3-keys"): "admin",

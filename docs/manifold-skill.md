@@ -208,9 +208,18 @@ tool calling did NOT work - fix the parser, do not ship the agent.
    parameter to mistral or llama3_json for those families).
 3. `get_job_status` until running, then poll readiness: the model needs
    minutes to download and load after the container starts.
-4. Talk to it at http://localhost:8000/v1 (OpenAI-compatible proxy on the
-   user's machine, riding the managed SSH tunnel). Never expose a port on
-   the instance itself; nothing on an instance may listen non-loopback.
+4. Talk to it at http://localhost:8000/v1 (the gateway on the user's
+   machine, riding the managed SSH tunnel). It speaks OpenAI Chat
+   (`/v1/chat/completions`), Anthropic Messages (`/v1/messages`), OpenAI
+   Responses (`/v1/responses`) and embeddings, so Claude Code, Codex and
+   OpenAI clients all work against it; see docs/openai-proxy.md. Never
+   expose a port on the instance itself; nothing on an instance may
+   listen non-loopback. `get_gateway_metrics` shows what was served; a
+   null field there means "not measured", never zero.
+   A fine-tuned adapter does not need its own server: on a server started
+   with enable_lora, `load_lora_adapter(instance_id, lora_name,
+   lora_path)` (path inside /data/outputs/ or /data/models/) makes it a
+   model name of its own, and requests naming it run on the adapter.
 5. If no template can express your serve command, start the server by
    hand (loopback only) and `register_endpoint(instance_id, port,
    model_id)`. It becomes a first-class citizen: proxied, listed, and its

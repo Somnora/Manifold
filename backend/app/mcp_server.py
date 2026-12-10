@@ -969,6 +969,65 @@ async def get_model_status(instance_id: str, model_id: str = "",
 
 
 @mcp.tool()
+async def load_lora_adapter(instance_id: str, lora_name: str, lora_path: str,
+                            port: int | None = None, note: str = "") -> dict:
+    """Load a LoRA adapter on a RUNNING vllm-serve or sglang-serve server,
+    without restarting it.
+
+    lora_path is a path ON THE INSTANCE and must be inside /data/outputs/
+    (where axolotl-finetune writes adapters) or /data/models/. Once loaded
+    the adapter is a model name of its own: send requests to the /v1
+    gateway with `model` set to lora_name and they run on the adapter,
+    while the base model keeps answering to its own name. The server must
+    have been started with enable_lora set. `port` picks the server when
+    the instance runs more than one."""
+    body: dict = {"lora_name": lora_name, "lora_path": lora_path}
+    if port is not None:
+        body["port"] = port
+    return await _call(
+        "load_lora_adapter", "POST", f"/instances/{instance_id}/loras/load",
+        note=note, args={"instance_id": instance_id, **body}, body=body,
+    )
+
+
+@mcp.tool()
+async def unload_lora_adapter(instance_id: str, lora_name: str,
+                              port: int | None = None,
+                              note: str = "") -> dict:
+    """Unload a LoRA adapter from a running model server by name. The base
+    model and other adapters are untouched."""
+    body: dict = {"lora_name": lora_name}
+    if port is not None:
+        body["port"] = port
+    return await _call(
+        "unload_lora_adapter", "POST",
+        f"/instances/{instance_id}/loras/unload",
+        note=note, args={"instance_id": instance_id, **body}, body=body,
+    )
+
+
+@mcp.tool()
+async def get_gateway_metrics(limit: int = 50, protocol: str = "",
+                              note: str = "") -> dict:
+    """What the /v1 gateway has served: the newest requests (protocol,
+    requested and resolved model, instance, status, token counts, time to
+    first token, tokens per second, tool calls and repairs), totals per
+    protocol and model, and each replica's last-read load.
+
+    A null field means "not measured", never zero: a request that was not
+    streamed has no ttft_ms or tokens_per_sec, and a server that reported
+    no usage has no token counts. `protocol` filters to one of openai_chat,
+    anthropic_messages, openai_responses, embeddings."""
+    params: dict = {"limit": limit}
+    if protocol:
+        params["protocol"] = protocol
+    return await _call(
+        "get_gateway_metrics", "GET", "/gateway/metrics", note=note,
+        args=params, params=params,
+    )
+
+
+@mcp.tool()
 async def list_run_capsules(limit: int = 100, note: str = "") -> dict:
     """List durable execution records, including capsules whose mutable job
     history has been cleared. Each entry includes lineage, frozen

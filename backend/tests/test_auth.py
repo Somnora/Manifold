@@ -75,10 +75,11 @@ def test_token_comparison_is_constant_time():
     constant-time comparison from ==, and this is the one property that
     silently degrades if someone 'simplifies' the helper."""
     import app.auth as auth_mod
-    import app.main as main_mod
+    import app.gateway_api as gateway_mod
     assert "compare_digest" in inspect.getsource(auth_mod.token_matches)
-    # Both the middleware and the /v1 proxy route through the helper.
-    assert "token_matches" in inspect.getsource(main_mod)
+    # Both the middleware and the /v1 gateway route through the helper
+    # (the gateway's routes moved to gateway_api.py in Phase 116).
+    assert "token_matches" in inspect.getsource(gateway_mod.authenticate)
 
 
 # -- websockets ----------------------------------------------------------------------

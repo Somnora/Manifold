@@ -289,6 +289,8 @@ its logs are the next place to look.
 | `run_command(instance_id, command, timeout=45)` | ONE shell command, capped at 50s, audited with its exit code |
 | `run_detached(instance_id, command, purpose)` / `detached_status(id, handle)` | Long work that outlives the call (and backend restarts); a running detached pid counts as activity, so the box protects itself from the idle sweep |
 | `register_endpoint(instance_id, port, model_id)` / `deregister_endpoint(...)` | Adopt a hand-started model server into the OpenAI proxy: routed, listed, and its traffic counts as activity |
+| `load_lora_adapter(instance_id, lora_name, lora_path)` / `unload_lora_adapter(instance_id, lora_name)` | Load a LoRA adapter on a running vllm-serve or sglang-serve server (path inside `/data/outputs/` or `/data/models/`); the adapter is then a model name of its own at the `/v1` gateway |
+| `get_gateway_metrics(limit, protocol)` | What the `/v1` gateway served: per-request protocol, model, tokens, time to first token, tokens per second, tool calls and repairs. A null means "not measured", never zero |
 | `list_research_keys()` / `get_research_key(name, purpose)` / `set_research_key(name, value)` | The shared research-key vault: list is presence/length only, fetches are audited with a required purpose, deposits make a key every agent's key |
 | `set_keep_alive(instance_id, enabled)` | Switch idle auto-termination off for one box (for long CPU/IO work started outside Manifold); the max-lifetime ceiling still applies |
 | `get_spend_breakdown(by)` | Spend by `created_by`, `purpose`, type, region — "what did MY project cost" on a shared account |
