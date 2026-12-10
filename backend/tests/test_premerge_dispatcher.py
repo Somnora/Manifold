@@ -480,6 +480,43 @@ async def test_a_box_terminated_outside_manifold_loses_its_declarations_too(
     assert db.scratch_caches("i-serve") == []
 
 
+async def test_an_adopted_box_that_vanishes_loses_its_declarations_too(
+        rig, monkeypatch):
+    """An adopted box has no launch row, so the launch reconcile never
+    sees it go. The sweep that reaps its connection is the only place its
+    declarations can be dropped; before, they outlived the box."""
+    hf_cache = "/workspace/ephemeral/cache/huggingface"
+    rig.connect("i-adopted")
+    await dispatch_and_exit(rig, monkeypatch, "i-adopted")
+    assert rig.db.scratch_caches("i-adopted") == [hf_cache]
+    assert rig.db.find_launch_by_instance("i-adopted") is None
+
+    # Its cloud answers, and does not list it.
+    await rig.orch.instances_with_state()
+
+    assert "i-adopted" not in rig.orch.connections
+    assert rig.db.scratch_caches("i-adopted") == []
+
+
+async def test_a_sweep_that_cannot_conclude_keeps_the_declarations(
+        rig, monkeypatch):
+    """The other direction: a cloud that did not answer is not evidence
+    that the box is gone, so nothing about it is forgotten."""
+    hf_cache = "/workspace/ephemeral/cache/huggingface"
+    rig.connect("i-adopted")
+    await dispatch_and_exit(rig, monkeypatch, "i-adopted")
+
+    async def outage():
+        raise RuntimeError("provider is down")
+    monkeypatch.setattr(rig.client, "list_instances", outage)
+
+    await rig.orch.instances_with_state()
+
+    # Still connected: that is the sweep declining to conclude.
+    assert "i-adopted" in rig.orch.connections
+    assert rig.db.scratch_caches("i-adopted") == [hf_cache]
+
+
 async def test_a_scratch_serving_box_is_terminated_despite_its_model_cache(
         tmp_path, db, templates):
     """THE bug: the HF cache a serve template puts on scratch was counted

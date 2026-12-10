@@ -2335,6 +2335,12 @@ class Orchestrator:
             conn = self.connections.pop(instance_id)
             await conn.close()
             self.host_keys.forget(conn.host)   # IP may be recycled
+            # The box is gone, and its scratch disk with it. An ADOPTED box
+            # has no launch row for the reconcile pass below to clean up
+            # after, so its declared caches are forgotten here: left
+            # behind, they would exempt files on a later box that came
+            # back under the same id (GCP names) and declared nothing.
+            self.db.forget_scratch_caches(instance_id)
             if launch is None:
                 # An adopted instance has no launch row for the reconcile pass
                 # below to close, so its disappearance would otherwise leave no
