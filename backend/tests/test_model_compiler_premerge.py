@@ -15,7 +15,7 @@ from app.dispatcher import coerce_parameters
 from app.estimates import parse_model_params_b
 from app.hf_fixtures import FIXTURES
 from app.hf_lookup import (FixtureInspector, ModelInspector, empty_metadata,
-                           local_metadata)
+                           local_metadata, normalize_quantization)
 from app.model_compiler import (
     ENGINE_MEMORY, HardwareOption, PlanRequest, choose_tensor_parallel,
     compile_serving_plan, compute_memory_budget, kv_bytes_per_token,
@@ -157,6 +157,37 @@ def test_replicated_kv_heads_are_paid_for_in_the_budget():
     assert "each rank keeps one" in out["kv_detail"]
 
 
+def test_unknown_head_counts_under_tensor_parallel_are_not_one_copy():
+    # config.json was not read: the head counts are unknown, so nobody
+    # can say how many copies 8 ranks store. That is null, not 1 - the
+    # real figure is 2 on Qwen3-235B.
+    model = dict(empty_metadata("someone/Big-70B", "unavailable"),
+                 model_id="someone/Big-70B")
+    assert model["num_key_value_heads"] is None
+    assert choose_tensor_parallel(8, None, None)[0] == 8
+    copies, why = kv_copies_under_tp(model, 8, "vllm")
+    assert copies is None and "unknown" in why
+    assert kv_copies_under_tp(model, 8, "sglang")[0] is None
+    # Known to be 1: one GPU, and llama.cpp (it splits layers).
+    assert kv_copies_under_tp(model, 1, "vllm")[0] == 1
+    assert kv_copies_under_tp(model, 8, "llamacpp")[0] == 1
+    out = compute_memory_budget(
+        weights_gb=140.0, model=model, target_context=32768, max_num_seqs=2,
+        tensor_parallel=8, gpu_vram_gb=80.0, gpu_count=8, gpu_arch="hopper",
+        kv_dtype="auto", engine="vllm")
+    assert out["kv_copies"] is None
+    assert out["kv_basis"] == "heuristic"
+    # The cache is counted once, and both the detail and a note say so.
+    one_copy, _, _ = kv_bytes_per_token(model, "auto")
+    assert out["kv_bytes_per_token"] == int(one_copy)
+    assert "counted ONCE" in out["kv_detail"]
+    assert any("counted ONCE" in n for n in out["notes"])
+    # With the head counts read, the same box is a known number again.
+    known = dict(model, num_attention_heads=64, num_key_value_heads=8,
+                 num_hidden_layers=80, head_dim=128)
+    assert kv_copies_under_tp(known, 8, "vllm")[0] == 1
+
+
 def test_qwen3_235b_is_served_on_eight_h100s_not_sent_to_b200s():
     # At tp=4 (the old gcd rule) 470 GB "did not fit" 4 x 80 GB, and the
     # plan paid $53.52/hr for B200s. Qwen's card serves it at tp=8 on
@@ -274,18 +305,70 @@ def test_vllm_utilization_joins_the_other_extra_args():
         "--quantization fp8 --gpu-memory-utilization 0.58")
 
 
-def test_sglang_on_a_busy_box_keeps_its_fraction_of_the_total_back():
-    # SGLang's pool is what is free minus (1 - 0.88) of the WHOLE card:
-    # less than the 0.88 x free the plan used to claim.
+def test_sglang_on_a_busy_box_keeps_its_fraction_of_what_was_free():
+    # SGLang measures free memory before it loads the weights and keeps
+    # (1 - 0.88) of THAT back: its pool is 0.88 x free. The first fix took
+    # 0.12 of the whole card off instead, which is not SGLang's rule.
     plan = compile_serving_plan(
         meta("Qwen/Qwen3-8B"),
         PlanRequest(model_id="Qwen/Qwen3-8B", engine_preference="sglang"),
         [busy_h100(55.52)])
     mem = plan["memory"]
-    assert mem["capacity_gb"] == round(55.52 - 0.12 * 85.52, 2)
-    assert mem["capacity_gb"] < round(0.88 * 55.52, 2)
-    assert "SGLang keeps back" in mem["basis"]
+    assert mem["capacity_gb"] == round(0.88 * 55.52, 2)
+    assert "55.5 GB free at 0.88" in mem["basis"]
+    assert mem["free_vram_per_gpu_gb"] == 55.52
     assert "--gpu-memory-utilization" not in plan["parameters"]["extra_args"]
+
+
+def test_sglang_on_a_busy_box_is_not_cut_below_what_sglang_would_serve():
+    # An H100 with 30 GB free. SGLang's own budget: 0.88 x 30 = 26.4 GB,
+    # minus 16.4 GB of weights and 2.5 GB of overhead leaves room for the
+    # two 32768-token sequences an agent asks for. Sized as 30 - 0.12 x
+    # 85.52 the plan said "tight" and cut the context to 11264 tokens.
+    plan = compile_serving_plan(
+        meta("Qwen/Qwen3-8B"),
+        PlanRequest(model_id="Qwen/Qwen3-8B", engine_preference="sglang"),
+        [busy_h100(30.0)])
+    mem = plan["memory"]
+    assert mem["capacity_gb"] == round(0.88 * 30.0, 2)
+    assert plan["verdict"] == "fits"
+    assert plan["parameters"]["max_context"] == 32768
+    assert plan["hardware"]["context"] == 32768
+    assert plan["candidates"][0]["context_lowered_from"] is None
+    assert not any("context lowered" in w for w in plan["warnings"])
+
+
+def test_free_memory_larger_than_the_card_is_not_cut_down_to_look_idle():
+    # The two figures must describe one card. 22.61 GB free on a card said
+    # to hold 10.69 GB (a per-card total wrongly divided by the GPU count)
+    # used to be clamped to 10.69: the busy box then read as idle, vLLM
+    # got no --gpu-memory-utilization, and 10.69 was reported as measured.
+    box = option("gpu_8x_h100_sxm5", gpus=8, vram=10.69, kind="existing",
+                 instance_id="i-busy", busy=True, free_vram_gb=22.61,
+                 busy_note="already running: whisper-batch (t1)")
+    req = PlanRequest(model_id="Qwen/Qwen3-8B", engine_preference="vllm")
+    plan = compile_serving_plan(meta("Qwen/Qwen3-8B"), req, [box])
+    cand = plan["candidates"][0]
+    assert cand["verdict"] == "unknown"
+    assert plan["hardware"] is None and plan["deployable"] is False
+    mem = cand["memory"]
+    assert mem["free_vram_per_gpu_gb"] is None
+    assert mem["capacity_gb"] is None and mem["sequences_at_target"] is None
+    assert "disagree" in mem["basis"]
+    assert "22.61" in mem["basis"] and "10.69" in mem["basis"]
+    assert not any("free on the busiest GPU" in n for n in mem["notes"])
+    # The same box with the per-card total is sized against what is free.
+    box.vram_per_gpu_gb = 85.52
+    plan = compile_serving_plan(meta("Qwen/Qwen3-8B"), req, [box])
+    assert plan["verdict"] == "fits"
+    assert plan["memory"]["free_vram_per_gpu_gb"] == 22.61
+    assert plan["parameters"]["extra_args"] == "--gpu-memory-utilization 0.23"
+    # Every engine: none of them is sized from figures that disagree.
+    for engine in ("vllm", "sglang", "llamacpp"):
+        out = compute_memory_budget(
+            weights_gb=5.0, model=meta("Qwen/Qwen3-8B"), target_context=8192,
+            gpu_vram_gb=24.0, engine=engine, free_vram_gb=24.5)
+        assert out["verdict"] == "unknown" and out["capacity_gb"] is None
 
 
 def test_llamacpp_on_a_busy_box_gets_what_is_free():
@@ -407,6 +490,77 @@ def test_a_local_moe_model_is_not_planned_onto_an_a10():
     assert any("guess from the model NAME" in w for w in plan["warnings"])
 
 
+def test_a_machine_is_not_launched_on_a_size_guessed_from_a_name():
+    # The parser cannot read every name: "30ba3b" (no separator) is still
+    # taken for 3B, so a 61 GB model is planned as 6.3 GB on an A10. The
+    # plan may SUGGEST that machine; it may not be deployable, because
+    # /models/deploy launches whatever a deployable plan picked.
+    path = "/data/models/qwen3-30ba3b"
+    assert parse_model_params_b(path) == 3        # the misread, pinned
+    req = PlanRequest(model_id=path)
+    plan = compile_serving_plan(local_metadata(path), req, [a10(), option()])
+    assert plan["weights_gb"] == 6.3
+    assert plan["hardware"]["instance_type"] == "gpu_1x_a10"   # suggested
+    assert plan["hardware"]["kind"] == "launch"
+    assert plan["deployable"] is False
+    assert any("does not launch a machine on that guess" in w
+               for w in plan["warnings"])
+    # Any name guess, not only a misread one: nothing was read from disk.
+    honest = "/data/models/my-qwen3-8b-merged"
+    plan = compile_serving_plan(local_metadata(honest),
+                                PlanRequest(model_id=honest), [a10()])
+    assert plan["hardware"]["instance_type"] == "gpu_1x_a10"
+    assert plan["deployable"] is False
+
+
+def test_a_name_guess_still_deploys_where_nothing_new_is_launched():
+    path = "/data/models/my-qwen3-8b-merged"
+    req = PlanRequest(model_id=path)
+    # A connected box: no machine is launched, so the plan is deployable
+    # (and still carries the warning about the guess).
+    box = a10(kind="existing", instance_id="i-1")
+    plan = compile_serving_plan(local_metadata(path), req, [box, option()])
+    assert plan["hardware"]["instance_id"] == "i-1"
+    assert plan["deployable"] is True
+    assert any("guess from the model NAME" in w for w in plan["warnings"])
+    assert not any("does not launch" in w for w in plan["warnings"])
+    # A machine the caller NAMED (require_fit=False) is their choice, the
+    # same as it is for an "unknown" verdict.
+    plan = compile_serving_plan(local_metadata(path), req, [a10()],
+                                require_fit=False)
+    assert plan["deployable"] is True
+    assert not any("does not launch" in w for w in plan["warnings"])
+    # And a size that was READ launches as before.
+    plan = compile_serving_plan(
+        meta("Qwen/Qwen3-8B"), PlanRequest(model_id="Qwen/Qwen3-8B"),
+        [option()])
+    assert plan["hardware"]["kind"] == "launch"
+    assert plan["deployable"] is True
+
+
+def test_deploy_does_not_auto_launch_on_a_name_guessed_size(tmp_path):
+    # The same rule end to end, through the route (mocks only): before,
+    # POST /models/deploy with auto_launch answered 202 with a launch in
+    # progress for a machine picked from a misread name.
+    from tests.test_model_deploy import counts, deploy_client
+    path = "/data/models/qwen3-30ba3b"
+    with deploy_client(tmp_path) as client:
+        before = counts(client)
+        resp = client.post("/models/deploy", json={
+            "model_id": path, "purpose": "p", "auto_launch": True,
+            "max_active_seconds": 3600})
+        assert resp.status_code == 409, resp.text
+        assert "guessed from the model name" in resp.json()["detail"]
+        assert counts(client) == before       # nothing launched or queued
+        # Naming the machine is the caller's own decision: that launches.
+        resp = client.post("/models/deploy", json={
+            "model_id": path, "purpose": "p", "auto_launch": True,
+            "max_active_seconds": 3600,
+            "instance_type": "gpu_1x_h100_pcie"})
+        assert resp.status_code == 202, resp.text
+        assert counts(client) == (before[0] + 1, before[1] + 1)
+
+
 def test_a_name_with_only_an_active_count_gives_no_size_and_no_machine():
     model_id = "meta-llama/Llama-4-Scout-17B-16E-Instruct"
     m = empty_metadata(model_id, "unavailable", error="network down")
@@ -427,6 +581,16 @@ def quantized(quant_method: str) -> dict:
     never the reason a GPU is refused."""
     return dict(meta("Qwen/Qwen3-8B"), weights_gb=5.0,
                 quantization_config={"method": quant_method,
+                                     "quant_method": quant_method,
+                                     "bits": None})
+
+
+def packaged(quant_method: str, method: str) -> dict:
+    """A quantized checkpoint in a PACKAGING format, as
+    normalize_quantization folds its config: quant_method names the
+    packaging, method the scheme inside it."""
+    return dict(meta("Qwen/Qwen3-8B"), weights_gb=5.0,
+                quantization_config={"method": method,
                                      "quant_method": quant_method,
                                      "bits": None})
 
@@ -504,18 +668,91 @@ def test_quant_rule_adds_to_a_policy_block_and_spares_other_cases():
                                 [unknown])["candidates"][0]
     assert cand["blocked"] == ""
     assert any("not checked" in n for n in cand["notes"])
-    # A scheme the table does not list is not blocked (and not vouched
-    # for); neither are unquantized models or GGUF on llama.cpp.
-    cand = compile_serving_plan(quantized("awq"), req, [t4()])["candidates"][0]
-    assert cand["blocked"] == "" and not any(
-        "not checked" in n for n in cand["notes"])
+    # Unquantized models and GGUF on llama.cpp have nothing to check.
     plain = compile_serving_plan(
         dict(meta("Qwen/Qwen3-8B"), weights_gb=5.0),
         PlanRequest(model_id="Qwen/Qwen3-8B", workload="chat"), [t4()])
     assert plain["candidates"][0]["blocked"] == ""
+    assert not any("not checked" in n
+                   for n in plain["candidates"][0]["notes"])
     gguf = compile_serving_plan(
         meta(GGUF), PlanRequest(model_id=GGUF, workload="chat"), [t4()])
     assert gguf["candidates"][0]["blocked"] == ""
+    assert not any("not checked" in n
+                   for n in gguf["candidates"][0]["notes"])
+
+
+def test_a_quant_method_with_no_recorded_minimum_says_it_was_not_checked():
+    # Not in the table is not the same as fine: the candidate and the
+    # plan both say the GPU requirement was not checked.
+    req = PlanRequest(model_id="someone/small-awq", workload="chat")
+    plan = compile_serving_plan(quantized("awq"), req, [t4()])
+    cand = plan["candidates"][0]
+    assert cand["blocked"] == ""                      # not refused either
+    assert any("awq" in n and "not checked" in n for n in cand["notes"])
+    assert plan["hardware"]["instance_type"] == "n1-standard-4-t4"
+    assert any("awq" in w and "not checked" in w for w in plan["warnings"])
+    # A method a table lists for one engine is unlisted for the other.
+    sglang = compile_serving_plan(
+        quantized("fbgemm_fp8"),
+        PlanRequest(model_id="someone/small-fp8", workload="chat",
+                    engine_preference="sglang"), [a10()])["candidates"][0]
+    assert sglang["blocked"] == ""
+    assert any("not checked" in n for n in sglang["notes"])
+    # config.json with a quantization_config that names no method.
+    unnamed = dict(quantized("x"), quantization_config={
+        "method": "unknown", "quant_method": None, "bits": None})
+    cand = compile_serving_plan(unnamed, req, [t4()])["candidates"][0]
+    assert any("unnamed method" in n and "not checked" in n
+               for n in cand["notes"])
+    # A method that IS listed and passes carries no such note.
+    cand = compile_serving_plan(quantized("fp8"), req, [a10()])["candidates"][0]
+    assert not any("not checked" in n for n in cand["notes"])
+
+
+def test_fp8_in_a_packaging_format_is_checked_by_its_scheme():
+    # llm-compressor's "-FP8-dynamic" repos say quant_method
+    # "compressed-tensors", format "float-quantized". Manifold folds that
+    # to fp8; vLLM loads it as W8A16 below capability 8.9, and that
+    # scheme's minimum is 7.5. So a V100 (7.0) is refused and a T4 is not.
+    folded = normalize_quantization({
+        "quant_method": "compressed-tensors", "format": "float-quantized"})
+    assert folded == {"method": "fp8", "quant_method": "compressed-tensors",
+                      "bits": None}
+    ct = packaged("compressed-tensors", "fp8")
+    req = PlanRequest(model_id="RedHatAI/small-FP8-dynamic", workload="chat")
+    plan = compile_serving_plan(ct, req, [v100()])
+    assert plan["hardware"] is None and plan["deployable"] is False
+    blocked = plan["candidates"][0]["blocked"]
+    assert "vllm cannot load" in blocked and "volta" in blocked
+    assert "7.5 or newer" in blocked
+    assert plan["candidates"][0]["verdict"] == "fits"   # memory is not why
+    on_t4 = compile_serving_plan(ct, req, [t4()])["candidates"][0]
+    assert on_t4["blocked"] == ""
+    assert not any("not checked" in n for n in on_t4["notes"])
+    # NVIDIA's modelopt packaging with an FP8 algo needs 8.0 on vLLM:
+    # refused on a T4 and on a V100, served on an A10.
+    folded = normalize_quantization({"quant_method": "modelopt",
+                                     "quant_algo": "FP8"})
+    assert folded["method"] == "fp8"
+    mo = packaged("modelopt", "fp8")
+    for refused in (t4(), v100()):
+        cand = compile_serving_plan(mo, req, [refused])["candidates"][0]
+        assert "8.0 or newer" in cand["blocked"]
+    assert compile_serving_plan(mo, req, [a10()])["candidates"][0][
+        "blocked"] == ""
+    # Other schemes in the same packagings (int4, nvfp4) and the same
+    # packagings on SGLang have no recorded minimum: not blocked, and
+    # said to be unchecked.
+    for model, engine in ((packaged("compressed-tensors", "int4"), "vllm"),
+                          (packaged("modelopt", "nvfp4"), "vllm"),
+                          (ct, "sglang")):
+        cand = compile_serving_plan(
+            model, PlanRequest(model_id="someone/small", workload="chat",
+                               engine_preference=engine),
+            [v100()])["candidates"][0]
+        assert cand["blocked"] == ""
+        assert any("not checked" in n for n in cand["notes"])
 
 
 # =============================================================================

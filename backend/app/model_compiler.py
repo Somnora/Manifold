@@ -57,13 +57,23 @@ FP8_KV_ARCHES = frozenset({"hopper", "ada", "blackwell"})
 # from some CUDA compute capability up. Each engine declares that minimum
 # per quantization config (get_min_capability) and refuses to start below
 # it: "The quantization method ... is not supported for the current GPU".
-# Keyed by config.json's own quant_method. Read from the engines' source
-# on their main branches (the templates run :latest), not yet seen on
-# hardware. A method that is not listed is not checked and not blocked.
+# Keyed by config.json's own quant_method. Two PACKAGING formats carry
+# several schemes under one quant_method (compressed-tensors is how
+# llm-compressor publishes its "-FP8-dynamic" repos; modelopt is NVIDIA's),
+# so those are keyed "quant_method/scheme", the scheme being the name
+# hf_lookup.normalize_quantization folded the config to. For vLLM:
+#   compressed-tensors/fp8  7.5: below 8.9 it loads the weights-only
+#                           W8A16 scheme, whose own minimum is 7.5
+#   modelopt/fp8            8.0 (FP8, FP8_PB_WO and MXFP8 alike)
+# Read from the engines' source on their main branches (the templates run
+# :latest), not yet seen on hardware. A method that is not listed is NOT
+# CHECKED: the candidate says so in a note, and it is not blocked.
 QUANT_MIN_CAPABILITY: dict[str, dict[str, int]] = {
-    "vllm": {"fp8": 75, "fbgemm_fp8": 80, "mxfp4": 80},
+    "vllm": {"fp8": 75, "fbgemm_fp8": 80, "mxfp4": 80,
+             "compressed-tensors/fp8": 75, "modelopt/fp8": 80},
     "sglang": {"fp8": 80, "mxfp4": 80},
 }
+_QUANT_PACKAGINGS = frozenset({"compressed-tensors", "modelopt"})
 # The LOWEST compute capability in each generation gpu_arch recognises
 # (major x 10 + minor): V100 7.0, T4 7.5, A100 8.0 (A10 is 8.6), L4/L40S
 # 8.9, H100 9.0, B200 10.0.
@@ -374,9 +384,10 @@ def kv_bytes_per_token(model: dict, kv_dtype: str
 
 
 def kv_copies_under_tp(model: dict, tensor_parallel: int, engine: str
-                       ) -> tuple[float, str]:
+                       ) -> tuple[float | None, str]:
     """(copies, why): how many copies of the model's KV cache ONE replica
-    stores when it is spread over `tensor_parallel` GPUs.
+    stores when it is spread over `tensor_parallel` GPUs. copies is None
+    when that cannot be told.
 
     vLLM and SGLang shard the cache by KV HEAD, and every rank keeps at
     least one head. So:
@@ -386,9 +397,11 @@ def kv_copies_under_tp(model: dict, tensor_parallel: int, engine: str
       - MLA: the latent is one "head" that every rank holds whole, so tp
         copies. (SGLang's --enable-dp-attention exists to avoid exactly
         this; the plan does not pass it, so the plan pays for the copies.)
-    llama.cpp splits LAYERS across GPUs, which copies nothing. Unknown
-    head counts count as 1 copy: that cost is already a labelled
-    heuristic."""
+    llama.cpp splits LAYERS across GPUs, which copies nothing.
+
+    With more than one rank and no head counts (config.json was not
+    read) the answer is None, not 1: the real figure could be 2 or more.
+    The budget then counts the cache once and says that it did."""
     tp = max(1, int(tensor_parallel or 1))
     if tp == 1 or engine == "llamacpp":
         return 1.0, ""
@@ -396,7 +409,12 @@ def kv_copies_under_tp(model: dict, tensor_parallel: int, engine: str
         return float(tp), (f"x {tp}: each of the {tp} tensor-parallel ranks "
                            f"holds the whole MLA latent")
     kv = model.get("num_key_value_heads") or model.get("num_attention_heads")
-    if kv and tp > kv:
+    if not kv:
+        return None, (f"the KV-head count is unknown, so how many copies "
+                      f"{tp} tensor-parallel ranks store is unknown too: "
+                      f"counted ONCE here, and the real cache may be "
+                      f"larger")
+    if tp > kv:
         return tp / kv, (f"x {tp / kv:g}: {kv} KV heads on {tp} "
                          f"tensor-parallel ranks, and each rank keeps one")
     return 1.0, ""
@@ -425,9 +443,14 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
         start when less than that is free. The plan lowers the fraction
         to fit, and returns it as `utilization` for the caller to pass
         as --gpu-memory-utilization.
-      - SGLang takes what is free and keeps (1 - mem_fraction_static) of
-        the TOTAL back, so its pool is free - 0.12 x total.
+      - SGLang measures what is free BEFORE it loads the weights and
+        keeps (1 - mem_fraction_static) of THAT back, so its pool is
+        0.88 x free. (Not 0.12 of the card's total: on a busy card that
+        would understate the pool by 0.12 x what the other work holds.)
       - llama.cpp has no cap: it gets its usual 0.95 of what is free.
+    A free figure LARGER than gpu_vram_gb means the two inputs disagree
+    (they do not describe the same card). Nothing is sized from that:
+    the verdict is "unknown" and the basis says why.
 
     Verdict: fits = all max_num_seqs full-length sequences fit; tight =
     at least one does, so the server can start with fewer parallel full
@@ -440,11 +463,15 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
     em = ENGINE_MEMORY.get(engine, ENGINE_MEMORY["vllm"])
     per_token, kv_kind, kv_basis = kv_bytes_per_token(model, kv_dtype)
     kv_copies, copies_why = kv_copies_under_tp(model, tp, engine)
-    if per_token is not None and kv_copies != 1:
+    notes: list[str] = []
+    if per_token is not None and kv_copies is None:
+        # Unknown copies: the cache is counted once, and the reader is told.
+        kv_basis = f"{kv_basis}; {copies_why}"
+        notes.append(copies_why)
+    elif per_token is not None and kv_copies != 1:
         per_token *= kv_copies
         kv_basis = f"{kv_basis}, {copies_why}"
     overhead = round(em.overhead_gb_per_gpu * tp, 2)
-    notes: list[str] = []
     if kv_dtype in _FP8_KV and gpu_arch not in FP8_KV_ARCHES:
         notes.append(f"an fp8 KV cache needs Hopper, Ada or Blackwell; "
                      f"this GPU is {gpu_arch or 'unrecognised'}")
@@ -452,6 +479,7 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
         "weights_gb": None if weights_gb is None else round(weights_gb, 2),
         "kv_cache_gb": None,
         # For one replica: every copy tensor parallelism stores is in it.
+        # kv_copies None = the copies are unknown and ONE is counted.
         "kv_bytes_per_token": None if per_token is None else int(per_token),
         "kv_copies": kv_copies,
         "kv_basis": kv_kind,
@@ -482,19 +510,29 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
     utilization = em.utilization
     capacity = tp * gpu_vram_gb * utilization
     sized = f"{tp} x {gpu_vram_gb:g} GB at {utilization:.2f}"
+    if free_vram_gb is not None and free_vram_gb > gpu_vram_gb:
+        # No card has more free than it has. Cutting the free figure down
+        # to the card size would make a busy box look idle, so nothing is
+        # sized from either number.
+        out["basis"] = (
+            f"the two memory figures for this GPU disagree: the last "
+            f"telemetry sample shows {free_vram_gb:g} GB free on one GPU, "
+            f"which is more than the {gpu_vram_gb:g} GB one GPU is said to "
+            f"have. The fit cannot be judged from them")
+        return out
     if free_vram_gb is not None:
-        free = min(max(0.0, free_vram_gb), gpu_vram_gb)
+        free = max(0.0, free_vram_gb)
         note = (f"other work holds GPU memory here: sized against the "
                 f"{free:.1f} GB free on the busiest GPU at the last "
                 f"telemetry sample")
-        if engine == "llamacpp":
+        if engine in ("llamacpp", "sglang"):
+            # Both work from what is free. SGLang's slack is a share of the
+            # memory that was free before it loaded the weights (read from
+            # its KV-pool sizing on main, not yet seen on hardware), so
+            # its usual 0.88 applies to the free figure, as llama.cpp's
+            # 0.95 does.
             capacity = tp * free * utilization
             sized = f"{tp} x {free:.1f} GB free at {utilization:.2f}"
-        elif engine == "sglang":
-            held_back = (1 - utilization) * gpu_vram_gb
-            capacity = tp * max(0.0, free - held_back)
-            sized = (f"{tp} x ({free:.1f} GB free - {held_back:.1f} GB "
-                     f"SGLang keeps back)")
         else:
             # Rounded DOWN to the two decimals the flag carries, and never
             # above the engine's own default. The same haircut an empty
@@ -719,28 +757,29 @@ def _gguf_choice(model: dict, request: PlanRequest
 
 
 def _weights(model: dict, request: PlanRequest, engine: str
-             ) -> tuple[float | None, str, dict | None, list[str]]:
-    """(weights_gb, basis, gguf file entry, warnings) before any online
-    quantization."""
+             ) -> tuple[float | None, str, dict | None, list[str], bool]:
+    """(weights_gb, basis, gguf file entry, warnings, from_name) before
+    any online quantization. from_name is True when the size is a guess
+    from the model NAME and nothing else."""
     if engine == "llamacpp":
         choice, warnings = _gguf_choice(model, request)
         if choice is not None:
             if choice.get("size_gb") is None:
                 return None, "the GGUF file sizes are not listed", \
-                    choice, warnings
+                    choice, warnings, False
             return choice["size_gb"], (
                 f"exact: size of {choice['quant']} GGUF file(s)"), \
-                choice, warnings
+                choice, warnings, False
         return None, ("a local GGUF file's size is not readable before "
-                      "the server starts"), None, warnings
+                      "the server starts"), None, warnings, False
     if model.get("weights_gb") is not None:
         return float(model["weights_gb"]), (
-            model.get("weights_basis") or "exact"), None, []
+            model.get("weights_basis") or "exact"), None, [], False
     params_b = model.get("params_b")
     if params_b:
         return round(params_b * 2.0, 2), (
             "estimated: parameter count x 2 bytes (16-bit; the dtype "
-            "breakdown was not available)"), None, []
+            "breakdown was not available)"), None, [], False
     params_b = parse_model_params_b(request.model_id)
     if params_b:
         bytes_pp, label = parse_quant_bytes(request.model_id)
@@ -752,8 +791,9 @@ def _weights(model: dict, request: PlanRequest, engine: str
             f"the weight size is a guess from the model NAME "
             f"({params_b:g}B parameters, {label}): nothing was read from "
             f"the repo or the disk, so check the real size before a "
-            f"machine is launched on this plan"]
-    return None, "unknown: no metadata and no size in the name", None, []
+            f"machine is launched on this plan"], True
+    return None, "unknown: no metadata and no size in the name", None, [], \
+        False
 
 
 def _is_moe(model: dict) -> bool:
@@ -767,29 +807,49 @@ def _online_fp8_applies(model: dict, request: PlanRequest, engine: str,
             and arch in FP8_KV_ARCHES)
 
 
+def _quant_key(quantization_config: dict) -> str | None:
+    """The QUANT_MIN_CAPABILITY key for a model's quantization_config (as
+    normalize_quantization returns it), or None when config.json did not
+    name a method."""
+    quant_method = quantization_config.get("quant_method")
+    if quant_method in _QUANT_PACKAGINGS:
+        return f"{quant_method}/{quantization_config.get('method')}"
+    return quant_method
+
+
 def _quant_block(model: dict, engine: str, arch: str | None
                  ) -> tuple[str, str]:
     """(blocked, note) for a checkpoint that is already quantized.
 
     blocked: the engine refuses to load it on this GPU generation - a
     fact about the engine, so it holds even when the memory fits. note:
-    the generation is unrecognised, so the rule could not be checked
-    (said out loud, never assumed fine and never assumed refused)."""
-    quant_method = (model.get("quantization_config") or {}).get(
-        "quant_method")
-    needs = QUANT_MIN_CAPABILITY.get(engine, {}).get(quant_method)
-    if needs is None:
+    the rule could NOT be checked, because the generation is unrecognised
+    or because no minimum is recorded for this method on this engine. That
+    is said out loud: never assumed fine, and never assumed refused.
+
+    llama.cpp is not checked at all: it serves GGUF files and does not
+    read config.json's quantization_config."""
+    quantization_config = model.get("quantization_config")
+    if not quantization_config or engine == "llamacpp":
         return "", ""
+    key = _quant_key(quantization_config)
+    label = key or "an unnamed method"
+    needs = QUANT_MIN_CAPABILITY.get(engine, {}).get(key)
+    if needs is None:
+        return "", (f"this checkpoint is already quantized ({label}), and "
+                    f"Manifold has no record of which GPUs {engine} needs "
+                    f"for that: whether this GPU can load it was not "
+                    f"checked")
     has = GPU_ARCH_CAPABILITY.get(arch)
     if has is None:
-        return "", (f"{quant_method}-quantized checkpoint: {engine} needs "
+        return "", (f"{label}-quantized checkpoint: {engine} needs "
                     f"CUDA compute capability {needs / 10:.1f} or newer "
                     f"for it, and this GPU's generation is unrecognised, "
                     f"so that was not checked")
     if has < needs:
-        return (f"{engine} cannot load this {quant_method}-quantized "
+        return (f"{engine} cannot load this {label}-quantized "
                 f"checkpoint on a {arch} GPU (CUDA compute capability "
-                f"{has / 10:.1f}): its {quant_method} kernels need "
+                f"{has / 10:.1f}): its {label} kernels need "
                 f"{needs / 10:.1f} or newer"), ""
     return "", ""
 
@@ -1089,9 +1149,9 @@ def compile_serving_plan(model: dict, request: PlanRequest,
                         f"max_position_embeddings ({max_pos}); capped")
         target = max_pos
 
-    weights_gb, weights_basis, gguf, gguf_warnings = _weights(
-        model, request, engine)
-    warnings += gguf_warnings
+    weights_gb, weights_basis, gguf, weights_warnings, weights_from_name = \
+        _weights(model, request, engine)
+    warnings += weights_warnings
     prefix = request.prefix_caching
     prefix_on = prefix != "off"
 
@@ -1112,6 +1172,28 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         warnings.append("this model needs --trust-remote-code: re-plan "
                         "with allow_remote_code=true (refused unless "
                         "policy.yaml permits it)")
+    if (best is not None and best["kind"] == "launch" and require_fit
+            and weights_from_name):
+        # A name can be misread (an active-parameter count taken for the
+        # size has planned a 61 GB model as 6 GB), and here that guess
+        # PICKED a machine that would be launched and paid for. The pick
+        # stays in the plan as a suggestion; deploying it is refused. A
+        # machine the caller names (require_fit=False) is their choice, as
+        # it is for an "unknown" verdict, and a connected box costs
+        # nothing new.
+        deployable = False
+        warnings.append(
+            f"not deployable as planned: {best['instance_type']} was "
+            f"picked from a weight size guessed from the model name, and "
+            f"Manifold does not launch a machine on that guess. Name the "
+            f"machine yourself (instance_type) once the real size is "
+            f"checked, or deploy onto a connected instance")
+    if best is not None:
+        # Said once more where it will be read: the chosen machine was not
+        # checked against a quantized checkpoint's GPU requirement.
+        quant_unchecked = _quant_block(model, engine, best["gpu_arch"])[1]
+        if quant_unchecked:
+            warnings.append(f"on {best['instance_type']}: {quant_unchecked}")
     if best is None:
         if not options:
             warnings.append("no machines to plan against (no connected "
