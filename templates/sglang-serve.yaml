@@ -18,6 +18,21 @@ role: server
 # logs or the docker command (Phase 114).
 secret_env: [HF_TOKEN]
 
+# Values never become SGLang flags (same two rules as vllm-serve):
+#   1. lora_paths is split into separate arguments after --lora-paths,
+#      which takes any number of values, so a piece starting with "-" ends
+#      the list and is read as a flag of its own ("--trust-remote-code", a
+#      second "--model-path"). No part of model_id or lora_paths may start
+#      with "-": refused by the backend at enqueue (templates.py,
+#      parameter_value_problems) and again here before exec.
+#   2. A value in extra_args is glued to its flag (`--dp-size 2` reaches
+#      SGLang as `--dp-size=2`), so nothing from extra_args is a bare word.
+#
+# LoRA with nothing preloaded: SGLang sizes its adapter buffers at startup,
+# from the adapters in --lora-paths. With none it refuses to start unless
+# told the rank AND which modules adapters may target, so the script passes
+# `--lora-target-modules all` beside --max-lora-rank. Not yet verified on
+# hardware (neither is the rest of SGLang LoRA; see DECISIONS.md).
 command: >
   -c 'import os, sys, shlex
 
@@ -34,6 +49,13 @@ command: >
   on = lambda value: str(value).strip().lower() in ("true", "1", "yes")
 
   count = lambda value: int(value) if str(value).strip().isdigit() else 0
+
+  flag_like = lambda value: any(piece.startswith("-") for piece in value.replace(",", " ").split())
+
+  if flag_like(model_id) or flag_like(lora_paths):
+      sys.exit("manifold: model_id and lora_paths are values, not flags: no part of them may start with -")
+
+  loras = lora_paths.replace(",", " ").split()
 
   cmd = [
       "python3", "-m", "sglang.launch_server",
@@ -71,13 +93,24 @@ command: >
           cmd.extend(["--max-loras-per-batch", str(count(max_loras))])
       if count(max_lora_rank) > 0:
           cmd.extend(["--max-lora-rank", str(count(max_lora_rank))])
+      if not loras:
+          cmd.extend(["--lora-target-modules", "all"])
 
-  if lora_paths.strip():
+  if loras:
       cmd.append("--lora-paths")
-      cmd.extend(lora_paths.replace(",", " ").split())
+      cmd.extend(loras)
 
-  if extra_args.strip():
-      cmd.extend(shlex.split(extra_args))
+  extra = []
+
+  for token in shlex.split(extra_args):
+      if token.startswith("-"):
+          extra.append(token)
+      elif extra and "=" not in extra[-1]:
+          extra[-1] = extra[-1] + "=" + token
+      else:
+          sys.exit(f"manifold: extra_args value {token} follows no flag")
+
+  cmd.extend(extra)
 
   print(f"manifold: launching sglang -> {shlex.join(cmd)}", flush=True)
 
@@ -111,7 +144,7 @@ parameters:
   - name: enable_lora
     type: boolean
     default: false
-    description: Enable dynamic multi-LoRA serving.
+    description: Enable dynamic multi-LoRA serving. With no lora_paths, adapters of any supported target module up to max_lora_rank can be loaded later (--lora-target-modules all).
   - name: max_loras
     type: integer
     default: 4

@@ -640,16 +640,21 @@ def test_hf_token_reaches_the_container_and_nothing_else(tmp_path):
 
 def test_a_finished_job_leaves_no_secret_file_behind(tmp_path):
     """A batch template that declares secret_env: the backend's finally
-    removes the file once the run settles."""
+    removes the file once the run settles.
+
+    Only a template that ships with Manifold may declare secret_env (a
+    custom one is refused at save: test_premerge_templates.py), so this one
+    is placed in the app's template registry the way a shipped file is
+    loaded - parsed without custom=True - instead of POSTed."""
     with app_client(tmp_path, hf_token=SENTINEL) as client:
-        resp = client.post("/templates/custom", json={"yaml": """
+        client.app.state.dispatcher.templates["gated-download"] = \
+            parse_template("""
 name: gated-download
 description: download a gated model
 image: python:3.12-slim
 command: python3 -c 'print(1)'
 secret_env: [HF_TOKEN]
-"""})
-        assert resp.status_code == 201, resp.text
+""")
         iid = launch_connected_on(client)
         task = client.post("/tasks", json={
             "template": "gated-download", "target_instance_id": iid,
@@ -662,8 +667,6 @@ secret_env: [HF_TOKEN]
         assert f"rm -f {path}" in ssh.commands
         assert SENTINEL not in _every_text_in_the_database(
             client.app.state.settings.db_path)
-        assert SENTINEL not in (tmp_path / "custom-templates"
-                                / "gated-download.yaml").read_text()
 
 
 def test_a_malformed_token_fails_the_job_without_echoing_it(tmp_path):

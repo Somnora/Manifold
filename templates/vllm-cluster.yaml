@@ -20,6 +20,9 @@ entrypoint: python3
 role: server
 secret_env: [HF_TOKEN]
 
+# model_id sits in vLLM's positional slot, so the script refuses one that
+# starts with "-": vLLM would read it as a flag (--trust-remote-code) and
+# not as a model.
 command: >
   -c 'import os, sys
 
@@ -28,6 +31,10 @@ command: >
 
   if head_ip and head_ip.strip():
       print("manifold error: multi-node vLLM distribution is not yet supported; leave head_ip empty to serve on this single node", file=sys.stderr)
+      sys.exit(1)
+
+  if model_id.strip().startswith("-"):
+      print("manifold error: model_id is a model id or path, not a flag; it may not start with -", file=sys.stderr)
       sys.exit(1)
 
   cmd = [

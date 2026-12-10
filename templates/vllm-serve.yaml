@@ -18,6 +18,19 @@ role: server
 # logs or the docker command (Phase 114).
 secret_env: [HF_TOKEN]
 
+# Two rules keep a caller's VALUES from becoming vLLM FLAGS (the pre-merge
+# review found both ways around the allowlist and the remote-code gate):
+#   1. model_id sits in vLLM's positional slot and lora_modules is split
+#      into separate arguments, so no part of either may start with "-".
+#      The backend refuses that at enqueue (templates.py,
+#      parameter_value_problems); the script refuses it again before exec.
+#   2. A value in extra_args is glued to its flag (`--max-num-seqs 8`
+#      reaches vLLM as `--max-num-seqs=8`), so nothing from extra_args can
+#      ever be a bare word. A bare word after a flag that takes no value
+#      (`--enforce-eager some/repo`) used to be free to land in the
+#      positional slot and become the model; glued on, it is a value the
+#      flag cannot take, which an argparse CLI rejects at startup. (Checked
+#      against argparse in the tests, not against a running vLLM.)
 command: >
   -c 'import os, sys, json, shlex
 
@@ -36,6 +49,11 @@ command: >
   on = lambda value: str(value).strip().lower() in ("true", "1", "yes")
 
   count = lambda value: int(value) if str(value).strip().isdigit() else 0
+
+  flag_like = lambda value: any(piece.startswith("-") for piece in value.replace(",", " ").split())
+
+  if flag_like(model_id) or flag_like(lora_modules):
+      sys.exit("manifold: model_id and lora_modules are values, not flags: no part of them may start with -")
 
   cmd = [
       "vllm", "serve", model_id,
@@ -87,8 +105,17 @@ command: >
           spec["num_speculative_tokens"] = count(num_speculative_tokens)
       cmd.extend(["--speculative-config", json.dumps(spec)])
 
-  if extra_args.strip():
-      cmd.extend(shlex.split(extra_args))
+  extra = []
+
+  for token in shlex.split(extra_args):
+      if token.startswith("-"):
+          extra.append(token)
+      elif extra and "=" not in extra[-1]:
+          extra[-1] = extra[-1] + "=" + token
+      else:
+          sys.exit(f"manifold: extra_args value {token} follows no flag")
+
+  cmd.extend(extra)
 
   print(f"manifold: launching vllm -> {shlex.join(cmd)}", flush=True)
 

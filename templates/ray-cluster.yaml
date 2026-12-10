@@ -59,10 +59,14 @@ parameters:
     type: integer
     default: 8265
     description: Ray dashboard port, bound to 127.0.0.1 inside the container.
+  # 0 leaves --num-gpus off, so Ray counts the node's GPUs itself. The old
+  # default of 8 was a guess about the hardware: an explicit --num-gpus
+  # overrides Ray's detection, so a 1-GPU box advertised 8 and handed tasks
+  # device ids that do not exist.
   - name: num_gpus
     type: integer
-    default: 8
-    description: Number of GPUs on this node to expose to Ray.
+    default: 0
+    description: GPUs on this node to expose to Ray. 0 = let Ray detect them (recommended); a number overrides detection.
 
 volumes:
   - host: "{persistent}/cache/huggingface"

@@ -48,6 +48,8 @@ from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
                         effective_parameters, resolve_ports,
                         runs_without_filesystem)
 from . import volumes
+from .templates import (mount_escape, parameter_value_problems,
+                        substitute_parameters)
 
 logger = logging.getLogger("manifold.dispatcher")
 
@@ -286,6 +288,15 @@ def _validate_arg_string(param_name: str, raw: str,
     tuning knob, --trust-remote-code is supply-chain surface), and the
     refusal carries the full list so the wall is discoverable without
     hitting it twice.
+
+    What this CANNOT know is which flags take no value: `--enforce-eager
+    some/repo` passes, because the allowlist is a list of names. The
+    bundled serve bootstraps therefore glue every bare value to the flag
+    before it (`--max-num-seqs 8` reaches the engine as `--max-num-seqs=8`),
+    so an accepted bare value can only ever be that flag's value and never
+    a positional argument (vLLM's positional is the MODEL). A custom
+    template that passes an allowlisted string to its own program should
+    do the same.
     """
     # shlex, exactly as the template bootstraps split it (Phase 115): the
     # validator must see the same tokens the server will. An unbalanced
@@ -362,6 +373,11 @@ def coerce_parameters(template: JobTemplate, values: dict) -> dict:
             problems.append(f"missing required parameter '{p.name}'")
         else:
             result[p.name] = p.default
+    if not problems:
+        # Rules on the VALUES that a type check cannot see (templates.py):
+        # no flag riding in through a plain value of a template that
+        # allowlists its flags, no ".." in a value used in a mount path.
+        problems.extend(parameter_value_problems(template, result))
     if not problems and template.ports:
         # Phase 114: published ports follow parameters, so a bad value is a
         # PARAMETER problem - refused at enqueue with the rest, not
@@ -456,7 +472,12 @@ def render_docker_command(
 ) -> str:
     """Build the docker run invocation for a task.
 
-    Every substituted value is shell-quoted. Ports are ALWAYS published on
+    Every substituted value is shell-quoted, and substituted exactly once
+    (substitute_parameters: a value that itself contains another
+    parameter's {{name}} is text, never a second substitution). Every
+    mount is checked again AFTER its parameters are filled in
+    (mount_escape): the template's text was checked at load, but a value
+    can carry the ".." the text does not. Ports are ALWAYS published on
     127.0.0.1 — a template cannot open a public listener no matter what it
     declares (see CLAUDE.md hard rules), and the port numbers come from the
     task's own parameters (resolve_ports), never from a template default.
@@ -468,9 +489,8 @@ def render_docker_command(
     """
     persistent_root = f"/lambda/nfs/{filesystem}" if filesystem else None
 
-    command = template.command
-    for name, value in parameters.items():
-        command = command.replace("{{" + name + "}}", shlex.quote(str(value)))
+    command = substitute_parameters(template.command, parameters,
+                                    quote=shlex.quote)
 
     parts = [
         "docker run --rm",
@@ -505,8 +525,21 @@ def render_docker_command(
         else:
             host = volume.host
         # Parameters may appear inside mount paths too (e.g. input_dir).
-        for name, value in parameters.items():
-            host = host.replace("{{" + name + "}}", str(value))
+        host = substitute_parameters(host, parameters)
+        # The mount jail, on the path docker will actually be given.
+        # coerce_parameters already refuses ".." in such a value, so
+        # reaching this is a caller that skipped it; mounting the path
+        # anyway would be worse than failing the task.
+        if volume.host.startswith(PERSISTENT_TOKEN):
+            root = persistent_root or EPHEMERAL_ROOT
+        else:
+            root = EPHEMERAL_ROOT
+        escape = mount_escape(host, root)
+        if escape is not None:
+            raise ValueError(
+                f"volume {volume.host} resolves to {host!r}, which {escape}; "
+                f"nothing outside the persistent filesystem or "
+                f"{EPHEMERAL_ROOT} may be mounted into a job container")
         suffix = ":ro" if volume.read_only else ""
         parts.append(f"-v {shlex.quote(host)}:{shlex.quote(volume.container)}{suffix}")
     for host_port, container_port in resolve_ports(template, parameters):
@@ -625,9 +658,7 @@ def output_paths_for(template: JobTemplate, parameters: dict,
         if volume.read_only or not volume.host.startswith(PERSISTENT_TOKEN):
             continue
         host = volume.host.replace(PERSISTENT_TOKEN, persistent_root)
-        for name, value in parameters.items():
-            host = host.replace("{{" + name + "}}", str(value))
-        paths.append(host)
+        paths.append(substitute_parameters(host, parameters))
     return paths
 
 

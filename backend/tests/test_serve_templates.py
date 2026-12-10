@@ -43,12 +43,18 @@ def run_bootstrap(template, argv_values):
 
     captured = {}
     real_argv, real_execvp = sys.argv, os.execvp
+    # The script runs IN this process, and vllm-serve sets an environment
+    # variable when LoRA is on. Without the restore it leaked into every
+    # later test (test_model_compiler failed when run after this file).
+    saved_env = dict(os.environ)
     sys.argv = ["-c"] + [str(v) for v in argv_values]
     os.execvp = lambda file, args: captured.update(file=file, args=list(args))
     try:
         exec(compile(script, f"<{template.name} bootstrap>", "exec"), {})
     finally:
         sys.argv, os.execvp = real_argv, real_execvp
+        os.environ.clear()
+        os.environ.update(saved_env)
     assert captured, f"{template.name}: bootstrap never reached execvp"
     return captured
 
@@ -178,12 +184,15 @@ def run_rendered(template, params, *, filesystem="manifold-data"):
 
     captured = {}
     real_argv, real_execvp = sys.argv, os.execvp
+    saved_env = dict(os.environ)      # see run_bootstrap
     sys.argv = ["-c"] + argv
     os.execvp = lambda file, args: captured.update(file=file, args=list(args))
     try:
         exec(compile(script, f"<{template.name} rendered>", "exec"), {})
     finally:
         sys.argv, os.execvp = real_argv, real_execvp
+        os.environ.clear()
+        os.environ.update(saved_env)
     assert captured, f"{template.name}: bootstrap never reached execvp"
     return captured
 

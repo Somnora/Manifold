@@ -569,7 +569,9 @@ def test_vllm_serve_renders_every_compiler_knob(templates):
     assert "--enable-expert-parallel" in a
     assert flag(a, "--revision") == sha
     assert flag(a, "--tokenizer-revision") == sha
-    assert flag(a, "--max-num-seqs") == "8"
+    # An extra_args value is glued to its flag, so it can never be read
+    # as a bare word (the positional model slot).
+    assert "--max-num-seqs=8" in a and "--gpu-memory-utilization=0.85" in a
     assert "--trust-remote-code" not in a
     assert "VLLM_ALLOW_RUNTIME_LORA_UPDATING" not in got["env"]
 
@@ -622,7 +624,7 @@ def test_sglang_serve_has_parity(templates):
     assert flag(a, "--served-model-name") == "q"
     assert flag(a, "--kv-cache-dtype") == "fp8_e4m3"
     assert flag(a, "--revision") == sha
-    assert flag(a, "--dp-size") == "2" and "--disable-radix-cache" in a
+    assert "--dp-size=2" in a and "--disable-radix-cache" in a
     assert "--trust-remote-code" not in a
     assert t.secret_env == ("HF_TOKEN",)
     assert coerce_parameters(t, {"model_id": "m/m"})["max_context"] == 32768

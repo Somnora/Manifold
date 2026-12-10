@@ -894,7 +894,7 @@ def create_app(
 
     def reload_templates() -> None:
         loaded, errors = load_templates(bundled_dir)
-        custom, custom_errors = load_templates(custom_dir)
+        custom, custom_errors = load_templates(custom_dir, custom=True)
         loaded.update(custom)
         errors.update({f"custom/{k}": v for k, v in custom_errors.items()})
         templates.clear()
@@ -912,7 +912,7 @@ def create_app(
         TemplateError/YAMLError with the loader's message on a bad template;
         on success the template is on disk and live in the shared dict."""
         from .templates import parse_template
-        template = parse_template(yaml_text, source="custom")
+        template = parse_template(yaml_text, source="custom", custom=True)
         custom_dir.mkdir(parents=True, exist_ok=True)
         (custom_dir / f"{template.name}.yaml").write_text(yaml_text)
         reload_templates()
