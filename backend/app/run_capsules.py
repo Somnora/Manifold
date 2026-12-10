@@ -140,11 +140,19 @@ def build_capsule_snapshot(
     created_by: str | None,
     code_revision: str | None,
     input_artifacts: list[dict],
+    model_source: dict | None = None,
+    target_launch_id: str | None = None,
 ) -> dict:
+    """The frozen snapshot of a submission.
+
+    model_source (Phase 115, deploys only): where the served model came
+    from - its HuggingFace commit sha and whether the server is pinned to
+    it. Added only when given, so every other capsule keeps the exact
+    shape (and hash inputs) it always had."""
     rendered = render_template(template, parameters, filesystem)["rendered"]
     rendered_doc = yaml.safe_load(rendered) or {}
     spec = template_spec_yaml(template)
-    return {
+    snapshot = {
         "schema_version": CAPSULE_SCHEMA_VERSION,
         "template": {
             "name": template.name,
@@ -170,6 +178,25 @@ def build_capsule_snapshot(
         "input_artifacts": input_artifacts,
         "created_by": created_by,
     }
+    if target_launch_id:
+        snapshot["environment"]["target_launch_id"] = target_launch_id
+    if model_source is not None:
+        snapshot["model"] = model_source
+    return snapshot
+
+
+def _model_lines(model: dict | None) -> list[str]:
+    if not model:
+        return []
+    sha = model.get("hf_commit_sha")
+    pinned = model.get("revision_pinned")
+    return [
+        f"- Model: `{model.get('model_id')}` ({model.get('source')})",
+        (f"- HuggingFace commit: `{sha}` "
+         + ("(the server is pinned to it)" if pinned else
+            "(recorded at planning; the server downloads the repo's main)"))
+        if sha else "- HuggingFace commit: unknown",
+    ]
 
 
 def capsule_markdown(capsule: dict) -> str:
@@ -198,6 +225,7 @@ def capsule_markdown(capsule: dict) -> str:
         f"- Filesystem: `{env['filesystem']}`" if env.get("filesystem") else "- Filesystem: resolved at dispatch",
         f"- Code revision: `{snapshot['code_revision']}`"
         if snapshot.get("code_revision") else "- Code revision: not supplied",
+        *_model_lines(snapshot.get("model")),
         "",
         "## Normalized parameters",
         "",

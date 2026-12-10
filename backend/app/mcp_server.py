@@ -794,6 +794,109 @@ async def run_job(template: str, parameters: dict, note: str = "",
 
 
 @mcp.tool()
+async def plan_model_deployment(model_id: str, workload: str = "agent",
+                                target_context: int | None = None,
+                                engine_preference: str = "auto",
+                                provider: str = "", instance_id: str = "",
+                                enable_lora: bool = False,
+                                quant_preference: str = "auto",
+                                allow_remote_code: bool = False,
+                                note: str = "") -> dict:
+    """Plan serving ANY open-weight model - nothing is launched or queued.
+
+    model_id: a HuggingFace repo ("Qwen/Qwen3-8B"), a GGUF repo with a
+    quant ("bartowski/Qwen_Qwen3-8B-GGUF:Q4_K_M"), or a local path under
+    /data/models. workload: agent (tool calling, 32K context), chat, or
+    swarm (many concurrent agents; prefers SGLang). Returns the engine
+    (vllm/sglang/llamacpp), the agent parsers for the model family, the
+    memory arithmetic (weights + KV cache vs VRAM, with its basis), and
+    ranked machines - connected instances that fit FIRST, then launchable
+    types by fit and $/hr. Read `warnings` and `confidence`: a plan is
+    arithmetic from published metadata, not a measurement. Pass the plan
+    (or the same arguments) to deploy_model."""
+    body: dict = {"model_id": model_id, "workload": workload,
+                  "engine_preference": engine_preference,
+                  "enable_lora": enable_lora,
+                  "quant_preference": quant_preference,
+                  "allow_remote_code": allow_remote_code}
+    if target_context:
+        body["target_context"] = target_context
+    if provider:
+        body["provider"] = provider
+    if instance_id:
+        body["instance_id"] = instance_id
+    return await _call(
+        "plan_model_deployment", "POST", "/models/plan", note=note,
+        args={"model_id": model_id, "workload": workload}, body=body,
+    )
+
+
+@mcp.tool()
+async def deploy_model(purpose: str, model_id: str = "",
+                       plan: dict | None = None, workload: str = "agent",
+                       target_context: int | None = None,
+                       target_instance_id: str = "",
+                       auto_launch: bool = False,
+                       max_active_seconds: float | None = None,
+                       instance_type: str = "", region: str = "",
+                       provider: str = "", filesystem: str = "",
+                       enable_lora: bool = False,
+                       allow_remote_code: bool = False,
+                       note: str = "") -> dict:
+    """Serve a model for agents: plan it (or take a plan from
+    plan_model_deployment) and queue the server.
+
+    Where it runs: target_instance_id (a connected box), or
+    auto_launch=true (a NEW GPU through the guarded launch path - budget,
+    concurrency and policy.yaml all apply; set max_active_seconds to bound
+    its spend), or neither (the best connected box that fits; nothing is
+    ever launched without auto_launch). purpose is required and lands in
+    the audit log. --trust-remote-code is refused unless policy.yaml
+    permits it. Returns the task (and launch); then poll get_job_status
+    and the instance's model status until agent_ready is true - that flips
+    only after a real tool call came back from the server."""
+    body: dict = {"purpose": purpose, "workload": workload,
+                  "auto_launch": auto_launch, "enable_lora": enable_lora,
+                  "allow_remote_code": allow_remote_code}
+    for key, value in (("model_id", model_id), ("plan", plan),
+                       ("target_context", target_context),
+                       ("target_instance_id", target_instance_id),
+                       ("max_active_seconds", max_active_seconds),
+                       ("instance_type", instance_type), ("region", region),
+                       ("provider", provider), ("filesystem", filesystem)):
+        if value:
+            body[key] = value
+    return await _call(
+        "deploy_model", "POST", "/models/deploy", note=note,
+        args={"model_id": model_id or (plan or {}).get("model_id"),
+              "target_instance_id": target_instance_id,
+              "auto_launch": auto_launch, "purpose": purpose},
+        body=body,
+    )
+
+
+@mcp.tool()
+async def get_model_status(instance_id: str, model_id: str = "",
+                           port: int | None = None, note: str = "") -> dict:
+    """Is the model on this instance serving, answering, and verified for
+    agents? `ready` = its API answers; `agent_ready` = a real tool call
+    came back from it (checked once each time it becomes ready; false
+    with `probe_error` when tool calling did not work, null fields while
+    `agent_probe` is still running). `context_window_reported` is what
+    the server itself says, or null."""
+    params: dict = {}
+    if model_id:
+        params["model_id"] = model_id
+    if port:
+        params["port"] = port
+    return await _call(
+        "get_model_status", "GET", f"/instances/{instance_id}/model",
+        note=note, args={"instance_id": instance_id, **params},
+        params=params or None,
+    )
+
+
+@mcp.tool()
 async def list_run_capsules(limit: int = 100, note: str = "") -> dict:
     """List durable execution records, including capsules whose mutable job
     history has been cleared. Each entry includes integrity, lineage, frozen

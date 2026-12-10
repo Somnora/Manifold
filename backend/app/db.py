@@ -521,6 +521,11 @@ class Database:
         # means Lambda, which is all they could ever have meant.
         self._ensure_column("tasks", "storage_mode", "TEXT")
         self._ensure_column("tasks", "provider", "TEXT")
+        # Phase 115. A deploy that launches its own GPU enqueues the server
+        # against the LAUNCH (the instance id does not exist yet); the
+        # dispatcher runs it on that launch's machine once it is active,
+        # and fails it with the reason if the launch ends first.
+        self._ensure_column("tasks", "target_launch_id", "TEXT")
         self._ensure_column("watches", "provider", "TEXT")
         self._ensure_column("watches", "created_by", "TEXT")
         self._ensure_column("agent_runs", "created_by", "TEXT")
@@ -1306,7 +1311,8 @@ class Database:
                     created_by: str | None = None,
                     capsule_snapshot: dict | None = None,
                     parent_capsule_id: str | None = None,
-                    provider: str | None = None) -> str:
+                    provider: str | None = None,
+                    target_launch_id: str | None = None) -> str:
         task_id = uuid.uuid4().hex[:12]
         capsule_id = f"cap_{uuid.uuid4().hex[:12]}" if capsule_snapshot else None
         created_at = utcnow()
@@ -1323,14 +1329,16 @@ class Database:
                        (id, created_at, template, parameters, status,
                         auto_manage, gpu_type, region, filesystem,
                         lifecycle, lifecycle_events, target_instance_id,
-                        depends_on, created_by, capsule_id, provider)
-                       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        depends_on, created_by, capsule_id, provider,
+                        target_launch_id)
+                       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (task_id, created_at, template, json.dumps(parameters),
                      1 if auto_manage else 0, gpu_type, region, filesystem,
                      lifecycle, events, target_instance_id,
                      json.dumps(depends_on) if depends_on else None,
                      created_by, capsule_id,
-                     provider if auto_manage else None),
+                     provider if auto_manage else None,
+                     None if auto_manage else target_launch_id),
                 )
                 if capsule_snapshot is not None:
                     from .run_capsules import canonical_json, capsule_sha256

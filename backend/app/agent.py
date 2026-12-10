@@ -625,9 +625,17 @@ class Autopilot:
             return {"error": f"unknown template '{name}'. Available: "
                              f"{', '.join(sorted(self.templates))}"}
         try:
-            coerce_parameters(template, parameters)
+            coerced = coerce_parameters(template, parameters)
         except ParameterError as exc:
             return {"error": str(exc)}
+        # Remote code needs policy.yaml's say-so (Phase 115); refused here,
+        # audited, rather than after the image pull.
+        try:
+            self.orchestrator.guard_remote_code(
+                template_name=name, parameters=coerced,
+                created_by=current_principal(), stage="autopilot")
+        except LaunchRejected as exc:
+            return {"error": exc.detail}
         task_id = self.queue.enqueue(template=name, parameters=parameters,
                                      created_by=current_principal())
         return {"task": {"id": task_id, "status": "queued"}}

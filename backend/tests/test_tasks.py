@@ -19,7 +19,7 @@ def test_coerce_applies_defaults_and_types():
     vllm = TEMPLATES["vllm-serve"]
     params = coerce_parameters(vllm, {"model_id": "meta-llama/Llama-3.1-8B"})
     assert params["model_id"] == "meta-llama/Llama-3.1-8B"
-    assert params["max_context"] == 8192
+    assert params["max_context"] == 32768     # Phase 115 agent default
     assert params["port"] == 8080
     assert params["tensor_parallel"] == 1
     assert params["tool_call_parser"] == "hermes"

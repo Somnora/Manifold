@@ -24,6 +24,7 @@ when enabled and configured on the watch).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import shlex
@@ -33,7 +34,7 @@ from datetime import datetime, timezone
 from .auth import current_principal
 from .config import Settings
 from .connections import ConnectionState, ManagedConnection
-from .db import Database, utcnow
+from .db import LIVE_LAUNCH_STATUSES, Database, utcnow
 from .image_checker import ImageChecker
 from .lambda_api import LambdaClient
 from .model_client import ModelClientError
@@ -95,6 +96,139 @@ CUDA_RACE_SIGNATURES = (
 _FABRIC_READY_STATES = ("completed", "n/a", "not supported", "none", "")
 
 
+# -- agent readiness (Phase 115) ---------------------------------------------------
+
+AGENT_PROBE_FIELDS = ("agent_ready", "tool_calling_verified",
+                      "reasoning_detected", "reasoning_inline",
+                      "context_window_reported", "probe_error")
+AGENT_PROBE_DEFAULTS = {"agent_ready": False, "tool_calling_verified": None,
+                        "reasoning_detected": None, "reasoning_inline": None,
+                        "context_window_reported": None, "probe_error": None}
+
+PROBE_TOOL_NAME = "get_current_time"
+PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": PROBE_TOOL_NAME,
+        "description": "Returns the current time in the given timezone.",
+        "parameters": {
+            "type": "object",
+            "properties": {"timezone": {
+                "type": "string",
+                "description": "IANA timezone name, e.g. UTC"}},
+            "required": ["timezone"],
+        },
+    },
+}
+
+
+async def agent_readiness_probe(client, port: int, model_info: dict | None,
+                                *, timeout: float, max_tokens: int) -> dict:
+    """One tiny tool-call round trip against a served model.
+
+    Verified means: the server returned a tool call to the probe tool
+    with JSON-object arguments, extracted by its own tool-call parser.
+    Everything else - a timeout, an HTTP error, a text answer, a call
+    left inside the text, a token budget spent reasoning - is NOT
+    verified, and probe_error says which. tool_choice is "auto" on
+    purpose: that is the path agent frameworks use and the path the
+    parser serves; "required" would be satisfied by constrained decoding
+    without ever exercising the parser.
+
+    context_window_reported is what the server itself states in
+    /v1/models (vLLM's max_model_len), or None when it says nothing."""
+    out = dict(AGENT_PROBE_DEFAULTS)
+    entries = (model_info or {}).get("data") or []
+    first = entries[0] if entries and isinstance(entries[0], dict) else {}
+    reported = first.get("max_model_len")
+    if isinstance(reported, int) and not isinstance(reported, bool) \
+            and reported > 0:
+        out["context_window_reported"] = reported
+    model_name = first.get("id")
+    if not model_name:
+        out["probe_error"] = ("GET /v1/models listed no model, so there "
+                              "was nothing to probe")
+        return out
+    payload = {
+        "model": model_name,
+        "messages": [{
+            "role": "user",
+            "content": (f"What time is it in UTC? Call the "
+                        f"{PROBE_TOOL_NAME} tool; do not answer in text."),
+        }],
+        "tools": [PROBE_TOOL],
+        "tool_choice": "auto",
+        "max_tokens": max_tokens,
+        "temperature": 0,
+        # Hybrid thinkers (Qwen3, GLM-4.5) skip the think block when asked,
+        # so the budget goes to the call. Templates without the switch
+        # ignore it.
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    try:
+        response = await asyncio.wait_for(
+            client.chat_completion(port, payload), timeout)
+    # No answer at all: tool calling is UNDETERMINED (null), and the
+    # model is not agent-ready - nothing has shown that it is.
+    except asyncio.TimeoutError:
+        out["probe_error"] = (f"the tool-call probe timed out after "
+                              f"{timeout:.0f}s")
+        return out
+    except Exception as exc:   # noqa: BLE001 - a probe reports, never raises
+        out["probe_error"] = f"the tool-call probe failed: {exc}"[:300]
+        return out
+    choices = response.get("choices") if isinstance(response, dict) else None
+    choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+    message = choice.get("message") if isinstance(
+        choice.get("message"), dict) else {}
+    content = message.get("content") or ""
+    if not isinstance(content, str):
+        content = str(content)
+    reasoning = message.get("reasoning_content") or message.get("reasoning")
+    # Reasoning is only ever reported when SEEN. The probe asks hybrid
+    # thinkers to skip thinking, so a reply without any proves nothing
+    # about the model: both fields stay null rather than say "no".
+    if reasoning:
+        out["reasoning_detected"], out["reasoning_inline"] = True, False
+    elif "<think>" in content:
+        # In the CONTENT: no reasoning parser is splitting it, so an agent
+        # would read the model's thinking as its answer.
+        out["reasoning_detected"], out["reasoning_inline"] = True, True
+    verified = False
+    calls = message.get("tool_calls") or []
+    for call in calls if isinstance(calls, list) else []:
+        function = (call or {}).get("function") or {}
+        if function.get("name") != PROBE_TOOL_NAME:
+            continue
+        try:
+            args = json.loads(function.get("arguments") or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(args, dict):
+            verified = True
+            break
+    out["tool_calling_verified"] = verified
+    out["agent_ready"] = verified
+    if not verified:
+        if calls:
+            out["probe_error"] = (f"the model returned a tool call, but not "
+                                  f"{PROBE_TOOL_NAME} with JSON-object "
+                                  f"arguments")
+        elif choice.get("finish_reason") == "length":
+            out["probe_error"] = (f"the {max_tokens}-token probe ran out "
+                                  f"before any tool call (the model may "
+                                  f"still have been reasoning); tool "
+                                  f"calling is not verified")
+        elif PROBE_TOOL_NAME in content or "<tool_call>" in content:
+            out["probe_error"] = ("a tool call appeared in the text, but "
+                                  "the server's tool-call parser did not "
+                                  "extract it (check tool_call_parser)")
+        else:
+            out["probe_error"] = ("the model answered in text instead of "
+                                  "calling the tool")
+    return out
+
+
 def gpu_readiness(exit_code: int, output: str) -> tuple[bool, str]:
     """Interpret a GPU_PROBE_COMMAND run: (ready, human reason).
 
@@ -144,7 +278,13 @@ def _validate_arg_string(param_name: str, raw: str,
     refusal carries the full list so the wall is discoverable without
     hitting it twice.
     """
-    tokens = str(raw).split()
+    # shlex, exactly as the template bootstraps split it (Phase 115): the
+    # validator must see the same tokens the server will. An unbalanced
+    # quote is refused rather than guessed at.
+    try:
+        tokens = shlex.split(str(raw))
+    except ValueError as exc:
+        return f"parameter '{param_name}': cannot be split ({exc})"
     expecting_value = False
     for tok in tokens:
         if tok.startswith("-"):
@@ -583,6 +723,12 @@ class Dispatcher:
         # weights, and load the GPU before its API answers. This tracks
         # "actually answering", probed via GET /v1/models with a TTL.
         self._readiness: dict[str, dict] = {}
+        # Agent-readiness probe results (Phase 115): task_id -> the probe's
+        # verdict, and the probe tasks still in flight. Dropped when the
+        # model stops answering (a restarted server is re-verified) and when
+        # the task settles.
+        self._agent_probe: dict[str, dict] = {}
+        self._agent_probe_tasks: dict[str, asyncio.Task] = {}
         # Instances whose GPU passed (or timed out of) the first-job CUDA
         # preflight; later jobs skip the probe. In-memory on purpose: a
         # backend restart re-probes once, which costs seconds and re-covers
@@ -954,6 +1100,7 @@ class Dispatcher:
         # task reusing the id space never does, but the cache is also what
         # /v1/models reads, and a dead server must drop off it now.
         self._readiness.pop(task_id, None)
+        self._drop_agent_probe(task_id)
 
         if task_id in self._cancel_requested:
             # The user asked for this stop: label it so the record says
@@ -1230,32 +1377,125 @@ class Dispatcher:
     LOADING_TTL = 3.0
 
     async def model_ready(self, instance_id: str, task_id: str,
-                          port: int) -> dict:
-        """Whether the model served by `task_id` actually answers yet.
+                          port: int, *, agent_probe: bool = False) -> dict:
+        """Whether the model served by `task_id` actually answers yet, and
+        whether it is verified for agent work.
 
         Probes GET /v1/models on the instance at most once per TTL and
-        caches the verdict. Returns {"ready": bool, "error": str}. The
+        caches the verdict: {"ready": bool, "error": str} as before. The
         error carries the probe failure ('connection refused' while vLLM is
-        still starting) so callers can show a helpful loading message."""
+        still starting) so callers can show a helpful loading message.
+
+        Phase 115 adds the agent fields. A caller that reports them
+        (agent_probe=True: the model-status route) starts ONE small
+        tool-call request in the background the first time it sees the
+        server ready (agent_probe: "running"); the verdict is cached until
+        the model stops answering or the task settles. Chat, the proxy and
+        the idle sweep never start it: their traffic is the user's. A
+        verdict is never false-positive: agent_ready is true only when the
+        request came back with a real call of the probe tool - a timeout,
+        an error, a text answer or an unparsed call all leave it false,
+        with probe_error saying which. Not-yet-tested is None, never
+        false."""
         now = self._clock()
         cached = self._readiness.get(task_id)
         ttl = self.READY_TTL if (cached and cached["ready"]) else self.LOADING_TTL
         if cached and now - cached["checked_at"] < ttl:
-            return {"ready": cached["ready"], "error": cached["error"]}
-
-        client = self.orchestrator.model_client_for(instance_id)
-        if client is None:
-            result = {"ready": False, "error": "no managed connection"}
+            entry = cached
         else:
-            try:
-                await client.model_info(port)
-                result = {"ready": True, "error": ""}
-            except ModelClientError as exc:
-                result = {"ready": False, "error": str(exc)}
-            except Exception as exc:   # never let a probe raise into a caller
-                result = {"ready": False, "error": str(exc)}
-        self._readiness[task_id] = {**result, "checked_at": now}
-        return result
+            client = self.orchestrator.model_client_for(instance_id)
+            info = None
+            if client is None:
+                result = {"ready": False, "error": "no managed connection"}
+            else:
+                try:
+                    info = await client.model_info(port)
+                    result = {"ready": True, "error": ""}
+                except ModelClientError as exc:
+                    result = {"ready": False, "error": str(exc)}
+                except Exception as exc:   # never let a probe raise into a caller
+                    result = {"ready": False, "error": str(exc)}
+            entry = {**result, "checked_at": now, "info": info}
+            self._readiness[task_id] = entry
+        if not entry["ready"]:
+            # A server that stopped answering is re-verified when it comes
+            # back: the old verdict described a process that is gone.
+            self._drop_agent_probe(task_id)
+        elif (agent_probe and task_id not in self._agent_probe
+              and task_id not in self._agent_probe_tasks):
+            self._start_agent_probe(instance_id, task_id, port,
+                                    entry.get("info"))
+        return self._readiness_view(task_id, entry)
+
+    # The agent-readiness probe (Phase 115). One request per ready
+    # transition, never on a timer; 64 tokens is enough for a tool call
+    # and too few for an essay.
+    AGENT_PROBE_TIMEOUT = 60.0
+    AGENT_PROBE_MAX_TOKENS = 64
+
+    def _readiness_view(self, task_id: str, entry: dict) -> dict:
+        view = {"ready": entry["ready"], "error": entry["error"]}
+        probe = self._agent_probe.get(task_id)
+        if entry["ready"] and probe is not None:
+            view.update({k: probe[k] for k in AGENT_PROBE_FIELDS})
+            view["agent_probe"] = "done"
+            view["agent_probed_at"] = probe["probed_at"]
+        else:
+            view.update(AGENT_PROBE_DEFAULTS)
+            # What is actually happening, never a reassuring guess:
+            # waiting_for_ready | running | not_started (ready, but no
+            # caller has asked for the agent verdict yet).
+            if not entry["ready"]:
+                view["agent_probe"] = "waiting_for_ready"
+            elif task_id in self._agent_probe_tasks:
+                view["agent_probe"] = "running"
+            else:
+                view["agent_probe"] = "not_started"
+        return view
+
+    def _start_agent_probe(self, instance_id: str, task_id: str, port: int,
+                           info: dict | None) -> None:
+        async def run() -> None:
+            client = self.orchestrator.model_client_for(instance_id)
+            if client is None:
+                verdict = {**AGENT_PROBE_DEFAULTS,
+                           "probe_error": "no managed connection"}
+            else:
+                verdict = await agent_readiness_probe(
+                    client, port, info, timeout=self.AGENT_PROBE_TIMEOUT,
+                    max_tokens=self.AGENT_PROBE_MAX_TOKENS)
+            if self._agent_probe_tasks.get(task_id) is task:
+                self._agent_probe[task_id] = {
+                    **verdict, "probed_at": utcnow()}
+                self.db.record_task_event(
+                    task_id, "agent_probe",
+                    detail=("agent ready: tool calling verified"
+                            if verdict["agent_ready"] else
+                            f"not agent ready: {verdict['probe_error']}"))
+
+        task = asyncio.create_task(run())
+        self._agent_probe_tasks[task_id] = task
+
+        def done(t: asyncio.Task) -> None:
+            if self._agent_probe_tasks.get(task_id) is t:
+                self._agent_probe_tasks.pop(task_id, None)
+            if not t.cancelled() and t.exception() is not None:
+                logger.warning("agent probe for %s errored: %s", task_id,
+                               t.exception())
+        task.add_done_callback(done)
+
+    def _drop_agent_probe(self, task_id: str) -> None:
+        self._agent_probe.pop(task_id, None)
+        task = self._agent_probe_tasks.pop(task_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def agent_probe_settled(self, task_id: str) -> None:
+        """Wait for an in-flight agent probe (tests, and callers that want
+        the verdict rather than "running")."""
+        task = self._agent_probe_tasks.get(task_id)
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
 
     # -- image preflight ---------------------------------------------------------------
 
@@ -1544,6 +1784,12 @@ class Dispatcher:
                     take(task, iid, server)
             else:
                 target = task.get("target_instance_id")
+                if not target and task.get("target_launch_id"):
+                    # Bound to a launch (Phase 115 deploy): runs on that
+                    # launch's machine once it is active, never elsewhere.
+                    target = self._launch_bound_target(task)
+                    if target is None:
+                        continue
                 candidates = [target] if target else [
                     iid for iid in connected if iid not in auto_owned]
                 for iid in candidates:
@@ -1552,6 +1798,37 @@ class Dispatcher:
                         take(task, iid, server)
                         break
         return picks
+
+    def _settle_launch_bound(self) -> None:
+        """Fail every queued launch-bound task whose launch has ended.
+        Runs each tick on its own, because the pick returns early when no
+        instance is connected - which is exactly when a failed launch
+        leaves its task behind."""
+        for task in self.db.queued_tasks():
+            if task.get("target_launch_id") and not task.get("auto_manage"):
+                self._launch_bound_target(task)
+
+    def _launch_bound_target(self, task: dict) -> str | None:
+        """The instance a launch-bound task runs on, or None while its
+        launch is still coming up. A launch that ENDED without an instance
+        (failed, terminated) settles the task as failed with the reason:
+        waiting on it would queue the job forever."""
+        launch_id = task["target_launch_id"]
+        launch = self.db.get_launch(launch_id)
+        status = (launch or {}).get("status")
+        if launch is not None and status in LIVE_LAUNCH_STATUSES:
+            return (launch.get("lambda_instance_id")
+                    if status == "active" else None)
+        reason = (f"its launch {launch_id} no longer exists" if launch is None
+                  else f"its launch {launch_id} ended as '{status}' before "
+                       f"the job could run"
+                       + (f": {launch['error']}" if launch.get("error")
+                          else ""))
+        self._finish_task(task["id"], exit_code=-1, output_paths=[],
+                          error=reason)
+        self.db.record_audit("backend", "task_launch_ended",
+                             f"{task['id']} ({task['template']}): {reason}")
+        return None
 
     async def _task_loop(self) -> None:
         while True:
@@ -1571,6 +1848,7 @@ class Dispatcher:
         instance's queue - the exact bug found at the Phase 35 test pass."""
         for task_id in [t for t, fut in self._dispatching.items() if fut.done()]:
             self._dispatching.pop(task_id)
+        self._settle_launch_bound()
         for task, instance_id, conn in self._pick_dispatchable():
             self._dispatching[task["id"]] = asyncio.create_task(
                 self._run_task_guarded(task, instance_id, conn))
@@ -1755,6 +2033,20 @@ class Dispatcher:
         if collisions:
             self._finish_task(task_id, exit_code=-1, output_paths=[],
                               error="; ".join(collisions))
+            return
+
+        # Remote code (Phase 115), checked again at the last moment: the
+        # policy may have changed since enqueue, and a task can reach the
+        # queue by a path that never asked. The orchestrator decides and
+        # audits; a refusal fails the task before anything runs.
+        try:
+            self.orchestrator.guard_remote_code(
+                template_name=task["template"], parameters=parameters,
+                created_by=task.get("created_by"), task_id=task_id,
+                stage="dispatch")
+        except LaunchRejected as exc:
+            self._finish_task(task_id, exit_code=-1, output_paths=[],
+                              error=exc.detail)
             return
 
         # Image preflight: a definitively-missing image fails the job here,

@@ -7416,3 +7416,198 @@ through the same `shelf_spec` the real provider uses. The mock had drifted:
 it offered a type the shelf does not (`g2-standard-12`) and priced a T4 at
 35c/hr against the shelf's 73c. Every mock-mode guard and estimate test was
 pricing machines that the real provider prices differently.
+
+## 2026-12-10 — Phase 115: the model serving compiler and one-call deploy
+
+`POST /models/plan` turns a model name into a serving plan; `POST
+/models/deploy` queues it through the guarded paths. Each decision with a
+real alternative is recorded below.
+
+### The compiler is pure arithmetic, and says so
+
+**Decided:** `model_compiler.py` does no I/O. Given model metadata, a
+request and a list of machines, it returns a plan:
+- **KV cache per token:** `2 x layers x kv_heads x head_dim x dtype_bytes`
+  (exact GQA). MLA models (DeepSeek, Kimi) use `layers x (kv_lora_rank +
+  qk_rope_head_dim) x dtype_bytes`, the latent vLLM caches. Without a
+  config the cost is a heuristic and is labelled `heuristic`. Sliding-window
+  layers are costed at full context, an upper bound, with a note.
+- **Verdict:** `fits` (the target context for the workload's concurrency),
+  `tight` (at least one full sequence), `no`, or `unknown` (any input
+  missing). Every budget carries a `basis` beginning "arithmetic, not a
+  measurement", or naming the missing input.
+- **FP8 KV:** only on Hopper, Ada or Blackwell, and only when the target
+  context is 32K or more, or when it turns `no`/`tight` into something
+  better. The generation is detected from the GPU name and is `None` when
+  unrecognised, never guessed.
+- **Tensor parallel:** the largest size up to the GPU count that divides
+  both the attention-head and KV-head counts (vLLM's rule). Leftover GPUs
+  become data-parallel replicas (`--data-parallel-size` /
+  `--dp-size`), not idle GPUs.
+- **Engine:** llama.cpp for GGUF; SGLang for `swarm` on a model type it
+  supports (RadixAttention prefix sharing); vLLM otherwise.
+- **Ranking:** connected instances that fit, then verdict, then whether
+  the machine meets the target context (one that fits only by cutting an
+  agent's 32K to 9K loses to one that holds it, and the plan names the
+  cheaper option), then capacity, then $/hr. Capacity is claimed only for Lambda, whose catalog lists regions
+  with capacity. Other clouds say `unknown` (Phase 110). A type that
+  policy.yaml refuses is ranked with its reason in `blocked` but never
+  chosen.
+
+**Why pure:** the same function serves the route, the MCP tool and the
+tests, and a plan has no way to spend.
+
+### The agent recipe table, and two deliberate deviations from the brief
+
+**Decided:** Tool-call and reasoning parsers per family, for vLLM and
+SGLang separately (their names differ: vLLM `hermes`/`deepseek_v3`, SGLang
+`qwen25`/`deepseekv3`). A known `model_type` from config.json decides
+alone. Name aliases are consulted only when the type is unknown, because a
+fine-tune's name can say "llama" over a Mistral config. An unknown family
+falls back to `hermes` with `parser_confidence: "fallback"` and a warning,
+and lowers the plan's confidence.
+
+Deviations from the Phase 115 brief:
+- **GLM-4.5 reasons through `glm45`, not `deepseek_r1`.** vLLM and SGLang
+  ship a dedicated `glm45` reasoning parser for this family.
+- **gpt-oss uses tool parser `openai`** with reasoning `openai_gptoss` on
+  vLLM, and `gpt-oss` for both on SGLang. The brief listed only
+  `openai_gptoss`.
+
+**Not verified on hardware:** the parser names come from what the engines'
+parser registries are known to contain. None was checked against a running
+install this phase. The readiness probe below catches a wrong one on a
+real server.
+
+### `--trust-remote-code` is denied even with no policy.yaml
+
+**Decided:** Remote code is requested through ONE parameter,
+`allow_remote_code`, which vllm-serve and sglang-serve declare. No
+`extra_args` allowlist carries the flag. `Orchestrator.guard_remote_code`
+refuses it (403, audited `remote_code_refused`) unless policy.yaml says
+`launch: {allow_remote_code: true}`. A role block may set it to false; it
+can never grant it. An allowed request is audited too
+(`remote_code_allowed`).
+
+The guard runs at `POST /tasks`, run-capsule replay and `/models/deploy`
+(before any launch). It runs again in the dispatcher just before the
+container starts, because the policy may have changed since enqueue, and
+the queue has callers (Autopilot, chat tools) that never asked.
+
+**What it does not cover:** a custom template is arbitrary code by design.
+One that hard-codes `--trust-remote-code` in its command is gated only by
+who may save templates. The guard covers the parameter, which is every
+bundled path, and treats any value that is not plainly off (a custom
+template may declare it as a string) as a request.
+
+**The asymmetry:** every other policy rule is permissive when policy.yaml
+is missing. Remote code is not. A missing file means "no reviewed limits on
+launches", not "run any model repo's Python on my GPU box with HF_TOKEN and
+the persistent filesystem in reach". Permitting it takes a line someone
+wrote and someone can review.
+
+### Deploys pin the HuggingFace commit; llama.cpp cannot
+
+**Decided:** The inspector reads the repo's commit sha from the HF API and
+then reads config.json AT that sha, so the metadata and the pin describe
+the same files. vllm-serve and sglang-serve receive `revision` (`--revision`,
+plus `--tokenizer-revision` on vLLM). llama.cpp's `-hf repo:quant`
+downloads main and has no revision flag. Its plans say
+`revision_pinned: false`, with a warning that the recorded sha is what main
+was at planning time.
+
+A deploy's run capsule gets a `model` block: model id, source, sha,
+revision, `revision_pinned`, gated, engine, workload and purpose. The block
+is added only when present, so every other capsule keeps the exact shape
+and hash inputs it had.
+
+### Deploy binds a server to its launch, not to auto-manage
+
+**Decided:** `auto_launch=true` calls `orchestrator.request_launch` (budget,
+concurrency and policy.yaml all apply), then enqueues an ordinary task with
+`tasks.target_launch_id`. The dispatcher:
+- runs it only on that launch's instance, once the launch is `active`;
+- fails it with the reason if the launch ends first (checked every tick,
+  including when nothing is connected).
+Without `auto_launch` or `target_instance_id`, a deploy uses the best
+connected instance or refuses with a 409 naming what it would launch. A
+deploy never launches implicitly.
+
+**Alternative:** auto-managed tasks, the existing launch-then-run path.
+Rejected because auto-managed jobs run one at a time on their own box, and
+an auto-owned box is exempt from the idle sweep and the active ceiling. A
+server never exits, so it would hold the lifecycle forever on a machine
+nothing watches for idleness.
+
+### Agent readiness is a real tool call, run once per ready transition
+
+**Decided:** `dispatcher.model_ready(..., agent_probe=True)` (the model
+status route and the MCP `get_model_status` tool) starts ONE background
+request the first time it sees the server answering:
+- one tool, `tool_choice: "auto"`, `max_tokens: 64`, temperature 0,
+  `chat_template_kwargs: {enable_thinking: false}`;
+- 60 s timeout.
+`agent_ready` is true only when the server returned a call to that tool
+with JSON-object arguments, extracted by its own parser. Each failure
+leaves it false and says which in `probe_error`:
+- timeout or HTTP error;
+- text answer;
+- call left in the text (parser mismatch);
+- budget spent reasoning.
+Not yet tested is `null`, never `false`. A probe that got no answer
+(timeout, HTTP error) leaves `tool_calling_verified` null: undetermined,
+and still not agent-ready. `reasoning_detected` and `reasoning_inline` are
+set only when reasoning is SEEN, because the probe asks hybrid thinkers to
+skip thinking and a reply without any proves nothing. `reasoning_inline`
+flags `<think>` arriving in the content (no reasoning parser splitting
+it). `context_window_reported` is the
+server's own `max_model_len`, or null. The verdict is dropped when the
+server stops answering, so a restart is re-verified.
+
+**Why `auto`, not `required`:** `required` is satisfied by constrained
+decoding without exercising the tool parser, which is the thing most
+likely to be misconfigured.
+
+**Why opt-in per caller:** chat, the OpenAI proxy and the idle sweep also
+call `model_ready`. Their traffic is the user's, so they never start the
+probe.
+
+### llamacpp-serve runs a floating image tag, and says so
+
+**Decided:** `ghcr.io/ggml-org/llama.cpp:server-cuda`, with
+`entrypoint: /bin/sh`. The script refuses (exit 64, before llama-server
+starts):
+- any absolute path that is not a `.gguf` under `/data/models`;
+- `..` anywhere in the path;
+- a cache type outside f16/bf16/q8_0/q4_0, or a bad flash-attn mode.
+`ctx_size` is the TOTAL KV context across `--parallel` slots, so the
+compiler passes per-sequence context x slots. `--n-gpu-layers 999` keeps
+every layer on the GPU.
+
+**The tag floats:** `server-cuda` is rebuilt from llama.cpp's master, as
+`vllm/vllm-openai:latest` is. A run is therefore not reproducible from the
+template alone. The run capsule records a digest only when the docker pull
+log reports one, or when the image is pinned by digest in the template.
+Pinning a tested digest is the follow-up once the template has run on
+hardware.
+
+### Template defaults and fixes
+
+- **`max_context` defaults to 32768** on vllm-serve and sglang-serve
+  (agent work, per the brief). **Risk:** a 16-bit 8B model on a 24 GB card
+  has room for less. Llama-3.1-8B on an A10 needs about 4.3 GB of KV cache
+  for one 32K sequence and has about 3 GB, so vLLM refuses to start. Plans
+  lower the context per machine; a hand-run vllm-serve on a small card
+  must now set `max_context`.
+- **Speculative decoding** passes `--speculative-config` JSON. vLLM removed
+  `--speculative-model` and `--num-speculative-tokens`, so the old flags
+  failed on current images.
+- **SGLang LoRA** passes `--max-loras-per-batch`. SGLang has no
+  `--max-loras`. Not yet verified on hardware.
+- **`extra_args` is shlex-split** in both the dispatcher's validator and
+  the bootstraps. The two must tokenize identically, or the validator
+  checks different tokens than the server receives. An unbalanced quote is
+  refused, never guessed at.
+- **The safetensors dtype table** gained I32/U32 (4 bytes), I64/U64 (8),
+  I16/U16 (2), BOOL and F8_E8M0 (1). AWQ/GPTQ packed weights were costed
+  at 2 bytes, half their size.

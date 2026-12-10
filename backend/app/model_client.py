@@ -147,12 +147,63 @@ class MockModelClient(ModelClient):
         'run I would launch, run jobs, and terminate based on your goal."}}',
     ]
 
-    def __init__(self, model_id: str = "mock/llama-3-8b"):
+    # How the mock answers a request that offers tools (Phase 115's agent
+    # probe, or any tool-using client): "call" returns a parsed tool call,
+    # "text" answers in prose, "inline" leaves the call in the text (a
+    # server whose tool parser did not match), "think" spends the budget
+    # reasoning inline, "error" fails, "hang" never answers.
+    TOOL_BEHAVIORS = ("call", "text", "inline", "think", "error", "hang")
+
+    def __init__(self, model_id: str = "mock/llama-3-8b", *,
+                 tool_behavior: str = "call",
+                 max_model_len: int | None = None):
+        if tool_behavior not in self.TOOL_BEHAVIORS:
+            raise ValueError(f"tool_behavior must be one of "
+                             f"{self.TOOL_BEHAVIORS}")
         self.model_id = model_id
+        self.tool_behavior = tool_behavior
+        self.max_model_len = max_model_len
         self.requests: list[dict] = []
+        # Tool-bearing requests are kept apart so a background agent probe
+        # never shifts what a test reads from `requests`.
+        self.tool_requests: list[dict] = []
 
     async def model_info(self, port: int) -> dict:
-        return {"object": "list", "data": [{"id": self.model_id, "object": "model"}]}
+        entry = {"id": self.model_id, "object": "model"}
+        if self.max_model_len is not None:
+            entry["max_model_len"] = self.max_model_len
+        return {"object": "list", "data": [entry]}
+
+    async def _tool_reply(self, payload: dict) -> dict:
+        behavior = self.tool_behavior
+        if behavior == "error":
+            raise ModelClientError("mock model: 500 Internal Server Error")
+        if behavior == "hang":
+            await asyncio.sleep(3600)
+        tools = payload.get("tools") or []
+        name = ((tools[0] or {}).get("function") or {}).get("name", "tool")
+        message: dict = {"role": "assistant", "content": None}
+        finish = "stop"
+        if behavior == "call":
+            message["tool_calls"] = [{
+                "id": "call_mock", "type": "function",
+                "function": {"name": name,
+                             "arguments": json.dumps({"timezone": "UTC"})},
+            }]
+            finish = "tool_calls"
+        elif behavior == "text":
+            message["content"] = "It is noon UTC."
+        elif behavior == "inline":
+            message["content"] = (f'<tool_call>{{"name": "{name}", '
+                                  f'"arguments": {{"timezone": "UTC"}}}}'
+                                  f'</tool_call>')
+        else:   # think
+            message["content"] = "<think>The user wants the time. I should"
+            finish = "length"
+        return {"id": "chatcmpl-mock", "object": "chat.completion",
+                "created": 0, "model": payload.get("model") or self.model_id,
+                "choices": [{"index": 0, "message": message,
+                             "finish_reason": finish}]}
 
     async def chat_stream(self, port: int, payload: dict) -> AsyncIterator[str]:
         self.requests.append({"port": port, "payload": payload})
@@ -181,6 +232,9 @@ class MockModelClient(ModelClient):
         yield "data: [DONE]\n\n"
 
     async def chat_completion(self, port: int, payload: dict) -> dict:
+        if payload.get("tools"):
+            self.tool_requests.append({"port": port, "payload": payload})
+            return await self._tool_reply(payload)
         self.requests.append({"port": port, "payload": payload})
         messages = payload.get("messages", [])
         last = messages[-1]["content"] if messages else ""

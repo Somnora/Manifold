@@ -31,6 +31,7 @@ import yaml
 _RULE_KEYS = frozenset({
     "allowed_instance_types", "allowed_regions",
     "max_hourly_rate_usd", "require_max_lifetime",
+    "allow_remote_code",
 })
 _TOP_KEYS = frozenset({"version", "launch", "roles"})
 _ROLE_NAMES = frozenset({"viewer", "operator", "admin"})
@@ -48,6 +49,10 @@ class RuleSet:
     allowed_regions: tuple[str, ...] = ()
     max_hourly_rate_usd: float = 0.0
     require_max_lifetime: bool = False
+    # Phase 115. None = no opinion. A permission rather than a cap, so the
+    # tighten-only rule reads: the global block must say true, and a role
+    # block may only take it away (false), never grant it.
+    allow_remote_code: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -91,6 +96,28 @@ class Policy:
                     f"(set one, or launch from a job/template that does)")
         return None
 
+    def allows_remote_code(self, role: str | None) -> str | None:
+        """None when --trust-remote-code is permitted, else the reason.
+
+        The one rule here that is NOT permissive by default: with no
+        policy.yaml at all, remote code is refused. A missing file means
+        "no reviewed limits on launches", not "run any repo's Python on my
+        GPU box with my HF token in reach" - that needs a line someone
+        wrote and someone can review."""
+        how = ("set `launch: {allow_remote_code: true}` in policy.yaml to "
+               "permit it")
+        if not self.active:
+            return ("--trust-remote-code is refused: there is no "
+                    "policy.yaml, and remote code runs the model repo's own "
+                    "Python on the GPU box with HF_TOKEN in reach; " + how)
+        if self.launch.allow_remote_code is not True:
+            return ("policy does not permit --trust-remote-code "
+                    "(launch.allow_remote_code is not true); " + how)
+        if role and role in self.roles \
+                and self.roles[role].allow_remote_code is False:
+            return (f"policy for role '{role}' forbids --trust-remote-code")
+        return None
+
 
 def _matches(value: str, patterns: tuple[str, ...]) -> bool:
     """Empty patterns = no opinion = allowed. fnmatch, so 'gpu_1x_*'
@@ -126,11 +153,16 @@ def _parse_rules(raw: dict, where: str) -> RuleSet:
     if not isinstance(require, bool):
         raise PolicyError(f"{where}.require_max_lifetime must be true "
                           f"or false")
+    remote = raw.get("allow_remote_code")
+    if remote is not None and not isinstance(remote, bool):
+        raise PolicyError(f"{where}.allow_remote_code must be true or "
+                          f"false")
     return RuleSet(
         allowed_instance_types=tuple(types),
         allowed_regions=tuple(regions),
         max_hourly_rate_usd=float(rate),
         require_max_lifetime=require,
+        allow_remote_code=remote,
     )
 
 
@@ -181,6 +213,7 @@ def describe(policy: Policy) -> dict:
             "allowed_regions": list(r.allowed_regions),
             "max_hourly_rate_usd": r.max_hourly_rate_usd,
             "require_max_lifetime": r.require_max_lifetime,
+            "allow_remote_code": r.allow_remote_code,
         }
     return {
         "active": policy.active,

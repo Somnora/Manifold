@@ -54,6 +54,7 @@ DEFAULT_MINUTES: dict[str, float | None] = {
     "tao-train": 120,
     "vllm-serve": None,        # a server: no fixed runtime, so no fixed cost
     "sglang-serve": None,      # same: serves until stopped
+    "llamacpp-serve": None,    # same (Phase 115)
 }
 
 # History rows needed before an estimate stops being "rough" and becomes

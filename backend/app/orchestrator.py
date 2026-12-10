@@ -976,6 +976,40 @@ class Orchestrator:
         row = self.db.principal_by_name(created_by)
         return (row.get("role") or "operator") if row else None
 
+    def guard_remote_code(self, *, template_name: str, parameters: dict,
+                          created_by: str | None,
+                          task_id: str | None = None,
+                          stage: str = "enqueue") -> bool:
+        """Refuse --trust-remote-code unless policy.yaml permits it (Phase 115).
+
+        Remote code is the model repo's own Python, run on the GPU box with
+        HF_TOKEN and the persistent filesystem in reach. It is asked for
+        through ONE parameter name, allow_remote_code, which any template
+        may declare; extra_args allowlists never carry the flag. Checked at
+        enqueue (early refusal, nothing spent) and again at dispatch (the
+        policy may have changed, and a task can reach the queue by a path
+        that never asked). Audited either way.
+
+        Returns True when remote code was requested and allowed, False when
+        it was not requested; raises LaunchRejected(403) when refused."""
+        # Conservative on purpose: a custom template may declare the
+        # parameter as a string, so anything not plainly "off" asks.
+        if parameters.get("allow_remote_code") in (
+                None, False, 0, "", "false", "False", "0", "no"):
+            return False
+        model = parameters.get("model_id") or parameters.get("model") or "?"
+        where = f"{template_name} model={model}" + (
+            f" task={task_id}" if task_id else "") + f" ({stage})"
+        denial = self.policy.allows_remote_code(self._role_of(created_by))
+        actor = created_by or "backend"
+        if denial:
+            self.db.record_audit(actor, "remote_code_refused",
+                                 f"{where}: {denial}")
+            raise LaunchRejected(403, denial, reason_code="policy")
+        self.db.record_audit(actor, "remote_code_allowed",
+                             f"{where}: permitted by {self.policy.source}")
+        return True
+
     async def _guard_capacity(
         self,
         *,

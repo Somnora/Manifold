@@ -1102,14 +1102,16 @@ def test_chat_run_job_targets_this_instance_and_names_who_asked(tmp_path):
 
 
 async def test_chat_run_job_refuses_a_port_this_box_serves(tmp_path, db,
-                                                           templates):
+                                                           templates,
+                                                           orchestrator):
     from app.chat_tools import ChatToolExecutor
     from app.task_queue import SQLiteTaskQueue
     queue = SQLiteTaskQueue(db)
     tid = queue.enqueue(template="vllm-serve",
                         parameters={"model_id": "m", "port": 8100})
     queue.mark_running(tid, "i-chat")
-    ex = ChatToolExecutor(None, queue, templates, db, "i-chat")
+    # A real orchestrator: run_job asks it about remote code (Phase 115).
+    ex = ChatToolExecutor(orchestrator, queue, templates, db, "i-chat")
     out = await ex.execute("run_job", {
         "template": "sglang-serve",
         "parameters": {"model_id": "x", "port": 8100}})

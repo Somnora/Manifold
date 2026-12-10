@@ -1,0 +1,686 @@
+"""Phase 115: the model serving compiler, pure parts.
+
+HuggingFace metadata parsing (over fixtures and a fake fetch - zero
+network), the memory arithmetic, tensor-parallel divisibility, the agent
+recipe table, and the three serving templates' bootstraps EXECUTED with a
+stubbed exec, so the final argv is what is asserted, not a rendered
+string.
+"""
+
+import asyncio
+import json
+import os
+import re
+import shlex
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from app.dispatcher import ParameterError, coerce_parameters, render_docker_command
+from app.estimates import DEFAULT_MINUTES
+from app.hf_fixtures import FIXTURES
+from app.hf_lookup import (FixtureInspector, ModelInspector,
+                           parse_model_metadata, split_model_ref)
+from app.model_compiler import (
+    FALLBACK_RECIPE, HardwareOption, PlanRequest, choose_tensor_parallel,
+    compile_serving_plan, compute_memory_budget, gpu_arch, kv_bytes_per_token,
+    match_recipe, resolve_parsers,
+)
+from app.templates import load_templates
+
+BUNDLED = Path(__file__).resolve().parents[2] / "templates"
+
+
+@pytest.fixture(scope="module")
+def templates():
+    loaded, errors = load_templates(BUNDLED)
+    assert not errors, errors
+    return loaded
+
+
+def meta(model_id: str, token: str = "hf_x") -> dict:
+    return asyncio.run(FixtureInspector().inspect(model_id, token=token))
+
+
+def option(instance_type="gpu_1x_h100_pcie", *, gpus=1, vram=80.0,
+           arch="hopper", price=3.29, kind="launch", capacity="available",
+           **extra) -> HardwareOption:
+    return HardwareOption(kind=kind, provider="lambda",
+                          instance_type=instance_type, gpus=gpus,
+                          vram_per_gpu_gb=vram, gpu_arch=arch,
+                          price_usd_per_hour=price, capacity=capacity,
+                          regions_with_capacity=(["us-west-1"]
+                                                 if capacity == "available"
+                                                 else []),
+                          regions_offered=["us-west-1"], **extra)
+
+
+# =============================================================================
+# 1. HuggingFace metadata: truthful or None
+# =============================================================================
+
+
+def test_dense_gqa_model_reads_every_field_from_config():
+    m = meta("Qwen/Qwen3-8B")
+    assert m["source"] == "fixture" and m["reachable"] is True
+    assert m["model_type"] == "qwen3"
+    assert m["architectures"] == ["Qwen3ForCausalLM"]
+    assert (m["num_hidden_layers"], m["num_attention_heads"],
+            m["num_key_value_heads"], m["head_dim"]) == (36, 32, 8, 128)
+    assert m["weights_gb"] == 16.38 and m["params_b"] == 8.19
+    assert re.fullmatch(r"[0-9a-f]{40}", m["hf_commit_sha"])
+    assert m["is_gguf"] is False and m["gguf_files"] == []
+    assert m["quantization_config"] is None
+    assert m["num_local_experts"] is None      # dense: absent, not 0
+
+
+def test_moe_expert_counts_are_read():
+    m = meta("Qwen/Qwen3-30B-A3B")
+    assert m["num_local_experts"] == 128
+    assert m["num_experts_per_tok"] == 8
+    assert m["num_key_value_heads"] == 4
+
+
+def test_fp8_mla_model_keeps_head_dim_unknown_and_says_why():
+    m = meta("deepseek-ai/DeepSeek-V3")
+    assert m["quantization_config"]["method"] == "fp8"
+    assert m["kv_lora_rank"] == 512
+    # hidden/heads would be 56: a wrong number for MLA, so it stays None.
+    assert m["head_dim"] is None
+    assert any("MLA" in n or "latent" in n for n in m["notes"])
+    per_token, kind, _ = kv_bytes_per_token(m, "auto")
+    assert kind == "exact"
+    assert per_token == 61 * (512 + 64) * 2     # the compressed latent
+
+
+def test_packed_quantization_withholds_params_and_costs_int32_at_4_bytes():
+    awq = meta("Qwen/Qwen2.5-7B-Instruct-AWQ")
+    assert awq["quantization_config"]["method"] == "awq"
+    assert awq["params_b"] is None            # packed: a count would lie
+    assert any("packs" in n for n in awq["notes"])
+    assert 5 < awq["weights_gb"] < 6.5        # I32 at 4 bytes, not 2
+    oss = meta("openai/gpt-oss-20b")
+    assert oss["quantization_config"]["method"] == "mxfp4"
+    assert oss["params_b"] is None
+
+
+def test_gguf_repo_lists_quants_and_sizes_shards():
+    m = meta("bartowski/Qwen_Qwen3-8B-GGUF")
+    assert m["is_gguf"] is True
+    quants = {g["quant"]: g for g in m["gguf_files"]}
+    assert quants["Q4_K_M"]["size_gb"] == 5.03
+    assert "Q8_0" in quants
+    assert m["config_available"] is False     # GGUF repos ship no config.json
+
+
+def test_gated_repo_without_token_says_so_instead_of_guessing():
+    no_token = meta("meta-llama/Llama-3.1-8B-Instruct", token="")
+    assert no_token["gated"]
+    assert no_token["config_available"] is False
+    assert no_token["num_key_value_heads"] is None
+    assert any("HF_TOKEN" in n or "token" in n.lower()
+               for n in no_token["notes"])
+    with_token = meta("meta-llama/Llama-3.1-8B-Instruct", token="hf_x")
+    assert with_token["num_key_value_heads"] == 8
+
+
+def test_split_model_ref():
+    assert split_model_ref("bartowski/X-GGUF:Q4_K_M") == ("bartowski/X-GGUF",
+                                                         "Q4_K_M")
+    assert split_model_ref("Qwen/Qwen3-8B") == ("Qwen/Qwen3-8B", None)
+    assert split_model_ref("/data/models/m.gguf") == ("/data/models/m.gguf",
+                                                      None)
+
+
+class FakeFetch:
+    """Records every URL; answers from a dict; never touches a network."""
+
+    def __init__(self, routes):
+        self.routes, self.calls = routes, []
+
+    async def __call__(self, url, headers):
+        self.calls.append((url, dict(headers)))
+        for suffix, answer in self.routes.items():
+            if url.endswith(suffix) or suffix in url:
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+        return 404, {}
+
+
+def qwen_routes():
+    fx = FIXTURES["Qwen/Qwen3-8B"]
+    return {"/api/models/Qwen/Qwen3-8B": (200, fx["api"]),
+            "config.json": (200, fx["config"])}
+
+
+def test_inspector_caches_for_ten_minutes_then_refetches():
+    now = [1000.0]
+    fetch = FakeFetch(qwen_routes())
+    insp = ModelInspector(fetch=fetch, clock=lambda: now[0])
+    first = asyncio.run(insp.inspect("Qwen/Qwen3-8B"))
+    assert first["cached"] is False and first["num_key_value_heads"] == 8
+    calls = len(fetch.calls)
+    now[0] += 599
+    again = asyncio.run(insp.inspect("Qwen/Qwen3-8B"))
+    assert again["cached"] is True and len(fetch.calls) == calls
+    now[0] += 2
+    asyncio.run(insp.inspect("Qwen/Qwen3-8B"))
+    assert len(fetch.calls) == 2 * calls
+
+
+def test_config_is_read_at_the_commit_the_api_reported():
+    fetch = FakeFetch(qwen_routes())
+    asyncio.run(ModelInspector(fetch=fetch).inspect("Qwen/Qwen3-8B"))
+    sha = FIXTURES["Qwen/Qwen3-8B"]["api"]["sha"]
+    assert any(f"/resolve/{sha}/config.json" in url
+               for url, _ in fetch.calls)
+
+
+def test_a_failure_is_cached_briefly_and_never_raises():
+    now = [0.0]
+    fetch = FakeFetch({"/api/models/": OSError("network down")})
+    insp = ModelInspector(fetch=fetch, clock=lambda: now[0])
+    out = asyncio.run(insp.inspect("Qwen/Qwen3-8B"))
+    assert out["reachable"] is False and out["error"]
+    assert out["num_key_value_heads"] is None and out["weights_gb"] is None
+    now[0] += 61
+    asyncio.run(insp.inspect("Qwen/Qwen3-8B"))
+    assert len(fetch.calls) == 2              # 60s failure TTL, not 10 min
+
+
+def test_the_token_is_sent_but_never_kept_or_returned():
+    token = "hf_SECRETsentinel000111222333"
+    fetch = FakeFetch(qwen_routes())
+    insp = ModelInspector(fetch=fetch)
+    out = asyncio.run(insp.inspect("Qwen/Qwen3-8B", token=token))
+    assert fetch.calls[0][1].get("Authorization") == f"Bearer {token}"
+    assert token not in json.dumps(out)
+    assert token not in repr(insp._cache)
+    # A different token is a different cache entry (gated access differs).
+    asyncio.run(insp.inspect("Qwen/Qwen3-8B", token="hf_other"))
+    assert len(insp._cache) == 2
+
+
+def test_a_non_repo_id_is_refused_without_a_fetch():
+    fetch = FakeFetch({})
+    out = asyncio.run(ModelInspector(fetch=fetch).inspect("../../etc/passwd"))
+    assert out["error"] and fetch.calls == []
+
+
+def test_fixture_mode_makes_no_network_calls(monkeypatch):
+    import httpx
+
+    def boom(*a, **k):
+        raise AssertionError("a fixture inspection touched the network")
+    monkeypatch.setattr(httpx, "AsyncClient", boom)
+    assert meta("Qwen/Qwen3-8B")["reachable"] is True
+    unknown = meta("nobody/nothing")
+    assert unknown["source"] == "fixture" and unknown["error"]
+
+
+# =============================================================================
+# 2. Memory arithmetic
+# =============================================================================
+
+
+def test_kv_formula_is_the_exact_gqa_product():
+    m = meta("meta-llama/Llama-3.1-8B-Instruct")
+    per_token, kind, basis = kv_bytes_per_token(m, "auto")
+    assert per_token == 2 * 32 * 8 * 128 * 2 and kind == "exact"
+    fp8, _, _ = kv_bytes_per_token(m, "fp8")
+    assert fp8 == per_token / 2
+
+
+def test_without_config_the_kv_cost_is_a_labelled_heuristic():
+    m = meta("bartowski/Qwen_Qwen3-8B-GGUF")
+    _, kind, basis = kv_bytes_per_token(m, "auto")
+    assert kind == "heuristic" and "heuristic" in basis
+
+
+def budget(model, *, vram=24.0, arch="ampere", ctx=8192, seqs=1, tp=1,
+           weights=None, **kw):
+    return compute_memory_budget(
+        weights_gb=model["weights_gb"] if weights is None else weights,
+        model=model, target_context=ctx, max_num_seqs=seqs,
+        tensor_parallel=tp, gpu_vram_gb=vram, gpu_count=tp, gpu_arch=arch,
+        kv_dtype=kw.pop("kv_dtype", "auto"), engine="vllm", **kw)
+
+
+def test_verdicts_fits_tight_no_unknown():
+    m = meta("meta-llama/Llama-3.1-8B-Instruct")
+    assert budget(m, vram=80.0, ctx=32768, seqs=2)["verdict"] == "fits"
+    # 16 GB of weights on a 24 GB card: one 8K sequence, not four.
+    assert budget(m, ctx=8192, seqs=4)["verdict"] == "tight"
+    assert budget(m, ctx=131072, seqs=1)["verdict"] == "no"
+    assert budget(m, vram=None)["verdict"] == "unknown"
+
+
+def test_unknown_weights_are_an_unknown_verdict():
+    m = dict(meta("Qwen/Qwen3-8B"), weights_gb=None)
+    out = compute_memory_budget(
+        weights_gb=None, model=m, target_context=8192, max_num_seqs=1,
+        tensor_parallel=1, gpu_vram_gb=24.0, gpu_count=1, gpu_arch="ampere",
+        kv_dtype="auto", engine="vllm")
+    assert out["verdict"] == "unknown"
+    assert "weight size is unknown" in out["basis"]   # names what is missing
+    known = compute_memory_budget(
+        weights_gb=16.4, model=m, target_context=8192, max_num_seqs=1,
+        tensor_parallel=1, gpu_vram_gb=24.0, gpu_count=1, gpu_arch="ampere",
+        kv_dtype="auto", engine="vllm")
+    assert known["basis"].startswith("arithmetic, not a measurement")
+
+
+def test_max_safe_context_is_floored_and_capped_by_the_model():
+    m = meta("Qwen/Qwen3-8B")
+    out = budget(m, vram=80.0, arch="hopper", ctx=32768, seqs=1)
+    assert out["max_safe_context"] % 1024 == 0
+    assert out["max_safe_context"] <= m["max_position_embeddings"]
+
+
+def test_fp8_kv_only_on_hopper_ada_blackwell():
+    m = meta("Qwen/Qwen3-8B")
+    req = PlanRequest(model_id="Qwen/Qwen3-8B")
+    on_h100 = compile_serving_plan(m, req, [option()])
+    assert on_h100["parameters"]["kv_cache_dtype"] == "fp8"
+    a100 = option("gpu_1x_a100_sxm4", vram=40.0, arch="ampere", price=1.99)
+    on_a100 = compile_serving_plan(m, req, [a100])
+    assert on_a100["parameters"]["kv_cache_dtype"] == "auto"
+    assert gpu_arch("1x A10 (24 GB PCIe)") == "ampere"
+    assert gpu_arch("NVIDIA L4") == "ada"
+    assert gpu_arch("8x B200 (180 GB SXM6)") == "blackwell"
+    assert gpu_arch("1x GH200 (96 GB)") == "hopper"
+    assert gpu_arch("something new") is None
+
+
+def test_tensor_parallel_divides_heads_and_kv_heads():
+    assert choose_tensor_parallel(8, 96, 8)[0] == 8      # GLM-4.5-Air
+    assert choose_tensor_parallel(8, 32, 4)[0] == 4      # Qwen3-30B-A3B
+    assert choose_tensor_parallel(4, 14, 2)[0] == 2      # 14 heads: not 4
+    assert choose_tensor_parallel(1, 32, 8)[0] == 1
+    tp, basis = choose_tensor_parallel(8, None, None)
+    assert tp == 8 and "unknown" in basis
+
+
+# =============================================================================
+# 3. Recipes: the agent parsers per family
+# =============================================================================
+
+
+@pytest.mark.parametrize("model_id,vllm,sglang", [
+    ("Qwen/Qwen3-8B", ("hermes", "qwen3"), ("qwen25", "qwen3")),
+    ("Qwen/Qwen3-Coder-30B-A3B-Instruct", ("qwen3_coder", ""),
+     ("qwen3_coder", "")),
+    ("meta-llama/Llama-3.1-8B-Instruct", ("llama3_json", ""), ("llama3", "")),
+    ("mistralai/Mistral-7B-Instruct-v0.3", ("mistral", ""), ("mistral", "")),
+    ("deepseek-ai/DeepSeek-V3", ("deepseek_v3", ""), ("deepseekv3", "")),
+    ("moonshotai/Kimi-K2-Instruct", ("kimi_k2", ""), ("kimi_k2", "")),
+    ("zai-org/GLM-4.5-Air", ("glm45", "glm45"), ("glm45", "glm45")),
+    ("openai/gpt-oss-20b", ("openai", "openai_gptoss"),
+     ("gpt-oss", "gpt-oss")),
+])
+def test_parsers_per_family(model_id, vllm, sglang):
+    m = meta(model_id)
+    recipe, confidence = match_recipe(model_id, m["model_type"])
+    assert confidence == "known"
+    assert resolve_parsers(recipe, "vllm", model_id, m["model_type"]) == vllm
+    assert resolve_parsers(recipe, "sglang", model_id,
+                           m["model_type"]) == sglang
+
+
+def test_thinking_variants_switch_reasoning_on():
+    r, _ = match_recipe("deepseek-ai/DeepSeek-R1", "deepseek_v3")
+    assert resolve_parsers(r, "vllm", "deepseek-ai/DeepSeek-R1",
+                           "deepseek_v3") == ("deepseek_v3", "deepseek_r1")
+    r, _ = match_recipe("moonshotai/Kimi-K2-Thinking", "kimi_k2")
+    assert resolve_parsers(r, "vllm", "moonshotai/Kimi-K2-Thinking",
+                           "kimi_k2")[1] == "deepseek_r1"
+    # Qwen3 "Instruct-2507" is the non-thinking line.
+    r, _ = match_recipe("Qwen/Qwen3-8B-Instruct-2507", "qwen3")
+    assert resolve_parsers(r, "vllm", "Qwen/Qwen3-8B-Instruct-2507",
+                           "qwen3") == ("hermes", "")
+
+
+def test_a_known_model_type_beats_a_misleading_name():
+    # "llama" in the name, mistral in the config: the config wins.
+    recipe, _ = match_recipe("someone/llama-flavoured-mistral", "mistral")
+    assert recipe.family == "mistral"
+
+
+def test_unknown_family_is_a_labelled_fallback_with_a_warning():
+    m = meta("example-org/mystery-7b")
+    recipe, confidence = match_recipe("example-org/mystery-7b",
+                                      m["model_type"])
+    assert recipe is FALLBACK_RECIPE and confidence == "fallback"
+    plan = compile_serving_plan(m, PlanRequest(model_id="example-org/mystery-7b"),
+                                [option()])
+    assert plan["recipe"]["parser_confidence"] == "fallback"
+    assert plan["parameters"]["tool_call_parser"] == "hermes"
+    assert any("fallback" in w or "unknown" in w.lower()
+               for w in plan["warnings"])
+    assert plan["confidence"] in ("medium", "low")
+
+
+# =============================================================================
+# 4. compile_serving_plan
+# =============================================================================
+
+
+def test_agent_plan_on_one_h100_is_vllm_pinned_and_high_confidence():
+    m = meta("Qwen/Qwen3-8B")
+    plan = compile_serving_plan(m, PlanRequest(model_id="Qwen/Qwen3-8B"),
+                                [option()])
+    assert plan["engine"] == "vllm" and plan["template"] == "vllm-serve"
+    p = plan["parameters"]
+    assert p["max_context"] == 32768 and p["tool_call_parser"] == "hermes"
+    assert p["reasoning_parser"] == "qwen3"
+    assert p["enable_prefix_caching"] is True
+    assert p["revision"] == m["hf_commit_sha"] and plan["revision_pinned"]
+    assert plan["verdict"] == "fits" and plan["deployable"] is True
+    assert plan["confidence"] == "high"
+    assert plan["hourly_cost_usd"] == 3.29
+
+
+def test_swarm_on_a_supported_moe_prefers_sglang_with_tp_by_heads():
+    m = meta("Qwen/Qwen3-30B-A3B")
+    eight = option("gpu_8x_h100_sxm5", gpus=8, price=31.92)
+    plan = compile_serving_plan(
+        m, PlanRequest(model_id="Qwen/Qwen3-30B-A3B", workload="swarm"),
+        [eight])
+    assert plan["engine"] == "sglang"
+    assert plan["parameters"]["tensor_parallel"] == 4     # gcd(32, 4)
+    assert "--dp-size 2" in plan["parameters"]["extra_args"]
+    assert plan["prefix_caching"] == "aggressive"
+
+
+def test_gguf_compiles_to_llamacpp():
+    m = meta("bartowski/Qwen_Qwen3-8B-GGUF")
+    a10 = option("gpu_1x_a10", vram=24.0, arch="ampere", price=1.29)
+    plan = compile_serving_plan(
+        m, PlanRequest(model_id="bartowski/Qwen_Qwen3-8B-GGUF",
+                       workload="chat"), [a10])
+    assert plan["engine"] == "llamacpp"
+    assert plan["template"] == "llamacpp-serve"
+    p = plan["parameters"]
+    assert p["model"] == "bartowski/Qwen_Qwen3-8B-GGUF:Q4_K_M"
+    assert p["ctx_size"] == p["parallel"] * plan["hardware"]["context"]
+    assert p["n_gpu_layers"] == 999
+    assert plan["revision_pinned"] is False
+    assert any("not a pin" in w for w in plan["warnings"])
+
+
+def test_lora_is_planned_on_vllm():
+    m = meta("Qwen/Qwen3-8B")
+    plan = compile_serving_plan(
+        m, PlanRequest(model_id="Qwen/Qwen3-8B", enable_lora=True),
+        [option()])
+    assert plan["parameters"]["enable_lora"] is True
+
+
+def test_existing_instances_that_fit_rank_first():
+    m = meta("Qwen/Qwen3-8B")
+    existing = option("gpu_1x_h100_sxm5", kind="existing", price=4.29,
+                      instance_id="i-mine", port=8081)
+    cheaper_launch = option("gpu_1x_h100_pcie", price=3.29)
+    plan = compile_serving_plan(m, PlanRequest(model_id="Qwen/Qwen3-8B"),
+                                [cheaper_launch, existing])
+    assert plan["hardware"]["instance_id"] == "i-mine"
+    assert plan["parameters"]["port"] == 8081
+    assert plan["candidates"][0]["kind"] == "existing"
+
+
+def test_full_context_beats_a_cheaper_machine_that_must_cut_it():
+    m = meta("Qwen/Qwen3-8B")
+    a10 = option("gpu_1x_a10", vram=24.0, arch="ampere", price=1.29)
+    h100 = option("gpu_1x_h100_pcie", price=3.29)
+    plan = compile_serving_plan(m, PlanRequest(model_id="Qwen/Qwen3-8B"),
+                                [a10, h100])
+    assert plan["hardware"]["instance_type"] == "gpu_1x_h100_pcie"
+    assert plan["parameters"]["max_context"] == 32768
+    a10_fit = next(c for c in plan["candidates"]
+                   if c["instance_type"] == "gpu_1x_a10")
+    assert a10_fit["context_lowered_from"] == 32768
+    assert any("gpu_1x_a10" in w and "pass instance_type" in w
+               for w in plan["warnings"])
+    # Named in a warning, so shown even past the top-N cut.
+    many = [option(f"gpu_1x_h100_{i}", price=3.0 + i / 100)
+            for i in range(14)]
+    crowded = compile_serving_plan(
+        m, PlanRequest(model_id="Qwen/Qwen3-8B"), many + [a10])
+    assert any(c["instance_type"] == "gpu_1x_a10"
+               for c in crowded["candidates"])
+    # Chosen explicitly, the A10 serves at the context it can hold.
+    only = compile_serving_plan(m, PlanRequest(model_id="Qwen/Qwen3-8B"),
+                                [a10], require_fit=False)
+    assert only["parameters"]["max_context"] < 32768
+    assert any("context lowered" in w for w in only["warnings"])
+
+
+def test_a_type_with_no_capacity_or_blocked_by_policy_is_never_chosen():
+    m = meta("Qwen/Qwen3-8B")
+    req = PlanRequest(model_id="Qwen/Qwen3-8B")
+    none = compile_serving_plan(m, req, [option(capacity="none")])
+    assert none["deployable"] is False and none["hardware"] is None
+    assert any("capacity" in w for w in none["warnings"])
+    blocked = compile_serving_plan(
+        m, req, [option(blocked="policy refuses it: not allowed")])
+    assert blocked["deployable"] is False
+    assert any("policy refuses" in w for w in blocked["warnings"])
+
+
+def test_a_model_no_single_machine_fits_says_so():
+    m = meta("deepseek-ai/DeepSeek-V3")
+    plan = compile_serving_plan(
+        m, PlanRequest(model_id="deepseek-ai/DeepSeek-V3"),
+        [option("gpu_1x_a10", vram=24.0, arch="ampere", price=1.29)])
+    assert plan["deployable"] is False and plan["verdict"] == "no"
+
+
+def test_remote_code_models_are_not_deployable_without_the_opt_in():
+    m = meta("moonshotai/Kimi-K2-Instruct")
+    b200 = option("gpu_8x_b200_sxm6", gpus=8, vram=180.0, arch="blackwell",
+                  price=53.52)
+    plan = compile_serving_plan(
+        m, PlanRequest(model_id="moonshotai/Kimi-K2-Instruct"), [b200])
+    assert plan["requires_remote_code"] is True
+    assert plan["deployable"] is False
+    assert any("allow_remote_code" in w for w in plan["warnings"])
+
+
+def test_an_explicitly_chosen_machine_may_be_unknown_but_never_no():
+    m = meta("Qwen/Qwen3-8B")
+    unknown_box = option(kind="existing", instance_id="i-busy", busy=True,
+                         busy_note="already running: x")
+    req = PlanRequest(model_id="Qwen/Qwen3-8B")
+    assert compile_serving_plan(m, req, [unknown_box])["hardware"] is None
+    chosen = compile_serving_plan(m, req, [unknown_box], require_fit=False)
+    assert chosen["hardware"]["instance_id"] == "i-busy"
+    assert chosen["verdict"] == "unknown" and chosen["confidence"] == "low"
+
+
+def test_metadata_failure_is_reported_not_hidden():
+    from app.hf_lookup import empty_metadata
+    m = empty_metadata("Qwen/Qwen3-8B", "unavailable", error="network down")
+    plan = compile_serving_plan(m, PlanRequest(model_id="Qwen/Qwen3-8B"),
+                                [option()])
+    assert any("network down" in w for w in plan["warnings"])
+    assert plan["confidence"] == "low"
+
+
+# =============================================================================
+# 5. Templates, executed
+# =============================================================================
+
+
+def bootstrap(template, params, *, env=None):
+    """Run a python3 bootstrap exactly as the container would, capturing
+    the final execvp argv and the environment it set."""
+    m = re.match(r"-c '(.*)' \{\{", template.command, re.DOTALL)
+    assert m
+    coerced = coerce_parameters(template, params)
+    values = [str(coerced[p.name]) for p in template.parameters]
+    captured = {}
+    real_argv, real_execvp = sys.argv, os.execvp
+    saved_env = dict(os.environ)
+    sys.argv = ["-c"] + values
+    os.execvp = lambda f, a: captured.update(
+        args=list(a), env=dict(os.environ))
+    try:
+        exec(compile(m.group(1), template.name, "exec"), {})
+    finally:
+        sys.argv, os.execvp = real_argv, real_execvp
+        os.environ.clear()
+        os.environ.update(saved_env)
+    return captured
+
+
+def flag(args, name):
+    return args[args.index(name) + 1]
+
+
+def test_vllm_serve_renders_every_compiler_knob(templates):
+    t = templates["vllm-serve"]
+    sha = "a" * 40
+    got = bootstrap(t, {
+        "model_id": "Qwen/Qwen3-30B-A3B", "reasoning_parser": "qwen3",
+        "kv_cache_dtype": "fp8", "served_model_name": "qwen",
+        "data_parallel": 2, "enable_expert_parallel": True,
+        "tensor_parallel": 4, "revision": sha,
+        "extra_args": "--max-num-seqs 8 --gpu-memory-utilization 0.85"})
+    a = got["args"]
+    assert flag(a, "--reasoning-parser") == "qwen3"
+    assert flag(a, "--kv-cache-dtype") == "fp8"
+    assert flag(a, "--served-model-name") == "qwen"
+    assert flag(a, "--data-parallel-size") == "2"
+    assert "--enable-expert-parallel" in a
+    assert flag(a, "--revision") == sha
+    assert flag(a, "--tokenizer-revision") == sha
+    assert flag(a, "--max-num-seqs") == "8"
+    assert "--trust-remote-code" not in a
+    assert "VLLM_ALLOW_RUNTIME_LORA_UPDATING" not in got["env"]
+
+
+def test_vllm_serve_lora_sets_runtime_updating_before_exec(templates):
+    t = templates["vllm-serve"]
+    got = bootstrap(t, {"model_id": "m/m", "enable_lora": True})
+    assert "--enable-lora" in got["args"]
+    assert got["env"]["VLLM_ALLOW_RUNTIME_LORA_UPDATING"] == "1"
+
+
+def test_vllm_serve_prefix_caching_can_be_turned_off(templates):
+    got = bootstrap(templates["vllm-serve"],
+                    {"model_id": "m/m", "enable_prefix_caching": False})
+    assert "--no-enable-prefix-caching" in got["args"]
+
+
+def test_remote_code_flag_only_through_its_own_parameter(templates):
+    t = templates["vllm-serve"]
+    assert "--trust-remote-code" in bootstrap(
+        t, {"model_id": "m/m", "allow_remote_code": True})["args"]
+    for name in ("vllm-serve", "sglang-serve"):
+        with pytest.raises(ParameterError, match="trust-remote-code"):
+            coerce_parameters(templates[name], {
+                "model_id": "m/m", "extra_args": "--trust-remote-code"})
+
+
+@pytest.mark.parametrize("extra", [
+    "--max-num-seqs '8",                # unbalanced quote
+    "--max-num-seqs 8; rm -rf /",       # a value outside the charset
+    "--host 0.0.0.0",                   # not allowlisted
+])
+def test_extra_args_are_shlex_split_and_allowlisted(templates, extra):
+    with pytest.raises(ParameterError):
+        coerce_parameters(templates["vllm-serve"],
+                          {"model_id": "m/m", "extra_args": extra})
+
+
+def test_sglang_serve_has_parity(templates):
+    t = templates["sglang-serve"]
+    sha = "b" * 40
+    got = bootstrap(t, {
+        "model_id": "Qwen/Qwen3-8B", "tool_call_parser": "qwen25",
+        "reasoning_parser": "qwen3", "served_model_name": "q",
+        "kv_cache_dtype": "fp8_e4m3", "revision": sha,
+        "extra_args": "--dp-size 2 --disable-radix-cache"})
+    a = got["args"]
+    assert flag(a, "--tool-call-parser") == "qwen25"
+    assert flag(a, "--reasoning-parser") == "qwen3"
+    assert flag(a, "--served-model-name") == "q"
+    assert flag(a, "--kv-cache-dtype") == "fp8_e4m3"
+    assert flag(a, "--revision") == sha
+    assert flag(a, "--dp-size") == "2" and "--disable-radix-cache" in a
+    assert "--trust-remote-code" not in a
+    assert t.secret_env == ("HF_TOKEN",)
+    assert coerce_parameters(t, {"model_id": "m/m"})["max_context"] == 32768
+
+
+# -- llamacpp-serve: a /bin/sh script, run under a real shell ----------------
+
+
+def run_llamacpp(template, params, tmp_path):
+    fake = tmp_path / "llama-server"
+    fake.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    cmd = render_docker_command(template, coerce_parameters(template, params),
+                                filesystem="fs", task_id="t1")
+    tokens = shlex.split(cmd)
+    rest = tokens[tokens.index(template.image) + 1:]
+    assert rest[0] == "-c"
+    script = rest[1].replace("/app/llama-server", str(fake))
+    proc = subprocess.run(["/bin/sh", "-c", script] + rest[2:],
+                          capture_output=True, text=True, timeout=10)
+    return proc, cmd
+
+
+def test_llamacpp_serve_shape(templates):
+    t = templates["llamacpp-serve"]
+    assert t.entrypoint == "/bin/sh" and t.role == "server"
+    assert t.secret_env == ("HF_TOKEN",)
+    assert t.image == "ghcr.io/ggml-org/llama.cpp:server-cuda"
+    assert "llamacpp-serve" in DEFAULT_MINUTES
+    assert DEFAULT_MINUTES["llamacpp-serve"] is None
+    cmd = render_docker_command(
+        t, coerce_parameters(t, {"model": "a/b:Q4_K_M", "port": 8090}),
+        filesystem="fs", task_id="t1")
+    assert "-p 127.0.0.1:8090:8090" in cmd       # loopback only
+
+
+def test_llamacpp_serves_a_hub_quant(templates, tmp_path):
+    proc, _ = run_llamacpp(templates["llamacpp-serve"], {
+        "model": "bartowski/Qwen_Qwen3-8B-GGUF:Q4_K_M", "parallel": 2,
+        "ctx_size": 65536, "cache_type": "q8_0"}, tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    a = proc.stdout.splitlines()
+    assert flag(a, "-hf") == "bartowski/Qwen_Qwen3-8B-GGUF:Q4_K_M"
+    assert flag(a, "--ctx-size") == "65536" and flag(a, "--parallel") == "2"
+    assert flag(a, "--n-gpu-layers") == "999"
+    assert flag(a, "--cache-type-k") == "q8_0"
+    assert flag(a, "--cache-type-v") == "q8_0"
+    assert "--jinja" in a and flag(a, "--flash-attn") == "auto"
+
+
+def test_llamacpp_serves_a_local_gguf(templates, tmp_path):
+    proc, _ = run_llamacpp(templates["llamacpp-serve"], {
+        "model": "/data/models/qwen3-8b-Q4_K_M.gguf", "alias": "qwen"},
+        tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    a = proc.stdout.splitlines()
+    assert flag(a, "-m") == "/data/models/qwen3-8b-Q4_K_M.gguf"
+    assert flag(a, "--alias") == "qwen"
+
+
+@pytest.mark.parametrize("params,needle", [
+    ({"model": "/etc/passwd"}, "under /data/models"),
+    ({"model": "/data/models/../secrets.gguf"}, ".."),
+    ({"model": "not-a-repo"}, "owner/repo"),
+    ({"model": "a/b", "cache_type": "f32"}, "cache_type"),
+    ({"model": "a/b", "flash_attn": "maybe"}, "flash_attn"),
+])
+def test_llamacpp_refuses_what_it_cannot_serve_safely(templates, tmp_path,
+                                                      params, needle):
+    proc, _ = run_llamacpp(templates["llamacpp-serve"], params, tmp_path)
+    assert proc.returncode == 64
+    assert needle in proc.stderr

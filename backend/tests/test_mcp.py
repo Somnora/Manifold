@@ -370,3 +370,21 @@ async def test_stream_job_logs_and_events(mcp_wired, client):
     assert "stream_task_events" in names
     assert "get_pending_approvals" in names
     assert "decide_approval" in names
+
+
+async def test_model_compiler_tools_go_through_http(mcp_wired):
+    """Phase 115: the three serving tools are thin HTTP calls - the plan
+    comes back whole, and a deploy that would need a launch nobody asked
+    for is the backend's refusal, verbatim."""
+    plan = await mcp_server.plan_model_deployment("Qwen/Qwen3-8B",
+                                                  note="phase 115 test")
+    assert "error" not in plan, plan
+    assert plan["template"] in ("vllm-serve", "sglang-serve")
+    assert isinstance(plan["candidates"], list)
+    refused = await mcp_server.deploy_model(
+        purpose="phase 115 test", model_id="Qwen/Qwen3-8B",
+        note="phase 115 test")
+    assert "error" in refused
+    status = await mcp_server.get_model_status("i-nothing-here",
+                                               note="phase 115 test")
+    assert status.get("serving") is False

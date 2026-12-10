@@ -24,7 +24,7 @@ from . import serving
 from .auth import current_principal
 from .db import Database
 from .dispatcher import ParameterError, coerce_parameters
-from .orchestrator import Orchestrator
+from .orchestrator import LaunchRejected, Orchestrator
 from .sidecar_client import SidecarError
 from .task_queue import TaskQueue
 from .templates import JobTemplate
@@ -194,6 +194,12 @@ class ChatToolExecutor:
             template, coerced, self.templates, self.db, self.instance_id)
         if collisions:
             return {"error": "; ".join(collisions)}
+        try:
+            self.orchestrator.guard_remote_code(
+                template_name=name, parameters=coerced,
+                created_by=current_principal(), stage="chat tools")
+        except LaunchRejected as exc:
+            return {"error": exc.detail}
         task_id = self.queue.enqueue(
             template=name, parameters=parameters,
             target_instance_id=self.instance_id,
