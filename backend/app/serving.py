@@ -33,6 +33,7 @@ import shlex
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
 
+from .hf_lookup import split_model_ref
 from .templates import (JobTemplate, TemplateError, effective_parameters,
                         parse_template, resolve_ports, served_port)
 
@@ -287,6 +288,14 @@ def find_endpoint(templates: dict[str, JobTemplate], db, instance_id: str, *,
     that the model it was loaded from. Someone who deployed
     "Qwen/Qwen3-8B" under the served name "qwen" and asks about either is
     asking about the same server, and "serving: false" would be untrue.
+
+    Last, the repo a llama.cpp server was loaded from, without its quant.
+    A deploy of "owner/repo-GGUF" lets the compiler pick the quant, so the
+    server loads "owner/repo-GGUF:Q4_K_M"; the caller still asks about the
+    id it deployed. This only ever widens a question that named NO quant:
+    asking for "owner/repo-GGUF:Q8_0" does not find the Q4_K_M server
+    (different weights), and the endpoint that comes back carries the full
+    reference, so the caller sees which quant is really loaded.
     """
     candidates = [
         ep for ep in list_serving_endpoints(
@@ -299,6 +308,10 @@ def find_endpoint(templates: dict[str, JobTemplate], db, instance_id: str, *,
             return ep
     for ep in candidates:
         if ep.source_model == model_id:
+            return ep
+    for ep in candidates:
+        if ep.source_model and \
+                split_model_ref(ep.source_model)[0] == model_id:
             return ep
     return None
 

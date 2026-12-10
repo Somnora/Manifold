@@ -847,6 +847,47 @@ def test_a_llamacpp_server_is_found_by_the_model_it_serves(tmp_path):
         assert status["serving"] is True
         assert status["model_id"] == gguf
         assert status["template"] == "llamacpp-serve"
+        # A deploy of the bare repo lets the compiler pick the quant, so
+        # the caller asks by the repo: still the same server.
+        by_repo = client.get(
+            f"/instances/{iid}/model",
+            params={"model_id": "bartowski/Qwen_Qwen3-8B-GGUF"}).json()
+        assert by_repo["serving"] is True
+        assert by_repo["model_id"] == gguf
+        # A different repo is not this server, and neither is another
+        # quant of the same repo: those are different weights.
+        for not_this in ("bartowski/Other-GGUF",
+                         "bartowski/Qwen_Qwen3-8B-GGUF:Q8_0",
+                         "bartowski/Qwen_Qwen3-8B"):
+            other = client.get(f"/instances/{iid}/model",
+                               params={"model_id": not_this}).json()
+            assert other["serving"] is False, not_this
+
+
+def test_a_deploy_of_a_bare_gguf_repo_is_found_by_the_id_it_was_given(
+        tmp_path):
+    """The same bug, through the front door. /models/deploy with a bare
+    GGUF repo lets the compiler pick the quant, so the server loads
+    "repo:QUANT" while the caller only ever named "repo". Asking for the
+    status by the id that was deployed must find the server, and the
+    answer names what is really loaded, quant included."""
+    repo = "bartowski/Qwen_Qwen3-8B-GGUF"
+    with deploy_client(tmp_path) as client:
+        iid = connected(client)
+        resp = client.post("/models/deploy", json={
+            "model_id": repo, "purpose": "bare repo",
+            "target_instance_id": iid})
+        assert resp.status_code == 202, resp.text
+        task = resp.json()["task"]
+        assert task["template"] == "llamacpp-serve"
+        loaded = task["parameters"]["model"]
+        assert loaded.startswith(repo + ":") and loaded != repo
+        wait_task(client, task["id"], ("running",))
+
+        status = client.get(f"/instances/{iid}/model",
+                            params={"model_id": repo}).json()
+        assert status["serving"] is True
+        assert status["model_id"] == loaded
 
 
 # =============================================================================
