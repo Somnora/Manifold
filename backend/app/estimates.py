@@ -262,6 +262,15 @@ TIGHT_RATIO = 0.92
 
 _MOE_RE = re.compile(r"(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*b(?![a-z0-9])", re.I)
 _PARAMS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*b(?![a-z0-9])", re.I)
+# Mixture-of-experts names also carry the ACTIVE parameter count (what one
+# token runs through), which is not the size of the weights:
+#   "A3B" in Qwen3-30B-A3B         - 30B of weights, 3B active
+#   "17B-16E" in Llama-4-Scout-17B-16E - 17B active over 16 experts; the
+#                                    total (109B) is not in the name at all
+_ACTIVE_PARAMS_RE = re.compile(
+    r"(?<![a-z0-9])a\d+(?:\.\d+)?b(?![a-z0-9])", re.I)
+_ACTIVE_BY_EXPERTS_RE = re.compile(
+    r"\d+(?:\.\d+)?b[-_]\d+e(?![a-z0-9])", re.I)
 _VRAM_RE = re.compile(r"(\d+)\s*GB", re.I)
 # A GPU count written at the head of a catalog DESCRIPTION ("8x A100 (40 GB
 # SXM4)", "1x NVIDIA L4 24GB VRAM"). Phase 114 dropped the old parse of the
@@ -272,11 +281,16 @@ _DESC_GPU_COUNT_RE = re.compile(r"^\s*(\d+)\s*x\b", re.I)
 
 def parse_model_params_b(model_id: str) -> float | None:
     """Billions of parameters, read from the model name. None when the name
-    carries no size (e.g. 'gpt2', 'whisper-large-v3')."""
+    carries no size (e.g. 'gpt2', 'whisper-large-v3'), or carries only a
+    mixture-of-experts model's ACTIVE count ('Llama-4-Scout-17B-16E').
+    An active-count token beside the real size is skipped: Qwen3-30B-A3B
+    is 30, not 3 (read as 3, a 61 GB model was planned as 6 GB)."""
     moe = _MOE_RE.search(model_id)
     if moe:
         return int(moe.group(1)) * float(moe.group(2))
-    matches = _PARAMS_RE.findall(model_id)
+    if _ACTIVE_BY_EXPERTS_RE.search(model_id):
+        return None
+    matches = _PARAMS_RE.findall(_ACTIVE_PARAMS_RE.sub("", model_id))
     # Names put the size after the family version ("Llama-3.1-8B"), so when
     # several tokens look like sizes, the last one is the parameter count.
     return float(matches[-1]) if matches else None

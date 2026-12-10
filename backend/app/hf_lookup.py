@@ -489,8 +489,8 @@ class ModelInspector:
             result = copy.deepcopy(hit[1])
             result["cached"] = True
             return result
-        result = await self._lookup(repo, token)
-        ttl = self._ttl if result["reachable"] else self._failure_ttl
+        result, retry_soon = await self._lookup(repo, token)
+        ttl = self._failure_ttl if retry_soon else self._ttl
         if len(self._cache) >= _CACHE_MAX_ENTRIES:
             for stale in [k for k, (exp, _) in self._cache.items()
                           if exp <= now] or list(self._cache)[:1]:
@@ -500,7 +500,14 @@ class ModelInspector:
         out["cached"] = False
         return out
 
-    async def _lookup(self, repo: str, token: str) -> dict:
+    async def _lookup(self, repo: str, token: str) -> tuple[dict, bool]:
+        """(metadata, retry_soon). retry_soon keeps the answer for the
+        short failure TTL only: the lookup failed, or the repo answered
+        but its config.json hit a rate limit, a server error or a
+        timeout. That second case is still reachable=True, and cached for
+        the full ten minutes it would pin "architecture unknown" on a
+        model whose config is one retry away. A config that is truly
+        absent or refused (404, 401, 403) is a settled answer."""
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         try:
             status, api = await self._fetch(
@@ -509,14 +516,16 @@ class ModelInspector:
             logger.debug("HF inspect of %s failed", repo, exc_info=True)
             return empty_metadata(
                 repo, "huggingface",
-                error=f"HuggingFace unreachable ({type(exc).__name__})")
+                error=f"HuggingFace unreachable ({type(exc).__name__})"), True
         if status >= 400 or not isinstance(api, dict):
-            return empty_metadata(repo, "huggingface",
-                                  error=_api_error(status, bool(token)))
+            return empty_metadata(
+                repo, "huggingface",
+                error=_api_error(status, bool(token))), True
         sha = api.get("sha")
         revision = sha if isinstance(sha, str) and _SHA_RE.match(sha) \
             else "main"
         config, note = None, None
+        retry_soon = False
         try:
             # At the pinned sha, not main: the architecture read must be
             # the same commit the plan records and the server will load.
@@ -528,11 +537,13 @@ class ModelInspector:
                                      gated=bool(api.get("gated")),
                                      has_token=bool(token))
                 config = None
+                retry_soon = cstatus == 429 or cstatus >= 500
         except Exception as exc:   # noqa: BLE001 - config is optional
             note = f"config.json not fetched ({type(exc).__name__})"
             config = None
+            retry_soon = True
         return parse_model_metadata(repo, api, config, source="huggingface",
-                                    config_note=note)
+                                    config_note=note), retry_soon
 
 
 _DEFAULT_INSPECTOR = ModelInspector()

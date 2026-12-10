@@ -298,7 +298,9 @@ def test_fp8_kv_only_on_hopper_ada_blackwell():
 
 def test_tensor_parallel_divides_heads_and_kv_heads():
     assert choose_tensor_parallel(8, 96, 8)[0] == 8      # GLM-4.5-Air
-    assert choose_tensor_parallel(8, 32, 4)[0] == 4      # Qwen3-30B-A3B
+    # 4 KV heads on 8 GPUs is allowed: each rank keeps one, replicated
+    # (the pre-merge fix; test_model_compiler_premerge.py has the detail).
+    assert choose_tensor_parallel(8, 32, 4)[0] == 8      # Qwen3-30B-A3B
     assert choose_tensor_parallel(4, 14, 2)[0] == 2      # 14 heads: not 4
     assert choose_tensor_parallel(1, 32, 8)[0] == 1
     tp, basis = choose_tensor_parallel(8, None, None)
@@ -391,9 +393,18 @@ def test_swarm_on_a_supported_moe_prefers_sglang_with_tp_by_heads():
         m, PlanRequest(model_id="Qwen/Qwen3-30B-A3B", workload="swarm"),
         [eight])
     assert plan["engine"] == "sglang"
-    assert plan["parameters"]["tensor_parallel"] == 4     # gcd(32, 4)
-    assert "--dp-size 2" in plan["parameters"]["extra_args"]
+    # 32 heads split 8 ways; the 4 KV heads are replicated, one per rank.
+    assert plan["parameters"]["tensor_parallel"] == 8
+    assert "--dp-size" not in plan["parameters"]["extra_args"]
     assert plan["prefix_caching"] == "aggressive"
+    # 28 attention heads do not split 8 ways: tensor-parallel 4, and the
+    # other four GPUs become a second data-parallel replica.
+    odd = dict(m, num_attention_heads=28)
+    plan = compile_serving_plan(
+        odd, PlanRequest(model_id="Qwen/Qwen3-30B-A3B", workload="swarm"),
+        [eight])
+    assert plan["parameters"]["tensor_parallel"] == 4
+    assert "--dp-size 2" in plan["parameters"]["extra_args"]
 
 
 def test_gguf_compiles_to_llamacpp():
