@@ -105,7 +105,7 @@ def test_unknown_capacity_fails_open_to_the_launch_path(tmp_path):
     with TestClient(app) as client:
         dispatcher = client.app.state.dispatcher
 
-        async def unknown(gpu_type, region):
+        async def unknown(gpu_type, region, provider="lambda"):
             return None
         dispatcher._capacity_status = unknown
 

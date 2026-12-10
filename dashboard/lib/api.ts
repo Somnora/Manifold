@@ -582,11 +582,15 @@ export type Estimate = {
   confidence: "measured" | "rough" | "none";
   basis: string;
   sample_size: number;
+  // The cloud whose catalog priced the type (Phase 114).
+  provider?: string;
 };
 
 export type ModelFit = {
   model: string;
   instance_type: string;
+  // The cloud whose catalog sized the GPU (Phase 114).
+  provider?: string;
   params_b: number | null;
   vram_gb: number | null;
   est_weights_gb: number | null;
@@ -1110,16 +1114,20 @@ export const api = {
       (r) => r.presets,
     ),
 
-  estimate: (template: string, instanceType: string) =>
+  // provider: the cloud whose catalog the type comes from. Omitted, the
+  // backend uses the account's default cloud.
+  estimate: (template: string, instanceType: string, provider?: string) =>
     request<Estimate>(
       `/estimate?template=${encodeURIComponent(template)}` +
-        `&instance_type=${encodeURIComponent(instanceType)}`,
+        `&instance_type=${encodeURIComponent(instanceType)}` +
+        (provider ? `&provider=${encodeURIComponent(provider)}` : ""),
     ),
 
-  modelFit: (model: string, instanceType: string) =>
+  modelFit: (model: string, instanceType: string, provider?: string) =>
     request<ModelFit>(
       `/estimate/model-fit?model=${encodeURIComponent(model)}` +
-        `&instance_type=${encodeURIComponent(instanceType)}`,
+        `&instance_type=${encodeURIComponent(instanceType)}` +
+        (provider ? `&provider=${encodeURIComponent(provider)}` : ""),
     ),
 
   launchUtilization: (launchId: string) =>

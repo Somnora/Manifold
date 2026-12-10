@@ -10,8 +10,18 @@ name: vllm-cluster
 description: Serve ultra-large models with vLLM tensor/pipeline parallelism on a single multi-GPU instance (OpenAI-compatible API on a loopback port). Multi-node distribution is not yet supported.
 image: vllm/vllm-openai:latest
 
+# Same override as vllm-serve: the image's ENTRYPOINT is `vllm serve`, which
+# would swallow `python3 -c <script>` as its own arguments. With the
+# entrypoint set, the command below starts at `-c`, and argv[1] is the
+# first {{parameter}} (Phase 114: a stray `manifold` token here made
+# sys.argv[1] the literal string "manifold", so vLLM was asked to serve a
+# model by that name and every other value was shifted one slot).
+entrypoint: python3
+role: server
+secret_env: [HF_TOKEN]
+
 command: >
-  python3 -c 'import os, sys
+  -c 'import os, sys
 
   (model_id, head_ip, ray_port, port, tensor_parallel, pipeline_parallel,
    max_context, tool_call_parser) = sys.argv[1:9]
@@ -35,7 +45,7 @@ command: >
   print(f"manifold: launching vllm -> {joined}", flush=True)
 
   os.execvp(cmd[0], cmd)
-  ' manifold {{model_id}} {{head_ip}} {{ray_port}} {{port}} {{tensor_parallel}} {{pipeline_parallel}} {{max_context}} {{tool_call_parser}}
+  ' {{model_id}} {{head_ip}} {{ray_port}} {{port}} {{tensor_parallel}} {{pipeline_parallel}} {{max_context}} {{tool_call_parser}}
 
 parameters:
   - name: model_id
@@ -71,17 +81,23 @@ parameters:
     description: Parser for tool calls (hermes, mistral, llama3_json).
 
 volumes:
+  # Weights survive the instance on a persistent filesystem; on a
+  # scratch-only instance they download into ephemeral scratch instead
+  # (fallback_ephemeral) and die with it - the task says so in its log.
   - host: "{persistent}/cache/huggingface"
     container: /root/.cache/huggingface
+    fallback_ephemeral: true
   - host: "{persistent}/models"
     container: /data/models
     read_only: true
+    optional_persistent: true
 
 ports:
   # Bound to 127.0.0.1 on the instance by the dispatcher; reach it through
-  # the backend's SSH port forward.
-  - host: 8080
-    container: 8080
+  # the backend's SSH port forward. Follows the `port` parameter, so two
+  # servers on one multi-GPU box can coexist on different ports.
+  - host: "{{port}}"
+    container: "{{port}}"
 
 env:
   VLLM_NO_USAGE_STATS: "1"

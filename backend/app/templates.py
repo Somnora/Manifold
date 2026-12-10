@@ -14,6 +14,21 @@ under one of the two sanctioned roots —
 A template mounting anything else (e.g. /etc, /home) is rejected and never
 becomes launchable. Ports, when declared, are always bound to 127.0.0.1 by
 the dispatcher — nothing a template says can open a public listener.
+
+Phase 114 adds four template fields, each validated here so a template that
+misuses one never loads:
+
+    role                server | batch. Default: server when ports are
+                        declared, else batch. The dispatcher's idle, ceiling
+                        and concurrency rules key on THIS, not on `ports`
+                        (ray-cluster blocks forever and publishes nothing).
+    ports[].host        an integer OR "{{param}}" naming a declared integer
+                        parameter, resolved per task and range-checked.
+    volumes[].fallback_ephemeral / optional_persistent
+                        how a {persistent} mount behaves on an instance
+                        launched WITHOUT a filesystem (see VolumeMount).
+    secret_env          names of backend secrets injected via a 0600
+                        env-file at dispatch. Allowlist: HF_TOKEN only.
 """
 
 from __future__ import annotations
@@ -33,6 +48,25 @@ PERSISTENT_TOKEN = "{persistent}"
 PARAMETER_TYPES = ("string", "integer", "number", "boolean")
 
 PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
+# A port field that is exactly one placeholder (no prefix/suffix text).
+PORT_PLACEHOLDER_RE = re.compile(r"^\{\{(\w+)\}\}$")
+
+TEMPLATE_ROLES = ("server", "batch")
+
+# Loopback ports a task may publish. Below 1024 needs root on the host side
+# and collides with system services; above 65535 does not exist.
+PORT_MIN = 1024
+PORT_MAX = 65535
+
+# Backend secrets a template may ask for by NAME (Phase 114). Never a
+# general passthrough of .env: each name here is a deliberate decision that
+# the value may leave this machine for a GPU instance, and HF_TOKEN is the
+# only one that has a reason to (gated model downloads).
+SECRET_ENV_ALLOWLIST = ("HF_TOKEN",)
+
+# Cache mounts are the only ones allowed to fall back to scratch: losing a
+# cache costs a re-download, losing anything else loses work.
+CACHE_PREFIX = PERSISTENT_TOKEN + "/cache/"
 
 
 def floating_tag_warning(image: str) -> str | None:
@@ -91,12 +125,27 @@ class VolumeMount:
     host: str
     container: str
     read_only: bool = False
+    # Phase 114, both opt-in and both meaningful ONLY when the instance was
+    # launched without a persistent filesystem. With a filesystem attached
+    # neither changes anything: the mount goes to /lambda/nfs/<fs> and the
+    # mountpoint guard still has to pass.
+    #   fallback_ephemeral  a {persistent}/cache/... mount is remapped to
+    #                       /workspace/ephemeral/cache/... (weights download
+    #                       again next time; nothing of value is lost)
+    #   optional_persistent a READ-ONLY {persistent} mount is omitted (there
+    #                       is nothing on scratch for it to show)
+    fallback_ephemeral: bool = False
+    optional_persistent: bool = False
 
 
 @dataclass
 class PortMapping:
-    host: int          # always bound to 127.0.0.1 by the dispatcher
-    container: int
+    # Always bound to 127.0.0.1 by the dispatcher. An int, or the name of a
+    # declared integer parameter written "{{port}}", resolved per task by
+    # resolve_ports() (Phase 114: the `port` parameter used to change the
+    # server's listen port while the publish stayed 8080:8080).
+    host: int | str
+    container: int | str
 
 
 @dataclass
@@ -131,6 +180,18 @@ class JobTemplate:
     # Non-fatal advisories surfaced to the Jobs page and list_templates (e.g.
     # a floating image tag that may drift). Computed at parse time.
     warnings: list[str] = field(default_factory=list)
+    # "server" (runs until stopped: idle/ceiling judge it as a server, it
+    # never pins its instance like a batch job) or "batch" (runs to
+    # completion). Always set after parse_template; see infer at load.
+    role: str = "batch"
+    # Backend secrets injected at dispatch via a 0600 env-file, by name
+    # only (SECRET_ENV_ALLOWLIST). The VALUE never enters the template,
+    # the task row, a capsule, a log, or the docker argv.
+    secret_env: tuple[str, ...] = ()
+
+    @property
+    def is_server(self) -> bool:
+        return self.role == "server"
 
     def to_api(self) -> dict:
         return {
@@ -154,11 +215,21 @@ class JobTemplate:
                 for p in self.parameters
             ],
             "volumes": [
-                {"host": v.host, "container": v.container, "read_only": v.read_only}
+                {"host": v.host, "container": v.container, "read_only": v.read_only,
+                 **({"fallback_ephemeral": True} if v.fallback_ephemeral else {}),
+                 **({"optional_persistent": True} if v.optional_persistent else {})}
                 for v in self.volumes
             ],
+            "ports": [{"host": p.host, "container": p.container}
+                      for p in self.ports],
             "env": self.env,
             "gpu": self.gpu,
+            "role": self.role,
+            "secret_env": list(self.secret_env),
+            # Whether this template can run on an instance launched without
+            # a persistent filesystem (every {persistent} mount has a
+            # declared scratch behavior).
+            "runs_without_filesystem": runs_without_filesystem(self),
         }
 
 
@@ -227,14 +298,26 @@ def parse_template(text: str, source: str = "<inline>") -> JobTemplate:
                 f"template '{name}': every volume needs 'host' and 'container'"
             )
         _validate_mount(str(host), name)
-        volumes.append(VolumeMount(
+        mount = VolumeMount(
             host=str(host), container=str(container),
             read_only=bool(v.get("read_only", False)),
-        ))
+            fallback_ephemeral=bool(v.get("fallback_ephemeral", False)),
+            optional_persistent=bool(v.get("optional_persistent", False)),
+        )
+        _validate_scratch_behavior(mount, name)
+        volumes.append(mount)
 
+    integer_params = {p.name for p in parameters if p.type == "integer"}
     ports = []
     for pm in raw.get("ports") or []:
-        ports.append(PortMapping(host=int(pm["host"]), container=int(pm["container"])))
+        if not isinstance(pm, dict) or "host" not in pm or "container" not in pm:
+            raise TemplateError(
+                f"template '{name}': every port needs 'host' and 'container'")
+        ports.append(PortMapping(
+            host=_parse_port_field(pm["host"], name, integer_params),
+            container=_parse_port_field(pm["container"], name,
+                                        integer_params),
+        ))
 
     env = {str(k): str(v) for k, v in (raw.get("env") or {}).items()}
     gpu = raw.get("gpu") or {}
@@ -273,6 +356,36 @@ def parse_template(text: str, source: str = "<inline>") -> JobTemplate:
             f"exclusive (host networking has no port mappings)"
         )
 
+    role = raw.get("role")
+    if role is None:
+        role = "server" if ports else "batch"
+    role = str(role)
+    if role not in TEMPLATE_ROLES:
+        raise TemplateError(
+            f"template '{name}': role must be one of "
+            f"{', '.join(TEMPLATE_ROLES)}, got '{role}'")
+
+    secret_env = raw.get("secret_env") or []
+    if not isinstance(secret_env, list) or not all(
+            isinstance(k, str) for k in secret_env):
+        raise TemplateError(
+            f"template '{name}': secret_env must be a list of names")
+    for key in secret_env:
+        if key not in SECRET_ENV_ALLOWLIST:
+            raise TemplateError(
+                f"template '{name}': secret_env '{key}' is not allowed. "
+                f"Only {', '.join(SECRET_ENV_ALLOWLIST)} may be injected; "
+                f"no other backend secret leaves this machine.")
+    # A secret written into `env` would travel as plain text in the
+    # template, the rendered YAML, the capsule and the docker argv - the
+    # exact places secret_env exists to keep it out of.
+    for key in env:
+        if key in SECRET_ENV_ALLOWLIST:
+            raise TemplateError(
+                f"template '{name}': '{key}' may not be set in env; declare "
+                f"it under secret_env so its value never enters the "
+                f"template, the task record, or the docker command")
+
     image = str(raw["image"])
     warnings = []
     drift = floating_tag_warning(image)
@@ -283,8 +396,141 @@ def parse_template(text: str, source: str = "<inline>") -> JobTemplate:
         name=name, description=str(raw["description"]), image=image,
         command=command, parameters=parameters, volumes=volumes, ports=ports,
         env=env, gpu=gpu, network=network, user=user, entrypoint=entrypoint,
-        warnings=warnings,
+        warnings=warnings, role=role,
+        secret_env=tuple(dict.fromkeys(secret_env)),
     )
+
+
+def _parse_port_field(value, template_name: str,
+                      integer_params: set[str]) -> int | str:
+    """A static port (int in range) or exactly "{{param}}" naming a
+    declared INTEGER parameter. Anything else fails the load."""
+    if isinstance(value, bool):
+        raise TemplateError(
+            f"template '{template_name}': port {value!r} is not a number")
+    if isinstance(value, int):
+        # Load accepts any real port; the 1024 floor is enforced per task by
+        # resolve_port, so a custom template written before Phase 114 still
+        # LOADS (and is listed) and its enqueue refusal says why.
+        if not 1 <= value <= PORT_MAX:
+            raise TemplateError(
+                f"template '{template_name}': port {value} is outside "
+                f"1-{PORT_MAX}")
+        return value
+    text = str(value).strip()
+    if text.isdigit():
+        return _parse_port_field(int(text), template_name, integer_params)
+    match = PORT_PLACEHOLDER_RE.match(text)
+    if not match:
+        raise TemplateError(
+            f"template '{template_name}': port {value!r} must be an integer "
+            f"or a single {{{{parameter}}}} placeholder")
+    param = match.group(1)
+    if param not in integer_params:
+        raise TemplateError(
+            f"template '{template_name}': port placeholder '{{{{{param}}}}}' "
+            f"must name a declared parameter of type integer")
+    return "{{" + param + "}}"
+
+
+def _validate_scratch_behavior(mount: VolumeMount, template_name: str) -> None:
+    if not (mount.fallback_ephemeral or mount.optional_persistent):
+        return
+    label = f"template '{template_name}': volume '{mount.host}'"
+    if not mount.host.startswith(PERSISTENT_TOKEN):
+        raise TemplateError(
+            f"{label} is not a {PERSISTENT_TOKEN} mount, so it has no "
+            f"scratch fallback to declare")
+    if mount.fallback_ephemeral and mount.optional_persistent:
+        raise TemplateError(
+            f"{label} cannot be both fallback_ephemeral and "
+            f"optional_persistent")
+    if mount.fallback_ephemeral and not mount.host.startswith(CACHE_PREFIX):
+        raise TemplateError(
+            f"{label}: fallback_ephemeral is only for cache mounts under "
+            f"{CACHE_PREFIX} - anything else written to scratch dies with "
+            f"the instance")
+    if mount.optional_persistent and not mount.read_only:
+        raise TemplateError(
+            f"{label}: optional_persistent requires read_only: true - a "
+            f"writable mount that silently disappears would send the job's "
+            f"outputs into the container, where they die with it")
+
+
+def runs_without_filesystem(template: JobTemplate) -> bool:
+    """Can this template run on an instance with no persistent filesystem?
+    True when every {persistent} mount declares a scratch behavior."""
+    return all(
+        v.fallback_ephemeral or v.optional_persistent
+        for v in template.volumes if v.host.startswith(PERSISTENT_TOKEN))
+
+
+def effective_parameters(template: JobTemplate, raw: dict) -> dict:
+    """A task's parameters as they will be at dispatch, for READERS.
+
+    Task rows store what the caller sent; defaults are applied by
+    coerce_parameters only when the job is dispatched. A reader that needs
+    a value now - the port a running vllm-serve published, when the caller
+    relied on the default - gets declared defaults filled in and integer
+    parameters given as digit strings read as ints. Never used to
+    validate: an un-coercible value stays as sent, and the port resolver
+    then refuses it rather than this guessing.
+    """
+    values = {p.name: p.default for p in template.parameters
+              if p.default is not None}
+    values.update(raw or {})
+    for p in template.parameters:
+        v = values.get(p.name)
+        if p.type == "integer" and isinstance(v, str) and v.strip().isdigit():
+            values[p.name] = int(v.strip())
+    return values
+
+
+def resolve_port(value: int | str, parameters: dict) -> int:
+    """One PortMapping field -> an int in PORT_MIN..PORT_MAX. Raises
+    ValueError with the reason."""
+    if isinstance(value, int):
+        if not PORT_MIN <= value <= PORT_MAX:
+            raise ValueError(
+                f"port {value} is outside the allowed port range "
+                f"{PORT_MIN}-{PORT_MAX}")
+        return value
+    match = PORT_PLACEHOLDER_RE.match(value)
+    if not match:
+        raise ValueError(f"unresolvable port {value!r}")
+    param = match.group(1)
+    raw = parameters.get(param)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(
+            f"parameter '{param}' must be an integer port, got {raw!r}")
+    if not PORT_MIN <= raw <= PORT_MAX:
+        raise ValueError(
+            f"parameter '{param}' = {raw} is outside the allowed port range "
+            f"{PORT_MIN}-{PORT_MAX}")
+    return raw
+
+
+def resolve_ports(template: JobTemplate,
+                  parameters: dict) -> list[tuple[int, int]]:
+    """(host, container) pairs this task publishes on 127.0.0.1, with every
+    placeholder resolved from the task's (coerced) parameters. Raises
+    ValueError naming the bad parameter."""
+    return [(resolve_port(p.host, parameters),
+             resolve_port(p.container, parameters))
+            for p in template.ports]
+
+
+def served_port(template: JobTemplate, parameters: dict) -> int | None:
+    """The instance-side loopback port a server's API answers on: the first
+    published host port. None for a template that publishes nothing, or
+    when the task's parameters cannot be resolved (never a guessed port)."""
+    if not template.ports:
+        return None
+    try:
+        return resolve_ports(
+            template, effective_parameters(template, parameters))[0][0]
+    except ValueError:
+        return None
 
 
 def load_templates(directory: Path) -> tuple[dict[str, JobTemplate], dict[str, str]]:
@@ -354,11 +600,32 @@ def render_template(template: JobTemplate, parameters: dict, filesystem: str = "
             v = {"host": host, "container": volume.container}
             if volume.read_only:
                 v["read_only"] = True
+            if volume.fallback_ephemeral:
+                v["fallback_ephemeral"] = True
+            if volume.optional_persistent:
+                v["optional_persistent"] = True
             volumes.append(v)
         rendered_dict["volumes"] = volumes
         
     if template.ports:
-        rendered_dict["ports"] = [{"host": p.host, "container": p.container} for p in template.ports]
+        try:
+            rendered_dict["ports"] = [
+                {"host": h, "container": c}
+                for h, c in resolve_ports(template, parameters)]
+        except ValueError:
+            # Preview of unresolvable values: show the declaration, never a
+            # guessed number.
+            rendered_dict["ports"] = [{"host": p.host, "container": p.container}
+                                      for p in template.ports]
+
+    if template.role != ("server" if template.ports else "batch"):
+        # Only when it differs from what `ports` implies, so existing
+        # previews (and capsule hashes of ordinary templates) are unchanged.
+        rendered_dict["role"] = template.role
+
+    if template.secret_env:
+        # Names only. The value is injected at dispatch and never rendered.
+        rendered_dict["secret_env"] = list(template.secret_env)
         
     if template.env:
         rendered_dict["env"] = template.env

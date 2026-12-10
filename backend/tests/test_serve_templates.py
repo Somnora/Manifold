@@ -136,3 +136,103 @@ def test_entrypoint_must_be_a_single_token():
             "entrypoint: python3 -u\ncommand: c\n",
             source="x.yaml")
     assert "single binary" in str(exc.value)
+
+
+# -- Phase 114: the RENDERED command, executed --------------------------------
+#
+# run_bootstrap above feeds values in declaration order, which proves the
+# script but not the template's ` {{a}} {{b}} ...` tail: a stray token there
+# (the `manifold` that shifted vllm-cluster, ray-cluster and
+# deepspeed-cluster by one slot) is invisible to it. These tests take the
+# docker command the dispatcher would actually send, split it the way the
+# remote shell will, and run the script on exactly those tokens.
+
+
+def run_rendered(template, params, *, filesystem="manifold-data"):
+    import shlex
+    coerced = coerce_parameters(template, params)
+    cmd = render_docker_command(template, coerced, filesystem=filesystem,
+                                task_id="t114")
+    tokens = shlex.split(cmd)
+    rest = tokens[tokens.index(template.image) + 1:]
+    if template.entrypoint:
+        at = tokens.index("--entrypoint")
+        assert tokens[at + 1] == "python3", template.name
+    else:
+        assert rest[0] == "python3", f"{template.name}: {rest[:2]}"
+        rest = rest[1:]
+    assert rest[0] == "-c", f"{template.name}: {rest[:2]}"
+    script, argv = rest[1], rest[2:]
+    # One shell word per declared {{parameter}} in the tail - an extra
+    # token is exactly the shift bug.
+    assert len(argv) == len(re.findall(r"\{\{\w+\}\}",
+                                       template.command.rsplit("'", 1)[1]))
+
+    captured = {}
+    real_argv, real_execvp = sys.argv, os.execvp
+    sys.argv = ["-c"] + argv
+    os.execvp = lambda file, args: captured.update(file=file, args=list(args))
+    try:
+        exec(compile(script, f"<{template.name} rendered>", "exec"), {})
+    finally:
+        sys.argv, os.execvp = real_argv, real_execvp
+    assert captured, f"{template.name}: bootstrap never reached execvp"
+    return captured
+
+
+def test_vllm_cluster_rendered_argv_serves_the_model(templates):
+    """The Phase 114 bug: `' manifold {{model_id}} ...` made sys.argv[1]
+    the literal "manifold" (vLLM asked to serve a model of that name) and
+    there was no entrypoint override, so the image's `vllm serve` would
+    have swallowed `python3 -c` first anyway."""
+    t = templates["vllm-cluster"]
+    assert t.entrypoint == "python3"
+    got = run_rendered(t, {"model_id": "meta-llama/Llama-3.3-70B-Instruct",
+                           "port": 9001, "tensor_parallel": 4})
+    args = got["args"]
+    assert args[:3] == ["vllm", "serve", "meta-llama/Llama-3.3-70B-Instruct"]
+    assert args[args.index("--port") + 1] == "9001"
+    assert args[args.index("--tensor-parallel-size") + 1] == "4"
+    assert args[args.index("--pipeline-parallel-size") + 1] == "1"
+    assert args[args.index("--max-model-len") + 1] == "16384"
+    assert args[args.index("--tool-call-parser") + 1] == "hermes"
+
+
+def test_vllm_cluster_publishes_the_port_it_serves_on(templates):
+    import shlex
+    t = templates["vllm-cluster"]
+    coerced = coerce_parameters(t, {"model_id": "m", "port": 9001})
+    tokens = shlex.split(render_docker_command(
+        t, coerced, filesystem="manifold-data", task_id="t"))
+    assert tokens[tokens.index("-p") + 1] == "127.0.0.1:9001:9001"
+
+
+def test_vllm_serve_and_sglang_rendered_argv(templates):
+    got = run_rendered(templates["vllm-serve"],
+                       {"model_id": "Qwen/Qwen3-8B", "port": 8123})
+    assert got["args"][:3] == ["vllm", "serve", "Qwen/Qwen3-8B"]
+    assert got["args"][got["args"].index("--port") + 1] == "8123"
+    got = run_rendered(templates["sglang-serve"],
+                       {"model_id": "Qwen/Qwen3-8B", "port": 8124})
+    assert "Qwen/Qwen3-8B" in got["args"]
+    assert got["args"][got["args"].index("--port") + 1] == "8124"
+
+
+def test_ray_cluster_rendered_argv_starts_a_head(templates):
+    """With the stray token, role was "manifold" and the script refused
+    every launch as an unsupported worker join."""
+    got = run_rendered(templates["ray-cluster"], {})
+    assert got["args"][:3] == ["ray", "start", "--head"]
+    assert "--dashboard-host=127.0.0.1" in got["args"]
+
+
+def test_deepspeed_cluster_rendered_argv_trains(templates):
+    """Same shift: nnodes was "manifold", so every run exited with the
+    multi-node refusal before torchrun."""
+    got = run_rendered(templates["deepspeed-cluster"],
+                       {"config_path": "/data/cfg.yaml",
+                        "nproc_per_node": 2})
+    args = got["args"]
+    assert args[0] == "torchrun"
+    assert "--nnodes=1" in args and "--nproc_per_node=2" in args
+    assert args[-1] == "/data/cfg.yaml"

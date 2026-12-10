@@ -20,7 +20,8 @@ def make_serving_task(client, instance_id):
 
 
 def test_model_endpoint_reports_not_serving(client):
-    assert client.get("/instances/whatever/model").json() == {"serving": False, "ready": False}
+    assert client.get("/instances/whatever/model").json() == {
+        "serving": False, "ready": False, "endpoints": []}
 
 
 def test_model_endpoint_reports_served_model(client):
@@ -34,7 +35,8 @@ def test_model_endpoint_reports_served_model(client):
     # so the serving response MUST name the task it is reporting on.
     assert body["task_id"] == task_id
     # A different instance is not serving.
-    assert client.get("/instances/i-other/model").json() == {"serving": False, "ready": False}
+    assert client.get("/instances/i-other/model").json() == {
+        "serving": False, "ready": False, "endpoints": []}
 
 
 def test_non_serving_running_task_is_not_a_model(client):
@@ -42,7 +44,8 @@ def test_non_serving_running_task_is_not_a_model(client):
     resp = client.post("/tasks", json={"template": "whisper-batch",
                                        "parameters": {}})
     client.app.state.queue.mark_running(resp.json()["task"]["id"], "i-whisper")
-    assert client.get("/instances/i-whisper/model").json() == {"serving": False, "ready": False}
+    assert client.get("/instances/i-whisper/model").json() == {
+        "serving": False, "ready": False, "endpoints": []}
 
 
 def test_chat_409_when_nothing_served(client):

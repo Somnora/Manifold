@@ -7235,3 +7235,184 @@ insert-only rows preserve both truths without an `UPDATE` exception that would
 make “immutable” depend on caller discipline. Their canonical-JSON hashes make
 accidental database corruption or manual tampering visible through REST, MCP,
 exports, and the Jobs UI.
+
+## 2026-12-10 — Phase 114: serving, multi-cloud and endpoint-registry foundations
+
+One phase, several decisions. Each is recorded separately below because each
+had a real alternative.
+
+### HF_TOKEN reaches a container through a 0600 env-file, and nowhere else
+
+**Decided:** A template may declare `secret_env: [HF_TOKEN]`. The allowlist
+has one entry, and no other `.env` key can be named. At dispatch the backend
+writes `HF_TOKEN=<value>` over SFTP to `/tmp/manifold-secret-<task>.env`. The
+file is created exclusively (`O_CREAT|O_EXCL`) with mode 0600 set at create
+and again by an explicit chmod. `docker run` gets `--env-file <path>`. Four
+independent paths delete the file:
+1. an instance-side watcher that removes it once `docker inspect` sees the
+   container (docker reads `--env-file` while parsing flags, before the pull);
+2. an EXIT trap in the detached runner, for when docker dies first;
+3. the backend's `finally` after the run settles;
+4. `/tmp` dying with the box.
+The boot-race retry re-delivers the file, because path 1 already deleted it.
+
+The value never enters `tasks.parameters`, the rendered YAML, run capsules
+(only the NAME is frozen), the audit log, the docker argv, SSH command
+strings, or job logs. A regression test dumps every byte of SQLite and checks
+each of those surfaces for a sentinel. A value containing whitespace or
+control characters is refused without being echoed, because a newline in a
+docker env-file forges a second variable. `env:` may not set `HF_TOKEN` at
+all.
+
+**Alternatives:**
+- `-e HF_TOKEN=...` on the docker command line: it would show up in the
+  task log (the dispatcher logs the command), in `ps` on the instance, and
+  in `docker inspect`.
+- Baking the token into cloud-init: it would sit in provider-side user-data
+  for the life of the instance.
+- A general secrets passthrough: one allowlisted key is a policy anyone can
+  audit; "any .env key a template asks for" is an exfiltration channel
+  through a custom template.
+
+### Every cloud counts against the account's limits (reverses Phase 102)
+
+**Decided:** `_guard_capacity` counts live instances on EVERY registered
+provider, plus account-wide pending rows. The target provider is listed
+fresh, and a failure there refuses the launch, as before. For the other
+providers:
+- **Unconfigured** (`unconfigured_reason()`, or a `manifold/not-configured`
+  error): nothing can be running there, so the DB-tracked rows are the
+  floor. A warning is raised only when such rows exist.
+- **Listing fails for any other reason:** the count falls back to the
+  launches Manifold still tracks there (status launching, retrying, booting
+  or active, with an instance id). The response carries
+  `cross_provider_warning` and an audit row
+  (`capacity_cross_provider_unverified`) says the count was a floor.
+- **Never** read as zero.
+
+**Why:** The limits are the owner's bill. A GCP box running while a Lambda
+launch is judged against "0 running" is the exact under-count the budget
+guard exists to prevent. Phase 102 kept the clouds separate so an expired
+ADC could not veto Lambda launches. The DB floor keeps that property: an
+unreachable cloud does not block, but it is not erased either.
+
+### Scratch-instance serving is opt-in per mount, and the mount guard is unchanged
+
+**Decided:** Two volume flags.
+- `fallback_ephemeral`: only for `{persistent}/cache/...` mounts. With no
+  filesystem, the mount lands under `/workspace/ephemeral`.
+- `optional_persistent`: requires `read_only`. With no filesystem, the
+  mount is omitted.
+
+A template runs on a box without a filesystem only if every `{persistent}`
+mount declares one of the two. The task records `storage_mode`
+(`persistent`, `ephemeral_cache` or `scratch`), and the job log says the
+weights die with the box. When a filesystem IS attached, the
+`mountpoint -q` guard runs exactly as before, and a test asserts it.
+
+**Why not "fall back for any mount":** A writable output mount that silently
+moves to scratch turns a crash-proof run into one whose results vanish at
+teardown. Caches are safe to lose; outputs are not.
+
+### Servers coexist by port; `role` decides what a server is
+
+**Decided:**
+- Ports may be `{{param}}` placeholders that name an integer parameter.
+  They are resolved per task, validated to 1024-65535 at enqueue, and still
+  published only on `127.0.0.1`.
+- Per instance: one batch task at a time (unchanged). Servers coexist when
+  their ports differ, and registered endpoints hold their ports too.
+- A port collision is refused at enqueue for targeted tasks (409). An
+  untargeted task stays queued instead of dying at docker bind.
+- A server that publishes nothing (Ray) takes a single "portless" slot.
+- `role: server|batch` is explicit on the four server templates. It is
+  inferred from `ports` otherwise.
+- The load-time check accepts any real port, so a pre-114 custom template
+  with port 80 still lists, and its enqueue refusal says why.
+
+**Why:** The `port` parameter was cosmetic. vllm-serve listened on it while
+docker published 8080, so a non-default port was unreachable. A Ray head
+publishes no port, so "server = has ports" made it a batch job, which pins
+its box against the idle sweep AND defers the max-lifetime ceiling, forever,
+because a Ray head never exits.
+
+### One endpoint registry; registered endpoints get a bounded loading grace
+
+**Decided:** `serving.list_serving_endpoints` merges running template
+servers (with their resolved ports) and `registered_endpoints`. It is the
+single source for:
+- `GET /instances/{id}/model` (now takes `model_id`/`port` and lists
+  `endpoints`)
+- chat
+- brains (`instance:<id>` for the first endpoint, `instance:<id>:<port>`
+  for the rest)
+- Autopilot
+- the subagent registry
+- the idle sweep
+
+`sync_subagent_endpoints` reconciles the in-memory registry after a restart,
+after registration changes, and on every idle sweep, because a reconnect
+replaces the connection object. It never raises.
+
+A registered endpoint that is not answering protects its box as "loading"
+only for `idle.registered_endpoint_loading_grace_seconds` (default 3600)
+from registration. Re-registering restarts that window.
+
+**Why the grace:** A template server's loading window ends when its
+container dies. A registration has no such signal, so a crashed hand-started
+server would otherwise read as "loading" forever and keep a GPU billing.
+That is the Phase 90 hole, reopened.
+
+### A task's cloud is frozen at submission; clusters follow the default
+
+**Decided:** Auto-managed tasks and capacity watches resolve their provider
+when they are created (the explicit one, else the account default) and store
+it (`tasks.provider`, `watches.provider`). `_auto_launch`, the watch checker
+and Autopilot launch on that cloud. A flip of the default afterwards moves
+nothing, which is the Phase 102 promise, kept by recording the choice rather
+than hardcoding Lambda. `/clusters/launch` now resolves the provider like
+`POST /instances` does: explicit wins, otherwise the default.
+
+### GPU memory comes from the catalog, never the type name
+
+**Decided:** `parse_vram_gb` reads `gpus * gpu_ram_gb` from the provider's
+catalog first, then a count at the head of the description ("8x A100 (40 GB
+...)"). It returns None when either half is unknown. It never parses the
+instance-type NAME. `gpu_(N)x` was Lambda's naming convention read as a
+hardware fact, and it read every GCP type as unknown, or would have read a
+lookalike name as wrong. `/estimate` and `/estimate/model-fit` take
+`provider`.
+
+### Bootstrap argv: a stray token shifted three templates by one slot
+
+**Decided:** Removed the leading `manifold` token from the `-c` argument tail
+of vllm-cluster, ray-cluster and deepspeed-cluster, and gave vllm-cluster
+`entrypoint: python3`, as vllm-serve has. With the token, `sys.argv[1]` was
+the literal "manifold":
+- vllm-cluster asked vLLM to serve a model named "manifold";
+- ray-cluster's `role` check refused every launch as an unsupported worker
+  join;
+- deepspeed-cluster's `nnodes` check refused every run as multi-node.
+
+New tests execute each script on the tokens of the RENDERED docker command,
+which declaration-order tests cannot catch.
+
+### The chat read tool confines the REAL path on the instance
+
+**Decided:** `read_file` runs `readlink -f` on the instance and reads only
+if the resolved path is still under `/lambda/nfs/` or
+`/workspace/ephemeral/`. Exit 3 means it escaped. The lexical check stays
+as a first filter. The chat tool's `run_job` pins the job to the chat's own
+instance, records the principal, and refuses a port that box already
+serves.
+
+**Why remote:** Only the instance's filesystem knows where a symlink points.
+A backend-side `realpath` resolves against the wrong machine.
+
+### Mock GCP's catalog IS the shelf
+
+**Decided:** `MockGCPProvider` builds its types from `gcp_catalog.SHELF`
+through the same `shelf_spec` the real provider uses. The mock had drifted:
+it offered a type the shelf does not (`g2-standard-12`) and priced a T4 at
+35c/hr against the shelf's 73c. Every mock-mode guard and estimate test was
+pricing machines that the real provider prices differently.

@@ -337,20 +337,62 @@ def _dispatcher_with(templates):
     )
 
 
-def test_served_endpoint_maps_server_and_batch():
-    server_tmpl = types.SimpleNamespace(ports=[types.SimpleNamespace(host=8000)])
-    batch_tmpl = types.SimpleNamespace(ports=[])
-    dispatcher = _dispatcher_with(
-        {"vllm-serve": server_tmpl, "whisper-batch": batch_tmpl})
+_SERVER_YAML = """
+name: vllm-serve
+description: d
+image: img:1
+command: serve {{model_id}} {{port}}
+parameters:
+  - {name: model_id, type: string, description: m, default: ""}
+  - {name: port, type: integer, description: p, default: 8000}
+ports:
+  - {host: "{{port}}", container: "{{port}}"}
+"""
 
-    # server task -> (model_id, remote_port int)
+_BATCH_YAML = """
+name: whisper-batch
+description: d
+image: img:1
+command: run
+"""
+
+
+def _real(yaml_text):
+    from app.templates import parse_template
+    return parse_template(yaml_text)
+
+
+def test_served_endpoint_maps_server_and_batch():
+    dispatcher = _dispatcher_with(
+        {"vllm-serve": _real(_SERVER_YAML),
+         "whisper-batch": _real(_BATCH_YAML)})
+
+    # server task -> (model_id, remote_port int), the port from THIS
+    # task's parameters (Phase 114), not the template default.
+    assert dispatcher._served_endpoint(
+        {"template": "vllm-serve", "parameters": {"model_id": "m",
+                                                  "port": 8000}}
+    ) == ("m", 8000)
+    assert dispatcher._served_endpoint(
+        {"template": "vllm-serve", "parameters": {"model_id": "m",
+                                                  "port": 9123}}
+    ) == ("m", 9123)
+    # Falls back to the template name when no model_id is set.
+    assert dispatcher._served_endpoint(
+        {"template": "vllm-serve", "parameters": {"port": 8000}}
+    ) == ("vllm-serve", 8000)
+    # A task row holds what the caller SENT; the declared default fills a
+    # port the caller relied on, as dispatch would.
     assert dispatcher._served_endpoint(
         {"template": "vllm-serve", "parameters": {"model_id": "m"}}
     ) == ("m", 8000)
-    # Falls back to the template name when no model_id is set.
+    # Unresolvable parameters expose NOTHING rather than a guessed port.
     assert dispatcher._served_endpoint(
-        {"template": "vllm-serve", "parameters": {}}
-    ) == ("vllm-serve", 8000)
+        {"template": "vllm-serve",
+         "parameters": {"model_id": "m", "port": "not-a-port"}}) is None
+    assert dispatcher._served_endpoint(
+        {"template": "vllm-serve",
+         "parameters": {"model_id": "m", "port": 80}}) is None
     # A batch template (no ports) exposes no subagent endpoint.
     assert dispatcher._served_endpoint(
         {"template": "whisper-batch", "parameters": {}}) is None
@@ -360,11 +402,11 @@ def test_finish_task_deregisters_served_model():
     """The completion funnel drops a settled server task's endpoint by its
     stable instance:port key - this is also the instance-torn-down path, since
     teardown settles the task here."""
-    server_tmpl = types.SimpleNamespace(ports=[types.SimpleNamespace(host=8000)])
-    dispatcher = _dispatcher_with({"vllm-serve": server_tmpl})
+    dispatcher = _dispatcher_with({"vllm-serve": _real(_SERVER_YAML)})
     dispatcher.queue.get.return_value = {
         "id": "task-1", "template": "vllm-serve", "instance_id": "inst-1",
-        "parameters": {"model_id": "my-model"}, "status": "succeeded",
+        "parameters": {"model_id": "my-model", "port": 8000},
+        "status": "succeeded",
     }
 
     engine.register_endpoint("my-model", connection=object(),

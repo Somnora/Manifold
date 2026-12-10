@@ -512,6 +512,16 @@ class Database:
         # NULL: a capsule is evidence captured at submission, never inferred
         # after the fact.
         self._ensure_column("tasks", "capsule_id", "TEXT")
+        # Phase 114. storage_mode: where a dispatched task's files actually
+        # went - persistent | ephemeral_cache | scratch - recorded at
+        # dispatch (NULL = not dispatched yet, or dispatched before this
+        # column existed; never inferred). provider: the cloud an
+        # auto-managed job (or a watch) launches on, frozen at submission so
+        # a later default-provider flip cannot move it; NULL on older rows
+        # means Lambda, which is all they could ever have meant.
+        self._ensure_column("tasks", "storage_mode", "TEXT")
+        self._ensure_column("tasks", "provider", "TEXT")
+        self._ensure_column("watches", "provider", "TEXT")
         self._ensure_column("watches", "created_by", "TEXT")
         self._ensure_column("agent_runs", "created_by", "TEXT")
         # Phase 94: what this box is FOR, in the launcher's own words. Free
@@ -731,6 +741,25 @@ class Database:
                   AND lambda_instance_id IS NULL""",
         ).fetchone()
         return row["c"] or 0
+
+    def tracked_live_launches(self, provider: str) -> list[dict]:
+        """Launch rows on `provider` that Manifold believes are holding a
+        machine right now: they have an instance id and have not been seen
+        to end. The capacity guard's FLOOR for a provider it cannot list
+        (Phase 114) - what we know we started. It misses anything started
+        outside Manifold, and until reconcile notices it still counts a box
+        someone terminated in the cloud's own console (the safe direction
+        for a guard). Disjoint from pending_launch_count (which requires no
+        instance id)."""
+        rows = self._execute(
+            """SELECT * FROM launches
+                WHERE provider = ?
+                  AND lambda_instance_id IS NOT NULL
+                  AND status IN ('launching', 'retrying', 'booting',
+                                 'active')""",
+            (provider,),
+        ).fetchall()
+        return [self._launch_dict(r) for r in rows]
 
     def principal_pending_spend_cents(self, created_by: str) -> int:
         """pending_launch_spend_cents, filtered to one principal's
@@ -1035,7 +1064,12 @@ class Database:
                           model_id: str, note: str,
                           created_by: str | None) -> None:
         """Upsert: re-registering a port updates the model id and note,
-        because restarting a server on the same port is the normal case."""
+        because restarting a server on the same port is the normal case.
+
+        created_at restarts too (Phase 114): it is when THIS server was
+        announced, and the idle sweep's loading grace for a registration
+        counts from it - a restart re-announced hours later must get a
+        fresh window to load, not inherit an expired one."""
         self._execute(
             """INSERT INTO registered_endpoints
                    (instance_id, port, model_id, note, created_by, created_at)
@@ -1043,7 +1077,8 @@ class Database:
                ON CONFLICT(instance_id, port) DO UPDATE SET
                    model_id = excluded.model_id,
                    note = excluded.note,
-                   created_by = excluded.created_by""",
+                   created_by = excluded.created_by,
+                   created_at = excluded.created_at""",
             (instance_id, port, model_id, note, created_by, utcnow()),
         )
 
@@ -1270,7 +1305,8 @@ class Database:
                     depends_on: list[str] | None = None,
                     created_by: str | None = None,
                     capsule_snapshot: dict | None = None,
-                    parent_capsule_id: str | None = None) -> str:
+                    parent_capsule_id: str | None = None,
+                    provider: str | None = None) -> str:
         task_id = uuid.uuid4().hex[:12]
         capsule_id = f"cap_{uuid.uuid4().hex[:12]}" if capsule_snapshot else None
         created_at = utcnow()
@@ -1287,13 +1323,14 @@ class Database:
                        (id, created_at, template, parameters, status,
                         auto_manage, gpu_type, region, filesystem,
                         lifecycle, lifecycle_events, target_instance_id,
-                        depends_on, created_by, capsule_id)
-                       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        depends_on, created_by, capsule_id, provider)
+                       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (task_id, created_at, template, json.dumps(parameters),
                      1 if auto_manage else 0, gpu_type, region, filesystem,
                      lifecycle, events, target_instance_id,
                      json.dumps(depends_on) if depends_on else None,
-                     created_by, capsule_id),
+                     created_by, capsule_id,
+                     provider if auto_manage else None),
                 )
                 if capsule_snapshot is not None:
                     from .run_capsules import canonical_json, capsule_sha256
@@ -1320,6 +1357,13 @@ class Database:
                 self._conn.rollback()
                 raise
         return task_id
+
+    def set_task_storage_mode(self, task_id: str, mode: str) -> None:
+        """Record where a dispatched task's files went (Phase 114)."""
+        if mode not in ("persistent", "ephemeral_cache", "scratch"):
+            raise ValueError(f"unknown storage mode {mode!r}")
+        self._execute("UPDATE tasks SET storage_mode = ? WHERE id = ?",
+                      (mode, task_id))
 
     def update_task(self, task_id: str, **fields: Any) -> None:
         allowed = {"status", "instance_id", "started_at", "finished_at",
@@ -2014,15 +2058,16 @@ class Database:
 
     def create_watch(self, *, instance_type: str, region: str,
                      filesystem: str | None, auto_launch: bool,
-                     created_by: str | None = None) -> str:
+                     created_by: str | None = None,
+                     provider: str = "lambda") -> str:
         watch_id = uuid.uuid4().hex[:12]
         self._execute(
             """INSERT INTO watches
                (id, created_at, instance_type, region, filesystem,
-                auto_launch, status, created_by)
-               VALUES (?, ?, ?, ?, ?, ?, 'watching', ?)""",
+                auto_launch, status, created_by, provider)
+               VALUES (?, ?, ?, ?, ?, ?, 'watching', ?, ?)""",
             (watch_id, utcnow(), instance_type, region, filesystem,
-             int(auto_launch), created_by),
+             int(auto_launch), created_by, provider),
         )
         return watch_id
 

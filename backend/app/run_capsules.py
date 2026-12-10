@@ -95,6 +95,10 @@ def template_spec_yaml(template: JobTemplate) -> str:
                 "host": v.host,
                 "container": v.container,
                 **({"read_only": True} if v.read_only else {}),
+                **({"fallback_ephemeral": True}
+                   if v.fallback_ephemeral else {}),
+                **({"optional_persistent": True}
+                   if v.optional_persistent else {}),
             }
             for v in template.volumes
         ]
@@ -113,6 +117,12 @@ def template_spec_yaml(template: JobTemplate) -> str:
         raw["user"] = template.user
     if template.entrypoint:
         raw["entrypoint"] = template.entrypoint
+    # Phase 114. role is written out explicitly so a frozen spec keeps its
+    # classification even if the inference rule ever changes; secret_env
+    # carries NAMES only (the value is never part of any template).
+    raw["role"] = template.role
+    if template.secret_env:
+        raw["secret_env"] = list(template.secret_env)
     return yaml.safe_dump(raw, sort_keys=False, allow_unicode=True)
 
 

@@ -353,3 +353,19 @@ async def test_launch_aborts_when_row_already_terminated(
         name="race-victim")
     assert await orch._launch_with_retry(plan) is None
     assert mock_client.launch_calls == []
+
+
+@pytest.mark.asyncio
+async def test_mcp_launch_cluster_forwards_a_named_provider(
+        mcp_cluster_wired):
+    """Phase 114: the tool sends `provider` only when the agent names one,
+    so an unnamed call follows the account default exactly like
+    launch_gpu, and a named one reaches the route's own refusal."""
+    refused = await mcp_launch_cluster(
+        instance_type="gpu_1x_a10", region="us-east-1",
+        filesystem="manifold-data", node_count=1, provider="azure")
+    assert "azure" in refused["error"]
+    launched = await mcp_launch_cluster(
+        instance_type="gpu_1x_a10", region="us-east-1",
+        filesystem="manifold-data", node_count=1, provider="lambda")
+    assert launched["node_count"] == 1

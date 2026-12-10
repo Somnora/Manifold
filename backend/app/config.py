@@ -146,6 +146,12 @@ class IdleSettings:
     # saturated. Set to 0 to switch the telemetry check off entirely and
     # go back to judging solely by Manifold-visible activity.
     busy_util_pct: int = 10
+    # Phase 114: how long a REGISTERED endpoint that does not answer yet is
+    # protected as "loading" by the idle sweep, measured from registration.
+    # Template servers need no bound (their container's exit ends it); a
+    # registration has no exit signal, so a crashed hand-started server
+    # would otherwise pin its box forever. One hour covers a 70B download.
+    registered_endpoint_loading_grace_seconds: float = 3600.0
 
 
 @dataclass(frozen=True)
@@ -522,6 +528,8 @@ def load_settings(
             # one shipped documented-but-inert for exactly that reason, which
             # means "set it to 0 to switch the check off" was untrue.
             busy_util_pct=int(idle.get("busy_util_pct", 10)),
+            registered_endpoint_loading_grace_seconds=float(idle.get(
+                "registered_endpoint_loading_grace_seconds", 3600)),
         ),
         watches=WatchSettings(
             poll_seconds=float(watches.get("poll_seconds", 60)),

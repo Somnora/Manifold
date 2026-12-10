@@ -94,6 +94,34 @@ class LocalSubagentEngine:
             self.endpoints.pop(model, None)
         logger.info(f"Deregistered subagent endpoint {model} ({key})")
 
+    def sync_instance_endpoints(self, desired: Dict[str, tuple]) -> None:
+        """Reconcile every INSTANCE-served endpoint with `desired`:
+        {key: (model, connection, remote_port)}.
+
+        Adds what is missing, drops what is no longer served, and replaces
+        an entry whose connection object or model changed (a reconnect
+        hands the instance a new ManagedConnection; a re-registered port
+        may serve a different model). Local (url) endpoints are never
+        touched - they are not the dispatcher's to manage.
+        """
+        current: Dict[str, tuple] = {}
+        for model, endpoints in self.endpoints.items():
+            for e in endpoints:
+                if not e.is_local:
+                    current[e.key] = (model, e.connection, e.remote_port)
+        for key, (model, conn, port) in current.items():
+            want = desired.get(key)
+            if want is None or want[0] != model or want[1] is not conn \
+                    or want[2] != port:
+                self.deregister_endpoint(model, key)
+        for key, (model, conn, port) in desired.items():
+            have = current.get(key)
+            if have is not None and have[0] == model and have[1] is conn \
+                    and have[2] == port:
+                continue
+            self.register_endpoint(model, connection=conn, remote_port=port,
+                                   key=key)
+
     # -- health --------------------------------------------------------------
 
     async def _check_endpoint(self, endpoint: SubagentEndpoint) -> bool:

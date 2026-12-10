@@ -184,6 +184,10 @@ class CliBrainClient:
             raise ModelClientError(f"{self.name} CLI vanished from PATH")
         except asyncio.TimeoutError:
             proc.kill()
+            # Reap it. kill() only sends the signal; without wait() the
+            # child stays a zombie in the process table for the life of
+            # the backend, one per timed-out turn (Phase 114).
+            await proc.wait()
             raise ModelClientError(
                 f"{self.name} CLI took over {self._timeout:.0f}s - aborted")
         if proc.returncode != 0:
@@ -288,17 +292,26 @@ class BrainRegistry:
             return None
 
     async def _instance_brains(self) -> list[BrainInfo]:
-        from .agent import find_serving_task
+        """One brain per model endpoint on a connected instance - template
+        servers AND registered endpoints (Phase 114). The first endpoint on
+        a box keeps the plain `instance:<id>` ref every existing caller
+        uses; any further ones are `instance:<id>:<port>`."""
+        from . import serving
         out = []
-        for instance_id in list(self.orchestrator.connections):
-            task = find_serving_task(self.queue, self.templates, instance_id)
-            if task is None:
-                continue
+        firsts: set[str] = set()
+        for ep in serving.list_serving_endpoints(
+                self.templates, self.orchestrator.db,
+                connections=self.orchestrator.connections):
+            first = ep.instance_id not in firsts
+            firsts.add(ep.instance_id)
             out.append(BrainInfo(
-                ref=f"instance:{instance_id}", kind="instance",
-                label=f"{task['model_id']} (GPU instance)",
-                model=task["model_id"],
-                detail=f"served on {instance_id}",
+                ref=(f"instance:{ep.instance_id}" if first
+                     else f"instance:{ep.instance_id}:{ep.port}"),
+                kind="instance",
+                label=f"{ep.model_id} (GPU instance"
+                      + (", registered" if ep.registered else "") + ")",
+                model=ep.model_id,
+                detail=f"served on {ep.instance_id}:{ep.port}",
             ))
         return out
 
@@ -362,14 +375,23 @@ class BrainRegistry:
         human-readable reason when the ref cannot be served right now."""
         kind, _, rest = ref.partition(":")
         if kind == "instance":
-            from .agent import find_serving_task
-            task = find_serving_task(self.queue, self.templates, rest)
-            if task is None:
-                raise ValueError(f"no model is being served on {rest}")
-            client = self.orchestrator.model_client_for(rest)
+            from . import serving
+            instance_id, _, port_text = rest.partition(":")
+            port = None
+            if port_text:
+                if not port_text.isdigit():
+                    raise ValueError(f"bad port in brain ref '{ref}'")
+                port = int(port_text)
+            ep = serving.find_endpoint(self.templates, self.orchestrator.db,
+                                       instance_id, port=port)
+            if ep is None:
+                raise ValueError(
+                    f"no model is being served on {instance_id}"
+                    + (f" port {port}" if port is not None else ""))
+            client = self.orchestrator.model_client_for(instance_id)
             if client is None:
-                raise ValueError(f"no managed connection to {rest}")
-            return client, task["model_id"], task["port"]
+                raise ValueError(f"no managed connection to {instance_id}")
+            return client, ep.model_id, ep.port
         if kind == "local":
             name, _, model = rest.partition("/")
             for ep in self.settings.hub.local_endpoints:

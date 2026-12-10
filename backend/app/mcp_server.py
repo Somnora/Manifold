@@ -1423,12 +1423,17 @@ async def launch_cluster(
     node_count: int = 1,
     name: str = "",
     note: str = "",
+    provider: str = "",
 ) -> dict:
     """Launch one guarded GPU workspace. node_count must be 1.
 
     The selected instance may itself contain several GPUs; serving and
     training frameworks can use those GPUs inside that one machine. Manifold
     does not currently connect separate instances into a distributed cluster.
+
+    `provider` is normally left empty so the account's default cloud
+    decides, exactly like launch_gpu; name one ("lambda", "gcp") only when
+    the instance_type/region came from that cloud's catalog.
     """
     body = {
         "instance_type": instance_type,
@@ -1437,6 +1442,8 @@ async def launch_cluster(
         "node_count": node_count,
         "name": name,
     }
+    if provider:
+        body["provider"] = provider
     return await _call("launch_cluster", "POST", "/clusters/launch", note=note, body=body)
 
 

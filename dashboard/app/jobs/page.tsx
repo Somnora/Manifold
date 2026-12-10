@@ -151,22 +151,30 @@ export default function JobsPage() {
   // boot + weight-download tax is paid on a model that cannot fit.
   const [fitModel, setFitModel] = useState("");
   const [fit, setFit] = useState<ModelFit | null>(null);
+  const fitInstance = auto.enabled
+    ? undefined
+    : (connected.find((i: Instance) => i.id === targetInstance) ??
+      connected[0]);
   const fitInstanceType = auto.enabled
     ? auto.gpu_type
-    : ((connected.find((i: Instance) => i.id === targetInstance) ??
-        connected[0])?.instance_type ?? "");
+    : (fitInstance?.instance_type ?? "");
+  // A running instance knows its cloud; sizing its GPU from another
+  // cloud's catalog reads "unknown" (or worse, a wrong size). The
+  // auto-manage form picks from the default cloud's catalog, which is what
+  // an omitted provider means to the backend.
+  const fitProvider = fitInstance?.provider;
   useEffect(() => {
     if (!fitModel || !fitInstanceType) {
       return;
     }
     const timer = setTimeout(() => {
       api
-        .modelFit(normalizeModelId(fitModel), fitInstanceType)
+        .modelFit(normalizeModelId(fitModel), fitInstanceType, fitProvider)
         .then(setFit)
         .catch(() => setFit(null));
     }, 500);
     return () => clearTimeout(timer);
-  }, [fitModel, fitInstanceType]);
+  }, [fitModel, fitInstanceType, fitProvider]);
   const shownFit = fitModel && fitInstanceType ? fit : null;
 
   async function enqueue(values: Record<string, unknown>) {

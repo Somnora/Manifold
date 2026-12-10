@@ -16,6 +16,27 @@ class GCPProvider(CloudProvider):
     # This serves as the base for Real/Mock GCP providers
     pass
 
+
+def shelf_spec(entry, zones: List[str]) -> CloudInstanceTypeSpec:
+    """One gcp_catalog shelf entry as a catalog spec. Shared by the real
+    and the mock provider (Phase 114) so the two cannot drift: the mock
+    used to carry its own four hand-written types - one (g2-standard-12)
+    that the real shelf does not offer, and prices that disagreed with the
+    shelf's (a T4 at 35c/hr against the recorded 73c)."""
+    return CloudInstanceTypeSpec(
+        name=entry.name,
+        description=(
+            f"{entry.accelerator_count}x NVIDIA {entry.gpu_type} "
+            f"{entry.gpu_ram_gb}GB VRAM"),
+        vcpus=entry.vcpus,
+        ram_gb=entry.ram_gb,
+        gpus=entry.accelerator_count,
+        gpu_type=entry.gpu_type,
+        gpu_ram_gb=entry.gpu_ram_gb,
+        price_cents_per_hour=entry.price_cents_per_hour,
+        regions_available=zones,
+    )
+
 class MockGCPProvider(GCPProvider):
     def __init__(self):
         self.instances: Dict[str, CloudInstanceInfo] = {}
@@ -42,51 +63,13 @@ class MockGCPProvider(GCPProvider):
         # form opens on a combination that works.
         self._regions = ["us-central1-a", "us-central1-b", "us-east1-c",
                          "us-west1-b", "europe-west4-a"]
+        # The real shelf, priced as the real provider prices it, offered in
+        # every fixture zone (the mock has no live accelerator map to
+        # intersect with). See shelf_spec.
+        from . import gcp_catalog
         self._types = {
-            "g2-standard-4": CloudInstanceTypeSpec(
-                name="g2-standard-4",
-                description="1x NVIDIA L4 24GB VRAM",
-                vcpus=4,
-                ram_gb=16,
-                gpus=1,
-                gpu_type="L4",
-                gpu_ram_gb=24,
-                price_cents_per_hour=70,
-                regions_available=self._regions
-            ),
-            "g2-standard-12": CloudInstanceTypeSpec(
-                name="g2-standard-12",
-                description="1x NVIDIA L4 24GB VRAM",
-                vcpus=12,
-                ram_gb=48,
-                gpus=1,
-                gpu_type="L4",
-                gpu_ram_gb=24,
-                price_cents_per_hour=115,
-                regions_available=self._regions
-            ),
-            "a2-highgpu-1g": CloudInstanceTypeSpec(
-                name="a2-highgpu-1g",
-                description="1x NVIDIA A100 40GB VRAM",
-                vcpus=12,
-                ram_gb=85,
-                gpus=1,
-                gpu_type="A100",
-                gpu_ram_gb=40,
-                price_cents_per_hour=367,
-                regions_available=self._regions
-            ),
-            "n1-standard-8-t4": CloudInstanceTypeSpec(
-                name="n1-standard-8-t4",
-                description="1x NVIDIA T4 16GB VRAM",
-                vcpus=8,
-                ram_gb=30,
-                gpus=1,
-                gpu_type="T4",
-                gpu_ram_gb=16,
-                price_cents_per_hour=35,
-                regions_available=self._regions
-            )
+            entry.name: shelf_spec(entry, list(self._regions))
+            for entry in gcp_catalog.SHELF
         }
 
     async def list_instance_types(self) -> List[CloudInstanceTypeSpec]:
@@ -352,22 +335,8 @@ class RealGCPProvider(GCPProvider):
             # log carries the why. Sweeps and the launch form stay alive.
             logger.warning("GCP catalog unavailable: %s", exc)
             return []
-        specs = []
-        for entry in gcp_catalog.SHELF:
-            specs.append(CloudInstanceTypeSpec(
-                name=entry.name,
-                description=(
-                    f"{entry.accelerator_count}x NVIDIA {entry.gpu_type} "
-                    f"{entry.gpu_ram_gb}GB VRAM"),
-                vcpus=entry.vcpus,
-                ram_gb=entry.ram_gb,
-                gpus=entry.accelerator_count,
-                gpu_type=entry.gpu_type,
-                gpu_ram_gb=entry.gpu_ram_gb,
-                price_cents_per_hour=entry.price_cents_per_hour,
-                regions_available=gcp_catalog.zones_for(entry, zones),
-            ))
-        return specs
+        return [shelf_spec(entry, gcp_catalog.zones_for(entry, zones))
+                for entry in gcp_catalog.SHELF]
 
     # -- liveness -----------------------------------------------------------------
 

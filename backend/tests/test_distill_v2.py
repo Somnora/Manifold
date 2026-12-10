@@ -195,13 +195,14 @@ def stub_openai(reply, *, model_id="stub/teacher", models_ready_after=0):
 
 
 def test_the_distill_templates_load_and_stay_batch_jobs(templates):
-    """`ports:` is the dispatcher's ONLY definition of a server
-    (_is_server is bool(template.ports)). A server can never be a
-    depends_on parent, so a stray port declaration here would silently cut
-    the chain these templates exist to form."""
+    """A template's ROLE is the dispatcher's definition of a server (Phase
+    114; inferred from `ports:` when undeclared). A server can never be a
+    depends_on parent, so a stray port declaration or role here would
+    silently cut the chain these templates exist to form."""
     for name in ("llm-synthesize", "llm-judge", "llm-eval"):
         t = templates[name]
         assert t.ports == [], f"{name} would be dispatched as a server"
+        assert t.role == "batch", f"{name} would be dispatched as a server"
         # Host networking is how a container dials the teacher another job
         # published on the instance's own loopback; it is also mutually
         # exclusive with ports at load, so the two assertions agree.

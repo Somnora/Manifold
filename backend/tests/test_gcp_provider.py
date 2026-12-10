@@ -271,6 +271,15 @@ def test_gcp_catalog_carries_its_quota_metric_and_price_region(tmp_path,
     parsing "us-central1" out of a prose sentence or keeping a second copy
     of the accelerator -> metric table that drifts from gcp_catalog."""
     with mock_mode_client(tmp_path, monkeypatch) as c:
+        # The mock catalog IS the shelf since Phase 114, so the off-shelf
+        # case below is planted explicitly rather than relying on the mock
+        # carrying a shape the real provider never offers.
+        from app.providers.base import CloudInstanceTypeSpec
+        gcp = c.app.state.orchestrator.providers.get_provider("gcp")
+        gcp._types["g2-standard-12"] = CloudInstanceTypeSpec(
+            name="g2-standard-12", description="1x NVIDIA L4 24GB VRAM",
+            vcpus=12, ram_gb=48, gpus=1, gpu_type="L4", gpu_ram_gb=24,
+            price_cents_per_hour=115, regions_available=["us-central1-a"])
         types = c.get("/instance-types?provider=gcp").json()
         assert types, "mock GCP must offer a catalog"
         shelf = types["n1-standard-8-t4"]
@@ -280,6 +289,23 @@ def test_gcp_catalog_carries_its_quota_metric_and_price_region(tmp_path,
         # A shape the shelf does not carry has NO metric rather than one
         # guessed from its GPU name: the form renders that as "cannot tell".
         assert "quota_metric" not in types["g2-standard-12"]
+
+
+def test_mock_gcp_catalog_is_the_real_shelf():
+    """Phase 114: the mock's fixture types drifted from gcp_catalog.SHELF -
+    an off-shelf g2-standard-12, and a T4 at 35c/hr against the recorded
+    73c - so every mock-mode estimate and guard test priced machines the
+    real provider would price differently."""
+    import asyncio
+    from app.providers.gcp_provider import MockGCPProvider
+    specs = asyncio.run(MockGCPProvider().list_instance_types())
+    by_name = {s.name: s for s in specs}
+    assert set(by_name) == set(gcp_catalog.BY_NAME)
+    for name, entry in gcp_catalog.BY_NAME.items():
+        spec = by_name[name]
+        assert spec.price_cents_per_hour == entry.price_cents_per_hour, name
+        assert spec.gpus == entry.accelerator_count, name
+        assert spec.gpu_ram_gb == entry.gpu_ram_gb, name
 
 
 def test_mock_quota_is_roomy_and_says_it_is_fixture(tmp_path, monkeypatch):

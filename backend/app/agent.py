@@ -109,25 +109,6 @@ def run_effect(steps: list[dict]) -> dict:
     }
 
 
-def find_serving_task(queue: TaskQueue, templates: dict[str, JobTemplate],
-                      instance_id: str) -> dict | None:
-    """The running task on this instance whose template publishes a port —
-    i.e. a live model server. Single source of truth for 'is a model
-    being served here', shared by the chat endpoints and the autopilot."""
-    for task in queue.list():
-        if task["status"] != "running" or task["instance_id"] != instance_id:
-            continue
-        template = templates.get(task["template"])
-        if template is None or not template.ports:
-            continue
-        return {
-            **task,
-            "port": template.ports[0].host,
-            "model_id": task["parameters"].get("model_id") or task["template"],
-        }
-    return None
-
-
 def parse_action(text: str) -> tuple[dict | None, str | None]:
     """Extract the first JSON object with an "action" key from model text.
 
@@ -163,9 +144,9 @@ Respond with EXACTLY ONE JSON object per turn, nothing else:
 {"thought": "<brief reasoning>", "action": "<name>", "args": {...}}
 
 Actions:
-- list_instance_types {} -> GPU types with $/hr and regions that have capacity
+- list_instance_types {"provider"?: str} -> the cloud it read ("provider") and its GPU types with $/hr and regions that have capacity; omit provider for the account default
 - list_instances {} -> running instances with connection state
-- launch_gpu {"instance_type": str, "region": str, "filesystem": str} -> start a GPU (async; poll get_launch_status)
+- launch_gpu {"instance_type": str, "region": str, "filesystem": str, "provider"?: str} -> start a GPU (async; poll get_launch_status). Pass the "provider" list_instance_types reported, so the launch goes to the cloud whose catalog you chose from
 - get_launch_status {"launch_id": str} -> launching|retrying|booting|active|failed
 - list_templates {} -> runnable job templates and their parameters
 - run_job {"template": str, "parameters": {...}} -> queue a job on the connected instance
@@ -575,13 +556,20 @@ class Autopilot:
             return {"error": f"{action} failed internally: {exc}"}
 
     async def _act_list_instance_types(self, args: dict) -> dict:
-        types = await self.orchestrator.client.list_instance_types()
-        return {"instance_types": {
-            name: {
+        # Through the provider registry (Phase 114), not the Lambda client:
+        # the observation names the cloud it read, and launch_gpu is told
+        # to pass that name back, so a choice made from one cloud's catalog
+        # is never spent on another (the Phase 102 concern, kept).
+        provider = self.orchestrator.resolve_provider(
+            args.get("provider") or None)
+        specs = await self.orchestrator.providers.get_provider(
+            provider).list_instance_types()
+        return {"provider": provider, "instance_types": {
+            t.name: {
                 "usd_per_hour": t.price_cents_per_hour / 100,
                 "regions_with_capacity": t.regions_with_capacity,
             }
-            for name, t in sorted(types.items())
+            for t in sorted(specs, key=lambda t: t.name)
         }}
 
     async def _act_list_instances(self, args: dict) -> dict:
@@ -598,13 +586,12 @@ class Autopilot:
             instance_type=str(args["instance_type"]),
             region=str(args["region"]),
             filesystem=str(args["filesystem"]),
-            # Named, never the account default (Phase 102). The brain picks
-            # an instance type from list_instance_types, which reads the
-            # LAMBDA catalog; resolving the provider from a toggle would
-            # send its choice to a cloud whose catalog it never saw. An
-            # autopilot run that should use another cloud is a change to
-            # this action's arguments, not a setting that moves under it.
-            provider="lambda",
+            # The brain's named provider (the one list_instance_types
+            # reported), else the account default - resolved here, at the
+            # guarded path, like every launch (Phase 114). Lambda used to be
+            # hardcoded, so Autopilot could never launch on GCP.
+            provider=self.orchestrator.resolve_provider(
+                args.get("provider") or None),
             created_by=current_principal(),   # the run starter (see _run_loop)
         )
         return {"launch": {k: launch[k] for k in ("id", "status")}}

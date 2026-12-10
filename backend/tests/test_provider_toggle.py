@@ -142,16 +142,22 @@ def test_registered_providers_are_published_for_the_settings_control(client):
 
 def test_auto_managed_job_stays_on_lambda_after_a_flip(tmp_path):
     """A job queued against a Lambda gpu_type, region and filesystem must
-    launch on Lambda no matter what the account default says afterwards."""
+    launch on Lambda no matter what the account default says afterwards.
+
+    Phase 114: the cloud is now RESOLVED AT SUBMISSION and frozen on the
+    task (tasks.provider) instead of being hardcoded to Lambda - which is
+    what lets a GCP job auto-manage at all. The Phase 102 promise is the
+    same: a flip after queueing moves nothing."""
     from app.sidecar_client import MockSidecarClient
     from tests.test_auto_manage import _app, _fast, _queue_auto, _wait_lifecycle
 
     app, mock = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]))
     with TestClient(app) as client:
         gcp = use_mock_gcp(client)
-        set_default_provider(client, "gcp")
 
         task_id = _queue_auto(client).json()["task"]["id"]
+        assert client.get(f"/tasks/{task_id}").json()["provider"] == "lambda"
+        set_default_provider(client, "gcp")
         task = _wait_lifecycle(
             client, task_id,
             ("launching", "ready", "running", "syncing", "done", "failed"))
@@ -161,11 +167,77 @@ def test_auto_managed_job_stays_on_lambda_after_a_flip(tmp_path):
         assert len(mock.launch_calls) == 1
 
 
+def test_an_explicit_lambda_job_under_a_gcp_default_stays_on_lambda(tmp_path):
+    from app.sidecar_client import MockSidecarClient
+    from tests.test_auto_manage import _app, _fast, _wait_lifecycle
+
+    app, mock = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]))
+    with TestClient(app) as client:
+        gcp = use_mock_gcp(client)
+        set_default_provider(client, "gcp")
+        r = client.post("/tasks", json={
+            "template": "whisper-batch", "parameters": {}, "auto_manage": True,
+            "gpu_type": "gpu_1x_a10", "region": "us-east-1",
+            "filesystem": "manifold-data", "provider": "lambda"})
+        assert r.status_code == 202, r.text
+        task = _wait_lifecycle(
+            client, r.json()["task"]["id"],
+            ("launching", "ready", "running", "syncing", "done", "failed"))
+        assert launch_row(client, task["launch_id"])["provider"] == "lambda"
+        assert gcp.instances == {}
+
+
+def test_an_unnamed_auto_managed_job_follows_the_default_at_submission(
+        tmp_path):
+    """Same rule as POST /instances: no provider named = the account
+    default, resolved when the job is SUBMITTED. Under a GCP default a
+    Lambda type is refused at enqueue with the cloud named, instead of
+    being launched on Lambda behind the user's back."""
+    from app.sidecar_client import MockSidecarClient
+    from tests.test_auto_manage import _app, _fast, _queue_auto
+
+    app, mock = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]))
+    with TestClient(app) as client:
+        use_mock_gcp(client)
+        set_default_provider(client, "gcp")
+        r = _queue_auto(client)
+        assert r.status_code == 400, r.text
+        assert "gcp" in r.json()["detail"]
+        assert "gpu_1x_a10" in r.json()["detail"]
+        assert mock.launch_calls == []
+
+
+def test_an_auto_managed_job_can_launch_on_gcp(tmp_path):
+    """Phase 114: _auto_launch used to hardcode Lambda, so a GCP job could
+    never auto-manage. It now launches on the cloud recorded at submission."""
+    from app.sidecar_client import MockSidecarClient
+    from tests.test_auto_manage import _app, _fast, _wait_lifecycle
+
+    app, mock = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]))
+    with TestClient(app) as client:
+        gcp = use_mock_gcp(client)
+        r = client.post("/tasks", json={
+            "template": "whisper-batch", "parameters": {}, "auto_manage": True,
+            "gpu_type": "g2-standard-4", "region": "us-central1-a",
+            "filesystem": "manifold-vol-demo", "provider": "gcp"})
+        assert r.status_code == 202, r.text
+        task_id = r.json()["task"]["id"]
+        assert client.get(f"/tasks/{task_id}").json()["provider"] == "gcp"
+        task = _wait_lifecycle(
+            client, task_id,
+            ("launching", "ready", "running", "syncing", "done", "failed"))
+        assert task["launch_id"], task
+        assert launch_row(client, task["launch_id"])["provider"] == "gcp"
+        assert mock.launch_calls == []
+
+
 def test_capacity_watch_auto_launch_stays_on_lambda_after_a_flip(
     tmp_path, mock_storage, mock_sidecar
 ):
     """The watch polls the LAMBDA catalog and fires on Lambda capacity;
-    spending that evidence on another cloud would be a non-sequitur."""
+    spending that evidence on another cloud would be a non-sequitur. Phase
+    114 records the watch's cloud at creation (watches.provider), so a flip
+    afterwards moves nothing."""
     from copy import deepcopy
 
     from app.lambda_api import DEFAULT_MOCK_TYPES, MockLambdaClient
@@ -182,35 +254,62 @@ def test_capacity_watch_auto_launch_stays_on_lambda_after_a_flip(
                          auto_launch_enabled=True)
     with TestClient(app) as client:
         gcp = use_mock_gcp(client)
-        set_default_provider(client, "gcp")
 
-        watch_id = client.post("/watches", json={
+        watch = client.post("/watches", json={
             **LAMBDA_TARGET, "auto_launch": True,
-        }).json()["watch"]["id"]
+        }).json()["watch"]
+        assert watch["provider"] == "lambda"
+        set_default_provider(client, "gcp")
         mock_client.instance_types["gpu_1x_a10"].regions_with_capacity = [
             "us-east-1"]
 
         wait_until(
             lambda: next(w for w in client.get("/watches").json()["watches"]
-                         if w["id"] == watch_id)["status"] == "launched",
+                         if w["id"] == watch["id"])["status"] == "launched",
             message="watch auto-launch",
         )
         assert len(mock_client.launch_calls) == 1
         assert gcp.instances == {}
 
 
-def test_autopilot_launch_stays_on_lambda_after_a_flip(
+def test_a_capacity_watch_can_watch_gcp(tmp_path, mock_storage,
+                                        mock_sidecar):
+    """Phase 114: watches read the Lambda catalog only; a GCP watch now
+    reads GCP's, and its matching notification is recorded the same way."""
+    from tests.test_watches import make_watch_app, wait_until
+    from app.lambda_api import MockLambdaClient
+
+    app = make_watch_app(tmp_path, MockLambdaClient(), mock_storage,
+                         mock_sidecar, auto_launch_enabled=False)
+    with TestClient(app) as client:
+        use_mock_gcp(client)
+        r = client.post("/watches", json={
+            "instance_type": "g2-standard-4", "region": "us-central1-a",
+            "provider": "gcp"})
+        assert r.status_code == 201, r.text
+        watch_id = r.json()["watch"]["id"]
+        assert r.json()["watch"]["provider"] == "gcp"
+        wait_until(
+            lambda: next(w for w in client.get("/watches").json()["watches"]
+                         if w["id"] == watch_id)["status"] == "available",
+            message="gcp watch match",
+        )
+
+
+def test_autopilot_launch_names_its_cloud_and_a_flip_cannot_move_it(
     tmp_path, mock_client, mock_storage, mock_sidecar
 ):
-    """The brain picks an instance type from the Lambda catalog it was
-    shown; the toggle must not send that choice to a cloud it never saw."""
+    """The brain picks an instance type from the catalog it was shown and
+    passes that catalog's provider back (Phase 114: the observation names
+    the cloud). The toggle must not send that choice elsewhere."""
     from tests.test_autopilot import (
         ScriptedBrain, build_app, make_brain_instance, wait_run,
     )
 
     brain = ScriptedBrain([
         '{"action": "launch_gpu", "args": {"instance_type": "gpu_1x_a10",'
-        ' "region": "us-east-1", "filesystem": "manifold-data"}}',
+        ' "region": "us-east-1", "filesystem": "manifold-data",'
+        ' "provider": "lambda"}}',
         '{"action": "done", "args": {"summary": "Launched an A10."}}',
     ])
     app = build_app(
@@ -236,18 +335,80 @@ def test_autopilot_launch_stays_on_lambda_after_a_flip(
         assert gcp.instances == {}
 
 
-def test_cluster_launch_stays_on_lambda(client, mock_client):
-    """The legacy /clusters route remains explicitly Lambda-pinned while it
-    creates one truthfully described GPU workspace."""
+def test_autopilot_lists_and_launches_on_gcp(
+    tmp_path, mock_client, mock_storage, mock_sidecar
+):
+    """Phase 114: list_instance_types read Lambda's catalog and launch_gpu
+    hardcoded Lambda, so Autopilot could never touch GCP."""
+    from tests.test_autopilot import (
+        ScriptedBrain, build_app, make_brain_instance, wait_run,
+    )
+
+    brain = ScriptedBrain([
+        '{"action": "list_instance_types", "args": {"provider": "gcp"}}',
+        '{"action": "launch_gpu", "args": {"instance_type": "g2-standard-4",'
+        ' "region": "us-central1", "filesystem": "", "provider": "gcp"}}',
+        '{"action": "done", "args": {"summary": "Launched an L4."}}',
+    ])
+    app = build_app(
+        tmp_path, mock_client, mock_storage, mock_sidecar, brain,
+        guardrails=Guardrails(max_concurrent_instances=2,
+                              max_hourly_spend_usd=4.00),
+    )
+    with TestClient(app) as client:
+        brain_id = make_brain_instance(client)
+        gcp = use_mock_gcp(client)
+        run_id = client.post("/autopilot/runs", json={
+            "goal": "Launch an L4 on GCP.",
+            "brain_instance_id": brain_id,
+            "approve_actions": [],
+        }).json()["run"]["id"]
+        run = wait_run(client, run_id)
+        assert run["status"] == "succeeded", run
+        steps = client.get(f"/autopilot/runs/{run_id}").json()["steps"]
+        listed = next(st for st in steps
+                      if st["action"] == "list_instance_types")
+        assert listed["result"]["provider"] == "gcp"
+        assert "g2-standard-4" in listed["result"]["instance_types"]
+        assert len(gcp.instances) == 1
+
+
+def test_cluster_launch_with_an_explicit_provider_stays_there(
+        client, mock_client):
+    """An explicit provider always wins on /clusters/launch."""
     use_mock_gcp(client)
     set_default_provider(client, "gcp")
 
     resp = client.post("/clusters/launch", json={
         **LAMBDA_TARGET, "node_count": 1, "name": "pinned",
+        "provider": "lambda",
     })
     assert resp.status_code == 200, resp.text
     rows = client.get("/launches").json()["launches"]
     assert rows and all(r["provider"] == "lambda" for r in rows)
+
+
+def test_cluster_launch_follows_the_default_provider(client, mock_client):
+    """Phase 114: the route hardcoded 'lambda' (and a dead nested request
+    model shadowed it). Omitted now means the account default, exactly like
+    POST /instances."""
+    gcp = use_mock_gcp(client)
+    set_default_provider(client, "gcp")
+
+    resp = client.post("/clusters/launch", json={
+        **GCP_TARGET, "node_count": 1, "name": "follows"})
+    assert resp.status_code == 200, resp.text
+    rows = client.get("/launches").json()["launches"]
+    assert rows and all(r["provider"] == "gcp" for r in rows)
+    assert mock_client.launch_calls == []
+    assert len(gcp.instances) == 1
+
+
+def test_cluster_launch_refuses_an_unknown_provider(client):
+    resp = client.post("/clusters/launch", json={
+        **LAMBDA_TARGET, "node_count": 1, "provider": "azure"})
+    assert resp.status_code == 400, resp.text
+    assert "azure" in resp.json()["detail"]
 
 
 # -- honest refusals ------------------------------------------------------------
@@ -358,8 +519,9 @@ def test_launch_options_follow_the_default_provider(client):
     body = client.get("/launch-options").json()
     assert body["provider"] == "gcp"
     assert {t["provider"] for t in body["targets"]} == {"gcp"}
-    assert {t["instance_type"] for t in body["targets"]} == {
-        "g2-standard-4", "g2-standard-12", "a2-highgpu-1g", "n1-standard-8-t4"}
+    from app.providers import gcp_catalog
+    assert {t["instance_type"] for t in body["targets"]} == set(
+        gcp_catalog.BY_NAME)
     # Persistent filesystems are a Lambda feature; every GCP target is
     # honestly scratch-only rather than pretending co-location.
     assert all(t["filesystem"] is None for t in body["targets"])
@@ -394,30 +556,96 @@ def test_launch_options_for_an_unconfigured_cloud_say_why_it_is_empty(client):
     assert "not configured yet" in body["unavailable_reason"]
 
 
-# -- the guard asymmetry, documented as intended --------------------------------
+# -- every cloud counts (Phase 114) ---------------------------------------------
 
 
-def test_live_instances_count_only_against_their_own_cloud(client, mock_client):
-    """PINNED, not accidental: the live half of the concurrency baseline
-    comes from the LAUNCHING provider alone, so a running Lambda box does
-    not hold the single slot against a GCP launch. Asking every registered
-    provider would let one unreadable cloud veto a launch on a working one.
-    See Orchestrator._guard_capacity and the Phase 102 DECISIONS entry."""
+def test_a_running_box_on_one_cloud_holds_the_slot_against_another(
+        client, mock_client):
+    """Phase 114 reverses the Phase 102 asymmetry: the concurrency and
+    budget limits are the ACCOUNT's. With the default limit of one, a
+    running Lambda box refuses a GCP launch, and the refusal says where the
+    load is."""
     gcp = use_mock_gcp(client)
     first = client.post("/instances", json=LAMBDA_TARGET)
     wait_for_launch_status(client, first.json()["launch"]["id"])
 
-    # A second LAMBDA launch is refused: same cloud, limit of one.
-    refused = client.post("/instances", json=LAMBDA_TARGET)
+    refused = client.post("/instances", json={**GCP_TARGET,
+                                              "provider": "gcp"})
     assert refused.status_code == 409, refused.text
-    assert "Concurrency guard" in refused.json()["detail"]
+    detail = refused.json()["detail"]
+    assert "Concurrency guard" in detail
+    assert "lambda: 1 running" in detail
+    assert gcp.instances == {}
 
-    # A GCP launch is admitted, because GCP has nothing running.
-    admitted = client.post("/instances", json={**GCP_TARGET,
-                                               "provider": "gcp"})
-    assert admitted.status_code == 202, admitted.text
-    wait_for_launch_status(client, admitted.json()["launch"]["id"])
+
+def test_other_cloud_spend_counts_toward_the_budget(client, mock_client):
+    """The budget half of the same rule: a GCP box's $/hr is part of the
+    hourly spend a Lambda launch is judged against."""
+    gcp = use_mock_gcp(client)
+    client.put("/preferences", json={"guardrails": {
+        "max_concurrent_instances": 5, "max_hourly_spend_usd": 4.0}})
+    # An A100 40GB on GCP (shelf price $3.67/hr) fits a $4 budget alone;
+    # any Lambda GPU on top of it does not.
+    big = client.post("/instances", json={
+        "instance_type": "a2-highgpu-1g", "region": "us-central1",
+        "filesystem": "", "provider": "gcp"})
+    wait_for_launch_status(client, big.json()["launch"]["id"])
     assert len(gcp.instances) == 1
+
+    resp = client.post("/instances", json=LAMBDA_TARGET)
+    assert resp.status_code == 409, resp.text
+    assert "Budget guard" in resp.json()["detail"]
+
+
+class _UnlistableGCP(MockGCPProvider):
+    """A configured GCP whose instance listing cannot be read."""
+
+    async def list_instances(self, *, fresh: bool = False):
+        raise ProviderUnavailable("GCP credentials expired; run `gcloud "
+                                  "auth application-default login`")
+
+
+def test_an_unreadable_other_cloud_is_a_floor_not_zero(client, mock_client,
+                                                       db):
+    """A cloud the guard cannot list neither vetoes the launch (the Phase
+    102 worry) nor reads as empty (the hard rule): its floor is the
+    launches Manifold still tracks there, and the response says the count
+    was a floor."""
+    client.app.state.orchestrator.providers.register("gcp", _UnlistableGCP())
+    launch_id = db.create_launch(
+        requested_type="g2-standard-4", region="us-central1", filesystem="",
+        connection_mode="direct-ssh", hourly_rate_cents=71, provider="gcp")
+    db.update_launch(launch_id, status="active",
+                     lambda_instance_id="gcp-tracked-1")
+
+    resp = client.post("/instances", json=LAMBDA_TARGET)
+    # Limit 1, and the tracked GCP box is the one: refused, not admitted
+    # on a guessed zero.
+    assert resp.status_code == 409, resp.text
+    assert "gcp: 1 tracked" in resp.json()["detail"]
+
+
+def test_an_unreadable_other_cloud_with_nothing_tracked_admits_with_a_warning(
+        client, mock_client):
+    client.app.state.orchestrator.providers.register("gcp", _UnlistableGCP())
+    resp = client.post("/instances", json=LAMBDA_TARGET)
+    assert resp.status_code == 202, resp.text
+    warning = resp.json()["launch"].get("cross_provider_warning")
+    assert warning and "gcp could not be listed" in warning
+    assert "may under-count" in warning
+    audit = client.get("/audit").json()["entries"]
+    assert any(e["action"] == "capacity_cross_provider_unverified"
+               for e in audit)
+
+
+def test_an_unconfigured_other_cloud_adds_nothing_and_says_nothing(
+        client, mock_client):
+    """The common case - Lambda only, GCP never set up - must not grow a
+    warning on every launch: nothing can be running where nothing is
+    configured and nothing is tracked."""
+    resp = client.post("/instances", json=LAMBDA_TARGET)
+    assert resp.status_code == 202, resp.text
+    assert "cross_provider_warning" not in resp.json()["launch"]
 
 
 def test_pending_rows_count_across_every_cloud(client, db):
@@ -501,6 +729,10 @@ def test_a_flip_takes_effect_on_the_very_next_launch(client, mock_client):
     """No restart, no re-threading: the preference is read at launch time,
     which is what lets one toggle reach agents already running."""
     gcp = use_mock_gcp(client)
+    # Two slots: since Phase 114 the Lambda box below holds one against
+    # the GCP launch too (every cloud counts).
+    client.put("/preferences", json={"guardrails": {
+        "max_concurrent_instances": 2}})
 
     first = client.post("/instances", json=LAMBDA_TARGET)
     launch = wait_for_launch_status(client, first.json()["launch"]["id"])
