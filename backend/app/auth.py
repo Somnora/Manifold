@@ -157,6 +157,9 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/tasks/{task_id}/logs/stream"): "viewer",
     ("GET", "/tasks/{task_id}/events"): "viewer",
     ("GET", "/tasks/{task_id}/events/stream"): "viewer",
+    ("GET", "/run-capsules"): "viewer",
+    ("GET", "/run-capsules/{capsule_id}"): "viewer",
+    ("GET", "/run-capsules/{capsule_id}/export"): "viewer",
     ("GET", "/subagents/models"): "viewer",
     ("GET", "/subagents/swarm/status"): "viewer",
     ("GET", "/model-presets"): "viewer",
@@ -236,6 +239,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/tasks/{task_id}/cancel"): "operator",
     ("DELETE", "/tasks/finished"): "operator",
     ("DELETE", "/tasks/{task_id}"): "operator",
+    ("POST", "/run-capsules/{capsule_id}/replay"): "operator",
     ("POST", "/subagents/dispatch"): "operator",
     # Writes nothing, but it spends: an api: brain bills the user's key and
     # a cli: brain acts under their login.

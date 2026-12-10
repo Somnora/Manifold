@@ -354,7 +354,7 @@ function GcpConfigForm({ onSaved }: { onSaved: () => void }) {
           <input
             type="text"
             className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-            placeholder="Default Zone (e.g. us-central1-a)"
+            placeholder="Default zone (optional, e.g. us-central1-a)"
             value={zone}
             onChange={(e) => setZone(e.target.value)}
             autoComplete="off"
@@ -362,14 +362,18 @@ function GcpConfigForm({ onSaved }: { onSaved: () => void }) {
           <input
             type="text"
             className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-            placeholder="Credentials JSON Path (absolute path)"
+            placeholder="Credentials JSON path (optional; blank uses gcloud ADC)"
             value={credentialsPath}
             onChange={(e) => setCredentialsPath(e.target.value)}
             autoComplete="off"
           />
           <button
             type="submit"
-            disabled={busy || !projectId.trim() || !zone.trim() || !credentialsPath.trim()}
+            // Only the project id is required (the backend's own rule): an
+            // ADC setup (`gcloud auth application-default login`) has no
+            // credentials file, and the zone has a default. Requiring all
+            // three kept the recommended setup from ever being saved.
+            disabled={busy || !projectId.trim()}
             className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
           >
             {busy ? "Saving..." : "Save"}

@@ -38,9 +38,12 @@ from .image_checker import ImageChecker
 from .lambda_api import LambdaClient
 from .model_client import ModelClientError
 from .orchestrator import LaunchRejected, Orchestrator, TerminationBlocked
+from . import serving
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
-from .templates import JobTemplate, PERSISTENT_TOKEN
+from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
+                        effective_parameters, resolve_ports,
+                        runs_without_filesystem)
 from . import volumes
 
 logger = logging.getLogger("manifold.dispatcher")
@@ -210,21 +213,111 @@ def coerce_parameters(template: JobTemplate, values: dict) -> dict:
             problems.append(f"missing required parameter '{p.name}'")
         else:
             result[p.name] = p.default
+    if not problems and template.ports:
+        # Phase 114: published ports follow parameters, so a bad value is a
+        # PARAMETER problem - refused at enqueue with the rest, not
+        # discovered when docker fails to bind on the instance.
+        try:
+            resolve_ports(template, result)
+        except ValueError as exc:
+            problems.append(str(exc))
     if problems:
         raise ParameterError("; ".join(problems))
     return result
 
 
+# Where a task's secret env-file lives on the instance for the seconds
+# between upload and `docker run` reading it. /tmp, not the persistent
+# filesystem: it must never be synced, rescued, browsed or archived, and it
+# must die with the box even if every cleanup path below fails.
+def secret_env_path(task_id: str) -> str:
+    return f"/tmp/manifold-secret-{task_id}.env"
+
+
+# Template secret name -> the Settings attribute holding its value. The
+# template allowlist (templates.SECRET_ENV_ALLOWLIST) decides what may be
+# ASKED for; this decides where the answer comes from.
+_SECRET_SETTINGS = {"HF_TOKEN": "hf_token"}
+
+
+def secret_env_payload(template: JobTemplate, settings) -> tuple[bytes | None, str]:
+    """(env-file bytes, note) for the secrets a template asked for.
+
+    bytes None = nothing to inject. The note is safe to log: it names keys,
+    never values. Refuses (ValueError) a value docker's env-file format
+    cannot carry verbatim - a newline would split it into a second, forged
+    variable - and says so without echoing it.
+    """
+    lines, missing = [], []
+    keys = []
+    for key in template.secret_env:
+        attr = _SECRET_SETTINGS.get(key)
+        value = getattr(settings, attr, "") if attr else ""
+        if not isinstance(value, str) or not value:
+            missing.append(key)
+            continue
+        if any(ch.isspace() for ch in value) or not value.isprintable():
+            raise ValueError(
+                f"{key} in the backend's .env contains whitespace or control "
+                f"characters, so it cannot be passed to the container safely; "
+                f"fix it in Settings (the value is not shown here)")
+        lines.append(f"{key}={value}")
+        keys.append(key)
+    note_parts = []
+    if keys:
+        note_parts.append(
+            "injected " + ", ".join(keys)
+            + " via a private env-file (value never logged)")
+    if missing:
+        note_parts.append(
+            ", ".join(missing) + " not configured in .env; gated models "
+            "will fail to download")
+    payload = ("\n".join(lines) + "\n").encode() if lines else None
+    return payload, "; ".join(note_parts)
+
+
+def storage_plan(template: JobTemplate, filesystem: str | None) -> tuple[str, str | None]:
+    """How a task's {persistent} mounts land on this instance.
+
+    Returns (storage_mode, refusal). refusal is None when it may run:
+      persistent       a filesystem is attached; every mount goes there and
+                       the mountpoint guard must pass (unchanged)
+      ephemeral_cache  no filesystem; at least one cache mount fell back to
+                       /workspace/ephemeral (weights die with the box)
+      scratch          no filesystem and nothing persistent was asked for
+    The refusal completes the sentence "instance <id> is ...".
+    """
+    if filesystem:
+        return "persistent", None
+    if not runs_without_filesystem(template):
+        return "scratch", (
+            "scratch-only (launched without a filesystem), "
+            "and this template mounts persistent storage, so there is "
+            "nowhere to put its files. Launch an instance with a filesystem "
+            "attached to run it - or use a template that only touches "
+            "ephemeral scratch.")
+    if any(v.fallback_ephemeral for v in template.volumes):
+        return "ephemeral_cache", None
+    return "scratch", None
+
+
 def render_docker_command(
-    template: JobTemplate, parameters: dict, *, filesystem: str, task_id: str
+    template: JobTemplate, parameters: dict, *, filesystem: str | None,
+    task_id: str, env_file: str | None = None,
 ) -> str:
     """Build the docker run invocation for a task.
 
     Every substituted value is shell-quoted. Ports are ALWAYS published on
     127.0.0.1 — a template cannot open a public listener no matter what it
-    declares (see CLAUDE.md hard rules).
+    declares (see CLAUDE.md hard rules), and the port numbers come from the
+    task's own parameters (resolve_ports), never from a template default.
+
+    filesystem None = a scratch-only instance (storage_plan said it may
+    run): fallback_ephemeral mounts go under /workspace/ephemeral and
+    optional_persistent mounts are left out. env_file is a PATH, never a
+    value - secrets reach the container through it and nowhere else.
     """
-    persistent_root = f"/lambda/nfs/{filesystem}"
+    persistent_root = f"/lambda/nfs/{filesystem}" if filesystem else None
 
     command = template.command
     for name, value in parameters.items():
@@ -249,16 +342,30 @@ def render_docker_command(
         # (enforced at template load).
         parts.append("--network host")
     for volume in template.volumes:
-        host = volume.host.replace(PERSISTENT_TOKEN, persistent_root)
+        if volume.host.startswith(PERSISTENT_TOKEN) and persistent_root is None:
+            if volume.optional_persistent:
+                continue
+            if not volume.fallback_ephemeral:
+                # storage_plan refuses these before rendering; reaching here
+                # is a caller bug, and guessing a path would be worse.
+                raise ValueError(
+                    f"volume {volume.host} needs a persistent filesystem")
+            host = volume.host.replace(PERSISTENT_TOKEN, EPHEMERAL_ROOT)
+        elif persistent_root is not None:
+            host = volume.host.replace(PERSISTENT_TOKEN, persistent_root)
+        else:
+            host = volume.host
         # Parameters may appear inside mount paths too (e.g. input_dir).
         for name, value in parameters.items():
             host = host.replace("{{" + name + "}}", str(value))
         suffix = ":ro" if volume.read_only else ""
         parts.append(f"-v {shlex.quote(host)}:{shlex.quote(volume.container)}{suffix}")
-    for port in template.ports:
-        parts.append(f"-p 127.0.0.1:{port.host}:{port.container}")
+    for host_port, container_port in resolve_ports(template, parameters):
+        parts.append(f"-p 127.0.0.1:{host_port}:{container_port}")
     for key, value in template.env.items():
         parts.append(f"-e {shlex.quote(f'{key}={value}')}")
+    if env_file:
+        parts.append(f"--env-file {shlex.quote(env_file)}")
     parts.append(template.image)
     parts.append(command)
     return " ".join(parts)
@@ -266,7 +373,9 @@ def render_docker_command(
 
 def wrap_remote_command(docker_cmd: str, remote_log: str, *,
                         ensure_dirs: list[str],
-                        require_mount: str | None) -> str:
+                        require_mount: str | None,
+                        secret_file: str | None = None,
+                        container_name: str | None = None) -> str:
     """Wrap a docker command for remote dispatch: prove the persistent home
     is really mounted, create the dirs it needs, tee all output to a
     persistent log, and — critically — propagate the CONTAINER's exit code
@@ -307,6 +416,25 @@ def wrap_remote_command(docker_cmd: str, remote_log: str, *,
     log_q = shlex.quote(remote_log)
     exit_q = shlex.quote(remote_log.rsplit(".", 1)[0] + ".exit")
     runner = f"({docker_cmd}) > {log_q} 2>&1; echo $? > {exit_q}"
+    if secret_file:
+        # The env-file must outlive `docker run` reading it and nothing
+        # more. docker reads --env-file while parsing flags, before any
+        # pull, so it is gone within seconds of the container existing:
+        # a watcher removes it as soon as `docker inspect` sees the
+        # container, and an EXIT trap removes it if docker never got that
+        # far (pull failure, bad flag). The backend's own finally is a
+        # third path; /tmp dying with the box is the fourth.
+        sq = shlex.quote(secret_file)
+        name_q = shlex.quote(container_name or "")
+        # It also stops once the exit file exists: a docker run that dies
+        # before creating the container (bad flag, pull failure) would
+        # otherwise leave this loop polling for 30 minutes after the trap
+        # has already removed the file.
+        watcher = (f"( i=0; while [ $i -lt 1800 ]; do "
+                   f"docker inspect {name_q} >/dev/null 2>&1 && break; "
+                   f"[ -f {exit_q} ] && break; "
+                   f"i=$((i+1)); sleep 1; done; rm -f {sq} ) &")
+        runner = f"trap 'rm -f {sq}' EXIT; {watcher} {runner}"
     # The guard is its OWN list, ended with `;` and never joined with `&&`.
     # Everything below is one AND-OR list ending in `&`, and `&` binds the
     # whole list - so `guard && mkdir ... &` backgrounds the guard too, its
@@ -325,9 +453,23 @@ def wrap_remote_command(docker_cmd: str, remote_log: str, *,
     )
 
 
+def task_log_dir(filesystem: str | None) -> str:
+    """Where the wrapper keeps a task's log and exit file on the instance:
+    the persistent filesystem when there is one, scratch when there is not
+    (and then the log dies with the box, like everything else it ran)."""
+    if filesystem:
+        return f"/lambda/nfs/{filesystem}/task-logs"
+    return f"{EPHEMERAL_ROOT}/task-logs"
+
+
 def output_paths_for(template: JobTemplate, parameters: dict,
-                     filesystem: str) -> list[str]:
-    """The persistent host paths a task writes to (its writable mounts)."""
+                     filesystem: str | None) -> list[str]:
+    """The persistent host paths a task writes to (its writable mounts).
+    None on a scratch-only instance: nothing it writes is persistent, and
+    listing a /workspace/ephemeral path as an "output" would promise a file
+    that dies with the box."""
+    if not filesystem:
+        return []
     persistent_root = f"/lambda/nfs/{filesystem}"
     paths = []
     for volume in template.volumes:
@@ -430,9 +572,11 @@ class Dispatcher:
         # holds (gpu_type, region) pairs whose LAUNCH failed on capacity
         # after the snapshot said yes (the catalog lags reality); a denial
         # stands until the next snapshot refresh.
-        self._capacity_types: dict | None = None
-        self._capacity_checked_at: float = 0.0
-        self._capacity_denied: set[tuple[str, str]] = set()
+        # Phase 114: all three are PER PROVIDER, because an auto-managed job
+        # or a watch now names its cloud and each cloud has its own catalog.
+        self._capacity_types: dict[str, dict | None] = {}
+        self._capacity_checked_at: dict[str, float] = {}
+        self._capacity_denied: set[tuple[str, str, str]] = set()
         # Model-readiness cache: task_id -> {ready, error, checked_at}. A
         # served model's task goes 'running' the instant its container is
         # launched, but vLLM needs minutes to pull the image, download
@@ -806,6 +950,10 @@ class Dispatcher:
                 iid = settling.get("instance_id") or ""
                 subagent_engine.deregister_endpoint(
                     model_id, key=self._served_key(iid, remote_port))
+        # A settled task's "ready" verdict must not outlive it: a later
+        # task reusing the id space never does, but the cache is also what
+        # /v1/models reads, and a dead server must drop off it now.
+        self._readiness.pop(task_id, None)
 
         if task_id in self._cancel_requested:
             # The user asked for this stop: label it so the record says
@@ -1138,53 +1286,146 @@ class Dispatcher:
 
     # -- task loop -----------------------------------------------------------------
 
-    def _is_server(self, template_name: str) -> bool:
-        """Server templates publish ports and stream for their lifetime
-        (vllm-serve, sglang-serve); batch templates run to completion."""
-        template = self.templates.get(template_name)
-        return bool(template is not None and template.ports)
+    def _is_server(self, task_or_name: dict | str) -> bool:
+        """Is this a SERVER (runs until stopped) rather than a batch job?
 
-    async def _server_answering(self, instance_id: str, task: dict) -> bool:
-        """Is this server task actually serving requests yet?
+        Keyed on the template's declared role (Phase 114), not on whether
+        it publishes ports: ray-cluster blocks forever and publishes
+        nothing, and judging it by `ports` made it a batch job - which pins
+        its instance against idle termination and defers the ceiling,
+        permanently. Pass the task when you have it, so a capsule-backed
+        task is judged by the template it was SUBMITTED with.
+        """
+        if isinstance(task_or_name, dict):
+            template = self._template_for_task(task_or_name)
+        else:
+            template = self.templates.get(task_or_name)
+        return bool(template is not None and template.is_server)
 
-        False means "do not judge this box idle": either the model is still
-        loading, or we could not ask. Both are reasons to leave it alone,
-        and both must fail SAFE (protect) rather than terminate on a probe
-        that errored - the wrong answer here destroys a running instance.
+    @staticmethod
+    def _endpoint_label(ep) -> str:
+        if ep.registered:
+            return f"registered endpoint {ep.model_id!r} (port {ep.port})"
+        return f"{ep.template or 'a model server'} ({ep.model_id})"
 
-        The probe is model_ready's, cached per task (30s once ready, 3s
+    def _registered_grace_expired(self, ep) -> bool:
+        """A REGISTERED endpoint that never answers is protected as
+        "loading" only for a bounded time after registration.
+
+        A template server's loading window is bounded by its container: if
+        the process dies, the task settles and the protection goes with it.
+        A registration has no such signal - a hand-started server that
+        crashed leaves a row that would otherwise read "loading" forever and
+        keep a GPU billing with nobody using it, the exact hole Phase 90
+        closed for template servers. Past the grace, an unanswering
+        registration is judged like any quiet box (activity + telemetry).
+        """
+        grace = self.settings.idle.registered_endpoint_loading_grace_seconds
+        if not ep.registered or not ep.since:
+            return False
+        try:
+            since = datetime.fromisoformat(ep.since)
+        except ValueError:
+            return False
+        if since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
+        age = (datetime.now(timezone.utc) - since).total_seconds()
+        return age > grace
+
+    async def _loading_endpoint(self, instance_id: str, endpoints: list):
+        """The first endpoint on this instance that is still coming up (not
+        answering /v1/models), or None when every one answers - or there
+        are none. A probe that errors counts as loading: the wrong answer
+        here destroys a running instance, so failure protects.
+
+        The probe is model_ready's, cached per endpoint (30s once ready, 3s
         while loading), so a 15s idle poll costs at most one extra HTTP
         round trip over a forward that is already open.
         """
-        endpoint = self._served_endpoint(task)
-        if endpoint is None:
-            return False
-        try:
-            verdict = await self.model_ready(instance_id, task["id"],
-                                             endpoint[1])
-        except Exception:   # noqa: BLE001 - a probe must never terminate a box
-            logger.debug("readiness probe failed for %s; treating as busy",
-                         instance_id, exc_info=True)
-            return False
-        return bool(verdict.get("ready"))
+        for ep in endpoints:
+            try:
+                verdict = await self.model_ready(instance_id, ep.task_id,
+                                                 ep.port)
+                ready = bool(verdict.get("ready"))
+            except Exception:   # noqa: BLE001 - a probe must never terminate a box
+                logger.debug("readiness probe failed for %s; treating as busy",
+                             instance_id, exc_info=True)
+                ready = False
+            if ready:
+                continue
+            if self._registered_grace_expired(ep):
+                continue
+            return ep
+        return None
 
     def _served_endpoint(self, task: dict) -> tuple[str, int] | None:
         """The subagent-registry (model_id, remote_port) a server task exposes,
-        or None for a batch task.
+        or None for a batch task or a server with no API port.
 
         The model key is the task's model_id parameter (falling back to the
         template name), matching how the chat/brains code names served models
-        (main.py _serving_endpoints). remote_port is the instance-side loopback
-        port the template publishes; the engine reaches it over the managed SSH
-        forward (never a socket off the backend host), so the port is handed to
-        the engine WITH the ManagedConnection, not baked into a URL string.
+        (serving.task_model_id). remote_port is the instance-side loopback
+        port THIS TASK publishes, resolved from its own parameters (Phase
+        114; it used to be the template's first port, a constant 8080 that
+        was wrong for any other `port`). The engine reaches it over the
+        managed SSH forward (never a socket off the backend host), so the
+        port is handed to the engine WITH the ManagedConnection, not baked
+        into a URL string.
         """
-        template = self.templates.get(task["template"])
+        return serving.task_endpoint(task, self._template_for_task(task))
+
+    def _template_for_task(self, task: dict) -> JobTemplate | None:
+        """Prefer the task's frozen executable spec; legacy jobs use live files."""
+        return serving.template_for_task(task, self.templates, self.db)
+
+    def _server_slots(self, task: dict) -> set[str]:
+        """What a server task occupies on its instance, for coexistence.
+
+        Its resolved loopback ports ("port:<n>"), so two servers coexist on
+        one multi-GPU box exactly when their ports differ. A server that
+        publishes nothing (ray-cluster) takes the "portless" slot: one at a
+        time, which is the pre-114 rule for every server. Unresolvable
+        parameters occupy nothing here; dispatch then fails the task on
+        coerce_parameters with the real reason.
+        """
+        template = self._template_for_task(task)
         if template is None or not template.ports:
-            return None
-        model_id = (task.get("parameters") or {}).get("model_id") \
-            or task["template"]
-        return model_id, template.ports[0].host
+            return {"portless"}
+        try:
+            return {f"port:{host}" for host, _ in resolve_ports(
+                template, effective_parameters(
+                    template, task.get("parameters") or {}))}
+        except ValueError:
+            return set()
+
+    def sync_subagent_endpoints(self) -> None:
+        """Make the subagent registry match the serving endpoints that are
+        reachable right now: running template servers AND registered
+        endpoints, each with its instance's CURRENT connection.
+
+        Called after a backend restart (the in-memory registry starts
+        empty while servers keep running on their boxes), after a
+        registration changes, and on every idle sweep as a self-heal - a
+        reconnect replaces the ManagedConnection object, and an endpoint
+        registered against the old one would forward over a dead session.
+        Local (url) endpoints are not touched.
+
+        Never raises: it is a registry self-heal, and every caller (a
+        restart's re-adoption, the idle sweep, the registration routes) has
+        more important work that a failure here must not stop. The next
+        sweep retries.
+        """
+        try:
+            desired = {}
+            for ep in serving.list_serving_endpoints(
+                    self.templates, self.db,
+                    connections=self.orchestrator.connections):
+                conn = self.orchestrator.connections.get(ep.instance_id)
+                desired[ep.key] = (ep.model_id, conn, ep.port)
+            subagent_engine.sync_instance_endpoints(desired)
+        except Exception:   # noqa: BLE001 - see docstring
+            logger.exception("subagent registry resync failed; the next "
+                             "idle sweep retries")
 
     @staticmethod
     def _served_key(instance_id: str, remote_port) -> str:
@@ -1193,24 +1434,31 @@ class Dispatcher:
         deregistering one never drops the other)."""
         return f"{instance_id}:{remote_port}"
 
-    def _busy_map(self) -> tuple[set[str], set[str]]:
-        """Per-instance busy state from RUNNING tasks: (batch, server).
+    def _busy_map(self) -> tuple[set[str], dict[str, set[str]]]:
+        """Per-instance busy state from RUNNING tasks: (batch, server slots).
 
         The concurrency rule per instance: one batch task at a time (GPU
-        contention), one server at a time (its port), but a server and a
-        batch task COEXIST - that is the documented serve+synthesize
-        pipeline. Instances are independent of each other."""
+        contention); servers coexist when their loopback ports differ
+        (Phase 114 - a multi-GPU box can serve two models on two ports);
+        a server and a batch task COEXIST - that is the documented
+        serve+synthesize pipeline. Registered endpoints hold their port
+        too: a template server must not try to bind a socket a
+        hand-started server already owns. Instances are independent."""
         busy_batch: set[str] = set()
-        busy_server: set[str] = set()
+        server_slots: dict[str, set[str]] = {}
         for task in self.db.running_tasks():
             iid = task.get("instance_id")
             if not iid:
                 continue
-            if self._is_server(task["template"]):
-                busy_server.add(iid)
+            if self._is_server(task):
+                server_slots.setdefault(iid, set()).update(
+                    self._server_slots(task))
             else:
                 busy_batch.add(iid)
-        return busy_batch, busy_server
+        for row in self.db.list_registered_endpoints():
+            server_slots.setdefault(row["instance_id"], set()).add(
+                f"port:{int(row['port'])}")
+        return busy_batch, server_slots
 
     def _still_provisioning(self, instance_id: str) -> bool:
         """Is this box's launch still inside the provisioning window?
@@ -1243,8 +1491,8 @@ class Dispatcher:
         - a manual job with target_instance_id runs only there (and never
           on an auto-owned box); untargeted manual jobs take the first free
           non-auto-owned instance;
-        - per instance: one batch task at a time, one server at a time,
-          server+batch coexist (see _busy_map);
+        - per instance: one batch task at a time; servers coexist when
+          their ports differ; server+batch coexist (see _busy_map);
         - and never an instance whose launch is still 'booting' (see
           _still_provisioning).
         """
@@ -1257,16 +1505,22 @@ class Dispatcher:
         if not connected:
             return []
         auto_owned = self.db.auto_managed_instance_ids()
-        busy_batch, busy_server = self._busy_map()
+        busy_batch, server_slots = self._busy_map()
         picks: list[tuple[dict, str, ManagedConnection]] = []
 
-        def free(iid: str, server: bool) -> bool:
-            return iid not in (busy_server if server else busy_batch)
+        def free(iid: str, task: dict, server: bool) -> bool:
+            if not server:
+                return iid not in busy_batch
+            return not (self._server_slots(task)
+                        & server_slots.get(iid, set()))
 
-        def take(task: dict, iid: str) -> None:
+        def take(task: dict, iid: str, server: bool) -> None:
             picks.append((task, iid, connected[iid]))
-            (busy_server if self._is_server(task["template"])
-             else busy_batch).add(iid)
+            if server:
+                server_slots.setdefault(iid, set()).update(
+                    self._server_slots(task))
+            else:
+                busy_batch.add(iid)
 
         for task in self.db.queued_tasks():
             if task["id"] in self._dispatching:
@@ -1280,22 +1534,22 @@ class Dispatcher:
                 continue
             if not met:
                 continue   # waiting on a parent; younger tasks flow past
-            server = self._is_server(task["template"])
+            server = self._is_server(task)
             if task["auto_manage"]:
                 if task["lifecycle"] != "ready" or not task["launch_id"]:
                     continue
                 launch = self.db.get_launch(task["launch_id"])
                 iid = launch["lambda_instance_id"] if launch else None
-                if iid and iid in connected and free(iid, server):
-                    take(task, iid)
+                if iid and iid in connected and free(iid, task, server):
+                    take(task, iid, server)
             else:
                 target = task.get("target_instance_id")
                 candidates = [target] if target else [
                     iid for iid in connected if iid not in auto_owned]
                 for iid in candidates:
                     if (iid in connected and iid not in auto_owned
-                            and free(iid, server)):
-                        take(task, iid)
+                            and free(iid, task, server)):
+                        take(task, iid, server)
                         break
         return picks
 
@@ -1333,6 +1587,12 @@ class Dispatcher:
         with the real exit code. Live log lines during the gap stay in the
         archived task-logs/<id>.log (noted in the job log)."""
         running = [t for t in self.queue.list() if t["status"] == "running"]
+        # The subagent registry is in memory and starts empty, while the
+        # servers it should advertise (template servers AND registered
+        # endpoints) are still running on their boxes. Re-register whatever
+        # is reachable now; the idle sweep's resync picks up the rest as
+        # their connections come back.
+        self.sync_subagent_endpoints()
         if not running:
             return
         await asyncio.gather(*(self._readopt_one(t) for t in running))
@@ -1344,22 +1604,30 @@ class Dispatcher:
         self.db.record_task_event(task_id, "resumed", instance_id=instance_id, detail=reason)
         launch = self.db.find_launch_by_instance(instance_id)
         filesystem = (launch or {}).get("filesystem")
-        if not filesystem:
+        # Where the wrapper wrote the log and exit file is recorded by the
+        # storage mode chosen at dispatch (Phase 114): a scratch-only box
+        # keeps them under /workspace/ephemeral. A task with no recorded
+        # mode predates that and always used the filesystem.
+        scratch = task.get("storage_mode") in ("ephemeral_cache", "scratch")
+        if launch is None or (not filesystem and not scratch):
             self._finish_task(task_id, exit_code=-1, output_paths=[],
                               error=f"{reason}; instance or its "
                                     "filesystem is gone")
             return
-        remote_log = f"/lambda/nfs/{filesystem}/task-logs/{task_id}.log"
-        exit_file = f"/lambda/nfs/{filesystem}/task-logs/{task_id}.exit"
+        log_dir = task_log_dir(None if scratch else filesystem)
+        remote_log = f"{log_dir}/{task_id}.log"
+        exit_file = f"{log_dir}/{task_id}.exit"
         self.queue.append_log(
             task_id,
             f"[manifold] {reason}; reattached (live lines during "
             f"the gap are in {remote_log})")
         self.db.record_audit("backend", "task_readopt",
                              f"{task_id} on {instance_id}")
-        template = self.templates.get(task["template"])
-        outputs = (output_paths_for(template, task["parameters"], filesystem)
+        template = self._template_for_task(task)
+        outputs = (output_paths_for(template, task["parameters"],
+                                    None if scratch else filesystem)
                    if template else [])
+        resynced = False
         while True:
             conn = self.orchestrator.connections.get(instance_id)
             if conn is None or conn.state != ConnectionState.CONNECTED:
@@ -1374,6 +1642,11 @@ class Dispatcher:
                     return
                 await asyncio.sleep(5.0)
                 continue
+            if not resynced:
+                # The box is reachable again: put its server (if this is
+                # one) back in the subagent registry now, not a sweep later.
+                resynced = True
+                self.sync_subagent_endpoints()
             try:
                 # -s: the exit file must exist AND be non-empty. The wrapper's
                 # `echo $? > file` creates-then-writes, so a bare `cat` racing
@@ -1444,26 +1717,23 @@ class Dispatcher:
                         conn: ManagedConnection) -> None:
         task_id = task["id"]
         self.db.record_task_event(task_id, "launched", instance_id=instance_id, detail="Assigned to instance")
-        template = self.templates.get(task["template"])
+        template = self._template_for_task(task)
         if template is None:
             self._finish_task(
                 task_id, exit_code=-1, output_paths=[],
-                error=f"template '{task['template']}' no longer exists",
+                error=(f"frozen template for '{task['template']}' is invalid"
+                       if task.get("capsule_id") else
+                       f"template '{task['template']}' no longer exists"),
             )
             return
 
         launch = self.db.find_launch_by_instance(instance_id)
-        filesystem = (launch or {}).get("filesystem")
-        if not filesystem:
+        filesystem = (launch or {}).get("filesystem") or None
+        storage_mode, refusal = storage_plan(template, filesystem)
+        if refusal is not None:
             self._finish_task(
                 task_id, exit_code=-1, output_paths=[],
-                error=(
-                    f"instance {instance_id} is scratch-only (launched "
-                    f"without a filesystem), and this template mounts "
-                    f"persistent storage, so there is nowhere to put its "
-                    f"files. Launch an instance with a filesystem attached "
-                    f"to run it - or use a template that only touches "
-                    f"ephemeral scratch."),
+                error=f"instance {instance_id} is {refusal}",
             )
             return
 
@@ -1473,6 +1743,18 @@ class Dispatcher:
             self._finish_task(
                 task_id, exit_code=-1, output_paths=[], error=str(exc)
             )
+            return
+
+        # A port another server (template task or registered endpoint)
+        # already holds on this box would fail at `docker run` with a bind
+        # error after the image pull - minutes and dollars later. The
+        # dispatch pick already avoids it; this is the last check, against
+        # registrations made between the pick and now.
+        collisions = serving.port_collisions(
+            template, parameters, self.templates, self.db, instance_id)
+        if collisions:
+            self._finish_task(task_id, exit_code=-1, output_paths=[],
+                              error="; ".join(collisions))
             return
 
         # Image preflight: a definitively-missing image fails the job here,
@@ -1487,12 +1769,23 @@ class Dispatcher:
                 f"{task_id} ({task['template']}): {image_error}")
             return
 
+        try:
+            secret_payload, secret_note = secret_env_payload(
+                template, self.settings)
+        except ValueError as exc:
+            self._finish_task(task_id, exit_code=-1, output_paths=[],
+                              error=str(exc))
+            return
+        secret_file = secret_env_path(task_id) if secret_payload else None
+
         docker_cmd = render_docker_command(
-            template, parameters, filesystem=filesystem, task_id=task_id
+            template, parameters, filesystem=filesystem, task_id=task_id,
+            env_file=secret_file,
         )
         outputs = output_paths_for(template, parameters, filesystem)
 
         self.queue.mark_running(task_id, instance_id)
+        self.db.set_task_storage_mode(task_id, storage_mode)
         # A server task (vllm-serve/sglang-serve) now publishes its model on
         # the instance; advertise it in the subagent registry so
         # /subagents/models and the swarm status reflect it. Register WITH this
@@ -1500,7 +1793,7 @@ class Dispatcher:
         # reaches the model over the managed SSH forward (per the hard rule),
         # not a bare loopback URL. Deregistered in the completion funnel
         # (_finish_task) when the task settles or its instance is torn down.
-        served = self._served_endpoint(task)
+        served = self._served_endpoint({**task, "parameters": parameters})
         if served is not None:
             model_id, remote_port = served
             subagent_engine.register_endpoint(
@@ -1519,24 +1812,87 @@ class Dispatcher:
         # billed minutes on a container that dies with "No CUDA GPUs".
         await self._ensure_gpu_ready(conn, instance_id, task_id)
         self.queue.append_log(task_id, f"[manifold] dispatching to {instance_id}")
+        if storage_mode != "persistent":
+            # Said in the job's own log, where whoever reads it later will
+            # look: this run's files are NOT on persistent storage.
+            self.queue.append_log(task_id, (
+                f"[manifold] storage_mode={storage_mode}: {instance_id} has "
+                f"no persistent filesystem"
+                + ("; the model cache is on /workspace/ephemeral and "
+                   "downloaded weights die with the instance"
+                   if storage_mode == "ephemeral_cache" else
+                   "; nothing this job writes outlives the instance")))
+            self.db.record_task_event(
+                task_id, "storage", instance_id=instance_id,
+                detail=f"storage_mode={storage_mode}")
+        if secret_note:
+            self.queue.append_log(task_id, f"[manifold] {secret_note}")
         self.queue.append_log(task_id, f"[manifold] $ {docker_cmd}")
         self.db.record_audit("backend", "task_dispatch",
                              f"{task_id} ({task['template']}) -> {instance_id}")
 
-        # Also keep a persistent copy of the log on the filesystem.
-        remote_log = f"/lambda/nfs/{filesystem}/task-logs/{task_id}.log"
+        # Also keep a persistent copy of the log (on scratch when the box
+        # has no filesystem - the log then dies with it, like the job's files).
+        log_dir = task_log_dir(filesystem)
+        remote_log = f"{log_dir}/{task_id}.log"
         wrapped = wrap_remote_command(
             docker_cmd, remote_log,
-            ensure_dirs=["/workspace/ephemeral",
-                         f"/lambda/nfs/{filesystem}/task-logs"],
+            ensure_dirs=[EPHEMERAL_ROOT, log_dir],
             # Dispatch keys on the CONNECTION being connected, not on the
             # launch being active, so a job can be handed to a box whose
             # volume Manifold has not mounted yet (on GCE that window is
             # minutes long). The guard is what makes that safe: the job
             # refuses instead of writing its outputs to the boot disk.
+            # With a filesystem attached the guard ALWAYS runs (Phase 114
+            # changes nothing here); only a box launched without one skips
+            # it, because there is no mount to prove.
             require_mount=filesystem,
+            secret_file=secret_file,
+            container_name=f"manifold-task-{task_id}",
         )
 
+        redeliver = None
+        if secret_payload is not None:
+            try:
+                await conn.sftp_write_private(secret_file, secret_payload)
+            except Exception as exc:   # noqa: BLE001 - never echo the payload
+                await self._remove_secret_file(conn, secret_file)
+                self._finish_task(
+                    task_id, exit_code=-1, output_paths=[],
+                    error=(f"could not deliver {', '.join(template.secret_env)} "
+                           f"to {instance_id} ({type(exc).__name__}); the job "
+                           f"did not start"))
+                return
+
+            async def redeliver():
+                # The instance-side watcher deleted the file the moment the
+                # first container existed, so the boot-race retry below
+                # needs a fresh one or `docker run --env-file` fails.
+                await conn.sftp_write_private(secret_file, secret_payload)
+
+        try:
+            await self._run_attempts(task, task_id, instance_id, conn, wrapped,
+                                     filesystem, remote_log, outputs,
+                                     redeliver=redeliver)
+        finally:
+            if secret_file:
+                await self._remove_secret_file(conn, secret_file)
+
+    async def _remove_secret_file(self, conn: ManagedConnection,
+                                  path: str) -> None:
+        """Best effort: the remote trap and /tmp dying with the box are the
+        other two paths. Never raises into a dispatch."""
+        try:
+            await conn.run(f"rm -f {shlex.quote(path)}")
+        except Exception:   # noqa: BLE001
+            logger.debug("secret env-file cleanup on the instance failed; "
+                         "the remote trap removes it", exc_info=True)
+
+    async def _run_attempts(self, task: dict, task_id: str, instance_id: str,
+                            conn: ManagedConnection, wrapped: str,
+                            filesystem: str | None, remote_log: str,
+                            outputs: list[str], *,
+                            redeliver=None) -> None:
         for attempt in (1, 2):
             try:
                 self.db.record_task_event(task_id, "started", instance_id=instance_id, detail="Command execution started")
@@ -1575,6 +1931,16 @@ class Dispatcher:
             self._gpu_ready.discard(instance_id)
             await asyncio.sleep(20)
             await self._ensure_gpu_ready(conn, instance_id, task_id)
+            if redeliver is not None:
+                try:
+                    await redeliver()
+                except Exception as exc:   # noqa: BLE001 - no payload echo
+                    self.queue.append_log(
+                        task_id,
+                        "[manifold] could not re-deliver the job's secret "
+                        f"env-file for the retry ({type(exc).__name__}); "
+                        "not retrying")
+                    break
 
         for line in stderr.splitlines():
             self.queue.append_log(task_id, f"[stderr] {line}")
@@ -1765,15 +2131,24 @@ class Dispatcher:
         # cause. A server daemon has no 90%: it streams until something stops
         # it, so deferring to one would make the ceiling a feature that never
         # does anything, which is worse than not shipping it.
+        #
+        # "Server" is the template's declared role (Phase 114), so a Ray
+        # head - which never exits and publishes no port - is a server here,
+        # not a batch job pinning its box forever.
         pinned_batch = {t["instance_id"] for t in running
-                        if t.get("instance_id")
-                        and not self._is_server(t["template"])}
-        # The server task per instance, so the idle verdict can ask the one
-        # question that separates "loading" from "abandoned": is it ANSWERING
-        # yet? Last writer wins - a box running two servers is protected
-        # while either is still coming up, which is the safe direction.
-        serving = {t["instance_id"]: t for t in running
-                   if t.get("instance_id") and self._is_server(t["template"])}
+                        if t.get("instance_id") and not self._is_server(t)}
+        # Every model endpoint per instance - template servers AND
+        # registered (hand-started) ones, from the one shared registry - so
+        # the idle verdict can ask the question that separates "loading"
+        # from "abandoned": is it ANSWERING yet? A box serving two models is
+        # protected while EITHER is still coming up, the safe direction.
+        endpoints_by_iid: dict[str, list] = {}
+        for ep in serving.list_serving_endpoints(
+                self.templates, self.db, running_tasks=running):
+            endpoints_by_iid.setdefault(ep.instance_id, []).append(ep)
+        # Self-heal the subagent registry on the same cadence (see
+        # sync_subagent_endpoints for why a reconnect needs it; never raises).
+        self.sync_subagent_endpoints()
         for instance_id, conn in list(self.orchestrator.connections.items()):
             # One poison instance must not disable termination for every box
             # behind it in this iteration. Only TerminationBlocked used to be
@@ -1876,28 +2251,29 @@ class Dispatcher:
                         instance_id, "detached_running", True, evidence)
                     self.touch_activity(instance_id)
                     continue
-                server = serving.get(instance_id)
-                if server is not None and not await self._server_answering(
-                        instance_id, server):
+                endpoints = endpoints_by_iid.get(instance_id, [])
+                loading = await self._loading_endpoint(instance_id, endpoints)
+                if loading is not None:
                     # Coming up (or unprobeable): treat as activity so the
                     # window restarts from readiness, not from dispatch. A
                     # 70B that downloads for 40 minutes must never be reaped
                     # at minute 30 for the crime of not being loaded yet.
                     self._note_activity(
                         instance_id, "loading", True,
-                        f"{server.get('template', 'a model server')} is "
-                        f"starting up and not answering yet - loading "
-                        f"weights can take far longer than the idle window")
+                        f"{self._endpoint_label(loading)} is starting up and "
+                        f"not answering yet - loading weights can take far "
+                        f"longer than the idle window")
                     self.touch_activity(instance_id)
                     continue
                 timeout = self._effective_timeout(instance_id)
                 last = self.last_activity.setdefault(instance_id, now)
                 if now - last < timeout:
                     quiet = now - last
-                    if server is not None:
+                    if endpoints:
                         self._note_activity(
                             instance_id, "serving", True,
-                            f"{server.get('template', 'a model server')} is "
+                            f"{', '.join(self._endpoint_label(e) for e in endpoints)} "
+                            f"{'is' if len(endpoints) == 1 else 'are'} "
                             f"loaded and answering; last request "
                             f"{quiet:.0f}s ago")
                         continue
@@ -2322,31 +2698,51 @@ class Dispatcher:
         self._transition(job, "failed", detail=reason,
                          audit_action="auto_manage_failed")
 
-    async def _capacity_status(self, gpu_type: str, region: str) -> bool | None:
-        """Does the catalog report capacity for gpu_type in region right now?
+    async def _provider_catalog(self, provider: str) -> dict:
+        """{type name: CloudInstanceTypeSpec} for one cloud, through the
+        provider registry - the same catalog the guarded launch path reads,
+        so a capacity verdict and the launch it gates never disagree about
+        which cloud they mean."""
+        specs = await self.orchestrator.providers.get_provider(
+            provider).list_instance_types()
+        return {spec.name: spec for spec in specs}
+
+    async def _capacity_status(self, gpu_type: str, region: str,
+                               provider: str = "lambda") -> bool | None:
+        """Does `provider`'s catalog report capacity for gpu_type in region
+        right now?
 
         None means UNKNOWN (catalog unreachable, or a type the catalog does
         not list): callers fail open and let the launch path find out for
         real, so a flaky catalog can never park a job forever."""
         now = self._clock()
-        if (self._capacity_types is None
-                or now - self._capacity_checked_at
+        if (provider not in self._capacity_types
+                or now - self._capacity_checked_at.get(provider, 0.0)
                 >= self.settings.watches.poll_seconds):
             try:
-                self._capacity_types = \
-                    await self.orchestrator.client.list_instance_types()
-                self._capacity_denied.clear()
+                self._capacity_types[provider] = \
+                    await self._provider_catalog(provider)
+                self._capacity_denied = {
+                    d for d in self._capacity_denied if d[0] != provider}
             except Exception:
-                self._capacity_types = None
-            self._capacity_checked_at = now
-        if self._capacity_types is None:
+                self._capacity_types[provider] = None
+            self._capacity_checked_at[provider] = now
+        catalog = self._capacity_types.get(provider)
+        if catalog is None:
             return None
-        info = self._capacity_types.get(gpu_type)
+        info = catalog.get(gpu_type)
         if info is None:
             return None
-        if (gpu_type, region) in self._capacity_denied:
+        if (provider, gpu_type, region) in self._capacity_denied:
             return False
         return region in info.regions_with_capacity
+
+    @staticmethod
+    def _job_provider(job: dict) -> str:
+        """The cloud an auto-managed job was queued against. Frozen at
+        submission (tasks.provider); NULL on rows older than Phase 114,
+        which could only ever have meant Lambda."""
+        return job.get("provider") or "lambda"
 
     def _park_for_capacity(self, job: dict, *, quiet: bool = False) -> None:
         """Hold the job in 'waiting' until its GPU has capacity again.
@@ -2376,7 +2772,7 @@ class Dispatcher:
         """queued/waiting -> launching, through the guarded launch path."""
         # Image preflight FIRST: never boot (and bill) a GPU to discover at
         # docker-pull time that the template's image does not exist.
-        template = self.templates.get(job["template"])
+        template = self._template_for_task(job)
         if template is not None:
             image_error = await self._image_preflight(template)
             if image_error is not None:
@@ -2385,20 +2781,23 @@ class Dispatcher:
         # Capacity pre-check: a full region parks the job instead of burning
         # launch attempts into a wall (the old behavior failed the job after
         # the retries ran out). Unknown fails open.
-        if await self._capacity_status(job["gpu_type"], job["region"]) is False:
+        provider = self._job_provider(job)
+        if await self._capacity_status(job["gpu_type"], job["region"],
+                                       provider) is False:
             self._park_for_capacity(job)
             return
         try:
             launch = await self.orchestrator.request_launch(
                 instance_type=job["gpu_type"], region=job["region"],
                 filesystem=job["filesystem"],
-                # Named, never resolved from the account default (Phase
-                # 102). This job was queued against a LAMBDA gpu_type,
-                # region and filesystem; a default flipped after it was
-                # queued would send it to a cloud where none of those three
-                # exist, and the job would fail on an instance type its
-                # author never chose.
-                provider="lambda",
+                # Named, never resolved from the account default at LAUNCH
+                # time (Phase 102): the job's gpu_type, region and
+                # filesystem belong to the cloud it was queued against, and
+                # a default flipped since would send it to one where none of
+                # them exist. Phase 114 records that cloud on the task at
+                # submission instead of assuming Lambda, which is what lets
+                # GCP jobs auto-manage at all.
+                provider=provider,
                 # Chain attribution (Phase 79): the loop launches, but the
                 # PERSON is whoever enqueued the job.
                 created_by=job.get("created_by"))
@@ -2430,7 +2829,8 @@ class Dispatcher:
                 # race (the catalog lags reality). Deny this pair until the
                 # next snapshot refresh and park again - capacity scarcity
                 # is a reason to wait, never a reason to fail the job.
-                self._capacity_denied.add((job["gpu_type"], job["region"]))
+                self._capacity_denied.add(
+                    (self._job_provider(job), job["gpu_type"], job["region"]))
                 self._park_for_capacity(job, quiet=True)
                 return
             self._fail(job, error)
@@ -2944,9 +3344,25 @@ class Dispatcher:
         watches = self.db.active_watches()
         if not watches:
             return
-        types = await self.client.list_instance_types()
+        # One catalog read per cloud the watches name (Phase 114). A cloud
+        # that cannot be read this tick is skipped - its watches keep
+        # watching - instead of taking every other cloud's watches down
+        # with it (a raise here used to abort the whole pass).
+        catalogs: dict[str, dict | None] = {}
+        for provider in {w.get("provider") or "lambda" for w in watches}:
+            try:
+                catalogs[provider] = await self._provider_catalog(provider)
+            except Exception:   # noqa: BLE001
+                logger.warning("capacity watch: %s catalog unavailable; "
+                               "its watches wait for the next poll",
+                               provider, exc_info=True)
+                catalogs[provider] = None
         now = utcnow()
         for watch in watches:
+            provider = watch.get("provider") or "lambda"
+            types = catalogs.get(provider)
+            if types is None:
+                continue
             self.db.update_watch(watch["id"], last_checked=now)
             info = types.get(watch["instance_type"])
             if info is None or watch["region"] not in info.regions_with_capacity:
@@ -2988,12 +3404,12 @@ class Dispatcher:
                         instance_type=watch["instance_type"],
                         region=watch["region"],
                         filesystem=watch["filesystem"],
-                        # Named, never the account default (Phase 102):
-                        # this watch polls the LAMBDA catalog above, and it
-                        # fired because Lambda showed capacity. Launching
-                        # the result anywhere else would answer evidence
-                        # about one cloud by spending on another.
-                        provider="lambda",
+                        # The cloud whose catalog fired this watch, never
+                        # the account default (Phase 102): launching
+                        # anywhere else would answer evidence about one
+                        # cloud by spending on another. Recorded on the
+                        # watch at creation since Phase 114.
+                        provider=provider,
                         # Phase 79: the watch fires, but the launch belongs
                         # to whoever set the watch.
                         created_by=watch.get("created_by"),

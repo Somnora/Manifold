@@ -308,8 +308,8 @@ def build_guide(types: dict) -> dict:
                 f"{count} GPUs in ONE machine. Serving shards a model "
                 f"across them (vllm-serve's tensor_parallel={count}); "
                 f"training on all {count} needs a framework that does "
-                f"multi-GPU itself. Manifold clusters coordinate SEPARATE "
-                f"machines and are not distributed training."
+                f"multi-GPU itself. Manifold does not currently connect "
+                f"separate machines into a distributed cluster."
             )
             rung["note"] = f"{rung['note']} {multi}".strip()
         rungs.append(rung)

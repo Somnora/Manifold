@@ -11,6 +11,12 @@ image: lmsysorg/sglang:latest
 # Same entrypoint override as vllm-serve: serve images ship opinionated
 # ENTRYPOINTs that would eat this command as their own arguments.
 entrypoint: python3
+role: server
+# Gated models (Llama, Gemma, ...) need HF_TOKEN. Injected from the
+# backend's .env through a 0600 env-file that is deleted as soon as the
+# container starts; the value never appears in the task, the capsule, the
+# logs or the docker command (Phase 114).
+secret_env: [HF_TOKEN]
 
 command: >
   -c 'import os, sys
@@ -65,7 +71,7 @@ parameters:
   - name: tensor_parallel
     type: integer
     default: 1
-    description: Shard the model across this many GPUs (set to 8 on an 8x cluster for big MoE models)
+    description: Shard the model across this many GPUs (set to 8 on one 8-GPU node for big MoE models)
   - name: lora_paths
     type: string
     default: ""
@@ -89,21 +95,30 @@ parameters:
 
 volumes:
   # HuggingFace cache on persistent storage: models survive the instance.
+  # On a scratch-only instance (no filesystem) the cache falls back to
+  # /workspace/ephemeral/cache/huggingface: the model still serves, the
+  # weights die with the box, and the task log says so.
   - host: "{persistent}/cache/huggingface"
     container: /root/.cache/huggingface
+    fallback_ephemeral: true
   # Locally-produced HF models (e.g. from lora-merge) live here; serve one by
   # path with model_id=/data/models/<name>. Read-only: serving never writes.
   - host: "{persistent}/models"
     container: /data/models
     read_only: true
+    optional_persistent: true
   # Finetuned LoRA adapters (e.g. from axolotl-finetune) live here. Read-only.
   - host: "{persistent}/outputs"
     container: /data/outputs
     read_only: true
+    optional_persistent: true
 
 ports:
-  - host: 8080
-    container: 8080
+  # Follows the `port` parameter (Phase 114). Before, `port` changed the
+  # server's listen port while the publish stayed 8080:8080, so any other
+  # value served a model nothing could reach.
+  - host: "{{port}}"
+    container: "{{port}}"
 
 env:
   HF_HOME: /root/.cache/huggingface

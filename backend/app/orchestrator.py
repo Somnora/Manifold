@@ -869,13 +869,14 @@ class Orchestrator:
                      f"is {self.policy.source}; changing it is a reviewed "
                      f"edit, not a setting.",
                 reason_code="policy")
-        current_spend, budget_cents = await self._guard_capacity(
-            cloud_provider=cloud_provider,
-            instance_type=instance_type,
-            unit_price_cents=price,
-            added_count=1,
-            created_by=created_by,
-        )
+        current_spend, budget_cents, capacity_warnings = \
+            await self._guard_capacity(
+                cloud_provider=cloud_provider,
+                instance_type=instance_type,
+                unit_price_cents=price,
+                added_count=1,
+                created_by=created_by,
+            )
 
         # Fallback types must exist, independently fit the budget, AND
         # pass the same policy the requested type passed; ones that don't
@@ -923,7 +924,25 @@ class Orchestrator:
             extra_filesystems=extra_filesystems,
         )
         self._launch_tasks[launch_id] = asyncio.create_task(self._run_launch(plan))
-        return self.db.get_launch(launch_id)
+        launch = self.db.get_launch(launch_id)
+        self._note_capacity_warnings(capacity_warnings, created_by,
+                                     f"launch {launch_id}")
+        if capacity_warnings and launch is not None:
+            # On the response, so the caller (dashboard, MCP agent) sees
+            # that the guard's count of the OTHER clouds was a floor, not
+            # a reading. Never a field that implies "verified": absent
+            # means every cloud answered.
+            launch["cross_provider_warning"] = "; ".join(capacity_warnings)
+        return launch
+
+    def _note_capacity_warnings(self, warnings: list[str],
+                                created_by: str | None, what: str) -> None:
+        """One audit row per admitted launch whose cross-cloud count was a
+        floor rather than a live reading (see _other_provider_load)."""
+        if warnings:
+            self.db.record_audit(
+                created_by or "api", "capacity_cross_provider_unverified",
+                f"{what}: " + "; ".join(warnings))
 
     async def _catalog_of(self, cloud_provider: CloudProvider) -> list:
         """The provider's instance types, with its own failures translated.
@@ -966,9 +985,10 @@ class Orchestrator:
         added_count: int,
         created_by: str | None = None,
     ) -> tuple[int, int]:
-        """The concurrency and budget guards, shared by single launches
-        (added_count=1) and whole clusters (added_count=N, judged atomically
-        so N nodes cannot each sneak past a per-node check).
+        """The concurrency and budget guards for newly admitted instances.
+
+        ``added_count`` remains explicit so any future caller reserving more
+        than one instance must have the entire request judged atomically.
 
         Guards run against LIVE state, not our database, so instances
         launched outside Manifold still count toward the limits. fresh=True
@@ -984,19 +1004,20 @@ class Orchestrator:
         filter fallback types against the same numbers this guard used.
         Raises LaunchRejected on violation.
 
-        ONE ASYMMETRY, ON PURPOSE (Phase 102). The live half of the
-        baseline comes from the LAUNCHING provider alone - it is the only
-        provider we are about to spend money on, and asking every
-        registered provider would let one unreadable cloud veto a launch on
-        a working one. The pending half (rows admitted but not yet visible)
-        is account-wide, because a pending row is Manifold's own commitment
-        to spend and it counts wherever it was made. So a running Lambda
-        box does not hold the concurrency slot against a GCP launch, while
-        a Lambda launch admitted seconds ago does. Under the default
-        limit of one instance that is deliberately the safer direction to
-        err in - both halves count something real, and neither invents a
-        number for a cloud it could not read. Pinned in
-        tests/test_provider_toggle.py.
+        EVERY CLOUD COUNTS (Phase 114; reverses the Phase 102 asymmetry).
+        The concurrency and budget limits are the account's, not one
+        cloud's: a running Lambda box holds a slot against a GCP launch,
+        and its $/hr counts toward the same budget. The launching provider
+        is listed live (fresh) and must answer - a guard that cannot see
+        where it is about to spend refuses. Every OTHER registered provider
+        is listed live too, but one that cannot be read does not veto the
+        launch (the Phase 102 worry) and is never read as "nothing running"
+        either: its floor is the launches Manifold itself started there and
+        still tracks as running (db.tracked_live_launches), and the gap is
+        reported as a cross_provider_warning on the result. The pending
+        half (rows admitted but not yet visible) stays account-wide.
+
+        Returns (current_spend_cents, budget_cents, warnings).
         """
         try:
             listed = await cloud_provider.list_instances(fresh=True)
@@ -1014,8 +1035,10 @@ class Orchestrator:
                 f"Cannot check what is already running before launching: "
                 f"{exc}", reason_code="provider") from exc
         running = [i for i in listed if i.is_running]
+        other_live, floor_rows, warnings = await self._other_provider_load(
+            cloud_provider)
         pending = self.db.pending_launch_count()
-        in_flight = len(running) + pending
+        in_flight = len(running) + len(other_live) + len(floor_rows) + pending
         # The NUMBERS come from Settings when the user set them there
         # (preferences.guardrails; 0 = unset), falling back to config.yaml.
         # The guards themselves never move out of this function.
@@ -1024,11 +1047,14 @@ class Orchestrator:
                  if prefs_guard and prefs_guard.max_concurrent_instances > 0
                  else self.settings.guardrails.max_concurrent_instances)
         if in_flight + added_count > limit:
+            where = self._load_breakdown(running, other_live, floor_rows,
+                                         pending)
             if added_count == 1:
                 detail = (
                     f"Concurrency guard: {in_flight} instance(s) running or "
-                    f"launching, limit is {limit}. Terminate one first or "
-                    f"raise the limit under Settings -> Spending guardrails."
+                    f"launching across all clouds ({where}), limit is "
+                    f"{limit}. Terminate one first or raise the limit under "
+                    f"Settings -> Spending guardrails."
                 )
             else:
                 detail = (
@@ -1042,6 +1068,9 @@ class Orchestrator:
         # Cloud-visible spend PLUS the spend already committed by pending
         # launches — the budget parallel of the pending count above.
         current_spend = (sum(i.hourly_rate_cents for i in running)
+                         + sum(i.hourly_rate_cents for i in other_live)
+                         + sum(r.get("hourly_rate_cents") or 0
+                               for r in floor_rows)
                          + self.db.pending_launch_spend_cents())
         budget_usd = (prefs_guard.max_hourly_spend_usd
                       if prefs_guard and prefs_guard.max_hourly_spend_usd > 0
@@ -1079,10 +1108,13 @@ class Orchestrator:
             if ceiling_usd:
                 principal_spend = self.db.principal_pending_spend_cents(
                     created_by)
-                for inst in running:
+                for inst in [*running, *other_live]:
                     launch = self.db.find_launch_by_instance(inst.id)
                     if launch and launch.get("created_by") == created_by:
                         principal_spend += inst.hourly_rate_cents
+                principal_spend += sum(
+                    r.get("hourly_rate_cents") or 0 for r in floor_rows
+                    if r.get("created_by") == created_by)
                 ceiling_cents = round(ceiling_usd * 100)
                 added_cents = added_count * unit_price_cents
                 if principal_spend + added_cents > ceiling_cents:
@@ -1095,7 +1127,72 @@ class Orchestrator:
                         f"Terminate one of its instances, or have an admin "
                         f"raise the ceiling (Settings -> API access).",
                         reason_code="principal_budget")
-        return current_spend, budget_cents
+        return current_spend, budget_cents, warnings
+
+    async def _other_provider_load(self, target: CloudProvider):
+        """(live instances, tracked floor rows, warnings) for every
+        registered provider other than `target`. See _guard_capacity.
+
+        A provider that answers contributes its live running list. One that
+        cannot be read - unavailable, erroring, or not configured -
+        contributes the launch rows Manifold started there and still tracks
+        as running (db.tracked_live_launches), never zero by assumption. A
+        warning is produced whenever those rows stand in for a provider that
+        IS configured, or that has tracked rows nobody can verify.
+        """
+        live: list = []
+        floor_rows: list[dict] = []
+        warnings: list[str] = []
+        for name, provider in self.providers.items():
+            if provider is target:
+                continue
+            unconfigured = provider.unconfigured_reason() is not None
+            failure = None
+            if not unconfigured:
+                try:
+                    listed = await provider.list_instances(fresh=True)
+                    live.extend(i for i in listed if i.is_running)
+                    continue
+                except Exception as exc:   # noqa: BLE001 - see docstring
+                    # The Lambda client without a key raises its own
+                    # "not configured" error rather than exposing a
+                    # predicate; it means the same thing as the GCP one.
+                    if getattr(exc, "code", "") == "manifold/not-configured":
+                        unconfigured = True
+                    else:
+                        failure = f"{type(exc).__name__}: {exc}"
+            rows = self.db.tracked_live_launches(name)
+            floor_rows.extend(rows)
+            if failure is not None:
+                warnings.append(
+                    f"{name} could not be listed ({failure}); counted the "
+                    f"{len(rows)} instance(s) Manifold launched there and "
+                    f"still tracks as running, which may under-count it: "
+                    f"instances started outside Manifold are not seen")
+            elif rows:
+                warnings.append(
+                    f"{name} is not configured, so it cannot be listed; "
+                    f"counted the {len(rows)} instance(s) Manifold launched "
+                    f"there and still tracks as running")
+        return live, floor_rows, warnings
+
+    def _load_breakdown(self, running, other_live, floor_rows,
+                        pending: int) -> str:
+        """'lambda: 1 running, gcp: 1 tracked, 1 pending' for a refusal."""
+        counts: dict[str, list[str]] = {}
+        for inst in [*running, *other_live]:
+            counts.setdefault(inst.provider, []).append("running")
+        for row in floor_rows:
+            counts.setdefault(row.get("provider") or "?", []).append("tracked")
+        parts = []
+        for name in sorted(counts):
+            kinds = counts[name]
+            parts.append(", ".join(
+                f"{name}: {kinds.count(k)} {k}"
+                for k in ("running", "tracked") if kinds.count(k)))
+        if pending:
+            parts.append(f"{pending} pending")
+        return "; ".join(parts) or "nothing running"
 
     async def create_filesystem(self, name: str, region: str) -> dict:
         """Create a persistent filesystem through the guarded gateway.
@@ -1457,35 +1554,38 @@ class Orchestrator:
         connection_mode: str | None = None,
         ssh_key_name: str | None = None,
         name: str = "",
-        provider: str = "lambda",
+        provider: str | None = None,
         created_by: str | None = None,
     ) -> dict:
-        """Launch a multi-node GPU cluster with head and worker nodes.
+        """Launch one guarded GPU workspace on a single cloud instance.
 
-        created_by (Phase 81; missed in 79's threading): the whole cluster
-        is attributed to one principal, judged atomically against their
-        ceiling here and stamped on every node's launch row below.
+        The cluster rows/API predate the actual networking needed to make
+        separate machines one compute substrate. Keep that durable surface
+        for history and termination, but new launches are deliberately
+        single-node: tensor/pipeline parallelism may use several GPUs INSIDE
+        the chosen instance; Manifold does not connect multiple instances.
 
-        provider stays EXPLICITLY 'lambda' by default and is passed down to
-        every node's request_launch, so a cluster never resolves the Phase
-        102 account default. A cluster is one interconnected unit: nodes
-        split across two clouds could not reach each other, and today only
-        the Lambda path is proven multi-node. Changing this means designing
-        cross-provider clusters first, not flipping a default."""
-        if node_count < 1:
-            raise LaunchRejected(400, "Cluster must have at least 1 node.")
-        if node_count > 16:
+        `node_count` stays in the public contract so an old dashboard or MCP
+        bridge cannot silently reinterpret a former 2-node request as one
+        expensive node. Anything other than exactly 1 is refused before a
+        provider lookup, database row, or spend action.
+        """
+        if node_count != 1:
             raise LaunchRejected(
                 400,
-                f"Cluster of {node_count} nodes refused: the cap is 16 nodes "
-                f"per cluster. Launch a smaller cluster.",
+                f"Multi-node GPU clusters are not available: requested "
+                f"node_count={node_count}. Manifold can launch one "
+                f"multi-GPU instance and use the GPUs inside that machine "
+                f"with tensor or pipeline parallelism; set node_count to 1.",
+                reason_code="multi_node_unsupported",
             )
 
-        # Admit the WHOLE cluster before writing any row. Each node launches
-        # in a detached task, so per-node guards would all see the same
-        # baseline and admit N nodes against a 1-instance limit; guarding
-        # N-at-once here closes that. Rejecting before create_cluster also
-        # means a refused cluster leaves no ghost "provisioning" row behind.
+        # The capability refusal above runs before this provider lookup. That
+        # ordering is part of the safety contract: an unsupported request
+        # neither spends nor leaves a ghost row behind.
+        # Phase 114: resolved like every other launch (None = the account
+        # default; an unknown name is a clean 400, not a registry ValueError).
+        provider = self.resolve_provider(provider)
         cloud_provider = self.providers.get_provider(provider)
         types = {t.name: t for t in await cloud_provider.list_instance_types()}
         if instance_type not in types:
@@ -1495,8 +1595,7 @@ class Orchestrator:
                 f"Valid types: {', '.join(sorted(types))}",
             )
         # Phase 82: policy first, like the single-launch path - a denied
-        # cluster must leave no ghost row and cost no guard work. Judged
-        # once for the whole cluster (every node shares type and region).
+        # workspace must leave no ghost row and cost no guard work.
         denial = self.policy.allows_launch(
             instance_type=instance_type, region=region,
             hourly_rate_usd=types[instance_type].price_cents_per_hour / 100.0,
@@ -1505,22 +1604,24 @@ class Orchestrator:
         if denial is not None:
             self.db.record_audit(
                 created_by or "api", "policy_denied",
-                f"cluster {node_count}x {instance_type} in {region}: "
+                f"GPU workspace {instance_type} in {region}: "
                 f"{denial}")
             raise LaunchRejected(
-                403, f"Cluster denied by policy: {denial}. The policy file "
+                403, f"GPU workspace denied by policy: {denial}. The policy file "
                      f"is {self.policy.source}.",
                 reason_code="policy")
-        await self._guard_capacity(
+        _, _, capacity_warnings = await self._guard_capacity(
             cloud_provider=cloud_provider,
             instance_type=instance_type,
             unit_price_cents=types[instance_type].price_cents_per_hour,
-            added_count=node_count,
+            added_count=1,
             created_by=created_by,
         )
+        self._note_capacity_warnings(capacity_warnings, created_by,
+                                     f"GPU workspace {instance_type}")
 
         cluster_id = uuid.uuid4().hex[:12]
-        cluster_name = name or f"cluster-{cluster_id}"
+        cluster_name = name or f"workspace-{cluster_id}"
 
         # Initialize cluster record in database
         self.db.create_cluster(
@@ -1533,7 +1634,8 @@ class Orchestrator:
         )
 
         try:
-            # 1. Launch head node
+            # The persisted role remains "head" for compatibility with
+            # historical cluster rows and clients; there are no workers.
             head_name = f"{cluster_name}-head"
             head_launch = await self.request_launch(
                 instance_type=instance_type,
@@ -1554,31 +1656,10 @@ class Orchestrator:
             )
             self.db.update_cluster_status(cluster_id, "provisioning", head_instance_id=head_launch["id"])
 
-            # 2. Launch worker nodes
-            for i in range(1, node_count):
-                worker_name = f"{cluster_name}-worker-{i}"
-                worker_launch = await self.request_launch(
-                    instance_type=instance_type,
-                    region=region,
-                    filesystem=filesystem,
-                    connection_mode=connection_mode,
-                    ssh_key_name=ssh_key_name,
-                    name=worker_name,
-                    provider=provider,
-                    created_by=created_by,
-                )
-                self.db.add_cluster_node(
-                    cluster_id=cluster_id,
-                    instance_id=worker_launch["id"],
-                    role="worker",
-                    node_index=i,
-                    status=worker_launch.get("status", "provisioning"),
-                )
         except Exception:
-            # A node was refused mid-loop (a guard race, validation, or a
-            # provider error). A half cluster is worse than none: tear down
-            # the nodes that did launch, mark the cluster failed, and let
-            # the original error reach the caller.
+            # The launch was refused after the durable workspace row was
+            # created. Tear down anything that did launch, mark the row
+            # failed, and let the original error reach the caller.
             logger.exception(
                 "cluster %s failed mid-launch; rolling back", cluster_id)
             try:
@@ -1595,14 +1676,20 @@ class Orchestrator:
                     "cluster %s could not be marked failed", cluster_id)
             raise
 
-        self.db.record_audit("backend", "cluster_launch", f"Launched cluster {cluster_id} with {node_count} nodes")
-        return self.db.get_cluster(cluster_id) or {}
+        self.db.record_audit(
+            created_by or "backend", "cluster_launch",
+            f"Launched single-node GPU workspace {cluster_id} "
+            f"({instance_type} in {region})")
+        cluster = self.db.get_cluster(cluster_id) or {}
+        if capacity_warnings and cluster:
+            cluster["cross_provider_warning"] = "; ".join(capacity_warnings)
+        return cluster
 
     async def terminate_cluster(self, cluster_id: str, *, force: bool = False) -> dict:
-        """Safely terminate all instances in a cluster, honoring data-safety hooks."""
+        """Safely terminate every instance persisted in a GPU workspace."""
         cluster = self.db.get_cluster(cluster_id)
         if not cluster:
-            raise LaunchRejected(404, f"Cluster {cluster_id} not found")
+            raise LaunchRejected(404, f"GPU workspace {cluster_id} not found")
 
         reports = []
         for node in cluster.get("nodes", []):
@@ -1640,7 +1727,9 @@ class Orchestrator:
         blocked = any("error" in r for r in reports)
         if not blocked:
             self.db.update_cluster_status(cluster_id, "terminated")
-            self.db.record_audit("backend", "terminate_cluster", f"Cluster {cluster_id} terminated")
+            self.db.record_audit(
+                "backend", "terminate_cluster",
+                f"GPU workspace {cluster_id} terminated")
 
         return {"cluster_id": cluster_id, "terminated": not blocked, "reports": reports}
 

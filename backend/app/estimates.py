@@ -262,7 +262,11 @@ TIGHT_RATIO = 0.92
 _MOE_RE = re.compile(r"(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*b(?![a-z0-9])", re.I)
 _PARAMS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*b(?![a-z0-9])", re.I)
 _VRAM_RE = re.compile(r"(\d+)\s*GB", re.I)
-_GPU_COUNT_RE = re.compile(r"gpu_(\d+)x", re.I)
+# A GPU count written at the head of a catalog DESCRIPTION ("8x A100 (40 GB
+# SXM4)", "1x NVIDIA L4 24GB VRAM"). Phase 114 dropped the old parse of the
+# instance-type NAME ("gpu_8x_a100"): that is Lambda's naming scheme, and on
+# any other cloud it silently read every machine as one GPU.
+_DESC_GPU_COUNT_RE = re.compile(r"^\s*(\d+)\s*x\b", re.I)
 
 
 def parse_model_params_b(model_id: str) -> float | None:
@@ -287,27 +291,63 @@ def parse_quant_bytes(model_id: str) -> tuple[float, str]:
     return BYTES_PER_PARAM_FP16, "fp16/bf16"
 
 
-def parse_vram_gb(instance_type_name: str, gpu_description: str) -> float | None:
-    """Total VRAM of an instance type: per-GPU size from the description
-    ('A10 (24 GB PCIe)') times the GPU count from the name ('gpu_8x_a100')."""
-    m = _VRAM_RE.search(gpu_description or "")
-    if not m:
+def parse_vram_gb(instance_type_name: str, gpu_description: str, *,
+                  gpus: int | None = None,
+                  gpu_ram_gb: float | None = None) -> float | None:
+    """Total VRAM of an instance type, from the provider CATALOG first.
+
+    gpus x gpu_ram_gb when the catalog carries both (GCP does). When it
+    omits the per-GPU size (Lambda reports 0), that comes from the
+    description ('A10 (24 GB PCIe)'); when it omits the count, from a
+    leading "Nx" in the description. If either is still unknown the answer
+    is None - never a guess (one GPU was the old silent default).
+    `instance_type_name` is kept for callers' signatures and is NOT parsed.
+    """
+    per_gpu: float | None = float(gpu_ram_gb) if gpu_ram_gb else None
+    if per_gpu is None:
+        m = _VRAM_RE.search(gpu_description or "")
+        per_gpu = float(m.group(1)) if m else None
+    count: int | None = int(gpus) if gpus else None
+    if count is None:
+        m = _DESC_GPU_COUNT_RE.search(gpu_description or "")
+        count = int(m.group(1)) if m else None
+    if per_gpu is None or count is None:
         return None
-    per_gpu = float(m.group(1))
-    count = _GPU_COUNT_RE.search(instance_type_name or "")
-    return per_gpu * (int(count.group(1)) if count else 1)
+    return per_gpu * count
+
+
+def vram_from_spec(spec) -> float | None:
+    """Total VRAM from a providers.base.CloudInstanceTypeSpec - the shape
+    every registered provider's catalog speaks. Tries the GPU-specific
+    description before the full one, since only the latter carries the
+    count on Lambda ("1x A10 (24 GB PCIe)")."""
+    gpus = getattr(spec, "gpus", None)
+    ram = getattr(spec, "gpu_ram_gb", None)
+    for text in (getattr(spec, "gpu_type", None) or "",
+                 getattr(spec, "description", "") or ""):
+        total = parse_vram_gb(spec.name, text, gpus=gpus, gpu_ram_gb=ram)
+        if total is not None:
+            return total
+    return None
 
 
 def model_fit(model_id: str, instance_type_name: str,
-              gpu_description: str, exact: dict | None = None) -> dict:
+              gpu_description: str, exact: dict | None = None, *,
+              vram_gb: float | None = None, gpus: int | None = None) -> dict:
     """Advisory pre-launch check: will this model's weights plausibly fit in
     that GPU's VRAM? Never blocks anything; the caller shows the note.
 
     `exact` (from hf_lookup, when the HF API answered) overrides the
     name-parse with the repo's real parameter count and dtype-accurate
     weight bytes - which also covers renamed forks and gated repos the
-    name heuristic cannot read."""
-    vram_gb = parse_vram_gb(instance_type_name, gpu_description)
+    name heuristic cannot read.
+
+    `vram_gb` (Phase 114) is the total computed from the provider catalog
+    (vram_from_spec); when absent it is parsed from the description, with
+    the GPU count from `gpus` or the description - never from the name."""
+    if vram_gb is None:
+        vram_gb = parse_vram_gb(instance_type_name, gpu_description,
+                                gpus=gpus)
     if exact:
         params_b: float | None = exact["params_b"]
         basis = "exact, from the HuggingFace repo metadata"

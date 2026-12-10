@@ -187,8 +187,8 @@ export default function InstancesPage() {
         )}
       </section>
 
-      {/* Elastic GPU Clusters — always shown: it carries the "Launch Swarm"
-          entry point, and its own empty state is a single compact line. */}
+      {/* GPU workspaces — always shown: the legacy cluster-shaped API now
+          launches one instance whose GPUs can work together locally. */}
       <section>
         <ClusterPanel />
       </section>
@@ -205,7 +205,7 @@ export default function InstancesPage() {
           <VisualTaskGraph />
         ) : (
           <p className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50 px-4 py-3 text-xs text-zinc-500">
-            Agent task graph appears here when jobs or cluster tasks run.
+            Agent task graph appears here when jobs or workspace tasks run.
           </p>
         )}
         {hasFleet ? (

@@ -1,4 +1,4 @@
-"""Integration tests for Elastic GPU Cluster Orchestration."""
+"""Integration tests for the legacy-shaped, single-node GPU workspace API."""
 
 import asyncio
 
@@ -22,11 +22,7 @@ from tests.conftest import make_settings, mock_connect_fn
 
 @pytest.fixture
 def cluster_app(tmp_path, mock_client, mock_storage, mock_sidecar):
-    """Real app with mock infrastructure for cluster testing.
-
-    Clusters are guarded atomically (all N nodes must fit), so the default
-    test guardrails (1 instance, $4/hr) would refuse a 2-node cluster;
-    raise them to what a cluster legitimately needs."""
+    """Real app with mock infrastructure for workspace testing."""
     settings = make_settings(tmp_path, guardrails=Guardrails(
         max_concurrent_instances=4, max_hourly_spend_usd=20.0))
     application = create_app(
@@ -55,7 +51,7 @@ async def mcp_cluster_wired(cluster_app):
 
 
 def test_db_cluster_methods(tmp_path):
-    """Test database schema and query helpers for cluster tracking."""
+    """Historical multi-node rows stay readable and terminable."""
     db_path = tmp_path / "test.db"
     db = Database(db_path)
 
@@ -110,20 +106,20 @@ def test_db_cluster_methods(tmp_path):
 
 @pytest.mark.asyncio
 async def test_cluster_api_routes_and_mcp_tools(mcp_cluster_wired):
-    """Test REST API and MCP tools for cluster launch, list, details, and terminate."""
-    # 1. Launch cluster via MCP tool
+    """The REST/MCP compatibility surface launches exactly one node."""
+    # 1. Launch a GPU workspace via the MCP tool.
     res_launch = await mcp_launch_cluster(
         instance_type="gpu_1x_a10",
         region="us-east-1",
         filesystem="manifold-data",
-        node_count=2,
-        name="swarm-cluster",
+        node_count=1,
+        name="inference-workspace",
     )
     assert "id" in res_launch
     cluster_id = res_launch["id"]
-    assert res_launch["name"] == "swarm-cluster"
-    assert res_launch["node_count"] == 2
-    assert len(res_launch["nodes"]) == 2
+    assert res_launch["name"] == "inference-workspace"
+    assert res_launch["node_count"] == 1
+    assert len(res_launch["nodes"]) == 1
 
     # 2. List clusters
     res_list = await mcp_list_clusters()
@@ -139,6 +135,22 @@ async def test_cluster_api_routes_and_mcp_tools(mcp_cluster_wired):
     res_term = await mcp_terminate_cluster(cluster_id)
     assert res_term["cluster_id"] == cluster_id
     assert res_term["terminated"] is True
+
+
+@pytest.mark.asyncio
+async def test_api_refuses_multi_node_before_launch(mcp_cluster_wired, mock_client):
+    """The HTTP contract tells old clients the capability is absent; it
+    never silently turns their two-machine request into one machine."""
+    response = await mcp_server._client.post("/clusters/launch", json={
+        "instance_type": "gpu_1x_a10",
+        "region": "us-east-1",
+        "filesystem": "manifold-data",
+        "node_count": 2,
+        "name": "must-not-launch",
+    })
+    assert response.status_code == 400
+    assert "Multi-node GPU clusters are not available" in response.json()["detail"]
+    assert mock_client.launch_calls == []
 
 
 # -- guard + race coverage -----------------------------------------------------
@@ -168,13 +180,16 @@ class StallingLambdaClient(MockLambdaClient):
 @pytest.mark.asyncio
 async def test_cluster_over_concurrency_limit_rejected_atomically(
         tmp_path, mock_client):
-    """4 nodes against a 1-instance limit: refused up front, with no ghost
-    cluster row and no Lambda launch call."""
+    """A single-node workspace obeys the ordinary concurrency guard."""
     orch, db = make_orchestrator(tmp_path, mock_client)   # limit 1, $4/hr
+    db.create_launch(
+        requested_type="gpu_1x_a10", region="us-east-1",
+        filesystem="manifold-data", connection_mode="direct-ssh",
+        hourly_rate_cents=129)
     with pytest.raises(LaunchRejected) as exc:
         await orch.launch_cluster(
             instance_type="gpu_1x_a10", region="us-east-1",
-            filesystem="manifold-data", node_count=4)
+            filesystem="manifold-data", node_count=1)
     assert exc.value.reason_code == "concurrency"
     assert db.list_clusters() == []
     assert mock_client.launch_calls == []
@@ -182,14 +197,13 @@ async def test_cluster_over_concurrency_limit_rejected_atomically(
 
 @pytest.mark.asyncio
 async def test_cluster_over_budget_rejected_atomically(tmp_path, mock_client):
-    """4 x $1.29/hr = $5.16/hr against a $4/hr budget: refused as a whole
-    even though each node fits individually."""
+    """A single-node workspace obeys the ordinary hourly budget guard."""
     orch, db = make_orchestrator(tmp_path, mock_client, guardrails=Guardrails(
-        max_concurrent_instances=10, max_hourly_spend_usd=4.00))
+        max_concurrent_instances=10, max_hourly_spend_usd=1.00))
     with pytest.raises(LaunchRejected) as exc:
         await orch.launch_cluster(
             instance_type="gpu_1x_a10", region="us-east-1",
-            filesystem="manifold-data", node_count=4)
+            filesystem="manifold-data", node_count=1)
     assert exc.value.reason_code == "budget"
     assert db.list_clusters() == []
     assert mock_client.launch_calls == []
@@ -199,9 +213,9 @@ async def test_cluster_over_budget_rejected_atomically(tmp_path, mock_client):
 async def test_budget_guard_counts_pending_launches(tmp_path, mock_client):
     """The two-quick-launch race on the BUDGET axis: two a10s already
     admitted (pending, not yet cloud-visible) at $1.29/hr each already
-    exceed a $2.00 budget, so a 3rd single launch and a 2-node cluster must
-    BOTH be refused on budget — not concurrency (the cap is deliberately
-    high) — and neither may leave a row behind."""
+    exceed a $2.00 budget, so both ordinary and workspace launch surfaces
+    must refuse another instance on budget — not concurrency (the cap is
+    deliberately high) — and neither may leave a row behind."""
     orch, db = make_orchestrator(tmp_path, mock_client, guardrails=Guardrails(
         max_concurrent_instances=10, max_hourly_spend_usd=2.00))
     for _ in range(2):
@@ -218,26 +232,30 @@ async def test_budget_guard_counts_pending_launches(tmp_path, mock_client):
             filesystem="manifold-data")
     assert exc.value.reason_code == "budget"
 
-    # A 2-node cluster, judged the same way.
+    # A single-node workspace, judged the same way.
     with pytest.raises(LaunchRejected) as exc:
         await orch.launch_cluster(
             instance_type="gpu_1x_a10", region="us-east-1",
-            filesystem="manifold-data", node_count=2)
+            filesystem="manifold-data", node_count=1)
     assert exc.value.reason_code == "budget"
     assert db.list_clusters() == []
     assert mock_client.launch_calls == []
 
 
 @pytest.mark.asyncio
-async def test_cluster_node_count_capped(tmp_path, mock_client):
+async def test_multi_node_workspace_rejected_before_spend(tmp_path, mock_client):
+    """A former swarm request fails before a row or provider launch exists."""
     orch, db = make_orchestrator(tmp_path, mock_client)
     with pytest.raises(LaunchRejected) as exc:
         await orch.launch_cluster(
             instance_type="gpu_1x_a10", region="us-east-1",
-            filesystem="manifold-data", node_count=17)
+            filesystem="manifold-data", node_count=2)
     assert exc.value.status_code == 400
-    assert "16" in exc.value.detail
+    assert exc.value.reason_code == "multi_node_unsupported"
+    assert "node_count=2" in exc.value.detail
+    assert "set node_count to 1" in exc.value.detail
     assert db.list_clusters() == []
+    assert mock_client.launch_calls == []
 
 
 @pytest.mark.asyncio
@@ -251,7 +269,7 @@ async def test_terminate_provisioning_cluster_cancels_inflight_launches(
         max_concurrent_instances=8, max_hourly_spend_usd=50.0))
     cluster = await orch.launch_cluster(
         instance_type="gpu_1x_a10", region="us-east-1",
-        filesystem="manifold-data", node_count=2)
+        filesystem="manifold-data", node_count=1)
     cluster_id = cluster["id"]
     tasks = [orch._launch_tasks[n["instance_id"]] for n in cluster["nodes"]]
     assert all(not t.done() for t in tasks)
@@ -280,7 +298,7 @@ async def test_cluster_nodes_expose_real_instance_id_and_live_status(tmp_path):
                               max_hourly_spend_usd=50.0))
     cluster = await orch.launch_cluster(
         instance_type="gpu_1x_a10", region="us-east-1",
-        filesystem="manifold-data", node_count=2)
+        filesystem="manifold-data", node_count=1)
     cluster_id = cluster["id"]
 
     # Before booting: the launch has no real instance id yet, so the node
@@ -335,3 +353,19 @@ async def test_launch_aborts_when_row_already_terminated(
         name="race-victim")
     assert await orch._launch_with_retry(plan) is None
     assert mock_client.launch_calls == []
+
+
+@pytest.mark.asyncio
+async def test_mcp_launch_cluster_forwards_a_named_provider(
+        mcp_cluster_wired):
+    """Phase 114: the tool sends `provider` only when the agent names one,
+    so an unnamed call follows the account default exactly like
+    launch_gpu, and a named one reaches the route's own refusal."""
+    refused = await mcp_launch_cluster(
+        instance_type="gpu_1x_a10", region="us-east-1",
+        filesystem="manifold-data", node_count=1, provider="azure")
+    assert "azure" in refused["error"]
+    launched = await mcp_launch_cluster(
+        instance_type="gpu_1x_a10", region="us-east-1",
+        filesystem="manifold-data", node_count=1, provider="lambda")
+    assert launched["node_count"] == 1

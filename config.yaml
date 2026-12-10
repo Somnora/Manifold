@@ -85,6 +85,12 @@ idle:
   # an instance mid-session); 30 minutes is the interactive-friendly default.
   timeout_seconds: 1800
   poll_seconds: 15
+  # A REGISTERED endpoint (a hand-started server adopted via
+  # register_endpoint) that is not answering yet counts as "loading" - and
+  # protects its instance from the idle reaper - for at most this long after
+  # registration. Template servers need no bound: their container exiting
+  # ends it. A crashed hand-started server has no such signal.
+  registered_endpoint_loading_grace_seconds: 3600
 
   # GPU utilization that counts as "this box is working", whatever Manifold
   # saw of the traffic driving it. The idle timeout above only ever measured

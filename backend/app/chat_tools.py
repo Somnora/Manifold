@@ -20,6 +20,8 @@ import logging
 import posixpath
 import shlex
 
+from . import serving
+from .auth import current_principal
 from .db import Database
 from .dispatcher import ParameterError, coerce_parameters
 from .orchestrator import Orchestrator
@@ -51,6 +53,30 @@ The tool result arrives as JSON in the next user message; an "error" key
 means the call was refused — read it and adapt. Chain tools as needed.
 When you have what you need, reply in PLAIN TEXT (no JSON) to answer the
 user. Plain text is always treated as your final answer."""
+
+
+# Exit status the confined read uses for "the real path left the roots".
+ESCAPE_EXIT = 3
+
+
+def confined_read_command(path: str, roots: tuple[str, ...],
+                          cap_bytes: int) -> str:
+    """Shell that reads at most `cap_bytes` of `path` ONLY if its real path
+    (every symlink resolved, on the instance) is still under one of `roots`.
+
+    The lexical check in _resolve_path cannot see a link like
+    /lambda/nfs/fs/x -> /etc; this one asks the filesystem that has it.
+    readlink -f resolves every component (GNU coreutils on the instance;
+    macOS 12.3+ for the real-shell test). Exit ESCAPE_EXIT = escaped.
+    """
+    patterns = "|".join(f"{shlex.quote(r)}*" for r in roots)
+    return (
+        f"p=$(readlink -f -- {shlex.quote(path)}) || exit 1; "
+        f'case "$p" in {patterns}) '
+        f'head -c {int(cap_bytes)} -- "$p" ;; '
+        f'*) echo "manifold: path resolves outside the allowed roots" >&2; '
+        f"exit {ESCAPE_EXIT} ;; esac"
+    )
 
 
 class ChatToolExecutor:
@@ -100,7 +126,11 @@ class ChatToolExecutor:
     def _resolve_path(self, path: str) -> str | None:
         """Same containment rule as the file navigator: relative paths land
         on the instance's persistent filesystem; everything must stay under
-        the sanctioned roots."""
+        the sanctioned roots.
+
+        LEXICAL ONLY. normpath cannot see symlinks, so a link under an
+        allowed root that points at /etc passes here; the read itself
+        re-checks the REAL path on the instance (confined_read_command)."""
         if not path.startswith("/"):
             launch = self.db.find_launch_by_instance(self.instance_id)
             filesystem = (launch or {}).get("filesystem")
@@ -122,7 +152,11 @@ class ChatToolExecutor:
                              + " or ".join(ALLOWED_FILE_ROOTS)
                              + " (relative paths = the persistent filesystem)"}
         exit_status, stdout, stderr = await conn.run(
-            f"head -c {READ_CAP_BYTES} -- {shlex.quote(resolved)}")
+            confined_read_command(resolved, ALLOWED_FILE_ROOTS, READ_CAP_BYTES))
+        if exit_status == ESCAPE_EXIT:
+            return {"error": f"{resolved} resolves outside "
+                             + " and ".join(ALLOWED_FILE_ROOTS)
+                             + " (a symlink); refused"}
         if exit_status != 0:
             return {"error": f"cannot read {resolved}: {stderr.strip()[:200]}"}
         return {"path": resolved, "content": stdout,
@@ -149,11 +183,23 @@ class ChatToolExecutor:
             return {"error": f"unknown template '{name}'. Available: "
                              f"{', '.join(sorted(self.templates))}"}
         try:
-            coerce_parameters(template, parameters)
+            coerced = coerce_parameters(template, parameters)
         except ParameterError as exc:
             return {"error": str(exc)}
-        task_id = self.queue.enqueue(template=name, parameters=parameters)
-        return {"task": {"id": task_id, "status": "queued"},
+        # The prompt promises "queue a job on this instance", so it is
+        # pinned here (Phase 114; it used to take whatever box was free),
+        # and a port this box already serves on is refused now rather than
+        # failing at docker bind after the image pull.
+        collisions = serving.port_collisions(
+            template, coerced, self.templates, self.db, self.instance_id)
+        if collisions:
+            return {"error": "; ".join(collisions)}
+        task_id = self.queue.enqueue(
+            template=name, parameters=parameters,
+            target_instance_id=self.instance_id,
+            created_by=current_principal())
+        return {"task": {"id": task_id, "status": "queued",
+                         "instance_id": self.instance_id},
                 "note": "poll get_job_status; logs via get_job_logs"}
 
     async def _act_get_job_status(self, args: dict) -> dict:

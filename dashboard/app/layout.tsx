@@ -5,6 +5,7 @@ import { Nav } from "@/components/Nav";
 import { BurnChip } from "@/components/BurnChip";
 import { McpChip } from "@/components/McpChip";
 import { NotificationBell } from "@/components/NotificationBell";
+import { DemoCursor } from "@/components/DemoCursor";
 import { TokenGate } from "@/components/TokenGate";
 import {
   TerminalDockProvider,
@@ -52,6 +53,7 @@ export default function RootLayout({
               <div className="ml-auto flex items-center gap-2">
                 <McpChip />
                 <BurnChip />
+                <DemoCursor />
                 <TerminalDockToggle />
                 <NotificationBell />
               </div>

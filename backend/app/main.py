@@ -38,7 +38,7 @@ from pydantic import BaseModel, Field
 from .sidecar_client import SidecarError
 
 from .config import DATA_ROOT, Settings, load_settings
-from .connections import MockSSHConnection
+from .connections import ConnectionState, MockSSHConnection
 from .db import Database, utcnow
 from .config import update_env_file
 from .lambda_api import (
@@ -52,7 +52,8 @@ from .lambda_api import (
     UnconfiguredLambdaClient,
     capacity_error,
 )
-from .agent import Autopilot, find_serving_task
+from .agent import Autopilot
+from . import serving
 from .auth import (
     ROLES,
     NetworkGuardMiddleware,
@@ -89,7 +90,8 @@ from .sidecar_client import MockSidecarClient
 from .image_checker import MockImageChecker, RealImageChecker
 from .storage import MockStorage, S3AdapterStorage, StorageClient
 from .task_queue import SQLiteTaskQueue
-from .templates import load_templates
+from .templates import load_templates, parse_template
+from .run_capsules import build_capsule_snapshot, capsule_markdown
 from .ide_attach import write_ssh_config_block, get_ide_urls
 from .terminal_sessions import (
     WS_SHELL_GONE,
@@ -290,15 +292,11 @@ class ClusterLaunchRequest(BaseModel):
     connection_mode: str | None = None
     ssh_key_name: str | None = None
     name: str = ""
-    # Explicitly 'lambda', NOT the Phase 102 account default: a cluster's
-    # nodes have to reach each other, so it stays on one proven cloud until
-    # cross-provider clusters are designed. See Orchestrator.launch_cluster.
-    # (There is a second, identical ClusterLaunchRequest nested inside
-    # create_app next to the /clusters/launch route. FastAPI resolves the
-    # annotation against module globals - see the note on PrincipalRequest -
-    # so THIS one is what parses the body; the nested copy is dead weight
-    # that must be kept in step until someone deletes it.)
-    provider: str = "lambda"
+    # None = the account's default provider, resolved by the orchestrator
+    # exactly like POST /instances (Phase 114). This used to default to
+    # 'lambda', which silently sent a GCP-default account's workspace to a
+    # cloud it had not chosen. An explicit name always wins.
+    provider: str | None = None
 
 
 class IdleTimeoutRequest(BaseModel):
@@ -334,6 +332,10 @@ class TaskRequest(BaseModel):
     gpu_type: str | None = None
     region: str | None = None
     filesystem: str | None = None
+    # Auto-manage only (Phase 114): the cloud gpu_type/region/filesystem
+    # belong to. None = the account default AT SUBMISSION, recorded on the
+    # task so a later default flip never moves a queued job.
+    provider: str | None = None
     # Pin a manual job to a specific connected instance (multi-GPU). Omit
     # to take the first free instance. Ignored when auto_manage is set.
     target_instance_id: str | None = None
@@ -342,6 +344,10 @@ class TaskRequest(BaseModel):
     # reference tasks that already exist; immutable after enqueue (which is
     # what makes cycles impossible - see DECISIONS.md).
     depends_on: list[str] = Field(default_factory=list)
+    # Optional provenance supplied by the caller. Manifold records unknowns
+    # as unknown; it never fabricates source or artifact hashes after a run.
+    code_revision: str | None = None
+    input_artifacts: list[dict] = Field(default_factory=list)
 
 
 class CreateFilesystemRequest(BaseModel):
@@ -362,6 +368,9 @@ class WatchRequest(BaseModel):
     region: str
     filesystem: str | None = None      # required only for auto_launch
     auto_launch: bool = False
+    # Which cloud's catalog to watch (Phase 114). None = the account default
+    # at creation, recorded on the watch.
+    provider: str | None = None
 
 
 class AgentAuditRequest(BaseModel):
@@ -475,6 +484,10 @@ class ChatRequest(BaseModel):
     # Tools mode: the backend runs a guarded action loop (browse/read the
     # instance's filesystems, queue jobs) between the user and the model.
     tools: bool = False
+    # Phase 114: an instance may serve several models (one per loopback
+    # port). Pick one by model id or port; omit both for the first.
+    model_id: str | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
 
 
 class LambdaKeyRequest(BaseModel):
@@ -1950,9 +1963,25 @@ def create_app(
         conn = orchestrator.connections.get(instance_id)
         if conn is None or conn.ssh_connection() is None:
             raise HTTPException(409, f"no connected instance {instance_id}")
+        # A port a running TEMPLATE server already publishes is not a
+        # hand-started server to adopt; registering it would advertise the
+        # same socket twice under two names. (Re-registering a port that is
+        # already a registration stays an upsert - restarting a server on
+        # its own port is the normal case.)
+        for ep in serving.list_serving_endpoints(
+                templates, db, instance_id=instance_id):
+            if ep.port == req.port and not ep.registered:
+                raise HTTPException(
+                    409,
+                    f"port {req.port} on {instance_id} is already served by "
+                    f"task {ep.task_id} ({ep.template}, model "
+                    f"{ep.model_id!r}); it is routed already")
         db.register_endpoint(instance_id=instance_id, port=req.port,
                              model_id=req.model_id, note=req.note,
                              created_by=current_principal())
+        # Into the subagent registry too (Phase 114): a registered endpoint
+        # is a first-class served model everywhere, not only in /v1.
+        dispatcher.sync_subagent_endpoints()
         dispatcher.touch_activity(instance_id)
         db.record_audit(
             current_principal(), "endpoint_registered",
@@ -1970,6 +1999,7 @@ def create_app(
         if not db.delete_registered_endpoint(instance_id, port):
             raise HTTPException(
                 404, f"no registered endpoint on {instance_id}:{port}")
+        dispatcher.sync_subagent_endpoints()
         db.record_audit(
             current_principal(), "endpoint_deregistered",
             f"{instance_id}: loopback:{port}")
@@ -2323,21 +2353,38 @@ def create_app(
 
     # -- chat with a served model -----------------------------------------------
 
-    def _serving_task(instance_id: str) -> dict | None:
-        """A live model server on this instance (see agent.find_serving_task,
-        the shared single source of truth)."""
-        return find_serving_task(queue, templates, instance_id)
+    def _serving_task(instance_id: str, *, model_id: str | None = None,
+                      port: int | None = None) -> dict | None:
+        """A live model endpoint on this instance - a template server OR a
+        registered endpoint - from the shared registry (serving.py). Shaped
+        like the task dict the chat code has always used: id, port,
+        model_id, template (None for a registered endpoint)."""
+        ep = serving.find_endpoint(templates, db, instance_id,
+                                   model_id=model_id, port=port)
+        if ep is None:
+            return None
+        return {"id": ep.task_id, "port": ep.port, "model_id": ep.model_id,
+                "template": ep.template, "registered": ep.registered,
+                "instance_id": ep.instance_id}
 
     @app.get("/instances/{instance_id}/model")
-    async def instance_model(instance_id: str):
+    async def instance_model(instance_id: str, model_id: str | None = None,
+                             port: int | None = None):
         """Is a model being served here, which one, and is it answering yet?
 
-        `serving` means the vllm-serve container is running; `ready` means
-        its API actually responds (vLLM finished loading). The chat panel
-        shows a loading state while serving-but-not-ready."""
-        task = _serving_task(instance_id)
+        `serving` means a server is running (a template job or a registered
+        endpoint); `ready` means its API actually responds (vLLM finished
+        loading). The chat panel shows a loading state while
+        serving-but-not-ready. An instance can serve several models on
+        different ports (Phase 114): the top-level fields describe the one
+        selected by model_id/port (else the first), and `endpoints` lists
+        them all."""
+        endpoints = serving.list_serving_endpoints(
+            templates, db, instance_id=instance_id)
+        task = _serving_task(instance_id, model_id=model_id, port=port)
         if task is None:
-            return {"serving": False, "ready": False}
+            return {"serving": False, "ready": False,
+                    "endpoints": [e.to_dict() for e in endpoints]}
         readiness = await dispatcher.model_ready(
             instance_id, task["id"], task["port"]
         )
@@ -2347,8 +2394,10 @@ def create_app(
             "status_detail": readiness["error"],
             "task_id": task["id"],
             "template": task["template"],
+            "registered": task["registered"],
             "model_id": task["model_id"],
             "port": task["port"],
+            "endpoints": [e.to_dict() for e in endpoints],
         }
 
     @app.post("/instances/{instance_id}/chat")
@@ -2357,13 +2406,20 @@ def create_app(
         streaming the OpenAI-style SSE response straight through. The model
         listens on the instance's loopback; this rides the managed SSH
         connection — the chat never touches the public internet unencrypted."""
-        task = _serving_task(instance_id)
+        task = _serving_task(instance_id, model_id=req.model_id,
+                             port=req.port)
         if task is None:
+            if req.model_id is not None or req.port is not None:
+                raise HTTPException(
+                    409,
+                    f"No model matching "
+                    f"{req.model_id or ''}{' on port ' + str(req.port) if req.port else ''} "
+                    f"is being served on this instance.")
             raise HTTPException(
                 409,
                 "No model is being served on this instance. Queue a "
-                "vllm-serve job first (Jobs page), then chat once it is "
-                "running.",
+                "vllm-serve job first (Jobs page), or register a "
+                "hand-started server, then chat once it is running.",
             )
         model_client = orchestrator.model_client_for(instance_id)
         if model_client is None:
@@ -2536,7 +2592,8 @@ def create_app(
 
     def _serving_endpoints() -> list[dict]:
         """Every model server on a CONNECTED instance: template jobs, plus
-        hand-started servers adopted via register_endpoint (Phase 99).
+        hand-started servers adopted via register_endpoint (Phase 99), from
+        the one registry everything else reads (serving.py, Phase 114).
 
         Registered endpoints ride a synthetic task id ("ep:<box>:<port>") so
         the readiness cache keys them like any served model. A hand-started
@@ -2544,34 +2601,13 @@ def create_app(
         routing AND activity tracking in one move - the 07:42 reap was a
         box this function could not see.
         """
-        eps = []
-        for task in queue.list():
-            if task["status"] != "running":
-                continue
-            template = templates.get(task["template"])
-            if template is None or not template.ports:
-                continue
-            conn = orchestrator.connections.get(task["instance_id"])
-            if conn is None or conn.ssh_connection() is None:
-                continue
-            eps.append({
-                "instance_id": task["instance_id"],
-                "task_id": task["id"],
-                "model_id": task["parameters"].get("model_id") or task["template"],
-                "port": template.ports[0].host,
-            })
-        for row in db.list_registered_endpoints():
-            conn = orchestrator.connections.get(row["instance_id"])
-            if conn is None or conn.ssh_connection() is None:
-                continue
-            eps.append({
-                "instance_id": row["instance_id"],
-                "task_id": f"ep:{row['instance_id']}:{row['port']}",
-                "model_id": row["model_id"],
-                "port": row["port"],
-                "registered": True,
-            })
-        return eps
+        return [
+            {"instance_id": ep.instance_id, "task_id": ep.task_id,
+             "model_id": ep.model_id, "port": ep.port,
+             **({"registered": True} if ep.registered else {})}
+            for ep in serving.list_serving_endpoints(
+                templates, db, connections=orchestrator.connections)
+        ]
 
     def _resolve_model(requested: str):
         eps = _serving_endpoints()
@@ -3236,24 +3272,77 @@ def create_app(
         # Validate NOW so a bad request fails at enqueue, not minutes later
         # on the instance. The dispatcher re-validates before running.
         try:
-            coerce_parameters(template, req.parameters)
+            parameters = coerce_parameters(template, req.parameters)
         except ParameterError as exc:
             raise HTTPException(422, str(exc))
+        if req.target_instance_id and not req.auto_manage:
+            # A loopback port already held on the target box (a running
+            # template server or a registered endpoint) is refused NOW,
+            # not discovered as a bind error after a multi-GB image pull.
+            collisions = serving.port_collisions(
+                template, parameters, templates, db, req.target_instance_id)
+            if collisions:
+                raise HTTPException(409, "; ".join(collisions))
+        provider = None
+        if req.auto_manage:
+            try:
+                provider = orchestrator.resolve_provider(req.provider)
+            except LaunchRejected as exc:
+                raise HTTPException(exc.status_code, exc.detail)
         depends_on = _validate_dependencies(req.depends_on)
+        for artifact in req.input_artifacts:
+            if not isinstance(artifact, dict) or not artifact.get("path"):
+                raise HTTPException(422, "each input artifact requires a path")
+            digest = artifact.get("sha256")
+            if digest is not None and (
+                    not isinstance(digest, str) or len(digest) != 64
+                    or any(c not in "0123456789abcdefABCDEF" for c in digest)):
+                raise HTTPException(422, "input artifact sha256 must be 64 hex characters")
+
+        dependency_graph = []
+        for dep_id in depends_on or []:
+            dep = queue.get(dep_id)
+            dependency_graph.append({
+                "task_id": dep_id,
+                "capsule_id": dep.get("capsule_id") if dep else None,
+                "template": dep.get("template") if dep else None,
+                "status_at_submission": dep.get("status") if dep else None,
+            })
+
+        launch = (db.find_launch_by_instance(req.target_instance_id)
+                  if req.target_instance_id and not req.auto_manage else None)
+        snapshot = build_capsule_snapshot(
+            template=template,
+            parameters=parameters,
+            filesystem=(req.filesystem if req.auto_manage else
+                        (launch or {}).get("filesystem")) or "<filesystem>",
+            auto_manage=req.auto_manage,
+            gpu_type=(req.gpu_type if req.auto_manage else
+                      (launch or {}).get("launched_type")),
+            provider=(provider if req.auto_manage else
+                      (launch or {}).get("provider")),
+            region=(req.region if req.auto_manage else (launch or {}).get("region")),
+            target_instance_id=(None if req.auto_manage else req.target_instance_id),
+            dependency_graph=dependency_graph,
+            created_by=current_principal(),
+            code_revision=req.code_revision,
+            input_artifacts=req.input_artifacts,
+        )
 
         if req.auto_manage:
             # Fail fast on a bad GPU/region/filesystem here; the guarded launch
             # path validates again (and enforces budget/concurrency) when the
             # lifecycle actually fires.
-            await _validate_auto_manage(req)
+            await _validate_auto_manage(req, provider)
             task_id = queue.enqueue(
                 template=req.template, parameters=req.parameters,
                 auto_manage=True, gpu_type=req.gpu_type, region=req.region,
                 filesystem=req.filesystem, depends_on=depends_on,
-                created_by=current_principal())
+                created_by=current_principal(), capsule_snapshot=snapshot,
+                provider=provider)
             db.record_audit(
                 current_principal(), "task_enqueue_auto",
-                f"{task_id} ({req.template}) auto-manage "
+                f"{task_id} ({req.template}) auto-manage {provider} "
                 f"{req.gpu_type}/{req.region}/{req.filesystem}"
                 + (f" after {', '.join(depends_on)}" if depends_on else ""))
         else:
@@ -3261,7 +3350,8 @@ def create_app(
                                     parameters=req.parameters,
                                     target_instance_id=req.target_instance_id,
                                     depends_on=depends_on,
-                                    created_by=current_principal())
+                                    created_by=current_principal(),
+                                    capsule_snapshot=snapshot)
             db.record_audit(
                 current_principal(), "task_enqueue",
                 f"{task_id} ({req.template})"
@@ -3269,6 +3359,114 @@ def create_app(
                    if req.target_instance_id else "")
                 + (f" after {', '.join(depends_on)}" if depends_on else ""))
         return {"task": queue.get(task_id)}
+
+    @app.get("/run-capsules")
+    async def list_run_capsules(limit: int = 100):
+        return {"capsules": db.list_run_capsules(limit)}
+
+    @app.get("/run-capsules/{capsule_id}")
+    async def get_run_capsule(capsule_id: str):
+        capsule = db.get_run_capsule(capsule_id)
+        if capsule is None:
+            raise HTTPException(404, "Run capsule not found")
+        return {"capsule": capsule}
+
+    @app.get("/run-capsules/{capsule_id}/export")
+    async def export_run_capsule(capsule_id: str, format: str = "json"):
+        capsule = db.get_run_capsule(capsule_id)
+        if capsule is None:
+            raise HTTPException(404, "Run capsule not found")
+        if format == "json":
+            import json as json_module
+            content = json_module.dumps(capsule, indent=2, sort_keys=True,
+                                        ensure_ascii=False) + "\n"
+            media_type = "application/json"
+            extension = "json"
+        elif format in ("md", "markdown"):
+            content = capsule_markdown(capsule)
+            media_type = "text/markdown"
+            extension = "md"
+        else:
+            raise HTTPException(422, "format must be json or markdown")
+        return PlainTextResponse(
+            content, media_type=media_type,
+            headers={"Content-Disposition":
+                     f'attachment; filename="{capsule_id}.{extension}"'},
+        )
+
+    @app.post("/run-capsules/{capsule_id}/replay", status_code=202)
+    async def replay_run_capsule(capsule_id: str):
+        source = db.get_run_capsule(capsule_id)
+        if source is None:
+            raise HTTPException(404, "Run capsule not found")
+        if not source["integrity_verified"] or (
+                source["result"] is not None
+                and not source["result_integrity_verified"]):
+            raise HTTPException(409, "Capsule integrity verification failed")
+        snapshot = source["snapshot"]
+        try:
+            template = parse_template(
+                snapshot["template"]["spec_yaml"],
+                source=f"run capsule {capsule_id}",
+            )
+            parameters = coerce_parameters(template, snapshot["parameters"])
+        except Exception as exc:
+            raise HTTPException(409, f"Frozen template cannot be replayed: {exc}")
+
+        env = snapshot.get("environment") or {}
+        auto_manage = bool(env.get("auto_manage"))
+        target = env.get("target_instance_id")
+        if target and not auto_manage:
+            conn = orchestrator.connections.get(target)
+            if conn is None or conn.state != ConnectionState.CONNECTED:
+                raise HTTPException(
+                    409, f"Original target instance {target} is not connected")
+        replay_provider = env.get("provider") or "lambda"
+        if auto_manage:
+            replay_req = TaskRequest(
+                template=template.name,
+                parameters=parameters,
+                auto_manage=True,
+                gpu_type=env.get("gpu_type"),
+                region=env.get("region"),
+                filesystem=env.get("filesystem"),
+                provider=replay_provider,
+            )
+            await _validate_auto_manage(replay_req, replay_provider)
+
+        replay_snapshot = build_capsule_snapshot(
+            template=template,
+            parameters=parameters,
+            filesystem=env.get("filesystem") or "<filesystem>",
+            auto_manage=auto_manage,
+            gpu_type=env.get("gpu_type"),
+            provider=env.get("provider"),
+            region=env.get("region"),
+            target_instance_id=target,
+            # A replay repeats the workload, not the old wait graph. Lineage
+            # is carried by parent_capsule_id and survives deleted task rows.
+            dependency_graph=[],
+            created_by=current_principal(),
+            code_revision=snapshot.get("code_revision"),
+            input_artifacts=snapshot.get("input_artifacts") or [],
+        )
+        task_id = queue.enqueue(
+            template=template.name,
+            parameters=parameters,
+            auto_manage=auto_manage,
+            gpu_type=env.get("gpu_type"),
+            region=env.get("region"),
+            filesystem=env.get("filesystem"),
+            target_instance_id=target if not auto_manage else None,
+            created_by=current_principal(),
+            capsule_snapshot=replay_snapshot,
+            parent_capsule_id=capsule_id,
+            provider=replay_provider if auto_manage else None,
+        )
+        db.record_audit(current_principal(), "run_capsule_replay",
+                        f"{capsule_id} -> {task_id}")
+        return {"task": queue.get(task_id),
+                "capsule": db.get_run_capsule_for_task(task_id)}
 
     def _validate_dependencies(dep_ids: list[str]) -> list[str] | None:
         """Enqueue-time dependency checks, all 422s (fail at submit, not
@@ -3291,7 +3489,7 @@ def create_app(
                     f"depends_on: task {dep_id} ({dep['template']}) already "
                     f"{dep['status']} - this pipeline is dead; enqueueing "
                     f"its tail would only produce another skipped job")
-            if dispatcher._is_server(dep["template"]):
+            if dispatcher._is_server(dep):
                 raise HTTPException(
                     422,
                     f"depends_on: task {dep_id} runs {dep['template']}, a "
@@ -3302,13 +3500,32 @@ def create_app(
             deps.append(dep_id)
         return deps or None
 
-    async def _validate_auto_manage(req: "TaskRequest") -> None:
+    async def _provider_types(provider: str) -> dict:
+        """{name: CloudInstanceTypeSpec} from one registered provider, with
+        an unreadable catalog surfaced as the provider's own sentence."""
+        try:
+            specs = await orchestrator.providers.get_provider(
+                provider).list_instance_types()
+        except ProviderUnavailable as exc:
+            raise HTTPException(503, str(exc))
+        except ProviderError as exc:
+            raise HTTPException(502, str(exc))
+        return {spec.name: spec for spec in specs}
+
+    async def _validate_auto_manage(req: "TaskRequest",
+                                    provider: str = "lambda") -> None:
         if not (req.gpu_type and req.region and req.filesystem):
             raise HTTPException(
                 422, "auto-manage needs gpu_type, region, and filesystem")
-        types = await lambda_client.list_instance_types()
+        types = await _provider_types(provider)
         if req.gpu_type not in types:
-            raise HTTPException(400, f"Unknown instance type '{req.gpu_type}'")
+            raise HTTPException(
+                400, f"Unknown {provider} instance type '{req.gpu_type}'")
+        if provider != "lambda":
+            # Lambda filesystems are listed (and region-locked) below; any
+            # other cloud's storage is validated by the guarded launch path
+            # itself when the lifecycle fires (GCP volumes: zone + users).
+            return
         filesystems = {fs.name: fs for fs in await lambda_client.list_filesystems()}
         fs = filesystems.get(req.filesystem)
         if fs is None:
@@ -3843,11 +4060,15 @@ def create_app(
 
     @app.post("/watches", status_code=201)
     async def create_watch(req: WatchRequest):
-        types = await lambda_client.list_instance_types()
+        try:
+            provider = orchestrator.resolve_provider(req.provider)
+        except LaunchRejected as exc:
+            raise HTTPException(exc.status_code, exc.detail)
+        types = await _provider_types(provider)
         if req.instance_type not in types:
             raise HTTPException(
                 400,
-                f"Unknown instance type '{req.instance_type}'. "
+                f"Unknown {provider} instance type '{req.instance_type}'. "
                 f"Valid types: {', '.join(sorted(types))}",
             )
         if req.auto_launch:
@@ -3855,6 +4076,7 @@ def create_app(
                 raise HTTPException(
                     400, "auto_launch requires a filesystem to attach"
                 )
+        if req.auto_launch and provider == "lambda":
             filesystems = {
                 fs.name: fs for fs in await lambda_client.list_filesystems()
             }
@@ -3870,7 +4092,7 @@ def create_app(
         watch_id = db.create_watch(
             instance_type=req.instance_type, region=req.region,
             filesystem=req.filesystem, auto_launch=req.auto_launch,
-            created_by=current_principal(),
+            created_by=current_principal(), provider=provider,
         )
         db.record_audit(
             current_principal(), "watch_create",
@@ -4212,44 +4434,70 @@ def create_app(
 
     # -- cost/utilization intelligence (read-only; advisory) -----------------------
 
+    async def _catalog_spec(provider: str | None, instance_type: str):
+        """(resolved provider, CloudInstanceTypeSpec | None) for the
+        advisory routes. An unknown provider is a 400; a catalog that
+        cannot be read yields None (the estimate then says "unknown")."""
+        try:
+            resolved = orchestrator.resolve_provider(provider)
+        except LaunchRejected as exc:
+            raise HTTPException(exc.status_code, exc.detail)
+        try:
+            specs = await orchestrator.providers.get_provider(
+                resolved).list_instance_types()
+        except Exception:   # noqa: BLE001 - advisory; never blocks
+            return resolved, None
+        for spec in specs:
+            if spec.name == instance_type:
+                return resolved, spec
+        return resolved, None
+
     @app.get("/estimate")
-    async def estimate_job_route(template: str, instance_type: str):
+    async def estimate_job_route(template: str, instance_type: str,
+                                 provider: str | None = None):
         """Pre-launch estimate for `template` on `instance_type`, from this
-        pair's own run history (median) or a coarse default. Advisory."""
+        pair's own run history (median) or a coarse default. Advisory.
+
+        `provider` names the cloud whose catalog prices the type (default:
+        the account's default provider, Phase 114 - this read Lambda's
+        catalog only, so a GCP type always came back unpriced)."""
         from .estimates import estimate_job
         if template not in templates:
             raise HTTPException(404, f"unknown template '{template}'")
         durations = db.task_durations(template, instance_type)
-        rate_cents = None
-        try:
-            types = await lambda_client.list_instance_types()
-            info = types.get(instance_type)
-            if info is not None:
-                rate_cents = info.price_cents_per_hour
-        except Exception:
-            rate_cents = None   # unconfigured/unreachable: estimate time only
-        return estimate_job(
+        resolved, spec = await _catalog_spec(provider, instance_type)
+        # unconfigured/unreachable/unknown type: estimate time only
+        rate_cents = spec.price_cents_per_hour if spec is not None else None
+        result = estimate_job(
             template, instance_type, durations, rate_cents
         ).to_dict()
+        result["provider"] = resolved
+        return result
 
     @app.get("/estimate/model-fit")
-    async def model_fit_route(model: str, instance_type: str):
+    async def model_fit_route(model: str, instance_type: str,
+                              provider: str | None = None):
         """Advisory pre-launch check: will this model's weights plausibly
         fit in that GPU's VRAM? Prefers the repo's exact size from the HF
         API (works for gated repos when HF_TOKEN is in .env); falls back
-        to the model-name estimate. Never blocks."""
-        from .estimates import model_fit
+        to the model-name estimate. Never blocks.
+
+        VRAM comes from the provider's own catalog (gpus x gpu_ram_gb),
+        falling back to its description only where the catalog is silent
+        (Phase 114; this used to parse Lambda type NAMES)."""
+        from .estimates import model_fit, vram_from_spec
+        resolved, spec = await _catalog_spec(provider, instance_type)
         gpu_description = ""
-        try:
-            types = await lambda_client.list_instance_types()
-            info = types.get(instance_type)
-            if info is not None:
-                gpu_description = info.gpu_description or info.description
-        except Exception:
-            pass   # unconfigured/unreachable: verdict comes back "unknown"
+        vram_gb = None
+        if spec is not None:
+            gpu_description = spec.gpu_type or spec.description
+            vram_gb = vram_from_spec(spec)
         exact = await hf_lookup_fn(model, settings.hf_token) \
             if hf_lookup_fn else None
-        return model_fit(model, instance_type, gpu_description, exact=exact)
+        result = model_fit(model, instance_type, gpu_description,
+                           exact=exact, vram_gb=vram_gb)
+        result["provider"] = resolved
+        return result
 
     @app.get("/launches/{launch_id}/utilization")
     async def launch_utilization(launch_id: str):
@@ -4443,17 +4691,7 @@ def create_app(
             raise HTTPException(400, str(exc))
         return {"breakdown": groups, "mock": mock}
 
-    # -- cluster management --------------------------------------------------------
-
-    class ClusterLaunchRequest(BaseModel):
-        instance_type: str
-        region: str
-        filesystem: str
-        node_count: int
-        connection_mode: str | None = None
-        ssh_key_name: str | None = None
-        name: str = ""
-        provider: str = "lambda"
+    # -- GPU workspaces (legacy cluster-shaped persistence/API) --------------------
 
     @app.post("/clusters/launch")
     async def launch_cluster_route(req: ClusterLaunchRequest):
@@ -4466,6 +4704,8 @@ def create_app(
                 connection_mode=req.connection_mode,
                 ssh_key_name=req.ssh_key_name,
                 name=req.name,
+                # None = the account default; resolved (and an unknown name
+                # refused) inside the orchestrator, like every launch.
                 provider=req.provider,
                 created_by=current_principal(),
             )

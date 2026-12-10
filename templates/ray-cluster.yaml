@@ -9,6 +9,12 @@ name: ray-cluster
 description: Start a Ray head node for distributed GPU compute on a single instance. Multi-node worker join is not yet supported.
 image: rayproject/ray:latest-gpu
 
+# A Ray head blocks forever (`ray start --block`) and publishes no port, so
+# `ports` cannot classify it. Declared a server (Phase 114): before this it
+# was judged a BATCH job, which pins its instance against idle termination
+# AND defers the max-lifetime ceiling - forever, since it never exits.
+role: server
+
 command: >
   python3 -c 'import os, sys
 
@@ -34,7 +40,7 @@ command: >
   print(f"manifold: launching ray {role} node -> {joined}", flush=True)
 
   os.execvp(cmd[0], cmd)
-  ' manifold {{role}} {{head_ip}} {{ray_port}} {{dashboard_port}} {{num_gpus}}
+  ' {{role}} {{head_ip}} {{ray_port}} {{dashboard_port}} {{num_gpus}}
 
 parameters:
   - name: role

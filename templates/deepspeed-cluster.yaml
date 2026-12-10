@@ -38,7 +38,7 @@ command: >
   print(f"manifold: launching torchrun training rank {node_rank}/{nnodes} -> {joined}", flush=True)
 
   os.execvp(cmd[0], cmd)
-  ' manifold {{nnodes}} {{node_rank}} {{master_addr}} {{master_port}} {{nproc_per_node}} {{config_path}}
+  ' {{nnodes}} {{node_rank}} {{master_addr}} {{master_port}} {{nproc_per_node}} {{config_path}}
 
 parameters:
   - name: nnodes

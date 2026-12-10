@@ -102,6 +102,23 @@ def test_viewer_cannot_spend_or_act(viewer):
         "/instances/i-x/sidecar/diagnose").status_code == 403
 
 
+def test_capsule_reads_are_viewer_and_replay_is_operator(owner, viewer,
+                                                          operator):
+    submitted = owner.post(
+        "/tasks", json={"template": "gpu-smoke", "parameters": {}})
+    assert submitted.status_code == 202
+    capsule_id = submitted.json()["task"]["capsule_id"]
+    assert viewer.get("/run-capsules").status_code == 200
+    assert viewer.get(f"/run-capsules/{capsule_id}").status_code == 200
+    assert viewer.get(
+        f"/run-capsules/{capsule_id}/export?format=json").status_code == 200
+    assert viewer.post(
+        f"/run-capsules/{capsule_id}/replay").status_code == 403
+    replay = operator.post(f"/run-capsules/{capsule_id}/replay")
+    assert replay.status_code == 202
+    assert replay.json()["capsule"]["parent_capsule_id"] == capsule_id
+
+
 def test_viewer_403_names_have_and_need(viewer):
     body = viewer.post("/instances", json=LAUNCH).json()["detail"]
     assert "watcher" in body and "viewer" in body and "operator" in body
@@ -124,6 +141,84 @@ def test_viewer_websockets(viewer, owner):
                 f"/instances/{iid}/metrics/stream") as ws:
             first = ws.receive()
             assert first.get("code") != 4403   # viewer may watch metrics
+
+
+# -- Phase 114: widened routes keep their roles ---------------------------------
+#
+# Phase 114 added selectors (model_id/port on model+chat, provider on the
+# estimates, clusters, tasks and watches) to existing routes. A new
+# parameter widens what a call can ASK, never who may make it.
+
+PHASE_114_ROUTES = {
+    ("GET", "/instances/{instance_id}/model"): "viewer",
+    ("GET", "/estimate"): "viewer",
+    ("GET", "/estimate/model-fit"): "viewer",
+    ("GET", "/instances/{instance_id}/endpoints"): "viewer",
+    ("POST", "/instances/{instance_id}/chat"): "operator",
+    ("POST", "/instances/{instance_id}/endpoints"): "operator",
+    ("DELETE", "/instances/{instance_id}/endpoints/{port}"): "operator",
+    ("POST", "/clusters/launch"): "operator",
+    ("POST", "/tasks"): "operator",
+    ("POST", "/watches"): "operator",
+}
+
+
+def test_phase114_routes_have_explicit_roles():
+    from app.auth import ROUTE_ROLES
+    for route, role in PHASE_114_ROUTES.items():
+        assert ROUTE_ROLES.get(route) == role, route
+
+
+def test_phase114_serving_reads_are_viewer(viewer):
+    assert viewer.get("/instances/i-x/model",
+                      params={"port": 8100}).status_code == 200
+    assert viewer.get("/instances/i-x/model",
+                      params={"model_id": "m"}).status_code == 200
+    assert viewer.get("/instances/i-x/endpoints").status_code == 200
+    assert viewer.get("/estimate", params={
+        "template": "gpu-smoke", "instance_type": "gpu_1x_a10",
+        "provider": "lambda"}).status_code == 200
+    assert viewer.get("/estimate/model-fit", params={
+        "model": "Qwen/Qwen3-8B", "instance_type": "gpu_1x_a10",
+        "provider": "lambda"}).status_code == 200
+
+
+CHAT_114 = {"messages": [{"role": "user", "content": "hi"}],
+            "model_id": "m", "port": 8100}
+AUTO_TASK_114 = {"template": "gpu-smoke", "parameters": {},
+                 "auto_manage": True, "gpu_type": "gpu_1x_a10",
+                 "region": "us-east-1", "filesystem": "manifold-data",
+                 "provider": "lambda"}
+WATCH_114 = {"instance_type": "gpu_1x_a10", "region": "us-east-1",
+             "provider": "lambda"}
+
+
+def test_phase114_serving_actions_refuse_a_viewer(viewer):
+    assert viewer.post("/instances/i-x/chat",
+                       json=CHAT_114).status_code == 403
+    assert viewer.post("/instances/i-x/endpoints", json={
+        "port": 11434, "model_id": "m"}).status_code == 403
+    assert viewer.delete(
+        "/instances/i-x/endpoints/11434").status_code == 403
+    assert viewer.post("/clusters/launch", json={
+        **LAUNCH, "node_count": 1, "provider": "lambda"}).status_code == 403
+    assert viewer.post("/tasks", json=AUTO_TASK_114).status_code == 403
+    assert viewer.post("/watches", json=WATCH_114).status_code == 403
+
+
+def test_phase114_serving_actions_admit_an_operator(operator):
+    """Past the role gate, each route answers on the merits."""
+    # No such instance / nothing served: refused by the route, not RBAC.
+    assert operator.post("/instances/i-x/chat",
+                         json=CHAT_114).status_code == 409
+    assert operator.post("/instances/i-x/endpoints", json={
+        "port": 11434, "model_id": "m"}).status_code == 409
+    assert operator.delete(
+        "/instances/i-x/endpoints/11434").status_code == 404
+    assert operator.post("/tasks", json=AUTO_TASK_114).status_code == 202
+    assert operator.post("/watches", json=WATCH_114).status_code == 201
+    assert operator.post("/clusters/launch", json={
+        **LAUNCH, "node_count": 1, "provider": "lambda"}).status_code == 200
 
 
 # -- operator: works, does not govern ------------------------------------------

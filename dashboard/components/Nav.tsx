@@ -36,6 +36,8 @@ export function Nav() {
               <Link
                 key={href}
                 href={href}
+                data-demo-target
+                data-demo-label={`${label} page`}
                 className={`rounded px-3 py-1.5 ${
                   active
                     ? "bg-zinc-900 text-white"

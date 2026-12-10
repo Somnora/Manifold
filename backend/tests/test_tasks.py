@@ -54,8 +54,12 @@ def test_render_docker_command_quotes_and_substitutes():
     assert "'org/model; rm -rf /'" in cmd
     # {persistent} resolved to the filesystem mount.
     assert "-v /lambda/nfs/manifold-data/cache/huggingface:/root/.cache/huggingface" in cmd
-    # Ports always published on loopback only.
-    assert "-p 127.0.0.1:8080:8080" in cmd
+    # Ports always published on loopback only - and on the port the task
+    # ASKED for (Phase 114). This used to assert 8080 here: the template's
+    # static mapping published 8080 while vLLM listened on 9000, so a
+    # non-default port was unreachable.
+    assert "-p 127.0.0.1:9000:9000" in cmd
+    assert "8080" not in cmd
     assert "--gpus all" in cmd
     assert "--name manifold-task-t1" in cmd
     assert "hermes" in cmd

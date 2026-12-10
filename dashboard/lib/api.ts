@@ -76,6 +76,28 @@ async function request<T>(
   return body as T;
 }
 
+export async function downloadRunCapsule(
+  capsuleId: string,
+  format: "json" | "markdown",
+): Promise<void> {
+  const resp = await fetch(
+    `${API_BASE}/run-capsules/${capsuleId}/export?format=${format}`,
+    { headers: authHeaders() },
+  );
+  if (!resp.ok) {
+    if (resp.status === 401) notifyUnauthorized();
+    const body = await resp.json().catch(() => ({}));
+    throw new ApiError(resp.status, detailToMessage(body.detail, resp.status));
+  }
+  const blob = await resp.blob();
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = `${capsuleId}.${format === "json" ? "json" : "md"}`;
+  link.click();
+  URL.revokeObjectURL(href);
+}
+
 // A FastAPI error detail is either a plain string (everything Manifold
 // raises by hand) or a validation array. Both have to read as one sentence.
 function detailToMessage(detail: unknown, status: number): string {
@@ -147,7 +169,7 @@ export type ModelPreset = {
   tier: string;
   note: string;
   // Extra vllm-serve parameters the preset needs (e.g. tensor_parallel: 8
-  // for models that shard across a whole 8-GPU cluster).
+  // for models that shard across all GPUs in one 8-GPU node).
   parameters?: Record<string, unknown>;
 };
 
@@ -469,6 +491,69 @@ export type Task = {
   deps?: TaskDep[];
   // Phase 79: who enqueued this job (null on pre-attribution rows).
   created_by?: string | null;
+  capsule_id?: string | null;
+};
+
+export type RunCapsuleSummary = {
+  id: string;
+  task_id: string;
+  parent_capsule_id: string | null;
+  created_at: string;
+  template_name: string;
+  capsule_sha256: string;
+  integrity_verified: boolean;
+  status: string;
+  result_recorded_at: string | null;
+  task_present: boolean;
+  created_by: string | null;
+  environment: Record<string, unknown>;
+  image_ref: string | null;
+  runtime_seconds: number | null;
+  actual_cost_cents: number | null;
+};
+
+export type RunCapsule = {
+  id: string;
+  task_id: string;
+  parent_capsule_id: string | null;
+  created_at: string;
+  template_name: string;
+  capsule_sha256: string;
+  integrity_verified: boolean;
+  template_sha256: string;
+  snapshot: {
+    template: {
+      name: string;
+      rendered_yaml: string;
+      rendered_sha256: string;
+      image_ref: string;
+      image_digest: string | null;
+    };
+    parameters: Record<string, unknown>;
+    dependency_graph: Record<string, unknown>[];
+    environment: Record<string, unknown>;
+    code_revision: string | null;
+    input_artifacts: Record<string, unknown>[];
+    created_by: string | null;
+  };
+  result: null | {
+    status: string;
+    started_at: string | null;
+    finished_at: string | null;
+    instance_id: string | null;
+    exit_code: number | null;
+    error: string | null;
+    output_paths: string[];
+    logs: { seq: number; at: string; line: string }[];
+    logs_sha256: string;
+    runtime_seconds: number | null;
+    actual_cost_cents: number | null;
+    resolved_image_digest: string | null;
+    actual_environment: Record<string, unknown>;
+  };
+  result_sha256: string | null;
+  result_integrity_verified: boolean | null;
+  result_recorded_at: string | null;
 };
 
 export type AutoManageConfig = {
@@ -497,11 +582,15 @@ export type Estimate = {
   confidence: "measured" | "rough" | "none";
   basis: string;
   sample_size: number;
+  // The cloud whose catalog priced the type (Phase 114).
+  provider?: string;
 };
 
 export type ModelFit = {
   model: string;
   instance_type: string;
+  // The cloud whose catalog sized the GPU (Phase 114).
+  provider?: string;
   params_b: number | null;
   vram_gb: number | null;
   est_weights_gb: number | null;
@@ -978,6 +1067,19 @@ export const api = {
   clearFinishedTasks: () =>
     request<{ cleared: number }>("/tasks/finished", { method: "DELETE" }),
 
+  runCapsules: (limit = 100) =>
+    request<{ capsules: RunCapsuleSummary[] }>(`/run-capsules?limit=${limit}`)
+      .then((r) => r.capsules),
+
+  runCapsule: (capsuleId: string) =>
+    request<{ capsule: RunCapsule }>(`/run-capsules/${capsuleId}`)
+      .then((r) => r.capsule),
+
+  replayRunCapsule: (capsuleId: string) =>
+    request<{ task: Task; capsule: RunCapsule }>(
+      `/run-capsules/${capsuleId}/replay`, { method: "POST" },
+    ),
+
   // -- api principals (Phase 79) ---------------------------------------------
 
   principals: () =>
@@ -1012,16 +1114,20 @@ export const api = {
       (r) => r.presets,
     ),
 
-  estimate: (template: string, instanceType: string) =>
+  // provider: the cloud whose catalog the type comes from. Omitted, the
+  // backend uses the account's default cloud.
+  estimate: (template: string, instanceType: string, provider?: string) =>
     request<Estimate>(
       `/estimate?template=${encodeURIComponent(template)}` +
-        `&instance_type=${encodeURIComponent(instanceType)}`,
+        `&instance_type=${encodeURIComponent(instanceType)}` +
+        (provider ? `&provider=${encodeURIComponent(provider)}` : ""),
     ),
 
-  modelFit: (model: string, instanceType: string) =>
+  modelFit: (model: string, instanceType: string, provider?: string) =>
     request<ModelFit>(
       `/estimate/model-fit?model=${encodeURIComponent(model)}` +
-        `&instance_type=${encodeURIComponent(instanceType)}`,
+        `&instance_type=${encodeURIComponent(instanceType)}` +
+        (provider ? `&provider=${encodeURIComponent(provider)}` : ""),
     ),
 
   launchUtilization: (launchId: string) =>
@@ -1450,8 +1556,9 @@ export const api = {
     }),
 
   // Safe by default: force=false runs the rescue-before-destroy hook on every
-  // node. A blocked rescue comes back as terminated=false with the reason in
-  // that node's report `error` — the cluster keeps running (and billing).
+  // persisted node (normally one; old records may contain more). A blocked
+  // rescue comes back as terminated=false with the reason in that node's
+  // report `error` — the workspace keeps running and billing.
   terminateCluster: (clusterId: string, force = false) =>
     request<{
       cluster_id: string;
@@ -1494,7 +1601,9 @@ export type ClusterLaunchRequest = {
   instance_type: string;
   region: string;
   filesystem: string;
-  node_count: number;
+  // New launches are one cloud instance. The instance may contain several
+  // GPUs; inter-instance networking is not implemented.
+  node_count: 1;
   connection_mode?: string;
   ssh_key_name?: string;
   name?: string;

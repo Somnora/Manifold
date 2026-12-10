@@ -77,6 +77,49 @@ enforces, at save time:
 Budget, concurrency, and the termination data rescue apply to jobs from
 custom templates exactly as to everything else.
 
+## Serving fields (Phase 114)
+
+A model server declares a few more things:
+
+```yaml
+role: server              # server | batch; default: server if ports, else batch
+secret_env: [HF_TOKEN]    # the ONLY name allowed; value comes from the backend .env
+parameters:
+  - {name: port, type: integer, description: API port, default: 8080}
+ports:
+  # A port can follow an integer parameter. It must resolve to 1024-65535
+  # and is still published only on 127.0.0.1.
+  - host: "{{port}}"
+    container: "{{port}}"
+volumes:
+  # Lets the server run on a box with no filesystem: the cache lands in
+  # /workspace/ephemeral instead (only for {persistent}/cache/... mounts).
+  - host: "{persistent}/cache/huggingface"
+    container: /root/.cache/huggingface
+    fallback_ephemeral: true
+  # Left out entirely on a box with no filesystem (read-only mounts only).
+  - host: "{persistent}/models"
+    container: /data/models
+    read_only: true
+    optional_persistent: true
+```
+
+- **role**: a server runs beside batch jobs and is judged by the idle
+  sweep on use, not pinned. Declare it for a server that publishes no port
+  (a Ray head), which `ports:` alone cannot reveal.
+- **Ports**: two servers can share one instance when their ports differ.
+  A job asking for a port that box already serves is refused at submission.
+- **secret_env**: the token travels in a private (0600) file that is
+  deleted as soon as the container starts. It never appears in the
+  template, the job record, the run capsule, the docker command or the
+  logs. Setting `HF_TOKEN` under `env:` is refused.
+- **No filesystem**: a template runs on a scratch-only box only when every
+  `{persistent}` mount declares `fallback_ephemeral` or
+  `optional_persistent`. The job is marked `storage_mode: ephemeral_cache`
+  and its log says the downloaded weights die with the instance. On a box
+  WITH a filesystem nothing changes: the mount must be proven before the
+  job runs.
+
 ## Tips
 
 - Put model caches in `/workspace/ephemeral` (fast, free, dies with the

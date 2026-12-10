@@ -123,7 +123,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     lifecycle       TEXT,               -- queued|waiting|launching|ready|running|
                                         -- syncing|terminating|done|failed|cancelled
     lifecycle_detail TEXT,              -- human "why" for the current state
-    lifecycle_events TEXT               -- JSON {state: iso-ts}, one stamp per state
+    lifecycle_events TEXT,              -- JSON {state: iso-ts}, one stamp per state
+    capsule_id      TEXT                -- immutable execution record; NULL on legacy rows
 );
 
 CREATE TABLE IF NOT EXISTS task_logs (
@@ -145,6 +146,31 @@ CREATE TABLE IF NOT EXISTS task_events (
 );
 CREATE INDEX IF NOT EXISTS idx_task_events_task_id
     ON task_events(task_id);
+
+-- A capsule has two append-only halves.  The submission snapshot is written
+-- in the same transaction as its task; the terminal result is inserted once
+-- after settlement.  Neither table has an UPDATE path, and neither is cleared
+-- with mutable task history.
+CREATE TABLE IF NOT EXISTS run_capsules (
+    id                  TEXT PRIMARY KEY,
+    task_id             TEXT NOT NULL UNIQUE,
+    parent_capsule_id   TEXT,
+    created_at          TEXT NOT NULL,
+    template_name       TEXT NOT NULL,
+    template_sha256     TEXT NOT NULL,
+    snapshot_json       TEXT NOT NULL,
+    capsule_sha256      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_run_capsules_created_at
+    ON run_capsules(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS run_capsule_results (
+    capsule_id          TEXT PRIMARY KEY,
+    recorded_at         TEXT NOT NULL,
+    status              TEXT NOT NULL,
+    result_json         TEXT NOT NULL,
+    result_sha256       TEXT NOT NULL
+);
 
 
 CREATE TABLE IF NOT EXISTS clusters (
@@ -482,6 +508,20 @@ class Database:
         # job creator's name, a watch's auto-launch the watch creator's.
         self._ensure_column("launches", "created_by", "TEXT")
         self._ensure_column("tasks", "created_by", "TEXT")
+        # P1: immutable execution records. Historical tasks deliberately keep
+        # NULL: a capsule is evidence captured at submission, never inferred
+        # after the fact.
+        self._ensure_column("tasks", "capsule_id", "TEXT")
+        # Phase 114. storage_mode: where a dispatched task's files actually
+        # went - persistent | ephemeral_cache | scratch - recorded at
+        # dispatch (NULL = not dispatched yet, or dispatched before this
+        # column existed; never inferred). provider: the cloud an
+        # auto-managed job (or a watch) launches on, frozen at submission so
+        # a later default-provider flip cannot move it; NULL on older rows
+        # means Lambda, which is all they could ever have meant.
+        self._ensure_column("tasks", "storage_mode", "TEXT")
+        self._ensure_column("tasks", "provider", "TEXT")
+        self._ensure_column("watches", "provider", "TEXT")
         self._ensure_column("watches", "created_by", "TEXT")
         self._ensure_column("agent_runs", "created_by", "TEXT")
         # Phase 94: what this box is FOR, in the launcher's own words. Free
@@ -701,6 +741,25 @@ class Database:
                   AND lambda_instance_id IS NULL""",
         ).fetchone()
         return row["c"] or 0
+
+    def tracked_live_launches(self, provider: str) -> list[dict]:
+        """Launch rows on `provider` that Manifold believes are holding a
+        machine right now: they have an instance id and have not been seen
+        to end. The capacity guard's FLOOR for a provider it cannot list
+        (Phase 114) - what we know we started. It misses anything started
+        outside Manifold, and until reconcile notices it still counts a box
+        someone terminated in the cloud's own console (the safe direction
+        for a guard). Disjoint from pending_launch_count (which requires no
+        instance id)."""
+        rows = self._execute(
+            """SELECT * FROM launches
+                WHERE provider = ?
+                  AND lambda_instance_id IS NOT NULL
+                  AND status IN ('launching', 'retrying', 'booting',
+                                 'active')""",
+            (provider,),
+        ).fetchall()
+        return [self._launch_dict(r) for r in rows]
 
     def principal_pending_spend_cents(self, created_by: str) -> int:
         """pending_launch_spend_cents, filtered to one principal's
@@ -1005,7 +1064,12 @@ class Database:
                           model_id: str, note: str,
                           created_by: str | None) -> None:
         """Upsert: re-registering a port updates the model id and note,
-        because restarting a server on the same port is the normal case."""
+        because restarting a server on the same port is the normal case.
+
+        created_at restarts too (Phase 114): it is when THIS server was
+        announced, and the idle sweep's loading grace for a registration
+        counts from it - a restart re-announced hours later must get a
+        fresh window to load, not inherit an expired one."""
         self._execute(
             """INSERT INTO registered_endpoints
                    (instance_id, port, model_id, note, created_by, created_at)
@@ -1013,7 +1077,8 @@ class Database:
                ON CONFLICT(instance_id, port) DO UPDATE SET
                    model_id = excluded.model_id,
                    note = excluded.note,
-                   created_by = excluded.created_by""",
+                   created_by = excluded.created_by,
+                   created_at = excluded.created_at""",
             (instance_id, port, model_id, note, created_by, utcnow()),
         )
 
@@ -1238,26 +1303,67 @@ class Database:
                     filesystem: str | None = None,
                     target_instance_id: str | None = None,
                     depends_on: list[str] | None = None,
-                    created_by: str | None = None) -> str:
+                    created_by: str | None = None,
+                    capsule_snapshot: dict | None = None,
+                    parent_capsule_id: str | None = None,
+                    provider: str | None = None) -> str:
         task_id = uuid.uuid4().hex[:12]
+        capsule_id = f"cap_{uuid.uuid4().hex[:12]}" if capsule_snapshot else None
+        created_at = utcnow()
         # Auto-managed jobs start in lifecycle 'queued' with a first event
         # stamp; manual jobs leave lifecycle NULL (the field is unused for
         # them, so the dispatcher and UI treat them exactly as before).
         lifecycle = "queued" if auto_manage else None
-        events = json.dumps({"queued": utcnow()}) if auto_manage else None
-        self._execute(
-            """INSERT INTO tasks
-               (id, created_at, template, parameters, status,
-                auto_manage, gpu_type, region, filesystem,
-                lifecycle, lifecycle_events, target_instance_id, depends_on,
-                created_by)
-               VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (task_id, utcnow(), template, json.dumps(parameters),
-             1 if auto_manage else 0, gpu_type, region, filesystem,
-             lifecycle, events, target_instance_id,
-             json.dumps(depends_on) if depends_on else None, created_by),
-        )
+        events = json.dumps({"queued": created_at}) if auto_manage else None
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                self._conn.execute(
+                    """INSERT INTO tasks
+                       (id, created_at, template, parameters, status,
+                        auto_manage, gpu_type, region, filesystem,
+                        lifecycle, lifecycle_events, target_instance_id,
+                        depends_on, created_by, capsule_id, provider)
+                       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (task_id, created_at, template, json.dumps(parameters),
+                     1 if auto_manage else 0, gpu_type, region, filesystem,
+                     lifecycle, events, target_instance_id,
+                     json.dumps(depends_on) if depends_on else None,
+                     created_by, capsule_id,
+                     provider if auto_manage else None),
+                )
+                if capsule_snapshot is not None:
+                    from .run_capsules import canonical_json, capsule_sha256
+                    payload = canonical_json(capsule_snapshot)
+                    rendered_hash = capsule_snapshot["template"]["rendered_sha256"]
+                    self._conn.execute(
+                        """INSERT INTO run_capsules
+                           (id, task_id, parent_capsule_id, created_at,
+                            template_name, template_sha256, snapshot_json,
+                            capsule_sha256)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (capsule_id, task_id, parent_capsule_id, created_at,
+                         template, rendered_hash, payload,
+                         capsule_sha256(
+                             task_id=task_id,
+                             parent_capsule_id=parent_capsule_id,
+                             created_at=created_at,
+                             template_name=template,
+                             snapshot=capsule_snapshot,
+                         )),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
         return task_id
+
+    def set_task_storage_mode(self, task_id: str, mode: str) -> None:
+        """Record where a dispatched task's files went (Phase 114)."""
+        if mode not in ("persistent", "ephemeral_cache", "scratch"):
+            raise ValueError(f"unknown storage mode {mode!r}")
+        self._execute("UPDATE tasks SET storage_mode = ? WHERE id = ?",
+                      (mode, task_id))
 
     def update_task(self, task_id: str, **fields: Any) -> None:
         allowed = {"status", "instance_id", "started_at", "finished_at",
@@ -1339,6 +1445,182 @@ class Database:
             "SELECT * FROM tasks ORDER BY created_at DESC, id"
         ).fetchall()
         return [self._task_row(r) for r in rows]
+
+    # -- immutable run capsules ----------------------------------------------
+
+    @staticmethod
+    def _capsule_row(row: sqlite3.Row, result: sqlite3.Row | None) -> dict:
+        from .run_capsules import capsule_sha256, canonical_json, sha256_text
+
+        raw = dict(row)
+        snapshot = json.loads(raw.pop("snapshot_json"))
+        capsule = {
+            **raw,
+            "snapshot": snapshot,
+            "integrity_verified": (
+                capsule_sha256(
+                    task_id=raw["task_id"],
+                    parent_capsule_id=raw["parent_capsule_id"],
+                    created_at=raw["created_at"],
+                    template_name=raw["template_name"],
+                    snapshot=snapshot,
+                ) == raw["capsule_sha256"]
+            ),
+            "result": None,
+            "result_sha256": None,
+            "result_integrity_verified": None,
+            "result_recorded_at": None,
+        }
+        if result:
+            result_raw = dict(result)
+            payload = json.loads(result_raw["result_json"])
+            capsule.update({
+                "result": payload,
+                "result_sha256": result_raw["result_sha256"],
+                "result_integrity_verified": (
+                    sha256_text(canonical_json(payload))
+                    == result_raw["result_sha256"]
+                ),
+                "result_recorded_at": result_raw["recorded_at"],
+            })
+        return capsule
+
+    def get_run_capsule(self, capsule_id: str) -> dict | None:
+        row = self._execute(
+            "SELECT * FROM run_capsules WHERE id = ?", (capsule_id,)
+        ).fetchone()
+        if not row:
+            return None
+        result = self._execute(
+            "SELECT * FROM run_capsule_results WHERE capsule_id = ?",
+            (capsule_id,),
+        ).fetchone()
+        return self._capsule_row(row, result)
+
+    def get_run_capsule_for_task(self, task_id: str) -> dict | None:
+        row = self._execute(
+            "SELECT id FROM run_capsules WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        return self.get_run_capsule(row["id"]) if row else None
+
+    def list_run_capsules(self, limit: int = 100) -> list[dict]:
+        rows = self._execute(
+            """SELECT c.*, r.recorded_at, r.status AS result_status,
+                      r.result_json, r.result_sha256,
+                      t.status AS task_status,
+                      CASE WHEN t.id IS NULL THEN 0 ELSE 1 END AS task_present
+                 FROM run_capsules c
+            LEFT JOIN run_capsule_results r ON r.capsule_id = c.id
+            LEFT JOIN tasks t ON t.id = c.task_id
+                ORDER BY c.created_at DESC, c.id DESC LIMIT ?""",
+            (max(1, min(limit, 500)),),
+        ).fetchall()
+        from .run_capsules import capsule_sha256
+        capsules = []
+        for row in rows:
+            raw = dict(row)
+            snapshot = json.loads(raw["snapshot_json"])
+            result = json.loads(raw["result_json"]) if raw["result_json"] else None
+            capsules.append({
+                "id": raw["id"],
+                "task_id": raw["task_id"],
+                "parent_capsule_id": raw["parent_capsule_id"],
+                "created_at": raw["created_at"],
+                "template_name": raw["template_name"],
+                "capsule_sha256": raw["capsule_sha256"],
+                "integrity_verified": (
+                    capsule_sha256(
+                        task_id=raw["task_id"],
+                        parent_capsule_id=raw["parent_capsule_id"],
+                        created_at=raw["created_at"],
+                        template_name=raw["template_name"],
+                        snapshot=snapshot,
+                    ) == raw["capsule_sha256"]
+                ),
+                "status": raw["result_status"] or raw["task_status"] or "pending",
+                "result_recorded_at": raw["recorded_at"],
+                "task_present": bool(raw["task_present"]),
+                "created_by": snapshot.get("created_by"),
+                "environment": snapshot.get("environment") or {},
+                "image_ref": (snapshot.get("template") or {}).get("image_ref"),
+                "runtime_seconds": (result or {}).get("runtime_seconds"),
+                "actual_cost_cents": (result or {}).get("actual_cost_cents"),
+            })
+        return capsules
+
+    def finalize_run_capsule(self, task_id: str) -> bool:
+        """Insert terminal evidence once. Returns False for legacy/already-settled."""
+        row = self._execute(
+            """SELECT t.*, c.id AS immutable_capsule_id, c.snapshot_json
+                 FROM tasks t JOIN run_capsules c ON c.task_id = t.id
+                WHERE t.id = ?""",
+            (task_id,),
+        ).fetchone()
+        if not row or row["status"] not in self.FINISHED_STATUSES:
+            return False
+        existing = self._execute(
+            "SELECT capsule_id FROM run_capsule_results WHERE capsule_id = ?",
+            (row["immutable_capsule_id"],),
+        ).fetchone()
+        if existing:
+            return False
+
+        from .run_capsules import (
+            canonical_json,
+            image_digest_from_logs,
+            sha256_text,
+        )
+        task = self._task_row(row)
+        snapshot = json.loads(row["snapshot_json"])
+        logs = self.get_task_logs(task_id)
+        cost = self.task_costs().get(task_id, {})
+        launch = (self.find_launch_by_instance(task.get("instance_id"))
+                  if task.get("instance_id") else None)
+        output_paths = task.get("output_paths") or []
+        output_artifacts = [
+            {"path": path, "sha256": None, "checksum_status": "not_captured"}
+            for path in output_paths
+        ]
+        result = {
+            "status": task["status"],
+            "started_at": task.get("started_at"),
+            "finished_at": task.get("finished_at"),
+            "instance_id": task.get("instance_id"),
+            "launch_id": task.get("launch_id"),
+            "exit_code": task.get("exit_code"),
+            "error": task.get("error"),
+            "output_paths": output_paths,
+            "output_artifacts": output_artifacts,
+            # Integrity of the declared output manifest is always known.
+            # Content hashes stay explicitly unknown unless a workload
+            # supplies them; recursively hashing multi-terabyte checkpoints
+            # after completion would burn paid GPU time unexpectedly.
+            "output_manifest_sha256": sha256_text(
+                canonical_json(output_artifacts)),
+            "logs": logs,
+            "logs_sha256": sha256_text(canonical_json(logs)),
+            "log_line_count": len(logs),
+            "runtime_seconds": cost.get("runtime_seconds"),
+            "actual_cost_cents": cost.get("actual_cost_cents"),
+            "resolved_image_digest": image_digest_from_logs(
+                logs, snapshot["template"]["image_ref"]),
+            "actual_environment": {
+                "provider": (launch or {}).get("provider"),
+                "gpu_type": (launch or {}).get("launched_type"),
+                "region": (launch or {}).get("region"),
+                "filesystem": (launch or {}).get("filesystem")
+                    or task.get("filesystem"),
+            },
+        }
+        payload = canonical_json(result)
+        inserted = self._execute(
+            """INSERT OR IGNORE INTO run_capsule_results
+               (capsule_id, recorded_at, status, result_json, result_sha256)
+               VALUES (?, ?, ?, ?, ?)""",
+            (row["immutable_capsule_id"], utcnow(), task["status"], payload,
+             sha256_text(payload)),
+        )
+        return inserted.rowcount == 1
 
     def next_queued_task(self) -> dict | None:
         row = self._execute(
@@ -1776,15 +2058,16 @@ class Database:
 
     def create_watch(self, *, instance_type: str, region: str,
                      filesystem: str | None, auto_launch: bool,
-                     created_by: str | None = None) -> str:
+                     created_by: str | None = None,
+                     provider: str = "lambda") -> str:
         watch_id = uuid.uuid4().hex[:12]
         self._execute(
             """INSERT INTO watches
                (id, created_at, instance_type, region, filesystem,
-                auto_launch, status, created_by)
-               VALUES (?, ?, ?, ?, ?, ?, 'watching', ?)""",
+                auto_launch, status, created_by, provider)
+               VALUES (?, ?, ?, ?, ?, ?, 'watching', ?, ?)""",
             (watch_id, utcnow(), instance_type, region, filesystem,
-             int(auto_launch), created_by),
+             int(auto_launch), created_by, provider),
         )
         return watch_id
 

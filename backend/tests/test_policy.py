@@ -217,7 +217,7 @@ def test_allowed_launch_passes_and_region_denies(restricted):
 def test_cluster_denied_before_any_row(restricted):
     resp = restricted.post("/clusters/launch", json={
         "instance_type": "gpu_8x_h100_sxm5", "region": "us-east-1",
-        "filesystem": "manifold-data", "node_count": 2})
+        "filesystem": "manifold-data", "node_count": 1})
     assert resp.status_code == 403
     assert restricted.get("/clusters").json()["clusters"] == []
 

@@ -146,6 +146,7 @@ async def _call(
     body: dict | None = None,
     params: dict | None = None,
     request_timeout: float | None = None,
+    text_response: bool = False,
 ) -> dict:
     """One guarded backend call + its audit entry. Backend rejections come
     back as {"error": <the backend's own message>} so the agent sees the
@@ -191,7 +192,10 @@ async def _call(
         # Fall back to the body text so the status-code branch below can
         # report something actionable.
         try:
-            payload = resp.json() if resp.content else {}
+            payload = ({"content": resp.text,
+                        "media_type": resp.headers.get("content-type", "")}
+                       if text_response else
+                       (resp.json() if resp.content else {}))
         except ValueError:
             payload = {"detail": (resp.text or "").strip()[:300]
                        or f"HTTP {resp.status_code} (non-JSON response)"}
@@ -762,7 +766,9 @@ async def list_templates(note: str = "") -> dict:
 
 @mcp.tool()
 async def run_job(template: str, parameters: dict, note: str = "",
-                  depends_on: list[str] | None = None) -> dict:
+                  depends_on: list[str] | None = None,
+                  code_revision: str = "",
+                  input_artifacts: list[dict] | None = None) -> dict:
     """Enqueue a job from a template. Parameters are validated against the
     template schema immediately. The job runs on the connected instance;
     poll get_job_status. Logs stream to get_job_logs.
@@ -775,11 +781,60 @@ async def run_job(template: str, parameters: dict, note: str = "",
     body: dict = {"template": template, "parameters": parameters}
     if depends_on:
         body["depends_on"] = depends_on
+    if code_revision:
+        body["code_revision"] = code_revision
+    if input_artifacts:
+        body["input_artifacts"] = input_artifacts
     return await _call(
         "run_job", "POST", "/tasks",
         note=note, args={"template": template, "parameters": parameters,
                          **({"depends_on": depends_on} if depends_on else {})},
         body=body,
+    )
+
+
+@mcp.tool()
+async def list_run_capsules(limit: int = 100, note: str = "") -> dict:
+    """List durable execution records, including capsules whose mutable job
+    history has been cleared. Each entry includes integrity, lineage, frozen
+    environment intent, terminal status, runtime, and known cost."""
+    return await _call(
+        "list_run_capsules", "GET", "/run-capsules", note=note,
+        args={"limit": limit}, params={"limit": limit},
+    )
+
+
+@mcp.tool()
+async def get_run_capsule(capsule_id: str, note: str = "") -> dict:
+    """Get a complete immutable run record: frozen template and normalized
+    parameters, hashes, inputs, environment, logs, outputs, cost, and lineage."""
+    return await _call(
+        "get_run_capsule", "GET", f"/run-capsules/{capsule_id}",
+        note=note, args={"capsule_id": capsule_id},
+    )
+
+
+@mcp.tool()
+async def replay_run_capsule(capsule_id: str, note: str = "") -> dict:
+    """Create a parent-linked job from a capsule's frozen workload. The old
+    dependency wait graph is not reattached; an unavailable pinned instance
+    is refused instead of silently moving the run."""
+    return await _call(
+        "replay_run_capsule", "POST",
+        f"/run-capsules/{capsule_id}/replay", note=note,
+        args={"capsule_id": capsule_id}, body={},
+    )
+
+
+@mcp.tool()
+async def export_run_capsule(capsule_id: str, format: str = "json",
+                             note: str = "") -> dict:
+    """Export a run capsule as portable JSON or human-readable Markdown."""
+    return await _call(
+        "export_run_capsule", "GET",
+        f"/run-capsules/{capsule_id}/export", note=note,
+        args={"capsule_id": capsule_id, "format": format},
+        params={"format": format}, text_response=True,
     )
 
 
@@ -1365,11 +1420,21 @@ async def launch_cluster(
     instance_type: str,
     region: str,
     filesystem: str,
-    node_count: int,
+    node_count: int = 1,
     name: str = "",
     note: str = "",
+    provider: str = "",
 ) -> dict:
-    """Launch an elastic multi-node GPU cluster (head + worker nodes)."""
+    """Launch one guarded GPU workspace. node_count must be 1.
+
+    The selected instance may itself contain several GPUs; serving and
+    training frameworks can use those GPUs inside that one machine. Manifold
+    does not currently connect separate instances into a distributed cluster.
+
+    `provider` is normally left empty so the account's default cloud
+    decides, exactly like launch_gpu; name one ("lambda", "gcp") only when
+    the instance_type/region came from that cloud's catalog.
+    """
     body = {
         "instance_type": instance_type,
         "region": region,
@@ -1377,24 +1442,26 @@ async def launch_cluster(
         "node_count": node_count,
         "name": name,
     }
+    if provider:
+        body["provider"] = provider
     return await _call("launch_cluster", "POST", "/clusters/launch", note=note, body=body)
 
 
 @mcp.tool()
 async def list_clusters(note: str = "") -> dict:
-    """List all active and historical multi-node GPU clusters."""
+    """List GPU workspaces, including historical multi-node records."""
     return await _call("list_clusters", "GET", "/clusters", note=note)
 
 
 @mcp.tool()
 async def get_cluster_details(cluster_id: str, note: str = "") -> dict:
-    """Get detailed state and node list for a multi-node GPU cluster."""
+    """Get the persisted nodes and live state of a GPU workspace."""
     return await _call("get_cluster_details", "GET", f"/clusters/{cluster_id}", note=note)
 
 
 @mcp.tool()
 async def terminate_cluster(cluster_id: str, force: bool = False, note: str = "") -> dict:
-    """Safely terminate a multi-node GPU cluster and all associated instances."""
+    """Safely terminate every instance recorded in a GPU workspace."""
     args = {"cluster_id": cluster_id, "force": force}
     return await _call("terminate_cluster", "POST", f"/clusters/{cluster_id}/terminate?force={str(force).lower()}", note=note, args=args)
 

@@ -300,6 +300,38 @@ class ManagedConnection:
         finally:
             sftp.exit()
 
+    async def sftp_write_private(self, remote_path: str, data: bytes) -> None:
+        """Write a small secret file readable by its owner only (0600).
+
+        The mode is set AT CREATE (SFTP open attrs) and again explicitly,
+        so there is no window in which the file exists world-readable under
+        a permissive umask. Any stale file at the path is removed first, and
+        the create is EXCLUSIVE ("xb" = O_CREAT|O_EXCL), so neither an
+        existing file's looser mode nor a symlink planted in /tmp between
+        the remove and the open is ever written through: the open fails
+        instead. Phase 114: the only caller is the job dispatcher's
+        secret_env injection; the bytes never touch a log.
+        """
+        if self.state != ConnectionState.CONNECTED or self._conn is None:
+            raise ConnectionError(
+                f"no SSH connection to {self.host} (state: {self.state.value})"
+            )
+        sftp = await self._conn.start_sftp_client()
+        try:
+            try:
+                await sftp.remove(remote_path)
+            except (FileNotFoundError, asyncssh.SFTPNoSuchFile):
+                pass
+            f = await sftp.open(remote_path, "xb",
+                                attrs=asyncssh.SFTPAttrs(permissions=0o600))
+            try:
+                await f.write(data)
+            finally:
+                await f.close()
+            await sftp.chmod(remote_path, 0o600)
+        finally:
+            sftp.exit()
+
     # 4 MiB, not 64 KiB. asyncssh issues parallel SFTP requests only for a
     # read LARGER than the negotiated block size (261120 against OpenSSH);
     # a 64 KiB read is one request-response round trip, so throughput was
@@ -561,7 +593,12 @@ class _MockSFTPFile:
         self._path = path
         self._mode = mode
         self._pos = 0
-        if "w" in mode:
+        if "x" in mode:
+            # O_EXCL parity: an existing path (file or planted link) fails.
+            if path in store:
+                raise FileExistsError(f"[mock sftp] already exists: {path}")
+            store[path] = b""
+        elif "w" in mode:
             store[path] = b""
         elif path not in store:
             raise FileNotFoundError(f"[mock sftp] no such file: {path}")
@@ -588,15 +625,32 @@ class _MockSFTPFile:
 class MockSFTP:
     """Duck-types the slice of asyncssh's SFTPClient that Manifold uses."""
 
-    def __init__(self, store: dict):
+    def __init__(self, store: dict, modes: dict | None = None):
         self.store = store
+        # Remote path -> permission bits, for files written with explicit
+        # attrs/chmod (the secret env-file must be provably 0600).
+        self.modes = modes if modes is not None else {}
         self.makedirs_calls: list[str] = []
 
     async def makedirs(self, path: str, exist_ok: bool = False) -> None:
         self.makedirs_calls.append(path)
 
-    async def open(self, path: str, mode: str) -> _MockSFTPFile:
+    async def open(self, path: str, mode: str, attrs=None) -> _MockSFTPFile:
+        perms = getattr(attrs, "permissions", None)
+        if perms is not None:
+            self.modes[path] = perms
         return _MockSFTPFile(self.store, path, mode)
+
+    async def chmod(self, path: str, mode: int) -> None:
+        if path not in self.store:
+            raise FileNotFoundError(f"[mock sftp] no such file: {path}")
+        self.modes[path] = mode
+
+    async def remove(self, path: str) -> None:
+        if path not in self.store:
+            raise FileNotFoundError(f"[mock sftp] no such file: {path}")
+        del self.store[path]
+        self.modes.pop(path, None)
 
     async def stat(self, path: str):
         if path not in self.store:
@@ -621,9 +675,10 @@ class MockSSHConnection:
         # In-memory remote filesystem shared by all SFTP sessions on this
         # connection: absolute remote path -> bytes.
         self.sftp_files: dict[str, bytes] = {}
+        self.sftp_modes: dict[str, int] = {}
 
     async def start_sftp_client(self) -> MockSFTP:
-        return MockSFTP(self.sftp_files)
+        return MockSFTP(self.sftp_files, self.sftp_modes)
 
     async def run(self, command: str):
         self.commands.append(command)
@@ -651,6 +706,14 @@ class MockSSHConnection:
                 stderr = ""
 
             return _DetachedResult()
+
+        if command.startswith("rm -f /tmp/manifold-secret-"):
+            # The dispatcher's secret env-file cleanup, made observable:
+            # tests assert the file is GONE, not merely that rm was sent.
+            import shlex as _shlex
+            for path in _shlex.split(command)[2:]:
+                self.sftp_files.pop(path, None)
+                self.sftp_modes.pop(path, None)
 
         class _Result:
             exit_status = 0
