@@ -8940,3 +8940,558 @@ settled run that is its entire log.
   watch and that `/instance-types` publishes GCP zones as
   `regions_with_capacity`.
 
+
+## 2026-12-10 — Phase 116: the universal model gateway
+
+The `/v1` proxy spoke one protocol (OpenAI Chat) to one server per request,
+opened and closed an SSH forward around every call, and rewrote every
+request's `model` to the base model id. Phase 116 makes it a gateway:
+Anthropic Messages, OpenAI Responses and Embeddings alongside Chat, over
+pooled tunnels, with LoRA adapters routable by name, a small reliability
+middleware, replica choice, and one telemetry row per request.
+
+Verified against real clients in mock mode (no spend): Claude Code 2.1 over
+`/v1/messages` and Codex CLI 0.160 over `/v1/responses` each completed a
+turn through the gateway. Reviewed in three adversarial rounds (seven
+areas, then the three the first round never reached, then three gaps a
+completeness pass named); about 60 findings were fixed, and the decisions
+below are written as the code stands after them. NOT verified on hardware: every engine-specific
+detail below (vLLM, SGLang and llama.cpp endpoints, metric names and
+flags) comes from reading the engines' source at their December 2026
+tags, not from a running server.
+
+### Module layout: six modules, and routes outside main.py
+
+**Decided:**
+- `gateway_middleware.py`: the canonical event layer, think splitting,
+  tool repair, the OpenAI re-encoder, the token estimator. Pure.
+- `gateway_anthropic.py`, `gateway_responses.py`: one protocol each, both
+  directions. Pure.
+- `gateway_balance.py`: `/metrics` parsing, affinity, replica choice. Pure.
+- `gateway_router.py`: resolution and aliases (pure functions), and the
+  `Gateway` class that does the I/O: readiness, load reads, failover,
+  telemetry, the Responses store, LoRA calls.
+- `gateway_api.py`: the `/v1` routes.
+- `loras.py`: the adapter name rule and path jail. Pure.
+
+**Alternatives:** one `gateway_middleware.py` holding all translation (the
+brief's layout); the routes in `main.py` like every other route.
+
+**Why:** each protocol translator is about 600 lines and shares only the
+canonical layer; one file would be 2,500 lines with three unrelated
+vocabularies. The routes share a streaming pipeline (prime, relay,
+keep-alive, normalise, encode, log) that nothing else in `main.py` uses,
+and `main.py` keeps the wiring plus the plain admin routes
+(`/gateway/metrics`, `/gateway/aliases`, the LoRA routes). `/v1` routes
+hold no rules: every rule is in the module they call.
+
+### One canonical form between protocols
+
+**Decided:** every upstream reply, streamed or whole, becomes the same
+event sequence (`StreamStart, ReasoningDelta, TextDelta, ToolCallEvent,
+Finish | StreamError`), and each protocol encodes from that. A
+non-streamed reply runs through the same state machines as a stream.
+
+**Why:** three protocols times two delivery modes is six translators if
+each is written directly, and the reliability middleware would have to be
+written six times with six chances to disagree. With one canonical form it
+is written once.
+
+**Tool calls are held until the turn ends and emitted whole.** Only a
+complete call can be validated or repaired, and a client must never be
+handed half an argument string that later turns out not to be JSON. Cost:
+a tool call's arguments arrive in one delta, not token by token. Text and
+reasoning still stream as they arrive.
+
+### TunnelPool lifecycle
+
+**Decided:** one SSH port forward and one `httpx.AsyncClient` per
+(instance, remote port), owned by the instance's `ManagedConnection`
+(`connection.tunnels`), opened on first use.
+
+- **A tunnel dies with its SSH session.** `ManagedConnection` gained
+  `on_disconnect(callback)`; the supervisor fires it in a `finally` around
+  `wait_closed()`, so a drop, a `redial()` and a `close()` all end every
+  tunnel on that session. The listening socket closes synchronously; the
+  HTTP client is closed on the event loop, and `close()` waits for that.
+- **Second line of defence:** each tunnel remembers the session it was
+  opened on, and one from an older session is never handed out, even if no
+  callback fired.
+- **A drop while a forward is being opened** would leave a listener the
+  end-of-session sweep never saw. The pool checks the session again after
+  the forward returns and closes the late listener.
+- **Timeouts:** connect 5 s (a loopback connect slower than that is a dead
+  forward), read 600 s (a model can think for minutes between tokens).
+- **`keepalive_expiry` 3 s.** Model servers (uvicorn) close an idle
+  keep-alive connection after 5 s. Expiring ours first means a request
+  never rides a socket the server already hung up on. There are no
+  automatic retries of a generation request.
+- **`trust_env=False`:** a proxy variable in the environment must never
+  capture loopback traffic to a tunnel.
+
+**Alternatives:** a pool on the Orchestrator keyed by (instance id, port);
+keeping the per-call forward.
+
+**Why on the connection:** the connection already IS the instance, and it
+is the only object that knows when the session ends. A pool elsewhere
+would have to be told, and "told" is how leaks happen.
+
+### Every chat stream yields whole SSE events
+
+**Decided:** `ModelClient.chat_stream`, `ExternalBrainClient.chat_stream`
+and the subagent engine's local stream each yield one complete SSE event
+per item, ending in a blank line (`model_client.sse_events`).
+
+**Before:** the instance client yielded lines (a blank line arrived as a
+bare `"\n"`), the brain client appended `\n\n` to every non-empty line,
+and the subagent engine dropped blank lines altogether, so a relay of it
+was not valid SSE.
+
+### `SubagentModelClient` is deleted
+
+It had zero callers in `app/` and `tests/`. It was also the only reason
+`model_client.py` imported `subagent_engine`, which is what forced the
+engine to import the client lazily.
+
+### Model resolution, and the LoRA fix
+
+**Decided:** `gateway_router.resolve`, in this order:
+1. an instance id (`<id>` or `<id>:<port>`);
+2. a name a server answers to, from its OWN `/v1/models` listing (base
+   models and adapters), or the model id Manifold registered it under;
+3. a configured alias;
+4. a `local:<endpoint>/<model>` ref;
+5. the only model there is.
+
+**The bug:** every request was rewritten to `endpoint["model_id"]`, so a
+LoRA adapter could not be reached at all: asking for `coder` ran the base
+model. Now a request that names an adapter sends the adapter's name
+upstream, in the engine's own spelling: vLLM routes on the bare name,
+SGLang on `<base>:<adapter>` (`loras.upstream_model_name`).
+
+**The served name comes from the server, not the registry.** The
+dispatcher's readiness probe already fetched `/v1/models`; it now keeps
+the full list (`served_ids`, and `(id, parent)` pairs). A server started
+with `served_model_name` answers to that name, and the gateway uses it.
+
+**The lenient fallback is narrower than it was.** Before: "one endpoint
+exists, so any name routes to it". Now: exactly one NAME is served across
+the whole fleet. One server with an adapter loaded is two names, so an
+unknown name there is a 404 listing both, never a guess. This is what lets
+Claude Code's `claude-sonnet-4-5` reach a single local model with no
+configuration; with more than one model, an alias says which.
+
+**A served name wins over an alias of the same name.** An alias cannot
+shadow a model that is really there.
+
+### Aliases, and paid APIs are explicit-only
+
+**Decided:** aliases are stored in the `preferences` table (key
+`gateway`), edited with `PUT /gateway/aliases` (admin, audited). An alias
+maps a name to an ordered list of targets; the first usable one answers
+and the rest are fallbacks.
+
+**A paid frontier API is never a silent fallback. Three separate locks:**
+1. An alias that lists an `api:` target must set `allow_paid: true`, or
+   the save is refused (422). Not ignored at request time: refused.
+2. `api:<name>` cannot be requested directly (403).
+3. At resolve time an `api:` target in an alias without `allow_paid` is
+   skipped with a reason, so a hand-edited database row cannot pay either.
+An unknown model name never falls through to an API.
+
+**A stored config that no longer validates is not served.** If an API
+brain was removed from config.yaml, its aliases read as "no aliases"
+until fixed. Aliases silently pointing somewhere else would be worse than
+none.
+
+**Why the database, not config.yaml:** the same reason as preferences
+(Phase 37): a UI and an API must not rewrite a commented YAML file.
+
+### Failover: only before the first byte, and only when the request provably did not run
+
+**Decided:** a request moves to the next replica (or alias target) in
+exactly two cases:
+1. the server answered 502/503/504/529 ("not now");
+2. the request provably never reached a server
+   (`ModelClientError.unreachable`).
+
+A deliberate answer (400, 404, 422) is final. A request that was SENT and
+then timed out or lost its connection is final too: it may have run, or be
+what killed the server, and replaying it on each replica in turn (or on a
+paid API at the end of an alias) would run it again. Once a replica has
+produced its first event, its stream is the stream; a later failure is
+reported to the client in its protocol and logged as an upstream failure.
+
+**What "never reached" means through an SSH tunnel:** the local end of a
+port forward always accepts, so a model server that is down looks exactly
+like one that died mid-request: `RemoteProtocolError`. The client tells
+them apart with two facts together: the connection closed within a second
+of the request going out, AND the instance, asked directly over SSH
+(`open_connection`), refuses the port. A connect error, or no SSH session
+at all, is unreachable on its own.
+
+**A replica that failed over is forgotten,** so the next request asks
+whether it is alive instead of trying it first again for the 30 seconds
+its old "ready" verdict would have lasted.
+
+**Why this strict:** the first version retried on any status-less error.
+A review round pointed out that a request which OOMs a server would then
+be replayed onto every other replica.
+
+### Fast failures are HTTP errors; slow starts still get headers
+
+**Decided:** before a streaming response starts, the gateway waits up to
+2 seconds for the first upstream event. A failure in that window is a real
+HTTP error in the client's protocol, and so is a refusal the server sends
+AS its first event (SGLang answers 200 and puts some refusals there).
+After the window the response starts (200, headers, and for Anthropic
+`message_start`) and any later failure is an in-stream error event.
+
+**Keep-alives go out whenever the CLIENT has been sent nothing for
+`gateway.ping_seconds`,** whether the model is silent or busy: `event:
+ping` for Anthropic, an SSE comment otherwise. The busy case matters
+because tool calls are held until complete, so a model writing a long one
+streams steadily to the gateway while the client sees nothing. Zero or
+less turns keep-alives off; a positive value is floored at one second.
+
+**Known limit:** Claude Code's event watchdog accepts pings in place of
+events for only about ten minutes. A single tool call that takes longer to
+generate than that is still aborted by the client.
+
+**Why both:** a model server refuses a prompt that does not fit
+immediately, and Claude Code must see that as a 400 reading "prompt is
+too long" to compact and continue. But a long prefill must not hold the
+headers back: Claude Code abandons a request with no response in 5 to 6
+minutes.
+
+### Anthropic Messages: translation fidelity
+
+- **`message_start` carries null token counts.** The prompt size is not
+  known until the model server reports usage at the END of its stream.
+  Anthropic's schema says `input_tokens` is a number there; sending 0
+  would be a value standing in for "unknown", which this project does not
+  do. The real counts arrive in `message_delta`, and both SDKs merge
+  them. Verified with a real Claude Code client, which reported the right
+  total.
+- **`input_tokens` excludes cache reads**, as Anthropic defines it:
+  OpenAI's `prompt_tokens` minus `cached_tokens`, with
+  `cache_read_input_tokens` set to the latter. `cache_creation_input_tokens`
+  is always null: local engines do not report it.
+- **`cache_control` is dropped.** A local server caches prefixes on its
+  own. What matters instead is that translation is deterministic and
+  append-only, so the prefix a server has cached stays byte-identical on
+  the next turn. There is a test for exactly that.
+- **Thinking blocks carry `signature: ""`.** There is nothing to sign.
+- **Mid-conversation `system` messages stay where they are.** Hoisting
+  one to the top would change the cached prefix before it.
+- **Server tools are dropped and named** (`X-Manifold-Dropped-Tools`),
+  never silently. Forcing a tool the model cannot be offered is a 400.
+- **PDF documents are a 400**, not a silent drop.
+- **`thinking.budget_tokens` is not enforced** (local engines have no
+  thinking budget); `enabled`/`disabled` map to
+  `chat_template_kwargs.enable_thinking`.
+- **A context overflow is reworded** to `prompt is too long: N tokens > M
+  maximum`, the phrase Claude Code matches on.
+- **`max_tokens` is cut to fit when the prompt itself fits.** Model
+  servers refuse a request whose prompt PLUS `max_tokens` exceeds the
+  context. Claude Code asks for 32,000 output tokens, so against a 32K
+  model every request was refused, and the refusal was then reworded to
+  "prompt is too long", which made Claude Code compact a conversation
+  that fit. When the server's refusal itself shows the prompt fits, the
+  gateway retries once with `max_tokens` set to the room left (minus 16),
+  and says so in `X-Manifold-Max-Tokens`. `max_tokens` is an upper bound
+  in every protocol, so asking for what fits is within the request. This
+  applies to all three chat protocols. A prompt that is too long on its
+  own is never retried.
+- **`output_config.format` (json_schema) becomes `response_format`,** and
+  `strict` on a tool is passed on. Both were silently ignored at first.
+- **`is_error` on a tool_result is put into words** ("Error: ..."),
+  because a chat tool message has no error flag and the model otherwise
+  cannot tell the call failed. `tool_reference` blocks (Claude Code's
+  tool search) are rendered as text, not refused.
+- **A tool call whose arguments are not a JSON object is an error**
+  (Anthropic's `input` must be an object). An invented `{}` could run a
+  tool with the wrong input.
+- **`count_tokens`** uses the model server's tokenizer when it has a way
+  to count (vLLM and SGLang `/tokenize`, llama.cpp's
+  `/v1/chat/completions/input_tokens`), else a deterministic estimate
+  (3.5 UTF-8 bytes per token plus 4 per message). The
+  `X-Manifold-Token-Count` header says which. llama.cpp answers
+  `/tokenize` with an empty list for a chat body; that is never read as a
+  count of zero.
+
+### OpenAI Responses: translation fidelity
+
+- **Events:** `response.created`, `response.in_progress`, then per item
+  `output_item.added`, its deltas (`output_text.delta`,
+  `reasoning_text.delta`, `function_call_arguments.delta`),
+  `output_item.done` with the COMPLETE item, then `response.completed`,
+  `response.incomplete` (truncation) or `response.failed`. Codex acts on
+  `output_item.done`, not on deltas, so every done item is whole.
+- **A mid-stream failure is `response.failed`,** never the `error` event:
+  Codex ignores an `error` event with an unknown code and waits for the
+  stream to time out. A context overflow carries the code
+  `context_length_exceeded`, which Codex does not retry.
+- **`usage` is present only when the server reported both sides,** and
+  its detail objects only when the server reported them. Codex requires
+  integers when `usage` is present, so "absent" is the truthful form.
+- **`previous_response_id`** is served from a SQLite table
+  (`gateway_responses`): the conversation as chat messages, without the
+  system message. Kept `gateway.response_ttl_hours` (24), readable only by
+  the principal that created it; another principal's id is the same 404
+  as an unknown one. `instructions` are not inherited, as OpenAI defines.
+  `store: false` keeps nothing, and a conversation over
+  `gateway.response_max_bytes` is not kept; in both cases the Response's
+  own `store` field says false, decided before the response starts.
+- **Built-in tools** (`web_search`, `local_shell`, custom grammars) are
+  dropped and named; an input item the gateway cannot represent is a 400.
+- **`namespace` tools are flattened, not dropped.** Codex sends each MCP
+  server's tools (and newer builds every function tool) as a namespace
+  entry holding function tools. Those are client-run tools like any
+  other: their members are offered to the model, and a call to one comes
+  back carrying its `namespace`. Dropping them, as the first version did,
+  silently removed every MCP tool.
+- **System and developer messages sent in `input` are part of the stored
+  conversation** and survive `previous_response_id`; `instructions` do
+  not. The ones that open a conversation are merged with the instructions
+  into one leading system message (several chat templates accept a system
+  message only in first position); one that arrives in a later turn stays
+  at that turn, so the prefix the server has cached is not disturbed.
+- **The store is bounded three ways:** one conversation
+  (`response_max_bytes`, with a quarter kept free for the reply so `store:
+  true` stays true), age (`response_ttl_hours`; 0 keeps nothing and says
+  `store: false`), and the whole table (`response_store_max_bytes`,
+  oldest evicted first, only as many as needed). Each row carries its
+  size, so the total is a sum of integers and never a read of every
+  conversation.
+- **Keep-alives are SSE comments.** openai-python raises on an event with
+  no JSON data.
+
+### Tool repair: the safety boundary
+
+**Decided:** the middleware repairs SYNTAX and nothing else.
+
+It will:
+- unwrap arguments in a markdown code fence;
+- remove trailing commas;
+- decode arguments double-encoded as a JSON string;
+- read an empty argument string as `{}`, for a tool with no required
+  fields;
+- turn a `<tool_call>{...}</tool_call>` left in the text into a call, but
+  only when ALL of these hold: it is complete, names a tool the request
+  declared, has object arguments, carries every required field, starts its
+  own line, is outside any fenced code block, and nothing but whitespace
+  or further calls follows it to the end of the reply.
+
+It will not:
+- call a tool that was not declared;
+- fill in a missing required field;
+- guess at arguments that do not parse (Chat and Responses pass the
+  model's string through; Anthropic reports an error);
+- accept `NaN` or `Infinity` as JSON (Python's parser does; nothing
+  downstream can read them back);
+- hand out a call the model did not finish: one cut off by the token
+  limit is dropped (the reply ends as truncated), and when the stream is
+  cut, no held call is handed out at all;
+- touch text that does not begin with `<think>` (a `<think>` mentioned
+  mid-answer is content).
+
+**Why the position rules for leaked calls:** the first version recovered
+a `<tool_call>` block found anywhere. A review round showed the result: a
+model explaining "I would emit ```<tool_call>{"name": "bash", ...
+"rm -rf ~/project"}</tool_call>``` but I will NOT run that" had the
+command handed to the client as a live call. A model that calls a tool
+stops talking; one that is quoting keeps going, or is inside a code
+block. Because the last rule can only be judged at the end of the reply,
+recovered calls are emitted then, like every other call.
+
+Every repair is counted (`tool_repairs_count`). `X-Manifold-Raw: 1` turns
+the middleware off, and it is off on its own for `n > 1` and `logprobs`
+(rewritten text would leave logprobs describing tokens that are gone).
+
+**Why this boundary:** a repaired call runs a tool on someone's machine.
+A wrong repair is worse than a failed call, because a failed call is
+visible and a wrong one is not.
+
+### Replica choice: affinity first, shed only on evidence
+
+**Decided:** rendezvous hashing of a session key picks a "home" replica.
+The key is the client's own cache key when it sent one (Responses
+`prompt_cache_key`, Anthropic `metadata.user_id`), else a hash of the
+system prompt, tool names and first user message. A session leaves home
+only when home's own `/metrics` say it is saturated (`shed_waiting`
+requests waiting, or KV usage at `shed_kv_usage`) AND another replica is
+KNOWN to be in better shape.
+
+**Unknown is not idle.** A replica whose `/metrics` could not be read
+(error, timeout, an engine without the page) is never a spill target, and
+an unreadable home is never shed from. A spill target must also report the
+very gauge home was shed for: a replica that reports a queue length but no
+KV usage says nothing about whether its cache is emptier.
+
+**Reading load never holds a request up twice.** Reads are cached
+`metrics_ttl_seconds` (5 s), failures included; a page slower than
+`metrics_timeout_seconds` counts as unread. Only a replica never read
+before is waited for. An older reading is refreshed in the background, one
+read at a time per replica, and a reading more than three TTLs old counts
+as unknown. So a replica whose `/metrics` hangs costs the first request a
+moment and nobody after it. `GET /gateway/metrics` reports each reading
+with its age, and forgets replicas that are gone.
+
+**Why affinity at all:** a model server reuses the KV cache of a prefix it
+has already seen. Round-robin would send every turn of an agent session to
+a replica that has to recompute the whole history.
+
+**Why rendezvous hashing:** adding or losing a replica moves only the
+sessions that lived on it.
+
+**Metric names read:** vLLM `vllm:num_requests_running/waiting`,
+`vllm:kv_cache_usage_perc` (a 0-1 fraction despite the name; older
+`gpu_cache_usage_perc` also accepted); SGLang `sglang:num_running_reqs`,
+`num_queue_reqs`, `token_usage`; llama.cpp `llamacpp:requests_processing`,
+`requests_deferred` (current builds export no KV gauge, so KV usage is
+unknown there). A usage value outside 0-1 is dropped, not rescaled.
+
+### Telemetry: one row per request, null for unmeasured
+
+**Decided:** `proxy_requests` gets one row per gateway request, written
+once in a `finally`. `GET /gateway/metrics` returns the rows, a summary
+and the cached replica loads.
+
+- `ttft_ms` exists only for streamed requests.
+- `tokens_per_sec` = completion tokens / (total - ttft), and only when all
+  three were measured. A non-streamed request has none: its total time
+  includes queueing and prompt processing, and dividing by it would
+  understate speed by an unknown amount.
+- Token counts are null when the server reported no usage;
+  `cached_tokens` is null unless the server reported the detail (vLLM
+  needs `--enable-prompt-tokens-details`, SGLang `--enable-cache-report`).
+- `tool_calls_count` of 0 is a measurement (a reply with no calls); null
+  means no reply was produced.
+- The summary's averages are SQL `AVG`, which skips NULLs and is NULL
+  over none, with a `*_measured` count beside each.
+- The upstream is always asked for a usage chunk
+  (`stream_options.include_usage`); the chunk is forwarded only to a
+  client that asked.
+- A telemetry write that fails never fails the request.
+- **A failure is recorded as `error_code` plus a sentence of the
+  gateway's own.** A model server's own error text is returned to the
+  client that sent the request and is NOT stored: validation errors quote
+  the request back, and this log outlives the request and is read by
+  other people. Viewers see `error_code` only; the sentence is absent for
+  them, not blanked.
+- `requested_model` is cut at 256 characters, and `model` must be a
+  string.
+- `protocol` and `since` filter the rows AND the summary, so both halves
+  of one response describe the same requests. `since` is parsed as a
+  time and compared in UTC.
+
+**Per-request audit rows are gone.** The proxy wrote one `openai_proxy`
+audit row per request; an agent loop makes thousands. The request log
+carries the principal now. The audit log keeps actions: alias changes and
+LoRA loads, including refused ones.
+
+**Callers through the proxy key are attributed as `proxy_key`,** minted
+principals by name, an open backend as `anonymous`.
+
+### Runtime LoRA loading
+
+**Decided:** `POST /instances/{id}/loras/load` and `/unload` (operator).
+
+- **Name:** `^[a-zA-Z0-9._-]{1,64}$`.
+- **Path jail:** the path must be absolute and, after normalising, strictly
+  inside `/data/outputs/` or `/data/models/` as the serving container sees
+  them. A path containing `..` is refused even when it would normalise
+  back inside; so are the roots themselves, control characters, and
+  anything that is not a path (an HF repo id, a URL). Checked before
+  anything is sent, and a refusal is audited.
+- **Engine by template:** `vllm-serve` uses `POST /v1/load_lora_adapter`
+  (200 with a plain-text body on success), `sglang-serve` uses
+  `POST /load_lora_adapter` and checks the body's `success`.
+  `llamacpp-serve` is a 409: llama.cpp cannot load a new adapter while
+  running. A registered endpoint (engine unknown) tries vLLM, then SGLang
+  on a 404.
+- **After any call that reached the server the readiness entry is
+  dropped,** success or not (a load that timed out here can still finish
+  there), so the server's new model list is read on the very next request
+  and the adapter is routable (or gone) at once, not after the 30 s
+  readiness TTL.
+- **A name that already means something is refused (409).** A LoRA name
+  becomes a model name the gateway routes by. It may not be an instance
+  id (rule 1 would send requests for it to that instance's base model and
+  the adapter could never be reached), a name another server answers to
+  or is registered under (requests would be split between two different
+  models), or an alias (an operator loading an adapter must not take over
+  a name an admin pointed elsewhere).
+- **A server's own 404 is not "no such route".** On a server whose engine
+  is unknown the client tries vLLM's route, then SGLang's. A 404 in the
+  server's error envelope (vLLM: no adapter at that path) is the answer;
+  only the web framework's bare 404 means "try the other dialect". The
+  engine is read from the server's own model list (`owned_by`) when the
+  template cannot say.
+
+**SGLang's admin key is a constant, and that is deliberate.** SGLang 1.0
+serves its LoRA endpoints only to a caller holding the server's admin
+key, and refuses them when started without one. `sglang-serve` starts the
+server with `--admin-api-key manifold-loopback` when `enable_lora` is set,
+and the client sends it. It is not a secret and is not treated as one: the
+server listens on the instance's loopback only, and the one path to it is
+the managed SSH connection, which is the actual access control.
+
+**`subagent_engine.ensure_adapter_loaded` was wrong in three ways:** it
+posted to a path no engine serves (`/v1/lora/adapters/load`), sent the
+adapter's NAME as its path, and only ran for local endpoints. It now asks
+the server what it serves first, loads only with a real path that passes
+the same jail, works over the managed SSH forward, and speaks either
+engine's dialect.
+
+### The mock model server is faithful
+
+**Decided:** `MockModelClient` answers `/v1/models` with the model the app
+says is served on that port (and any adapter loaded since), ends streams
+with a finish chunk, honours `stream_options.include_usage`, and counts
+its usage (in words) instead of reporting `prompt_tokens: 0`. Tests script
+it with `queue_reply` and `queue_error`.
+
+**Why:** the gateway routes by what the server says it serves. A mock
+that answers to a fixed name regardless of what was deployed would make
+every routing test pass for the wrong reason.
+
+**One shared mock, one view per instance.** The app hands every instance
+the same mock object. Each instance gets a scoped view of it that lists
+only what that instance serves and keeps its own loaded adapters;
+otherwise two instances serving different models would both list both,
+and the gateway would balance requests for one model onto the other. A
+tool result is answered with text, not with the same tool call again, so
+an agent pointed at mock mode can finish a turn.
+
+### Smaller decisions from the review rounds
+
+- **Only LF ends a stream line.** httpx's `aiter_lines()` also breaks at
+  U+2028, U+2029 and U+0085, which are legal inside a JSON string and
+  which model servers write raw. A chunk carrying one was cut in two and
+  silently lost (text, or a fragment of a tool call's arguments). Every
+  streaming client now splits bytes at LF itself (`sse_lines`).
+- **A request that is not valid Unicode is a 400** before anything else
+  (a lone surrogate: a string cut mid-character). No model server could
+  be sent it.
+- **A readiness probe never holds up requests for other models.** Probes
+  run as their own tasks; a request waits `readiness_wait_seconds` (2 s)
+  at most and otherwise goes on with what was last known. A server whose
+  model list is unknown also blocks the lenient rule on a multi-server
+  fleet: "cannot tell yet" (503) is the truthful answer, not "the only
+  model" and not "no such model".
+- **A stored alias that stops validating is refused, not forgotten.** It
+  is listed under `invalid` with the reason, and a request for its name
+  is a 503, never answered by whatever model happens to be running. The
+  other aliases keep working.
+- **In mock mode `/v1` is as open as every other route.** The API token
+  outlives a real-mode start, and a demo that demands it on `/v1` only
+  helps nobody. A proxy key, set on purpose, is still enforced.
+- **A pooled tunnel keeps a loopback port open for the SSH session,**
+  where the old per-call forward opened one only during a call. It is
+  loopback on the user's own machine, the same exposure a local model
+  server has; it is noted here because the model server behind it has no
+  auth of its own.
+- **`on_disconnect` fires exactly once per session,** and never when
+  there was no session to end.

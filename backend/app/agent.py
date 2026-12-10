@@ -36,6 +36,7 @@ from .db import Database, utcnow
 from .dispatcher import ParameterError, coerce_parameters
 from .lambda_api import LambdaAPIError
 from .model_client import ModelClientError
+from .gateway_middleware import sse_data
 from .orchestrator import LaunchRejected, Orchestrator, TerminationBlocked
 from .preferences import GATEABLE_ACTIONS
 from .run_capsules import manual_job_snapshot
@@ -467,13 +468,17 @@ class Autopilot:
             "temperature": 0.0,   # agent turns want determinism, not flair
         }
         parts: list[str] = []
-        async for line in client.chat_stream(port, payload):
-            line = line.strip()
-            if not line.startswith("data: ") or line == "data: [DONE]":
+        async for event in client.chat_stream(port, payload):
+            # One whole SSE event per item; its data may follow an
+            # `event:` or comment line.
+            data = sse_data(event)
+            if data is None or data.strip() == "[DONE]":
                 continue
             try:
-                chunk = json.loads(line[len("data: "):])
+                chunk = json.loads(data)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(chunk, dict):
                 continue
             if chunk.get("error"):
                 raise ModelClientError(str(chunk["error"]))

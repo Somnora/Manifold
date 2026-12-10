@@ -360,6 +360,39 @@ storage:
   # the estimate off rather than trust a number nobody vouched for.
   rate_usd_per_gb_month: 0.20
 
+gateway:
+  # The /v1 gateway (docs/openai-proxy.md): one address that speaks OpenAI
+  # Chat, Anthropic Messages, OpenAI Responses and Embeddings to the models
+  # you are serving. Model aliases are NOT here: they are edited at runtime
+  # (PUT /gateway/aliases) and live in the database.
+  #
+  # Replica choice, when two or more servers answer to the same model name:
+  # a session stays on one replica (its prompt prefix is cached there) until
+  # that replica's own /metrics say it is saturated. Each /metrics read is
+  # trusted for metrics_ttl_seconds; a page slower than
+  # metrics_timeout_seconds counts as unread, and an unread replica is
+  # never assumed idle.
+  metrics_ttl_seconds: 5
+  metrics_timeout_seconds: 1.5
+  # Saturated = this many requests waiting, or the KV cache this full (0-1).
+  shed_waiting: 2
+  shed_kv_usage: 0.90
+  # POST /v1/responses: how long a conversation is kept for
+  # previous_response_id, and the largest conversation kept at all (bytes).
+  response_ttl_hours: 24
+  response_max_bytes: 2000000
+  # The most the whole store may hold (bytes); the oldest go first.
+  response_store_max_bytes: 200000000
+  # Seconds a stream may send the client nothing before it gets a
+  # keep-alive (a model writing a long tool call is silent to the client).
+  ping_seconds: 10
+  # How long a request waits for a model server's readiness probe before
+  # going on with what was last known. Keeps one hung server from slowing
+  # requests for every other model.
+  readiness_wait_seconds: 2
+  # Rows kept in the per-request log behind GET /gateway/metrics.
+  request_log_keep: 20000
+
 telemetry:
   # Sampling cadence for the per-instance GPU rows (see backend docs), and
   # how long those rows are kept. 30 days and not shorter: the max-lifetime

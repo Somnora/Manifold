@@ -431,6 +431,56 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_instance
 -- as samples accumulate.
 CREATE INDEX IF NOT EXISTS idx_telemetry_instance_at
     ON telemetry_samples(instance_id, at);
+
+-- One row per request through the /v1 gateway (Phase 116). Every column
+-- except the identity ones is NULL when the value was not measured: a
+-- non-streamed request has no ttft_ms, a server that reported no usage
+-- has no token counts, and tokens_per_sec exists only when it could be
+-- computed from measurements. NULL is never written as 0.
+CREATE TABLE IF NOT EXISTS proxy_requests (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id          TEXT NOT NULL,
+    protocol            TEXT NOT NULL,      -- openai_chat | anthropic_messages
+                                            -- | openai_responses | embeddings
+    requested_model     TEXT NOT NULL,      -- what the client asked for
+    resolved_model      TEXT,               -- what answered (NULL: not routed)
+    instance_id         TEXT,               -- NULL for a local/API target
+    principal           TEXT NOT NULL,
+    status_code         INTEGER,
+    prompt_tokens       INTEGER,
+    cached_tokens       INTEGER,
+    completion_tokens   INTEGER,
+    ttft_ms             INTEGER,            -- streams only
+    total_ms            INTEGER,
+    tokens_per_sec      REAL,
+    tool_calls_count    INTEGER,
+    tool_repairs_count  INTEGER,
+    stream              INTEGER NOT NULL DEFAULT 0,
+    error               TEXT,               -- the gateway's own sentence;
+                                            -- never a model server's text
+    error_code          TEXT,               -- machine-readable, always safe
+    created_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_proxy_requests_created
+    ON proxy_requests(created_at);
+
+-- Conversations behind POST /v1/responses' previous_response_id (Phase
+-- 116): the chat messages up to and including one response. Short-lived
+-- (expires_at) and readable only by the principal that created it.
+CREATE TABLE IF NOT EXISTS gateway_responses (
+    response_id TEXT PRIMARY KEY,
+    principal   TEXT NOT NULL,
+    model       TEXT NOT NULL,
+    messages    TEXT NOT NULL,              -- JSON list of chat messages
+    size_bytes  INTEGER NOT NULL DEFAULT 0, -- LENGTH(messages), kept beside
+                                            -- it so the store's total is a
+                                            -- sum of integers, not a read
+                                            -- of every conversation
+    created_at  TEXT NOT NULL,
+    expires_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gateway_responses_expires
+    ON gateway_responses(expires_at);
 """
 
 
@@ -2188,6 +2238,180 @@ class Database:
     def clear_notifications(self) -> int:
         cur = self._execute("DELETE FROM notifications")
         return cur.rowcount
+
+    # -- /v1 gateway (Phase 116) ----------------------------------------------------
+
+    PROXY_REQUEST_COLUMNS = (
+        "request_id", "protocol", "requested_model", "resolved_model",
+        "instance_id", "principal", "status_code", "prompt_tokens",
+        "cached_tokens", "completion_tokens", "ttft_ms", "total_ms",
+        "tokens_per_sec", "tool_calls_count", "tool_repairs_count",
+        "stream", "error", "error_code", "created_at",
+    )
+
+    def record_proxy_request(self, row: dict, *, keep: int | None = None) -> None:
+        """One gateway request. Values that were not measured arrive as
+        None and are stored as NULL. `keep` bounds the table: rows older
+        than the newest `keep` are dropped."""
+        columns = self.PROXY_REQUEST_COLUMNS
+        values = [row.get(c) for c in columns]
+        values[columns.index("stream")] = 1 if row.get("stream") else 0
+        self._execute(
+            f"INSERT INTO proxy_requests ({', '.join(columns)}) "
+            f"VALUES ({', '.join('?' for _ in columns)})", tuple(values))
+        if keep and keep > 0:
+            self._execute(
+                "DELETE FROM proxy_requests WHERE id <= "
+                "(SELECT MAX(id) FROM proxy_requests) - ?", (keep,))
+
+    @staticmethod
+    def _proxy_request_row(row) -> dict:
+        out = dict(row)
+        out.pop("id", None)
+        out["stream"] = bool(out["stream"])
+        return out
+
+    def list_proxy_requests(self, *, limit: int = 100,
+                            protocol: str | None = None,
+                            since: str | None = None) -> list[dict]:
+        """Newest first. NULL columns come back as None, untouched."""
+        limit = max(1, min(int(limit), 500))
+        clauses, params = [], []
+        if protocol:
+            clauses.append("protocol = ?")
+            params.append(protocol)
+        if since:
+            clauses.append("created_at >= ?")
+            params.append(since)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = self._execute(
+            f"SELECT * FROM proxy_requests {where} ORDER BY id DESC LIMIT ?",
+            (*params, limit)).fetchall()
+        return [self._proxy_request_row(r) for r in rows]
+
+    def proxy_request_summary(self, *, since: str | None = None,
+                              protocol: str | None = None) -> list[dict]:
+        """Per (protocol, resolved model): how many requests, how many
+        failed, and the token totals and averages over the rows that HAVE
+        the measurement. SQL's SUM and AVG skip NULLs and return NULL when
+        every row is NULL, which is exactly the rule here: an average over
+        nothing is unknown, not zero. `*_measured` says how many rows each
+        figure rests on."""
+        clauses, params = [], []
+        if since:
+            # created_at is always written as UTC "+00:00" ISO text, so a
+            # `since` normalised the same way compares correctly as text.
+            clauses.append("created_at >= ?")
+            params.append(since)
+        if protocol:
+            clauses.append("protocol = ?")
+            params.append(protocol)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        params = tuple(params)
+        rows = self._execute(
+            f"""SELECT protocol, resolved_model,
+                       COUNT(*) AS requests,
+                       SUM(CASE WHEN status_code >= 400 OR error IS NOT NULL
+                                THEN 1 ELSE 0 END) AS failed,
+                       SUM(prompt_tokens) AS prompt_tokens,
+                       SUM(cached_tokens) AS cached_tokens,
+                       SUM(completion_tokens) AS completion_tokens,
+                       COUNT(prompt_tokens) AS usage_measured,
+                       COUNT(cached_tokens) AS cache_measured,
+                       AVG(ttft_ms) AS avg_ttft_ms,
+                       COUNT(ttft_ms) AS ttft_measured,
+                       AVG(tokens_per_sec) AS avg_tokens_per_sec,
+                       COUNT(tokens_per_sec) AS speed_measured,
+                       SUM(tool_calls_count) AS tool_calls,
+                       SUM(tool_repairs_count) AS tool_repairs
+                  FROM proxy_requests {where}
+                 GROUP BY protocol, resolved_model
+                 ORDER BY requests DESC, protocol, resolved_model""",
+            params).fetchall()
+        out = []
+        for r in rows:
+            item = dict(r)
+            for key in ("avg_ttft_ms", "avg_tokens_per_sec"):
+                if item[key] is not None:
+                    item[key] = round(item[key], 2)
+            out.append(item)
+        return out
+
+    def put_gateway_response(self, response_id: str, *, principal: str,
+                             model: str, messages: list[dict],
+                             created_at: str, expires_at: str,
+                             max_total_bytes: int | None = None) -> None:
+        """Keep one /v1/responses conversation. Expired ones are swept on
+        every write, and when the store is over max_total_bytes the oldest
+        go until it fits: an agent loop that replays its history stores a
+        full copy per turn, and this table must not eat the disk."""
+        self._execute("DELETE FROM gateway_responses WHERE expires_at <= ?",
+                      (created_at,))
+        self._put_gateway_response(response_id, principal, model, messages,
+                                   created_at, expires_at)
+        if max_total_bytes and max_total_bytes > 0:
+            # size_bytes is summed, never the conversations themselves: a
+            # 200 MB store must not be read through on every write.
+            total = self._execute(
+                "SELECT COALESCE(SUM(size_bytes), 0) AS n "
+                "FROM gateway_responses").fetchone()["n"]
+            if total > max_total_bytes:
+                oldest = self._execute(
+                    """SELECT response_id, size_bytes FROM gateway_responses
+                        WHERE response_id != ?
+                        ORDER BY created_at ASC, response_id ASC LIMIT 512""",
+                    (response_id,)).fetchall()
+                doomed = []
+                for row in oldest:       # only as many as it takes
+                    if total <= max_total_bytes:
+                        break
+                    doomed.append(row["response_id"])
+                    total -= row["size_bytes"]
+                for start in range(0, len(doomed), 100):
+                    batch = doomed[start:start + 100]
+                    self._execute(
+                        "DELETE FROM gateway_responses WHERE response_id IN "
+                        f"({', '.join('?' for _ in batch)})", tuple(batch))
+
+    def _put_gateway_response(self, response_id: str, principal: str,
+                              model: str, messages: list[dict],
+                              created_at: str, expires_at: str) -> None:
+        # ASCII-escaped JSON: any text survives it (a lone surrogate
+        # cannot be written to SQLite as UTF-8), and its length in
+        # characters is its size in bytes.
+        text = json.dumps(messages)
+        self._execute(
+            """INSERT INTO gateway_responses
+                   (response_id, principal, model, messages, size_bytes,
+                    created_at, expires_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(response_id) DO UPDATE SET
+                   principal = excluded.principal, model = excluded.model,
+                   messages = excluded.messages,
+                   size_bytes = excluded.size_bytes,
+                   created_at = excluded.created_at,
+                   expires_at = excluded.expires_at""",
+            (response_id, principal, model, text, len(text),
+             created_at, expires_at))
+
+    def get_gateway_response(self, response_id: str, *,
+                             now: str) -> dict | None:
+        """A stored conversation that has not expired, else None."""
+        row = self._execute(
+            "SELECT * FROM gateway_responses WHERE response_id = ? "
+            "AND expires_at > ?", (response_id, now)).fetchone()
+        if row is None:
+            return None
+        try:
+            messages = json.loads(row["messages"])
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(messages, list):
+            return None
+        return {"response_id": row["response_id"],
+                "principal": row["principal"], "model": row["model"],
+                "messages": messages, "created_at": row["created_at"],
+                "expires_at": row["expires_at"]}
 
     # -- preferences (Phase 37) -----------------------------------------------------
 

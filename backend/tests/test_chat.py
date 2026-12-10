@@ -89,8 +89,11 @@ def test_chat_streams_sse_and_audits(tmp_path, mock_client, mock_storage,
         # SSE chunks assemble into the mock's reply, terminated by [DONE].
         chunks = [json.loads(l[len("data: "):]) for l in body.splitlines()
                   if l.startswith("data: ") and "[DONE]" not in l]
-        text = "".join(c["choices"][0]["delta"]["content"] for c in chunks)
+        text = "".join(c["choices"][0]["delta"].get("content", "")
+                       for c in chunks)
         assert text == "Mock reply to: ping"
+        # Like a real server, the stream ends with a finish chunk.
+        assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
         assert "data: [DONE]" in body
 
         # The relay passed model + knobs through to the endpoint.

@@ -65,15 +65,21 @@ from .auth import (
     TokenAuthMiddleware,
     current_principal,
     current_role,
+    role_allows,
     ensure_api_token,
     hash_token,
-    role_allows,
-    token_matches,
     valid_principal_name,
 )
 from . import localmodels
 from . import volumes
 from .dispatcher import Dispatcher, ParameterError, coerce_parameters
+from .gateway_api import register_gateway_routes
+from .gateway_router import (
+    PROTOCOLS as GATEWAY_PROTOCOLS,
+    AliasConfigError,
+    Gateway,
+    RouteError,
+)
 from .model_client import MockModelClient, ModelClientError
 from .notifications import NotificationCenter, os_notify
 from .orchestrator import (
@@ -621,6 +627,16 @@ class ModelInstallRequest(BaseModel):
     overwrite: bool = False
 
 
+class LoraRequest(BaseModel):
+    """Load or unload a LoRA adapter on a running model server (Phase 116).
+    lora_path is a path ON THE INSTANCE, inside /data/outputs/ or
+    /data/models/; unload needs only the name. port picks the server when
+    the instance runs more than one."""
+    lora_name: str
+    lora_path: str | None = None
+    port: int | None = None
+
+
 class AgentContextUpdateRequest(BaseModel):
     workspace_environment: dict | None = None
     active_gpu_connections: dict | None = None
@@ -870,6 +886,31 @@ def create_app(
             settings.gcp.project_id, settings.gcp.default_zone,
             settings.gcp.credentials_file,
             public_key_fn=_local_public_key))
+    # A mock model server answers to the model the app says is served on
+    # that port, the way a real one answers to the name it was started
+    # with (Phase 116: the gateway routes by the server's own listing).
+    _bare_model_client_factory = model_client_factory
+
+    def _served_on(instance_id: str, port: int) -> list[str]:
+        return [ep.model_id for ep in serving.list_serving_endpoints(
+                    templates, db, connections=orchestrator.connections)
+                if ep.instance_id == instance_id and ep.port == port]
+
+    if _bare_model_client_factory is not None:
+        def model_client_factory(conn):   # noqa: F811
+            client = _bare_model_client_factory(conn)
+            if not isinstance(client, MockModelClient):
+                return client
+
+            def instance_of() -> str:
+                return next((iid for iid, c
+                             in orchestrator.connections.items()
+                             if c is conn), "")
+
+            # One shared mock, seen as THIS instance's server: it lists
+            # what this instance serves, not everything on that port.
+            return client.scoped(instance_of, _served_on)
+
     orchestrator = Orchestrator(
         settings, providers, db,
         connect_fn=connect_fn, sidecar_factory=sidecar_factory,
@@ -2681,197 +2722,159 @@ def create_app(
         except ModelClientError as exc:
             yield f'data: {{"error": {_json.dumps(str(exc))}}}\n\n'
 
-    # -- OpenAI-compatible proxy (/v1) ---------------------------------------------
-    # Point any OpenAI client at http://localhost:8000/v1 and it talks to a
-    # model served on one of your instances (vllm-serve). Routes by the
-    # request's `model`; the completion rides the managed SSH connection.
-    # Adds NO new listener on the instance and launches nothing — it only
-    # reaches models already running, whose launch already cleared the
-    # budget/concurrency guards.
+    # -- the /v1 gateway (Phase 116) -----------------------------------------------
+    # Point an OpenAI, Anthropic (Claude Code) or Responses (Codex) client
+    # at http://localhost:8000/v1 and it talks to a model served on one of
+    # your instances, or to a local engine. Requests ride the managed SSH
+    # connection's pooled tunnels. The gateway adds NO listener on any
+    # instance and launches nothing: it only reaches models already
+    # running, whose launch already cleared the budget/concurrency guards.
+    # Routing, replica choice, failover and telemetry: gateway_router.py.
+    # The protocol routes themselves: gateway_api.py.
 
-    def _openai_error(status: int, message: str, code: str,
-                      kind: str = "invalid_request_error"):
-        from fastapi.responses import JSONResponse
-        return JSONResponse(
-            status_code=status,
-            content={"error": {"message": message, "type": kind, "code": code}},
-        )
+    async def _gateway_readiness(instance_id: str, task_id: str, port: int):
+        view = await dispatcher.model_ready(instance_id, task_id, port)
+        return {**view, "served": dispatcher.served_models(task_id),
+                "engine": dispatcher.served_engine(task_id)}
 
-    def _proxy_auth_error(request: Request, needed_role: str):
-        """None when the request may proceed, else the OpenAI-shaped
-        error response.
+    gateway = Gateway(
+        list_endpoints=lambda: serving.list_serving_endpoints(
+            templates, db, connections=orchestrator.connections),
+        readiness=_gateway_readiness,
+        model_client_for=orchestrator.model_client_for,
+        db=db, brains=brains,
+        api_names=tuple(b.name for b in settings.hub.api_brains),
+        tunables=settings.gateway,
+        touch_activity=dispatcher.touch_activity,
+        invalidate_readiness=dispatcher.invalidate_readiness,
+    )
+    app.state.gateway = gateway
+    register_gateway_routes(app, gateway=gateway, settings=settings,
+                            principal_resolver=principal_resolver,
+                            env_file=env_file,
+                            # The same condition that installs the token
+                            # middleware for every other route.
+                            token_enforced=not mock)
 
-        The dedicated proxy key is THE credential when set (no principal,
-        no role - it exists only to talk to models). Otherwise any valid
-        API credential works - the .env token or a minted principal's -
-        and since Phase 80 the principal's role must clear the route's
-        bar (chat completions drive a paid GPU: operator). Neither
-        configured = open - the mock/test harness and an explicitly
-        tokenless dev backend. Production always holds an api_token after
-        first boot, so a real backend is fail-closed here."""
-        if not settings.proxy_api_key and not settings.api_token:
-            return None
-        header = request.headers.get("authorization", "")
-        token = header[7:] if header.lower().startswith("bearer ") else ""
-        if settings.proxy_api_key and token_matches(token,
-                                                    settings.proxy_api_key):
-            return None
-        identity = principal_resolver.resolve(token) if token else None
-        if identity is None:
-            return _proxy_unauthorized()
-        name, role = identity
-        if not role_allows(role, needed_role):
-            return _openai_error(
-                403,
-                f"'{name}' has role '{role}', but this endpoint needs "
-                f"'{needed_role}'. An admin can mint a token with the "
-                f"right role on the Settings page.",
-                "insufficient_role", "permission_error")
-        return None
+    def _gateway_http_error(err: RouteError) -> HTTPException:
+        headers = ({"Retry-After": str(int(err.retry_after))}
+                   if err.retry_after is not None else None)
+        return HTTPException(err.status, err.message, headers=headers)
 
-    def _proxy_unauthorized():
-        # OpenAI envelope, kept: SDK clients parse {"error": {...}}. Points
-        # at where the credential lives, never its value.
-        return _openai_error(
-            401,
-            "Invalid API key. Use MANIFOLD_PROXY_KEY (or, if that is "
-            f"unset, MANIFOLD_API_TOKEN) from Manifold's .env "
-            f"({env_file}); see docs/openai-proxy.md.",
-            "invalid_api_key", "authentication_error")
+    @app.get("/gateway/metrics")
+    async def gateway_metrics(limit: int = 100, protocol: str | None = None,
+                              since: str | None = None):
+        """What the /v1 gateway has served: the newest requests, totals
+        per protocol and model, and each replica's last-read load. A null
+        anywhere means "not measured" (a non-streamed request has no
+        time-to-first-token; a server that reported no usage has no token
+        counts), never zero."""
+        if protocol is not None and protocol not in GATEWAY_PROTOCOLS:
+            raise HTTPException(
+                422, f"Unknown protocol '{protocol}'. One of: "
+                     f"{', '.join(GATEWAY_PROTOCOLS)}.")
+        if since is not None:
+            from datetime import datetime, timezone
+            # Rows are stamped in UTC; compare like with like, whatever
+            # offset the caller wrote theirs in.
+            try:
+                moment = datetime.fromisoformat(since.replace("Z", "+00:00"))
+                if moment.tzinfo is None:
+                    moment = moment.replace(tzinfo=timezone.utc)
+                since = moment.astimezone(timezone.utc).isoformat()
+            except (ValueError, OverflowError):
+                raise HTTPException(
+                    422, "`since` must be an ISO-8601 timestamp, for "
+                         "example 2026-12-10T12:00:00Z.")
+        # `protocol` and `since` filter both halves, so the summary always
+        # describes the same set of requests the list is drawn from.
+        requests = db.list_proxy_requests(
+            limit=limit, protocol=protocol, since=since)
+        if not role_allows(current_role(), "operator"):
+            # A viewer sees THAT a request failed and how (error_code), not
+            # the sentence: the field is absent for them, never blanked.
+            for row in requests:
+                row.pop("error", None)
+        return {
+            "requests": requests,
+            "summary": db.proxy_request_summary(since=since,
+                                                protocol=protocol),
+            # Keyed "<instance>:<port>": {"load": ..., "age_seconds": n}.
+            # load null = that replica's /metrics could not be read. Loads
+            # are read only while a model has two or more replicas, so
+            # check age_seconds before trusting a reading; a replica
+            # missing here was never asked.
+            "replicas": gateway.loads_snapshot(),
+        }
 
-    def _serving_endpoints() -> list[dict]:
-        """Every model server on a CONNECTED instance: template jobs, plus
-        hand-started servers adopted via register_endpoint (Phase 99), from
-        the one registry everything else reads (serving.py, Phase 114).
+    @app.get("/gateway/aliases")
+    async def get_gateway_aliases():
+        """Model aliases: a name clients may ask for, and the ordered
+        targets that answer to it. An alias that is stored but can no
+        longer be used (its API brain was removed from config.yaml, say)
+        is listed under "invalid" with the reason, and is not routed."""
+        return gateway.config()
 
-        Registered endpoints ride a synthetic task id ("ep:<box>:<port>") so
-        the readiness cache keys them like any served model. A hand-started
-        server used to be invisible here, which cost its owner proxy
-        routing AND activity tracking in one move - the 07:42 reap was a
-        box this function could not see.
-        """
-        return [
-            {"instance_id": ep.instance_id, "task_id": ep.task_id,
-             "model_id": ep.model_id, "port": ep.port,
-             **({"registered": True} if ep.registered else {})}
-            for ep in serving.list_serving_endpoints(
-                templates, db, connections=orchestrator.connections)
-        ]
-
-    def _resolve_model(requested: str):
-        eps = _serving_endpoints()
-        if not eps:
-            return None, "no_models"
-        for e in eps:                      # pin by instance id
-            if e["instance_id"] == requested:
-                return e, None
-        for e in eps:                      # exact model match (first wins)
-            if e["model_id"] == requested:
-                return e, None
-        if len(eps) == 1:                  # lenient: only one model served
-            return eps[0], None
-        return None, "not_found"
-
-    @app.get("/v1/models")
-    async def openai_list_models(request: Request):
-        denied = _proxy_auth_error(request, "viewer")
-        if denied is not None:
-            return denied
-        # Only advertise models that actually answer — a client picking from
-        # this list expects to be able to use it. Still-loading models are
-        # simply not listed yet.
-        seen, data = set(), []
-        for e in _serving_endpoints():
-            if e["model_id"] in seen:
-                continue
-            readiness = await dispatcher.model_ready(
-                e["instance_id"], e["task_id"], e["port"]
-            )
-            if not readiness["ready"]:
-                continue
-            seen.add(e["model_id"])
-            data.append({
-                "id": e["model_id"], "object": "model", "created": 0,
-                "owned_by": f"manifold:{e['instance_id'][:12]}",
-            })
-        return {"object": "list", "data": data}
-
-    @app.post("/v1/chat/completions")
-    async def openai_chat_completions(request: Request):
-        import json
-        from fastapi.responses import StreamingResponse
-        denied = _proxy_auth_error(request, "operator")
-        if denied is not None:
-            return denied
+    @app.put("/gateway/aliases")
+    async def put_gateway_aliases(request: Request):
+        """Replace the alias configuration. A target that is a paid
+        frontier API ("api:<name>") is refused unless its alias sets
+        allow_paid: true - the gateway never sends a request to a paid API
+        any other way."""
         try:
             body = await request.json()
         except Exception:
-            return _openai_error(400, "Request body is not valid JSON.",
-                                 "invalid_json")
-        if not isinstance(body, dict) or not body.get("messages"):
-            return _openai_error(400, "`messages` is required.",
-                                 "missing_messages")
+            raise HTTPException(400, "Request body is not valid JSON.")
+        try:
+            saved = gateway.save_config(body)
+        except AliasConfigError as exc:
+            raise HTTPException(422, str(exc))
+        paid = sorted(name for name, alias in saved["aliases"].items()
+                      if alias["allow_paid"])
+        db.record_audit(
+            current_principal(), "gateway_aliases",
+            f"{len(saved['aliases'])} alias(es): "
+            f"{', '.join(sorted(saved['aliases'])) or 'none'}"
+            + (f"; paid API allowed for: {', '.join(paid)}" if paid else ""))
+        return saved
 
-        requested = str(body.get("model", ""))
-        endpoint, err = _resolve_model(requested)
-        if err == "no_models":
-            return _openai_error(
-                503, "No model is being served. Start a vllm-serve job on a "
-                "connected instance first.", "no_model_served")
-        if err == "not_found":
-            available = [e["model_id"] for e in _serving_endpoints()]
-            return _openai_error(
-                404, f"Model '{requested}' is not being served. Available: "
-                f"{', '.join(available)}.", "model_not_found")
+    async def _lora_route(action: str, instance_id: str, req: LoraRequest):
+        if instance_id not in orchestrator.connections:
+            raise HTTPException(404, f"no connected instance {instance_id}")
+        try:
+            result = await gateway.lora(
+                action, instance_id, name=req.lora_name, path=req.lora_path,
+                port=req.port)
+        except RouteError as err:
+            db.record_audit(
+                current_principal(), f"lora_{action}_refused",
+                f"{instance_id}: {req.lora_name!r}: {err.message[:200]}")
+            raise _gateway_http_error(err)
+        db.record_audit(
+            current_principal(), f"lora_{action}",
+            f"{instance_id}:{result['port']} {result['lora_name']}"
+            + (f" from {result['lora_path']}" if action == "load" else ""))
+        if action == "unload":
+            # The subagent engine remembers adapters it found loaded; this
+            # one is not any more.
+            engine.loaded_adapters.discard(
+                (f"{instance_id}:{result['port']}", result["lora_name"]))
+        return result
 
-        instance_id = endpoint["instance_id"]
-        model_client = orchestrator.model_client_for(instance_id)
-        if model_client is None:
-            return _openai_error(503, f"Lost connection to {instance_id}.",
-                                 "connection_lost")
-        readiness = await dispatcher.model_ready(
-            instance_id, endpoint["task_id"], endpoint["port"]
-        )
-        if not readiness["ready"]:
-            return _openai_error(
-                503, f"Model '{endpoint['model_id']}' is still loading "
-                f"({readiness['error']}). Try again shortly.",
-                "model_loading", "api_error")
+    @app.post("/instances/{instance_id}/loras/load")
+    async def load_lora(instance_id: str, req: LoraRequest):
+        """Load a LoRA adapter on a running vllm-serve or sglang-serve
+        server. lora_path is a path ON THE INSTANCE and must be inside
+        /data/outputs/ or /data/models/. Once loaded, the adapter is a
+        model name: ask the /v1 gateway for it by lora_name."""
+        if not req.lora_path:
+            raise HTTPException(422, "lora_path is required")
+        return await _lora_route("load", instance_id, req)
 
-        # Force the real served model id (makes the single-model lenient
-        # route work), pass every other OpenAI param straight through.
-        payload = {**body, "model": endpoint["model_id"]}
-        payload.pop("stream", None)
-        stream = bool(body.get("stream"))
-        dispatcher.touch_activity(instance_id)
-        db.record_audit(current_principal(), "openai_proxy",
-                        f"{instance_id}: {endpoint['model_id']} stream={stream}")
-
-        if not stream:
-            try:
-                return await model_client.chat_completion(
-                    endpoint["port"], payload)
-            except ModelClientError as exc:
-                return _openai_error(502, str(exc), "upstream_error",
-                                     "api_error")
-
-        async def relay():
-            try:
-                async for line in model_client.chat_stream(
-                    endpoint["port"], payload
-                ):
-                    yield line
-                    dispatcher.touch_activity(instance_id)
-            except ModelClientError as exc:
-                yield ('data: '
-                       + json.dumps({"error": {"message": str(exc),
-                                               "type": "api_error"}})
-                       + "\n\n")
-
-        return StreamingResponse(
-            relay(), media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+    @app.post("/instances/{instance_id}/loras/unload")
+    async def unload_lora(instance_id: str, req: LoraRequest):
+        """Unload a LoRA adapter by name."""
+        return await _lora_route("unload", instance_id, req)
 
     # -- file bridge (upload/download over the managed SSH connection) -------------
 

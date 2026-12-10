@@ -32,12 +32,18 @@ npm run dev     # then open http://localhost:3000
 - `backend/app/` — FastAPI backend
   - `config.py` — .env (secrets) + config.yaml (tunables); never mix the two
   - `lambda_api.py` — `LambdaClient` interface + real (httpx) and mock clients
-  - `connections.py` — `ConnectionManager` (mode swap point) + `ManagedConnection` (SSH supervisor)
+  - `connections.py` — `ConnectionManager` (mode swap point) + `ManagedConnection` (SSH supervisor) + `TunnelPool` (one pooled port forward and HTTP client per instance port; dies with its SSH session)
   - `storage.py` — `StorageClient` interface + S3-adapter and mock backends
   - `orchestrator.py` — launch pipeline: validate → guards → retry → persist → connect; termination safety hook; sync
   - `cloud_init.py` — user-data generation (Docker, sidecar, Claude CLI, optional Tailscale)
   - `sidecar_client.py` — `SidecarClient` interface: real (SSH port forward + httpx) and mock
-  - `model_client.py` — `ModelClient` interface: chat with a model served on the instance (vllm-serve) over the same forward pattern
+  - `model_client.py` — `ModelClient` interface: chat, embeddings, token counting, /metrics and runtime LoRA loading for a model served on the instance, over the connection's pooled tunnels. Every chat stream in the codebase yields whole SSE events (`sse_events`)
+  - `gateway_middleware.py` — pure: the canonical event layer every protocol encodes from, `<think>` splitting, syntax-only tool-call repair, the token estimator
+  - `gateway_anthropic.py` / `gateway_responses.py` — pure protocol translators: Anthropic Messages and OpenAI Responses to and from OpenAI chat
+  - `gateway_balance.py` — pure: /metrics parsing, prefix affinity, replica choice with load shedding (unknown load is never "idle")
+  - `gateway_router.py` — model resolution and aliases (pure), plus the `Gateway`: readiness, replica load, failover, per-request telemetry, the Responses store, LoRA calls
+  - `gateway_api.py` — the `/v1` routes (chat/completions, messages, responses, embeddings, models). The only routes outside main.py: they share one streaming pipeline (see DECISIONS.md)
+  - `loras.py` — pure: the LoRA adapter name rule and the `/data/outputs` + `/data/models` path jail
   - `templates.py` — job-template registry; mount rules enforced at load
   - `task_queue.py` — `TaskQueue` interface + SQLite implementation
   - `dispatcher.py` — per-instance parallel task dispatch (server+batch coexist; jobs can target an instance), idle auto-termination, capacity watches, GPU telemetry sampling, auto-manage lifecycle (queue-then-launch through the guarded paths)
@@ -61,7 +67,7 @@ npm run dev     # then open http://localhost:3000
 - `backend/tests/` — pytest; everything runs against mocks
 - `sidecar/manifold_sidecar.py` — runs ON the instance, 127.0.0.1 only; embedded into cloud-init (metrics, unpersisted/recent files, fs browse/usage/delete)
 - `templates/*.yaml` — bundled job templates (vllm-serve, sglang-serve, llamacpp-serve, whisper-batch, axolotl-finetune, lora-merge, tao-train, sdxl-generate, script-run, gpu-smoke; the distill chain: llm-synthesize, llm-judge, llm-eval; the Foundry trio: lerobot-act, smolvla-finetune, nanogpt-pretrain); user-authored templates live in `custom-templates/` under the data dir, same loader and mount jail, editable from the Jobs page or via MCP `save_template`
-- `docs/` — user-facing guides (agent-on-gpu.md, mcp-setup.md, openai-proxy.md, data-pipeline.md, distill-your-own-model.md, train-your-own-model.md, custom-templates.md, desktop-build.md, local-hub.md, team-mode.md)
+- `docs/` — user-facing guides (agent-on-gpu.md, mcp-setup.md, openai-proxy.md (the /v1 gateway: Claude Code, Codex, aliases, LoRA), data-pipeline.md, distill-your-own-model.md, train-your-own-model.md, custom-templates.md, desktop-build.md, local-hub.md, team-mode.md)
 - `config.yaml` — guardrails, retry policy, SSH settings, telemetry sample interval
 - `.env` — secrets only (gitignored; template in `.env.example`)
 - `DECISIONS.md` — every non-obvious choice gets an entry (what/alternatives/why)

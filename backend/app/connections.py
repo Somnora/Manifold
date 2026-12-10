@@ -23,11 +23,13 @@ import abc
 import asyncio
 import enum
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Awaitable, Callable
 
 import asyncssh
+import httpx
 
 from .config import SSHSettings
 from .lambda_api import InstanceInfo
@@ -137,6 +139,178 @@ def backoff_delay(attempt: int, base: float, cap: float) -> float:
     return min(base * (2 ** min(attempt, 62)), cap)
 
 
+logger = logging.getLogger("manifold.connections")
+
+
+class TunnelUnavailable(Exception):
+    """No tunnel could be opened: the SSH session is down, or the instance
+    refused the port forward."""
+
+
+# One pooled HTTP client per tunnel. A model can think for minutes between
+# tokens, so the read timeout is generous; a loopback connect that takes
+# more than a few seconds is a dead forward, so that one is short.
+TUNNEL_CONNECT_SECONDS = 5.0
+TUNNEL_READ_SECONDS = 600.0
+# Model servers (uvicorn) close an idle keep-alive connection after 5 s.
+# Dropping ours first means a request never rides a socket the server has
+# already hung up on.
+TUNNEL_KEEPALIVE_SECONDS = 3.0
+
+
+def _default_tunnel_client(base_url: str) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        base_url=base_url,
+        timeout=httpx.Timeout(connect=TUNNEL_CONNECT_SECONDS,
+                              read=TUNNEL_READ_SECONDS, write=30.0,
+                              pool=10.0),
+        limits=httpx.Limits(max_connections=None,
+                            max_keepalive_connections=8,
+                            keepalive_expiry=TUNNEL_KEEPALIVE_SECONDS),
+        # Loopback must never be sent through a proxy from the environment.
+        trust_env=False,
+    )
+
+
+async def _aclose_quietly(client) -> None:
+    try:
+        await client.aclose()
+    except Exception:       # closing a dead client must not raise
+        pass
+
+
+class _Tunnel:
+    __slots__ = ("session", "listener", "client")
+
+    def __init__(self, session, listener, client):
+        self.session = session      # the SSH session this forward lives on
+        self.listener = listener
+        self.client = client
+
+
+class TunnelPool:
+    """Persistent loopback tunnels to ONE instance's model-server ports.
+
+    The pool belongs to a ManagedConnection, so a tunnel is identified by
+    (instance, remote port). The first request for a port opens
+
+        127.0.0.1:<ephemeral>  --SSH forward-->  127.0.0.1:<remote port>
+
+    and one httpx.AsyncClient pointed at it; every later request reuses
+    both. Before Phase 116 each model request opened and closed its own
+    forward and client, which put an SSH channel request and a TCP
+    handshake in front of every token an agent asked for.
+
+    Lifetime: a tunnel is only as good as the SSH session it was opened
+    on. The connection tells the pool when a session ends (drop, redial,
+    close) and every tunnel on it is closed at once: the listening socket
+    synchronously, the HTTP client on the event loop. As a second line of
+    defence each tunnel remembers its session, and one from an older
+    session is never handed out. Nothing here listens anywhere but
+    127.0.0.1 on this machine, and nothing new listens on the instance.
+    """
+
+    def __init__(self, connection, *, client_factory=None):
+        self._mc = connection
+        self._client_factory = client_factory or _default_tunnel_client
+        self._tunnels: dict[int, _Tunnel] = {}
+        self._locks: dict[int, asyncio.Lock] = {}
+        self._closing: set[asyncio.Task] = set()
+        # Counters, for tests and for anyone asking "is pooling working".
+        self.opened = 0
+        self.reused = 0
+        self.closed = 0
+
+    @property
+    def open_ports(self) -> list[int]:
+        return sorted(self._tunnels)
+
+    def _current(self, remote_port: int, session) -> _Tunnel | None:
+        tunnel = self._tunnels.get(remote_port)
+        if tunnel is not None and tunnel.session is session:
+            return tunnel
+        return None
+
+    async def client(self, remote_port: int) -> httpx.AsyncClient:
+        """The pooled HTTP client for this instance port (base_url is the
+        local end of the tunnel). Opens the tunnel on first use."""
+        session = self._mc.ssh_connection()
+        if session is None:
+            raise TunnelUnavailable(
+                f"no SSH connection to {self._mc.host} "
+                f"(state: {self._mc.state.value})")
+        tunnel = self._current(remote_port, session)
+        if tunnel is not None:
+            self.reused += 1
+            return tunnel.client
+        lock = self._locks.setdefault(remote_port, asyncio.Lock())
+        async with lock:
+            # Someone else may have opened it while we waited for the lock,
+            # and the session may have changed.
+            session = self._mc.ssh_connection()
+            if session is None:
+                raise TunnelUnavailable(
+                    f"no SSH connection to {self._mc.host} "
+                    f"(state: {self._mc.state.value})")
+            tunnel = self._current(remote_port, session)
+            if tunnel is not None:
+                self.reused += 1
+                return tunnel.client
+            self.invalidate(remote_port)     # one from an older session
+            try:
+                listener = await session.forward_local_port(
+                    "127.0.0.1", 0, "127.0.0.1", remote_port)
+            except Exception as exc:
+                raise TunnelUnavailable(
+                    f"could not forward model port {remote_port}: {exc}"
+                ) from exc
+            if self._mc.ssh_connection() is not session:
+                # The session ended while the forward was being set up; its
+                # end-of-session sweep ran before this tunnel existed.
+                listener.close()
+                raise TunnelUnavailable(
+                    f"SSH connection to {self._mc.host} dropped while "
+                    f"opening the tunnel to port {remote_port}")
+            client = self._client_factory(
+                f"http://127.0.0.1:{listener.get_port()}")
+            self._tunnels[remote_port] = _Tunnel(session, listener, client)
+            self.opened += 1
+            return client
+
+    def invalidate(self, remote_port: int | None = None) -> int:
+        """Close one tunnel, or every tunnel. Safe to call from anywhere:
+        the listening socket closes now, the HTTP client is closed on the
+        event loop (aclose() waits for that). Returns how many closed."""
+        ports = ([remote_port] if remote_port is not None
+                 else list(self._tunnels))
+        count = 0
+        for port in ports:
+            tunnel = self._tunnels.pop(port, None)
+            if tunnel is None:
+                continue
+            count += 1
+            self.closed += 1
+            try:
+                tunnel.listener.close()
+            except Exception:
+                logger.debug("closing tunnel listener failed", exc_info=True)
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                continue     # no loop left to close it on (interpreter exit)
+            task = loop.create_task(_aclose_quietly(tunnel.client))
+            self._closing.add(task)
+            task.add_done_callback(self._closing.discard)
+        return count
+
+    async def aclose(self) -> None:
+        """Close everything and wait until every HTTP client is closed."""
+        self.invalidate()
+        pending = list(self._closing)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+
 class ManagedConnection:
     """One long-lived SSH connection to one instance, with auto-reconnect.
 
@@ -154,6 +328,7 @@ class ManagedConnection:
         connect_fn: Callable[[], Awaitable] | None = None,
         sleep: Callable[[float], Awaitable] = asyncio.sleep,
         host_keys: HostKeyStore | None = None,
+        tunnel_client_factory: Callable | None = None,
     ):
         self.host = host
         self._ssh = ssh
@@ -165,6 +340,33 @@ class ManagedConnection:
         self._conn = None
         self._supervisor: asyncio.Task | None = None
         self._closing = False
+        self._disconnect_callbacks: list[Callable[[], None]] = []
+        self._session_live = False      # a session is up and not yet ended
+        # Pooled tunnels to this instance's model servers (Phase 116). The
+        # pool hears about every session end through on_disconnect.
+        self.tunnels = TunnelPool(self, client_factory=tunnel_client_factory)
+        self.on_disconnect(self.tunnels.invalidate)
+
+    def on_disconnect(self, callback: Callable[[], None]) -> None:
+        """Call `callback()` every time an SSH session ends: the link
+        dropped, redial() closed it, or close() shut the connection down.
+        Anything that lives on a session (a port forward) is dead by the
+        time it runs. Callbacks are synchronous and must not raise."""
+        self._disconnect_callbacks.append(callback)
+
+    def _session_ended(self) -> None:
+        """Tell subscribers the session is over: exactly once per session,
+        and never when there was no session to end (close() before any
+        connect, or a second close())."""
+        if not self._session_live:
+            return
+        self._session_live = False
+        for callback in list(self._disconnect_callbacks):
+            try:
+                callback()
+            except Exception:
+                logger.exception("disconnect callback failed for %s",
+                                 self.host)
 
     async def _default_connect(self):
         # TOFU pinning: the first connect to a host trusts and records the
@@ -216,7 +418,13 @@ class ManagedConnection:
                 connected_before = True
                 self.last_error = ""
                 self.state = ConnectionState.CONNECTED
-                await self._conn.wait_closed()
+                self._session_live = True
+                try:
+                    await self._conn.wait_closed()
+                finally:
+                    # However the session ended (drop, redial, or close()
+                    # cancelling this task), what lived on it is gone.
+                    self._session_ended()
                 if self._closing:
                     break
                 self.last_error = "connection dropped"
@@ -426,6 +634,8 @@ class ManagedConnection:
         if self._conn is not None:
             self._conn.close()
         self.state = ConnectionState.DISCONNECTED
+        self._session_ended()
+        await self.tunnels.aclose()
 
 
 # -- Test doubles ----------------------------------------------------------------

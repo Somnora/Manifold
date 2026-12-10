@@ -64,6 +64,8 @@ command: >
       "--port", port,
       "--host", "0.0.0.0",
       "--tp", tensor_parallel,
+      "--enable-metrics",
+      "--enable-cache-report",
   ]
 
   if mem_fraction_static.strip():
@@ -89,6 +91,7 @@ command: >
 
   if on(enable_lora):
       cmd.append("--enable-lora")
+      cmd.extend(["--admin-api-key", "manifold-loopback"])
       if count(max_loras) > 0:
           cmd.extend(["--max-loras-per-batch", str(count(max_loras))])
       if count(max_lora_rank) > 0:

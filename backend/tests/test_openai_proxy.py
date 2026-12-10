@@ -110,7 +110,8 @@ def test_chat_completion_streams_sse(client):
         body = "".join(resp.iter_text())
     chunks = [json.loads(l[6:]) for l in body.splitlines()
               if l.startswith("data: ") and "[DONE]" not in l]
-    text = "".join(c["choices"][0]["delta"]["content"] for c in chunks)
+    text = "".join(c["choices"][0]["delta"].get("content", "")
+                   for c in chunks if c["choices"])
     assert text == "Mock reply to: stream please"
     assert "data: [DONE]" in body
 
@@ -138,6 +139,7 @@ def test_no_model_served_is_503(client):
 def test_unknown_model_among_many_is_404(tmp_path, mock_client, mock_storage,
                                          mock_sidecar):
     app = proxy_app(tmp_path, mock_client, mock_storage, mock_sidecar,
+                    mock_model=MockModelClient(),
                     guardrails=Guardrails(max_concurrent_instances=2,
                                           max_hourly_spend_usd=4.00))
     with TestClient(app) as client:
@@ -163,14 +165,21 @@ def test_missing_messages_is_400(client):
 # -- audit + activity ----------------------------------------------------------------
 
 
-def test_proxy_use_is_audited_and_counts_as_activity(client):
+def test_proxy_use_is_recorded_and_counts_as_activity(client):
+    """Since Phase 116 each request is one row in the gateway's own log
+    (GET /gateway/metrics), with who asked and what answered, instead of
+    one audit row per request: an agent loop makes thousands."""
     instance_id = serve_model(client)
     client.post("/v1/chat/completions", json={
         "model": "Qwen/Qwen2.5-7B-Instruct",
         "messages": [{"role": "user", "content": "x"}],
     })
-    audit = client.get("/audit").json()["entries"]
-    assert any(e["action"] == "openai_proxy" for e in audit)
+    rows = client.get("/gateway/metrics").json()["requests"]
+    assert rows[0]["protocol"] == "openai_chat"
+    assert rows[0]["requested_model"] == "Qwen/Qwen2.5-7B-Instruct"
+    assert rows[0]["resolved_model"] == "Qwen/Qwen2.5-7B-Instruct"
+    assert rows[0]["instance_id"] == instance_id
+    assert rows[0]["status_code"] == 200
     assert instance_id in client.app.state.dispatcher.last_activity
 
 
