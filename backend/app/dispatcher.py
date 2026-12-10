@@ -48,7 +48,8 @@ from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
                         effective_parameters, resolve_ports,
                         runs_without_filesystem)
 from . import volumes
-from .templates import (mount_escape, parameter_value_problems,
+from .templates import (PLAIN_VALUE_HINT, is_plain_value, mount_escape,
+                        parameter_value_problems, quoted_placeholders,
                         substitute_parameters)
 
 logger = logging.getLogger("manifold.dispatcher")
@@ -375,8 +376,9 @@ def coerce_parameters(template: JobTemplate, values: dict) -> dict:
             result[p.name] = p.default
     if not problems:
         # Rules on the VALUES that a type check cannot see (templates.py):
-        # no flag riding in through a plain value of a template that
-        # allowlists its flags, no ".." in a value used in a mount path.
+        # no flag riding in through a plain value, no ".." in a value used
+        # in a mount path, nothing that needs shell quoting in a
+        # placeholder the template wrote inside a quoted string.
         problems.extend(parameter_value_problems(template, result))
     if not problems and template.ports:
         # Phase 114: published ports follow parameters, so a bad value is a
@@ -474,7 +476,11 @@ def render_docker_command(
 
     Every substituted value is shell-quoted, and substituted exactly once
     (substitute_parameters: a value that itself contains another
-    parameter's {{name}} is text, never a second substitution). Every
+    parameter's {{name}} is text, never a second substitution). Quoting
+    protects a placeholder that stands OUTSIDE quotes in the template's
+    command. One written inside a quoted string (`bash -c "... {{x}} ..."`)
+    cannot be quoted, so only a value that needs no quoting is rendered
+    there (quoted_placeholders); anything else raises. Every
     mount is checked again AFTER its parameters are filled in
     (mount_escape): the template's text was checked at load, but a value
     can carry the ".." the text does not. Ports are ALWAYS published on
@@ -489,6 +495,15 @@ def render_docker_command(
     """
     persistent_root = f"/lambda/nfs/{filesystem}" if filesystem else None
 
+    # coerce_parameters already refuses these, so reaching this is a caller
+    # that skipped it; rendering the value anyway would hand it to the
+    # instance's own shell, outside the container.
+    for name in sorted(quoted_placeholders(template.command)):
+        if name in parameters and not is_plain_value(parameters[name]):
+            raise ValueError(
+                f"parameter '{name}' sits inside a quoted string in "
+                f"{template.name}'s command, where a value cannot be "
+                f"shell-quoted; it may hold only {PLAIN_VALUE_HINT}")
     command = substitute_parameters(template.command, parameters,
                                     quote=shlex.quote)
 

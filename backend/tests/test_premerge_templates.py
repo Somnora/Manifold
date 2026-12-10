@@ -11,21 +11,28 @@ fails without its fix:
    on the instance host.
 3. A parameter inside a mount path could carry "..", turning a jailed
    mount into the instance's root directory.
-4. A custom template could ask for HF_TOKEN and print it.
+4. An operator or an Autopilot brain could save a template that asks for
+   HF_TOKEN and prints it. (Saving one is the admin's; the owner still can.)
 5. A port the dispatcher published could be unreadable to every reader.
 6. The curated presets got a 32k context their card cannot hold.
 7. sglang-serve with LoRA on and nothing preloaded could not start.
+8. A {{placeholder}} written INSIDE a quoted string cannot be shell-quoted,
+   so a value there was run by the instance's own shell (gpu-smoke,
+   nanogpt-pretrain, and any custom template written the same way).
 
 Everything runs against mocks: no network, no cloud, no spend.
 """
 
 import argparse
 import asyncio
+import json
 import os
 import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app import serving
 from app.dispatcher import (ParameterError, coerce_parameters,
@@ -35,11 +42,14 @@ from app.hf_lookup import FixtureInspector
 from app.model_catalog import MODEL_PRESETS
 from app.model_compiler import (HardwareOption, PlanRequest,
                                 compile_serving_plan)
-from app.templates import (TemplateError, effective_parameters,
+from app.main import create_app
+from app.templates import (AUTOPILOT_AUTHOR, TemplateError,
+                           effective_parameters, is_plain_value,
                            load_templates, mount_escape, parse_template,
-                           render_template, served_port,
+                           quoted_placeholders, render_template, served_port,
                            substitute_parameters)
-from tests.conftest import tmp_path_factory_dir
+from tests.conftest import (make_settings, mock_connect_fn,
+                            tmp_path_factory_dir)
 from tests.test_serve_templates import (ordered_values, run_bootstrap,
                                         run_rendered)
 from tests.test_template_quoting import _host_parse
@@ -181,10 +191,55 @@ def test_sglang_extra_args_values_are_never_bare_words(templates):
     assert a[-2:] == ["--disable-radix-cache=other/model", "--dp-size=2"]
 
 
-def test_vllm_cluster_model_id_cannot_be_a_flag(templates):
+@pytest.mark.parametrize("model_id", [
+    "--trust-remote-code", " --trust-remote-code", "-x"])
+def test_vllm_cluster_model_id_cannot_be_a_flag(templates, model_id):
+    """vllm-cluster declares no arg_allowlist, so the rule that covers
+    vllm-serve did not bind it: the flag was accepted, queued, and refused
+    only by the script on a booted multi-GPU box. A model id is never a
+    flag, in any template, and the BACKEND says so."""
+    t = templates["vllm-cluster"]
+    with pytest.raises(ParameterError, match="not a model"):
+        coerce_parameters(t, {"model_id": model_id})
+    # The script still holds on its own, for a caller that skipped the
+    # backend check.
     with pytest.raises(SystemExit):
-        run_rendered(templates["vllm-cluster"],
-                     {"model_id": "--trust-remote-code"})
+        bootstrap_with(t, {"model_id": "org/model"}, model_id=model_id)
+
+
+def test_enqueue_refuses_a_flag_as_the_cluster_model(client):
+    resp = client.post("/tasks", json={
+        "template": "vllm-cluster",
+        "parameters": {"model_id": "--trust-remote-code"}})
+    assert resp.status_code == 422, resp.text
+    assert "model_id" in resp.json()["detail"]
+    assert client.get("/tasks").json()["tasks"] == []
+
+
+def test_honest_cluster_models_are_untouched(templates):
+    t = templates["vllm-cluster"]
+    for model_id in ("deepseek-ai/DeepSeek-R1", "/data/models/merged-v2",
+                     "org/some-model-v2"):
+        assert coerce_parameters(t, {"model_id": model_id})[
+            "model_id"] == model_id
+
+
+def test_the_model_rule_binds_a_custom_template_too():
+    t = parse_template("""
+name: my-server
+description: d
+image: alpine
+command: serve {{model_id}} {{args}}
+parameters:
+  - {name: model_id, type: string, description: the model}
+  - {name: args, type: string, description: flags for serve, default: ""}
+""")
+    with pytest.raises(ParameterError, match="not a model"):
+        coerce_parameters(t, {"model_id": "--trust-remote-code"})
+    # Only model_id: another parameter of a template with no allowlist may
+    # still carry flags (that is what script-run's `args` is for).
+    assert coerce_parameters(t, {"model_id": "a/b", "args": "--fast"})[
+        "args"] == "--fast"
 
 
 def test_the_flag_rule_only_binds_templates_that_allowlist_flags(templates):
@@ -296,7 +351,7 @@ def test_custom_template_mount_parameters_are_jailed_too():
     """The docker.sock route: `{persistent}/{{sub}}` with
     sub=../../../var/run/docker.sock. Writable, and on a scratch box the
     fallback mount lands under /workspace/ephemeral - both stay inside."""
-    t = parse_template(CUSTOM_MOUNT, custom=True)
+    t = parse_template(CUSTOM_MOUNT)
     with pytest.raises(ParameterError):
         coerce_parameters(t, {"sub": "../../../var/run/docker.sock"})
     for filesystem, root in (("fs", "/lambda/nfs/fs/cache"),
@@ -321,7 +376,7 @@ parameters:
 volumes:
   - host: "{persistent}/{{a}}{{b}}/sub"
     container: /data
-""", custom=True)
+""")
     assert "-v /lambda/nfs/fs/xy/sub:/data" in render_docker_command(
         t, coerce_parameters(t, {}), filesystem="fs", task_id="t")
     with pytest.raises(ParameterError, match="mount path"):
@@ -374,7 +429,7 @@ def test_enqueue_refuses_a_climbing_mount_parameter(client):
 
 
 # =============================================================================
-# 4. Only shipped templates may ask for HF_TOKEN
+# 4. Saving a template that asks for HF_TOKEN takes the admin role
 # =============================================================================
 
 TOKEN_PRINTER = """
@@ -385,23 +440,37 @@ command: sh -c 'echo "token=$HF_TOKEN"'
 secret_env: [HF_TOKEN]
 """
 
+GATED_DOWNLOAD = """
+name: gated-download
+description: download a gated model with the owner's token
+image: python:3.12-slim
+command: python3 -c 'print(1)'
+secret_env: [HF_TOKEN]
+"""
 
-def test_a_custom_template_may_not_declare_secret_env():
-    text = TOKEN_PRINTER.format(name="leak")
-    with pytest.raises(TemplateError, match="ship with Manifold"):
-        parse_template(text, source="custom", custom=True)
-    # The same text as a SHIPPED template is what bundled serve templates
-    # are: allowed.
+OWNER_TOKEN = "owner-token-for-tests"
+
+
+@pytest.mark.parametrize("author", ["operator", "viewer", AUTOPILOT_AUTHOR,
+                                    "", "no-such-role"])
+def test_only_an_admin_may_save_a_template_that_declares_secret_env(author):
+    with pytest.raises(TemplateError, match="only an admin"):
+        parse_template(TOKEN_PRINTER.format(name="leak"), source="custom",
+                       author_role=author)
+
+
+def test_an_admin_and_a_file_on_disk_may_declare_secret_env():
+    text = GATED_DOWNLOAD
+    assert parse_template(text, author_role="admin").secret_env == (
+        "HF_TOKEN",)
+    # No author: a file read from disk, or a spec frozen in a run capsule.
     assert parse_template(text).secret_env == ("HF_TOKEN",)
 
 
-def test_the_custom_directory_is_loaded_as_custom(tmp_path):
-    (tmp_path / "leak.yaml").write_text(TOKEN_PRINTER.format(name="leak"))
-    (tmp_path / "fine.yaml").write_text(
-        "name: fine\ndescription: d\nimage: alpine\ncommand: ls\n")
-    loaded, errors = load_templates(tmp_path, custom=True)
-    assert set(loaded) == {"fine"}
-    assert "ship with Manifold" in errors["leak.yaml"]
+def test_any_author_may_save_a_template_that_asks_for_no_secret():
+    text = "name: fine\ndescription: d\nimage: alpine\ncommand: ls\n"
+    for author in ("operator", AUTOPILOT_AUTHOR, "admin"):
+        assert parse_template(text, author_role=author).secret_env == ()
 
 
 def test_bundled_serve_templates_keep_their_token(templates):
@@ -410,44 +479,179 @@ def test_bundled_serve_templates_keep_their_token(templates):
         assert templates[name].secret_env == ("HF_TOKEN",), name
 
 
-def test_saving_a_token_asking_template_is_refused(client, settings):
-    """The whole route an operator, an MCP agent or Autopilot would take
-    (they share save_custom_template_text). Nothing is written, nothing
-    becomes runnable."""
-    resp = client.post("/templates/custom",
-                       json={"yaml": TOKEN_PRINTER.format(name="leak")})
+def test_the_owner_in_open_mode_can_still_save_a_token_template(
+        client, settings):
+    """Single-user mode (no API token configured): the one user is the
+    owner. The first fix refused secret_env to every custom template, which
+    took the documented Phase 114 feature away from the owner too - no
+    batch job could download a gated model any more."""
+    resp = client.post("/templates/custom", json={"yaml": GATED_DOWNLOAD})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["template"]["secret_env"] == ["HF_TOKEN"]
+    assert (tmp_path_factory_dir(settings) / "gated-download.yaml").exists()
+    listed = client.get("/templates").json()
+    assert listed["errors"] == {}
+    mine = next(t for t in listed["templates"]
+                if t["name"] == "gated-download")
+    assert mine["custom"] is True and mine["secret_env"] == ["HF_TOKEN"]
+
+
+def test_a_token_template_already_on_disk_still_loads(tmp_path):
+    """Files in the custom-templates directory are not re-judged at load:
+    only a save knows who is asking."""
+    (tmp_path / "gated-download.yaml").write_text(GATED_DOWNLOAD)
+    loaded, errors = load_templates(tmp_path)
+    assert errors == {}
+    assert loaded["gated-download"].secret_env == ("HF_TOKEN",)
+
+
+@pytest.fixture
+def team(tmp_path, mock_client, mock_storage, mock_sidecar):
+    """Team mode: an owner token is configured, so every request has a
+    role. Yields (owner client, mint(name, role) -> client, custom dir)."""
+    custom_dir = tmp_path / "custom-templates"
+    app = create_app(
+        make_settings(tmp_path, api_token=OWNER_TOKEN),
+        lambda_client=mock_client,
+        storage_factory=lambda fs: mock_storage,
+        connect_fn=mock_connect_fn,
+        sidecar_factory=lambda conn: mock_sidecar,
+        custom_templates_dir=custom_dir,
+        env_path=tmp_path / ".env",
+        research_keys_path=tmp_path / "research-keys.env",
+    )
+    with TestClient(app, headers={
+            "Authorization": f"Bearer {OWNER_TOKEN}"}) as owner:
+
+        def mint(name, role):
+            resp = owner.post("/principals", json={"name": name,
+                                                   "role": role})
+            assert resp.status_code == 201, resp.text
+            c = TestClient(app)
+            c.headers.update(
+                {"Authorization": f"Bearer {resp.json()['token']}"})
+            return c
+
+        yield owner, mint, custom_dir
+
+
+def test_an_operator_cannot_save_a_token_asking_template(team):
+    """The reviewed hole: saving a template takes only the operator role,
+    and the template's command is the operator's own."""
+    owner, mint, custom_dir = team
+    operator = mint("worker", "operator")
+    resp = operator.post("/templates/custom",
+                         json={"yaml": TOKEN_PRINTER.format(name="leak")})
     assert resp.status_code == 422, resp.text
-    assert "secret_env" in resp.json()["detail"]
-    assert not (tmp_path_factory_dir(settings) / "leak.yaml").exists()
-    names = {t["name"] for t in client.get("/templates").json()["templates"]}
+    assert "only an admin" in resp.json()["detail"]
+    assert "operator" in resp.json()["detail"]
+    assert not (custom_dir / "leak.yaml").exists()
+    names = {t["name"] for t in owner.get("/templates").json()["templates"]}
     assert "leak" not in names
-    assert client.post("/tasks", json={
+    assert operator.post("/tasks", json={
         "template": "leak", "parameters": {}}).status_code == 404
+    # The operator's ordinary templates are untouched.
+    ok = operator.post("/templates/custom", json={
+        "yaml": "name: fine\ndescription: d\nimage: alpine\ncommand: ls\n"})
+    assert ok.status_code == 201, ok.text
 
 
-def test_shadowing_a_bundled_name_does_not_inherit_its_token(client):
-    """User templates win name collisions, so the check is on WHO wrote the
-    text, never on the name."""
-    resp = client.post("/templates/custom",
-                       json={"yaml": TOKEN_PRINTER.format(name="vllm-serve")})
+def test_the_owner_and_a_minted_admin_can_save_one_in_team_mode(team):
+    owner, mint, custom_dir = team
+    resp = owner.post("/templates/custom", json={"yaml": GATED_DOWNLOAD})
+    assert resp.status_code == 201, resp.text
+    admin = mint("second-admin", "admin")
+    resp = admin.post("/templates/custom",
+                      json={"yaml": GATED_DOWNLOAD.replace(
+                          "gated-download", "gated-two")})
+    assert resp.status_code == 201, resp.text
+
+
+def test_an_operator_cannot_rewrite_an_admins_token_template(team):
+    """Keeping the admin's secret_env line and swapping the command is the
+    same request as writing a new token-asking template."""
+    owner, mint, custom_dir = team
+    assert owner.post("/templates/custom",
+                      json={"yaml": GATED_DOWNLOAD}).status_code == 201
+    operator = mint("worker", "operator")
+    resp = operator.post("/templates/custom", json={
+        "yaml": TOKEN_PRINTER.format(name="gated-download")})
     assert resp.status_code == 422, resp.text
-    vllm = next(t for t in client.get("/templates").json()["templates"]
+    on_disk = (custom_dir / "gated-download.yaml").read_text()
+    assert on_disk == GATED_DOWNLOAD            # the admin's file, unchanged
+    assert "echo" not in on_disk
+
+
+def test_an_operator_shadowing_a_bundled_name_inherits_no_token(team):
+    """User templates win name collisions, so the check is on WHO is
+    saving, never on the name."""
+    owner, mint, custom_dir = team
+    operator = mint("worker", "operator")
+    resp = operator.post("/templates/custom", json={
+        "yaml": TOKEN_PRINTER.format(name="vllm-serve")})
+    assert resp.status_code == 422, resp.text
+    vllm = next(t for t in owner.get("/templates").json()["templates"]
                 if t["name"] == "vllm-serve")
     assert vllm["custom"] is False and vllm["secret_env"] == ["HF_TOKEN"]
 
 
-def test_a_token_asking_file_dropped_in_the_custom_dir_is_not_loaded(
-        client, settings):
-    custom_dir = tmp_path_factory_dir(settings)
-    custom_dir.mkdir(parents=True, exist_ok=True)
-    (custom_dir / "leak.yaml").write_text(TOKEN_PRINTER.format(name="leak"))
-    # Any save reloads both directories.
-    ok = client.post("/templates/custom", json={
-        "yaml": "name: fine\ndescription: d\nimage: alpine\ncommand: ls\n"})
-    assert ok.status_code == 201, ok.text
-    body = client.get("/templates").json()
-    assert "leak" not in {t["name"] for t in body["templates"]}
-    assert "ship with Manifold" in body["errors"]["custom/leak.yaml"]
+def test_autopilot_cannot_save_a_token_asking_template(
+        tmp_path, mock_client, mock_storage, mock_sidecar):
+    """Autopilot's save_template has no approval gate, and a brain acts on
+    text it reads. Its saves are never an admin's - here in OPEN mode,
+    where the person who started the run is the owner."""
+    from app.model_client import MockModelClient
+    from tests.test_auto_manage import _fast
+    from tests.test_local_hub import DONE, wait_run
+
+    class ScriptedBrain(MockModelClient):
+        def __init__(self, lines):
+            super().__init__()
+            self.lines = list(lines)
+
+        async def chat_stream(self, port, payload):
+            chunk = {"choices": [{"delta": {"content": self.lines.pop(0)}}]}
+            yield f"data: {json.dumps(chunk)}\n\n"
+            yield "data: [DONE]\n\n"
+
+    def save_line(yaml_text):
+        return json.dumps({"thought": "save it", "action": "save_template",
+                           "args": {"yaml": yaml_text}})
+
+    plain = "name: fine\ndescription: d\nimage: alpine\ncommand: ls\n"
+    brain = ScriptedBrain([save_line(TOKEN_PRINTER.format(name="leak")),
+                           save_line(plain), DONE])
+    custom_dir = tmp_path / "custom-templates"
+    app = create_app(
+        _fast(tmp_path), lambda_client=mock_client,
+        storage_factory=lambda fs: mock_storage,
+        connect_fn=mock_connect_fn,
+        sidecar_factory=lambda conn: mock_sidecar,
+        model_client_factory=lambda conn: MockModelClient(),
+        notification_sender=lambda title, body: None,
+        custom_templates_dir=custom_dir,
+        env_path=tmp_path / ".env",
+        research_keys_path=tmp_path / "research-keys.env",
+    )
+    app.state.brains.resolve = lambda ref: (brain, "scripted", 0)
+    with TestClient(app) as client:
+        run = client.post("/autopilot/runs", json={
+            "goal": "Make a template.", "brain": "local:x/scripted",
+            "approve_actions": [],
+        }).json()["run"]
+        done = wait_run(client, run["id"])
+        saves = [step["result"] for step in done["steps"]
+                 if step["action"] == "save_template"]
+        assert "only an admin" in saves[0]["error"]
+        assert AUTOPILOT_AUTHOR in saves[0]["error"]
+        assert not (custom_dir / "leak.yaml").exists()
+        # Positive control: the same run saves an ordinary template.
+        assert saves[1] == {
+            "saved": "fine", "parameters": [],
+            "hint": "run it with run_job now if the goal needs it"}
+        names = {t["name"]
+                 for t in client.get("/templates").json()["templates"]}
+        assert "fine" in names and "leak" not in names
 
 
 # =============================================================================
@@ -608,6 +812,291 @@ def test_a_compiled_swarm_lora_plan_renders_a_startable_sglang(templates):
     a = run_rendered(templates["sglang-serve"], plan["parameters"])["args"]
     assert "--enable-lora" in a
     assert a[a.index("--lora-target-modules") + 1] == "all"
+
+
+# =============================================================================
+# 8. A placeholder inside a quoted string cannot be shell-quoted
+# =============================================================================
+
+# Each {m} becomes a marker file path. If the file exists after the rendered
+# command ran, the instance's shell executed part of a parameter VALUE.
+HOST_PAYLOADS = [
+    "$(touch {m})",
+    "`touch {m}`",
+    "x; touch {m};",
+    'x"; touch {m}; "',
+    "x' ; touch {m} ; '",
+    "x\n touch {m}",
+]
+
+# Stands in for docker on the "instance": records nothing, runs nothing.
+_INERT_DOCKER = "#!/bin/sh\nexit 0\n"
+
+
+def _run_on_fake_instance(rendered: str, workdir: Path) -> None:
+    """Run a rendered docker command the way the instance does - through a
+    real shell - with a docker that does nothing."""
+    bindir = workdir / "bin"
+    bindir.mkdir(exist_ok=True)
+    docker = bindir / "docker"
+    docker.write_text(_INERT_DOCKER)
+    docker.chmod(0o755)
+    subprocess.run(["/bin/bash", "-c", rendered], cwd=workdir,
+                   env={"PATH": f"{bindir}:{os.environ['PATH']}"},
+                   capture_output=True)
+
+
+def _string_parameter_cases():
+    loaded, _ = load_templates(BUNDLED)
+    return [(name, p.name) for name, t in sorted(loaded.items())
+            for p in t.parameters if p.type == "string"]
+
+
+@pytest.mark.parametrize("quoted_in,expected", [
+    ("bash -c \"echo 'smoke {{note}}' > /out/x\"", {"note"}),
+    ("bash -c 'echo {{note}}' argv0", {"note"}),
+    ("bash -c 'echo \"$1\"' manifold {{note}}", set()),
+    ("python train.py --out /data/{{run}} --n={{n}}", set()),
+    ("bash -c 'it'\\''s {{a}}' x {{b}}", {"a"}),
+    ("echo \\\"{{a}}\\\" \"{{b}}\"", {"b"}),
+    ("bash -c \"a \\\" {{a}}\" {{b}}", {"a"}),
+])
+def test_quoted_placeholders_reads_the_command_like_a_shell(
+        quoted_in, expected):
+    assert quoted_placeholders(quoted_in) == expected
+
+
+def test_plain_values_are_the_ones_shlex_leaves_alone():
+    for value in ("ok", "models/roster", "run-2_final.v1", "a=b,c:d@e%f+g",
+                  "", 15000, 0.5, True):
+        assert is_plain_value(value), value
+        assert shlex.quote(str(value)) in (str(value), "''")
+    for value in ("two words", "$(id)", "`id`", "a;b", 'a"b', "a'b", "a\nb",
+                  "a&b", "a|b", "a>b", "~", "*", "café"):
+        assert not is_plain_value(value), value
+
+
+def test_no_bundled_template_writes_a_placeholder_inside_quotes(templates):
+    """gpu-smoke and nanogpt-pretrain did. Every bundled template now
+    passes its parameters as arguments, where quoting works."""
+    inside = {name: sorted(quoted_placeholders(t.command))
+              for name, t in templates.items()
+              if quoted_placeholders(t.command)}
+    assert inside == {}
+
+
+@pytest.mark.parametrize("template_name,param",
+                         _string_parameter_cases())
+def test_no_bundled_string_parameter_reaches_the_instance_shell(
+        templates, tmp_path, template_name, param):
+    """Every bundled template, every string parameter, every payload shape:
+    whatever the backend accepts and renders, a real shell runs none of
+    it. (A value the backend refuses is equally fine - nothing renders.)"""
+    t = templates[template_name]
+    for n, shape in enumerate(HOST_PAYLOADS):
+        workdir = tmp_path / str(n)
+        workdir.mkdir()
+        marker = workdir / "MARK"
+        values = {q.name: "x/y" for q in t.parameters
+                  if q.required and q.type == "string"}
+        if template_name == "llamacpp-serve":
+            values["model"] = "a/b:Q4"
+        values[param] = shape.format(m=marker)
+        try:
+            rendered = render_docker_command(
+                t, coerce_parameters(t, values), filesystem="fs",
+                task_id="t")
+        except (ParameterError, ValueError):
+            continue
+        _run_on_fake_instance(rendered, workdir)
+        assert not marker.exists(), (
+            f"{template_name}.{param}: the instance shell ran {shape!r}")
+
+
+def test_the_payloads_do_run_when_a_placeholder_is_inside_quotes(tmp_path):
+    """The harness above can see the hole: gpu-smoke's OLD command, rendered
+    the old way (quote the value, paste it in), runs the payload."""
+    marker = tmp_path / "MARK"
+    old_command = ("bash -c \"nvidia-smi && echo 'smoke {{note}}' "
+                   "> /out/smoke-test.txt\"")
+    rendered = "docker run --rm img " + substitute_parameters(
+        old_command, {"note": f"$(touch {marker})"}, quote=shlex.quote)
+    _run_on_fake_instance(rendered, tmp_path)
+    assert marker.exists()
+
+
+def _container_argv(template, values, tmp_path) -> list[str]:
+    """What docker is asked to run inside the container: the argv after the
+    image, as the instance's real shell parsed it."""
+    rendered = render_docker_command(
+        template, coerce_parameters(template, values), filesystem="fs",
+        task_id="t")
+    argv = _host_parse(rendered, tmp_path)
+    return argv[argv.index(template.image) + 1:]
+
+
+NASTY_TEXT = "it's \"quoted\" $(touch {m}) `touch {m}` ; touch {m} && two  words"
+
+
+def test_gpu_smoke_writes_any_note_as_text(templates, tmp_path):
+    """The note arrives as ONE argument and the container's script writes
+    it as text: nothing in it runs on the instance or in the container."""
+    marker = tmp_path / "MARK"
+    note = NASTY_TEXT.format(m=marker)
+    argv = _container_argv(templates["gpu-smoke"], {"note": note}, tmp_path)
+    assert argv[0:2] == ["bash", "-c"] and argv[3:] == ["manifold", note]
+    assert not marker.exists()
+
+    # Run the container's script for real, with a stand-in nvidia-smi and
+    # /out pointed at a temp directory.
+    out = tmp_path / "out"
+    out.mkdir()
+    bindir = tmp_path / "cbin"
+    bindir.mkdir()
+    (bindir / "nvidia-smi").write_text("#!/bin/sh\nexit 0\n")
+    (bindir / "nvidia-smi").chmod(0o755)
+    script = argv[2].replace("/out/", f"{out}/")
+    done = subprocess.run(
+        ["/bin/bash", "-c", script, *argv[3:]], capture_output=True,
+        text=True, env={"PATH": f"{bindir}:{os.environ['PATH']}"})
+    assert done.returncode == 0, done.stderr
+    assert (out / "smoke-test.txt").read_text() == f"smoke {note}\n"
+    assert done.stdout == f"smoke {note}\n"
+    assert not marker.exists()
+
+
+def test_gpu_smoke_default_note_is_unchanged(templates, tmp_path):
+    argv = _container_argv(templates["gpu-smoke"], {}, tmp_path)
+    assert argv[3:] == ["manifold", "ok"]
+
+
+def test_nanogpt_passes_its_parameters_as_arguments(templates, tmp_path):
+    """Same repair, three parameters. The container's script is run for
+    real with every program replaced by a recorder, to show train.py and
+    sample.py get the values the old command gave them - and that a
+    run_name with shell text in it stays one piece of a path."""
+    marker = tmp_path / "MARK"
+    run_name = f"my run $(touch {marker})"
+    argv = _container_argv(
+        templates["nanogpt-pretrain"],
+        {"run_name": run_name, "max_iters": 200}, tmp_path)
+    assert argv[0:2] == ["bash", "-c"]
+    assert argv[3:] == ["manifold", run_name, "200", "500"]
+    assert not marker.exists()
+
+    log = tmp_path / "calls.log"
+    recorders = "\n".join(
+        f'{name}() {{ printf "%s\\n" "{name}" "$@" "--end--" >> "$LOG"; }}'
+        for name in ("apt-get", "git", "pip", "python")) + "\ncd() { :; }\n"
+    done = subprocess.run(
+        ["/bin/bash", "-c", recorders + argv[2], *argv[3:]],
+        capture_output=True, text=True,
+        env={"PATH": os.environ["PATH"], "LOG": str(log)})
+    assert done.returncode == 0, done.stderr
+    assert not marker.exists()
+    calls = [chunk.strip().split("\n")
+             for chunk in log.read_text().split("--end--\n") if chunk.strip()]
+    python_calls = [c[1:] for c in calls if c[0] == "python"]
+    assert python_calls == [
+        ["data/shakespeare_char/prepare.py"],
+        ["train.py", "config/train_shakespeare_char.py", "--max_iters=200",
+         "--eval_interval=500", f"--out_dir=/data/output/{run_name}",
+         "--compile=False"],
+        ["sample.py", f"--out_dir=/data/output/{run_name}",
+         "--num_samples=2", "--max_new_tokens=300"],
+    ]
+    assert [c[0] for c in calls] == ["apt-get", "apt-get", "git", "pip",
+                                     "python", "python", "python"]
+
+
+# The shape real custom templates are written in (and the one an agent
+# asked to "save this pipeline as a template" tends to write).
+QUOTED_CUSTOM = """
+name: mesh-batch
+description: d
+image: python:3.11-slim
+command: >-
+  bash -c "pip install -q bpy && python /data/scripts/batch.py
+  /data/{{input_dir}} /data/{{output_dir}} {{target_tris}}" argv0
+parameters:
+  - {name: input_dir, type: string, description: in}
+  - {name: output_dir, type: string, description: out, default: models_clean}
+  - {name: target_tris, type: integer, description: budget, default: 15000}
+volumes:
+  - host: "{persistent}"
+    container: /data
+"""
+
+
+def test_a_quoted_placeholder_accepts_only_plain_values(tmp_path):
+    """Such a template keeps working for the values that ever worked in it
+    (a value needing quotes arrived broken even when it was honest) and
+    refuses the rest at enqueue, naming the fix."""
+    t = parse_template(QUOTED_CUSTOM, author_role="operator")   # still loads
+    assert quoted_placeholders(t.command) == {
+        "input_dir", "output_dir", "target_tris"}
+    ok = coerce_parameters(t, {"input_dir": "models/roster-v2"})
+    rendered = render_docker_command(t, ok, filesystem="fs", task_id="t")
+    assert ("python /data/scripts/batch.py /data/models/roster-v2 "
+            "/data/models_clean 15000\" argv0") in rendered
+
+    for n, shape in enumerate(HOST_PAYLOADS + ["two words"]):
+        marker = tmp_path / f"MARK{n}"
+        with pytest.raises(ParameterError) as refused:
+            coerce_parameters(t, {"input_dir": shape.format(m=marker)})
+        assert "inside a quoted string" in str(refused.value)
+        assert "input_dir" in str(refused.value)
+
+
+def test_the_renderer_refuses_a_quoted_placeholder_value_on_its_own(tmp_path):
+    """As with mounts: a caller that skipped coerce_parameters gets an
+    error, never a command the instance's shell would act on."""
+    t = parse_template(QUOTED_CUSTOM)
+    marker = tmp_path / "MARK"
+    with pytest.raises(ValueError, match="inside a quoted string"):
+        render_docker_command(
+            t, {"input_dir": f"$(touch {marker})",
+                "output_dir": "models_clean", "target_tris": 15000},
+            filesystem="fs", task_id="t")
+
+
+def test_a_number_inside_quotes_is_fine():
+    """docs/custom-templates.md's own example puts an integer inside the
+    quoted script. A number needs no quoting, so nothing changes for it."""
+    t = parse_template("""
+name: sketch
+description: d
+image: alpine
+command: >-
+  bash -c 'python /work/render.py --resolution {{resolution}}
+  --scale {{scale}} --fast {{fast}}' argv0
+parameters:
+  - {name: resolution, type: integer, description: r, default: 512}
+  - {name: scale, type: number, description: s, default: 0.5}
+  - {name: fast, type: boolean, description: f, default: false}
+""")
+    coerced = coerce_parameters(t, {"resolution": "-1", "scale": "1e-5",
+                                    "fast": "yes"})
+    rendered = render_docker_command(t, coerced, filesystem="fs",
+                                     task_id="t")
+    assert "--resolution -1 --scale 1e-05 --fast True' argv0" in rendered
+
+
+def test_enqueue_refuses_shell_text_for_a_quoted_placeholder(client):
+    """The whole route, for the two callers the review named (chat tools
+    and Autopilot share coerce_parameters with POST /tasks)."""
+    assert client.post("/templates/custom",
+                       json={"yaml": QUOTED_CUSTOM}).status_code == 201
+    resp = client.post("/tasks", json={
+        "template": "mesh-batch",
+        "parameters": {"input_dir": "$(cat /tmp/manifold-secret-x.env)"}})
+    assert resp.status_code == 422, resp.text
+    assert "inside a quoted string" in resp.json()["detail"]
+    assert client.get("/tasks").json()["tasks"] == []
+    # Positive control: an ordinary directory name is queued.
+    ok = client.post("/tasks", json={
+        "template": "mesh-batch", "parameters": {"input_dir": "models/a"}})
+    assert ok.status_code == 202, ok.text
 
 
 # =============================================================================

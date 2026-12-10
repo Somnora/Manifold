@@ -5,8 +5,12 @@ name: gpu-smoke
 description: Smoke test - run nvidia-smi and write a marker to persistent storage
 image: nvidia/cuda:12.4.1-base-ubuntu22.04
 
+# {{note}} is handed to the script as an ARGUMENT ($1) and is never pasted
+# into the script's text. A placeholder inside quotes cannot be shell-quoted:
+# written as "... 'smoke {{note}}' ...", a note of $(...) was run by the
+# instance's own shell, outside the container, before docker even started.
 command: >
-  bash -c "nvidia-smi && echo 'smoke {{note}}' > /out/smoke-test.txt && cat /out/smoke-test.txt"
+  bash -c 'nvidia-smi && echo "smoke $1" > /out/smoke-test.txt && cat /out/smoke-test.txt' manifold {{note}}
 
 parameters:
   - name: note

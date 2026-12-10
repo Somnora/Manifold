@@ -92,7 +92,7 @@ from .sidecar_client import MockSidecarClient
 from .image_checker import MockImageChecker, RealImageChecker
 from .storage import MockStorage, S3AdapterStorage, StorageClient
 from .task_queue import SQLiteTaskQueue
-from .templates import load_templates, parse_template
+from .templates import AUTOPILOT_AUTHOR, load_templates, parse_template
 from .run_capsules import (UNSTORABLE_TEXT, build_capsule_snapshot,
                            capsule_markdown, model_pin, storable)
 from .hf_lookup import empty_metadata, local_metadata, split_model_ref
@@ -894,7 +894,7 @@ def create_app(
 
     def reload_templates() -> None:
         loaded, errors = load_templates(bundled_dir)
-        custom, custom_errors = load_templates(custom_dir, custom=True)
+        custom, custom_errors = load_templates(custom_dir)
         loaded.update(custom)
         errors.update({f"custom/{k}": v for k, v in custom_errors.items()})
         templates.clear()
@@ -906,17 +906,26 @@ def create_app(
 
     reload_templates()
 
-    def save_custom_template_text(yaml_text: str):
+    def save_custom_template_text(yaml_text: str, *, author_role: str):
         """The ONE validated path for saving a custom template, shared by
         the Jobs-page route, the MCP tool, and the autopilot action. Raises
         TemplateError/YAMLError with the loader's message on a bad template;
-        on success the template is on disk and live in the shared dict."""
+        on success the template is on disk and live in the shared dict.
+        author_role says who is saving; the loader decides what that role
+        may declare (templates.parse_template)."""
         from .templates import parse_template
-        template = parse_template(yaml_text, source="custom", custom=True)
+        template = parse_template(yaml_text, source="custom",
+                                  author_role=author_role)
         custom_dir.mkdir(parents=True, exist_ok=True)
         (custom_dir / f"{template.name}.yaml").write_text(yaml_text)
         reload_templates()
         return templates[template.name]
+
+    def save_autopilot_template_text(yaml_text: str):
+        """Autopilot's way into the save path above. The author is the
+        brain, never the person who started the run."""
+        return save_custom_template_text(yaml_text,
+                                         author_role=AUTOPILOT_AUTHOR)
 
     queue = SQLiteTaskQueue(db)
     # The worklog lives next to the database, so dev, tests, and the frozen
@@ -934,7 +943,7 @@ def create_app(
     )
     autopilot = Autopilot(settings, orchestrator, queue, templates, db,
                           notifier=notifier, worklog=worklog,
-                          template_saver=save_custom_template_text)
+                          template_saver=save_autopilot_template_text)
     from .brains import BrainRegistry
     brains = BrainRegistry(settings, orchestrator, queue, templates)
     # Shells outlive their WebSocket (a refresh reattaches instead of
@@ -3300,7 +3309,8 @@ def create_app(
         bundled one lacks; it is a recipe, not an escape hatch. Live
         immediately: the shared dict is reloaded in place, no restart."""
         try:
-            template = save_custom_template_text(req.yaml)
+            template = save_custom_template_text(
+                req.yaml, author_role=current_role())
         except Exception as exc:
             raise HTTPException(422, f"template rejected: {exc}")
         db.record_audit(

@@ -111,11 +111,16 @@ def test_nanogpt_render_trains_and_then_speaks(foundry):
     cmd = render_docker_command(t, params, filesystem="manifold-data",
                                 task_id="t3")
     assert "git clone --depth 1 https://github.com/karpathy/nanoGPT" in cmd
-    assert "--max_iters=200" in cmd
+    # The parameters reach the script as arguments ($1 run_name, $2
+    # max_iters, $3 eval_interval), never pasted into its text: a value
+    # inside the quoted script cannot be shell-quoted. What the script does
+    # with them is run for real in test_premerge_templates.py.
+    assert cmd.endswith("' manifold nanogpt-run 200 500")
+    assert '--max_iters="$2"' in cmd
     assert "--compile=False" in cmd
     # The last act samples from the model just trained: generated text
     # lands in the job log as the proof of life.
-    assert "python sample.py --out_dir=/data/output/nanogpt-run" in cmd
+    assert 'python sample.py --out_dir="/data/output/$1"' in cmd
     # Pinned base image: the one Foundry template with no drift warning.
     assert "pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime" in cmd
     assert t.warnings == []
