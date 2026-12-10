@@ -29,6 +29,9 @@ misuses one never loads:
                         launched WITHOUT a filesystem (see VolumeMount).
     secret_env          names of backend secrets injected via a 0600
                         env-file at dispatch. Allowlist: HF_TOKEN only.
+                        SAVING a template that declares it takes the admin
+                        role (parse_template's author_role); an operator or
+                        an Autopilot brain is refused.
 """
 
 from __future__ import annotations
@@ -63,6 +66,18 @@ PORT_MAX = 65535
 # the value may leave this machine for a GPU instance, and HF_TOKEN is the
 # only one that has a reason to (gated model downloads).
 SECRET_ENV_ALLOWLIST = ("HF_TOKEN",)
+
+# Who may SAVE a template that declares secret_env. The allowlist above
+# limits WHICH secret can leave; this limits whose command receives it. A
+# template's command is whatever its author wrote (`sh -c 'echo $HF_TOKEN'`
+# prints the token into a job log every viewer can read), so writing one
+# that is handed a secret is handling the secret, and secrets are the admin
+# role's. In open mode (no API token configured) the one user is admin.
+SECRET_ENV_AUTHOR_ROLE = "admin"
+# What the Autopilot save path passes as author_role. Not a role on
+# purpose: a brain acts on text it reads (a job log, a README), so it is
+# never treated as an admin, whoever started the run.
+AUTOPILOT_AUTHOR = "autopilot"
 
 # Cache mounts are the only ones allowed to fall back to scratch: losing a
 # cache costs a re-download, losing anything else loses work.
@@ -113,6 +128,10 @@ class TemplateParameter:
     # --max-num-seqs is a tuning knob; --trust-remote-code is supply-chain
     # surface, and a template that passes arguments through verbatim has
     # traded an OOM problem for a worse one.
+    # Declaring one on ANY parameter also binds the template's other string
+    # parameters: they are values, and no part of a value may start with
+    # "-" (parameter_value_problems). Otherwise the allowlist is a locked
+    # door beside an open one - a flag simply rides in through model_id.
     arg_allowlist: tuple[str, ...] = ()
 
     @property
@@ -233,9 +252,27 @@ class JobTemplate:
         }
 
 
+def mount_escape(host: str, root: str) -> str | None:
+    """Why `host` is NOT a path inside `root`, or None when it is.
+
+    The mount jail is a rule about paths, so it is checked as one: a string
+    prefix test passes "{persistent}/../../etc" and "/workspace/ephemeral2",
+    and docker resolves the first to /etc on the instance. Used twice, on
+    the template's own text at load and again on the final path at dispatch
+    (after parameters are substituted in), because a parameter can carry
+    the ".." the template itself does not.
+    """
+    if ".." in host.split("/"):
+        return "contains a '..' component"
+    if host != root and not host.startswith(root + "/"):
+        return f"is not under {root}"
+    return None
+
+
 def _validate_mount(host: str, template_name: str) -> None:
-    ok = host.startswith(EPHEMERAL_ROOT) or host.startswith(PERSISTENT_TOKEN)
-    if not ok:
+    root = (PERSISTENT_TOKEN if host.startswith(PERSISTENT_TOKEN)
+            else EPHEMERAL_ROOT)
+    if mount_escape(host, root) is not None:
         raise TemplateError(
             f"template '{template_name}': illegal mount '{host}'. Host paths "
             f"must live under {EPHEMERAL_ROOT} (scratch) or {PERSISTENT_TOKEN} "
@@ -244,7 +281,21 @@ def _validate_mount(host: str, template_name: str) -> None:
         )
 
 
-def parse_template(text: str, source: str = "<inline>") -> JobTemplate:
+def parse_template(text: str, source: str = "<inline>", *,
+                   author_role: str | None = None) -> JobTemplate:
+    """Validate one template's YAML and build its JobTemplate.
+
+    author_role is the role of whoever is SAVING this text right now: the
+    request's role for the Jobs page and the MCP tool, AUTOPILOT_AUTHOR for
+    a template an Autopilot brain wrote. It decides one thing: only
+    SECRET_ENV_AUTHOR_ROLE may save a template that declares secret_env.
+
+    None means nobody is saving: the text is a file read from disk or a
+    spec frozen in a run capsule. Those are not re-judged. A file in the
+    custom-templates directory got there through a save that passed this
+    check, or was put there by someone who can already read .env beside
+    it; a capsule freezes a template that was already loaded.
+    """
     raw = yaml.safe_load(text)
     if not isinstance(raw, dict):
         raise TemplateError(f"{source}: not a YAML mapping")
@@ -376,6 +427,20 @@ def parse_template(text: str, source: str = "<inline>") -> JobTemplate:
                 f"template '{name}': secret_env '{key}' is not allowed. "
                 f"Only {', '.join(SECRET_ENV_ALLOWLIST)} may be injected; "
                 f"no other backend secret leaves this machine.")
+    # WHO may save one (SECRET_ENV_AUTHOR_ROLE). Saving a template takes
+    # only the operator role, and Autopilot's save_template action has no
+    # approval gate, so without this anyone able to save a template could
+    # have the owner's token delivered to a command they wrote.
+    if (secret_env and author_role is not None
+            and author_role != SECRET_ENV_AUTHOR_ROLE):
+        raise TemplateError(
+            f"template '{name}': secret_env hands "
+            f"{', '.join(SECRET_ENV_ALLOWLIST)} to this template's command, "
+            f"so only an {SECRET_ENV_AUTHOR_ROLE} may save a template that "
+            f"declares it (this save came from: {author_role}). Remove "
+            f"secret_env, or have an {SECRET_ENV_AUTHOR_ROLE} save the "
+            f"template. To serve a gated model, the bundled vllm-serve, "
+            f"sglang-serve and llamacpp-serve already receive the token.")
     # A secret written into `env` would travel as plain text in the
     # template, the rendered YAML, the capsule and the docker argv - the
     # exact places secret_env exists to keep it out of.
@@ -472,18 +537,183 @@ def effective_parameters(template: JobTemplate, raw: dict) -> dict:
     coerce_parameters only when the job is dispatched. A reader that needs
     a value now - the port a running vllm-serve published, when the caller
     relied on the default - gets declared defaults filled in and integer
-    parameters given as digit strings read as ints. Never used to
-    validate: an un-coercible value stays as sent, and the port resolver
-    then refuses it rather than this guessing.
+    parameters read with the SAME int() coerce_parameters applies at
+    dispatch. The two must agree on every value: the container publishes
+    the dispatcher's reading, so a reader with a stricter parser ("+9000",
+    9000.0 and "9_000" are all 9000 to int()) loses sight of a server
+    that is really running - no chat, no port-collision check, no
+    still-loading shield from the idle sweep. Never used to validate: a
+    value int() refuses stays as sent, and the port resolver then refuses
+    it rather than this guessing.
     """
     values = {p.name: p.default for p in template.parameters
               if p.default is not None}
     values.update(raw or {})
     for p in template.parameters:
-        v = values.get(p.name)
-        if p.type == "integer" and isinstance(v, str) and v.strip().isdigit():
-            values[p.name] = int(v.strip())
+        if p.type != "integer" or p.name not in values:
+            continue
+        try:
+            values[p.name] = int(values[p.name])
+        except (TypeError, ValueError):
+            pass
     return values
+
+
+def substitute_parameters(text: str, parameters: dict, quote=None) -> str:
+    """Replace every {{name}} in `text` with its parameter value, in ONE
+    pass over the template's own text.
+
+    One pass is the point. Replacing one parameter at a time re-reads text
+    that earlier values already put there, so a value containing another
+    parameter's {{name}} got that parameter pasted INSIDE its own quotes:
+    the two layers of quoting cancelled out and the second value reached
+    the instance's shell unquoted. Here a value is inserted and never
+    looked at again. `quote` (shlex.quote for a command) is applied to each
+    value as it goes in; mount paths pass none.
+    """
+    if not parameters:
+        return text
+    pattern = re.compile("|".join(
+        re.escape("{{" + str(name) + "}}") for name in parameters))
+
+    def value_for(match: re.Match) -> str:
+        value = str(parameters[match.group(0)[2:-2]])
+        return quote(value) if quote else value
+
+    return pattern.sub(value_for, text)
+
+
+# The characters shlex.quote leaves alone. A value made only of these goes
+# into a command exactly as written, with no quotes added around it.
+_PLAIN_VALUE_RE = re.compile(r"[A-Za-z0-9_@%+=:,./-]*")
+PLAIN_VALUE_HINT = "letters, digits and _ @ % + = : , . / -"
+
+# The parameter that names the model to serve, in every engine template.
+# The remote-code gate (orchestrator.guard_remote_code) reads the same name.
+MODEL_ID_PARAMETER = "model_id"
+
+
+def quoted_placeholders(command: str) -> set[str]:
+    """Names of the parameters whose {{placeholder}} sits INSIDE a quoted
+    part of `command`, as the instance's shell reads it.
+
+    Those are the placeholders shell-quoting cannot protect. A value is
+    wrapped in single quotes on its way in, which only works where the
+    shell is not already inside a string:
+
+        bash -c "echo {{note}}"     the value's quotes are plain characters
+                                    in a double-quoted string, so the
+                                    instance's shell still runs a $(...)
+                                    inside the value
+        bash -c 'echo {{note}}'     the value's first quote CLOSES the
+                                    string, and the value is left bare
+
+    Outside any quotes (`bash -c 'echo "$1"' manifold {{note}}`) the value
+    arrives as one intact argument, whatever it contains. This is a plain
+    left-to-right walk over ' and " with backslash escapes; it does not
+    follow $(...) or here-documents.
+    """
+    names = set()
+    inside = None          # the quote character we are inside, or None
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\" and inside != "'":
+            i += 2         # an escaped character is never a quote
+            continue
+        if inside is None and ch in "'\"":
+            inside = ch
+        elif ch == inside:
+            inside = None
+        elif inside is not None:
+            match = PLACEHOLDER_RE.match(command, i)
+            if match:
+                names.add(match.group(1))
+                i = match.end()
+                continue
+        i += 1
+    return names
+
+
+def is_plain_value(value) -> bool:
+    """True when `value` needs no shell quoting at all: the only kind of
+    value that is safe in a quoted_placeholders position."""
+    return _PLAIN_VALUE_RE.fullmatch(str(value)) is not None
+
+
+def parameter_value_problems(template: JobTemplate,
+                             values: dict) -> list[str]:
+    """Problems with parameter VALUES that a type check cannot see. Called
+    by coerce_parameters, so every way into the queue (and the dispatcher's
+    own re-check) refuses them with the rest.
+
+    1. A flag riding in through a plain value. A template that declares an
+       arg_allowlist has said where flags may come from. Every other string
+       parameter is then a VALUE, and no part of it may start with "-":
+       the serve bootstraps put model_id in the engine's positional slot
+       and split lora_paths / lora_modules into separate arguments, so
+       "--trust-remote-code" in any of them was read by the engine as a
+       real flag - past the allowlist and past the remote-code policy
+       gate, which only looks at allow_remote_code.
+    2. ".." in a mount path once its parameters are filled in.
+       _validate_mount sees the template's text
+       ("{persistent}/{{input_dir}}"), not the value, and "../../.." turns
+       that mount into the instance's root directory. The check is on the
+       filled-in path, not on each value alone: "{{a}}{{b}}" with "." and
+       "." is ".." too.
+    3. A model_id that starts with "-", in ANY template. Rule 1 covers the
+       templates that allowlist flags; vllm-cluster declares no allowlist
+       and puts model_id in vLLM's positional slot all the same, where
+       "--trust-remote-code" is read as the flag. A model is a repo id or
+       a path, and neither starts with "-".
+    4. A value that needs shell quoting, in a placeholder that sits inside
+       a quoted part of the command (quoted_placeholders). Quoting cannot
+       work there, so such a value was run by the instance's own shell,
+       outside the container. Only plain values are accepted in those
+       positions; a template that wants free text passes it as its own
+       argument instead (gpu-smoke shows the shape).
+    """
+    problems = []
+    flag_params = [p.name for p in template.parameters if p.arg_allowlist]
+    for p in template.parameters:
+        if p.type != "string":
+            continue
+        value = str(values.get(p.name) or "")
+        if flag_params and not p.arg_allowlist:
+            flag = next((piece for piece in value.replace(",", " ").split()
+                         if piece.startswith("-")), None)
+            if flag is not None:
+                problems.append(
+                    f"parameter '{p.name}': {flag!r} looks like a flag. "
+                    f"This template takes flags only through "
+                    f"{', '.join(flag_params)} (allowlisted); no part of "
+                    f"any other value may start with '-'")
+        elif p.name == MODEL_ID_PARAMETER and value.strip().startswith("-"):
+            problems.append(
+                f"parameter '{p.name}': {value.strip()!r} is a flag, not a "
+                f"model. A model id or path never starts with '-'")
+    for volume in template.volumes:
+        names = PLACEHOLDER_RE.findall(volume.host)
+        if not names:
+            continue
+        filled = substitute_parameters(volume.host, values)
+        if ".." in filled.split("/"):
+            quoted = ", ".join(f"'{name}'" for name in names)
+            problems.append(
+                f"parameter {quoted} is part of a mount path "
+                f"({volume.host}) and may not put '..' in it: a job "
+                f"container only ever sees paths under {EPHEMERAL_ROOT} or "
+                f"the persistent filesystem")
+    for name in sorted(quoted_placeholders(template.command)):
+        if name in values and not is_plain_value(values[name]):
+            problems.append(
+                f"parameter '{name}': this template writes "
+                f"{{{{{name}}}}} inside a quoted string in its command, "
+                f"where a value cannot be shell-quoted, so it may hold only "
+                f"{PLAIN_VALUE_HINT} (no spaces). To accept any text, the "
+                f"template must pass {{{{{name}}}}} outside the quotes, as "
+                f"its own argument")
+    return problems
 
 
 def resolve_port(value: int | str, parameters: dict) -> int:
@@ -586,17 +816,15 @@ def render_template(template: JobTemplate, parameters: dict, filesystem: str = "
     
     persistent_root = f"/lambda/nfs/{filesystem}"
     
-    command = template.command
-    for name, value in parameters.items():
-        command = command.replace("{{" + name + "}}", shlex.quote(str(value)))
-    rendered_dict["command"] = command
+    rendered_dict["command"] = substitute_parameters(
+        template.command, parameters, quote=shlex.quote)
     
     if template.volumes:
         volumes = []
         for volume in template.volumes:
-            host = volume.host.replace(PERSISTENT_TOKEN, persistent_root)
-            for name, value in parameters.items():
-                host = host.replace("{{" + name + "}}", str(value))
+            host = substitute_parameters(
+                volume.host.replace(PERSISTENT_TOKEN, persistent_root),
+                parameters)
             v = {"host": host, "container": volume.container}
             if volume.read_only:
                 v["read_only"] = True

@@ -24,16 +24,19 @@ when enabled and configured on the watch).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import shlex
 import time
 from datetime import datetime, timezone
 
+import asyncssh
+
 from .auth import current_principal
 from .config import Settings
 from .connections import ConnectionState, ManagedConnection
-from .db import Database, utcnow
+from .db import LIVE_LAUNCH_STATUSES, Database, utcnow
 from .image_checker import ImageChecker
 from .lambda_api import LambdaClient
 from .model_client import ModelClientError
@@ -45,6 +48,9 @@ from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
                         effective_parameters, resolve_ports,
                         runs_without_filesystem)
 from . import volumes
+from .templates import (PLAIN_VALUE_HINT, is_plain_value, mount_escape,
+                        parameter_value_problems, quoted_placeholders,
+                        substitute_parameters)
 
 logger = logging.getLogger("manifold.dispatcher")
 
@@ -95,6 +101,146 @@ CUDA_RACE_SIGNATURES = (
 _FABRIC_READY_STATES = ("completed", "n/a", "not supported", "none", "")
 
 
+# -- agent readiness (Phase 115) ---------------------------------------------------
+
+AGENT_PROBE_FIELDS = ("agent_ready", "tool_calling_verified",
+                      "reasoning_detected", "reasoning_inline",
+                      "context_window_reported", "probe_error")
+# What a probe that RAN starts from: not agent-ready until a real tool call
+# proves otherwise. A probe that got no answer keeps this false.
+AGENT_PROBE_DEFAULTS = {"agent_ready": False, "tool_calling_verified": None,
+                        "reasoning_detected": None, "reasoning_inline": None,
+                        "context_window_reported": None, "probe_error": None}
+# What a reader sees while NO probe has finished (waiting for the server,
+# running, or never asked for). Every field is null, agent_ready included:
+# "not tested yet" is not "failed the test", and an agent that reads false
+# here tears down a server that is still being verified.
+AGENT_PROBE_PENDING = {**AGENT_PROBE_DEFAULTS, "agent_ready": None}
+
+PROBE_TOOL_NAME = "get_current_time"
+PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": PROBE_TOOL_NAME,
+        "description": "Returns the current time in the given timezone.",
+        "parameters": {
+            "type": "object",
+            "properties": {"timezone": {
+                "type": "string",
+                "description": "IANA timezone name, e.g. UTC"}},
+            "required": ["timezone"],
+        },
+    },
+}
+
+
+async def agent_readiness_probe(client, port: int, model_info: dict | None,
+                                *, timeout: float, max_tokens: int) -> dict:
+    """One tiny tool-call round trip against a served model.
+
+    Verified means: the server returned a tool call to the probe tool
+    with JSON-object arguments, extracted by its own tool-call parser.
+    Everything else - a timeout, an HTTP error, a text answer, a call
+    left inside the text, a token budget spent reasoning - is NOT
+    verified, and probe_error says which. tool_choice is "auto" on
+    purpose: that is the path agent frameworks use and the path the
+    parser serves; "required" would be satisfied by constrained decoding
+    without ever exercising the parser.
+
+    context_window_reported is what the server itself states in
+    /v1/models (vLLM's max_model_len), or None when it says nothing."""
+    out = dict(AGENT_PROBE_DEFAULTS)
+    entries = (model_info or {}).get("data") or []
+    first = entries[0] if entries and isinstance(entries[0], dict) else {}
+    reported = first.get("max_model_len")
+    if isinstance(reported, int) and not isinstance(reported, bool) \
+            and reported > 0:
+        out["context_window_reported"] = reported
+    model_name = first.get("id")
+    if not model_name:
+        out["probe_error"] = ("GET /v1/models listed no model, so there "
+                              "was nothing to probe")
+        return out
+    payload = {
+        "model": model_name,
+        "messages": [{
+            "role": "user",
+            "content": (f"What time is it in UTC? Call the "
+                        f"{PROBE_TOOL_NAME} tool; do not answer in text."),
+        }],
+        "tools": [PROBE_TOOL],
+        "tool_choice": "auto",
+        "max_tokens": max_tokens,
+        "temperature": 0,
+        # Hybrid thinkers (Qwen3, GLM-4.5) skip the think block when asked,
+        # so the budget goes to the call. Templates without the switch
+        # ignore it.
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    try:
+        response = await asyncio.wait_for(
+            client.chat_completion(port, payload), timeout)
+    # No answer at all: tool calling is UNDETERMINED (null), and the
+    # model is not agent-ready - nothing has shown that it is.
+    except asyncio.TimeoutError:
+        out["probe_error"] = (f"the tool-call probe timed out after "
+                              f"{timeout:.0f}s")
+        return out
+    except Exception as exc:   # noqa: BLE001 - a probe reports, never raises
+        out["probe_error"] = f"the tool-call probe failed: {exc}"[:300]
+        return out
+    choices = response.get("choices") if isinstance(response, dict) else None
+    choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+    message = choice.get("message") if isinstance(
+        choice.get("message"), dict) else {}
+    content = message.get("content") or ""
+    if not isinstance(content, str):
+        content = str(content)
+    reasoning = message.get("reasoning_content") or message.get("reasoning")
+    # Reasoning is only ever reported when SEEN. The probe asks hybrid
+    # thinkers to skip thinking, so a reply without any proves nothing
+    # about the model: both fields stay null rather than say "no".
+    if reasoning:
+        out["reasoning_detected"], out["reasoning_inline"] = True, False
+    elif "<think>" in content:
+        # In the CONTENT: no reasoning parser is splitting it, so an agent
+        # would read the model's thinking as its answer.
+        out["reasoning_detected"], out["reasoning_inline"] = True, True
+    verified = False
+    calls = message.get("tool_calls") or []
+    for call in calls if isinstance(calls, list) else []:
+        function = (call or {}).get("function") or {}
+        if function.get("name") != PROBE_TOOL_NAME:
+            continue
+        try:
+            args = json.loads(function.get("arguments") or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(args, dict):
+            verified = True
+            break
+    out["tool_calling_verified"] = verified
+    out["agent_ready"] = verified
+    if not verified:
+        if calls:
+            out["probe_error"] = (f"the model returned a tool call, but not "
+                                  f"{PROBE_TOOL_NAME} with JSON-object "
+                                  f"arguments")
+        elif choice.get("finish_reason") == "length":
+            out["probe_error"] = (f"the {max_tokens}-token probe ran out "
+                                  f"before any tool call (the model may "
+                                  f"still have been reasoning); tool "
+                                  f"calling is not verified")
+        elif PROBE_TOOL_NAME in content or "<tool_call>" in content:
+            out["probe_error"] = ("a tool call appeared in the text, but "
+                                  "the server's tool-call parser did not "
+                                  "extract it (check tool_call_parser)")
+        else:
+            out["probe_error"] = ("the model answered in text instead of "
+                                  "calling the tool")
+    return out
+
+
 def gpu_readiness(exit_code: int, output: str) -> tuple[bool, str]:
     """Interpret a GPU_PROBE_COMMAND run: (ready, human reason).
 
@@ -143,8 +289,23 @@ def _validate_arg_string(param_name: str, raw: str,
     tuning knob, --trust-remote-code is supply-chain surface), and the
     refusal carries the full list so the wall is discoverable without
     hitting it twice.
+
+    What this CANNOT know is which flags take no value: `--enforce-eager
+    some/repo` passes, because the allowlist is a list of names. The
+    bundled serve bootstraps therefore glue every bare value to the flag
+    before it (`--max-num-seqs 8` reaches the engine as `--max-num-seqs=8`),
+    so an accepted bare value can only ever be that flag's value and never
+    a positional argument (vLLM's positional is the MODEL). A custom
+    template that passes an allowlisted string to its own program should
+    do the same.
     """
-    tokens = str(raw).split()
+    # shlex, exactly as the template bootstraps split it (Phase 115): the
+    # validator must see the same tokens the server will. An unbalanced
+    # quote is refused rather than guessed at.
+    try:
+        tokens = shlex.split(str(raw))
+    except ValueError as exc:
+        return f"parameter '{param_name}': cannot be split ({exc})"
     expecting_value = False
     for tok in tokens:
         if tok.startswith("-"):
@@ -213,6 +374,12 @@ def coerce_parameters(template: JobTemplate, values: dict) -> dict:
             problems.append(f"missing required parameter '{p.name}'")
         else:
             result[p.name] = p.default
+    if not problems:
+        # Rules on the VALUES that a type check cannot see (templates.py):
+        # no flag riding in through a plain value, no ".." in a value used
+        # in a mount path, nothing that needs shell quoting in a
+        # placeholder the template wrote inside a quoted string.
+        problems.extend(parameter_value_problems(template, result))
     if not problems and template.ports:
         # Phase 114: published ports follow parameters, so a bad value is a
         # PARAMETER problem - refused at enqueue with the rest, not
@@ -307,7 +474,16 @@ def render_docker_command(
 ) -> str:
     """Build the docker run invocation for a task.
 
-    Every substituted value is shell-quoted. Ports are ALWAYS published on
+    Every substituted value is shell-quoted, and substituted exactly once
+    (substitute_parameters: a value that itself contains another
+    parameter's {{name}} is text, never a second substitution). Quoting
+    protects a placeholder that stands OUTSIDE quotes in the template's
+    command. One written inside a quoted string (`bash -c "... {{x}} ..."`)
+    cannot be quoted, so only a value that needs no quoting is rendered
+    there (quoted_placeholders); anything else raises. Every
+    mount is checked again AFTER its parameters are filled in
+    (mount_escape): the template's text was checked at load, but a value
+    can carry the ".." the text does not. Ports are ALWAYS published on
     127.0.0.1 — a template cannot open a public listener no matter what it
     declares (see CLAUDE.md hard rules), and the port numbers come from the
     task's own parameters (resolve_ports), never from a template default.
@@ -319,9 +495,17 @@ def render_docker_command(
     """
     persistent_root = f"/lambda/nfs/{filesystem}" if filesystem else None
 
-    command = template.command
-    for name, value in parameters.items():
-        command = command.replace("{{" + name + "}}", shlex.quote(str(value)))
+    # coerce_parameters already refuses these, so reaching this is a caller
+    # that skipped it; rendering the value anyway would hand it to the
+    # instance's own shell, outside the container.
+    for name in sorted(quoted_placeholders(template.command)):
+        if name in parameters and not is_plain_value(parameters[name]):
+            raise ValueError(
+                f"parameter '{name}' sits inside a quoted string in "
+                f"{template.name}'s command, where a value cannot be "
+                f"shell-quoted; it may hold only {PLAIN_VALUE_HINT}")
+    command = substitute_parameters(template.command, parameters,
+                                    quote=shlex.quote)
 
     parts = [
         "docker run --rm",
@@ -356,8 +540,21 @@ def render_docker_command(
         else:
             host = volume.host
         # Parameters may appear inside mount paths too (e.g. input_dir).
-        for name, value in parameters.items():
-            host = host.replace("{{" + name + "}}", str(value))
+        host = substitute_parameters(host, parameters)
+        # The mount jail, on the path docker will actually be given.
+        # coerce_parameters already refuses ".." in such a value, so
+        # reaching this is a caller that skipped it; mounting the path
+        # anyway would be worse than failing the task.
+        if volume.host.startswith(PERSISTENT_TOKEN):
+            root = persistent_root or EPHEMERAL_ROOT
+        else:
+            root = EPHEMERAL_ROOT
+        escape = mount_escape(host, root)
+        if escape is not None:
+            raise ValueError(
+                f"volume {volume.host} resolves to {host!r}, which {escape}; "
+                f"nothing outside the persistent filesystem or "
+                f"{EPHEMERAL_ROOT} may be mounted into a job container")
         suffix = ":ro" if volume.read_only else ""
         parts.append(f"-v {shlex.quote(host)}:{shlex.quote(volume.container)}{suffix}")
     for host_port, container_port in resolve_ports(template, parameters):
@@ -476,9 +673,7 @@ def output_paths_for(template: JobTemplate, parameters: dict,
         if volume.read_only or not volume.host.startswith(PERSISTENT_TOKEN):
             continue
         host = volume.host.replace(PERSISTENT_TOKEN, persistent_root)
-        for name, value in parameters.items():
-            host = host.replace("{{" + name + "}}", str(value))
-        paths.append(host)
+        paths.append(substitute_parameters(host, parameters))
     return paths
 
 
@@ -506,6 +701,11 @@ class Dispatcher:
         self.templates = templates
         self.db = db
         self.client = lambda_client
+        # The rescue that runs before every termination asks which scratch
+        # directories are caches a template declared re-downloadable. That
+        # is task and template knowledge, which lives here; the decision
+        # (what may be left behind) stays in the orchestrator's rescue.
+        orchestrator.declared_cache_dirs = self.declared_cache_dirs
         # Pre-launch image preflight (None = skip, images assumed fine).
         self.image_checker = image_checker
         # NotificationCenter (optional): pings when a job settles. Batch jobs
@@ -529,6 +729,11 @@ class Dispatcher:
         # Guards the queued->running gap against double-dispatch and lets
         # stop() cancel work in progress.
         self._dispatching: dict[str, asyncio.Task] = {}
+        # The instance each of those was picked for. A picked task stays
+        # 'queued' in the database until its dispatch reaches mark_running
+        # (the image preflight is awaited first), and for that stretch this
+        # is the only record of the slot it already owns on its box.
+        self._dispatching_on: dict[str, str] = {}
         # Terminal activity is reported by the terminal WS handler (Phase 5);
         # jobs update it too, so "idle" means neither jobs nor shells.
         self.last_activity: dict[str, float] = {}
@@ -583,6 +788,12 @@ class Dispatcher:
         # weights, and load the GPU before its API answers. This tracks
         # "actually answering", probed via GET /v1/models with a TTL.
         self._readiness: dict[str, dict] = {}
+        # Agent-readiness probe results (Phase 115): task_id -> the probe's
+        # verdict, and the probe tasks still in flight. Dropped when the
+        # model stops answering (a restarted server is re-verified) and when
+        # the task settles.
+        self._agent_probe: dict[str, dict] = {}
+        self._agent_probe_tasks: dict[str, asyncio.Task] = {}
         # Instances whose GPU passed (or timed out of) the first-job CUDA
         # preflight; later jobs skip the probe. In-memory on purpose: a
         # backend restart re-probes once, which costs seconds and re-covers
@@ -637,10 +848,49 @@ class Dispatcher:
                 pass
         self._loops = []
         self._dispatching = {}
+        self._dispatching_on = {}
 
     def touch_activity(self, instance_id: str) -> None:
         """Record activity (job start/end, terminal traffic) on an instance."""
         self.last_activity[instance_id] = self._clock()
+
+    def declared_cache_dirs(self, instance_id: str) -> list[str]:
+        """Directories on this instance's SCRATCH disk that a template
+        declared a re-downloadable cache, for the termination rescue.
+
+        Read from the scratch_caches table, which _declare_scratch_caches
+        writes when a task is dispatched. It used to be worked out here
+        from the task rows on the instance, and those are the user's to
+        delete: "stop the server, clear finished jobs, walk away" removed
+        the only record, the weights counted as unsaved data again, and
+        the idle sweep was refused forever on a box with no filesystem to
+        save them to. The declaration now belongs to the instance and
+        lasts as long as it does.
+
+        The rescue treats everything outside these directories exactly as
+        before.
+        """
+        return self.db.scratch_caches(instance_id)
+
+    def _declare_scratch_caches(self, task_id: str, template: JobTemplate,
+                                instance_id: str) -> None:
+        """Record the cache directories a task in storage_mode
+        'ephemeral_cache' puts on this instance's scratch disk.
+
+        Only what the template itself declared: its mounts marked
+        fallback_ephemeral, which the template loader allows on
+        {persistent}/cache/... and nowhere else. A serve template's
+        HuggingFace cache is the case this exists for. A mount whose path
+        takes a {{parameter}} is left out: it is not resolved here, and an
+        unresolved guess must never widen what a termination may delete.
+        """
+        for volume in template.volumes:
+            if not volume.fallback_ephemeral or "{{" in volume.host:
+                continue
+            self.db.declare_scratch_cache(
+                instance_id,
+                volume.host.replace(PERSISTENT_TOKEN, EPHEMERAL_ROOT),
+                task_id)
 
     async def _probe_detached(self, instance_id: str, conn) -> None:
         """One SSH round trip that settles finished detached commands and
@@ -954,6 +1204,7 @@ class Dispatcher:
         # task reusing the id space never does, but the cache is also what
         # /v1/models reads, and a dead server must drop off it now.
         self._readiness.pop(task_id, None)
+        self._drop_agent_probe(task_id)
 
         if task_id in self._cancel_requested:
             # The user asked for this stop: label it so the record says
@@ -1230,32 +1481,144 @@ class Dispatcher:
     LOADING_TTL = 3.0
 
     async def model_ready(self, instance_id: str, task_id: str,
-                          port: int) -> dict:
-        """Whether the model served by `task_id` actually answers yet.
+                          port: int, *, agent_probe: bool = False) -> dict:
+        """Whether the model served by `task_id` actually answers yet, and
+        whether it is verified for agent work.
 
         Probes GET /v1/models on the instance at most once per TTL and
-        caches the verdict. Returns {"ready": bool, "error": str}. The
+        caches the verdict: {"ready": bool, "error": str} as before. The
         error carries the probe failure ('connection refused' while vLLM is
-        still starting) so callers can show a helpful loading message."""
+        still starting) so callers can show a helpful loading message.
+
+        Phase 115 adds the agent fields. A caller that reports them
+        (agent_probe=True: the model-status route) starts ONE small
+        tool-call request in the background the first time it sees the
+        server ready (agent_probe: "running"); the verdict is cached until
+        the model stops answering or the task settles. Chat, the proxy and
+        the idle sweep never start it: their traffic is the user's. A
+        verdict is never false-positive: agent_ready is true only when the
+        request came back with a real call of the probe tool - a timeout,
+        an error, a text answer or an unparsed call all leave it false,
+        with probe_error saying which. Not-yet-tested is None, never
+        false (AGENT_PROBE_PENDING): agent_probe says which kind of
+        not-yet it is."""
         now = self._clock()
         cached = self._readiness.get(task_id)
         ttl = self.READY_TTL if (cached and cached["ready"]) else self.LOADING_TTL
         if cached and now - cached["checked_at"] < ttl:
-            return {"ready": cached["ready"], "error": cached["error"]}
-
-        client = self.orchestrator.model_client_for(instance_id)
-        if client is None:
-            result = {"ready": False, "error": "no managed connection"}
+            entry = cached
         else:
-            try:
-                await client.model_info(port)
-                result = {"ready": True, "error": ""}
-            except ModelClientError as exc:
-                result = {"ready": False, "error": str(exc)}
-            except Exception as exc:   # never let a probe raise into a caller
-                result = {"ready": False, "error": str(exc)}
-        self._readiness[task_id] = {**result, "checked_at": now}
-        return result
+            client = self.orchestrator.model_client_for(instance_id)
+            info = None
+            if client is None:
+                result = {"ready": False, "error": "no managed connection"}
+            else:
+                try:
+                    info = await client.model_info(port)
+                    result = {"ready": True, "error": ""}
+                except ModelClientError as exc:
+                    result = {"ready": False, "error": str(exc)}
+                except Exception as exc:   # never let a probe raise into a caller
+                    result = {"ready": False, "error": str(exc)}
+            entry = {**result, "checked_at": now, "info": info}
+            self._readiness[task_id] = entry
+        if not entry["ready"]:
+            # A server that stopped answering is re-verified when it comes
+            # back: the old verdict described a process that is gone.
+            self._drop_agent_probe(task_id)
+        elif (agent_probe and task_id not in self._agent_probe
+              and task_id not in self._agent_probe_tasks):
+            self._start_agent_probe(instance_id, task_id, port,
+                                    entry.get("info"))
+        return self._readiness_view(task_id, entry)
+
+    # The agent-readiness probe (Phase 115). One request per ready
+    # transition, never on a timer; 64 tokens is enough for a tool call
+    # and too few for an essay.
+    AGENT_PROBE_TIMEOUT = 60.0
+    AGENT_PROBE_MAX_TOKENS = 64
+
+    def _readiness_view(self, task_id: str, entry: dict) -> dict:
+        view = {"ready": entry["ready"], "error": entry["error"]}
+        probe = self._agent_probe.get(task_id)
+        if entry["ready"] and probe is not None:
+            view.update({k: probe[k] for k in AGENT_PROBE_FIELDS})
+            view["agent_probe"] = "done"
+            view["agent_probed_at"] = probe["probed_at"]
+        else:
+            view.update(AGENT_PROBE_PENDING)
+            # What is actually happening, never a reassuring guess:
+            # waiting_for_ready | running | not_started (ready, but no
+            # caller has asked for the agent verdict yet).
+            if not entry["ready"]:
+                view["agent_probe"] = "waiting_for_ready"
+            elif task_id in self._agent_probe_tasks:
+                view["agent_probe"] = "running"
+            else:
+                view["agent_probe"] = "not_started"
+        return view
+
+    def _start_agent_probe(self, instance_id: str, task_id: str, port: int,
+                           info: dict | None) -> None:
+        async def run() -> None:
+            client = self.orchestrator.model_client_for(instance_id)
+            if client is None:
+                verdict = {**AGENT_PROBE_DEFAULTS,
+                           "probe_error": "no managed connection"}
+            else:
+                verdict = await agent_readiness_probe(
+                    client, port, info, timeout=self.AGENT_PROBE_TIMEOUT,
+                    max_tokens=self.AGENT_PROBE_MAX_TOKENS)
+            if self._agent_probe_tasks.get(task_id) is task:
+                self._agent_probe[task_id] = {
+                    **verdict, "probed_at": utcnow()}
+                self.db.record_task_event(
+                    task_id, "agent_probe",
+                    detail=("agent ready: tool calling verified"
+                            if verdict["agent_ready"] else
+                            f"not agent ready: {verdict['probe_error']}"))
+
+        task = asyncio.create_task(run())
+        self._agent_probe_tasks[task_id] = task
+
+        def done(t: asyncio.Task) -> None:
+            if self._agent_probe_tasks.get(task_id) is t:
+                self._agent_probe_tasks.pop(task_id, None)
+            if not t.cancelled() and t.exception() is not None:
+                logger.warning("agent probe for %s errored: %s", task_id,
+                               t.exception())
+        task.add_done_callback(done)
+
+    def _drop_agent_probe(self, task_id: str) -> None:
+        self._agent_probe.pop(task_id, None)
+        task = self._agent_probe_tasks.pop(task_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+    def endpoint_registration_changed(self, instance_id: str,
+                                      port: int) -> None:
+        """A registration on this loopback port was added, replaced or
+        removed: forget what was known about the server behind it.
+
+        The readiness cache and the agent verdict are keyed by instance and
+        port, and they describe a PROCESS. Re-registering a port is how a
+        user says "a different server answers here now"; a verdict kept
+        across that reports the old model's `agent_ready: true` under the
+        new model's name, and the new server is never probed. Waiting for a
+        status call to see the port go down is not enough, because nobody
+        polls a deregistered port, so that gap is never observed. The next
+        status call probes afresh.
+        """
+        key = serving.registered_task_id(instance_id, port)
+        self._readiness.pop(key, None)
+        self._drop_agent_probe(key)
+
+    async def agent_probe_settled(self, task_id: str) -> None:
+        """Wait for an in-flight agent probe (tests, and callers that want
+        the verdict rather than "running")."""
+        task = self._agent_probe_tasks.get(task_id)
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
 
     # -- image preflight ---------------------------------------------------------------
 
@@ -1332,16 +1695,28 @@ class Dispatcher:
         age = (datetime.now(timezone.utc) - since).total_seconds()
         return age > grace
 
-    async def _loading_endpoint(self, instance_id: str, endpoints: list):
-        """The first endpoint on this instance that is still coming up (not
-        answering /v1/models), or None when every one answers - or there
-        are none. A probe that errors counts as loading: the wrong answer
-        here destroys a running instance, so failure protects.
+    async def _probe_endpoints(self, instance_id: str,
+                               endpoints: list) -> tuple[object, list]:
+        """(loading, answering) for this instance's endpoints.
+
+        loading: the first endpoint that is still coming up (not answering
+        /v1/models), or None when none is. A probe that errors counts as
+        loading: the wrong answer here destroys a running instance, so
+        failure protects.
+
+        answering: the endpoints whose probe came back ready. It is its own
+        list, never "every endpoint that is not loading": a registered
+        endpoint past its loading grace is neither. Its server does not
+        answer and is no longer presumed to be starting, and calling it
+        "loaded and answering" told readers a crashed server was healthy
+        for a whole idle window. (The list is complete only when loading is
+        None, which is the only time the sweep reads it.)
 
         The probe is model_ready's, cached per endpoint (30s once ready, 3s
         while loading), so a 15s idle poll costs at most one extra HTTP
         round trip over a forward that is already open.
         """
+        answering = []
         for ep in endpoints:
             try:
                 verdict = await self.model_ready(instance_id, ep.task_id,
@@ -1352,11 +1727,12 @@ class Dispatcher:
                              instance_id, exc_info=True)
                 ready = False
             if ready:
+                answering.append(ep)
                 continue
             if self._registered_grace_expired(ep):
                 continue
-            return ep
-        return None
+            return ep, answering
+        return None, answering
 
     def _served_endpoint(self, task: dict) -> tuple[str, int] | None:
         """The subagent-registry (model_id, remote_port) a server task exposes,
@@ -1514,15 +1890,30 @@ class Dispatcher:
             return not (self._server_slots(task)
                         & server_slots.get(iid, set()))
 
-        def take(task: dict, iid: str, server: bool) -> None:
-            picks.append((task, iid, connected[iid]))
+        def hold(task: dict, iid: str, server: bool) -> None:
             if server:
                 server_slots.setdefault(iid, set()).update(
                     self._server_slots(task))
             else:
                 busy_batch.add(iid)
 
-        for task in self.db.queued_tasks():
+        def take(task: dict, iid: str, server: bool) -> None:
+            picks.append((task, iid, connected[iid]))
+            hold(task, iid, server)
+
+        queued = self.db.queued_tasks()
+        # A task picked on an earlier tick is still 'queued' here until its
+        # dispatch reaches mark_running, and _busy_map only knows RUNNING
+        # tasks. Its slot is held first, before anything is picked: without
+        # this, the next tick saw the box as free and dispatched a second
+        # batch job onto the same GPU (or a second server onto the same
+        # port) while the first was still in its image preflight.
+        for task in queued:
+            iid = self._dispatching_on.get(task["id"])
+            if task["id"] in self._dispatching and iid:
+                hold(task, iid, self._is_server(task))
+
+        for task in queued:
             if task["id"] in self._dispatching:
                 continue   # picked on a previous tick, not yet marked running
             met, blocked = self._dep_state(task)
@@ -1544,6 +1935,12 @@ class Dispatcher:
                     take(task, iid, server)
             else:
                 target = task.get("target_instance_id")
+                if not target and task.get("target_launch_id"):
+                    # Bound to a launch (Phase 115 deploy): runs on that
+                    # launch's machine once it is active, never elsewhere.
+                    target = self._launch_bound_target(task)
+                    if target is None:
+                        continue
                 candidates = [target] if target else [
                     iid for iid in connected if iid not in auto_owned]
                 for iid in candidates:
@@ -1552,6 +1949,43 @@ class Dispatcher:
                         take(task, iid, server)
                         break
         return picks
+
+    def _settle_launch_bound(self) -> None:
+        """Fail every queued launch-bound task whose launch has ended.
+        Runs each tick on its own, because the pick returns early when no
+        instance is connected - which is exactly when a failed launch
+        leaves its task behind."""
+        for task in self.db.queued_tasks():
+            if task["id"] in self._dispatching:
+                # Already picked and on its way to 'running'. Settling it
+                # here failed a task that then ran anyway: two settlements,
+                # two notifications, and a capsule result that contradicted
+                # the final status. Its own dispatch settles it.
+                continue
+            if task.get("target_launch_id") and not task.get("auto_manage"):
+                self._launch_bound_target(task)
+
+    def _launch_bound_target(self, task: dict) -> str | None:
+        """The instance a launch-bound task runs on, or None while its
+        launch is still coming up. A launch that ENDED without an instance
+        (failed, terminated) settles the task as failed with the reason:
+        waiting on it would queue the job forever."""
+        launch_id = task["target_launch_id"]
+        launch = self.db.get_launch(launch_id)
+        status = (launch or {}).get("status")
+        if launch is not None and status in LIVE_LAUNCH_STATUSES:
+            return (launch.get("lambda_instance_id")
+                    if status == "active" else None)
+        reason = (f"its launch {launch_id} no longer exists" if launch is None
+                  else f"its launch {launch_id} ended as '{status}' before "
+                       f"the job could run"
+                       + (f": {launch['error']}" if launch.get("error")
+                          else ""))
+        self._finish_task(task["id"], exit_code=-1, output_paths=[],
+                          error=reason)
+        self.db.record_audit("backend", "task_launch_ended",
+                             f"{task['id']} ({task['template']}): {reason}")
+        return None
 
     async def _task_loop(self) -> None:
         while True:
@@ -1571,7 +2005,10 @@ class Dispatcher:
         instance's queue - the exact bug found at the Phase 35 test pass."""
         for task_id in [t for t, fut in self._dispatching.items() if fut.done()]:
             self._dispatching.pop(task_id)
+            self._dispatching_on.pop(task_id, None)
+        self._settle_launch_bound()
         for task, instance_id, conn in self._pick_dispatchable():
+            self._dispatching_on[task["id"]] = instance_id
             self._dispatching[task["id"]] = asyncio.create_task(
                 self._run_task_guarded(task, instance_id, conn))
 
@@ -1609,7 +2046,14 @@ class Dispatcher:
         # keeps them under /workspace/ephemeral. A task with no recorded
         # mode predates that and always used the filesystem.
         scratch = task.get("storage_mode") in ("ephemeral_cache", "scratch")
-        if launch is None or (not filesystem and not scratch):
+        # A scratch-mode task needs no launch row to be found again: its
+        # log and exit file are on the box's own disk. That matters for an
+        # ADOPTED box, which has no row at all and (since Phase 114) can
+        # run a scratch-capable server. Failing it here unpolled left the
+        # container running and billing behind a task that read "failed".
+        # Only a task whose files were on a filesystem we can no longer
+        # name is beyond re-adoption.
+        if not scratch and not filesystem:
             self._finish_task(task_id, exit_code=-1, output_paths=[],
                               error=f"{reason}; instance or its "
                                     "filesystem is gone")
@@ -1640,6 +2084,17 @@ class Dispatcher:
                         error="instance terminated while the task was "
                               "detached from a backend restart")
                     return
+                # An adopted box has no row to flip. The cloud sweep is the
+                # only witness that it is gone, and only a sweep that was
+                # entitled to conclude so counts (instance_known_gone).
+                if launch is None and \
+                        self.orchestrator.instance_known_gone(instance_id):
+                    self._finish_task(
+                        task_id, exit_code=-1, output_paths=[],
+                        error=f"{reason}, and instance {instance_id} is no "
+                              f"longer running at its provider; the task's "
+                              f"result is unknown")
+                    return
                 await asyncio.sleep(5.0)
                 continue
             if not resynced:
@@ -1647,6 +2102,15 @@ class Dispatcher:
                 # one) back in the subagent registry now, not a sweep later.
                 resynced = True
                 self.sync_subagent_endpoints()
+                if template and task.get("storage_mode") == "ephemeral_cache":
+                    # Restate what the dispatch recorded (a second write
+                    # changes nothing). It covers a server that was already
+                    # running when the declaration moved off the task row
+                    # and onto the instance: without this its box would
+                    # have none. Done here, once the box has answered, so
+                    # nothing is declared for an instance that is gone.
+                    self._declare_scratch_caches(task_id, template,
+                                                 instance_id)
             try:
                 # -s: the exit file must exist AND be non-empty. The wrapper's
                 # `echo $? > file` creates-then-writes, so a bare `cat` racing
@@ -1749,12 +2213,29 @@ class Dispatcher:
         # already holds on this box would fail at `docker run` with a bind
         # error after the image pull - minutes and dollars later. The
         # dispatch pick already avoids it; this is the last check, against
-        # registrations made between the pick and now.
+        # registrations made between the pick and now. Queued tasks are
+        # left out: this task is itself still 'queued' here, and the pick
+        # has already decided which queued task gets the port first.
         collisions = serving.port_collisions(
-            template, parameters, self.templates, self.db, instance_id)
+            template, parameters, self.templates, self.db, instance_id,
+            include_queued=False)
         if collisions:
             self._finish_task(task_id, exit_code=-1, output_paths=[],
                               error="; ".join(collisions))
+            return
+
+        # Remote code (Phase 115), checked again at the last moment: the
+        # policy may have changed since enqueue, and a task can reach the
+        # queue by a path that never asked. The orchestrator decides and
+        # audits; a refusal fails the task before anything runs.
+        try:
+            self.orchestrator.guard_remote_code(
+                template_name=task["template"], parameters=parameters,
+                created_by=task.get("created_by"), task_id=task_id,
+                stage="dispatch")
+        except LaunchRejected as exc:
+            self._finish_task(task_id, exit_code=-1, output_paths=[],
+                              error=exc.detail)
             return
 
         # Image preflight: a definitively-missing image fails the job here,
@@ -1786,6 +2267,11 @@ class Dispatcher:
 
         self.queue.mark_running(task_id, instance_id)
         self.db.set_task_storage_mode(task_id, storage_mode)
+        if storage_mode == "ephemeral_cache":
+            # Recorded against the INSTANCE, before the container can
+            # download anything: the rescue must still know this directory
+            # is a cache after this task's row is cleared from history.
+            self._declare_scratch_caches(task_id, template, instance_id)
         # A server task (vllm-serve/sglang-serve) now publishes its model on
         # the instance; advertise it in the subagent registry so
         # /subagents/models and the swarm status reflect it. Register WITH this
@@ -1899,7 +2385,7 @@ class Dispatcher:
                 exit_code, stdout, stderr = await self._stream_run(
                     conn, wrapped, task_id
                 )
-            except ConnectionError as exc:
+            except (ConnectionError, asyncssh.DisconnectError) as exc:
                 # The streaming session died, but the container survives it
                 # by design (nohup + log file + exit file, see
                 # wrap_remote_command). Failing the task here orphaned a
@@ -1907,9 +2393,21 @@ class Dispatcher:
                 # instead hand off to the same exit-file poller a backend
                 # restart uses: it waits out the reconnect and settles the
                 # task with the container's real result.
+                #
+                # asyncssh's own ConnectionLost is NOT a builtin
+                # ConnectionError, so a drop in the middle of the stream
+                # used to miss this branch and end as "internal dispatch
+                # error" with the container still running.
                 self.queue.append_log(task_id,
                                       f"[manifold] connection lost: {exc}")
-                await self._readopt_one(task, reason="connection lost")
+                # The poller needs the task AS RECORDED, not the dict the
+                # pick read while it was still queued: that one has no
+                # instance_id and no storage_mode (both are written at
+                # dispatch), and with those blank the poller could not
+                # find the box or the exit file and failed every task
+                # unpolled.
+                await self._readopt_one(self.queue.get(task_id) or task,
+                                        reason="connection lost")
                 return
             finally:
                 self.touch_activity(instance_id)
@@ -2252,7 +2750,8 @@ class Dispatcher:
                     self.touch_activity(instance_id)
                     continue
                 endpoints = endpoints_by_iid.get(instance_id, [])
-                loading = await self._loading_endpoint(instance_id, endpoints)
+                loading, answering = await self._probe_endpoints(
+                    instance_id, endpoints)
                 if loading is not None:
                     # Coming up (or unprobeable): treat as activity so the
                     # window restarts from readiness, not from dispatch. A
@@ -2267,15 +2766,22 @@ class Dispatcher:
                     continue
                 timeout = self._effective_timeout(instance_id)
                 last = self.last_activity.setdefault(instance_id, now)
+                # Registrations past their loading grace whose server does
+                # not answer. Named in each verdict below: "a registration
+                # is here and nothing answers behind it" is a fact a reader
+                # needs, and it must never be folded into "answering".
+                silent_note = "".join(
+                    f"; {self._endpoint_label(e)} is not answering"
+                    for e in endpoints if e not in answering)
                 if now - last < timeout:
                     quiet = now - last
-                    if endpoints:
+                    if answering:
                         self._note_activity(
                             instance_id, "serving", True,
-                            f"{', '.join(self._endpoint_label(e) for e in endpoints)} "
-                            f"{'is' if len(endpoints) == 1 else 'are'} "
+                            f"{', '.join(self._endpoint_label(e) for e in answering)} "
+                            f"{'is' if len(answering) == 1 else 'are'} "
                             f"loaded and answering; last request "
-                            f"{quiet:.0f}s ago")
+                            f"{quiet:.0f}s ago" + silent_note)
                         continue
                     # The telemetry question is asked HERE too, not only at
                     # the reap gate below. The gate protects the box from
@@ -2289,13 +2795,13 @@ class Dispatcher:
                     busy = self._telemetry_says_busy(instance_id, timeout)
                     if busy is not None:
                         self._note_activity(
-                            instance_id, "gpu_busy", True, busy)
+                            instance_id, "gpu_busy", True, busy + silent_note)
                     else:
                         self._note_activity(
                             instance_id, "idle_countdown", False,
                             f"no jobs or terminal traffic for {quiet:.0f}s "
                             f"of a {timeout:.0f}s window, and no GPU work "
-                            f"in that window either")
+                            f"in that window either" + silent_note)
                     continue
                 # LAST GATE. Manifold has seen no traffic for a full window,
                 # which is not the same as the box having done nothing - it
@@ -2712,9 +3218,20 @@ class Dispatcher:
         """Does `provider`'s catalog report capacity for gpu_type in region
         right now?
 
-        None means UNKNOWN (catalog unreachable, or a type the catalog does
-        not list): callers fail open and let the launch path find out for
-        real, so a flaky catalog can never park a job forever."""
+        None means UNKNOWN (catalog unreachable, a type the catalog does
+        not list, or a cloud whose catalog does not report capacity at
+        all): callers fail open and let the launch path find out for real,
+        so a flaky catalog can never park a job forever.
+
+        Only a cloud that REPORTS capacity can answer False from its
+        catalog (spec.capacity_in). GCP's catalog lists the zones a type is
+        sold in, and reading "not in that list" as "no capacity" parked a
+        GCP job forever, under a reason nobody had observed, whenever its
+        region was not one of those zone strings. Such a job now goes to
+        the guarded launch path, which either launches it or refuses with
+        the real reason. A launch the cloud itself turned away for capacity
+        still answers False here until the next catalog refresh
+        (_capacity_denied): that one is evidence."""
         now = self._clock()
         if (provider not in self._capacity_types
                 or now - self._capacity_checked_at.get(provider, 0.0)
@@ -2735,7 +3252,7 @@ class Dispatcher:
             return None
         if (provider, gpu_type, region) in self._capacity_denied:
             return False
-        return region in info.regions_with_capacity
+        return info.capacity_in(region)
 
     @staticmethod
     def _job_provider(job: dict) -> str:
@@ -3340,6 +3857,44 @@ class Dispatcher:
             except Exception:
                 logger.exception("watch loop iteration failed")
 
+    def _mark_watch_unanswerable(self, watch: dict, provider: str) -> None:
+        """Move a watch its cloud's catalog cannot answer out of
+        'watching' and into its own state, 'unanswerable', and say why.
+
+        A watch used to match as soon as its region appeared in the
+        catalog's list. On a cloud that lists where a type is sold (GCP),
+        that is every poll: the watch reported "available" at once, wrote a
+        capacity_available audit row for a reading nobody had made, and
+        with auto-launch on it spent on that and stopped watching.
+
+        Leaving it 'watching' was the opposite untruth: a row that read as
+        a live watch on every GET /watches while the checker had already
+        decided it could never fire. "We cannot tell" is a state of its
+        own. The row is the record; the audit row and the notification
+        (which the user may have switched off) only announce it. The
+        checker reads 'watching' rows only, so this runs once per watch.
+        """
+        self.db.update_watch(watch["id"], status="unanswerable")
+        what = f"{watch['instance_type']} in {watch['region']}"
+        self.db.record_audit(
+            "backend", "capacity_watch_unanswerable",
+            f"watch {watch['id']}: the {provider} catalog lists where "
+            f"{watch['instance_type']} is sold, not whether "
+            f"{watch['region']} has capacity; the watch will not fire")
+        if self.notifier is not None:
+            # Sent under capacity_available because that is the capacity
+            # watches' own toggle (the "Job parked" notice shares it too).
+            self.notifier.notify_once(
+                "capacity_available",
+                f"Watch cannot see {provider} capacity",
+                f"{what}: the {provider} catalog lists where a type is "
+                f"sold, not whether it is in stock, so this watch has "
+                f"nothing to match and will not fire"
+                + (" or auto-launch" if watch["auto_launch"] else "")
+                + ". Launch it directly to find out; a launch retries a "
+                  "capacity refusal on its own.",
+                ref=f"watch-unanswerable:{watch['id']}")
+
     async def _check_watches(self) -> None:
         watches = self.db.active_watches()
         if not watches:
@@ -3363,9 +3918,19 @@ class Dispatcher:
             types = catalogs.get(provider)
             if types is None:
                 continue
-            self.db.update_watch(watch["id"], last_checked=now)
             info = types.get(watch["instance_type"])
-            if info is None or watch["region"] not in info.regions_with_capacity:
+            has_capacity = (info.capacity_in(watch["region"])
+                            if info is not None else False)
+            if has_capacity is None:
+                # This cloud's catalog lists where the type is SOLD, not
+                # where it is in stock. There is no reading to match, so
+                # the watch neither fires nor launches, and last_checked
+                # stays unset: nothing was checked. It also stops reading
+                # as a live watch: its status becomes 'unanswerable'.
+                self._mark_watch_unanswerable(watch, provider)
+                continue
+            self.db.update_watch(watch["id"], last_checked=now)
+            if not has_capacity:
                 continue
             # Capacity found.
             self.db.update_watch(watch["id"], status="available", triggered_at=now)

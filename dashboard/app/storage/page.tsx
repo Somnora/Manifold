@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   api,
   ApiError,
+  LAMBDA_PROVIDER,
   type Filesystem,
   type Region,
   type StoredFile,
@@ -56,8 +57,10 @@ export default function StoragePage() {
         setFsLoaded("error");
         setError(e.message);
       });
+    // Lambda's regions, by name: this form creates a Lambda filesystem
+    // (Google Cloud volumes have their own panel below).
     api
-      .regions()
+      .regions(LAMBDA_PROVIDER)
       .then((rs) => {
         setRegions(rs);
         setNewRegion((v) => v || rs[0]?.code || "");

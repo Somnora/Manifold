@@ -36,8 +36,11 @@ def test_parameter_schema_is_served():
     ctx = next(p for p in vllm["parameters"] if p["name"] == "max_context")
     assert ctx == {
         "name": "max_context", "type": "integer",
-        "description": "Maximum context length in tokens",
-        "default": 8192, "required": False,
+        "description": ("Maximum context length in tokens. 32768 suits "
+                        "agent work (Phase 115); a 24 GB card running an "
+                        "8B model in 16-bit has room for less - POST "
+                        "/models/plan computes what fits."),
+        "default": 32768, "required": False,
     }
 
 

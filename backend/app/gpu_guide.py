@@ -264,7 +264,8 @@ def build_guide(types: dict) -> dict:
     """The ladder: one entry per GPU instance type, cheapest-capable first.
 
     `types` is the serialized /instance-types payload (name -> description,
-    gpu_description, price_usd_per_hour, specs, regions_with_capacity).
+    gpu_description, price_usd_per_hour, specs, regions_with_capacity, and
+    regions_offered for a cloud that does not report capacity).
     CPU-only types are skipped: this is a GPU guide. Entries whose VRAM
     cannot be parsed from the provider string are still listed - with
     fits/vram null rather than guessed.
@@ -279,7 +280,10 @@ def build_guide(types: dict) -> dict:
         vram_total = vram_per * count if vram_per else None
         notes = _notes_for(t.get("gpu_description", ""))
         price = t.get("price_usd_per_hour")
-        regions = t.get("regions_with_capacity") or []
+        # None = this cloud does not report live capacity (GCP). That is
+        # "unknown", and it stays None here and in available_now: an empty
+        # list or a false would say "out of capacity", which nobody saw.
+        regions = t.get("regions_with_capacity")
         rung = {
             "instance_type": name,
             "label": t.get("description", name),
@@ -291,7 +295,10 @@ def build_guide(types: dict) -> dict:
             # Provider numbers, passed through untouched.
             "price_usd_per_hour": price,
             "regions_with_capacity": regions,
-            "available_now": bool(regions),
+            "available_now": None if regions is None else bool(regions),
+            # Where the type is sold, for a cloud that says only that.
+            **({"regions_offered": t["regions_offered"]}
+               if "regions_offered" in t else {}),
             # Comparison arithmetic on provider numbers only.
             "price_per_gib_hour": (
                 round(price / vram_total, 4)

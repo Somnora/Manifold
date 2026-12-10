@@ -23,6 +23,12 @@ _DTYPE_BYTES = {
     "F64": 8.0, "F32": 4.0, "BF16": 2.0, "F16": 2.0,
     "I8": 1.0, "U8": 1.0, "F8_E4M3": 1.0, "F8_E5M2": 1.0,
     "I4": 0.5, "U4": 0.5, "F4": 0.5,
+    # Phase 115. Safetensors counts ELEMENTS of the stored dtype, so the
+    # bytes are count x element size, exactly. Packed int4 checkpoints
+    # (AWQ, GPTQ) store their weights as I32, and the old 2-byte fallback
+    # costed those at half their real size; MXFP4 scales are F8_E8M0.
+    "I64": 8.0, "U64": 8.0, "I32": 4.0, "U32": 4.0, "I16": 2.0,
+    "U16": 2.0, "BOOL": 1.0, "F8_E8M0": 1.0,
 }
 
 
@@ -64,3 +70,519 @@ async def lookup_weights_gb(model_id: str, token: str = "") -> dict | None:
         "weights_gb": round(bytes_total / 1e9, 1),
         "gated": bool(data.get("gated")),
     }
+
+
+# -- full model inspection (Phase 115) ----------------------------------------
+#
+# lookup_weights_gb above answers ONE question (how big are the weights) for
+# the model-fit preflight, and stays exactly as it was. The serving compiler
+# needs the rest: the attention geometry that sizes the KV cache, the
+# expert count that decides expert parallelism, the quantization scheme,
+# whether the repo is GGUF, and the commit sha that pins what was planned.
+#
+# Every field is read or None. Where a value is DERIVED rather than read
+# (head_dim from hidden_size / heads, the transformers rule when a config
+# omits it), the rule is written into `derived` so no number arrives
+# without its provenance. A miss is never filled with a plausible default:
+# the compiler decides what an unknown means, and says so.
+
+import copy
+import hashlib
+import re
+import time
+from typing import Any, Awaitable, Callable
+
+HF_BASE = "https://huggingface.co"
+INSPECT_TTL_SECONDS = 600.0          # metadata barely moves in ten minutes
+INSPECT_FAILURE_TTL_SECONDS = 60.0   # an outage or rate limit heals faster
+_CACHE_MAX_ENTRIES = 256
+
+# owner/name, both [A-Za-z0-9._-], checked BEFORE the id goes into a URL
+# path: "a/../../x" or "a/b?c=d" must never become a request.
+_REPO_ID_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+# Quantization schemes whose safetensors store several parameters per
+# element (int4 packed into I32, fp4 packed into U8). The HF element count
+# then UNDER-counts parameters, so params_b is withheld rather than wrong;
+# the byte count (weights_gb) stays exact either way.
+_PACKED_METHODS = frozenset({"awq", "gptq", "bnb-4bit", "mxfp4", "nvfp4",
+                             "int4"})
+
+_GGUF_QUANT_RE = re.compile(
+    r"(?:^|[-_./])((?:UD-)?(?:IQ[1-4]_(?:XXS|XS|S|M|NL)"
+    r"|Q[2-8]_K(?:_(?:S|M|L|XL))?|Q[4-8]_[01]|TQ[12]_0"
+    r"|MXFP4(?:_MOE)?|BF16|F16|F32))(?=[-_.]|$)", re.I)
+_GGUF_SHARD_RE = re.compile(r"-\d{5}-of-\d{5}(?=\.gguf$)", re.I)
+
+METADATA_FIELDS = (
+    "params_b", "weights_gb", "gated", "architectures", "model_type",
+    "num_hidden_layers", "num_attention_heads", "num_key_value_heads",
+    "head_dim", "hidden_size", "max_position_embeddings",
+    "num_local_experts", "num_experts_per_tok", "quantization_config",
+    "is_gguf", "gguf_files", "hf_commit_sha",
+)
+
+
+def split_model_ref(model_ref: str) -> tuple[str, str | None]:
+    """("owner/repo", "Q4_K_M") from llama.cpp's "owner/repo:Q4_K_M" form.
+    The quant is None when absent; local paths pass through untouched."""
+    ref = (model_ref or "").strip()
+    if ref.startswith("/") or ":" not in ref:
+        return ref, None
+    repo, _, quant = ref.rpartition(":")
+    return repo, (quant.strip() or None)
+
+
+def empty_metadata(model_id: str, source: str, *,
+                   error: str | None = None) -> dict:
+    """The full key set with nothing known. `reachable` says whether any
+    metadata was actually read; `error` says why not."""
+    return {
+        "model_id": model_id,
+        "source": source,
+        "reachable": False,
+        "error": error,
+        "params_b": None,
+        "weights_gb": None,
+        "weights_basis": None,
+        "gated": None,
+        "architectures": None,
+        "model_type": None,
+        "num_hidden_layers": None,
+        "num_attention_heads": None,
+        "num_key_value_heads": None,
+        "head_dim": None,
+        "hidden_size": None,
+        "max_position_embeddings": None,
+        "num_local_experts": None,
+        "num_experts_per_tok": None,
+        "kv_lora_rank": None,
+        "qk_rope_head_dim": None,
+        "sliding_window": None,
+        "torch_dtype": None,
+        "quantization_config": None,
+        "is_gguf": None,
+        "gguf_files": [],
+        "hf_commit_sha": None,
+        "custom_code": None,
+        "config_available": False,
+        "derived": [],
+        "notes": [],
+    }
+
+
+def local_metadata(path: str) -> dict:
+    """A model on the instance's filesystem (/data/models/...). Its
+    config.json lives on a disk the backend cannot read before a GPU box
+    is up, so everything stays unknown - and says so."""
+    meta = empty_metadata(path, "local")
+    meta["is_gguf"] = path.lower().endswith(".gguf")
+    meta["notes"].append(
+        "a model on the instance's persistent filesystem: its files are "
+        "not readable before the server starts, so size and architecture "
+        "are unknown here")
+    return meta
+
+
+def _int_field(sources: list[dict], *keys: str) -> int | None:
+    for src in sources:
+        for key in keys:
+            value = src.get(key)
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int):
+                return value
+            if isinstance(value, float) and value.is_integer():
+                return int(value)
+    return None
+
+
+def normalize_quantization(raw: Any) -> dict | None:
+    """{"method", "quant_method", "bits"} from config.json's
+    quantization_config, with the method folded onto the names the
+    compiler reasons about (fp8, awq, gptq, mxfp4, nvfp4, bnb-4bit,
+    bnb-8bit). An unrecognised scheme keeps its own name: truthful beats
+    tidy."""
+    if not isinstance(raw, dict):
+        return None
+    qm = str(raw.get("quant_method") or "").strip().lower()
+    bits = raw.get("bits") if isinstance(raw.get("bits"), int) else None
+    method = qm or "unknown"
+    if qm in ("fp8", "fbgemm_fp8", "ptpc_fp8"):
+        method = "fp8"
+    elif qm in ("awq", "awq_marlin"):
+        method = "awq"
+    elif qm in ("gptq", "gptq_marlin"):
+        method = "gptq"
+    elif qm == "mxfp4":
+        method = "mxfp4"
+    elif qm in ("nvfp4", "modelopt_fp4"):
+        method = "nvfp4"
+    elif qm == "bitsandbytes":
+        method = "bnb-4bit" if raw.get("load_in_4bit") else "bnb-8bit"
+    elif qm == "modelopt":
+        algo = str(raw.get("quant_algo") or "").upper()
+        method = ("nvfp4" if "FP4" in algo else
+                  "fp8" if "FP8" in algo else "modelopt")
+    elif qm == "compressed-tensors":
+        fmt = str(raw.get("format") or "").lower()
+        method = ("nvfp4" if "nvfp4" in fmt else
+                  "fp8" if "float" in fmt else
+                  "int4" if "pack" in fmt else "compressed-tensors")
+    return {"method": method, "quant_method": qm or None, "bits": bits}
+
+
+def _group_gguf(siblings: list[dict]) -> list[dict]:
+    """One entry per GGUF quant, shards summed. mmproj files (vision
+    projectors) are not model weights and are left out."""
+    groups: dict[str, dict] = {}
+    for sib in siblings:
+        name = str(sib.get("rfilename") or "")
+        lowered = name.lower()
+        if not lowered.endswith(".gguf") or "mmproj" in lowered:
+            continue
+        key = _GGUF_SHARD_RE.sub("", name)
+        m = None
+        for m in _GGUF_QUANT_RE.finditer(name):
+            pass                               # the LAST quant-shaped token
+        quant = m.group(1).upper() if m else key.rsplit("/", 1)[-1]
+        size = sib.get("size")
+        if size is None and isinstance(sib.get("lfs"), dict):
+            size = sib["lfs"].get("size")
+        entry = groups.setdefault(key, {"quant": quant, "files": [],
+                                        "_bytes": 0, "_known": True})
+        entry["files"].append(name)
+        if isinstance(size, int) and size > 0:
+            entry["_bytes"] += size
+        else:
+            entry["_known"] = False
+    out = []
+    for entry in groups.values():
+        out.append({
+            "quant": entry["quant"],
+            "files": sorted(entry["files"]),
+            "size_gb": (round(entry["_bytes"] / 1e9, 2)
+                        if entry["_known"] else None),
+        })
+    return sorted(out, key=lambda e: (e["size_gb"] is None,
+                                      e["size_gb"] or 0, e["quant"]))
+
+
+def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
+                         source: str = "huggingface",
+                         config_note: str | None = None) -> dict:
+    """Pure: the HF model API payload (+ config.json when readable) ->
+    the metadata dict. No I/O, so every branch is a unit test."""
+    meta = empty_metadata(model_id, source)
+    meta["reachable"] = True
+    sha = api.get("sha")
+    meta["hf_commit_sha"] = (sha if isinstance(sha, str)
+                             and _SHA_RE.match(sha) else None)
+    if "gated" in api:
+        meta["gated"] = bool(api.get("gated"))
+    tags = [str(t).lower() for t in (api.get("tags") or [])]
+
+    # -- files: safetensors vs GGUF --
+    siblings = [s for s in (api.get("siblings") or []) if isinstance(s, dict)]
+    names = [str(s.get("rfilename") or "") for s in siblings]
+    has_safetensors = any(n.endswith(".safetensors") for n in names)
+    meta["gguf_files"] = _group_gguf(siblings)
+    if siblings:
+        meta["is_gguf"] = bool(meta["gguf_files"]) and not has_safetensors
+    elif "gguf" in tags or api.get("gguf"):
+        meta["is_gguf"] = True
+    # else: no file list in the answer -> stays None (unknown)
+
+    # -- config.json: the architecture --
+    cfg = config if isinstance(config, dict) else None
+    meta["config_available"] = cfg is not None
+    if cfg is None and config_note:
+        meta["notes"].append(config_note)
+    if cfg is not None:
+        text = cfg.get("text_config") if isinstance(
+            cfg.get("text_config"), dict) else {}
+        srcs = [text, cfg]          # a multimodal model's LM lives in text_config
+        archs = cfg.get("architectures")
+        meta["architectures"] = ([str(a) for a in archs]
+                                 if isinstance(archs, list) else None)
+        mt = cfg.get("model_type")
+        meta["model_type"] = str(mt) if mt else None
+        meta["num_hidden_layers"] = _int_field(
+            srcs, "num_hidden_layers", "n_layer", "num_layers", "n_layers")
+        meta["num_attention_heads"] = _int_field(
+            srcs, "num_attention_heads", "n_head", "num_heads", "n_heads")
+        meta["num_key_value_heads"] = _int_field(
+            srcs, "num_key_value_heads", "num_kv_heads", "n_head_kv",
+            "multi_query_group_num")
+        meta["hidden_size"] = _int_field(srcs, "hidden_size", "n_embd",
+                                         "d_model")
+        meta["head_dim"] = _int_field(srcs, "head_dim")
+        meta["kv_lora_rank"] = _int_field(srcs, "kv_lora_rank")
+        meta["qk_rope_head_dim"] = _int_field(srcs, "qk_rope_head_dim")
+        if meta["kv_lora_rank"] is not None:
+            # Multi-head latent attention (DeepSeek V2/V3, Kimi K2): there
+            # is no single head_dim, and hidden_size / heads would invent
+            # one (56 for DeepSeek-V3, against real q/k dims of 192).
+            meta["notes"].append(
+                "multi-head latent attention: the KV cache is a latent of "
+                "kv_lora_rank + qk_rope_head_dim per token per layer, so "
+                "head_dim is not used")
+        elif (meta["head_dim"] is None and meta["hidden_size"]
+                and meta["num_attention_heads"]
+                and meta["hidden_size"] % meta["num_attention_heads"] == 0):
+            meta["head_dim"] = (meta["hidden_size"]
+                                // meta["num_attention_heads"])
+            meta["derived"].append(
+                "head_dim = hidden_size / num_attention_heads (the "
+                "transformers rule when config.json omits head_dim)")
+        meta["max_position_embeddings"] = _int_field(
+            srcs, "max_position_embeddings", "n_positions",
+            "max_sequence_length", "seq_length")
+        meta["num_local_experts"] = _int_field(
+            srcs, "num_local_experts", "num_experts", "n_routed_experts",
+            "moe_num_experts")
+        meta["num_experts_per_tok"] = _int_field(
+            srcs, "num_experts_per_tok", "moe_topk", "num_experts_per_token")
+        meta["sliding_window"] = _int_field(srcs, "sliding_window")
+        dtype = cfg.get("torch_dtype") or cfg.get("dtype") or text.get(
+            "torch_dtype")
+        meta["torch_dtype"] = str(dtype) if dtype else None
+        meta["quantization_config"] = normalize_quantization(
+            cfg.get("quantization_config")
+            or text.get("quantization_config"))
+        meta["custom_code"] = "auto_map" in cfg or "custom_code" in tags
+    elif "custom_code" in tags:
+        meta["custom_code"] = True
+
+    # -- GGUF summary from the API, where config.json is usually absent --
+    gguf = api.get("gguf") if isinstance(api.get("gguf"), dict) else {}
+    if gguf:
+        if meta["model_type"] is None and gguf.get("architecture"):
+            meta["model_type"] = str(gguf["architecture"])
+        if (meta["max_position_embeddings"] is None
+                and isinstance(gguf.get("context_length"), int)):
+            meta["max_position_embeddings"] = gguf["context_length"]
+
+    # -- size --
+    method = (meta["quantization_config"] or {}).get("method")
+    st = api.get("safetensors") if isinstance(api.get("safetensors"),
+                                              dict) else {}
+    per_dtype = st.get("parameters") if isinstance(st.get("parameters"),
+                                                   dict) else {}
+    total = st.get("total")
+    if per_dtype:
+        try:
+            nbytes = sum(_DTYPE_BYTES.get(str(d).upper(), 0.0) * int(n)
+                         for d, n in per_dtype.items())
+            unknown = [d for d in per_dtype
+                       if str(d).upper() not in _DTYPE_BYTES]
+        except (TypeError, ValueError):
+            nbytes, unknown = 0.0, ["(malformed)"]
+        if nbytes and not unknown:
+            meta["weights_gb"] = round(nbytes / 1e9, 2)
+            meta["weights_basis"] = (
+                "exact: safetensors tensor sizes reported by HuggingFace")
+        elif unknown:
+            meta["notes"].append(
+                f"weights size withheld: unrecognised safetensors dtype(s) "
+                f"{', '.join(map(str, unknown))}")
+    if isinstance(total, int) and total > 0:
+        if method in _PACKED_METHODS:
+            meta["notes"].append(
+                f"parameter count withheld: {method} packs several "
+                f"parameters per stored element, so HuggingFace's element "
+                f"count ({total / 1e9:.2f}B) under-counts them")
+        else:
+            meta["params_b"] = round(total / 1e9, 2)
+    elif isinstance(gguf.get("total"), int) and gguf["total"] > 0:
+        meta["params_b"] = round(gguf["total"] / 1e9, 2)
+    if meta["is_gguf"]:
+        meta["notes"].append(
+            "GGUF repo: weights size depends on the quant chosen "
+            "(see gguf_files)")
+    return meta
+
+
+Fetch = Callable[[str, dict], Awaitable[tuple[int, Any]]]
+
+
+async def _httpx_fetch(url: str, headers: dict) -> tuple[int, Any]:
+    """(status, parsed JSON or None). Raises on transport failure."""
+    async with httpx.AsyncClient(timeout=10.0) as http:
+        resp = await http.get(url, headers=headers, follow_redirects=True)
+    if resp.status_code >= 400:
+        return resp.status_code, None
+    try:
+        return resp.status_code, resp.json()
+    except ValueError:
+        return resp.status_code, None
+
+
+def _api_error(status: int, has_token: bool) -> str:
+    if status in (401, 403):
+        return (f"HuggingFace refused the lookup (HTTP {status}): the repo "
+                f"is private or gated and "
+                + ("HF_TOKEN cannot see it" if has_token
+                   else "no HF_TOKEN is configured"))
+    if status == 404:
+        return "no such model on HuggingFace (HTTP 404)"
+    if status == 429:
+        return "HuggingFace rate-limited the lookup (HTTP 429); try again"
+    return f"HuggingFace answered HTTP {status}"
+
+
+def _config_error(status: int, *, gated: bool, has_token: bool) -> str:
+    if status in (401, 403):
+        if gated and not has_token:
+            return ("config.json is gated: accept the license on "
+                    "HuggingFace and set HF_TOKEN in .env to read the "
+                    "architecture")
+        return f"config.json refused (HTTP {status})"
+    if status == 404:
+        return "the repo has no config.json"
+    return f"config.json not readable (HTTP {status})"
+
+
+def _token_fingerprint(token: str) -> str:
+    """Cache-key material for the token: a short hash, never the value."""
+    if not token:
+        return ""
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+class ModelInspector:
+    """inspect(): metadata for a model reference, cached in memory.
+
+    Successes are kept INSPECT_TTL_SECONDS, failures only
+    INSPECT_FAILURE_TTL_SECONDS (a rate limit should not pin "unknown" on
+    a model for ten minutes). The cache key carries a hash of the token,
+    so accepting a gated license and saving a new HF_TOKEN is seen at
+    once. `fetch` and `clock` are injectable: tests make zero requests."""
+
+    def __init__(self, *, fetch: Fetch | None = None,
+                 clock: Callable[[], float] = time.monotonic,
+                 ttl: float = INSPECT_TTL_SECONDS,
+                 failure_ttl: float = INSPECT_FAILURE_TTL_SECONDS,
+                 base_url: str = HF_BASE):
+        self._fetch = fetch or _httpx_fetch
+        self._clock = clock
+        self._ttl = ttl
+        self._failure_ttl = failure_ttl
+        self._base = base_url.rstrip("/")
+        self._cache: dict[tuple[str, str], tuple[float, dict]] = {}
+
+    async def inspect(self, model_ref: str, token: str = "") -> dict:
+        repo, _quant = split_model_ref(model_ref)
+        if repo.startswith("/"):
+            return local_metadata(repo)
+        if not _REPO_ID_RE.match(repo) or ".." in repo:
+            return empty_metadata(
+                repo, "unavailable",
+                error="not a HuggingFace repo id (expected owner/name) or "
+                      "a local /data/models path")
+        key = (repo, _token_fingerprint(token))
+        now = self._clock()
+        hit = self._cache.get(key)
+        if hit is not None and hit[0] > now:
+            result = copy.deepcopy(hit[1])
+            result["cached"] = True
+            return result
+        result, retry_soon = await self._lookup(repo, token)
+        ttl = self._failure_ttl if retry_soon else self._ttl
+        if len(self._cache) >= _CACHE_MAX_ENTRIES:
+            for stale in [k for k, (exp, _) in self._cache.items()
+                          if exp <= now] or list(self._cache)[:1]:
+                self._cache.pop(stale, None)
+        self._cache[key] = (now + ttl, result)
+        out = copy.deepcopy(result)
+        out["cached"] = False
+        return out
+
+    async def _lookup(self, repo: str, token: str) -> tuple[dict, bool]:
+        """(metadata, retry_soon). retry_soon keeps the answer for the
+        short failure TTL only: the lookup failed, or the repo answered
+        but its config.json hit a rate limit, a server error or a
+        timeout. That second case is still reachable=True, and cached for
+        the full ten minutes it would pin "architecture unknown" on a
+        model whose config is one retry away. A config that is truly
+        absent or refused (404, 401, 403) is a settled answer."""
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        try:
+            status, api = await self._fetch(
+                f"{self._base}/api/models/{repo}?blobs=true", headers)
+        except Exception as exc:   # noqa: BLE001 - advisory, fail open
+            logger.debug("HF inspect of %s failed", repo, exc_info=True)
+            return empty_metadata(
+                repo, "huggingface",
+                error=f"HuggingFace unreachable ({type(exc).__name__})"), True
+        if status >= 400 or not isinstance(api, dict):
+            return empty_metadata(
+                repo, "huggingface",
+                error=_api_error(status, bool(token))), True
+        sha = api.get("sha")
+        revision = sha if isinstance(sha, str) and _SHA_RE.match(sha) \
+            else "main"
+        config, note = None, None
+        retry_soon = False
+        try:
+            # At the pinned sha, not main: the architecture read must be
+            # the same commit the plan records and the server will load.
+            cstatus, config = await self._fetch(
+                f"{self._base}/{repo}/resolve/{revision}/config.json",
+                headers)
+            if cstatus >= 400 or not isinstance(config, dict):
+                note = _config_error(cstatus,
+                                     gated=bool(api.get("gated")),
+                                     has_token=bool(token))
+                config = None
+                retry_soon = cstatus == 429 or cstatus >= 500
+        except Exception as exc:   # noqa: BLE001 - config is optional
+            note = f"config.json not fetched ({type(exc).__name__})"
+            config = None
+            retry_soon = True
+        return parse_model_metadata(repo, api, config, source="huggingface",
+                                    config_note=note), retry_soon
+
+
+_DEFAULT_INSPECTOR = ModelInspector()
+
+
+async def inspect_model(model_id: str, token: str = "") -> dict:
+    """Full metadata for a model reference (HF repo, "repo:QUANT" GGUF
+    form, or a local /data/models path), cached ten minutes. Fail-open:
+    an unreachable HF yields reachable=False and an error sentence, never
+    an exception."""
+    return await _DEFAULT_INSPECTOR.inspect(model_id, token)
+
+
+class FixtureInspector:
+    """Mock mode: deterministic metadata from hf_fixtures, zero network.
+    Results say source="fixture" so nothing downstream can mistake them
+    for a live HuggingFace answer."""
+
+    def __init__(self, fixtures: dict | None = None):
+        if fixtures is None:
+            from .hf_fixtures import FIXTURES
+            fixtures = FIXTURES
+        self._fixtures = fixtures
+
+    async def inspect(self, model_ref: str, token: str = "") -> dict:
+        repo, _quant = split_model_ref(model_ref)
+        if repo.startswith("/"):
+            return local_metadata(repo)
+        fixture = self._fixtures.get(repo)
+        if fixture is None:
+            return empty_metadata(
+                repo, "fixture",
+                error="not in Manifold's mock model fixtures (mock mode "
+                      "makes no network calls)")
+        config = fixture.get("config")
+        note = fixture.get("config_note")
+        if fixture.get("config_gated") and not token:
+            config = None
+            note = _config_error(403, gated=True, has_token=False)
+        return parse_model_metadata(repo, copy.deepcopy(fixture["api"]),
+                                    copy.deepcopy(config), source="fixture",
+                                    config_note=note)

@@ -3,11 +3,25 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   api,
+  LAMBDA_PROVIDER,
+  launchRegions,
   type Filesystem,
   type InstanceTypeInfo,
   type Region,
 } from "@/lib/api";
 import { formatMoney } from "@/lib/format";
+import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
+
+// The cloud every option in this form comes from, and so the cloud the
+// Jobs page must name when it queues the job, sizes the model against the
+// chosen GPU, or prices the run. Exported so those three read it from the
+// form that made the choice instead of each assuming one.
+//
+// It is Lambda because the third step is a Lambda filesystem. Naming it
+// matters: with no provider, the catalog routes answer for Lambda while
+// POST /tasks resolves the account default, and on a GCP-default account
+// every GPU this form offered was refused.
+export const AUTO_MANAGE_PROVIDER = LAMBDA_PROVIDER;
 
 export type AutoManageState = {
   enabled: boolean;
@@ -35,7 +49,11 @@ export function AutoManageControls({
   const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
-    Promise.all([api.instanceTypes(), api.regions(), api.filesystems()])
+    Promise.all([
+      api.instanceTypes(AUTO_MANAGE_PROVIDER),
+      api.regions(AUTO_MANAGE_PROVIDER),
+      api.filesystems(),
+    ])
       .then(([t, r, fs]) => {
         setTypes(t);
         setRegions(r);
@@ -53,7 +71,7 @@ export function AutoManageControls({
         .map(([name, t]) => ({
           name,
           t,
-          available: t.regions_with_capacity.length > 0,
+          available: launchRegions(t).length > 0,
         }))
         .sort((a, b) => {
           if (a.available !== b.available) return a.available ? -1 : 1;
@@ -68,7 +86,7 @@ export function AutoManageControls({
     [filesystems],
   );
   const regionOptions = useMemo(() => {
-    const avail = new Set(selectedType?.regions_with_capacity ?? []);
+    const avail = new Set(launchRegions(selectedType));
     return regions
       .map((r) => ({
         ...r,
@@ -96,7 +114,7 @@ export function AutoManageControls({
 
   // Keep region valid for the GPU (prefer one that already has a filesystem).
   useEffect(() => {
-    const avail = selectedType?.regions_with_capacity ?? [];
+    const avail = launchRegions(selectedType);
     if (avail.length === 0) return;
     if (!avail.includes(value.region)) {
       set({ region: avail.find((r) => fsRegions.has(r)) ?? avail[0] });
@@ -113,7 +131,7 @@ export function AutoManageControls({
   const field =
     "w-full min-w-0 max-w-full rounded border border-zinc-300 bg-white px-2 py-1 text-xs";
   const outOfCapacity =
-    !!selectedType && selectedType.regions_with_capacity.length === 0;
+    !!selectedType && launchRegions(selectedType).length === 0;
   const noFs = value.region !== "" && fsInRegion.length === 0;
 
   return (
@@ -139,6 +157,7 @@ export function AutoManageControls({
 
       {value.enabled && (
         <>
+          <LambdaOnlyNote className="mt-2" />
           {loadError && (
             <p className="mt-2 text-xs text-red-700">{loadError}</p>
           )}

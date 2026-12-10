@@ -21,7 +21,10 @@ class LambdaProvider(CloudProvider):
                     gpu_type=info.gpu_description,
                     gpu_ram_gb=0, # Not provided strictly by API
                     price_cents_per_hour=info.price_cents_per_hour,
+                    # Lambda's catalog is a capacity reading: the API field
+                    # is regions_with_capacity_available.
                     regions_available=info.regions_with_capacity,
+                    reports_capacity=True,
                 )
             )
         return specs

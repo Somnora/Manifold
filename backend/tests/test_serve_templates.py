@@ -12,6 +12,7 @@ with a stubbed os.execvp, asserting the FINAL argv the container would
 exec.
 """
 
+import json
 import os
 import re
 import sys
@@ -42,12 +43,18 @@ def run_bootstrap(template, argv_values):
 
     captured = {}
     real_argv, real_execvp = sys.argv, os.execvp
+    # The script runs IN this process, and vllm-serve sets an environment
+    # variable when LoRA is on. Without the restore it leaked into every
+    # later test (test_model_compiler failed when run after this file).
+    saved_env = dict(os.environ)
     sys.argv = ["-c"] + [str(v) for v in argv_values]
     os.execvp = lambda file, args: captured.update(file=file, args=list(args))
     try:
         exec(compile(script, f"<{template.name} bootstrap>", "exec"), {})
     finally:
         sys.argv, os.execvp = real_argv, real_execvp
+        os.environ.clear()
+        os.environ.update(saved_env)
     assert captured, f"{template.name}: bootstrap never reached execvp"
     return captured
 
@@ -74,12 +81,16 @@ def test_vllm_bootstrap_serves_the_requested_model(templates):
     assert got["file"] == "vllm"
     # The argv-shift bug made this "manifold"; it must be the model.
     assert got["args"][:3] == ["vllm", "serve", "Qwen/Qwen2.5-7B-Instruct"]
-    assert got["args"][3:5] == ["--max-model-len", "8192"]
+    # Phase 115: 32768 is the agent-work default.
+    assert got["args"][3:5] == ["--max-model-len", "32768"]
     assert "--port" in got["args"] and "8080" in got["args"]
     assert "--enable-auto-tool-choice" in got["args"]
     # No lora/speculative flags unless asked.
     assert "--enable-lora" not in got["args"]
-    assert "--speculative-model" not in got["args"]
+    assert "--speculative-config" not in got["args"]
+    # Prefix caching is explicit; no remote code unless asked.
+    assert "--enable-prefix-caching" in got["args"]
+    assert "--trust-remote-code" not in got["args"]
 
 
 def test_vllm_bootstrap_lora_and_speculative_branches(templates):
@@ -91,8 +102,11 @@ def test_vllm_bootstrap_lora_and_speculative_branches(templates):
     assert "--enable-lora" in a
     assert a[a.index("--max-loras") + 1] == "4"
     assert a.count("--lora-modules") == 2
-    assert a[a.index("--speculative-model") + 1] == "Qwen/Qwen2.5-0.5B"
-    assert a[a.index("--num-speculative-tokens") + 1] == "5"
+    # vLLM removed --speculative-model/--num-speculative-tokens; the
+    # template speaks --speculative-config JSON (Phase 115).
+    assert "--speculative-model" not in a
+    assert json.loads(a[a.index("--speculative-config") + 1]) == {
+        "model": "Qwen/Qwen2.5-0.5B", "num_speculative_tokens": 5}
 
 
 # -- sglang-serve -------------------------------------------------------------
@@ -170,12 +184,15 @@ def run_rendered(template, params, *, filesystem="manifold-data"):
 
     captured = {}
     real_argv, real_execvp = sys.argv, os.execvp
+    saved_env = dict(os.environ)      # see run_bootstrap
     sys.argv = ["-c"] + argv
     os.execvp = lambda file, args: captured.update(file=file, args=list(args))
     try:
         exec(compile(script, f"<{template.name} rendered>", "exec"), {})
     finally:
         sys.argv, os.execvp = real_argv, real_execvp
+        os.environ.clear()
+        os.environ.update(saved_env)
     assert captured, f"{template.name}: bootstrap never reached execvp"
     return captured
 

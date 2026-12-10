@@ -38,6 +38,7 @@ from .lambda_api import LambdaAPIError
 from .model_client import ModelClientError
 from .orchestrator import LaunchRejected, Orchestrator, TerminationBlocked
 from .preferences import GATEABLE_ACTIONS
+from .run_capsules import manual_job_snapshot
 from .task_queue import TaskQueue
 from .templates import JobTemplate
 
@@ -144,7 +145,7 @@ Respond with EXACTLY ONE JSON object per turn, nothing else:
 {"thought": "<brief reasoning>", "action": "<name>", "args": {...}}
 
 Actions:
-- list_instance_types {"provider"?: str} -> the cloud it read ("provider") and its GPU types with $/hr and regions that have capacity; omit provider for the account default
+- list_instance_types {"provider"?: str} -> the cloud it read ("provider") and its GPU types with $/hr and regions_with_capacity (regions that have capacity right now). A cloud that does not report capacity gives regions_offered and capacity "unknown" instead: the type is sold there, and only a launch finds out if it is in stock. Omit provider for the account default
 - list_instances {} -> running instances with connection state
 - launch_gpu {"instance_type": str, "region": str, "filesystem": str, "provider"?: str} -> start a GPU (async; poll get_launch_status). Pass the "provider" list_instance_types reported, so the launch goes to the cloud whose catalog you chose from
 - get_launch_status {"launch_id": str} -> launching|retrying|booting|active|failed
@@ -564,11 +565,22 @@ class Autopilot:
             args.get("provider") or None)
         specs = await self.orchestrator.providers.get_provider(
             provider).list_instance_types()
+
+        def where(t) -> dict:
+            # Capacity is only stated for a cloud whose catalog reports it
+            # (Lambda). GCP's catalog lists the zones a type is SOLD in;
+            # handing those to the brain as "regions_with_capacity" told it
+            # a zone had stock that nobody had checked. Those go out under
+            # their own name, with capacity "unknown" beside them.
+            with_capacity = t.regions_with_capacity
+            if with_capacity is None:
+                return {"regions_offered": list(t.regions_available),
+                        "capacity": "unknown"}
+            return {"regions_with_capacity": with_capacity}
+
         return {"provider": provider, "instance_types": {
-            t.name: {
-                "usd_per_hour": t.price_cents_per_hour / 100,
-                "regions_with_capacity": t.regions_with_capacity,
-            }
+            t.name: {"usd_per_hour": t.price_cents_per_hour / 100,
+                     **where(t)}
             for t in sorted(specs, key=lambda t: t.name)
         }}
 
@@ -625,11 +637,26 @@ class Autopilot:
             return {"error": f"unknown template '{name}'. Available: "
                              f"{', '.join(sorted(self.templates))}"}
         try:
-            coerce_parameters(template, parameters)
+            coerced = coerce_parameters(template, parameters)
         except ParameterError as exc:
             return {"error": str(exc)}
+        # Remote code needs policy.yaml's say-so (Phase 115); refused here,
+        # audited, rather than after the image pull.
+        try:
+            self.orchestrator.guard_remote_code(
+                template_name=name, parameters=coerced,
+                created_by=current_principal(), stage="autopilot")
+        except LaunchRejected as exc:
+            return {"error": exc.detail}
+        # Every submitted job gets a run capsule (Phase 113b), whoever
+        # submits it: the frozen spec is what dispatch runs, so editing or
+        # deleting the template while this job waits cannot change it.
+        snapshot = manual_job_snapshot(
+            template=template, parameters=coerced, launch=None,
+            target_instance_id=None, created_by=current_principal())
         task_id = self.queue.enqueue(template=name, parameters=parameters,
-                                     created_by=current_principal())
+                                     created_by=current_principal(),
+                                     capsule_snapshot=snapshot)
         return {"task": {"id": task_id, "status": "queued"}}
 
     async def _act_save_template(self, args: dict) -> dict:

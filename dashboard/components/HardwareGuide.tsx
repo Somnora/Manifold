@@ -97,7 +97,10 @@ export function HardwareGuide({
                     {formatMoney(r.price_per_gib_hour)}/GB·hr
                   </span>
                 )}
-                {r.available_now ? (
+                {/* available_now is null for a cloud that does not
+                    report capacity (GCP). That is not "out of capacity":
+                    the rung can be picked wherever the type is offered. */}
+                {(r.available_now ?? (r.regions_offered ?? []).length > 0) ? (
                   <button
                     type="button"
                     onClick={() => onPick(r.instance_type)}
@@ -107,7 +110,9 @@ export function HardwareGuide({
                   </button>
                 ) : (
                   <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-400">
-                    out of capacity
+                    {r.available_now === false
+                      ? "out of capacity"
+                      : "not offered"}
                   </span>
                 )}
               </div>

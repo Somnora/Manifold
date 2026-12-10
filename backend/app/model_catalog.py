@@ -21,7 +21,25 @@ vram_gib is a practical floor (weights + KV cache at ~8k context, vLLM's
 default 0.9 memory utilisation), not a theoretical minimum. Multi-GPU
 presets carry `parameters` (e.g. tensor_parallel) that the Jobs page seeds
 into the vllm-serve form alongside the model id.
+
+A preset whose model fills its tier's card carries `max_context` too.
+vllm-serve defaults to 32768 tokens (Phase 115), and vLLM refuses to start
+when one sequence of --max-model-len does not fit in the memory left after
+the weights. Three presets are that tight, so each pins the ~8k context its
+floor was sized for (PRESET_TIGHT_CONTEXT):
+- Qwen3-8B on a 24 GB A10 holds about 18k tokens by the serving compiler's
+  own arithmetic (model_compiler.compute_memory_budget over the bundled
+  fixture), short of 32768.
+- Qwen3-14B and Qwen3.6-27B-FP8 on a 40 GB A100 leave about as little room
+  (roughly 29.5 GB and 27 GB of weights against 36 GB usable). Estimated
+  the same way from their weight sizes; no fixture backs those two.
+All of it is arithmetic, not a measurement. Raise max_context in the form
+on a bigger card, or ask POST /models/plan what fits.
 """
+
+# The context the tight presets serve at: what vllm-serve defaulted to when
+# these floors were sized, and what the same click got before Phase 115.
+PRESET_TIGHT_CONTEXT = 8192
 
 MODEL_PRESETS = [
     # -- A10 24GB ------------------------------------------------------------
@@ -30,7 +48,9 @@ MODEL_PRESETS = [
         "model_id": "Qwen/Qwen3-8B",
         "vram_gib": 24,
         "tier": "A10 24GB",
-        "note": "Solid general-purpose default; fits a single A10.",
+        "note": "Solid general-purpose default; fits a single A10 at 8k "
+                "context (16-bit weights leave no room for 32k there).",
+        "parameters": {"max_context": PRESET_TIGHT_CONTEXT},
     },
     {
         "label": "Qwen3 4B Instruct",
@@ -61,14 +81,18 @@ MODEL_PRESETS = [
         "model_id": "Qwen/Qwen3-14B",
         "vram_gib": 40,
         "tier": "A100 40GB",
-        "note": "More capable dense model; needs more than an A10.",
+        "note": "More capable dense model; needs more than an A10. Serves "
+                "at 8k context on a 40GB card.",
+        "parameters": {"max_context": PRESET_TIGHT_CONTEXT},
     },
     {
         "label": "Qwen3.6 27B (FP8)",
         "model_id": "Qwen/Qwen3.6-27B-FP8",
         "vram_gib": 40,
         "tier": "A100 40GB",
-        "note": "Current Qwen flagship dense, FP8-quantized to fit a 40GB card.",
+        "note": "Current Qwen flagship dense, FP8-quantized to fit a 40GB "
+                "card at 8k context.",
+        "parameters": {"max_context": PRESET_TIGHT_CONTEXT},
     },
     {
         "label": "LFM2.5 8B-A1B",

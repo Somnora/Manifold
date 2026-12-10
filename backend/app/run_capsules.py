@@ -21,6 +21,9 @@ from .templates import JobTemplate, render_template
 
 CAPSULE_SCHEMA_VERSION = 1
 _DIGEST_RE = re.compile(r"(?:Digest:\s*|@)(sha256:[0-9a-fA-F]{64})")
+# A full git commit id. Anything else passed as a HuggingFace revision is a
+# branch or a tag, which can move after the capsule is written.
+_COMMIT_SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
 
 
 def canonical_json(value: Any) -> str:
@@ -31,6 +34,23 @@ def canonical_json(value: Any) -> str:
 
 def sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+UNSTORABLE_TEXT = ("the request contains text that cannot be stored as "
+                   "UTF-8 (a lone surrogate character)")
+
+
+def storable(value: Any) -> bool:
+    """Whether a submission can be hashed and stored. JSON can carry half
+    of a surrogate pair as an escape ("\\ud800"); Python accepts it as a
+    string, but it has no UTF-8 encoding, so the capsule hash and the
+    SQLite write both fail on it. Callers refuse such a submission up
+    front (UNSTORABLE_TEXT) instead of failing halfway through enqueue."""
+    try:
+        canonical_json(value).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def capsule_sha256(*, task_id: str, parent_capsule_id: str | None,
@@ -140,11 +160,19 @@ def build_capsule_snapshot(
     created_by: str | None,
     code_revision: str | None,
     input_artifacts: list[dict],
+    model_source: dict | None = None,
+    target_launch_id: str | None = None,
 ) -> dict:
+    """The frozen snapshot of a submission.
+
+    model_source (Phase 115, deploys only): where the served model came
+    from - its HuggingFace commit sha and whether the server is pinned to
+    it. Added only when given, so every other capsule keeps the exact
+    shape (and hash inputs) it always had."""
     rendered = render_template(template, parameters, filesystem)["rendered"]
     rendered_doc = yaml.safe_load(rendered) or {}
     spec = template_spec_yaml(template)
-    return {
+    snapshot = {
         "schema_version": CAPSULE_SCHEMA_VERSION,
         "template": {
             "name": template.name,
@@ -170,6 +198,115 @@ def build_capsule_snapshot(
         "input_artifacts": input_artifacts,
         "created_by": created_by,
     }
+    if target_launch_id:
+        snapshot["environment"]["target_launch_id"] = target_launch_id
+    if model_source is not None:
+        snapshot["model"] = model_source
+    return snapshot
+
+
+def manual_job_snapshot(*, template: JobTemplate, parameters: dict,
+                        launch: dict | None,
+                        target_instance_id: str | None,
+                        created_by: str | None) -> dict:
+    """The snapshot for a job queued onto connected hardware by a caller
+    inside the backend (Autopilot's run_job, the chat tools' run_job).
+
+    It records the same facts POST /tasks records for a manual job. launch
+    is the target instance's launch row when the job is pinned to an
+    instance and Manifold launched it; otherwise None, and the environment
+    stays "not fixed at submission" rather than guessed. parameters must
+    already be coerced.
+    """
+    launch = launch or {}
+    return build_capsule_snapshot(
+        template=template,
+        parameters=parameters,
+        filesystem=launch.get("filesystem") or "<filesystem>",
+        auto_manage=False,
+        gpu_type=launch.get("launched_type"),
+        provider=launch.get("provider"),
+        region=launch.get("region"),
+        target_instance_id=target_instance_id,
+        dependency_graph=[],
+        created_by=created_by,
+        code_revision=None,
+        input_artifacts=[],
+    )
+
+
+def is_commit_sha(revision: Any) -> bool:
+    return isinstance(revision, str) and bool(
+        _COMMIT_SHA_RE.fullmatch(revision))
+
+
+def model_pin(*, revision: str | None, inspected_sha: str | None,
+              local: bool = False) -> dict:
+    """What a deploy capsule may say about WHICH commit a server loads.
+
+    revision is what the server is told to load (`--revision`), or None.
+    inspected_sha is what the repo's main was when Manifold looked the
+    model up. A plan compiled in the same request pins the server to the
+    commit it inspected, so the two are equal. A SUPPLIED plan can differ:
+    the repo moved after planning, the plan was edited, or the revision is
+    a branch name. So the two are recorded under their own names:
+
+    - hf_commit_sha: the commit the server loads, when that is known.
+      A commit revision is that commit. A branch or tag is None: what it
+      points to when the server downloads it is not known here. With no
+      revision the server downloads main, and this is what main was when
+      inspected (revision_pinned false says it is not a pin).
+    - revision_pinned: true only for a full commit id. A branch or tag
+      can move, so it is not a pin.
+    - hf_main_sha: what main was when inspected, or None if the lookup
+      did not answer. Never presented as what is served.
+
+    local: the model is a path on the instance, not a HuggingFace repo.
+    There is no commit to record and nothing to pin.
+    """
+    revision = revision or None
+    if local:
+        return {"hf_commit_sha": None, "hf_main_sha": None,
+                "revision": revision, "revision_pinned": False}
+    pinned = is_commit_sha(revision)
+    if pinned:
+        served_sha = revision
+    elif revision:
+        served_sha = None
+    else:
+        served_sha = inspected_sha or None
+    return {
+        "hf_commit_sha": served_sha,
+        "hf_main_sha": inspected_sha or None,
+        "revision": revision,
+        "revision_pinned": pinned,
+    }
+
+
+def _model_lines(model: dict | None) -> list[str]:
+    if not model:
+        return []
+    sha = model.get("hf_commit_sha")
+    revision = model.get("revision")
+    lines = [f"- Model: `{model.get('model_id')}` ({model.get('source')})"]
+    # Judged from the revision itself, not from the stored flag, so an
+    # export can never call a branch name or another commit "the pin".
+    if model.get("source") == "local":
+        lines.append("- HuggingFace commit: none (a local path on the "
+                     "instance, not a HuggingFace repo)")
+    elif is_commit_sha(revision):
+        lines.append(f"- HuggingFace commit: `{revision}` "
+                     f"(the server is pinned to it)")
+    elif revision:
+        lines.append(f"- HuggingFace revision: `{revision}` (a branch or "
+                     f"tag, not a commit; what it pointed to when the "
+                     f"server downloaded it was not recorded)")
+    elif sha:
+        lines.append(f"- HuggingFace commit: `{sha}` (recorded at "
+                     f"planning; the server downloads the repo's main)")
+    else:
+        lines.append("- HuggingFace commit: unknown")
+    return lines
 
 
 def capsule_markdown(capsule: dict) -> str:
@@ -198,6 +335,7 @@ def capsule_markdown(capsule: dict) -> str:
         f"- Filesystem: `{env['filesystem']}`" if env.get("filesystem") else "- Filesystem: resolved at dispatch",
         f"- Code revision: `{snapshot['code_revision']}`"
         if snapshot.get("code_revision") else "- Code revision: not supplied",
+        *_model_lines(snapshot.get("model")),
         "",
         "## Normalized parameters",
         "",
@@ -223,7 +361,13 @@ def capsule_markdown(capsule: dict) -> str:
         "````",
     ]
     if result is None:
-        lines.extend(["", "## Result", "", "Run not settled; no immutable result exists yet."])
+        # task_present is False once the task row is gone. A run with no
+        # result AND no task can never settle, so "not yet" would be false.
+        lines.extend(["", "## Result", "", (
+            "The task was removed before a result was recorded. It will "
+            "never settle; what happened to it is unknown."
+            if capsule.get("task_present") is False else
+            "Run not settled; no immutable result exists yet.")])
         return "\n".join(lines) + "\n"
 
     lines.extend([

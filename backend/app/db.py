@@ -172,6 +172,23 @@ CREATE TABLE IF NOT EXISTS run_capsule_results (
     result_sha256       TEXT NOT NULL
 );
 
+-- What the capsule LIST shows about a settled run: when it was recorded,
+-- its status, its runtime and its cost, copied out of the result in the
+-- same transaction that writes it.  result_json embeds the run's whole
+-- log, so a list that read it paid for megabytes per row on every 5 s
+-- poll.  The list reads this table and never opens run_capsule_results.
+-- This copy is NOT covered by result_sha256: the detail view, which loads
+-- the record anyway, verifies the record and says whether this copy still
+-- agrees with it (summary_matches_result).  Append-only like its two
+-- neighbours: one INSERT per result, no UPDATE path.
+CREATE TABLE IF NOT EXISTS run_capsule_result_summaries (
+    capsule_id          TEXT PRIMARY KEY,
+    recorded_at         TEXT NOT NULL,
+    status              TEXT NOT NULL,
+    runtime_seconds     REAL,            -- NULL = not known at settlement
+    actual_cost_cents   INTEGER          -- NULL = not known at settlement
+);
+
 
 CREATE TABLE IF NOT EXISTS clusters (
     id                  TEXT PRIMARY KEY,
@@ -297,6 +314,23 @@ CREATE TABLE IF NOT EXISTS registered_endpoints (
     PRIMARY KEY (instance_id, port)
 );
 
+-- A directory on an instance's SCRATCH disk that a template declared a
+-- re-downloadable cache, written when a task is dispatched there with no
+-- filesystem (storage_mode 'ephemeral_cache'). The termination rescue reads
+-- it to tell a model cache from data it must save.
+-- Keyed by the INSTANCE on purpose, not read off the task's row: job
+-- history is the user's to clear, and when the declaration lived only on
+-- the task, clearing a stopped server's row made its box unreapable (the
+-- weights counted as unsaved data again, with no filesystem to save them
+-- to). The directory lives as long as the box does, so its row does too.
+CREATE TABLE IF NOT EXISTS scratch_caches (
+    instance_id  TEXT NOT NULL,
+    path         TEXT NOT NULL,     -- absolute, under /workspace/ephemeral/cache/
+    task_id      TEXT NOT NULL,     -- the first task that declared it
+    declared_at  TEXT NOT NULL,
+    PRIMARY KEY (instance_id, path)
+);
+
 -- Phase 100: research-key ANNOTATION only. The key VALUES live in
 -- research-keys.env in the data dir and are never written to SQLite, a
 -- log, or an audit row (see research_keys.py for the two-files/two-blast-
@@ -361,7 +395,7 @@ CREATE TABLE IF NOT EXISTS watches (
     region          TEXT NOT NULL,
     filesystem      TEXT,               -- needed only for auto-launch
     auto_launch     INTEGER NOT NULL DEFAULT 0,
-    status          TEXT NOT NULL,      -- watching|available|launched|cancelled
+    status          TEXT NOT NULL,      -- watching|available|launched|cancelled|unanswerable
     last_checked    TEXT,
     triggered_at    TEXT                -- when capacity was first seen
 );
@@ -521,6 +555,11 @@ class Database:
         # means Lambda, which is all they could ever have meant.
         self._ensure_column("tasks", "storage_mode", "TEXT")
         self._ensure_column("tasks", "provider", "TEXT")
+        # Phase 115. A deploy that launches its own GPU enqueues the server
+        # against the LAUNCH (the instance id does not exist yet); the
+        # dispatcher runs it on that launch's machine once it is active,
+        # and fails it with the reason if the launch ends first.
+        self._ensure_column("tasks", "target_launch_id", "TEXT")
         self._ensure_column("watches", "provider", "TEXT")
         self._ensure_column("watches", "created_by", "TEXT")
         self._ensure_column("agent_runs", "created_by", "TEXT")
@@ -565,6 +604,7 @@ class Database:
         # above stays as the derived "is anything gated" flag, so old rows and
         # old clients keep working.
         self._ensure_column("agent_runs", "approval_policy", "TEXT")
+        self._summarize_unsummarized_capsule_results()
         self._lock = threading.Lock()
 
     def open_path(self) -> str:
@@ -586,6 +626,57 @@ class Database:
         if column not in cols:
             self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             self._conn.commit()
+
+    def _summarize_unsummarized_capsule_results(self) -> None:
+        """Give every stored result its list summary (see the schema).
+
+        A result written before the summary table existed has none, and
+        the capsule list would show its run as never settled. Checked on
+        every open, not once: a build from before this table can still be
+        pointed at the same database and write a result without one. The
+        check reads ids only. A result is loaded and parsed only when its
+        summary is missing, one at a time, here at startup and never on
+        the event loop.
+        """
+        missing = self._conn.execute(
+            """SELECT r.capsule_id
+                 FROM run_capsule_results r
+            LEFT JOIN run_capsule_result_summaries s
+                   ON s.capsule_id = r.capsule_id
+                WHERE s.capsule_id IS NULL""").fetchall()
+        for (capsule_id,) in missing:
+            row = self._conn.execute(
+                "SELECT recorded_at, status, result_json "
+                "FROM run_capsule_results WHERE capsule_id = ?",
+                (capsule_id,)).fetchone()
+            try:
+                result = json.loads(row["result_json"])
+            except ValueError:
+                result = None
+            if not isinstance(result, dict) or not result.get("status"):
+                # Not a readable record. The row's own status column is
+                # all that can be said: the run did settle, and its
+                # runtime and cost are unknown (NULL), not zero.
+                result = {"status": row["status"]}
+            self._conn.execute(
+                self._INSERT_RESULT_SUMMARY,
+                (capsule_id, row["recorded_at"],
+                 *self._result_summary(result)))
+        self._conn.commit()
+
+    # The facts of a result that the capsule list shows. One place, so the
+    # copy written at settlement, the backfill above and the detail view's
+    # comparison cannot drift apart.
+    RESULT_SUMMARY_FIELDS = ("status", "runtime_seconds", "actual_cost_cents")
+
+    _INSERT_RESULT_SUMMARY = (
+        "INSERT OR IGNORE INTO run_capsule_result_summaries "
+        "(capsule_id, recorded_at, status, runtime_seconds, "
+        "actual_cost_cents) VALUES (?, ?, ?, ?, ?)")
+
+    @classmethod
+    def _result_summary(cls, result: dict) -> tuple:
+        return tuple(result.get(field) for field in cls.RESULT_SUMMARY_FIELDS)
 
     def close(self) -> None:
         self._conn.close()
@@ -1115,6 +1206,39 @@ class Database:
         )
         return cur.rowcount
 
+    # -- declared scratch caches -------------------------------------------
+
+    def declare_scratch_cache(self, instance_id: str, path: str,
+                              task_id: str) -> None:
+        """Record that `path` on this instance's scratch disk is a cache a
+        template declared re-downloadable. The first declaration is kept:
+        a second server using the same directory changes nothing."""
+        self._execute(
+            """INSERT OR IGNORE INTO scratch_caches
+                   (instance_id, path, task_id, declared_at)
+               VALUES (?, ?, ?, ?)""",
+            (instance_id, path, task_id, utcnow()),
+        )
+
+    def scratch_caches(self, instance_id: str) -> list[str]:
+        """The declared cache directories on one instance, oldest first."""
+        rows = self._execute(
+            """SELECT path FROM scratch_caches
+                WHERE instance_id = ? ORDER BY declared_at, path""",
+            (instance_id,),
+        ).fetchall()
+        return [r["path"] for r in rows]
+
+    def forget_scratch_caches(self, instance_id: str) -> int:
+        """A terminated box's declarations die with it. An instance id can
+        come back (a GCP instance is known by its name), and a declaration
+        left over from the old box would exempt files on the new one."""
+        cur = self._execute(
+            "DELETE FROM scratch_caches WHERE instance_id = ?",
+            (instance_id,),
+        )
+        return cur.rowcount
+
     # -- volumes (Phase 112): Manifold's private facts about a GCP disk ----
 
     def create_volume(self, *, name: str, zone: str, size_gb: int) -> dict:
@@ -1306,7 +1430,8 @@ class Database:
                     created_by: str | None = None,
                     capsule_snapshot: dict | None = None,
                     parent_capsule_id: str | None = None,
-                    provider: str | None = None) -> str:
+                    provider: str | None = None,
+                    target_launch_id: str | None = None) -> str:
         task_id = uuid.uuid4().hex[:12]
         capsule_id = f"cap_{uuid.uuid4().hex[:12]}" if capsule_snapshot else None
         created_at = utcnow()
@@ -1323,14 +1448,16 @@ class Database:
                        (id, created_at, template, parameters, status,
                         auto_manage, gpu_type, region, filesystem,
                         lifecycle, lifecycle_events, target_instance_id,
-                        depends_on, created_by, capsule_id, provider)
-                       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        depends_on, created_by, capsule_id, provider,
+                        target_launch_id)
+                       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (task_id, created_at, template, json.dumps(parameters),
                      1 if auto_manage else 0, gpu_type, region, filesystem,
                      lifecycle, events, target_instance_id,
                      json.dumps(depends_on) if depends_on else None,
                      created_by, capsule_id,
-                     provider if auto_manage else None),
+                     provider if auto_manage else None,
+                     None if auto_manage else target_launch_id),
                 )
                 if capsule_snapshot is not None:
                     from .run_capsules import canonical_json, capsule_sha256
@@ -1495,7 +1622,26 @@ class Database:
             "SELECT * FROM run_capsule_results WHERE capsule_id = ?",
             (capsule_id,),
         ).fetchone()
-        return self._capsule_row(row, result)
+        capsule = self._capsule_row(row, result)
+        # Not part of either hashed record: whether the mutable task row is
+        # still there. A capsule with no result and no task can never
+        # settle, and a reader must be able to tell that from "not yet".
+        capsule["task_present"] = self.get_task(row["task_id"]) is not None
+        # The capsule list shows status, runtime and cost from a small
+        # copy that result_sha256 does not cover (see the schema). This
+        # is where that copy is checked against the record it was taken
+        # from. None while there is no result to compare it with.
+        capsule["summary_matches_result"] = None
+        if isinstance(capsule["result"], dict):
+            summary = self._execute(
+                "SELECT status, runtime_seconds, actual_cost_cents "
+                "FROM run_capsule_result_summaries WHERE capsule_id = ?",
+                (capsule_id,),
+            ).fetchone()
+            capsule["summary_matches_result"] = (
+                summary is not None
+                and tuple(summary) == self._result_summary(capsule["result"]))
+        return capsule
 
     def get_run_capsule_for_task(self, task_id: str) -> dict | None:
         row = self._execute(
@@ -1504,13 +1650,23 @@ class Database:
         return self.get_run_capsule(row["id"]) if row else None
 
     def list_run_capsules(self, limit: int = 100) -> list[dict]:
+        """The capsule archive, newest first. Polled every 5 s by the Jobs
+        page, so it reads only small rows: the submission snapshot and the
+        result SUMMARY. It never reads run_capsule_results, whose
+        result_json holds each run's whole log.
+
+        That is also why a row carries no result_integrity_verified:
+        checking a result against its hash means reading all of it. The
+        detail view (get_run_capsule) does that for one capsule, and says
+        whether the summary shown here still agrees with the record.
+        """
         rows = self._execute(
-            """SELECT c.*, r.recorded_at, r.status AS result_status,
-                      r.result_json, r.result_sha256,
+            """SELECT c.*, s.recorded_at, s.status AS result_status,
+                      s.runtime_seconds, s.actual_cost_cents,
                       t.status AS task_status,
                       CASE WHEN t.id IS NULL THEN 0 ELSE 1 END AS task_present
                  FROM run_capsules c
-            LEFT JOIN run_capsule_results r ON r.capsule_id = c.id
+            LEFT JOIN run_capsule_result_summaries s ON s.capsule_id = c.id
             LEFT JOIN tasks t ON t.id = c.task_id
                 ORDER BY c.created_at DESC, c.id DESC LIMIT ?""",
             (max(1, min(limit, 500)),),
@@ -1520,7 +1676,6 @@ class Database:
         for row in rows:
             raw = dict(row)
             snapshot = json.loads(raw["snapshot_json"])
-            result = json.loads(raw["result_json"]) if raw["result_json"] else None
             capsules.append({
                 "id": raw["id"],
                 "task_id": raw["task_id"],
@@ -1537,14 +1692,22 @@ class Database:
                         snapshot=snapshot,
                     ) == raw["capsule_sha256"]
                 ),
-                "status": raw["result_status"] or raw["task_status"] or "pending",
+                # The recorded result's status as summarised at settlement,
+                # else the live task's status. With neither, the task row
+                # was removed before any result was written: that is its
+                # own state, never "pending" (nothing is left that could
+                # run or settle).
+                "status": (raw["result_status"]
+                           or raw["task_status"] or "removed"),
                 "result_recorded_at": raw["recorded_at"],
                 "task_present": bool(raw["task_present"]),
                 "created_by": snapshot.get("created_by"),
                 "environment": snapshot.get("environment") or {},
                 "image_ref": (snapshot.get("template") or {}).get("image_ref"),
-                "runtime_seconds": (result or {}).get("runtime_seconds"),
-                "actual_cost_cents": (result or {}).get("actual_cost_cents"),
+                # None = not known at settlement, or no result yet (the
+                # status says which).
+                "runtime_seconds": raw["runtime_seconds"],
+                "actual_cost_cents": raw["actual_cost_cents"],
             })
         return capsules
 
@@ -1613,14 +1776,32 @@ class Database:
             },
         }
         payload = canonical_json(result)
-        inserted = self._execute(
-            """INSERT OR IGNORE INTO run_capsule_results
-               (capsule_id, recorded_at, status, result_json, result_sha256)
-               VALUES (?, ?, ?, ?, ?)""",
-            (row["immutable_capsule_id"], utcnow(), task["status"], payload,
-             sha256_text(payload)),
-        )
-        return inserted.rowcount == 1
+        capsule_id = row["immutable_capsule_id"]
+        recorded_at = utcnow()
+        # The record and its list summary go in together or not at all: a
+        # result with no summary would read in the list as a run that
+        # never settled.
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                inserted = self._conn.execute(
+                    """INSERT OR IGNORE INTO run_capsule_results
+                       (capsule_id, recorded_at, status, result_json,
+                        result_sha256)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (capsule_id, recorded_at, task["status"], payload,
+                     sha256_text(payload)),
+                ).rowcount == 1
+                if inserted:
+                    self._conn.execute(
+                        self._INSERT_RESULT_SUMMARY,
+                        (capsule_id, recorded_at,
+                         *self._result_summary(result)))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return inserted
 
     def next_queued_task(self) -> dict | None:
         row = self._execute(
@@ -1703,8 +1884,23 @@ class Database:
         return [t for t in self.queued_tasks()
                 if task_id in (t.get("depends_on") or [])]
 
+    REMOVED_BEFORE_RUN = "removed from the queue before it ran"
+
     def delete_task(self, task_id: str) -> None:
-        """Remove one task and its logs (used by the Job History 'remove')."""
+        """Remove one task and its logs (used by the Job History 'remove').
+
+        A QUEUED task is settled first, as 'skipped' with the reason: it
+        never ran and now never will. Its run capsule gets that result in
+        the same step, because once the row is gone nothing can write one
+        and the capsule would read as still waiting forever. A finished
+        task's capsule is already settled, and a legacy row has none; both
+        make finalize_run_capsule a no-op.
+        """
+        task = self.get_task(task_id)
+        if task is not None and task["status"] == "queued":
+            self.update_task(task_id, status="skipped", finished_at=utcnow(),
+                             error=self.REMOVED_BEFORE_RUN)
+        self.finalize_run_capsule(task_id)
         with self._lock:
             self._conn.execute("DELETE FROM task_logs WHERE task_id = ?",
                                (task_id,))

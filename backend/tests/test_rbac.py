@@ -221,6 +221,30 @@ def test_phase114_serving_actions_admit_an_operator(operator):
         **LAUNCH, "node_count": 1, "provider": "lambda"}).status_code == 200
 
 
+# -- Phase 115: the model serving compiler ----------------------------------------
+
+PHASE_115_ROUTES = {
+    ("POST", "/models/plan"): "viewer",
+    ("POST", "/models/deploy"): "operator",
+}
+
+
+def test_phase115_routes_have_explicit_roles():
+    from app.auth import ROUTE_ROLES
+    for route, role in PHASE_115_ROUTES.items():
+        assert ROUTE_ROLES.get(route) == role, route
+
+
+def test_phase115_planning_is_viewer_deploying_is_operator(viewer, operator):
+    plan = {"model_id": "Qwen/Qwen3-8B"}
+    assert viewer.post("/models/plan", json=plan).status_code == 200
+    deploy = {"model_id": "Qwen/Qwen3-8B", "purpose": "rbac"}
+    assert viewer.post("/models/deploy", json=deploy).status_code == 403
+    # The operator passes RBAC; with nothing connected and no auto_launch
+    # the deploy then refuses on its own terms (never a silent launch).
+    assert operator.post("/models/deploy", json=deploy).status_code == 409
+
+
 # -- operator: works, does not govern ------------------------------------------
 
 

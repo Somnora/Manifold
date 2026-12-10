@@ -1,0 +1,113 @@
+# Serve a GGUF model with llama.cpp's llama-server (Phase 115): the engine
+# for quantized GGUF repos that vLLM and SGLang do not serve well. Same
+# loopback-only publish, chat and proxy integration as vllm-serve.
+#
+# The image tag FLOATS: ghcr.io/ggml-org/llama.cpp:server-cuda is rebuilt
+# from llama.cpp's master, like vllm/vllm-openai:latest. A run is therefore
+# not reproducible from the template alone; the run capsule records the
+# image reference, and a digest only when you pin one here
+# (image: ghcr.io/ggml-org/llama.cpp@sha256:...). Flag names below follow
+# current llama-server (--flash-attn takes on|off|auto).
+name: llamacpp-serve
+description: Serve a GGUF model with llama.cpp (OpenAI-compatible API on a loopback port). Takes a HuggingFace GGUF repo as owner/repo:QUANT (e.g. bartowski/Qwen_Qwen3-8B-GGUF:Q4_K_M) or a local /data/models/<file>.gguf.
+image: ghcr.io/ggml-org/llama.cpp:server-cuda
+
+# The image's ENTRYPOINT is llama-server itself; the bootstrap below picks
+# -hf (a repo) or -m (a local file) first, so it runs under /bin/sh. The
+# script refuses a local path outside /data/models and any value outside
+# the small vocabularies llama-server accepts, before exec.
+entrypoint: /bin/sh
+role: server
+# Gated GGUF repos need HF_TOKEN; llama-server reads it from the
+# environment. Same 0600 env-file transport as vllm-serve (Phase 114).
+secret_env: [HF_TOKEN]
+
+command: >
+  -c 'set -eu
+
+  model="$1"; ctx="$2"; parallel="$3"; port="$4"; cache="$5"; ngl="$6"; fa="$7"; alias="$8"
+
+  case "$model" in
+    *..*) echo "manifold: model path may not contain .." >&2; exit 64 ;;
+    /data/models/*.gguf) source_flag="-m" ;;
+    /*) echo "manifold: a local model must be a .gguf under /data/models" >&2; exit 64 ;;
+    */*) source_flag="-hf" ;;
+    *) echo "manifold: model must be owner/repo[:QUANT] or /data/models/<file>.gguf" >&2; exit 64 ;;
+  esac
+
+  case "$cache" in
+    f16|bf16|q8_0|q4_0) ;;
+    *) echo "manifold: cache_type must be f16, bf16, q8_0 or q4_0" >&2; exit 64 ;;
+  esac
+
+  case "$fa" in
+    on|off|auto) ;;
+    *) echo "manifold: flash_attn must be on, off or auto" >&2; exit 64 ;;
+  esac
+
+  set -- /app/llama-server "$source_flag" "$model" --host 0.0.0.0 --port "$port" --ctx-size "$ctx" --parallel "$parallel" --n-gpu-layers "$ngl" --flash-attn "$fa" --cache-type-k "$cache" --cache-type-v "$cache" --jinja
+
+  if [ -n "$alias" ]; then set -- "$@" --alias "$alias"; fi
+
+  echo "manifold: launching llama-server -> $*"
+
+  exec "$@"
+  ' llamacpp-serve {{model}} {{ctx_size}} {{parallel}} {{port}} {{cache_type}} {{n_gpu_layers}} {{flash_attn}} {{alias}}
+
+parameters:
+  - name: model
+    type: string
+    description: A HuggingFace GGUF repo with its quant (owner/repo:Q4_K_M), or a local GGUF file under /data/models (e.g. /data/models/my-model-Q4_K_M.gguf, from gguf-quantize).
+  - name: ctx_size
+    type: integer
+    default: 32768
+    description: Total KV context in tokens, shared by the slots - each of `parallel` slots gets ctx_size / parallel.
+  - name: parallel
+    type: integer
+    default: 1
+    description: Concurrent request slots.
+  - name: port
+    type: integer
+    default: 8080
+    description: Container port for the API server (loopback-only on the host)
+  - name: cache_type
+    type: string
+    default: f16
+    description: KV cache type for K and V (f16, bf16, q8_0, q4_0). q8_0 halves KV memory at a small quality cost.
+  - name: n_gpu_layers
+    type: integer
+    default: 999
+    description: Layers to offload to the GPU (999 = all).
+  - name: flash_attn
+    type: string
+    default: auto
+    description: Flash attention (on, off, auto). A quantized V cache needs it on.
+  - name: alias
+    type: string
+    default: ""
+    description: Name the API reports in /v1/models (empty = the file name).
+
+volumes:
+  # llama-server's -hf download cache. Persistent when the box has a
+  # filesystem; on a scratch-only box it falls back to ephemeral disk and
+  # the task log says so (Phase 114 rules).
+  - host: "{persistent}/cache/llama.cpp"
+    container: /root/.cache/llama.cpp
+    fallback_ephemeral: true
+  # GGUF files produced by gguf-quantize live here. Read-only.
+  - host: "{persistent}/models"
+    container: /data/models
+    read_only: true
+    optional_persistent: true
+
+ports:
+  - host: "{{port}}"
+    container: "{{port}}"
+
+env:
+  LLAMA_CACHE: /root/.cache/llama.cpp
+
+gpu:
+  min_vram_gib: 8
+  recommended_types:
+    - gpu_1x_a10

@@ -280,6 +280,10 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/settings/s3-keys"): "admin",
     ("PUT", "/preferences"): "admin",
     ("POST", "/principals"): "admin",
+    # Phase 115: planning is read-only arithmetic over metadata and
+    # catalogs; deploying queues a server and may launch a GPU.
+    ("POST", "/models/plan"): "viewer",
+    ("POST", "/models/deploy"): "operator",
     ("DELETE", "/principals/{name}"): "admin",
 }
 

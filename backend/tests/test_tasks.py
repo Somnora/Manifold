@@ -19,7 +19,7 @@ def test_coerce_applies_defaults_and_types():
     vllm = TEMPLATES["vllm-serve"]
     params = coerce_parameters(vllm, {"model_id": "meta-llama/Llama-3.1-8B"})
     assert params["model_id"] == "meta-llama/Llama-3.1-8B"
-    assert params["max_context"] == 8192
+    assert params["max_context"] == 32768     # Phase 115 agent default
     assert params["port"] == 8080
     assert params["tensor_parallel"] == 1
     assert params["tool_call_parser"] == "hermes"
@@ -44,14 +44,17 @@ def test_coerce_reports_all_problems_at_once():
 
 def test_render_docker_command_quotes_and_substitutes():
     vllm = TEMPLATES["vllm-serve"]
+    # (This probe used to read `rm -rf /`. vllm-serve now refuses any value
+    # with a part starting with "-" at enqueue - a value must never be read
+    # as an engine flag - so the shell-quoting check uses one without.)
     params = coerce_parameters(
-        vllm, {"model_id": "org/model; rm -rf /", "port": 9000}
+        vllm, {"model_id": "org/model; rm /etc/passwd", "port": 9000}
     )
     cmd = render_docker_command(
         vllm, params, filesystem="manifold-data", task_id="t1"
     )
     # Injection attempt arrives shell-quoted, inert.
-    assert "'org/model; rm -rf /'" in cmd
+    assert "'org/model; rm /etc/passwd'" in cmd
     # {persistent} resolved to the filesystem mount.
     assert "-v /lambda/nfs/manifold-data/cache/huggingface:/root/.cache/huggingface" in cmd
     # Ports always published on loopback only - and on the port the task

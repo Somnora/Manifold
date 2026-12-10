@@ -34,7 +34,11 @@ def shelf_spec(entry, zones: List[str]) -> CloudInstanceTypeSpec:
         gpu_type=entry.gpu_type,
         gpu_ram_gb=entry.gpu_ram_gb,
         price_cents_per_hour=entry.price_cents_per_hour,
+        # The zones Google OFFERS the accelerator in. Not a capacity
+        # reading: a zone on this list can be out of stock, and only a
+        # launch finds out.
         regions_available=zones,
+        reports_capacity=False,
     )
 
 class MockGCPProvider(GCPProvider):

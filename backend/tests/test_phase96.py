@@ -50,8 +50,17 @@ def test_a_flag_outside_the_allowlist_is_refused_with_the_list():
 
 def test_values_are_charset_bound():
     assert _validate_arg_string("x", "--max-num-seqs 8;rm", ALLOW) is not None
+    # Phase 115: extra_args is shlex-split, exactly as the serve bootstraps
+    # split it, so quotes are shell syntax and the check is on the value
+    # the server RECEIVES ("0.9" arrives as 0.9).
     assert _validate_arg_string("x", '--gpu-memory-utilization="0.9"',
+                                ALLOW) is None
+    # A quote that survives splitting is a character in the value: refused.
+    assert _validate_arg_string("x", '--gpu-memory-utilization=0.9\\"',
                                 ALLOW) is not None
+    # So is a space inside one quoted value, and an unbalanced quote.
+    assert _validate_arg_string("x", '--max-num-seqs "8 9"', ALLOW) is not None
+    assert _validate_arg_string("x", '--max-num-seqs "8', ALLOW) is not None
 
 
 def test_a_bare_value_with_no_flag_is_refused():

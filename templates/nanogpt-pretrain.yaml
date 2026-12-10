@@ -16,16 +16,20 @@ name: nanogpt-pretrain
 description: Pretrain a small GPT from scratch (nanoGPT Shakespeare) and sample from it
 image: pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime
 
+# The three parameters are handed to the script as ARGUMENTS ($1 $2 $3) and
+# are never pasted into its text. A placeholder inside quotes cannot be
+# shell-quoted: with the script in double quotes, a run_name of $(...) was
+# run by the instance's own shell, outside the container.
 command: >
-  bash -c "apt-get update -qq && apt-get install -y -qq git > /dev/null
+  bash -c 'apt-get update -qq && apt-get install -y -qq git > /dev/null
   && git clone --depth 1 https://github.com/karpathy/nanoGPT /tmp/nanoGPT
   && cd /tmp/nanoGPT && pip install -q requests tiktoken
   && python data/shakespeare_char/prepare.py
   && python train.py config/train_shakespeare_char.py
-  --max_iters={{max_iters}} --eval_interval={{eval_interval}}
-  --out_dir=/data/output/{{run_name}} --compile=False
-  && python sample.py --out_dir=/data/output/{{run_name}}
-  --num_samples=2 --max_new_tokens=300"
+  --max_iters="$2" --eval_interval="$3"
+  --out_dir="/data/output/$1" --compile=False
+  && python sample.py --out_dir="/data/output/$1"
+  --num_samples=2 --max_new_tokens=300' manifold {{run_name}} {{max_iters}} {{eval_interval}}
 
 parameters:
   - name: run_name

@@ -48,11 +48,37 @@ class CloudInstanceTypeSpec(BaseModel):
     gpu_type: Optional[str] = None
     gpu_ram_gb: int
     price_cents_per_hour: int
+    # Where this cloud's catalog lists the type. What the list MEANS is the
+    # cloud's own, and reports_capacity says which:
+    #   True   the catalog reports LIVE CAPACITY, so a region in this list
+    #          has a machine to give right now and one missing from it does
+    #          not (Lambda's regions_with_capacity_available).
+    #   False  the list is where the type is SOLD. Whether a region has
+    #          stock is unknown until a launch asks (GCP lists the zones an
+    #          accelerator exists in, and stockouts there are routine).
+    # False is the default on purpose: a provider claims capacity knowledge
+    # only by saying so. Reading "sold here" as "in stock here" made GCP
+    # capacity watches report a match on their first poll and parked GCP
+    # jobs with "no capacity" that nobody had observed.
     regions_available: List[str]
+    reports_capacity: bool = False
 
     @property
-    def regions_with_capacity(self) -> List[str]:
-        return self.regions_available
+    def regions_with_capacity(self) -> Optional[List[str]]:
+        """Regions with capacity right now, or None when this cloud does
+        not report capacity. None is "unknown", never "nowhere": do not
+        turn it into an empty list."""
+        if not self.reports_capacity:
+            return None
+        return list(self.regions_available)
+
+    def capacity_in(self, region: str) -> Optional[bool]:
+        """Does the catalog report capacity for this type in `region`?
+        True / False only from a cloud that reports capacity; None when it
+        does not, and the only way to find out is to launch."""
+        if not self.reports_capacity:
+            return None
+        return region in self.regions_available
 
 class CloudInstanceInfo(BaseModel):
     id: str

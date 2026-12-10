@@ -7416,3 +7416,1527 @@ through the same `shelf_spec` the real provider uses. The mock had drifted:
 it offered a type the shelf does not (`g2-standard-12`) and priced a T4 at
 35c/hr against the shelf's 73c. Every mock-mode guard and estimate test was
 pricing machines that the real provider prices differently.
+
+## 2026-12-10 — Phase 115: the model serving compiler and one-call deploy
+
+`POST /models/plan` turns a model name into a serving plan; `POST
+/models/deploy` queues it through the guarded paths. Each decision with a
+real alternative is recorded below.
+
+### The compiler is pure arithmetic, and says so
+
+**Decided:** `model_compiler.py` does no I/O. Given model metadata, a
+request and a list of machines, it returns a plan:
+- **KV cache per token:** `2 x layers x kv_heads x head_dim x dtype_bytes`
+  (exact GQA). MLA models (DeepSeek, Kimi) use `layers x (kv_lora_rank +
+  qk_rope_head_dim) x dtype_bytes`, the latent vLLM caches. Without a
+  config the cost is a heuristic and is labelled `heuristic`. Sliding-window
+  layers are costed at full context, an upper bound, with a note.
+- **Verdict:** `fits` (the target context for the workload's concurrency),
+  `tight` (at least one full sequence), `no`, or `unknown` (any input
+  missing). Every budget carries a `basis` beginning "arithmetic, not a
+  measurement", or naming the missing input.
+- **FP8 KV:** only on Hopper, Ada or Blackwell, and only when the target
+  context is 32K or more, or when it turns `no`/`tight` into something
+  better. The generation is detected from the GPU name and is `None` when
+  unrecognised, never guessed.
+- **Tensor parallel:** the largest size up to the GPU count that divides
+  both the attention-head and KV-head counts (vLLM's rule). Leftover GPUs
+  become data-parallel replicas (`--data-parallel-size` /
+  `--dp-size`), not idle GPUs.
+- **Engine:** llama.cpp for GGUF; SGLang for `swarm` on a model type it
+  supports (RadixAttention prefix sharing); vLLM otherwise.
+- **Ranking:** connected instances that fit, then verdict, then whether
+  the machine meets the target context (one that fits only by cutting an
+  agent's 32K to 9K loses to one that holds it, and the plan names the
+  cheaper option), then capacity, then $/hr. Capacity is claimed only for Lambda, whose catalog lists regions
+  with capacity. Other clouds say `unknown` (Phase 110). A type that
+  policy.yaml refuses is ranked with its reason in `blocked` but never
+  chosen.
+
+**Why pure:** the same function serves the route, the MCP tool and the
+tests, and a plan has no way to spend.
+
+### The agent recipe table, and two deliberate deviations from the brief
+
+**Decided:** Tool-call and reasoning parsers per family, for vLLM and
+SGLang separately (their names differ: vLLM `hermes`/`deepseek_v3`, SGLang
+`qwen25`/`deepseekv3`). A known `model_type` from config.json decides
+alone. Name aliases are consulted only when the type is unknown, because a
+fine-tune's name can say "llama" over a Mistral config. An unknown family
+falls back to `hermes` with `parser_confidence: "fallback"` and a warning,
+and lowers the plan's confidence.
+
+Deviations from the Phase 115 brief:
+- **GLM-4.5 reasons through `glm45`, not `deepseek_r1`.** vLLM and SGLang
+  ship a dedicated `glm45` reasoning parser for this family.
+- **gpt-oss uses tool parser `openai`** with reasoning `openai_gptoss` on
+  vLLM, and `gpt-oss` for both on SGLang. The brief listed only
+  `openai_gptoss`.
+
+**Not verified on hardware:** the parser names come from what the engines'
+parser registries are known to contain. None was checked against a running
+install this phase. The readiness probe below catches a wrong one on a
+real server.
+
+### `--trust-remote-code` is denied even with no policy.yaml
+
+**Decided:** Remote code is requested through ONE parameter,
+`allow_remote_code`, which vllm-serve and sglang-serve declare. No
+`extra_args` allowlist carries the flag. `Orchestrator.guard_remote_code`
+refuses it (403, audited `remote_code_refused`) unless policy.yaml says
+`launch: {allow_remote_code: true}`. A role block may set it to false; it
+can never grant it. An allowed request is audited too
+(`remote_code_allowed`).
+
+The guard runs at `POST /tasks`, run-capsule replay and `/models/deploy`
+(before any launch). It runs again in the dispatcher just before the
+container starts, because the policy may have changed since enqueue, and
+the queue has callers (Autopilot, chat tools) that never asked.
+
+**What it does not cover:** a custom template is arbitrary code by design.
+One that hard-codes `--trust-remote-code` in its command is gated only by
+who may save templates. The guard covers the parameter, which is every
+bundled path, and treats any value that is not plainly off (a custom
+template may declare it as a string) as a request.
+
+**The asymmetry:** every other policy rule is permissive when policy.yaml
+is missing. Remote code is not. A missing file means "no reviewed limits on
+launches", not "run any model repo's Python on my GPU box with HF_TOKEN and
+the persistent filesystem in reach". Permitting it takes a line someone
+wrote and someone can review.
+
+### Deploys pin the HuggingFace commit; llama.cpp cannot
+
+**Decided:** The inspector reads the repo's commit sha from the HF API and
+then reads config.json AT that sha, so the metadata and the pin describe
+the same files. vllm-serve and sglang-serve receive `revision` (`--revision`,
+plus `--tokenizer-revision` on vLLM). llama.cpp's `-hf repo:quant`
+downloads main and has no revision flag. Its plans say
+`revision_pinned: false`, with a warning that the recorded sha is what main
+was at planning time.
+
+A deploy's run capsule gets a `model` block: model id, source, sha,
+revision, `revision_pinned`, gated, engine, workload and purpose. The block
+is added only when present, so every other capsule keeps the exact shape
+and hash inputs it had.
+
+### Deploy binds a server to its launch, not to auto-manage
+
+**Decided:** `auto_launch=true` calls `orchestrator.request_launch` (budget,
+concurrency and policy.yaml all apply), then enqueues an ordinary task with
+`tasks.target_launch_id`. The dispatcher:
+- runs it only on that launch's instance, once the launch is `active`;
+- fails it with the reason if the launch ends first (checked every tick,
+  including when nothing is connected).
+Without `auto_launch` or `target_instance_id`, a deploy uses the best
+connected instance or refuses with a 409 naming what it would launch. A
+deploy never launches implicitly.
+
+**Alternative:** auto-managed tasks, the existing launch-then-run path.
+Rejected because auto-managed jobs run one at a time on their own box, and
+an auto-owned box is exempt from the idle sweep and the active ceiling. A
+server never exits, so it would hold the lifecycle forever on a machine
+nothing watches for idleness.
+
+### Agent readiness is a real tool call, run once per ready transition
+
+**Decided:** `dispatcher.model_ready(..., agent_probe=True)` (the model
+status route and the MCP `get_model_status` tool) starts ONE background
+request the first time it sees the server answering:
+- one tool, `tool_choice: "auto"`, `max_tokens: 64`, temperature 0,
+  `chat_template_kwargs: {enable_thinking: false}`;
+- 60 s timeout.
+`agent_ready` is true only when the server returned a call to that tool
+with JSON-object arguments, extracted by its own parser. Each failure
+leaves it false and says which in `probe_error`:
+- timeout or HTTP error;
+- text answer;
+- call left in the text (parser mismatch);
+- budget spent reasoning.
+Not yet tested is `null`, never `false`. A probe that got no answer
+(timeout, HTTP error) leaves `tool_calling_verified` null: undetermined,
+and still not agent-ready. `reasoning_detected` and `reasoning_inline` are
+set only when reasoning is SEEN, because the probe asks hybrid thinkers to
+skip thinking and a reply without any proves nothing. `reasoning_inline`
+flags `<think>` arriving in the content (no reasoning parser splitting
+it). `context_window_reported` is the
+server's own `max_model_len`, or null. The verdict is dropped when the
+server stops answering, so a restart is re-verified.
+
+**Why `auto`, not `required`:** `required` is satisfied by constrained
+decoding without exercising the tool parser, which is the thing most
+likely to be misconfigured.
+
+**Why opt-in per caller:** chat, the OpenAI proxy and the idle sweep also
+call `model_ready`. Their traffic is the user's, so they never start the
+probe.
+
+### llamacpp-serve runs a floating image tag, and says so
+
+**Decided:** `ghcr.io/ggml-org/llama.cpp:server-cuda`, with
+`entrypoint: /bin/sh`. The script refuses (exit 64, before llama-server
+starts):
+- any absolute path that is not a `.gguf` under `/data/models`;
+- `..` anywhere in the path;
+- a cache type outside f16/bf16/q8_0/q4_0, or a bad flash-attn mode.
+`ctx_size` is the TOTAL KV context across `--parallel` slots, so the
+compiler passes per-sequence context x slots. `--n-gpu-layers 999` keeps
+every layer on the GPU.
+
+**The tag floats:** `server-cuda` is rebuilt from llama.cpp's master, as
+`vllm/vllm-openai:latest` is. A run is therefore not reproducible from the
+template alone. The run capsule records a digest only when the docker pull
+log reports one, or when the image is pinned by digest in the template.
+Pinning a tested digest is the follow-up once the template has run on
+hardware.
+
+### Template defaults and fixes
+
+- **`max_context` defaults to 32768** on vllm-serve and sglang-serve
+  (agent work, per the brief). **Risk:** a 16-bit 8B model on a 24 GB card
+  has room for less. Llama-3.1-8B on an A10 needs about 4.3 GB of KV cache
+  for one 32K sequence and has about 3 GB, so vLLM refuses to start. Plans
+  lower the context per machine; a hand-run vllm-serve on a small card
+  must now set `max_context`.
+- **Speculative decoding** passes `--speculative-config` JSON. vLLM removed
+  `--speculative-model` and `--num-speculative-tokens`, so the old flags
+  failed on current images.
+- **SGLang LoRA** passes `--max-loras-per-batch`. SGLang has no
+  `--max-loras`. Not yet verified on hardware.
+- **`extra_args` is shlex-split** in both the dispatcher's validator and
+  the bootstraps. The two must tokenize identically, or the validator
+  checks different tokens than the server receives. An unbalanced quote is
+  refused, never guessed at.
+- **The safetensors dtype table** gained I32/U32 (4 bytes), I64/U64 (8),
+  I16/U16 (2), BOOL and F8_E8M0 (1). AWQ/GPTQ packed weights were costed
+  at 2 bytes, half their size.
+
+## 2026-12-10 — Pre-merge review of phases 113b, 114 and 115, and the fix pass
+
+Before these three phases were merged to main they were reviewed
+independently, and the review changed what was merged. This entry says how;
+the entries after it, one per fix group, say what was decided and why.
+
+**The review.** Ten reviewers each took one risk area of the diff
+`fc6fe01..8233e89`: secrets and exposure, guard placement and RBAC,
+truthfulness of payloads, dispatcher state, template argv, compiler
+arithmetic, data integrity, and three gaps a completeness pass named
+afterwards (capsule cost on polled paths, unchanged dashboard code
+against changed backend contracts, MCP parity). Every finding rated
+important was then attacked by two skeptics, one tracing the path from a
+real entry point and one looking for a guard that made it moot. About 40
+distinct defects survived both.
+
+**The fix pass.** The defects were split by file ownership into groups
+(compiler, templates, dispatcher, routes, dashboard, then a second round
+for what crossed group lines), each fixed in its own worktree with a
+regression test per fix. Each group's work was then checked by two
+adversarial verifiers (does the fix close the finding; did it break
+anything) and repaired once.
+
+**What this cost and what it bought:** the phases were "done" with a green
+suite (1612 passed). The combined fix commits add about 315 tests. The
+defects that mattered most were not arithmetic slips. They were places
+where two correct pieces met:
+- a template parameter that became an engine flag, past the Phase 115
+  remote-code gate;
+- a deploy that launched a GPU and then refused to queue the job;
+- "this cloud sells that type here" read as "it has capacity now";
+- an owner secret (HF_TOKEN) deliverable to a container an operator wrote;
+- LoRA and `served_model_name` servers that the proxy could not address.
+
+**Rule adopted:** a phase is reviewed by someone who did not write it,
+against the code and a running mock backend, before it is merged. A green
+suite written by the author of the change is evidence the author's model
+of the change is self-consistent, and nothing more.
+
+**Known open after the fix pass** (each is in the entry of the group that
+found it, with the reason):
+- `lora-merge` and `llm-eval` still load with `trust_remote_code=True`
+  outside the Phase 115 gate. Changing two hardware-validated scripts
+  needs a GPU run.
+- `lookup_weights_gb` (model-fit) still mis-sizes packed-quantized
+  weights; the compiler path does not use it.
+- Two reasoning-parser and fp8 load-peak claims about vLLM could not be
+  confirmed from its source and were not acted on.
+- A custom template saved while the unmerged 114/115 branch was running
+  in team mode can still hold `secret_env`; nothing saved after the fix
+  can.
+- Every engine-specific rule the fixes encode (vLLM, SGLang and llama.cpp
+  memory and capability checks) was read from the engines' source, not
+  run on hardware.
+
+## 2026-12-10 — Pre-merge fix pass (routes): deploy, replay, capsules and the planner's view of a connected box
+
+An independent review of phases 113b, 114 and 115 confirmed the defects
+below. Each fix has a regression test in
+`backend/tests/test_premerge_routes.py`.
+
+### A deploy refuses before it launches, never after
+
+**Decided:** In `POST /models/deploy`, the model lookup for a supplied plan
+(which is also where a local path outside `/data/models` is refused) and
+the capsule's model block are built before `request_launch` is called.
+Nothing that can raise a 4xx runs between the launch request and the
+enqueue.
+
+**Why:** the lookup used to run after the launch. A 422 there left a
+booting, billing machine with no task, and with the default concurrency of
+1 it also held the only slot, so the corrected retry was refused.
+
+**Alternative rejected:** catch the error and cancel the launch. A launch
+that should never have started still writes audit rows, calls the
+provider and can bill a minute. Ordering the checks costs nothing.
+
+### What a deploy capsule says about the commit
+
+**Decided:** `run_capsules.model_pin` builds the four pin fields:
+- `hf_commit_sha` is the commit the server is told to load. A 40-hex
+  revision is that commit. A branch or tag is `null`, because what it
+  points to when the server downloads it is not known here. With no
+  revision the server downloads main, and this is what main was when
+  Manifold looked.
+- `revision_pinned` is true only for a full commit id.
+- `hf_main_sha` (new) is what the lookup saw, or `null`. It is never
+  presented as what is served.
+- A local path records no commit and is never pinned.
+The markdown export decides from the revision itself, not from the stored
+flag.
+
+**Why:** with a supplied plan, `hf_commit_sha` came from a fresh lookup
+and `revision` from the plan, and `revision_pinned` was `bool(revision)`.
+The export then called the wrong commit, or a branch name, "the pin".
+This supersedes the field meanings in the Phase 115 entry "Deploys pin the
+HuggingFace commit". One assertion in `test_model_deploy.py` pinned the old
+meaning and was changed.
+
+**Why the export ignores the flag:** capsules are append-only, so one
+written before this fix keeps its wrong flag forever. Reading the revision
+corrects every export, old and new.
+
+**Alternative rejected:** resolve a branch to a commit at deploy time. It
+is a network call on the deploy path, and it still races the server's own
+download.
+
+### Replay keeps a launch binding, or refuses
+
+**Decided:** `POST /run-capsules/{id}/replay` carries
+`environment.target_launch_id` into the new task and the new capsule, and
+passes the capsule's `model` block along. If the launch no longer exists
+or has ended, replay returns 409 naming the launch and how it ended. A
+launch that is still coming up is accepted, and the dispatcher waits for
+it as it does for the original deploy. A replay pinned to an instance
+(directly, or through an active launch) gets the same port-collision 409
+as `POST /tasks`.
+
+**Why:** the binding was dropped, so the replay became a floating manual
+job and started the model server on whatever connected box was free. That
+contradicts "Manifold does not silently move a pinned run".
+
+**Why not launch a replacement:** replay does not spend. Serving the model
+on a new machine is a new deploy, through the launch guards.
+
+### Every enqueue builds a capsule, and a test reads the source
+
+**Decided:** Autopilot's `run_job` and the chat tools' `run_job` now pass
+a capsule built by `run_capsules.manual_job_snapshot`.
+`test_every_enqueue_call_in_the_backend_passes_a_capsule` parses `app/`
+and fails on any `.enqueue(template=...)` call without `capsule_snapshot`.
+
+**Alternative rejected:** build a default capsule inside `queue.enqueue`
+when none is passed. Only the caller knows the environment facts (the
+target, its launch), and the queue would need the template registry.
+
+### Removing a queued job settles it as skipped
+
+**Decided:** `db.delete_task` settles a queued task as `skipped` with the
+error "removed from the queue before it ran", writes the capsule result,
+then deletes the row. A capsule that has neither a result nor a task row
+(left behind by earlier builds) lists as `removed`.
+`GET /run-capsules/{id}` now carries `task_present`, and the export says
+the task was removed and will never settle.
+
+**Why `skipped`, not a new status:** `skipped` already means "never ran
+and never will", and the reason says why. A new terminal status would have
+to be taught to history clearing, the dependency gate and the dashboard.
+
+**Why `removed` for old orphans, not a synthesized result:** what happened
+to those tasks is not known. A result row written now would be
+reverse-engineered evidence, which the capsule decision forbids.
+
+### The capsule list reports result integrity
+
+**Decided:** `GET /run-capsules` rows carry `result_integrity_verified`
+(`null` while there is no result) and take `status` from the hashed result
+record, not from the `status` column that sits outside the hash.
+
+### Text that cannot be stored is refused up front
+
+**Decided:** `run_capsules.storable()` checks that a submission encodes as
+UTF-8. `POST /tasks` and `POST /models/deploy` return 422 before anything
+is read, planned or launched.
+
+**Why:** JSON can carry half a surrogate pair as an escape. The capsule
+hash and the SQLite write both failed on it, as an unhandled 500.
+
+### The planner's view of a connected box
+
+**Decided:**
+- **Per-GPU VRAM is the telemetry figure, undivided.** A telemetry row is
+  one sample of the whole box and its VRAM columns are the MAX across
+  cards, so `vram_total_mib` is already one card. Dividing by the GPU
+  count sized an 8-GPU box at one eighth.
+- **A box is busy when anything is known to be on it:** a running task, a
+  registered endpoint, an unsettled detached run, or a fresh sample with
+  at least 1 GiB held on a card.
+- **Free memory on a busy box is the busiest card's free memory**, the
+  least any card has.
+
+**Why 1 GiB:** an idle card's driver baseline is far below it and no model
+server loads into less. **Risk:** a desktop session or a small helper
+process under 1 GiB is not noticed, and a box with a stale sample and no
+registered work is still planned as empty, because nothing says otherwise.
+
+**Follow-up (model_compiler.py):** the compiler caps a whole
+tensor-parallel replica at that one-card free figure. It is conservative
+(a false "no", never a false "fits"), and should become `tp x free`.
+
+### Policy is judged in every region a type can launch in
+
+**Decided:** `_policy_block` takes the region list and returns the refusal
+and the regions that pass. A type is `blocked` only when every region is
+refused. `/models/deploy` passes its named `region` into the plan, so
+policy is judged there, as `request_launch` judges it. A type with no
+region to judge gets only the rules that do not depend on a region.
+`auto_launch` with no region picks the first one policy allows.
+
+**Why:** judging by the first region marked a type "policy refuses it"
+when the next region was allowed, and a deploy naming the allowed region
+was refused while `POST /instances` accepted the same launch.
+
+### GCP prices keep their label in plans, and auto_launch lands where the price applies
+
+**Decided:** every dated list price in a plan carries `price_basis` and
+`price_basis_region` (each candidate, the chosen hardware, and top level
+beside `hourly_cost_usd`). The fields are absent where the price is live.
+`auto_launch` with no region prefers a zone in the price-basis region,
+after capacity and policy. A launch in a named region outside it adds a
+sentence to `warnings`.
+
+**Why:** GCP zones arrive sorted, so the raw first was `asia-east1-a`
+beside a us-central1 price, the bug Phase 111 fixed in the launch form.
+
+**Why the label is added in the route:** `HardwareOption` has no field for
+it and the compiler is pure. The label is a fact about a provider's
+catalog, read from the same constants `/instance-types` uses.
+
+## 2026-12-10 — Pre-merge fix pass (routes), verifier follow-up
+
+Two verifiers attacked the routes fixes above. These entries record what
+changed in the follow-up commit. Regression tests are in
+`backend/tests/test_premerge_routes.py`.
+
+### Unaccounted GPU memory is reported as seen, never blamed on anyone
+
+**Decided:** when a fresh telemetry sample shows at least 1 GiB held and
+no task, endpoint or detached run is on the box, the plan's note reads
+"GPU memory is in use that no task, endpoint or detached run Manifold
+tracks accounts for (seen in the last telemetry sample)". The box is
+still treated as busy, exactly as before.
+
+**Why:** the first wording was "held by work Manifold did not start".
+Manifold cannot know that. A sample stays fresh for two minutes, so the
+memory can belong to a Manifold job that ended after the sample was
+taken. It can also come from `run_command` or the terminal, which are
+Manifold's own doors but are not tracked as occupants. Naming a cause
+that is only a guess breaks "every field is truthful or absent".
+
+**Alternative rejected:** drop the note and keep only the verdict. The
+reader then sees a smaller box with no reason given.
+
+### Mock mode's stock sidecar is not evidence that a box is occupied
+
+**Decided:** `create_app` sets `demo_telemetry = True` when mock mode
+builds its own sidecar (`mock=True` and no `sidecar_factory` passed in).
+With that flag set, `_existing_options` does not infer "memory held" from
+a telemetry sample. A running task, a registered endpoint or a detached
+run still makes a mock box busy. An app that was handed its own sidecar
+(real mode, and every test harness) has its telemetry read as a
+measurement.
+
+**Why:** `MockSidecarClient.metrics()` draws a sine wave of 4 to 18 GiB
+"used" so the dashboard chart moves. It measures nothing. Read as a
+measurement, it made every idle mock box busy 30 seconds after connect,
+and the documented mock deploy went from 202 to 409 with a note about
+memory that does not exist.
+
+**Alternative rejected, for now:** make the mock sidecar report an idle
+card unless a task is running. That is the cleaner fix, but
+`sidecar_client.py` belongs to another fix group in this pass. When it is
+done, the flag and its one use can be deleted.
+
+**Alternative rejected:** lower the bar for mock mode with a bigger
+threshold. Any threshold under 18 GiB still trips on the wave, and one
+above it would be a number chosen to dodge a fixture.
+
+**Risk:** tests built with `deploy_client` inject their own
+`MockSidecarClient`, so they do not exercise this flag.
+`test_an_idle_mock_mode_box_is_not_planned_as_busy` builds the app the
+way `MANIFOLD_MOCK=1` does, and is the test that covers it.
+
+### A price quoted inside a sentence carries its label in the sentence
+
+**Decided:** the 409 from `POST /models/deploy` that suggests
+`auto_launch=true` builds its price with `_price_phrase`. A GCP price
+reads "$2.00/hr list price for us-central1, not a live rate". A Lambda
+price, which is the live catalog price, is quoted bare.
+
+**Why:** `price_basis` is a field on a plan row. An error sentence has no
+fields, so the caller saw a dated list price as if it were a live rate.
+
+### The open half of the busy multi-GPU finding is held by an expected failure
+
+**Decided:**
+`test_a_busy_multi_gpu_box_is_not_capped_at_one_cards_free_memory` is
+marked `xfail(strict=False)` on the routes branch. It fails here because
+`model_compiler.py` caps a whole tensor-parallel replica at one card's
+free memory, and that file belongs to the compiler fix group. With the
+compiler group's fix merged the test passes (it then reports XPASS) and
+the mark should be deleted.
+
+**Why not work around it in the route:** the route already passes what
+the compiler fix expects, one card's free memory. Multiplying it by the
+GPU count in `main.py` would be wrong for a replica that uses fewer cards
+than the box has, and would double count after the merge.
+
+**Why a test and not only a note:** a note in a report is read once. The
+suite line "1 xfailed" is seen on every run until the fix lands.
+
+## 2026-12-10 — Pre-merge fixes: the serving compiler (Phase 115 review)
+
+An independent review found plans that said "fits" or "deployable" for a
+server that could not have started. Each fix below changes what the
+Phase 115 entry says; where they disagree, this entry wins.
+
+### llama.cpp is planned with the slots that fit, not the slots asked for
+
+**Decided:** `tight` keeps one meaning for every engine: at least one
+full-length sequence fits, but not all of them. What differs is what the
+plan does about it. vLLM and SGLang admit sequences as memory allows, so
+nothing changes. llama-server allocates the KV cache of every slot at
+startup (`ctx_size` is context x slots), so a tight llama.cpp plan now
+sets `parallel` to `sequences_at_target` and `ctx_size` to context x that
+count. `plan.concurrency` still reports what the workload asked for, and
+a warning names both numbers.
+
+**Alternative rejected:** calling a tight llama.cpp plan `no`. A server
+with 3 of 8 slots is a working server, and "no" would send the user to a
+bigger machine they may not need.
+
+**Not changed:** a q8_0 KV cache is adopted only when it improves the
+verdict, not when it would merely fit more slots.
+
+### Tensor parallel follows vLLM's real rule, and replicated KV is paid for
+
+**Decided:** the largest size up to the GPU count where the attention
+heads split evenly AND either the KV heads split evenly or there are
+fewer KV heads than ranks and the ranks are a whole multiple of them
+(each rank then keeps one head, replicated). This replaces "divides both
+head counts", which the Phase 115 entry called vLLM's rule and which was
+stricter than vLLM: it capped Qwen3-235B (64 heads, 4 KV heads) at 4
+GPUs, called 8x H100 a "no", and sent the plan to 8x B200 at more than
+twice the price.
+
+**The cost that comes with it:** `kv_copies_under_tp` charges the copies
+one replica stores. Fewer KV heads than ranks: `tp / kv_heads` copies.
+MLA (DeepSeek, Kimi): `tp` copies, because every rank holds the whole
+latent. Before, the latent was costed as if shared out across ranks,
+which overstated context and sequences by the TP degree. The budget
+reports `kv_copies` and says why in `kv_detail`.
+
+**Not done:** SGLang's `--enable-dp-attention` would avoid the MLA
+copies. The plan does not pass it, so the plan pays for them.
+
+### A busy box is sized the way each engine claims memory
+
+**Decided:** `free_vram_gb` is the memory free PER GPU on the busiest
+card (the one figure the telemetry row can give). On a box running other
+work:
+- **vLLM** claims a fraction of each card's TOTAL memory and refuses to
+  start when less than that is free. The plan lowers the fraction to
+  `floor(0.90 x free / total)` at two decimals and passes it as
+  `--gpu-memory-utilization` in `extra_args`, a flag already on the
+  vllm-serve allowlist. The 0.90 haircut is kept as headroom for the
+  other work growing after the sample.
+- **SGLang** keeps `(1 - mem_fraction_static)` of the TOTAL back, so its
+  pool is `free - 0.12 x total`, not `0.88 x free`.
+- **llama.cpp** has no cap: 0.95 of what is free.
+
+**Why in the compiler:** templates and routes belong to other fix groups,
+and the flag already existed. The basis text now names the fraction the
+budget really used.
+
+**Verified against:** vLLM main, `request_memory` in
+`vllm/v1/worker/utils.py`. Not yet seen on hardware.
+
+### A busy box nobody measured: the figures are absent, and a "no" stays "no"
+
+**Decided:** with other work running and no fresh telemetry, the
+arithmetic can only run as if the GPU were empty, which is an upper
+bound. So `capacity_gb`, `max_safe_context` and `sequences_at_target` are
+null. "Does not fit even empty" stays a definite `no` (before, it was
+rewritten to `unknown`, which made the box choosable). Anything better is
+`unknown`. A lowered context or a reduced llama.cpp slot count is still
+used, and is labelled as what an EMPTY GPU holds.
+
+**Why keep the lowered context at all:** it is the most the box could
+ever hold, so asking for more is certain to fail. Withholding it would
+plan the full target, which is worse.
+
+### Model names: an active-parameter count is not a size
+
+**Decided:** `parse_model_params_b` skips an active-count token
+(`A3B` in Qwen3-30B-A3B) and returns None for the `17B-16E` form
+(Llama-4-Scout), where the total is not in the name at all. Read the old
+way, a 61 GB model was planned as 6 GB and could be auto-launched onto an
+A10. A weight size guessed from a name now also puts a warning on the
+plan, because the number picks a machine.
+
+**Not done here:** refusing to auto-launch on a name-only estimate. That
+is a guard, and guards live in the routes and orchestrator.
+
+### Quantized checkpoints are checked against each engine's own minimum GPU
+
+**Decided:** a table, `QUANT_MIN_CAPABILITY[engine][quant_method]`,
+against the lowest CUDA compute capability of each GPU generation. A
+machine below the minimum gets the reason in `blocked`: ranked, never
+chosen, even when named. An unrecognised GPU is not blocked and gets a
+"not checked" note.
+
+**The review said** fp8 and mxfp4 both need capability 8.0 on vLLM.
+Reading vLLM main: `Fp8Config` is 7.5 (a T4 is served, through the Marlin
+kernels), `FBGEMMFp8Config` 8.0, `Mxfp4Config` 8.0. SGLang: fp8 8.0,
+mxfp4 8.0. So mxfp4 is blocked on T4 and V100; fp8 on vLLM only on V100;
+fp8 on SGLang on both. Blocking fp8 on a T4 under vLLM would have been a
+false "cannot".
+
+**Keyed by config.json's `quant_method`, not the folded `method`:** the
+engines declare minimums per config class, and `fp8` and `fbgemm_fp8`
+differ.
+
+**Not covered:** compressed-tensors FP8 repos (vLLM's config-level
+minimum is 7.0; its per-scheme checks were not read) and every method not
+in the table. Not listed means not checked, not "fine". Read from source,
+not yet seen on hardware.
+
+### Smaller truths
+
+- **The plan's `verdict` is the chosen machine's.** With no machine
+  chosen it is `no` only when every candidate said no, and null
+  otherwise. It used to borrow the top candidate's `fits` for a plan
+  with `hardware: null`.
+- **"No single machine in the catalog fits"** is said only when the
+  catalog was searched. For a named instance or type the warning says
+  that machine does not fit and that the rest was not looked at.
+- **Online fp8's 0.55x** is a rule of thumb, so it counts against
+  confidence: such a plan is at most `medium`. Whether vLLM loads the
+  16-bit weights first could not be confirmed for the current image, so
+  no fit rule was added for it.
+- **A config.json that failed transiently** (429, 5xx, timeout) is cached
+  for the 60 s failure TTL, not ten minutes. A 404/401/403 is a settled
+  answer and keeps the full TTL.
+
+## 2026-12-10 — Pre-merge fixes, verifier follow-up: the serving compiler
+
+Two verifiers re-read the first compiler fix pass against the engines'
+source. This entry adds to the entry above ("Pre-merge fixes: the serving
+compiler"); where the two disagree, this one wins.
+
+### SGLang on a busy box gets 0.88 x what is FREE (the first pass was wrong)
+
+**Decided:** on a box running other work, SGLang's pool is `0.88 x free`
+on each GPU, the fraction Phase 115 used. This replaces the first pass's
+"SGLang keeps `(1 - mem_fraction_static)` of the TOTAL back, so its pool
+is `free - 0.12 x total`".
+
+**Why:** SGLang measures the memory that is free BEFORE it loads the
+weights (`torch.cuda.mem_get_info`) and keeps `(1 - mem_fraction_static)`
+of THAT back. The first pass followed the review's reading (a share of
+the card's total) without opening SGLang's source, as it had for vLLM.
+
+**What the wrong rule cost:** nothing unsafe, since the server still
+started. But the plan understated the pool by `0.12 x (total - free)` per
+GPU and reported false "tight" and "no" verdicts. Qwen3-8B on an H100
+with 30 GB free went from "fits" at 32768 tokens to "tight" at 11264,
+with a warning that the context was lowered "to fit".
+
+**Verified against:** SGLang main, the KV-pool sizing
+(`slack_gb = pre_model_load_memory * (1 - mem_fraction_static)`). Read
+from source, not yet seen on hardware.
+
+### A weight size guessed from a model name never buys a machine
+
+**Decided:** when the compiler picked a machine to LAUNCH and the weight
+size is a guess from the model name, the plan keeps that machine as a
+suggestion but is `deployable: false`, with a warning that says why.
+`/models/deploy` already refuses a plan that is not deployable, so
+`auto_launch` answers 409 and nothing is launched or queued. Still
+deployable:
+- a connected instance (nothing new is paid for);
+- a machine the caller names with `instance_type` (their decision, the
+  same rule an "unknown" verdict follows).
+
+**Why:** the name parser now reads every real MoE name tried, but it
+cannot read every name (`qwen3-30ba3b` is still taken for 3B). Each
+misread has the original consequence: a 61 GB model planned as 6 GB and a
+24 GB A10 launched and paid for. A warning does not stop an agent that
+passes `auto_launch=true`.
+
+**Why in the compiler:** `deployable` is the compiler's field and the
+deploy route already obeys it. No route changed, and the rule exists once.
+
+**Alternative rejected:** more regexes. Each one closes the names it was
+written for and no others.
+
+**The cost:** every `/data/models/...` path is a name guess, because the
+disk is not readable before a box is up. Serving a merged model on a NEW
+machine (the last step of the distill loop) now needs `instance_type`, or
+a connected instance. This supersedes "Not done here: refusing to
+auto-launch on a name-only estimate" in the entry above.
+
+### Quantized checkpoints: packaging formats are keyed by scheme, and "not listed" is said
+
+**Decided:** two changes to `QUANT_MIN_CAPABILITY`.
+- compressed-tensors (llm-compressor's `-FP8-dynamic` repos) and modelopt
+  (NVIDIA) each carry several schemes under one `quant_method`, so they
+  are keyed `quant_method/scheme`, the scheme being the name
+  `normalize_quantization` folds the config to. On vLLM:
+  `compressed-tensors/fp8` needs 7.5 (below 8.9 vLLM loads the
+  weights-only W8A16 scheme, whose minimum is 7.5), so a V100 is refused
+  and a T4 is not; `modelopt/fp8` needs 8.0, so a T4 and a V100 are both
+  refused.
+- a quantized checkpoint whose method has NO entry for the engine gets a
+  "was not checked" note on every candidate, and a warning on the plan
+  for the chosen machine. It is still not blocked.
+
+**Why:** the first pass keyed the table on three raw `quant_method`
+strings and returned nothing for the rest, so an FP8 checkpoint in
+compressed-tensors packaging was planned as deployable on a V100, with no
+block and no note. Not listed read as passed. This supersedes "Not
+covered: compressed-tensors FP8 repos" in the entry above.
+
+**Not checked at all:** llama.cpp (it serves GGUF files and does not read
+`quantization_config`). Read from vLLM main, not yet seen on hardware.
+
+### Free memory larger than the card means the inputs disagree
+
+**Decided:** when `free_vram_gb` is larger than `vram_per_gpu_gb`, the
+budget sizes nothing: the verdict is "unknown" and the basis names both
+figures. The first pass cut the free figure down to the card size.
+
+**Why:** the cut made a busy box look idle. The plan route divided a
+per-card telemetry total by the GPU count, so an 8x H100 box with 22.6 GB
+free on an 85.5 GB card arrived as "22.6 GB free of 10.7 GB". Clamped, it
+read as an empty 10.7 GB card: vLLM got no `--gpu-memory-utilization`,
+and 10.69 was reported as measured.
+
+**Limit:** this catches the disagreement only when it is visible. A wrong
+total that is still above the free figure looks like a valid input. The
+real fix is the route passing the per-card total, undivided (routes
+group).
+
+### `kv_copies` is null when the head counts are unknown
+
+**Decided:** with more than one tensor-parallel rank and no KV-head count
+(config.json was not read), `memory.kv_copies` is null. The cache is
+counted once, and `kv_detail` and a memory note both say so. It was 1.0.
+
+**Why:** the real figure could be 2 or more (it is 2 for Qwen3-235B on 8
+GPUs), and 1.0 in the payload reads as a fact.
+
+**Alternative rejected:** turning the verdict into "unknown". The KV
+figure in this case is already a labelled heuristic, and it already
+lowers the plan's confidence.
+
+## 2026-12-10 — Pre-merge fix pass (Phases 113b-115): dispatcher group
+
+An independent review of the three stacked phases confirmed the defects
+below before the merge. Each entry is a choice with a real alternative;
+the regression tests are in `backend/tests/test_premerge_dispatcher.py`.
+
+### A scratch task is re-adopted without a launch row; the cloud sweep is the witness that an adopted box is gone
+
+**Decided:** `_readopt_one` fails a task unpolled only when its files were
+on a filesystem nobody can name any more (`not scratch and not
+filesystem`). A scratch-mode task (`storage_mode` `ephemeral_cache` or
+`scratch`) keeps its log and exit file on the box's own disk, so it is
+polled there whether or not the box has a launch row. That is the adopted
+box: no row, and since Phase 114 able to run a scratch-capable server,
+which every `--reload` used to mark failed while the container kept
+running and billing.
+
+An adopted box has no row to flip to `terminated`, so the poller asks
+`Orchestrator.instance_known_gone()`. It is true only on evidence: a sweep
+has run, the id was not in it, and `_may_conclude` allows the conclusion
+(every provider answered or is unreadable). "No sweep yet" and "a provider
+did not answer" are false, and the poller keeps waiting.
+
+**Alternative:** give adopted boxes a synthetic launch row. Rejected: a
+row means "Manifold launched this and knows its cost and filesystem", and
+several guards read it that way.
+
+**Also:** the connection-lost hand-off re-reads the task
+(`queue.get`) instead of passing the dict the pick read while the task was
+queued. That dict has no `instance_id` and no `storage_mode`, so the
+hand-off failed every task unpolled, on every kind of box. And
+`asyncssh.DisconnectError` is caught beside the builtin `ConnectionError`:
+`asyncssh.ConnectionLost` is not a `ConnectionError`, so a real mid-stream
+drop never reached the hand-off.
+
+### A cache a template declared is the one flagged thing a termination may leave behind
+
+**Decided:** the rescue sets aside flagged files inside a directory that a
+template declared a re-downloadable cache AND that landed on scratch
+because the box has no filesystem. They are not downloaded and not counted
+as `unsaved`. They are reported: `cache_not_saved` in the rescue report, a
+clause in `summarize()`, and a `data_rescue` audit row even when nothing
+else was found.
+
+The exemption is built to be hard to widen, because the other side of it
+is deleted with the instance:
+- `data_safety.split_declared_cache` accepts only a directory strictly
+  inside `/workspace/ephemeral/cache`. `outputs/`, scratch as a whole, the
+  cache root itself and anything that normalizes out of `cache/` exempt
+  nothing.
+- A file matches on whole path components of its confined path
+  (`cache/hf-old` is not inside `cache/hf`).
+- The dispatcher names the directories: only tasks recorded on that
+  instance with `storage_mode == "ephemeral_cache"`, only their
+  `fallback_ephemeral` mounts (which the loader allows under
+  `{persistent}/cache/` and nowhere else), and never a mount whose path
+  takes a `{{parameter}}`.
+- A bare Orchestrator, or any error while asking, treats every flagged
+  file as data. The cost of that direction is a termination that stops and
+  asks.
+
+**Why:** with no filesystem there is nothing to sync 40 GB of weights to,
+so every idle sweep and ceiling on the default no-filesystem deploy path
+was refused forever. Phase 90's "an abandoned server bills until a human
+notices" was back.
+
+**Alternatives:** (1) teach the sidecar to skip `cache/`. Rejected: the
+sidecar is embedded in cloud-init, so running boxes would keep the old
+behaviour, and it would hide the files from the unpersisted view, where
+they are a true answer. (2) `force=True` from the idle sweep for scratch
+serving boxes. Rejected outright: no unattended loop may issue the burn.
+(3) exempt by filename pattern under any `cache/` directory. Rejected: an
+output written to a directory that happens to be called cache would be
+lost; only a template's own declaration counts.
+
+### A queued task bound to an instance holds its port
+
+**Decided:** `serving.occupied_ports` counts three holders: running
+template servers, registered endpoints, and queued manual tasks bound to
+that instance (`target_instance_id`, or a launch-bound deploy once its
+launch has an instance). The deploy port pick and the enqueue-time 409
+both read it, so two deploys a moment apart get two ports, and a targeted
+task on a promised port is refused with the queued task's id. The
+dispatcher's last check before `docker run` passes `include_queued=False`:
+the task it is dispatching is itself still `queued` there, and the pick
+already decided who goes first.
+
+**Alternative:** a port-reservation table written at enqueue. Rejected as
+a second source of truth for something the task row already says.
+
+**Known gap:** a deploy that carries an explicit `plan` awaits model
+metadata between its collision check and the enqueue, so two truly
+parallel calls can still both pass. Without `plan` there is no await in
+between and the second caller gets the 409.
+
+### A picked task holds its slot before it is marked running
+
+**Decided:** the dispatcher records the instance each in-flight pick was
+made for (`_dispatching_on`), and `_pick_dispatchable` holds those slots
+before it picks anything. `_busy_map` is built from RUNNING tasks, and a
+picked task stays `queued` through its image preflight, so on a cold image
+cache the next one-second tick dispatched a second batch job onto the same
+GPU or a second server onto the same port. `_settle_launch_bound` skips a
+task that is mid-dispatch for the same reason: it used to fail a task that
+then ran anyway.
+
+**Why in the pick and not in `_busy_map`:** the reservation then lives
+exactly as long as the task is both `queued` in the database and in
+`_dispatching`. It cannot outlive what already prevents a re-pick.
+
+### Capacity is something a provider claims; "sold here" is not "in stock here"
+
+**Decided:** `CloudInstanceTypeSpec.reports_capacity` (default `False`).
+Lambda sets it: its catalog field is `regions_with_capacity_available`.
+GCP does not: its list is the zones an accelerator exists in.
+`regions_with_capacity` is `None` for a cloud that does not report, and
+`capacity_in(region)` answers `True`/`False` only for one that does. `None`
+is "unknown", never "nowhere".
+
+What follows from it:
+- `_capacity_status` returns unknown for GCP, so a GCP auto-managed job is
+  never parked on "not in the offered-zone list". It goes to the guarded
+  launch path, which launches it or refuses with the real reason. A launch
+  the cloud itself turned away for capacity still parks the job
+  (`_capacity_denied`): that is evidence.
+- A GCP capacity watch no longer fires. Before, it matched on its first
+  poll: status `available`, a `capacity_available` audit row, an
+  "available" notification, and with auto-launch on, a launch, after which
+  it stopped watching. Now it stays `watching`, `last_checked` stays unset
+  (nothing was checked), and the owner is told once
+  (`capacity_watch_unanswerable` audit row, one notification) that the
+  catalog has nothing to match.
+- Autopilot's `list_instance_types` gives such a cloud `regions_offered`
+  and `capacity: "unknown"` in place of `regions_with_capacity`.
+- `_capacity_hint` says nothing about a cloud that does not report.
+
+**Alternatives:** (1) keep the GCP watch firing and reword it "offered".
+Rejected: a watch exists to wait out a stockout, and one that fires at
+once and auto-launches into the stockout is worse than none. (2) refuse a
+GCP watch at `POST /watches`. Better still, and left as a follow-up: it is
+a route change. (3) default `reports_capacity` to `True`. Rejected: a
+provider must claim capacity knowledge by saying so, so a new cloud cannot
+inherit the claim by omission.
+
+**Supersedes** the Phase 114 test `test_a_capacity_watch_can_watch_gcp`,
+which asserted the immediate `available`.
+
+### Not probed yet is null in every agent field, `agent_ready` included
+
+**Decided:** `AGENT_PROBE_PENDING` (all null) is what a reader sees while
+no probe has finished: `waiting_for_ready`, `running`, `not_started`.
+`AGENT_PROBE_DEFAULTS` (`agent_ready: false`) is now only the starting
+point of a probe that actually ran, so "probed, got no answer" stays
+false. The Phase 115 entry already said "not yet tested is `null`, never
+`false`"; the code returned false.
+
+### "Loaded and answering" names only the endpoints that answered
+
+**Decided:** the idle sweep's probe returns two lists, loading and
+answering. A registration past its loading grace whose server does not
+answer is in neither. The `serving` verdict is built from `answering`
+only; with nothing answering, the box is judged by telemetry like any
+quiet box (`gpu_busy` / `idle_countdown`), and every verdict names the
+silent registration: "registered endpoint 'x' (port N) is not answering".
+
+**Why not drop the dead registration:** the user made it, and a server
+that is restarting would lose its route. It is reported, not removed.
+
+### A registration change forgets what was known about the port
+
+**Decided:** registering (an upsert) or deregistering a port calls
+`Dispatcher.endpoint_registration_changed`, which drops the readiness
+cache entry and the agent verdict for `ep:<instance>:<port>` and cancels a
+probe in flight. Both describe a process, and re-registering a port is how
+a user says a different server answers there now.
+
+**Why not rely on "the verdict is dropped when the server stops
+answering":** nobody polls a deregistered port, so that moment is never
+observed, and a swap inside the 30 s ready TTL is not seen either. Server B
+was reported with server A's `agent_ready: true` and was never probed.
+
+**Known gap:** a status call already awaiting its probe when the
+registration changes can still write the old readiness back. The result is
+a false negative for the new server, never a false positive.
+
+### An endpoint is named by what its server answers to
+
+**Decided:** `serving.task_model_id` returns, in the order the servers
+resolve it:
+1. `--served-model-name` in `extra_args` (it comes last on the command
+   line; tokenized with shlex, like the validator and the bootstraps);
+2. the `served_model_name` parameter;
+3. llamacpp-serve's `alias`;
+4. what the task loads: `model_id`, or llama.cpp's `model`;
+5. the template name.
+
+`ServingEndpoint.source_model` keeps what the task was told to LOAD, and
+`find_endpoint` matches the answered-to name first, then `source_model`.
+Asking for a model's status by the id it was deployed with finds the
+server either way.
+
+**Why:** with `served_model_name` set, vLLM answers only to that name and
+returns 404 for the HuggingFace id. Chat, the OpenAI proxy, Autopilot and
+subagents all forced the registry's name into the request, so every
+Manifold route failed against a server whose `agent_ready` read true.
+llama.cpp has no `model_id` parameter, so every llama.cpp endpoint was
+called "llamacpp-serve" and the status-by-model call said `serving: false`
+while it served.
+
+**Interim:** the name is derived from what the task asked the server to
+do. The next phase reads `served_ids` from the server's own `/v1/models`,
+which also covers LoRA names and multi-name servers. Not verified against
+a running vLLM: mocks only.
+
+### A bare GGUF repo finds the server that loaded one of its quants
+
+**Decided:** `serving.find_endpoint` has a third and last match, after the
+name an endpoint answers to and its `source_model`: the repo part of a
+llama.cpp reference (`hf_lookup.split_model_ref`). Asking about
+"owner/repo-GGUF" finds the server that loaded "owner/repo-GGUF:Q4_K_M".
+
+**Why:** `/models/deploy` with a bare GGUF repo lets the compiler pick the
+quant, so the task's `model` is "repo:QUANT" while the caller, and the
+plan's `model_id`, only ever named the repo. The status call by the id
+that was deployed said `serving: false` while the server ran.
+
+**Narrow on purpose:** it only widens a question that named no quant.
+"repo:Q8_0" does not find the Q4_K_M server (different weights), another
+repo does not, and the reply's `model_id` is the full reference that is
+really loaded, so the caller sees which quant it got. Two quants of one
+repo on one box: the bare repo gets the first to come up, like any
+unfiltered question, and `endpoints` lists both.
+
+**Alternative:** name the endpoint by the bare repo. Rejected: two quants
+would share one name and the registry would hide which weights are loaded.
+
+### A scratch cache is declared against the instance, not read off a task row
+
+**Decided:** a `scratch_caches` table (`instance_id`, `path`, the first
+`task_id` that declared it, `declared_at`) holds the cache directories a
+termination may leave behind. The dispatcher writes it at the moment it
+marks a task running in `storage_mode == "ephemeral_cache"`
+(`_declare_scratch_caches`), before the container can download anything.
+`Dispatcher.declared_cache_dirs` reads that table and nothing else.
+
+The rows live as long as the box and no longer:
+- `Orchestrator.terminate` drops them after the instance is destroyed;
+- the launch reconcile drops them when an active row's instance has
+  vanished from its provider's list;
+- the connection reaper drops them when it reaps a connection, which is
+  the only witness for an adopted box (no launch row for the reconcile to
+  act on). A sweep that may not conclude the box is gone (`_may_conclude`)
+  forgets nothing.
+
+Re-adopting a running scratch server restates its declaration once the box
+has answered, so a server dispatched before the table existed is covered.
+
+**Why:** the first version of this fix worked the directories out from the
+task rows on the instance. Job history is the user's to clear
+(`DELETE /tasks/finished`, `DELETE /tasks/{id}`), so "stop the server,
+clear finished jobs, walk away" deleted the only record. The weights
+counted as unsaved data again, there was no filesystem to save them to,
+and the idle sweep and the ceiling were refused forever: the original
+defect, reached another way. It failed in the safe direction (it blocked,
+it did not delete), but the box billed until a human noticed.
+
+**Why forget at all:** a leftover row is the unsafe direction. An instance
+id can come back (a GCP instance is known by its name), and a declaration
+from the old box would exempt files on a new one that declared nothing.
+
+**Alternatives:** (1) refuse to delete a finished task while its instance
+is alive. Rejected: it makes job history hostage to the box, and it is a
+route change for a dispatcher fact. (2) keep the declaration on the launch
+row. Rejected: an adopted box has none, and it can run a scratch server
+since Phase 114. (3) treat any `cache/` directory on a box with no
+filesystem as a cache. Rejected for the same reason as before: only a
+template's own declaration counts.
+
+**Known gaps:** an adopted box terminated outside Manifold while the
+backend was not running, or after its connection was already gone, keeps
+its rows, because nothing observes it go. And a box whose stopped
+server's task row was cleared before this change has no declaration and
+is still refused; `ephemeral_cache` is new in these phases, so only a
+database written by the unmerged branch can be in that state.
+
+**Supersedes** the bullet in "A cache a template declared is the one
+flagged thing a termination may leave behind" that said the dispatcher
+names the directories from the tasks recorded on the instance.
+
+**Touches** `db.py` (one new table, three methods, nothing existing
+changed).
+
+### A watch that cannot be answered is `unanswerable`, not `watching`
+
+**Decided:** when the watch checker meets a watch on a cloud whose catalog
+does not report capacity, it writes status `unanswerable` on the watch row
+(`_mark_watch_unanswerable`), records one `capacity_watch_unanswerable`
+audit row and sends one notification. `last_checked` and `triggered_at`
+stay unset: nothing was checked and nothing was found.
+`db.active_watches()` selects `watching` only, so the row is examined
+once; the in-memory set that used to de-duplicate the audit row per
+process is gone. `DELETE /watches/{id}` still cancels it.
+
+**Why:** the first version of the capacity fix stopped the watch from
+firing but left it `watching`, re-read and skipped on every poll. The only
+signals were an audit row and a notification the user can switch off, so
+`GET /watches` showed a live watch that the checker had already decided
+could never fire. "We cannot tell" is a state of its own; the row has to
+carry it, and the notification only announces it.
+
+**Alternatives:** (1) refuse the watch at `POST /watches`. Still the
+better front door and still a follow-up (a route change); the state is
+needed regardless, for rows that already exist. (2) set it to `cancelled`.
+Rejected: the user did not cancel it, and the reason would be lost.
+(3) a notification kind of its own instead of `capacity_available`.
+Left: it needs a preference toggle, a config default and dashboard
+labels; the "Job parked" notice already shares the kind.
+
+**Supersedes** the sentence in "Capacity is something a provider claims"
+that said the watch stays `watching`. A Lambda watch for a region with no
+capacity is a real watch and stays `watching`.
+
+**Also pinned now:** the `None` branch in `Orchestrator._capacity_hint`
+(a GCP launch that runs out of capacity attempts fails with "Try again
+later ..." and claims nothing about where the type is in stock) and
+Autopilot's `regions_offered` + `capacity: "unknown"`. Both behaved
+correctly but had no test; reverting either hunk passed the suite.
+
+## 2026-12-10 — Pre-merge fix pass (phases 113b-115): the templates group
+
+### A caller's value never becomes an engine flag
+
+**Decided:** A template that declares an `arg_allowlist` on any parameter
+has said where flags come from. Every other string parameter of that
+template is then a VALUE, and no whitespace- or comma-separated piece of it
+may start with `-` (`templates.parameter_value_problems`, called from
+`coerce_parameters`, so enqueue and the dispatcher's re-check both refuse
+it). The vllm-serve and sglang-serve bootstraps refuse the same thing again
+before exec, and glue every `extra_args` value to the flag before it
+(`--max-num-seqs 8` reaches the engine as `--max-num-seqs=8`). vllm-cluster
+has no allowlist, so only its script refuses a `model_id` starting with `-`.
+
+**Why:** the review found two ways to reach `--trust-remote-code` without
+`allow_remote_code`, past the allowlist and the Phase 115 policy gate:
+- sglang-serve split `lora_paths` into separate arguments after
+  `--lora-paths`, so a piece starting with `-` was a real flag;
+- vllm-serve put `model_id` in the positional slot, and the validator
+  accepts one bare value after ANY allowlisted flag, so
+  `model_id="--trust-remote-code"` plus
+  `extra_args="--enforce-eager attacker/repo"` served the attacker's repo.
+
+**Alternatives:**
+- Teach `_validate_arg_string` which allowlisted flags take no value: a
+  second list to keep in step with two engines' CLIs. Gluing needs no list.
+  The cost is that `--enforce-eager some/value` now fails at engine startup
+  (argparse refuses a value on a no-value flag), not at enqueue.
+- Widen `guard_remote_code` to scan every value for the flag: it would
+  catch this flag and miss the next one (`--model-path`).
+
+**Not verified:** checked against argparse shaped like both CLIs, not
+against a running vLLM or SGLang.
+
+**Still open:** lora-merge and llm-eval load with `trust_remote_code=True`
+and declare no `allow_remote_code`, so "the guard covers every bundled
+path" (Phase 115) is not true for those two. Unchanged since phase 84;
+follow-up, needs a hardware run.
+
+### `{{param}}` is substituted once, and the mount jail is checked on the final path
+
+**Decided:** `templates.substitute_parameters` replaces every `{{name}}` in
+one regex pass over the template's own text. The docker command, mount
+paths, output paths and the preview all use it. Mounts are checked three
+times with one rule (`templates.mount_escape`: no `..` component, and the
+path is the root or under `root/`):
+1. at template load, on the template's text;
+2. at enqueue, on each mount with its parameters filled in;
+3. in `render_docker_command`, on the path docker is given, which raises
+   rather than emit a command.
+
+**Why:** the old loop replaced one parameter at a time over text that
+already held earlier values. A value containing another parameter's
+`{{name}}` got that parameter pasted inside its own quotes, the quoting
+cancelled, and `$(...)` ran on the instance host. Separately, the jail was
+a string-prefix test on the template text only, so `input_dir="../../.."`
+mounted the instance's root, and `/workspace/ephemeral2` or
+`{persistent}/../x` loaded as legal mounts.
+
+**Alternatives:** refusing `{{` in values would also work for the first
+bug, but it leaves the renderer's promise ("every value is quoted")
+depending on a check somewhere else.
+
+**Behaviour change:** a custom template whose mount text contains `..`, or
+is a sibling of an allowed root, no longer loads.
+
+### Only bundled templates may ask for HF_TOKEN
+
+**Decided:** `parse_template(..., custom=True)` and
+`load_templates(dir, custom=True)` refuse a custom template that declares
+`secret_env`. The custom-templates directory and every save path (Jobs
+page, MCP `save_template`, Autopilot) pass `custom=True`. The check is on
+who wrote the text, never on the name, so a custom template that shadows
+`vllm-serve` inherits nothing. This amends the Phase 114 entry "HF_TOKEN
+reaches a container through a 0600 env-file".
+
+**Why:** the allowlist limited WHICH secret, not WHOSE code receives it.
+Saving a template takes the operator role, or an Autopilot action with no
+approval gate, and `command: sh -c 'echo $HF_TOKEN'` printed the owner's
+token into a job log any viewer can read.
+
+**Alternatives:**
+- Gate by role in auth.py (admin may author `secret_env`): templates are
+  files, and a file dropped in the directory has no author to check.
+- A per-template approval: more surface than one refused key deserves.
+
+**Cost:** an owner's own custom template can no longer receive the token;
+gated models are served through the bundled serve templates.
+`docs/custom-templates.md` still documents `secret_env` for custom
+templates and must be corrected.
+
+**Known gap:** a run capsule frozen before this change from a custom
+`secret_env` template still replays with the token, because a capsule does
+not record whether its template was custom. Only a database that ran the
+unmerged branch can hold one.
+
+### Smaller fixes
+
+- **Ports:** `effective_parameters` reads integer parameters with the same
+  `int()` as `coerce_parameters`. Task rows keep what the caller sent, so a
+  stricter reader (`"+9000"`, `9000.0`, `"9_000"`) lost sight of a running
+  server: no chat, no port-collision check, no still-loading shield from
+  the idle sweep.
+- **Presets pin their context; the 32768 default stays.** Qwen3-8B (A10),
+  Qwen3-14B and Qwen3.6-27B-FP8 (A100 40 GB) carry `max_context: 8192`,
+  which is what the same click served before Phase 115. The compiler's
+  arithmetic puts Qwen3-8B on an A10 at about 18k tokens. The other two are
+  estimated from weight sizes, with no fixture. None of it is measured on
+  hardware.
+- **SGLang LoRA with nothing preloaded** passes `--lora-target-modules all`
+  beside `--max-lora-rank`. SGLang refuses to start without both when
+  `--lora-paths` is empty, and the compiler routes swarm+LoRA plans there.
+  From memory of SGLang's `server_args.py`; not verified on hardware.
+- **ray-cluster `num_gpus` defaults to 0** (flag omitted, Ray detects).
+  The old default of 8 overrode detection on every box.
+
+## 2026-12-10 — Pre-merge fix pass, templates group: verifier follow-up
+
+Three decisions from the second pass over the templates fixes. The first
+one replaces a decision the first pass made.
+
+### Saving a template that asks for HF_TOKEN takes the admin role
+
+**Decided:** `parse_template` takes `author_role`, the role of whoever is
+saving the text. A template that declares `secret_env` is saved only when
+that role is `admin` (`SECRET_ENV_AUTHOR_ROLE`). The Jobs page and the MCP
+tool pass the request's role, so the owner token, a minted admin, and the
+one user of open mode (no API token configured) can save one. An operator
+gets a 422 that names the rule. Autopilot's save path passes
+`AUTOPILOT_AUTHOR`, which is not a role, so a brain is refused whoever
+started the run. `author_role=None` means nobody is saving: bundled files,
+files already in the custom-templates directory, and specs frozen in run
+capsules are loaded without the check.
+
+This replaces the first fix pass's rule that a custom template may never
+declare `secret_env`. That rule closed the hole and also took the documented
+Phase 114 feature away from the owner: no batch job (a gated download, a
+fine-tune on a gated base) could receive the token.
+
+**Alternatives:**
+- Keep the blanket refusal: safe, and it removes the feature for the one
+  person it was built for.
+- Check the role in auth.py by raising `POST /templates/custom` to admin:
+  operators save ordinary templates every day; only the secret is the
+  admin's.
+- Check the role of whoever RUNS the job at dispatch: the operator's own
+  command would still be the one that receives an admin's token whenever an
+  admin ran it.
+- Let Autopilot save one behind an approval gate: `save_template` is not a
+  gateable action today, and adding one is a change to agent.py and the
+  Settings page, not to the template loader.
+
+**What it does not cover:** files are trusted at load. A token-asking file
+in the custom-templates directory was saved by an admin or written by
+someone with access to the data directory, where `.env` also lives. An
+operator can still RUN an admin's token-asking template with their own
+parameter values; the admin who wrote its command is answerable for what it
+does with them.
+
+### A placeholder inside a quoted string takes plain values only
+
+**Decided:** `templates.quoted_placeholders` walks a template's command the
+way the instance's shell reads it and names every `{{parameter}}` that sits
+inside `'...'` or `"..."`. In those positions `coerce_parameters` accepts
+only a value that needs no shell quoting (letters, digits and
+`_ @ % + = : , . / -`), and `render_docker_command` refuses again on its
+own. gpu-smoke and nanogpt-pretrain, the two bundled templates written that
+way, now pass their parameters as arguments (`bash -c '... "$1"' manifold
+{{note}}`), so any text is accepted there.
+
+Shell-quoting a value only works where the shell is not already inside a
+string. In `bash -c "echo {{note}}"` the value's quotes are plain
+characters and the instance's shell runs a `$(...)` in the value, outside
+the container, with the secret env-file and `docker inspect` in reach.
+
+**Alternatives:**
+- Refuse such a template at load: correct, and it would stop the owner's
+  two existing custom templates (and most agent-written ones) from loading.
+  The value rule keeps them working for every value that ever worked in
+  them; a value needing quotes arrived broken there even when honest.
+- Quote differently per context (escape for double quotes): the inner
+  `bash -c` re-reads the string, so no single escaping is right for both
+  shells.
+- Fix only the two bundled templates: the same shape is what people and
+  agents write first.
+
+**What it does not cover:** the walk follows `'`, `"` and backslashes. It
+does not follow `$(...)` or here-documents, and it cannot judge what a
+template's own script does with an argument (`eval "$1"` is the author's
+choice). Numbers and booleans are plain by construction, so the documented
+`--resolution {{resolution}}` inside quotes is unchanged.
+
+### A model_id never starts with "-", in any template
+
+**Decided:** `parameter_value_problems` refuses a `model_id` that starts
+with `-` in every template, bundled or custom. The first pass refused flags
+in plain values only for templates that declare an `arg_allowlist`.
+vllm-cluster declares none and still puts `model_id` in vLLM's positional
+slot, so `--trust-remote-code` was accepted, queued, could boot a multi-GPU
+box through auto-manage, and was refused only by the script on the
+instance. The script's own check stays as the last line of defence.
+
+**Alternatives:**
+- A new template field (`values_only: true`): run capsules freeze a
+  template field by field, so a field the freezer does not know is dropped
+  on replay.
+- Bind the full "no part may start with -" rule to every template:
+  script-run's `args` exists to carry flags.
+- Give vllm-cluster an `extra_args` allowlist so the existing rule binds
+  it: a new passthrough on an engine script nobody can run without
+  hardware.
+
+The rule keys on the parameter NAME, as `guard_remote_code` already does
+for `allow_remote_code` and `model_id`. A HuggingFace repo id cannot start
+with `-` (huggingface_hub's own validator, from memory: the library is not
+installed here to check), and a local path starts with `/`.
+
+## 2026-12-10 — Pre-merge fix pass: dashboard
+
+### The auto-manage, watch and workspace forms are Lambda forms, and say so
+
+**Decided:** The Jobs page's auto-manage controls, the capacity-watch panel,
+the GPU-workspace launch form and the Storage page's "create filesystem"
+form read Lambda's catalog BY NAME (`/instance-types?provider=lambda`,
+`/regions?provider=lambda`) and name Lambda again on submit (`POST /tasks`
+with auto_manage, `POST /watches`, `POST /clusters/launch`). One constant,
+`LAMBDA_PROVIDER` in `dashboard/lib/api.ts`, feeds both halves. A one-line
+note under each form (`LambdaOnlyNote`) says which cloud it works with, and
+says it explicitly when the account default is another cloud.
+
+`provider` is now a REQUIRED argument on `api.instanceTypes`, `api.regions`,
+`api.estimate` and `api.modelFit`, and a required field on the auto-manage
+config, the watch body and the workspace launch request. Leaving it out is a
+build error.
+
+**Why:** The backend answers an omitted provider two different ways. The
+catalog routes fall back to Lambda; the submit routes fall back to the
+account default (Phase 114). A form that omitted it on both sides offered a
+GCP-default account Lambda's list and then had every option refused as
+"Unknown gcp instance type". The required argument is what stops the next
+form from drifting the same way: the Storage page had the same provider-less
+read and was only found because the build refused it.
+
+**Alternatives:** Make the forms follow the account default. Rejected for
+this pass: their storage step is a Lambda filesystem (`/filesystems` answers
+for Lambda alone; GCP uses volumes with zone rules), so "following the
+default" means a second form, not a parameter. Until that exists, a GCP
+watch, auto-managed job or workspace is created through the API or MCP with
+an explicit `provider`.
+
+### A Jobs card asks about its own server, and the chip follows the template's role
+
+**Decided:** `GET /instances/{id}/model` describes ONE endpoint per request
+(the first, unless a port is named). A serve card now finds its own task in
+that route's `endpoints` list and asks again with `?port=`. Only an answer
+that names the card's task is used. When the backend answered and the task
+is not an endpoint, the card renders no chip.
+
+Which cards get a chip is no longer a list of template names. It is the
+template's declared `role: server` plus at least one published port (both
+already on `GET /templates`). The "Run after" picker hides parents by the
+same `role`, which is what the backend's 422 keys on. The model name on the
+chip and the terminal button comes from the status response, not from the
+job's `model_id` parameter.
+
+**Why:** Two servers on one box is the Phase 114 headline, and the second
+card showed "model loading" for as long as the first server ran: a false
+statement about a server that was answering. The name list went stale the
+day llamacpp-serve shipped (no chip, and offered as a parent that could only
+be refused). The name must come from the backend because a served alias, or
+llamacpp-serve (which has no `model_id` parameter), is routed under a name
+the job's parameters do not contain.
+
+**Why no chip rather than "loading":** "Loading" for a task the backend is
+not probing is a claim with nothing behind it. ray-cluster is a server with
+no port; it gets no chip.
+
+### Chat names the endpoint it is showing
+
+**Decided:** The chat panel's POST always carries the `port` of the model in
+its header. When an instance has more than one endpoint the panel shows a
+Model picker, above the loading state as well as the chat. If the picked
+server stops, the panel falls back to the backend's default endpoint.
+
+**Why:** Unnamed, a message goes to whichever endpoint is first by the time
+the request lands, which need not be the one on screen. And a template
+server that is still loading sorts ahead of a ready registered endpoint, so
+without a picker the ready model could not be reached from the dashboard at
+all.
+
+### Response-only and optional fields the dashboard now reads
+
+- **`cross_provider_warning`** (launch and workspace-launch responses only):
+  both forms keep the response and show the warning after the launch is
+  admitted. Absent means every cloud answered and nothing is printed.
+- **Run capsules:** `task_present` on the detail view and
+  `result_integrity_verified` on list rows are typed optional. No result and
+  `task_present === false` reads "removed", never "pending". The result's
+  hash check is shown only when it is a boolean: null (no result yet) and
+  absent (not reported) print nothing, never a pass.
+- **Workspace burn rate:** a workspace whose type is not in the catalog the
+  panel holds prints "rate unavailable". It used to print `$0.00/hr` on a
+  machine that was billing.
+
+## 2026-12-10 — Pre-merge fix pass, second round: capsule list cost, MCP deploy parity, capacity that nobody observed
+
+Second and last fix round on `phase-115-model-compiler` before the merge.
+Tests: `backend/tests/test_premerge_bridge.py`.
+
+### The capsule list reads a summary, and result integrity lives on the detail view
+
+**Decided:** `GET /run-capsules` reads a new append-only table,
+`run_capsule_result_summaries` (recorded_at, status, runtime_seconds,
+actual_cost_cents), and never opens `run_capsule_results`. The summary is
+inserted in the same transaction as the result. A list row carries no
+`result_integrity_verified` at all: the field is absent, not null.
+`GET /run-capsules/{id}` keeps `result_integrity_verified` and gains
+`summary_matches_result` (true / false, null while there is no result).
+
+**Why:** the Jobs page polls the list every 5 s. `result_json` embeds the
+run's whole log, and the list selected, parsed and (after the first fix
+round) hashed it for every row: 163 ms for ten 20,000-line runs, seconds
+for a hundred, all on the event loop that also runs the dispatcher and the
+`/v1` proxy, and nothing the user could clear. Measured after: 1.3 ms for
+the same ten runs.
+
+**Why the list gives up the result verdict:** checking a result against
+its hash means reading every byte of it. There is no cheap version, and a
+cached verdict would be a stale one, which is worse than none. So the
+verdict is given where the record is read anyway, one capsule at a time.
+This reverses the first round's data-integrity#5 answer.
+
+**The cost, stated:** the summary is outside `result_sha256`. Someone who
+edits the summary row changes what the list shows. The detail view compares
+the summary with the verified record and says so
+(`summary_matches_result: false`, and a red line in the capsule panel).
+
+**Alternative:** two new columns on `run_capsule_results`. Rejected for two
+reasons. Columns added by `ALTER TABLE` sit after `result_json` in the row,
+so SQLite still walks the log's overflow pages to reach them. And old rows
+would need an `UPDATE` on a table whose rule is "no UPDATE path"; a second
+table is filled with INSERTs only.
+
+**Alternative:** `json_extract` in the list query. Rejected: it still
+parses every log on every poll, only in C.
+
+**Older databases:** a result written before the table existed has no
+summary. Every open checks for those (ids only) and writes them, parsing a
+result only when its summary is missing. An unreadable old result gets the
+row's own status column and NULL runtime and cost. Checked on every open,
+not once, because an older build can still be pointed at the same file.
+**Risk:** a result written by an older build while this one is running is
+listed without its result until the next start.
+
+### An agent can get a long run's capsule without its whole log
+
+**Decided:** `GET /run-capsules/{id}?log_tail=N` returns the last N log
+lines and `logs_omitted`. The integrity flags are computed on the whole
+record first, and `result.log_line_count` and `result.logs_sha256` still
+describe the whole log. Without the parameter the route returns every line,
+as before. The MCP tool `get_run_capsule` defaults to `log_tail=200`;
+`log_tail=null` or `export_run_capsule` gives the full log.
+
+**Why:** with the result verdict moved off the list, `get_run_capsule` is
+where an agent goes for it, and 500 log lines is already about 100 KB in
+one tool result.
+
+**Risk:** the MCP tool's default changed from "every line" to "the last
+200, and it says how many it left out".
+
+### deploy_model takes every choice plan_model_deployment takes
+
+**Decided:** the MCP tools `plan_model_deployment` and `deploy_model` both
+accept `engine_preference`, `quant_preference`, `prefix_caching` and
+`max_num_seqs`, and `deploy_model` also `max_lifetime_seconds` and
+`idle_timeout_seconds`. The bridge passes them through and decides nothing.
+It leaves out only what was not given: `None`, or `""` for text. A `0` or
+an empty plan is sent, so the backend's refusal reaches the agent.
+
+**Why:** the plan tool's docstring said "pass the plan (or the same
+arguments)", and the same arguments could not be passed. Through the MCP
+dispatch an unknown argument is dropped without an error, so an agent that
+planned sglang with fp8 got a queued vllm-serve and a 202. The truthy
+filter also dropped `max_active_seconds=0`, which turned the backend's 400
+into a launch with no bound.
+
+**Not changed:** a supplied plan that names a connected box is still
+refused with `auto_launch` (409). The way to put a planned model on a new
+GPU is the planning arguments, and the 409 now says so.
+
+**Worth knowing:** a plan is compiled for one machine. fp8 is applied only
+on GPU generations that support it, so the same arguments give a different
+`extra_args` on an A100 than on an H100. The docstring says to name the
+same `instance_type`.
+
+### A bridge call that timed out is not "the app is not running"
+
+**Decided:** `_call` answers a read or write timeout with its own message:
+the request may have landed, look for it before repeating anything that
+launches, deploys, queues or terminates. The result carries
+`timed_out: true` and keeps `unreachable: true`. A refused connection or a
+connect timeout, where nothing was sent, keeps the old text.
+
+**Why:** the old text told the agent to relaunch Manifold and try again,
+which is the retry that buys a second GPU when the account allows two.
+
+**Not done:** an idempotency key on launches. Until there is one, the
+message is the only thing between a timeout and a double launch on an
+account whose concurrency limit is above 1.
+
+### "Offered here" is never published as "has capacity"
+
+**Decided:** for a cloud whose catalog does not report live capacity
+(`reports_capacity` false, GCP today):
+- `/instance-types`: `regions_with_capacity` is null, and the zones go out
+  as `regions_offered`;
+- `/gpu-guide`: `regions_with_capacity` null, `available_now` null,
+  `regions_offered` present;
+- `/launch-options`: every target carries `capacity: "unknown"`, and the
+  response a `capacity_note`;
+- `POST /watches`: refused with 400 and the reason.
+Lambda's payloads are unchanged on all of them.
+
+**Why:** the first round removed this mislabel from the dispatcher, the
+watch checker and Autopilot. These routes still told the launch form and
+every agent that a GCP zone had a machine nobody had checked, and still
+accepted a watch that could only end as `unanswerable`.
+
+**Dashboard:** `launchRegions()` and `reportsCapacity()` in `lib/api.ts`
+are how the forms read a catalog entry. The GCP launch form picks the same
+default GPU and zone as before; it no longer says "out of capacity" or
+offers a capacity watch for a type that is simply not offered.
+
+**Kept:** the checker's `unanswerable` status, for watches stored before
+the route refused them.
+
+### The frozen-template lookup checks its cache before the database
+
+**Decided:** `serving.template_for_task` returns a cached frozen spec by
+the task row's own `capsule_id`, before loading anything.
+
+**Why:** the dispatcher asks on every tick for every running and queued
+task, and the lookup loaded and hashed the whole capsule first. For a
+settled run that is its entire log.
+
+### Superseded by this entry
+
+- The 2026-08-24 capsule entry and the first round's data-integrity#5
+  note, where they say the capsule list reports result integrity.
+- The first round's hand-over notes that `POST /watches` accepts a GCP
+  watch and that `/instance-types` publishes GCP zones as
+  `regions_with_capacity`.
+

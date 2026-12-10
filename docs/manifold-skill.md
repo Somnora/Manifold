@@ -172,7 +172,24 @@ yourself. A launch whose volume cannot be mounted FAILS rather than coming
 up with a path that looks persistent - and a job on a box whose volume is
 not mounted refuses instead of writing to a disk that dies with the box.
 
-### Serve a model (vLLM)
+### Serve any model for agents (the short way)
+
+`plan_model_deployment(model_id)` first: it reads the model's config from
+HuggingFace (or a GGUF repo with `:Q4_K_M`, or a `/data/models` path),
+picks the engine (vLLM, SGLang for swarms, llama.cpp for GGUF), the
+tool-call and reasoning parsers for the family, and does the memory
+arithmetic against connected instances (first) and every launchable type.
+It spends nothing. Read `warnings` and `confidence`.
+
+Then `deploy_model(purpose=..., model_id=...)` with `target_instance_id`,
+or `auto_launch=true` (+ `max_active_seconds`) to launch the planned GPU
+through the normal guarded path. Then wait for the instance's model
+status to say `agent_ready: true`: that flips only after the server
+returned a real tool call. `agent_ready: false` with `probe_error` means
+tool calling did NOT work - fix the parser, do not ship the agent.
+`--trust-remote-code` is refused unless policy.yaml permits it.
+
+### Serve a model (vLLM, by hand)
 
 1. Check fit before paying the boot tax:
    GET /estimate/model-fit?model=<id>&instance_type=<type>.

@@ -100,6 +100,26 @@ def test_tool_loop_queues_a_job_through_the_guarded_path(tmp_path):
         assert "tool_run_job" in actions
 
 
+def test_tool_loop_refuses_remote_code_without_policy(tmp_path):
+    """Phase 115: the chat's run_job asks the orchestrator before queueing
+    --trust-remote-code, like every other enqueue path."""
+    client, _ = tooled_client(tmp_path, [
+        '{"action": "run_job", "args": {"template": "vllm-serve", '
+        '"parameters": {"model_id": "m/m", "port": 8090, '
+        '"allow_remote_code": true}}}',
+        "That was refused.",
+    ])
+    with client:
+        events = chat(client, "i", "serve m/m with remote code")
+        assert events[0]["tool"]["ok"] is False
+        assert "trust-remote-code" in events[0]["tool"]["error"]
+        tasks = client.get("/tasks").json()["tasks"]
+        assert not [t for t in tasks
+                    if t["parameters"].get("allow_remote_code")]
+        actions = [e["action"] for e in client.get("/audit").json()["entries"]]
+        assert "remote_code_refused" in actions
+
+
 def test_tool_errors_are_data_not_crashes(tmp_path):
     client, model = tooled_client(tmp_path, [
         '{"action": "read_file", "args": {"path": "/etc/shadow"}}',
