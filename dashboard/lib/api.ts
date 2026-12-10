@@ -138,8 +138,29 @@ export type InstanceTypeInfo = {
   // metric is unknown - never guessed from the GPU name.
   quota_metric?: string;
   specs: { vcpus: number; memory_gib: number; storage_gib: number; gpus: number };
-  regions_with_capacity: string[];
+  // Regions with capacity RIGHT NOW, from a cloud whose catalog reports it
+  // (Lambda). null = this cloud does not report capacity (GCP): that is
+  // "unknown", never "none". Read it through launchRegions() below.
+  regions_with_capacity: string[] | null;
+  // Where the type is SOLD. Sent only by a cloud that cannot say where it
+  // is in stock; a launch there may still be turned away for capacity.
+  regions_offered?: string[];
 };
+
+// Where a type can be asked for: the regions with capacity when the cloud
+// reports that, else the regions it is offered in. Empty means there is
+// nowhere to ask, on either kind of cloud.
+export function launchRegions(t: InstanceTypeInfo | undefined): string[] {
+  if (!t) return [];
+  return t.regions_with_capacity ?? t.regions_offered ?? [];
+}
+
+// Does this entry's cloud report live capacity. When it does not, a region
+// in launchRegions() is "sold here", and no screen may call it "available
+// now" or call its absence "out of capacity".
+export function reportsCapacity(t: InstanceTypeInfo | undefined): boolean {
+  return !!t && t.regions_with_capacity !== null;
+}
 
 export type Region = { code: string; name: string };
 
@@ -531,12 +552,11 @@ export type RunCapsuleSummary = {
   created_at: string;
   template_name: string;
   capsule_sha256: string;
+  // Covers the SUBMISSION snapshot only. The list carries no verdict on
+  // the result: checking a result against its hash means reading the
+  // run's whole log, which a list polled every 5 s cannot afford. Open the
+  // capsule (RunCapsule.result_integrity_verified) for that.
   integrity_verified: boolean;
-  // Does the stored RESULT still match its own hash (integrity_verified
-  // above covers the submission snapshot only). null = there is no result
-  // to check yet; absent = a backend that does not report it. Neither is a
-  // pass, and neither is rendered as one.
-  result_integrity_verified?: boolean | null;
   // The recorded result's status, else the live task's. "removed" = the
   // task row is gone and no result was ever written: nothing is left that
   // could run or settle.
@@ -591,6 +611,11 @@ export type RunCapsule = {
   };
   result_sha256: string | null;
   result_integrity_verified: boolean | null;
+  // The archive list shows status, runtime and cost from a small copy made
+  // when the result was recorded. false = that copy no longer agrees with
+  // the verified record shown here. null = no result yet; absent = a
+  // backend that does not say.
+  summary_matches_result?: boolean | null;
   result_recorded_at: string | null;
   // Is the task row this capsule froze still there. false with no result
   // means the run can never settle (it is "removed", not "pending").
@@ -819,8 +844,11 @@ export type GpuRung = {
   vram_per_gpu_gib: number | null;
   vram_total_gib: number | null;
   price_usd_per_hour: number;
-  regions_with_capacity: string[];
-  available_now: boolean;
+  // null on both = the cloud does not report live capacity (GCP). Unknown
+  // is not "out of capacity"; regions_offered then says where it is sold.
+  regions_with_capacity: string[] | null;
+  available_now: boolean | null;
+  regions_offered?: string[];
   price_per_gib_hour: number | null;
   good_for: string;
   step_up_when: string;

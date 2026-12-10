@@ -42,6 +42,17 @@ def use_mock_gcp(client) -> MockGCPProvider:
     return provider
 
 
+def stored_gcp_watch(client, *, auto_launch: bool = False,
+                     filesystem: str | None = None) -> str:
+    """A GCP capacity watch as an older build stored it. POST /watches
+    refuses one now (GCP's API does not report capacity, so it could never
+    fire); the checker still has to deal honestly with rows already in the
+    database, which is what the tests using this cover."""
+    return client.app.state.orchestrator.db.create_watch(
+        instance_type="g2-standard-4", region="us-central1-a",
+        filesystem=filesystem, auto_launch=auto_launch, provider="gcp")
+
+
 def set_default_provider(client, name: str):
     resp = client.put("/preferences", json={"providers":
                                             {"default_provider": name}})
@@ -293,12 +304,7 @@ def test_a_gcp_watch_reads_the_gcp_catalog_and_claims_no_capacity(
                          mock_sidecar, auto_launch_enabled=False)
     with TestClient(app) as client:
         use_mock_gcp(client)
-        r = client.post("/watches", json={
-            "instance_type": "g2-standard-4", "region": "us-central1-a",
-            "provider": "gcp"})
-        assert r.status_code == 201, r.text
-        watch_id = r.json()["watch"]["id"]
-        assert r.json()["watch"]["provider"] == "gcp"
+        watch_id = stored_gcp_watch(client)
 
         def audited():
             return [e for e in client.get("/audit").json()["entries"]

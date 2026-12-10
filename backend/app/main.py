@@ -1539,10 +1539,28 @@ def create_app(
                 # 0 is honest here where a guess would not be.
                 "specs": {"vcpus": t.vcpus, "memory_gib": t.ram_gb,
                           "storage_gib": 0, "gpus": t.gpus},
-                "regions_with_capacity": list(t.regions_available),
+                # Capacity is only stated for a cloud whose catalog reports
+                # it. GCP's lists the zones a type is SOLD in, and stock in
+                # them is unknown until a launch asks. Those zones used to
+                # go out here as "regions_with_capacity", which told every
+                # reader a zone had a machine that nobody had checked. Now
+                # that key is null for such a cloud (unknown, never []),
+                # and the zones go out under their own name.
+                "regions_with_capacity": t.regions_with_capacity,
+                **({} if t.reports_capacity
+                   else {"regions_offered": list(t.regions_available)}),
             }
             for t in sorted(specs, key=lambda x: x.name)
         }
+
+    def _launch_regions(entry: dict) -> list[str]:
+        """Where one /instance-types entry can be asked for: the regions
+        with capacity when the cloud reports that, else the regions the
+        type is offered in."""
+        with_capacity = entry.get("regions_with_capacity")
+        if with_capacity is not None:
+            return with_capacity
+        return entry.get("regions_offered") or []
 
     @app.get("/instance-types")
     async def instance_types(provider: str = "lambda"):
@@ -1628,6 +1646,11 @@ def create_app(
         follow - Lambda targets against a GCP default are a list of
         guaranteed rejections. Every row names its own provider, and so
         does the response.
+
+        "Right now" holds for a cloud that reports live capacity (Lambda).
+        One that does not (GCP) gets its rows marked capacity "unknown"
+        and a capacity_note on the response: the rows are where each type
+        is offered, and only a launch finds out whether it is in stock.
         """
         try:
             resolved = orchestrator.resolve_provider(provider)
@@ -1635,6 +1658,7 @@ def create_app(
             # Same shape /instance-types uses for an unknown provider.
             raise HTTPException(422, exc.detail)
         cloud = orchestrator.providers.get_provider(resolved)
+        capacity_unknown: set[str] = set()
         if resolved == "lambda":
             types = await lambda_client.list_instance_types()
             filesystems = await lambda_client.list_filesystems()
@@ -1655,8 +1679,16 @@ def create_app(
                 raise HTTPException(503, str(exc))
             except ProviderError as exc:
                 raise HTTPException(502, str(exc))
+            # Types whose (type, region) rows below are "sold here", not
+            # "in stock here": this cloud's catalog does not report
+            # capacity. Each such row says so (see below).
+            capacity_unknown = {spec.name for spec in specs
+                                if not spec.reports_capacity}
             # Same adaptation /instance-types makes for a non-Lambda
-            # catalog, so a GPU reads identically on both routes.
+            # catalog, so a GPU reads identically on both routes. The
+            # region list handed to launch_options is where the type can
+            # be ASKED for; whether that is live capacity is stated per
+            # row, not implied by the row existing.
             types = {
                 spec.name: InstanceTypeInfo(
                     name=spec.name,
@@ -1673,6 +1705,20 @@ def create_app(
             }
         options = launch_options(types, filesystems, provider=resolved)
         options["provider"] = resolved
+        # A cloud that does not report capacity (GCP): its rows are the
+        # zones each type is offered in. Without this they read exactly
+        # like Lambda's rows, which ARE live capacity. Present only for
+        # such a cloud, so Lambda's payload is what it always was.
+        unknown_rows = [row for row in options["targets"]
+                        if row["instance_type"] in capacity_unknown]
+        for row in unknown_rows:
+            row["capacity"] = "unknown"
+        if unknown_rows:
+            options["capacity_note"] = (
+                f"{resolved} does not report live capacity. These targets "
+                f"are where each type is offered, not where it is in "
+                f"stock; only a launch finds out, and it says so if the "
+                f"zone is out.")
         # An empty target list from a cloud nobody has set up yet would read
         # as "no capacity anywhere". Present ONLY when there is a reason, so
         # its absence still means what it always meant.
@@ -1692,7 +1738,7 @@ def create_app(
             # the dropdown can never offer a place the shelf is not.
             zones: list[str] = []
             for rung in (await _catalog_for(provider)).values():
-                for z in rung["regions_with_capacity"]:
+                for z in _launch_regions(rung):
                     if z not in zones:
                         zones.append(z)
             return {"regions": [{"code": z, "name": z} for z in sorted(zones)]}
@@ -3478,10 +3524,30 @@ def create_app(
         return {"capsules": db.list_run_capsules(limit)}
 
     @app.get("/run-capsules/{capsule_id}")
-    async def get_run_capsule(capsule_id: str):
+    async def get_run_capsule(capsule_id: str, log_tail: int | None = None):
+        """One capsule, verified. Without log_tail the result carries every
+        log line (the dashboard panel and the export want that).
+
+        log_tail=N returns only the last N lines and says how many were
+        left out (logs_omitted), for a reader that wants the hashes,
+        environment and cost of a long run without megabytes of log - an
+        agent's tool result, chiefly. The integrity flags are computed on
+        the whole stored record BEFORE any line is dropped, and
+        result.log_line_count and result.logs_sha256 still describe the
+        whole log."""
+        if log_tail is not None and log_tail < 0:
+            raise HTTPException(422, "log_tail must be 0 or more")
         capsule = db.get_run_capsule(capsule_id)
         if capsule is None:
             raise HTTPException(404, "Run capsule not found")
+        result = capsule["result"]
+        if log_tail is not None and isinstance(result, dict) \
+                and isinstance(result.get("logs"), list):
+            logs = result["logs"]
+            kept = logs[len(logs) - log_tail:] if log_tail < len(logs) \
+                else logs
+            capsule["logs_omitted"] = len(logs) - len(kept)
+            result["logs"] = kept
         return {"capsule": capsule}
 
     @app.get("/run-capsules/{capsule_id}/export")
@@ -4219,6 +4285,21 @@ def create_app(
                 400,
                 f"Unknown {provider} instance type '{req.instance_type}'. "
                 f"Valid types: {', '.join(sorted(types))}",
+            )
+        if not types[req.instance_type].reports_capacity:
+            # A watch fires when the catalog shows capacity. This cloud's
+            # catalog never shows it (see CloudInstanceTypeSpec), so the
+            # watch could only ever end as 'unanswerable' on its first
+            # poll. Said now, to the caller, instead of accepted and then
+            # explained in a notification they may have switched off.
+            raise HTTPException(
+                400,
+                f"A capacity watch cannot be set on {provider}: its API "
+                f"does not report live capacity. Its catalog lists where "
+                f"{req.instance_type} is sold, not where it is in stock, "
+                f"so there is nothing for a watch to watch and it would "
+                f"never fire. Launch it instead: a launch {provider} "
+                f"turns away for capacity says so.",
             )
         if req.auto_launch:
             if not req.filesystem:
@@ -5140,7 +5221,11 @@ def create_app(
                     req.plan is not None:
                 raise HTTPException(409, "the supplied plan targets an "
                                          "existing instance; auto_launch "
-                                         "needs a plan for a launch type")
+                                         "needs a plan for a launch type. "
+                                         "To serve the same model on a new "
+                                         "GPU, send model_id with the "
+                                         "arguments the plan was made "
+                                         "from instead of the plan")
             instance_type = req.instance_type or hardware.get("instance_type")
             provider = req.provider or hardware.get("provider")
             region = req.region or (
@@ -5194,6 +5279,10 @@ def create_app(
                 template, parameters, templates, db, target_instance)
             if collisions:
                 raise HTTPException(409, "; ".join(collisions))
+            # No await between this check and queue.enqueue below: two
+            # deploys of one plan arriving together would both pass it and
+            # both get the port. Anything that must be awaited (the model
+            # lookup) is done above, before the branch.
 
         target_launch = (db.find_launch_by_instance(target_instance)
                          if target_instance else launch)

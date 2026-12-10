@@ -677,19 +677,16 @@ export default function JobsPage() {
                     <span className="text-zinc-400">history cleared</span>
                   )}
                 </span>
-                <span className="flex flex-wrap items-center gap-2 font-mono text-zinc-400">
-                  <span>
-                    {c.integrity_verified ? "sha256 verified" : "integrity failed"}
-                  </span>
-                  {/* The result has its own hash. Shown only when the
-                      backend checked it: null (no result yet) and absent
-                      (not reported) are "not known", never a pass. */}
-                  {c.result_integrity_verified === true && (
-                    <span>result verified</span>
-                  )}
-                  {c.result_integrity_verified === false && (
-                    <span className="text-red-700">result integrity failed</span>
-                  )}
+                {/* The submission's hash only. The result has its own, and
+                    checking it means reading the run's whole log, so the
+                    list does not: the capsule panel does, one at a time. */}
+                <span
+                  className="font-mono text-zinc-400"
+                  title="Open the capsule to check the result against its own hash."
+                >
+                  {c.integrity_verified
+                    ? "submission sha256 verified"
+                    : "submission integrity failed"}
                 </span>
               </button>
             ))}
@@ -780,6 +777,13 @@ function CapsulePanel({
             )}
             {capsule.result_sha256 && (
               <p className="mt-1 break-all font-mono text-zinc-400">{capsule.result_sha256}</p>
+            )}
+            {/* Only a known mismatch is said. null and absent print nothing. */}
+            {capsule.summary_matches_result === false && (
+              <p className="mt-1 text-red-700">
+                The archive list shows a status, runtime or cost for this
+                run that does not match this record. Trust this record.
+              </p>
             )}
           </div>
         </div>

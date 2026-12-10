@@ -725,19 +725,15 @@ def test_a_gcp_watch_does_not_report_capacity_nobody_observed(
     watch matched on its first poll: status 'available', a
     capacity_available audit row, an 'available' notification, and with
     auto-launch on, a launch."""
-    from tests.test_provider_toggle import use_mock_gcp
+    from tests.test_provider_toggle import stored_gcp_watch, use_mock_gcp
     from tests.test_watches import make_watch_app, wait_until
 
     app = make_watch_app(tmp_path, MockLambdaClient(), mock_storage,
                          mock_sidecar, auto_launch_enabled=True)
     with TestClient(app) as client:
         gcp = use_mock_gcp(client)
-        resp = client.post("/watches", json={
-            "instance_type": "g2-standard-4", "region": "us-central1-a",
-            "provider": "gcp", "auto_launch": True,
-            "filesystem": "manifold-vol-demo"})
-        assert resp.status_code == 201, resp.text
-        watch_id = resp.json()["watch"]["id"]
+        watch_id = stored_gcp_watch(client, auto_launch=True,
+                                    filesystem="manifold-vol-demo")
 
         def actions():
             return [e["action"] for e in
@@ -771,7 +767,7 @@ def test_an_unanswerable_watch_says_so_with_notifications_switched_off(
     it off. The watch's own row has to carry the answer: with the toggle
     off it used to read 'watching' on every GET /watches, forever, with
     nothing anywhere a client could see saying it would never fire."""
-    from tests.test_provider_toggle import use_mock_gcp
+    from tests.test_provider_toggle import stored_gcp_watch, use_mock_gcp
     from tests.test_watches import make_watch_app, wait_until
 
     app = make_watch_app(tmp_path, MockLambdaClient(), mock_storage,
@@ -781,9 +777,7 @@ def test_an_unanswerable_watch_says_so_with_notifications_switched_off(
         resp = client.put("/preferences", json={
             "notifications": {"capacity_available": False}})
         assert resp.status_code == 200, resp.text
-        watch_id = client.post("/watches", json={
-            "instance_type": "g2-standard-4", "region": "us-central1-a",
-            "provider": "gcp"}).json()["watch"]["id"]
+        watch_id = stored_gcp_watch(client)
 
         def status():
             return next(w for w in client.get("/watches").json()["watches"]

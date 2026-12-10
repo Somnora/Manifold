@@ -191,14 +191,39 @@ async def _call(
         # error that would surface to the agent instead of the real status.
         # Fall back to the body text so the status-code branch below can
         # report something actionable.
+        # text_response is for a SUCCESSFUL text body (a capsule export).
+        # A refusal is JSON with a `detail` like every other route's, and
+        # is read as one, so the agent gets the backend's own sentence and
+        # not a bare "HTTP 404".
         try:
             payload = ({"content": resp.text,
                         "media_type": resp.headers.get("content-type", "")}
-                       if text_response else
+                       if text_response and resp.status_code < 400 else
                        (resp.json() if resp.content else {}))
         except ValueError:
             payload = {"detail": (resp.text or "").strip()[:300]
                        or f"HTTP {resp.status_code} (non-JSON response)"}
+    except (httpx.ReadTimeout, httpx.WriteTimeout):
+        # The request was SENT and no answer came back in time. That is
+        # not "the app is not running": the backend may still be working
+        # on it, and a launch or deploy may already exist. Saying
+        # "relaunch Manifold" here invited the retry that buys a second
+        # GPU. `unreachable` stays true (no answer was read, and the
+        # wait_for_launch loop keys on it); `timed_out` says which kind.
+        # A CONNECT timeout is not this case: nothing was sent, and it
+        # falls through to the plain "unreachable" below.
+        result = {
+            "error": f"Manifold backend at {API_URL} did not answer "
+                     f"{tool} in time. The request MAY HAVE LANDED: before "
+                     f"repeating anything that launches, deploys, queues "
+                     f"or terminates, look for it first (list_instances, "
+                     f"get_launch_status, get_job_status). Do not assume "
+                     f"it failed, and do not assume it worked.",
+            "unreachable": True,
+            "timed_out": True,
+        }
+        await _audit(tool, args, note, result["error"])
+        return result
     except httpx.HTTPError as exc:
         result = {
             "error": f"Manifold backend unreachable at {API_URL}: {exc}. "
@@ -287,7 +312,13 @@ async def list_launch_options(provider: str = "", note: str = "") -> dict:
     filesystem there — everything on it is ephemeral), and cheaper first within
     each band. A target's `filesystem` is null for a scratch-only launch; pass
     "" as launch_gpu's filesystem for those. `unavailable` lists types with no
-    capacity anywhere right now (retry later or pick another from `targets`)."""
+    capacity anywhere right now (retry later or pick another from `targets`).
+
+    "Right now" is only true of a cloud that reports live capacity (Lambda).
+    One that does not (Google Cloud) marks each target `capacity: "unknown"`
+    and adds a `capacity_note`: those targets are where the type is OFFERED,
+    and a launch there can still be turned away for stock - which the launch
+    then says, so try another zone."""
     params = {"provider": provider} if provider else {}
     return await _call(
         "list_launch_options", "GET", "/launch-options", note=note,
@@ -801,6 +832,8 @@ async def plan_model_deployment(model_id: str, workload: str = "agent",
                                 enable_lora: bool = False,
                                 quant_preference: str = "auto",
                                 allow_remote_code: bool = False,
+                                prefix_caching: str = "auto",
+                                max_num_seqs: int | None = None,
                                 note: str = "") -> dict:
     """Plan serving ANY open-weight model - nothing is launched or queued.
 
@@ -812,15 +845,22 @@ async def plan_model_deployment(model_id: str, workload: str = "agent",
     memory arithmetic (weights + KV cache vs VRAM, with its basis), and
     ranked machines - connected instances that fit FIRST, then launchable
     types by fit and $/hr. Read `warnings` and `confidence`: a plan is
-    arithmetic from published metadata, not a measurement. Pass the plan
-    (or the same arguments) to deploy_model."""
+    arithmetic from published metadata, not a measurement. To deploy what
+    you planned, give deploy_model the SAME arguments you gave here
+    (engine_preference and quant_preference included), or the returned
+    plan itself."""
     body: dict = {"model_id": model_id, "workload": workload,
                   "engine_preference": engine_preference,
                   "enable_lora": enable_lora,
                   "quant_preference": quant_preference,
-                  "allow_remote_code": allow_remote_code}
-    if target_context:
+                  "allow_remote_code": allow_remote_code,
+                  "prefix_caching": prefix_caching}
+    # None is "not given". Any other value is sent, so the backend's own
+    # refusal of a bad one reaches the agent (see deploy_model).
+    if target_context is not None:
         body["target_context"] = target_context
+    if max_num_seqs is not None:
+        body["max_num_seqs"] = max_num_seqs
     if provider:
         body["provider"] = provider
     if instance_id:
@@ -842,29 +882,61 @@ async def deploy_model(purpose: str, model_id: str = "",
                        provider: str = "", filesystem: str = "",
                        enable_lora: bool = False,
                        allow_remote_code: bool = False,
+                       engine_preference: str = "auto",
+                       quant_preference: str = "auto",
+                       prefix_caching: str = "auto",
+                       max_num_seqs: int | None = None,
+                       max_lifetime_seconds: float | None = None,
+                       idle_timeout_seconds: float | None = None,
                        note: str = "") -> dict:
     """Serve a model for agents: plan it (or take a plan from
     plan_model_deployment) and queue the server.
 
+    What is served: with model_id, the backend plans again from the
+    arguments given HERE, so repeat every choice you planned with
+    (workload, target_context, engine_preference, quant_preference,
+    enable_lora); a choice left out is planned at its default, which can
+    be a different engine. Or pass plan= to serve that exact plan on the
+    machine it names. To put a planned model on a NEW GPU while a
+    connected box also fits, use the arguments, not plan= (that plan names
+    the connected box). A plan is compiled for one machine (fp8, for
+    instance, is only applied on GPUs that support it), so name the same
+    instance_type to get the same plan. The reply's `plan` and `task` say
+    what was queued: read them.
+
     Where it runs: target_instance_id (a connected box), or
     auto_launch=true (a NEW GPU through the guarded launch path - budget,
-    concurrency and policy.yaml all apply; set max_active_seconds to bound
-    its spend), or neither (the best connected box that fits; nothing is
-    ever launched without auto_launch). purpose is required and lands in
-    the audit log. --trust-remote-code is refused unless policy.yaml
-    permits it. Returns the task (and launch); then poll get_job_status
-    and the instance's model status until agent_ready is true - that flips
-    only after a real tool call came back from the server."""
+    concurrency and policy.yaml all apply; bound its spend with
+    max_active_seconds, max_lifetime_seconds or idle_timeout_seconds), or
+    neither (the best connected box that fits; nothing is ever launched
+    without auto_launch). purpose is required and lands in the audit log.
+    --trust-remote-code is refused unless policy.yaml permits it. Returns
+    the task (and launch); then poll get_job_status and the instance's
+    model status until agent_ready is true - that flips only after a real
+    tool call came back from the server."""
     body: dict = {"purpose": purpose, "workload": workload,
                   "auto_launch": auto_launch, "enable_lora": enable_lora,
-                  "allow_remote_code": allow_remote_code}
-    for key, value in (("model_id", model_id), ("plan", plan),
-                       ("target_context", target_context),
+                  "allow_remote_code": allow_remote_code,
+                  "engine_preference": engine_preference,
+                  "quant_preference": quant_preference,
+                  "prefix_caching": prefix_caching}
+    # Everything the caller gave is sent, and the backend decides. Only
+    # "not given" is left out: None, or "" for the text arguments. A 0 or
+    # an empty plan is a value, and the backend's refusal of it must reach
+    # the agent (dropping max_active_seconds=0 here launched a GPU with no
+    # bound at all).
+    for key, value in (("model_id", model_id),
                        ("target_instance_id", target_instance_id),
-                       ("max_active_seconds", max_active_seconds),
                        ("instance_type", instance_type), ("region", region),
                        ("provider", provider), ("filesystem", filesystem)):
-        if value:
+        if value != "":
+            body[key] = value
+    for key, value in (("plan", plan), ("target_context", target_context),
+                       ("max_num_seqs", max_num_seqs),
+                       ("max_active_seconds", max_active_seconds),
+                       ("max_lifetime_seconds", max_lifetime_seconds),
+                       ("idle_timeout_seconds", idle_timeout_seconds)):
+        if value is not None:
             body[key] = value
     return await _call(
         "deploy_model", "POST", "/models/deploy", note=note,
@@ -899,8 +971,11 @@ async def get_model_status(instance_id: str, model_id: str = "",
 @mcp.tool()
 async def list_run_capsules(limit: int = 100, note: str = "") -> dict:
     """List durable execution records, including capsules whose mutable job
-    history has been cleared. Each entry includes integrity, lineage, frozen
-    environment intent, terminal status, runtime, and known cost."""
+    history has been cleared. Each entry includes lineage, frozen
+    environment intent, terminal status, runtime, and known cost.
+    `integrity_verified` here covers the SUBMISSION record only; whether a
+    run's result still matches its own hash is checked by get_run_capsule
+    (`result_integrity_verified`), because that check reads the whole log."""
     return await _call(
         "list_run_capsules", "GET", "/run-capsules", note=note,
         args={"limit": limit}, params={"limit": limit},
@@ -908,12 +983,24 @@ async def list_run_capsules(limit: int = 100, note: str = "") -> dict:
 
 
 @mcp.tool()
-async def get_run_capsule(capsule_id: str, note: str = "") -> dict:
-    """Get a complete immutable run record: frozen template and normalized
-    parameters, hashes, inputs, environment, logs, outputs, cost, and lineage."""
+async def get_run_capsule(capsule_id: str, log_tail: int | None = 200,
+                          note: str = "") -> dict:
+    """Get an immutable run record: frozen template and normalized
+    parameters, hashes, inputs, environment, logs, outputs, cost, and
+    lineage. `integrity_verified` and `result_integrity_verified` say
+    whether the submission and the result still match their hashes (the
+    result one is null until the run has settled).
+
+    A long run's log is megabytes, so only its last `log_tail` lines come
+    back (default 200) and `logs_omitted` counts the rest;
+    `result.log_line_count` and `result.logs_sha256` always describe the
+    whole log. Pass log_tail=null for every line, or use
+    export_run_capsule."""
+    params = {} if log_tail is None else {"log_tail": log_tail}
     return await _call(
         "get_run_capsule", "GET", f"/run-capsules/{capsule_id}",
-        note=note, args={"capsule_id": capsule_id},
+        note=note, args={"capsule_id": capsule_id, **params},
+        params=params or None,
     )
 
 

@@ -87,6 +87,16 @@ def template_for_task(task: dict, templates: dict[str, JobTemplate],
     the drift capsules exist to prevent.
     """
     task_id = task.get("id")
+    # A task row names its capsule, and a capsule's spec never changes, so
+    # a spec already parsed is answered from the cache with no database
+    # read at all. The dispatcher asks this for every running and queued
+    # task on every tick; loading the capsule first (as this did) parsed
+    # and hashed the whole record each time, and for a settled run that
+    # record holds its entire log.
+    known_id = task.get("capsule_id")
+    if isinstance(known_id, str) and known_id in _FROZEN_CACHE:
+        _FROZEN_CACHE.move_to_end(known_id)
+        return _FROZEN_CACHE[known_id]
     capsule = None
     if task_id and db is not None:
         try:

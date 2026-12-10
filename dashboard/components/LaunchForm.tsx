@@ -7,6 +7,8 @@ import {
   type Filesystem,
   type GcpQuota,
   type GcpQuotaRow,
+  launchRegions,
+  reportsCapacity,
   type InstanceTypeInfo,
   type Region,
   type Volume,
@@ -305,9 +307,10 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
             ? keys.default
             : (keys.ssh_keys[0] ?? "");
         setSshKey((v) => v || defaultKey);
-        // Default to the cheapest GPU that actually has capacity.
+        // Default to the cheapest GPU that can be asked for somewhere
+        // (with capacity, on a cloud that reports capacity).
         const firstAvailable = Object.entries(t)
-          .filter(([, info]) => info.regions_with_capacity.length > 0)
+          .filter(([, info]) => launchRegions(info).length > 0)
           .sort((a, b) => a[1].price_usd_per_hour - b[1].price_usd_per_hour)[0];
         setInstanceType(firstAvailable?.[0] || Object.keys(t)[0] || "");
       })
@@ -406,7 +409,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
       .map(([name, t]) => ({
         name,
         t,
-        available: t.regions_with_capacity.length > 0,
+        available: launchRegions(t).length > 0,
       }))
       .sort((a, b) => {
         if (a.available !== b.available) return a.available ? -1 : 1;
@@ -417,7 +420,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   // Regions: those with capacity for the chosen GPU first (a region where
   // you already have a filesystem wins ties), then the unavailable rest.
   const availableForType = useMemo(
-    () => new Set(selectedType?.regions_with_capacity ?? []),
+    () => new Set(launchRegions(selectedType)),
     [selectedType],
   );
   const regionOptions = useMemo(() => {
@@ -442,15 +445,15 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   // first pick was asia-east1-a sitting beside a us-central1 price. It keys
   // on price_basis_region, a field only GCP entries carry, so Lambda keeps
   // exactly the behaviour it had. Nothing is hidden either way: the default
-  // only ever picks from regions_with_capacity, and the dropdown still
-  // lists every region.
+  // only ever picks from launchRegions (capacity on Lambda, offered zones
+  // on GCP), and the dropdown still lists every region.
   useEffect(() => {
     // A chosen volume owns the zone. Moving it here to a zone with capacity
     // would silently unpin the volume and produce a launch the backend
     // refuses; the zone-capacity blocker below says so instead.
     if (selectedVolume) return;
-    const avail = selectedType?.regions_with_capacity ?? [];
-    if (avail.length === 0) return; // out of capacity: Launch stays disabled
+    const avail = launchRegions(selectedType);
+    if (avail.length === 0) return; // nowhere to ask: Launch stays disabled
     if (!avail.includes(region)) {
       const priced = selectedType?.price_basis_region;
       setRegion(
@@ -533,8 +536,12 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   const priceRegionMismatch =
     !!pricedRegion && !!region && regionOfZone(region) !== pricedRegion;
 
+  // Nowhere to launch the chosen GPU. On a cloud that reports capacity
+  // that means "out of capacity"; on one that does not (GCP) it can only
+  // mean "not offered anywhere", and the copy below says which.
   const outOfCapacity =
-    !!selectedType && selectedType.regions_with_capacity.length === 0;
+    !!selectedType && launchRegions(selectedType).length === 0;
+  const capacityKnown = reportsCapacity(selectedType);
   const scratchOnly = filesystem === SCRATCH_ONLY;
   // The zone trap, and the reason the docs lead with it: a volume can only
   // attach in its own zone, and GPU capacity varies by zone - so data can
@@ -543,7 +550,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   const volumeZoneHasNoCapacity =
     !!selectedVolume &&
     !!selectedType &&
-    !selectedType.regions_with_capacity.includes(selectedVolume.zone);
+    !launchRegions(selectedType).includes(selectedVolume.zone);
   const canLaunch =
     !!instanceType &&
     !!region &&
@@ -685,7 +692,11 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
               {formatMoney(t.price_usd_per_hour)}/hr ·{" "}
               {t.gpu_description || t.description}
               {t.specs.gpus > 1 ? ` · ${t.specs.gpus}x` : ""}
-              {available ? "" : " · out of capacity"}
+              {available
+                ? ""
+                : reportsCapacity(t)
+                  ? " · out of capacity"
+                  : " · not offered"}
             </option>
           ))}
         </select>
@@ -964,10 +975,15 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
 
       <div className="mt-3 flex items-center justify-between gap-4">
         <p className="text-xs text-zinc-500">
-          {outOfCapacity ? (
+          {outOfCapacity && capacityKnown ? (
             <span className="text-amber-700">
               {selectedType.description} is out of capacity everywhere right
               now. Pick another GPU, or set a capacity watch below.
+            </span>
+          ) : outOfCapacity ? (
+            <span className="text-amber-700">
+              {selectedType.description} is not offered in any zone right
+              now. Pick another GPU.
             </span>
           ) : volumeZoneHasNoCapacity ? (
             <span className="text-amber-700">

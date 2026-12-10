@@ -1,7 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { api, type Estimate, type InstanceTypeInfo } from "@/lib/api";
+import {
+  api,
+  launchRegions,
+  type Estimate,
+  type InstanceTypeInfo,
+} from "@/lib/api";
 import { formatMoney } from "@/lib/format";
 
 // Pre-launch cost/runtime estimate for a template on a chosen GPU. Advisory:
@@ -38,7 +43,7 @@ export function EstimateWidget({
       .then((t) => {
         setTypes(t);
         const withCap = Object.entries(t)
-          .filter(([, i]) => i.regions_with_capacity.length > 0)
+          .filter(([, i]) => launchRegions(i).length > 0)
           .sort((a, b) => a[1].price_usd_per_hour - b[1].price_usd_per_hour);
         setPickedGpu(
           (v) => v || withCap[0]?.[0] || Object.keys(t)[0] || "gpu_1x_a10",

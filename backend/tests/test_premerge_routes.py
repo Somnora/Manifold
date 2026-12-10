@@ -11,7 +11,6 @@ import json
 import time
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Guardrails
@@ -409,10 +408,17 @@ def test_a_capsule_whose_job_is_still_queued_reads_as_queued(client):
 # =============================================================================
 # data-integrity#5: the capsule list said nothing about result integrity and
 # read its status from a column outside the result hash
+#
+# Rewritten in the second round (capsule-hot-path-cost#0). The first round
+# answered this by hashing every result inside the list, which is polled
+# every 5 s and paid for every run's whole log each time. The verdict now
+# lives where the record is read anyway: the detail view. The list shows
+# the summary taken at settlement, and the detail view says if that
+# summary still agrees with the record (tests/test_premerge_bridge.py).
 # =============================================================================
 
 
-def test_the_capsule_list_reports_result_integrity(client):
+def test_result_integrity_is_reported_by_the_capsule_detail(client):
     resp = client.post("/tasks", json={
         "template": "whisper-batch",
         "parameters": {"input_dir": "inbox", "model_size": "small"}})
@@ -422,28 +428,33 @@ def test_the_capsule_list_reports_result_integrity(client):
         return next(c for c in client.get("/run-capsules").json()["capsules"]
                     if c["id"] == task["capsule_id"])
 
+    def detail() -> dict:
+        return capsule_of(client, task["capsule_id"])
+
     # No result yet: nothing to verify, so null rather than true or false.
-    assert listed()["result_integrity_verified"] is None
+    assert detail()["result_integrity_verified"] is None
     assert client.delete(f"/tasks/{task['id']}").status_code == 200
-    assert listed()["result_integrity_verified"] is True
+    assert detail()["result_integrity_verified"] is True
     assert listed()["status"] == "skipped"
 
     db = client.app.state.orchestrator.db
-    # The status column sits outside the hash: editing it changes nothing
-    # a reader sees, because the status is read from the hashed record.
+    # The result table's own status column is outside the hash, and no
+    # reader is shown it: not the list, not the detail.
     db._execute("UPDATE run_capsule_results SET status = 'succeeded' "
                 "WHERE capsule_id = ?", (task["capsule_id"],))
     assert listed()["status"] == "skipped"
-    assert listed()["result_integrity_verified"] is True
-    # Editing the record itself is visible in the list, as in the detail.
+    assert detail()["result"]["status"] == "skipped"
+    assert detail()["result_integrity_verified"] is True
+    # Editing the record itself is caught where the record is read.
     db._execute("UPDATE run_capsule_results SET result_json = "
                 "replace(result_json, 'skipped', 'succeeded') "
                 "WHERE capsule_id = ?", (task["capsule_id"],))
-    assert listed()["result_integrity_verified"] is False
-    assert capsule_of(client, task["capsule_id"])[
-        "result_integrity_verified"] is False
+    assert detail()["result_integrity_verified"] is False
+    # ... and the list's summary no longer agrees with it, which is said.
+    assert detail()["summary_matches_result"] is False
     # The submission record was not touched.
     assert listed()["integrity_verified"] is True
+    assert detail()["integrity_verified"] is True
 
 
 # =============================================================================
@@ -506,23 +517,13 @@ def test_a_connected_multi_gpu_box_is_planned_with_each_cards_real_vram(
         assert plan["deployable"] is True
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason=(
-        "Second half of truthfulness#0 / compiler-math#0, and it is NOT "
-        "fixed on this branch. The cause is in app/model_compiler.py, "
-        "which the compiler fix group owns: compute_memory_budget caps a "
-        "whole tensor-parallel replica at ONE card's free memory. The "
-        "route side is done (free_vram_gb is per card, on the busiest "
-        "card). The compiler group's fix (commit ecab61b on its branch) "
-        "sizes the replica per card; with it merged this test passes "
-        "(XPASS), and the mark can then be deleted. If this still reads "
-        "XFAIL after the merge, that fix is missing and the finding is "
-        "half open."
-    ),
-)
 def test_a_busy_multi_gpu_box_is_not_capped_at_one_cards_free_memory(
         tmp_path):
+    """Second half of truthfulness#0 / compiler-math#0. The route passes
+    free memory per card (on the busiest card) and the compiler sizes a
+    tensor-parallel replica per card. This was an expected failure while
+    the two halves sat on separate branches; with both merged it is an
+    ordinary test, and it failing means one half was lost."""
     with deploy_client(tmp_path) as client:
         iid = connected(client, "gpu_8x_a100_80gb_sxm4", "us-east-1")
         # 8 cards of 81920 MiB. The busiest holds 20 GiB, so every card

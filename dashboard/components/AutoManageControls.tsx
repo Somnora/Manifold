@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   api,
   LAMBDA_PROVIDER,
+  launchRegions,
   type Filesystem,
   type InstanceTypeInfo,
   type Region,
@@ -70,7 +71,7 @@ export function AutoManageControls({
         .map(([name, t]) => ({
           name,
           t,
-          available: t.regions_with_capacity.length > 0,
+          available: launchRegions(t).length > 0,
         }))
         .sort((a, b) => {
           if (a.available !== b.available) return a.available ? -1 : 1;
@@ -85,7 +86,7 @@ export function AutoManageControls({
     [filesystems],
   );
   const regionOptions = useMemo(() => {
-    const avail = new Set(selectedType?.regions_with_capacity ?? []);
+    const avail = new Set(launchRegions(selectedType));
     return regions
       .map((r) => ({
         ...r,
@@ -113,7 +114,7 @@ export function AutoManageControls({
 
   // Keep region valid for the GPU (prefer one that already has a filesystem).
   useEffect(() => {
-    const avail = selectedType?.regions_with_capacity ?? [];
+    const avail = launchRegions(selectedType);
     if (avail.length === 0) return;
     if (!avail.includes(value.region)) {
       set({ region: avail.find((r) => fsRegions.has(r)) ?? avail[0] });
@@ -130,7 +131,7 @@ export function AutoManageControls({
   const field =
     "w-full min-w-0 max-w-full rounded border border-zinc-300 bg-white px-2 py-1 text-xs";
   const outOfCapacity =
-    !!selectedType && selectedType.regions_with_capacity.length === 0;
+    !!selectedType && launchRegions(selectedType).length === 0;
   const noFs = value.region !== "" && fsInRegion.length === 0;
 
   return (
