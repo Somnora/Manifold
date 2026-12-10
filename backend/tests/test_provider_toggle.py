@@ -280,7 +280,7 @@ def test_a_gcp_watch_reads_the_gcp_catalog_and_claims_no_capacity(
     This test used to assert that the GCP watch turned 'available' on its
     first poll. That was the defect, pinned as a success: GCP's catalog
     lists the zones a type is SOLD in, so the "match" was a capacity
-    reading nobody had made. The watch now stays 'watching' and the
+    reading nobody had made. The watch now becomes 'unanswerable' and the
     checker says, once, that this cloud's catalog cannot answer it. That
     audit row is also the proof the GCP catalog was the one read: Lambda's
     has no g2-standard-4, and a type a catalog does not list is silence,
@@ -307,7 +307,7 @@ def test_a_gcp_watch_reads_the_gcp_catalog_and_claims_no_capacity(
         assert "the gcp catalog" in audited()[0]["detail"]
         watch = next(w for w in client.get("/watches").json()["watches"]
                      if w["id"] == watch_id)
-        assert watch["status"] == "watching"
+        assert watch["status"] == "unanswerable"
 
 
 def test_autopilot_launch_names_its_cloud_and_a_flip_cannot_move_it(

@@ -297,6 +297,23 @@ CREATE TABLE IF NOT EXISTS registered_endpoints (
     PRIMARY KEY (instance_id, port)
 );
 
+-- A directory on an instance's SCRATCH disk that a template declared a
+-- re-downloadable cache, written when a task is dispatched there with no
+-- filesystem (storage_mode 'ephemeral_cache'). The termination rescue reads
+-- it to tell a model cache from data it must save.
+-- Keyed by the INSTANCE on purpose, not read off the task's row: job
+-- history is the user's to clear, and when the declaration lived only on
+-- the task, clearing a stopped server's row made its box unreapable (the
+-- weights counted as unsaved data again, with no filesystem to save them
+-- to). The directory lives as long as the box does, so its row does too.
+CREATE TABLE IF NOT EXISTS scratch_caches (
+    instance_id  TEXT NOT NULL,
+    path         TEXT NOT NULL,     -- absolute, under /workspace/ephemeral/cache/
+    task_id      TEXT NOT NULL,     -- the first task that declared it
+    declared_at  TEXT NOT NULL,
+    PRIMARY KEY (instance_id, path)
+);
+
 -- Phase 100: research-key ANNOTATION only. The key VALUES live in
 -- research-keys.env in the data dir and are never written to SQLite, a
 -- log, or an audit row (see research_keys.py for the two-files/two-blast-
@@ -361,7 +378,7 @@ CREATE TABLE IF NOT EXISTS watches (
     region          TEXT NOT NULL,
     filesystem      TEXT,               -- needed only for auto-launch
     auto_launch     INTEGER NOT NULL DEFAULT 0,
-    status          TEXT NOT NULL,      -- watching|available|launched|cancelled
+    status          TEXT NOT NULL,      -- watching|available|launched|cancelled|unanswerable
     last_checked    TEXT,
     triggered_at    TEXT                -- when capacity was first seen
 );
@@ -1116,6 +1133,39 @@ class Database:
         like a served model."""
         cur = self._execute(
             "DELETE FROM registered_endpoints WHERE instance_id = ?",
+            (instance_id,),
+        )
+        return cur.rowcount
+
+    # -- declared scratch caches -------------------------------------------
+
+    def declare_scratch_cache(self, instance_id: str, path: str,
+                              task_id: str) -> None:
+        """Record that `path` on this instance's scratch disk is a cache a
+        template declared re-downloadable. The first declaration is kept:
+        a second server using the same directory changes nothing."""
+        self._execute(
+            """INSERT OR IGNORE INTO scratch_caches
+                   (instance_id, path, task_id, declared_at)
+               VALUES (?, ?, ?, ?)""",
+            (instance_id, path, task_id, utcnow()),
+        )
+
+    def scratch_caches(self, instance_id: str) -> list[str]:
+        """The declared cache directories on one instance, oldest first."""
+        rows = self._execute(
+            """SELECT path FROM scratch_caches
+                WHERE instance_id = ? ORDER BY declared_at, path""",
+            (instance_id,),
+        ).fetchall()
+        return [r["path"] for r in rows]
+
+    def forget_scratch_caches(self, instance_id: str) -> int:
+        """A terminated box's declarations die with it. An instance id can
+        come back (a GCP instance is known by its name), and a declaration
+        left over from the old box would exempt files on the new one."""
+        cur = self._execute(
+            "DELETE FROM scratch_caches WHERE instance_id = ?",
             (instance_id,),
         )
         return cur.rowcount

@@ -1985,6 +1985,9 @@ class Orchestrator:
         # gone instance that still looks like a served model is exactly the
         # kind of stale fact this codebase exists to not have.
         self.db.delete_endpoints_for_instance(instance_id)
+        # So do its declared scratch caches. They described a disk that no
+        # longer exists, and an instance id can come back (GCP names).
+        self.db.forget_scratch_caches(instance_id)
         remove_ssh_config_block(instance_id)
         # The box is gone: forget its blocked-notification state so a future
         # instance id collision (or a re-adopted box) can ping again.
@@ -2495,6 +2498,7 @@ class Orchestrator:
                     "terminated outside Manifold (vanished from the "
                     "provider's list)")
                 self.db.delete_endpoints_for_instance(instance_id)
+                self.db.forget_scratch_caches(instance_id)
                 self.db.record_audit(
                     "backend", "external_termination_detected",
                     f"launch {launch['id']}: instance {instance_id} is no "

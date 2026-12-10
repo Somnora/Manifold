@@ -307,7 +307,11 @@ def test_with_no_declared_cache_every_flagged_file_is_data():
 
 def scratch_server_rig(tmp_path, db, templates, flagged):
     """A box launched WITHOUT a filesystem that ran vllm-serve in
-    ephemeral_cache mode, whose sidecar flags `flagged`."""
+    ephemeral_cache mode, whose sidecar flags `flagged`.
+
+    Left the way a dispatch leaves it: the task's row, and the cache
+    declaration recorded against the instance. (The dispatch itself is
+    exercised by the tests below that call dispatch_and_exit.)"""
     rig = Rig(tmp_path, db, templates,
               sidecar=MockSidecarClient(unpersisted=list(flagged)))
     rig.launch("i-serve", filesystem=None)
@@ -316,22 +320,164 @@ def scratch_server_rig(tmp_path, db, templates, flagged):
                                 parameters={"model_id": "org/m"})
     rig.queue.mark_running(task_id, "i-serve")
     rig.db.set_task_storage_mode(task_id, "ephemeral_cache")
+    rig.dispatcher._declare_scratch_caches(
+        task_id, templates["vllm-serve"], "i-serve")
     return rig
 
 
-def test_the_dispatcher_names_only_caches_that_really_landed_on_scratch(
-        tmp_path, db, templates):
-    rig = scratch_server_rig(tmp_path, db, templates, [])
-    assert rig.dispatcher.declared_cache_dirs("i-serve") == [
-        "/workspace/ephemeral/cache/huggingface"]
+async def dispatch_and_exit(rig, monkeypatch, instance_id, *, exit_code=0,
+                            template="vllm-serve", parameters=None):
+    """Really dispatch one task to a connected box (pick, then _run_task),
+    with no image check, and a container that exits at once with
+    `exit_code`. Returns the task id."""
+    async def no_preflight(template):
+        return None
+    monkeypatch.setattr(rig.dispatcher, "_image_preflight", no_preflight)
+
+    async def exited(conn, command, task_id):
+        return exit_code, "", ""
+    monkeypatch.setattr(rig.dispatcher, "_stream_run", exited)
+    rig.dispatcher._gpu_ready.add(instance_id)
+    task_id = rig.queue.enqueue(
+        template=template,
+        parameters=parameters or {"model_id": "org/m"},
+        target_instance_id=instance_id)
+    task = next(t for t, _, _ in rig.dispatcher._pick_dispatchable()
+                if t["id"] == task_id)
+    await rig.dispatcher._run_task(task, instance_id,
+                                   rig.orch.connections[instance_id])
+    return task_id
+
+
+async def test_the_dispatcher_names_only_caches_that_really_landed_on_scratch(
+        rig, monkeypatch):
+    hf_cache = "/workspace/ephemeral/cache/huggingface"
+    rig.launch("i-scratch", filesystem=None)
+    rig.connect("i-scratch")
+    task_id = await dispatch_and_exit(rig, monkeypatch, "i-scratch")
+    assert rig.queue.get(task_id)["storage_mode"] == "ephemeral_cache"
+    assert rig.dispatcher.declared_cache_dirs("i-scratch") == [hf_cache]
+    # A second server on the same box declares the same directory once.
+    await dispatch_and_exit(rig, monkeypatch, "i-scratch")
+    assert rig.dispatcher.declared_cache_dirs("i-scratch") == [hf_cache]
+
     # Same template on a box WITH a filesystem: its cache is on the
     # filesystem, so nothing on that box's scratch is a declared cache.
-    other = rig.queue.enqueue(template="vllm-serve",
-                              parameters={"model_id": "org/m"})
-    rig.queue.mark_running(other, "i-persistent")
-    rig.db.set_task_storage_mode(other, "persistent")
+    rig.launch("i-persistent", filesystem="manifold-data")
+    rig.connect("i-persistent")
+    other = await dispatch_and_exit(rig, monkeypatch, "i-persistent")
+    assert rig.queue.get(other)["storage_mode"] == "persistent"
     assert rig.dispatcher.declared_cache_dirs("i-persistent") == []
     assert rig.dispatcher.declared_cache_dirs("i-unknown") == []
+
+
+@pytest.mark.parametrize("template, parameters, cache_dir", [
+    ("vllm-serve", {"model_id": "org/m"},
+     "/workspace/ephemeral/cache/huggingface"),
+    ("llamacpp-serve", {"model": "bartowski/Qwen_Qwen3-8B-GGUF:Q4_K_M"},
+     "/workspace/ephemeral/cache/llama.cpp"),
+])
+async def test_a_dispatch_to_an_adopted_box_declares_its_cache(
+        rig, monkeypatch, template, parameters, cache_dir):
+    """An adopted box has no launch row, so nothing but the dispatch can
+    say what was put on its scratch disk."""
+    rig.connect("i-adopted")
+    await dispatch_and_exit(rig, monkeypatch, "i-adopted",
+                            template=template, parameters=parameters)
+    assert rig.dispatcher.declared_cache_dirs("i-adopted") == [cache_dir]
+
+
+@pytest.mark.parametrize("clear", ["clear finished", "remove the job"])
+async def test_clearing_job_history_does_not_make_a_scratch_box_unreapable(
+        tmp_path, db, templates, monkeypatch, clear):
+    """The cache declaration used to be read off the serve task's row, and
+    that row is the user's to delete. "Stop the server, clear finished
+    jobs, walk away" removed the only record: the weights counted as
+    unsaved data again and the idle sweep was refused forever, on a box
+    with no filesystem to save them to. The declaration now belongs to
+    the instance."""
+    rig = Rig(tmp_path, db, templates,
+              sidecar=MockSidecarClient(unpersisted=[HF_WEIGHTS]))
+    rig.launch("i-serve", filesystem=None)
+    rig.connect("i-serve")
+    # A real dispatch, then the server is stopped (docker kill: 137).
+    task_id = await dispatch_and_exit(rig, monkeypatch, "i-serve",
+                                      exit_code=137)
+    assert rig.queue.get(task_id)["status"] == "failed"
+
+    if clear == "clear finished":       # Jobs page: DELETE /tasks/finished
+        assert rig.queue.clear_finished() == 1
+    else:                               # Jobs page: DELETE /tasks/{id}
+        rig.queue.delete(task_id)
+    assert rig.queue.list() == []
+
+    result = await rig.orch.terminate("i-serve", force=False,
+                                      reason="idle: test")
+
+    assert result["terminated"] is True
+    assert result["rescue"]["unsaved"] == []
+    assert result["rescue"]["cache_not_saved"] == [HF_WEIGHTS]
+
+
+async def test_cleared_history_still_protects_a_real_output(
+        tmp_path, db, templates, monkeypatch):
+    """The other direction of the same change: what outlives the task row
+    is the declared directory and nothing wider."""
+    rig = Rig(tmp_path, db, templates,
+              sidecar=MockSidecarClient(
+                  unpersisted=[HF_WEIGHTS, REAL_OUTPUT]))
+    rig.launch("i-serve", filesystem=None)
+    rig.connect("i-serve")
+    await dispatch_and_exit(rig, monkeypatch, "i-serve", exit_code=137)
+    assert rig.queue.clear_finished() == 1
+
+    with pytest.raises(TerminationBlocked) as blocked:
+        await rig.orch.terminate("i-serve", force=False, reason="idle: test")
+
+    assert blocked.value.files == [REAL_OUTPUT]
+
+
+async def test_a_readopted_scratch_server_restates_its_cache_declaration(
+        rig, no_sleep):
+    """A server that was already running when the declaration moved off
+    the task row has none recorded. Re-adoption writes it, so that box
+    does not become the one that can never be reaped."""
+    task_id = rig.queue.enqueue(template="vllm-serve",
+                                parameters={"model_id": "org/m"})
+    rig.queue.mark_running(task_id, "i-old")
+    rig.db.set_task_storage_mode(task_id, "ephemeral_cache")
+    rig.connect("i-old", [(0, "0\n", "")])
+    assert rig.dispatcher.declared_cache_dirs("i-old") == []
+
+    await rig.dispatcher._readopt_running_tasks()
+
+    assert rig.dispatcher.declared_cache_dirs("i-old") == [
+        "/workspace/ephemeral/cache/huggingface"]
+
+
+async def test_a_terminated_box_takes_its_cache_declarations_with_it(
+        tmp_path, db, templates):
+    """An instance id can come back (a GCP instance is known by its name).
+    A declaration left over from the old box would exempt files on the
+    new one, which never declared anything."""
+    rig = scratch_server_rig(tmp_path, db, templates, [HF_WEIGHTS])
+    assert db.scratch_caches("i-serve") != []
+
+    await rig.orch.terminate("i-serve", force=False, reason="idle: test")
+
+    assert db.scratch_caches("i-serve") == []
+
+
+async def test_a_box_terminated_outside_manifold_loses_its_declarations_too(
+        tmp_path, db, templates):
+    rig = scratch_server_rig(tmp_path, db, templates, [HF_WEIGHTS])
+    # Terminated from the provider's console: its cloud stops listing it.
+    del rig.client.instances["i-serve"]
+
+    await rig.orch.instances_with_state()
+
+    assert db.find_launch_by_instance("i-serve")["status"] == "terminated"
+    assert db.scratch_caches("i-serve") == []
 
 
 async def test_a_scratch_serving_box_is_terminated_despite_its_model_cache(
@@ -564,7 +710,9 @@ def test_a_gcp_watch_does_not_report_capacity_nobody_observed(
         time.sleep(0.3)                        # several more polls
         watch = next(w for w in client.get("/watches").json()["watches"]
                      if w["id"] == watch_id)
-        assert watch["status"] == "watching"
+        # Not 'available' (nobody saw capacity) and not 'watching' either:
+        # a watch that can never fire must not read as a live one.
+        assert watch["status"] == "unanswerable"
         assert watch["triggered_at"] is None
         assert watch["last_checked"] is None   # nothing was checked
         assert "capacity_available" not in actions()
@@ -575,6 +723,121 @@ def test_a_gcp_watch_does_not_report_capacity_nobody_observed(
                   client.get("/notifications").json()["notifications"]]
         assert titles.count("Watch cannot see gcp capacity") == 1
         assert not any("available in" in t for t in titles)
+        # The owner can still clear it away like any other watch.
+        cancelled = client.delete(f"/watches/{watch_id}").json()["watch"]
+        assert cancelled["status"] == "cancelled"
+
+
+def test_an_unanswerable_watch_says_so_with_notifications_switched_off(
+        tmp_path, mock_storage, mock_sidecar):
+    """The notification is only an announcement, and the user can switch
+    it off. The watch's own row has to carry the answer: with the toggle
+    off it used to read 'watching' on every GET /watches, forever, with
+    nothing anywhere a client could see saying it would never fire."""
+    from tests.test_provider_toggle import use_mock_gcp
+    from tests.test_watches import make_watch_app, wait_until
+
+    app = make_watch_app(tmp_path, MockLambdaClient(), mock_storage,
+                         mock_sidecar, auto_launch_enabled=False)
+    with TestClient(app) as client:
+        use_mock_gcp(client)
+        resp = client.put("/preferences", json={
+            "notifications": {"capacity_available": False}})
+        assert resp.status_code == 200, resp.text
+        watch_id = client.post("/watches", json={
+            "instance_type": "g2-standard-4", "region": "us-central1-a",
+            "provider": "gcp"}).json()["watch"]["id"]
+
+        def status():
+            return next(w for w in client.get("/watches").json()["watches"]
+                        if w["id"] == watch_id)["status"]
+        wait_until(lambda: status() == "unanswerable",
+                   message="the watch to leave 'watching'")
+        assert client.get("/notifications").json()["notifications"] == []
+        # A Lambda watch for a region with no capacity is a real, live
+        # watch and stays one.
+        lambda_id = client.post("/watches", json={
+            "instance_type": "gpu_1x_a10", "region": "nowhere-1",
+            "provider": "lambda"}).json()["watch"]["id"]
+        wait_until(lambda: next(
+            w for w in client.get("/watches").json()["watches"]
+            if w["id"] == lambda_id)["last_checked"] is not None,
+            message="the lambda watch to be checked")
+        assert next(w for w in client.get("/watches").json()["watches"]
+                    if w["id"] == lambda_id)["status"] == "watching"
+
+
+def test_a_gcp_launch_that_finds_no_capacity_fails_with_a_true_reason(client):
+    """regions_with_capacity is None for GCP, and the last step of a launch
+    that ran out of attempts reads it to suggest another region. Only the
+    None branch in _capacity_hint stands between that and a TypeError in
+    the launch pipeline. The failure must also not claim to know where the
+    type is, or is not, in stock."""
+    from app.providers.base import ProviderCapacityError
+    from tests.conftest import wait_for_launch_status
+    from tests.test_provider_toggle import GCP_TARGET, use_mock_gcp
+
+    gcp = use_mock_gcp(client)
+
+    async def sold_out(*args, **kwargs):
+        raise ProviderCapacityError("us-central1 has no L4 right now")
+    gcp.launch_instance = sold_out
+
+    resp = client.post("/instances", json={**GCP_TARGET, "provider": "gcp"})
+    assert resp.status_code == 202, resp.text
+    launch = wait_for_launch_status(client, resp.json()["launch"]["id"])
+
+    assert launch["status"] == "failed"
+    error = launch["error"]
+    assert "No capacity after 5 attempts across g2-standard-4" in error
+    assert "Try again later" in error
+    assert "Available right now" not in error
+    assert "have capacity in any region" not in error
+    assert gcp.instances == {}
+
+
+def test_autopilot_is_not_told_gcp_has_capacity_nobody_checked(
+        tmp_path, mock_client, mock_storage, mock_sidecar):
+    """truthfulness#5, the Autopilot half: GCP's offered zones went to the
+    brain as "regions_with_capacity". They now go out under their own
+    name with capacity "unknown"; Lambda's reading is unchanged."""
+    from app.config import Guardrails
+    from tests.test_autopilot import (
+        ScriptedBrain, build_app, make_brain_instance, wait_run)
+    from tests.test_provider_toggle import use_mock_gcp
+
+    brain = ScriptedBrain([
+        '{"action": "list_instance_types", "args": {"provider": "gcp"}}',
+        '{"action": "list_instance_types", "args": {"provider": "lambda"}}',
+        '{"action": "done", "args": {"summary": "Looked at both clouds."}}',
+    ])
+    app = build_app(
+        tmp_path, mock_client, mock_storage, mock_sidecar, brain,
+        guardrails=Guardrails(max_concurrent_instances=2,
+                              max_hourly_spend_usd=4.00))
+    with TestClient(app) as client:
+        brain_id = make_brain_instance(client)
+        use_mock_gcp(client)
+        run_id = client.post("/autopilot/runs", json={
+            "goal": "Compare the two clouds.",
+            "brain_instance_id": brain_id,
+            "approve_actions": [],
+        }).json()["run"]["id"]
+        run = wait_run(client, run_id)
+        assert run["status"] == "succeeded", run
+        steps = client.get(f"/autopilot/runs/{run_id}").json()["steps"]
+        gcp_seen, lambda_seen = [
+            st["result"] for st in steps
+            if st["action"] == "list_instance_types"]
+
+        l4 = gcp_seen["instance_types"]["g2-standard-4"]
+        assert "regions_with_capacity" not in l4
+        assert l4["capacity"] == "unknown"
+        assert "us-central1-a" in l4["regions_offered"]
+
+        a10 = lambda_seen["instance_types"]["gpu_1x_a10"]
+        assert "us-east-1" in a10["regions_with_capacity"]
+        assert "capacity" not in a10 and "regions_offered" not in a10
 
 
 # =============================================================================

@@ -736,9 +736,6 @@ class Dispatcher:
         self._capacity_types: dict[str, dict | None] = {}
         self._capacity_checked_at: dict[str, float] = {}
         self._capacity_denied: set[tuple[str, str, str]] = set()
-        # Watches on a cloud whose catalog does not report capacity, already
-        # audited as unanswerable by this process (see _check_watches).
-        self._unanswerable_watches: set[str] = set()
         # Model-readiness cache: task_id -> {ready, error, checked_at}. A
         # served model's task goes 'running' the instant its container is
         # launched, but vLLM needs minutes to pull the image, download
@@ -815,34 +812,39 @@ class Dispatcher:
         """Directories on this instance's SCRATCH disk that a template
         declared a re-downloadable cache, for the termination rescue.
 
-        Only what was actually put there: a task recorded on this instance
-        in storage_mode 'ephemeral_cache' (it ran with no filesystem), and
-        of its mounts only those marked fallback_ephemeral, which the
-        template loader allows on {persistent}/cache/... and nowhere else.
-        A serve template's HuggingFace cache is the case this exists for.
+        Read from the scratch_caches table, which _declare_scratch_caches
+        writes when a task is dispatched. It used to be worked out here
+        from the task rows on the instance, and those are the user's to
+        delete: "stop the server, clear finished jobs, walk away" removed
+        the only record, the weights counted as unsaved data again, and
+        the idle sweep was refused forever on a box with no filesystem to
+        save them to. The declaration now belongs to the instance and
+        lasts as long as it does.
 
-        Read from the task's own template (its frozen run-capsule spec when
-        it has one), so it describes what ran. A mount whose path takes a
-        {{parameter}} is left out: it is not resolved here, and an
-        unresolved guess must never widen what a termination may delete.
         The rescue treats everything outside these directories exactly as
         before.
         """
-        dirs: list[str] = []
-        for task in self.queue.list():
-            if (task.get("instance_id") != instance_id
-                    or task.get("storage_mode") != "ephemeral_cache"):
+        return self.db.scratch_caches(instance_id)
+
+    def _declare_scratch_caches(self, task_id: str, template: JobTemplate,
+                                instance_id: str) -> None:
+        """Record the cache directories a task in storage_mode
+        'ephemeral_cache' puts on this instance's scratch disk.
+
+        Only what the template itself declared: its mounts marked
+        fallback_ephemeral, which the template loader allows on
+        {persistent}/cache/... and nowhere else. A serve template's
+        HuggingFace cache is the case this exists for. A mount whose path
+        takes a {{parameter}} is left out: it is not resolved here, and an
+        unresolved guess must never widen what a termination may delete.
+        """
+        for volume in template.volumes:
+            if not volume.fallback_ephemeral or "{{" in volume.host:
                 continue
-            template = self._template_for_task(task)
-            if template is None:
-                continue
-            for volume in template.volumes:
-                if not volume.fallback_ephemeral or "{{" in volume.host:
-                    continue
-                path = volume.host.replace(PERSISTENT_TOKEN, EPHEMERAL_ROOT)
-                if path not in dirs:
-                    dirs.append(path)
-        return dirs
+            self.db.declare_scratch_cache(
+                instance_id,
+                volume.host.replace(PERSISTENT_TOKEN, EPHEMERAL_ROOT),
+                task_id)
 
     async def _probe_detached(self, instance_id: str, conn) -> None:
         """One SSH round trip that settles finished detached commands and
@@ -2054,6 +2056,15 @@ class Dispatcher:
                 # one) back in the subagent registry now, not a sweep later.
                 resynced = True
                 self.sync_subagent_endpoints()
+                if template and task.get("storage_mode") == "ephemeral_cache":
+                    # Restate what the dispatch recorded (a second write
+                    # changes nothing). It covers a server that was already
+                    # running when the declaration moved off the task row
+                    # and onto the instance: without this its box would
+                    # have none. Done here, once the box has answered, so
+                    # nothing is declared for an instance that is gone.
+                    self._declare_scratch_caches(task_id, template,
+                                                 instance_id)
             try:
                 # -s: the exit file must exist AND be non-empty. The wrapper's
                 # `echo $? > file` creates-then-writes, so a bare `cat` racing
@@ -2210,6 +2221,11 @@ class Dispatcher:
 
         self.queue.mark_running(task_id, instance_id)
         self.db.set_task_storage_mode(task_id, storage_mode)
+        if storage_mode == "ephemeral_cache":
+            # Recorded against the INSTANCE, before the container can
+            # download anything: the rescue must still know this directory
+            # is a cache after this task's row is cleared from history.
+            self._declare_scratch_caches(task_id, template, instance_id)
         # A server task (vllm-serve/sglang-serve) now publishes its model on
         # the instance; advertise it in the subagent registry so
         # /subagents/models and the swarm status reflect it. Register WITH this
@@ -3795,25 +3811,24 @@ class Dispatcher:
             except Exception:
                 logger.exception("watch loop iteration failed")
 
-    def _note_unanswerable_watch(self, watch: dict, provider: str) -> None:
-        """Say, once, that a watch cannot be answered from its cloud's
-        catalog, instead of letting it either fire on nothing or wait in
-        silence.
+    def _mark_watch_unanswerable(self, watch: dict, provider: str) -> None:
+        """Move a watch its cloud's catalog cannot answer out of
+        'watching' and into its own state, 'unanswerable', and say why.
 
         A watch used to match as soon as its region appeared in the
         catalog's list. On a cloud that lists where a type is sold (GCP),
         that is every poll: the watch reported "available" at once, wrote a
         capacity_available audit row for a reading nobody had made, and
-        with auto-launch on it spent on that and stopped watching. The
-        watch stays 'watching' because that is still its state; what
-        changes is that the owner is told it has nothing to see.
+        with auto-launch on it spent on that and stopped watching.
 
-        One audit row per backend process and one notification ever
-        (notify_once is keyed in the database).
+        Leaving it 'watching' was the opposite untruth: a row that read as
+        a live watch on every GET /watches while the checker had already
+        decided it could never fire. "We cannot tell" is a state of its
+        own. The row is the record; the audit row and the notification
+        (which the user may have switched off) only announce it. The
+        checker reads 'watching' rows only, so this runs once per watch.
         """
-        if watch["id"] in self._unanswerable_watches:
-            return
-        self._unanswerable_watches.add(watch["id"])
+        self.db.update_watch(watch["id"], status="unanswerable")
         what = f"{watch['instance_type']} in {watch['region']}"
         self.db.record_audit(
             "backend", "capacity_watch_unanswerable",
@@ -3821,6 +3836,8 @@ class Dispatcher:
             f"{watch['instance_type']} is sold, not whether "
             f"{watch['region']} has capacity; the watch will not fire")
         if self.notifier is not None:
+            # Sent under capacity_available because that is the capacity
+            # watches' own toggle (the "Job parked" notice shares it too).
             self.notifier.notify_once(
                 "capacity_available",
                 f"Watch cannot see {provider} capacity",
@@ -3862,8 +3879,9 @@ class Dispatcher:
                 # This cloud's catalog lists where the type is SOLD, not
                 # where it is in stock. There is no reading to match, so
                 # the watch neither fires nor launches, and last_checked
-                # stays unset: nothing was checked.
-                self._note_unanswerable_watch(watch, provider)
+                # stays unset: nothing was checked. It also stops reading
+                # as a live watch: its status becomes 'unanswerable'.
+                self._mark_watch_unanswerable(watch, provider)
                 continue
             self.db.update_watch(watch["id"], last_checked=now)
             if not has_capacity:
