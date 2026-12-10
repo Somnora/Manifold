@@ -104,6 +104,57 @@ def plan_local_transfer(files: list[dict], *, scope: str,
     return plan
 
 
+# The only place on scratch a template may declare a re-downloadable cache.
+# Mirrors templates.CACHE_PREFIX ("{persistent}/cache/"), which is the only
+# mount the loader lets fall back to scratch.
+CACHE_ROOT = EPHEMERAL_ROOT + "/cache"
+
+
+def split_declared_cache(files: list[dict], cache_dirs: list[str]
+                         ) -> tuple[list[dict], list[dict]]:
+    """(files to rescue, files inside a declared cache).
+
+    `cache_dirs` are absolute directories on the instance that a template
+    DECLARED a re-downloadable cache and that landed on scratch because the
+    box has no filesystem (a serve template's HuggingFace cache: the mount
+    marked fallback_ephemeral). The sidecar flags the weights in there as
+    valuable, which they are not: a cache is the one thing on scratch that
+    is rebuilt by running the job again. Counting them as unsaved made
+    every scratch serving box unreapable - nothing could save 40 GB of
+    weights with no filesystem to sync to, so the idle sweep was refused
+    forever and the GPU billed until a human noticed.
+
+    Deliberately narrow, because the other side of this split is deleted
+    with the instance:
+    - only a directory strictly inside /workspace/ephemeral/cache counts.
+      Anything else passed in is ignored, so a wrong caller cannot widen
+      the exemption to outputs/ or to scratch as a whole;
+    - a file is matched by its own confined path, on whole path
+      components (cache/hf-old is not inside cache/hf);
+    - a path that does not confine under scratch is never a cache file.
+    Everything not provably inside a declared cache stays in the rescue.
+    """
+    roots = []
+    for d in cache_dirs:
+        root = posixpath.normpath(str(d))
+        if root.startswith(CACHE_ROOT + "/"):
+            roots.append(root)
+    if not roots:
+        return list(files), []
+    keep, cache = [], []
+    for f in files:
+        try:
+            path = remote_path(str(f.get("path", "")))
+        except ValueError:
+            keep.append(f)
+            continue
+        if any(path.startswith(root + "/") for root in roots):
+            cache.append(f)
+        else:
+            keep.append(f)
+    return keep, cache
+
+
 def remote_path(rel_path: str) -> str:
     """Absolute path on the instance for a sidecar-reported file.
 
@@ -145,4 +196,10 @@ def summarize(report: dict) -> str:
         parts.append(f"downloaded {saved} file(s), {got / GIB:.2f} GiB")
     if left:
         parts.append(f"{left} file(s) could NOT be saved")
+    cache = len(report.get("cache_not_saved", []))
+    if cache and not synced:
+        # Said every time, so the record never reads as "nothing was
+        # there": files were there, and they were left on purpose.
+        parts.append(f"{cache} model-cache file(s) left behind "
+                     f"(re-downloadable, declared a cache by their template)")
     return "; ".join(parts) or "nothing to rescue"

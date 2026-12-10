@@ -2058,6 +2058,11 @@ def create_app(
         db.register_endpoint(instance_id=instance_id, port=req.port,
                              model_id=req.model_id, note=req.note,
                              created_by=current_principal())
+        # Whatever answered on this port before is not necessarily what
+        # answers now (an upsert is "I restarted a server here"): the
+        # dispatcher forgets the old readiness and agent verdict, so the
+        # new server is probed instead of inheriting them.
+        dispatcher.endpoint_registration_changed(instance_id, req.port)
         # Into the subagent registry too (Phase 114): a registered endpoint
         # is a first-class served model everywhere, not only in /v1.
         dispatcher.sync_subagent_endpoints()
@@ -2078,6 +2083,7 @@ def create_app(
         if not db.delete_registered_endpoint(instance_id, port):
             raise HTTPException(
                 404, f"no registered endpoint on {instance_id}:{port}")
+        dispatcher.endpoint_registration_changed(instance_id, port)
         dispatcher.sync_subagent_endpoints()
         db.record_audit(
             current_principal(), "endpoint_deregistered",

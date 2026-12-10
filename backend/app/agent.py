@@ -145,7 +145,7 @@ Respond with EXACTLY ONE JSON object per turn, nothing else:
 {"thought": "<brief reasoning>", "action": "<name>", "args": {...}}
 
 Actions:
-- list_instance_types {"provider"?: str} -> the cloud it read ("provider") and its GPU types with $/hr and regions that have capacity; omit provider for the account default
+- list_instance_types {"provider"?: str} -> the cloud it read ("provider") and its GPU types with $/hr and regions_with_capacity (regions that have capacity right now). A cloud that does not report capacity gives regions_offered and capacity "unknown" instead: the type is sold there, and only a launch finds out if it is in stock. Omit provider for the account default
 - list_instances {} -> running instances with connection state
 - launch_gpu {"instance_type": str, "region": str, "filesystem": str, "provider"?: str} -> start a GPU (async; poll get_launch_status). Pass the "provider" list_instance_types reported, so the launch goes to the cloud whose catalog you chose from
 - get_launch_status {"launch_id": str} -> launching|retrying|booting|active|failed
@@ -565,11 +565,22 @@ class Autopilot:
             args.get("provider") or None)
         specs = await self.orchestrator.providers.get_provider(
             provider).list_instance_types()
+
+        def where(t) -> dict:
+            # Capacity is only stated for a cloud whose catalog reports it
+            # (Lambda). GCP's catalog lists the zones a type is SOLD in;
+            # handing those to the brain as "regions_with_capacity" told it
+            # a zone had stock that nobody had checked. Those go out under
+            # their own name, with capacity "unknown" beside them.
+            with_capacity = t.regions_with_capacity
+            if with_capacity is None:
+                return {"regions_offered": list(t.regions_available),
+                        "capacity": "unknown"}
+            return {"regions_with_capacity": with_capacity}
+
         return {"provider": provider, "instance_types": {
-            t.name: {
-                "usd_per_hour": t.price_cents_per_hour / 100,
-                "regions_with_capacity": t.regions_with_capacity,
-            }
+            t.name: {"usd_per_hour": t.price_cents_per_hour / 100,
+                     **where(t)}
             for t in sorted(specs, key=lambda t: t.name)
         }}
 

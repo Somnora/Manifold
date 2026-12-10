@@ -29,6 +29,7 @@ by model, by port) is the caller's call.
 from __future__ import annotations
 
 import logging
+import shlex
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
 
@@ -59,6 +60,11 @@ class ServingEndpoint:
     template: str | None      # None for a registered endpoint
     registered: bool
     since: str | None         # task started_at / registration created_at
+    # What the server was told to LOAD (a template task's model_id / model
+    # parameter). Differs from model_id - the name it ANSWERS TO - when the
+    # task set served_model_name or an alias. None for a registered
+    # endpoint: Manifold did not start it and does not know.
+    source_model: str | None = None
 
     @property
     def key(self) -> str:
@@ -116,10 +122,81 @@ def template_for_task(task: dict, templates: dict[str, JobTemplate],
     return templates.get(task.get("template", ""))
 
 
+SERVED_NAME_FLAG = "--served-model-name"
+
+
+def _served_name_in_extra_args(extra_args) -> str | None:
+    """The name a `--served-model-name` inside a task's extra_args gives
+    the server, or None when the flag is not there.
+
+    Tokenized with shlex, as the dispatcher's validator and the template
+    bootstraps do. The server takes the LAST occurrence of the flag and
+    answers to every name after it; the first of those is the one it
+    reports, so that is the one returned.
+    """
+    if not isinstance(extra_args, str) or SERVED_NAME_FLAG not in extra_args:
+        return None
+    try:
+        tokens = shlex.split(extra_args)
+    except ValueError:
+        return None      # unbalanced quote: refused at enqueue, never run
+    name = None
+    for i, token in enumerate(tokens):
+        if token == SERVED_NAME_FLAG:
+            following = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if following and not following.startswith("-"):
+                name = following
+        elif token.startswith(SERVED_NAME_FLAG + "="):
+            name = token.split("=", 1)[1] or name
+    return name
+
+
+def task_source_model(task: dict) -> str | None:
+    """What a server task was told to LOAD: its `model_id` parameter
+    (vllm-serve, sglang-serve) or its `model` parameter (llamacpp-serve).
+    None when the task names neither."""
+    params = task.get("parameters") or {}
+    for key in ("model_id", "model"):
+        value = params.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 def task_model_id(task: dict) -> str:
-    """How a served model is named: its model_id parameter, else the
-    template name (the convention /v1/models and chat have always used)."""
-    return (task.get("parameters") or {}).get("model_id") or task["template"]
+    """The name a served model ANSWERS TO, which is the only name a request
+    may carry upstream.
+
+    It used to be the model_id parameter, always. That is the name the
+    server LOADS, and the two differ as soon as a task sets
+    `served_model_name` (or `--served-model-name` in extra_args): vLLM then
+    answers only to the served name and returns 404 for the HuggingFace id,
+    so every route that forced "the registry's model_id" into a request -
+    chat, the OpenAI proxy, Autopilot, subagents - failed against a server
+    that was up. llama.cpp has no model_id parameter at all, so its
+    endpoints were all named "llamacpp-serve" and could not be found by the
+    model they serve.
+
+    In the order the servers themselves resolve it:
+      1. `--served-model-name` in extra_args (given last on the command
+         line, so it wins over the parameter);
+      2. the `served_model_name` parameter (vllm-serve, sglang-serve);
+      3. the `alias` parameter (llamacpp-serve's --alias);
+      4. what it loads (task_source_model): with no name set, vLLM and
+         SGLang answer to the model id or path, and llama.cpp accepts any
+         name, so the model reference is the one a caller will ask for;
+      5. the template name, for a server template that names no model.
+
+    The next phase reads the served ids from the server's own /v1/models;
+    until then this is derived from what the task asked the server to do.
+    """
+    params = task.get("parameters") or {}
+    for name in (_served_name_in_extra_args(params.get("extra_args")),
+                 params.get("served_model_name"),
+                 params.get("alias")):
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return task_source_model(task) or task["template"]
 
 
 def task_endpoint(task: dict, template: JobTemplate | None
@@ -181,7 +258,8 @@ def list_serving_endpoints(templates: dict[str, JobTemplate], db, *,
         served.append(ServingEndpoint(
             instance_id=iid, port=port, model_id=model_id,
             task_id=task["id"], template=task["template"],
-            registered=False, since=task.get("started_at")))
+            registered=False, since=task.get("started_at"),
+            source_model=task_source_model(task)))
     for row in db.list_registered_endpoints(instance_id):
         iid, port = row["instance_id"], int(row["port"])
         if not _connected(connections, iid):
@@ -203,54 +281,120 @@ def find_endpoint(templates: dict[str, JobTemplate], db, instance_id: str, *,
                   model_id: str | None = None, port: int | None = None,
                   connections=None) -> ServingEndpoint | None:
     """One endpoint on an instance: the one matching port / model_id when
-    given, else the first to come up."""
-    for ep in list_serving_endpoints(templates, db, connections=connections,
-                                     instance_id=instance_id):
-        if port is not None and ep.port != port:
-            continue
-        if model_id is not None and ep.model_id != model_id:
-            continue
-        return ep
+    given, else the first to come up.
+
+    model_id matches the name an endpoint answers to first, and failing
+    that the model it was loaded from. Someone who deployed
+    "Qwen/Qwen3-8B" under the served name "qwen" and asks about either is
+    asking about the same server, and "serving: false" would be untrue.
+    """
+    candidates = [
+        ep for ep in list_serving_endpoints(
+            templates, db, connections=connections, instance_id=instance_id)
+        if port is None or ep.port == port]
+    if model_id is None:
+        return candidates[0] if candidates else None
+    for ep in candidates:
+        if ep.model_id == model_id:
+            return ep
+    for ep in candidates:
+        if ep.source_model == model_id:
+            return ep
+    return None
+
+
+def _task_ports(task: dict, templates: dict[str, JobTemplate],
+                db) -> list[int]:
+    """The loopback ports a task publishes (or will publish), resolved from
+    its own parameters. Empty when it publishes nothing or its parameters
+    do not resolve - never a guessed port."""
+    template = template_for_task(task, templates, db)
+    if template is None or not template.ports:
+        return []
+    try:
+        return [host for host, _ in resolve_ports(
+            template, effective_parameters(
+                template, task.get("parameters") or {}))]
+    except ValueError:
+        return []
+
+
+def _bound_instance(task: dict, db) -> str | None:
+    """The one instance a QUEUED manual task can run on, or None when it
+    may land anywhere (or is auto-managed and gets a box of its own).
+
+    A task with target_instance_id runs there and nowhere else; a
+    launch-bound task (a deploy with auto_launch) runs on its launch's
+    instance, once the cloud has given the launch one.
+    """
+    if task.get("auto_manage"):
+        return None
+    if task.get("target_instance_id"):
+        return task["target_instance_id"]
+    launch_id = task.get("target_launch_id")
+    if launch_id:
+        launch = db.get_launch(launch_id)
+        return (launch or {}).get("lambda_instance_id") or None
     return None
 
 
 def occupied_ports(templates: dict[str, JobTemplate], db,
-                   instance_id: str) -> dict[int, str]:
-    """Loopback ports on an instance already taken by a running template
-    server or a registered endpoint -> who holds it (for the refusal)."""
+                   instance_id: str, *,
+                   include_queued: bool = True) -> dict[int, str]:
+    """Loopback ports on an instance that are spoken for -> who by, worded
+    to finish the sentence "port N is already ...".
+
+    Three holders: a running template server, a registered endpoint, and
+    (include_queued) a QUEUED task that is bound to this instance and will
+    bind the port the moment it starts. The third is what makes "pick a
+    free port" safe to ask twice in a row: with only running tasks counted,
+    two deploys to one box a moment apart were both handed 8080, both
+    accepted, and the second then sat queued behind a server that never
+    exits, with no error anywhere.
+
+    include_queued=False is for the dispatcher's own last check before
+    `docker run`. The task being dispatched is still 'queued' at that
+    point, and which of two queued tasks runs first was already decided by
+    the pick.
+    """
     taken: dict[int, str] = {}
     for task in db.running_tasks():
         if task.get("instance_id") != instance_id:
             continue
-        template = template_for_task(task, templates, db)
-        if template is None or not template.ports:
-            continue
-        try:
-            ports = resolve_ports(template, effective_parameters(
-                template, task.get("parameters") or {}))
-        except ValueError:
-            continue
-        for host, _ in ports:
-            taken.setdefault(host, f"task {task['id']} ({task['template']})")
+        for host in _task_ports(task, templates, db):
+            taken.setdefault(
+                host, f"in use by task {task['id']} ({task['template']})")
     for row in db.list_registered_endpoints(instance_id):
-        taken.setdefault(int(row["port"]),
-                         f"registered endpoint {row['model_id']!r}")
+        taken.setdefault(
+            int(row["port"]),
+            f"in use by registered endpoint {row['model_id']!r}")
+    if include_queued:
+        for task in db.queued_tasks():
+            if _bound_instance(task, db) != instance_id:
+                continue
+            for host in _task_ports(task, templates, db):
+                taken.setdefault(
+                    host, f"reserved by queued task {task['id']} "
+                          f"({task['template']}), which binds it when it "
+                          f"starts")
     return taken
 
 
 def port_collisions(template: JobTemplate, parameters: dict,
                     templates: dict[str, JobTemplate], db,
-                    instance_id: str) -> list[str]:
+                    instance_id: str, *,
+                    include_queued: bool = True) -> list[str]:
     """Human sentences, one per port this task would publish that is
-    already in use on `instance_id`. Empty = no collision (or nothing
-    published). Parameters must already be coerced."""
+    already spoken for on `instance_id` (see occupied_ports). Empty = no
+    collision (or nothing published). Parameters must already be coerced."""
     if not template.ports:
         return []
-    taken = occupied_ports(templates, db, instance_id)
+    taken = occupied_ports(templates, db, instance_id,
+                           include_queued=include_queued)
     problems = []
     for host, _ in resolve_ports(template, parameters):
         if host in taken:
             problems.append(
-                f"port {host} on {instance_id} is already in use by "
-                f"{taken[host]}; pick another `port`")
+                f"port {host} on {instance_id} is already {taken[host]}; "
+                f"pick another `port`")
     return problems

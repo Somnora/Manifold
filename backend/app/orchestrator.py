@@ -48,6 +48,7 @@ from .data_safety import (
     local_path,
     plan_local_transfer,
     remote_path,
+    split_declared_cache,
     summarize,
 )
 from .connections import (
@@ -517,6 +518,12 @@ class Orchestrator:
         # Injected post-construction by create_app (the Worklog is built
         # later there); None = no instance-lifetime entries, never an error.
         self.worklog = None
+        # declared_cache_dirs(instance_id) -> scratch directories a template
+        # declared a re-downloadable cache. Set by the Dispatcher, which
+        # knows what each task mounted where. None (a bare Orchestrator)
+        # means no directory is ever treated as a cache: the rescue then
+        # protects every flagged file, as it always did.
+        self.declared_cache_dirs: Callable[[str], list[str]] | None = None
         # connect_fn(host) returns the coroutine factory a ManagedConnection
         # uses to dial; tests and mock mode inject one, real mode uses asyncssh.
         self._connect_fn = connect_fn
@@ -547,6 +554,9 @@ class Orchestrator:
         # cost model reads as "trust the row" rather than "it all stopped".
         self._live_ids: set[str] | None = None
         self._listed_providers: set[str] | None = None
+        # Providers that could not be read AT ALL in that sweep (see
+        # _may_conclude for why they are not the same as "did not answer").
+        self._unavailable_providers: set[str] = set()
         # Blocked-termination notification dedupe (Phase 76b, F7).
         # instance id -> the unsaved file set we last pinged about. A blocked
         # termination is RETRIED forever by two loops (the idle loop every
@@ -2067,6 +2077,9 @@ class Orchestrator:
             "files_found": 0, "synced_to": None, "sync_error": "",
             "downloaded": [], "downloaded_bytes": 0, "skipped": [],
             "unsaved": [], "local_dir": None,
+            # Flagged files left on the box on purpose: they sit in a cache
+            # their template declared re-downloadable (see below).
+            "cache_not_saved": [],
         }
 
         sidecar = self.sidecar_for(instance_id)
@@ -2080,7 +2093,23 @@ class Orchestrator:
                                instance_id, exc)
                 return report                  # unreachable: proceed, as before
         report["files_found"] = len(files)
+        # A model cache that a serve template put on scratch (the box has
+        # no filesystem) is the one flagged thing that is NOT at risk: it
+        # is re-downloaded by starting the server again. Treating it as
+        # unsaveable data made every scratch serving box unreapable - there
+        # is no filesystem to sync to, so the idle sweep and the ceiling
+        # were refused forever and the GPU kept billing. Those files are
+        # set aside here, named in the report, and neither downloaded nor
+        # counted as unsaved. Everything else is rescued exactly as before:
+        # the split only recognizes directories a template declared a
+        # cache (data_safety.split_declared_cache).
+        files, cache_files = split_declared_cache(
+            files, self._declared_cache_dirs(instance_id))
+        report["cache_not_saved"] = cache_files
         if not files:
+            if cache_files:
+                self.db.record_audit("backend", "data_rescue",
+                                     f"{instance_id}: {summarize(report)}")
             return report
         report["attempted"] = True
 
@@ -2124,6 +2153,8 @@ class Orchestrator:
         #    it down to this machine.
         if report["synced_to"]:
             report["unsaved"] = []
+            # The rsync took the whole scratch dir, caches included.
+            report["cache_not_saved"] = []
         else:
             saved = {d["path"] for d in report["downloaded"]}
             report["unsaved"] = [f for f in files if f["path"] not in saved]
@@ -2139,6 +2170,23 @@ class Orchestrator:
                 ref=instance_id,
             )
         return report
+
+    def _declared_cache_dirs(self, instance_id: str) -> list[str]:
+        """The declared cache directories for this instance, or none.
+
+        Never raises, like the rescue it serves. If the answer cannot be
+        had, nothing is treated as a cache: the safe direction, because the
+        cost is a termination that stops and asks, not a deleted file.
+        """
+        if self.declared_cache_dirs is None:
+            return []
+        try:
+            return list(self.declared_cache_dirs(instance_id))
+        except Exception:   # noqa: BLE001 - see docstring
+            logger.exception("could not read declared cache dirs for %s; "
+                             "treating every flagged file as data",
+                             instance_id)
+            return []
 
     async def _download_to_local(self, instance_id: str, rel_path: str,
                                  local_dir: str) -> int:
@@ -2262,6 +2310,7 @@ class Orchestrator:
         live = {i.id: i for i in listed if i.status not in gone_statuses}
         live_ids = set(live)
         self._live_ids, self._listed_providers = live_ids, listed_providers
+        self._unavailable_providers = unavailable_providers
 
         # Evidence first: stamp every live instance's launch row. When one of
         # them later stops unobserved, last_seen_at is the only honest LOWER
@@ -2353,6 +2402,23 @@ class Orchestrator:
         return (None if self._live_ids is None else set(self._live_ids),
                 None if self._listed_providers is None
                 else set(self._listed_providers))
+
+    def instance_known_gone(self, instance_id: str) -> bool:
+        """Did the last cloud sweep SEE that this instance is not running?
+
+        True only on evidence: a sweep has run, the id was not in it, and
+        the sweep was entitled to conclude that (the same _may_conclude
+        rule the connection reaper uses - for an adopted box with no
+        launch row, every provider must have answered or be unreadable).
+        False for "no sweep yet" and for "a provider did not answer": both
+        mean we cannot tell, and a caller waiting on the instance keeps
+        waiting instead of writing off work that may still be running.
+        """
+        if self._live_ids is None or instance_id in self._live_ids:
+            return False
+        return self._may_conclude(
+            self.db.find_launch_by_instance(instance_id),
+            self._listed_providers or set(), self._unavailable_providers)
 
     def _may_conclude(
         self, launch: dict | None, listed_providers: set[str],
@@ -2648,12 +2714,21 @@ class Orchestrator:
         except Exception:
             return ""
         elsewhere: list[str] = []
+        reported = False
         for name in plan.types_to_try:
             info = types.get(name)
-            regions = [r for r in (info.regions_with_capacity if info else [])
-                       if r != plan.region]
+            with_capacity = info.regions_with_capacity if info else []
+            if with_capacity is None:
+                # This cloud does not report capacity (GCP lists where a
+                # type is sold). There is nothing truthful to say about
+                # where it is in stock, in either direction.
+                continue
+            reported = True
+            regions = [r for r in with_capacity if r != plan.region]
             if regions:
                 elsewhere.append(f"{name} in {', '.join(sorted(regions))}")
+        if not reported:
+            return ""
         if not elsewhere:
             return ("None of those types have capacity in any region right "
                     "now; try again later.")

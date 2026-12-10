@@ -272,10 +272,20 @@ def test_capacity_watch_auto_launch_stays_on_lambda_after_a_flip(
         assert gcp.instances == {}
 
 
-def test_a_capacity_watch_can_watch_gcp(tmp_path, mock_storage,
-                                        mock_sidecar):
-    """Phase 114: watches read the Lambda catalog only; a GCP watch now
-    reads GCP's, and its matching notification is recorded the same way."""
+def test_a_gcp_watch_reads_the_gcp_catalog_and_claims_no_capacity(
+        tmp_path, mock_storage, mock_sidecar):
+    """Phase 114: a watch records its cloud and the checker reads THAT
+    cloud's catalog, not Lambda's.
+
+    This test used to assert that the GCP watch turned 'available' on its
+    first poll. That was the defect, pinned as a success: GCP's catalog
+    lists the zones a type is SOLD in, so the "match" was a capacity
+    reading nobody had made. The watch now stays 'watching' and the
+    checker says, once, that this cloud's catalog cannot answer it. That
+    audit row is also the proof the GCP catalog was the one read: Lambda's
+    has no g2-standard-4, and a type a catalog does not list is silence,
+    not this row. (tests/test_premerge_dispatcher.py covers the auto-launch
+    and notification side.)"""
     from tests.test_watches import make_watch_app, wait_until
     from app.lambda_api import MockLambdaClient
 
@@ -289,11 +299,15 @@ def test_a_capacity_watch_can_watch_gcp(tmp_path, mock_storage,
         assert r.status_code == 201, r.text
         watch_id = r.json()["watch"]["id"]
         assert r.json()["watch"]["provider"] == "gcp"
-        wait_until(
-            lambda: next(w for w in client.get("/watches").json()["watches"]
-                         if w["id"] == watch_id)["status"] == "available",
-            message="gcp watch match",
-        )
+
+        def audited():
+            return [e for e in client.get("/audit").json()["entries"]
+                    if e["action"] == "capacity_watch_unanswerable"]
+        wait_until(lambda: audited(), message="gcp watch read")
+        assert "the gcp catalog" in audited()[0]["detail"]
+        watch = next(w for w in client.get("/watches").json()["watches"]
+                     if w["id"] == watch_id)
+        assert watch["status"] == "watching"
 
 
 def test_autopilot_launch_names_its_cloud_and_a_flip_cannot_move_it(
