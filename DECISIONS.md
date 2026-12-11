@@ -11316,3 +11316,2315 @@ with a fourth inference rule.
 - Not checked against a cloud: GCE instance names are unique per zone,
   so two same-named machines in different zones would share one id in
   Manifold.
+
+## 2026-12-11 - Phase 118: cluster foundations (one admission, node status, teardown, one idle unit)
+
+The orchestrator, database and dispatcher groundwork for clusters of N
+machines. What this entry covers is built so it holds whatever the owner
+answers to the three open questions (how the network between the nodes
+is confined, whether WireGuard may edit cloud firewalls, and whether
+multi-node is on by default). Nothing here builds or depends on the
+mesh: no template, cloud-init, firewall, mesh bring-up or dispatcher
+network change. A cluster of more than one node is admitted, created
+and tracked, and waits in `mesh_state: pending` until the mesh stage
+exists. Until then its nodes are separate machines that cannot reach
+each other privately, and nothing says otherwise: the cluster stays
+`provisioning` with a `status_detail` that says it is waiting for the
+mesh, and the MCP tool's description says not to start distributed
+work across it.
+
+### One admission for the whole cluster, written in one transaction
+
+**Decided:** `request_launch` is now two steps with no await between
+them: `_admit_launch` (every validation, `policy.yaml`, `_guard_capacity`
+and the fallback types; it returns a `LaunchAdmission` and writes nothing
+but audit rows) and the synchronous `_commit_launch` (the row, the plan,
+the task). `request_launch` is `admit(added_count=1)` then commit, so its
+behaviour, its refusals and their order are unchanged:
+`validate_max_active` still runs after the guard, where it always ran,
+and the policy refusal still reads "Launch denied by policy".
+
+`launch_cluster` runs ONE admission with `added_count=node_count` and
+`allow_fallback_types=False`, then `_commit_cluster` writes the cluster
+row, N launch rows and N `cluster_nodes` rows in one transaction
+(`db.create_cluster_with_nodes`, which writes each launch row with the
+same INSERT as `create_launch`, `Database._launch_insert`), and only
+then starts the N launch tasks. The plans are built before the
+transaction, so the only step after the rows exist is `create_task`.
+
+**Why:** the guard counts pending launch rows. Its last await comes
+before that count, so a guard followed by synchronous writes cannot be
+interleaved with another admission. The Phase 74 shape (one guard, then
+one `request_launch` per node) awaited provider calls between nodes, and
+each node re-ran the guard with `added_count=1`: a launch running at the
+same time could be admitted between node 0 and node 1, failing node 1
+after node 0 was in and billing. A failure inside the transaction rolls
+back every row, so no admitted-but-unusable node holds a guard slot.
+
+**Alternatives:**
+- An `asyncio.Lock` around every admission. Serializes all launches
+  behind provider round trips, and does nothing for a failure half way.
+- Admitting per node and rolling back on a refusal (Phase 74). The
+  rollback itself awaits, and a node already being created cannot be
+  rolled back without the in-flight-create problem below.
+
+### Every node is the same machine: no fallback types
+
+**Decided:** cluster nodes never use `launch.fallback_instance_types`.
+Every node is the requested type, on the same provider, in the same
+region.
+
+**Why:** the guard approved `node_count x price` of that type, and
+anything distributed on the cluster will be planned around its GPU
+count. A node that came up as a different type would break both.
+
+### Shape checks before any I/O; `clusters.max_nodes` is the one switch
+
+**Decided:** `_cluster_mesh_mode` checks, before any provider call or
+row: `1 <= node_count <= clusters.max_nodes` (config.yaml, default 8,
+one value in `config.DEFAULT_CLUSTER_MAX_NODES`); a mesh mode from the
+request or `clusters.mesh_mode`. A GCP data volume is refused for more
+than one node right after the provider is resolved, still before any
+call. Multi-node refusals keep the reason code `multi_node_unsupported`.
+`node_count` below 1 is a plain validation refusal (it is not a
+multi-node question). `max_nodes: 1` turns multi-node off, with its own
+wording ("switched off"), and the loader reads anything below 1 as 1.
+
+**Why:** whether multi-node is on by default is the owner's call, still
+open. Making it one value means that answer is a one-line change. Note
+that the shipped guardrails (`max_concurrent_instances: 1`) refuse every
+cluster of more than one node on concurrency until the limit is raised,
+so multi-node is in practice off on a fresh install either way.
+
+A Persistent Disk attaches read-write to one instance at a time. Each
+node's `_admit_gcp_volume` would see the disk free before the others
+exist, and the second create would fail on GCE with the disk in use.
+
+### The mesh mode is recorded, not built
+
+**Decided:** a cluster of more than one node records `mesh_mode`
+(`tailscale` or `wireguard`, `config.CLUSTER_MESH_MODES`) and
+`mesh_state: pending`, on the cluster and on each node. The automatic
+default is `tailscale` only when `TAILSCALE_AUTHKEY` is set, otherwise
+`wireguard`. A request naming `tailscale` without the key is refused. An
+unknown `clusters.mesh_mode` in config.yaml is refused at launch, naming
+the key, rather than read as automatic. A one-node cluster records no
+mesh (`mesh_mode` and `mesh_state` null): it has none. `mesh_cidr` stays
+null; the mesh stage allocates ranges.
+
+**Why:** the stored value is all this stage needs, and refusing a
+tailscale mesh without a key now is free. A typo in a setting that
+decides how machines are networked must not silently become the other
+mode.
+
+### Node names: manifold-c-<cluster id>-n<rank>
+
+**Decided:** each node's machine is created under
+`cluster_hostname(cluster_id, rank)`, stored in `cluster_nodes.hostname`:
+lower-case letters, digits and hyphens, at most 63 characters. The
+cluster's whole 12-character id is used, not a shorter prefix. The rank
+is the existing `node_index` (0 is the head), exposed in the API as
+`node_rank` too: one stored value under two keys, never two numbers.
+
+**Why:** the name has three jobs: a valid GCE instance name, a valid
+tailnet/MagicDNS host name, and the name the reconcile sweep binds a
+create with a lost answer by. Unique per node and per cluster makes the
+third unambiguous (two creates of one name are exactly the case Phase
+117 round three refuses to guess about). The old head name
+(`<workspace name>-head`) is gone for new clusters. On Shadeform,
+`create_name` still changes the name the machine actually gets; the
+column records the name Manifold asked for.
+
+### A node's status is its own; the launch's status is returned beside it
+
+**Decided:** `get_cluster_nodes` no longer overwrites
+`cluster_nodes.status` with the launch row's status. It returns `status`
+(the node's: booting | provisioning | active | failed | terminated,
+`db.node_status_from_launch`) and `launch_status`, plus
+`lambda_instance_id` and `node_rank`. The migration that adds the Phase
+118 columns (clusters: provider, created_by, connection_mode, mesh_mode,
+mesh_cidr, mesh_state, mesh_error, status_detail, teardown_requested_at,
+teardown_requested_by; cluster_nodes: hostname, mesh_ip, mesh_state,
+mesh_error, nccl_interface, status_detail) runs one data step, only on
+the open that adds `cluster_nodes.hostname`: every node status is
+rewritten from its launch row.
+
+**Why:** the column used to be written once at insert and then hidden
+on every read, so its stored values are stale ('launching' on a
+workspace terminated months ago). Shown as the node's own status without
+the backfill, they would be false.
+
+### The cluster's status is derived by a sweep that never destroys
+
+**Decided:** `Dispatcher._sweep_clusters` runs on the telemetry tick,
+after every box's provisioning gate, and calls
+`Orchestrator.sweep_cluster` for every cluster that is not terminated or
+failed (skip-not-queue per cluster id, like the provisioning sweep). The
+derivation is pure (`derive_cluster_state`) and reads only launch rows:
+
+- teardown requested and every node gone: `terminated`;
+- every node gone with no teardown asked for: `terminated` when every
+  node was terminated (one at a time, outside a cluster teardown, which
+  `status_detail` says), `failed` otherwise;
+- any node failed (a boot timeout, a provisioning timeout, no capacity,
+  an unconfirmed create), or terminated outside a teardown: `degraded`,
+  with one reason per node in `status_detail` and the node's own in
+  `cluster_nodes.status_detail`;
+- any node still booting or provisioning: `provisioning`;
+- every node active: `active` for one node; for more, `active` only when
+  the mesh stage says `mesh_state: ready`, `degraded` when it says
+  degraded, otherwise `provisioning` (waiting for the mesh).
+
+"Gone" is `launch_gone`: terminated, or failed with the machine seen to
+stop or concluded gone, or failed with no machine and no unsettled
+unconfirmed create. No launch row is "cannot tell", never gone.
+`head_ip` is node 0's address, which `_open_connection` records on the
+node row for every path that connects (launch, resume, adoption): the
+launch row does not keep it.
+
+**Why:** the existing timeouts already fail the launch rows, so the
+cluster's status is a reading of them. Nothing in the sweep can
+terminate: a node that failed to boot may hold the only copy of
+something, and teardown stays with a person or the idle sweep's guarded
+path. Nothing ever wrote `active` before this, so the dashboard's SSH
+button (which needs it) never appeared.
+
+### Teardown: all nodes at once, rescue first, idempotent, nothing lost track of
+
+**Decided:** `terminate_cluster(cluster_id, force=False, caller=None,
+confirm_owner="", reason="")`:
+
+- checks the cluster's owner once, before any node is touched, when a
+  caller is given (the route now passes `current_principal()` and
+  `confirm_owner`, as `DELETE /instances/{id}` does). A refusal is
+  `TerminationRefused`, which now names a "Cluster" when it is one;
+- stamps `teardown_requested_at`/`_by` (the first request only);
+- takes every node down concurrently (`asyncio.gather`), each through
+  `terminate(force=force, caller=...)`, and reports per node: rank,
+  launch id, instance id, hostname and an outcome: `terminated`,
+  `already_terminated` (not touched again), `not_running` (failed and
+  known gone), `blocked` (with `unpersisted_files` and the `rescue`
+  report from `TerminationBlocked`), `refused`, `create_unconfirmed` or
+  `error`. `terminated` and `error` keep the keys the dashboard reads;
+- stops a node's launch task before anything else. If the task was
+  inside its create call (the stamp is set), the node is recorded as an
+  unconfirmed create with `_record_unconfirmed_create`, not closed as
+  terminated: the reconcile sweep then binds a machine of that name to
+  it, or concludes after the grace that none was started. This fixes the
+  round-three finding that a cluster teardown during a create left a
+  possible machine no sweep would ever match. Cancelled between attempts
+  (no stamp), it is closed as terminated: no create was in flight. After
+  the create answered, the task is only waiting for boot or
+  provisioning, and is stopped so it cannot write `failed` over the
+  `terminated` this teardown records;
+- sets the cluster `terminated` only when every node is gone, through
+  the same derivation the sweep uses, and audits as the caller
+  (`terminate_cluster`, or `terminate_cluster_incomplete` naming the
+  nodes left).
+
+**Why:** the old loop was sequential (N rescues of up to 600 seconds
+each), skipped the ownership guard, folded a block's files into a
+string, terminated already-terminated nodes again (the real Lambda
+client raises on a missing id, so a retry after a block could never
+finish) and marked the cluster terminated as soon as no report had an
+error.
+
+### Each cluster node rescues into its own folder
+
+**Decided:** `data_safety.backup_destination`. A single instance's
+rescue still goes to `/lambda/nfs/<fs>/ephemeral-backup/`, byte for
+byte. A cluster node's goes to
+`/lambda/nfs/<fs>/ephemeral-backup/<cluster id>/n<rank>/`. A cluster id
+or rank that is not plain is refused (the path is in a shell command),
+which the rescue reports as a failed sync, so the files stay counted as
+unsaved.
+
+**Why:** the nodes share the filesystem and the rescue copies each
+node's whole scratch dir. Into one folder, the same path on two nodes
+was overwritten while both rescues reported success, and the terminate
+that followed destroyed the copy that lost.
+
+### Idle and the ceilings judge a cluster as one unit
+
+**Decided:** in `_check_idle`, every node goes through the same checks
+as any instance, but a destroy verdict for a node of a live cluster is
+recorded, not acted on (`_reap`), and `_judge_clusters` decides after
+the loop:
+
+- a node's idle clock is the most recent activity of any node of its
+  cluster, so traffic to the head (the gateway, a terminal, a job)
+  keeps the workers' countdowns where the head's is;
+- the cluster goes down for idleness only when every node that may
+  still have a machine reached the idle verdict in the same pass. Any
+  node serving, loading, busy, booting, pinned by a batch job, kept
+  alive, unreachable or without a connection holds all of them, and the
+  others say so (`cluster_active`, naming the node and its state);
+- one node past `max_lifetime` or `max_active` takes the whole cluster
+  down, unless a node that was ever reachable is unreachable now (its
+  files cannot be saved), runs a batch job, or belongs to an
+  auto-managed job. Then nothing goes down and the deferral is noted
+  once on the node that hit the ceiling;
+- either way the call is `terminate_cluster(force=False)`, with the
+  same blocked-retry backoff as `_terminate_for`, keyed by the cluster.
+  Never force, never one node.
+
+Instances that belong to no cluster take exactly the old path; the
+golden idle matrix is unchanged and green.
+
+**Why:** the gateway only touches the head, so per-node judging reaped
+workers in the middle of inference; and one node reaped alone (by idle
+or by its ceiling) leaves the rest billing for a cluster that no longer
+works.
+
+**Alternatives:** making `touch_activity` copy every touch to the
+siblings. It covers traffic but not the protections that touch nothing
+(a batch job, keep-alive, booting), and it puts a database read on the
+gateway's per-request path.
+
+### Found and not fixed (outside this stage)
+
+- Untargeted manual jobs can still be dispatched onto a cluster node
+  (`_pick_dispatchable` only excludes auto-managed boxes).
+- The instances payload does not say which cluster a box belongs to.
+- The dashboard styles only `active` and `provisioning`, types
+  `node_count` as the literal 1, and its launch form still says separate
+  machines are not connected (true until the mesh stage).
+- The policy's hourly rate cap is per instance, not the cluster's total,
+  and `require_max_lifetime` still denies every cluster: the cluster
+  launch takes no `max_lifetime_seconds`.
+- A machine that the reconcile sweep binds to an unconfirmed create of
+  a cluster that is being torn down is not terminated by any sweep. The
+  cluster stays open and says why; running the teardown again removes
+  it. The idle sweep will judge it as part of the cluster once it is
+  connected.
+- A teardown can still take longer than an MCP client's 60 seconds when
+  a node's rsync is long; the nodes now run at once, so it is the
+  longest node, not the sum.
+- Not tested against a real cloud: everything here is mocks only.
+
+## 2026-12-11 - Phase 118: the pure mesh module (keys, addresses, configs, probes, verdict)
+
+**What.** `backend/app/cluster_mesh.py` holds every decision about the
+private network between the nodes of a multi-node cluster and none of the
+doing: no SSH, no subprocess, no socket, no file, no logging (a test
+checks the imports and calls). It makes WireGuard keys, hands out mesh
+address blocks, checks a node's routes for overlap, validates mesh IPs,
+renders wg-quick configs, names nodes, parses what the nodes report, and
+decides whether a mesh is proven. `tests/test_cluster_mesh.py` covers it
+with mocks only (251 tests).
+
+**What it deliberately does not decide.** How the network is confined
+(host firewall or container namespaces), whether WireGuard may edit cloud
+firewalls, whether multi-node is on by default, whether `NCCL_IB_DISABLE=1`
+is forced, which underlay address a peer dials (public or provider
+private), and whether a cloud with closed inbound UDP gets a hub-and-spoke
+layout. Those wait for the owner. The module is written so that every
+answer can use it unchanged: probes are parsed wherever they were taken,
+and the renderer takes whatever endpoint it is given.
+
+### Addressing
+
+- **Default supernet 10.77.0.0/16, one /24 per cluster, node address =
+  block + rank + 1.** The brief's 10.200.<n>.0/24 collides with Google
+  Cloud: an auto-mode VPC (the default network, where Manifold's GCP
+  nodes land) gives each region a /20 inside 10.128.0.0/9, and
+  europe-west9 is 10.200.0.0/20. 10.77/16 is outside that, outside
+  Kubernetes' default service range 10.96.0.0/12, away from the low
+  10.0.x blocks clouds and VPNs use first (Lambda's API example private
+  IP is 10.0.2.100), and outside every Docker default pool.
+- **Hard refusals.** A supernet or block must be RFC 1918 and must not
+  overlap 10.128.0.0/9 (GCP auto mode), 100.64.0.0/10 (Tailscale and
+  CGNAT), 172.17.0.0/16 (Docker's bridge) or 169.254.0.0/16 (link-local
+  and cloud metadata). So 10.0.0.0/8 and 172.16.0.0/12 are refused as
+  supernets.
+- **No default is safe everywhere, so the per-node check is the real
+  guard.** `check_mesh_overlap` reads a node's own `ip -j route` and
+  `ip -j addr`. The default route is not an overlap (the mesh's more
+  specific route wins and takes nothing the default route promised).
+  Every other route or address that meets the block is reported, both
+  inside it and around it (a 10.0.0.0/8 route would lose part of its
+  range to the mesh). The mesh's own route and address on the mesh
+  interface are ignored, so the check can be repeated after bring-up.
+  Unreadable input is "unknown", never "clear". The overlaps feed
+  straight into `allocate_mesh_cidr(avoid=...)`.
+
+### Mesh IPs
+
+- wireguard: inside this cluster's block, not its network or broadcast
+  address, and (when a rank is given) exactly that rank's address.
+- tailscale: inside 100.64.0.0/10 AND equal to the IP the node itself
+  printed for `tailscale ip -4`. The brief's "10.200.* or 100.*" prefix
+  test is wrong: 100.0.0.0-100.63.255.255 and 100.128.0.0 upward are
+  public internet space.
+- Both modes: IPv4 only; loopback, unspecified, link-local, multicast,
+  reserved and every global address are refused. `require_mesh_ip`
+  returns the normalised address, and callers must use that value.
+
+### Keys
+
+- **Made on the backend, as the brief says, with `cryptography`'s X25519,
+  clamped explicitly** the way `wg genkey` does. The library already
+  clamps, but that is its backend's behaviour, not a promise. Preshared
+  keys are 32 random bytes, one per pair of ranks, so recorded traffic
+  stays sealed even if Curve25519 falls later. Checked against the RFC
+  7748 test vector.
+- **Secrets live in types that cannot leak by accident.** repr, str and
+  format show "redacted"; pickle, copy and deepcopy raise; attributes are
+  read-only. The value comes out only through `reveal()`, which the
+  renderer calls. A rendered config is the same kind of holder, with a
+  secret-free `summary` for audit rows.
+- **Errors never quote a key, not even a "public" one.** The value in a
+  public-key slot may be a private key put in the wrong place. The
+  renderer also refuses when any member's public key equals one of the
+  secrets it holds, because that mistake would copy a secret into every
+  other node's file. Tests check repr, str, format, logging (caplog),
+  pickle errors and full formatted tracebacks for any 16-character piece
+  of any secret.
+- **`wg show <iface> dump` prints the private key and every preshared
+  key.** The parser reads past both and keeps only whether a preshared
+  key is set. The raw output must never be logged or stored by the
+  caller.
+- **Alternative not taken:** each node runs `wg genkey` itself and the
+  backend only ever learns public keys. That is stronger (no private key
+  ever crosses SSH) but the brief asks for backend generation; switching
+  later needs a renderer variant that leaves PrivateKey to the node.
+- Keys are not persisted by this module. If a later stage keeps none, a
+  restart in the middle of configuring means new keys and every config
+  rewritten, which is idempotent at the cluster level.
+
+### The wg-quick config
+
+- One `[Peer]` per other member, in rank order, from the member list and
+  nowhere else, each with `AllowedIPs` = that member's /32, its
+  PresharedKey, `Endpoint host:port` and `PersistentKeepalive = 25` (the
+  interval WireGuard's docs suggest for NAT and firewalls). A preshared
+  key for anyone outside the list is refused. Same input, same text.
+- **`Address` carries the block's /24, not a /32.** The research
+  suggested a /32 with per-peer routes. With the /24 the kernel routes the
+  whole block into the tunnel, where WireGuard drops anything addressed
+  to a non-member; with a /32, a packet for an unused mesh address would
+  follow the default route out of the public interface in clear text
+  (and on GCP could reach another VM). Fail closed wins.
+- **Table left at wg-quick's default (auto), MTU left out unless given**,
+  so wg-quick sets it from the underlay (route MTU to the peers minus
+  80). The kernel's fixed 1420 is wrong whenever the path MTU is under
+  1500.
+- Endpoints must be an IP literal or a DNS name. Whitespace, newlines (an
+  injected `[Peer]`), loopback, link-local, multicast and addresses
+  inside the mesh block are refused.
+
+### Hostnames
+
+`manifold-c-<cluster_short>-n<rank>`, where `cluster_short` is the
+12-character cluster id. The name must pass both Lambda's rule
+(`^[a-z0-9][0-9a-z-]{0,62}$`) and Tailscale's label rule (no trailing
+hyphen); the check uses the intersection. Peers are still found by IP,
+because Tailscale renames a duplicate to "<name>-1" for good.
+
+### Parsers: unreadable is "unknown", never a default
+
+- **ping** is "reached" only with the PING header naming the target, a
+  statistics line with a reply counted, and every reply line from the
+  target. `MockSSHConnection` answers `mock output of: ping -c 1 -W 2
+  10.77.3.2` with exit status 0: the address is in the text and the exit
+  status says success. A parser that trusted either would mark a mock
+  cluster ready, so a test feeds exactly that answer.
+- **wg dump** handshake ages use the node's own clock, read in the same
+  command (`date +%s; wg show wg-manifold dump`). Under 180 s
+  (WireGuard's Reject-After-Time) is "recent". No clock or a handshake
+  time in the future is "unknown"; 0 is "never". One malformed line
+  makes the whole dump "unknown".
+- **tailscale ping**: the last pong's path counts (paths start on DERP and
+  upgrade). No pong is "unknown", not "not reached": the failure wording
+  is not a documented format.
+- **Fabric**: the input is `grep -H .` over
+  `/sys/class/infiniband/*/ports/*/{state,link_layer}`. "" means no RDMA
+  device; None means the probe did not run. A port counts when ACTIVE
+  with link layer InfiniBand or Ethernet (RoCE), as NCCL itself judges.
+  rxe and siw (software) devices are not a fabric, but NCCL may still use
+  them, so they count toward "NCCL would use RDMA unless
+  NCCL_IB_DISABLE=1". A detected fabric is reported, never assumed.
+  `NCCL_SOCKET_IFNAME` uses the exact-match form `=wg-manifold` (a plain
+  prefix would also match longer names), `GLOO_SOCKET_IFNAME` the bare
+  name, and `NCCL_SOCKET_FAMILY=AF_INET` because tailscale0 also carries
+  an IPv6 address. All three are absent unless the mesh interface is up.
+- **Listener audit** (`ss -Hltnup` / `ss -Hlunp`): each socket is
+  loopback, mesh, wildcard or public. "public" means any other specific
+  address, which includes a provider-private underlay IP: reachable off
+  the box either way. A wildcard bound to the mesh device (`%wg-manifold`)
+  is mesh. ss prints its Netid column only for more than one protocol,
+  so single-protocol output needs `protocol=`. One unreadable line makes
+  the audit "unknown". Which listeners are acceptable is not decided
+  here; that depends on the confinement answer.
+
+### verify_mesh_connectivity
+
+- Ready only when every node is sound and every required direction is
+  proven "reachable". States: reachable, relayed, unreachable,
+  misconfigured, unknown. A missing probe, a mock answer or garbage is
+  "unknown", and unknown is never ready.
+- **Every ordered pair is required by default, not only head <-> worker.**
+  NCCL rings and pipeline stages connect workers directly, and in a full
+  WireGuard mesh each pair is its own tunnel that can fail on its own (a
+  firewall that blocks worker-to-worker UDP passes every head check).
+  `require_all_pairs=False` gives the brief's head <-> worker set.
+- **wireguard proof** = the ping reached the target, and the source's
+  interface runs the planned key, has the target's planned key as a peer
+  allowed exactly its /32 with a preshared key, and holds a handshake
+  inside Reject-After-Time. The handshake is what shows the reply came
+  through the tunnel from the right member. A reply without one is
+  "unknown". A node with any peer the plan does not name is not sound.
+- **tailscale proof** = the target reported this address itself, the ping
+  reached it, and `tailscale ping` shows a direct path. A DERP or
+  peer-relay path is "relayed", not ready, unless
+  `require_direct_path=False`: the research says not to call a
+  DERP-only path ready for NCCL.
+- A node also needs its mesh interface up (so NCCL and Gloo have a name
+  to pin) and its RDMA state known. A detected fabric does not block;
+  it is listed in `notes` with the NCCL_IB_DISABLE fact.
+
+### For later stages
+
+- `cryptography` is imported directly here but is only a transitive
+  dependency (asyncssh requires it; 49.0.0 is locked). It should be named
+  in `pyproject.toml`; this stage does not own that file.
+- Run each probe where the workload's network lives (host or container
+  namespace), and pass the node's `date +%s` with every wg dump.
+- Not verified on real machines: everything here. NCCL over `wg-manifold`
+  or `tailscale0`, iputils output on the providers' images, and the
+  `ip -j` JSON of their iproute2 versions are all taken from the research
+  and from the tools' documented formats.
+
+## 2026-12-11 - Phase 118: the mesh comes up behind a host firewall (stage 2a)
+
+Stage 2a brings the private mesh between a multi-node cluster's nodes up,
+proves it, and confines it behind a host firewall on every node, as the
+owner decided. New: `cluster_firewall.py` (pure: the nftables table, its
+systemd unit, the member set, the boot block, the read-back check),
+`mesh_stage.py` (I/O only: the commands, run over each node's managed SSH
+connection), the mesh driver in `Orchestrator.sweep_cluster`,
+`GET /clusters/{cluster_id}/mesh` (viewer) and the MCP tool
+`get_cluster_mesh_status`. Tests: `tests/test_mesh_stage.py`, against a
+scriptable fake node. Nothing here has run on a real cloud.
+
+### The hard rule, amended (owner-approved)
+
+**Decided.** The CLAUDE.md rule "Nothing on a GPU instance listens on a
+non-loopback interface except sshd" is amended, and its text points here.
+The exact boundary:
+
+- **Public network, cluster nodes.** A node of a cluster with more than
+  one node admits from the public network only sshd (TCP 22) and the
+  mesh's UDP port (the WireGuard ListenPort, 51820 by default, or
+  tailscaled's 41641), plus replies to its own connections and the ICMP,
+  ICMPv6 and DHCP traffic listed below. This is enforced by a host
+  firewall installed at boot, before anything that listens, and it is
+  read back and verified before the cluster can be ready.
+- **Behind the firewall.** Distributed-compute processes on a cluster
+  node (Ray, NCCL, Gloo, the torch rendezvous store, vLLM's and SGLang's
+  message queues) may listen on all interfaces. Only this cluster's own
+  members reach them, and only over the mesh interface.
+- **Model HTTP APIs** still bind 127.0.0.1 on the head and are reached only
+  through Manifold's SSH forward, cluster or not.
+- **Single instances and one-node clusters** are unchanged: no firewall
+  block, and their boot script is byte for byte what it was (direct-ssh);
+  see below for the Tailscale-mode change.
+- **Tailscale mode already broke the letter of the rule before this
+  phase**, for single instances too: tailscaled binds UDP 41641 on every
+  interface (IPv4 and IPv6), `tailscale up --ssh` claims TCP 22 on the
+  tailnet address (Tailscale SSH, served from tailscaled's own network
+  stack), and tailscaled serves a peer API on the tailnet address (bound
+  to tailscale0). None of those is new here; they are named now. The
+  cloud_init.py comment that said "Adds no public listener; tailscaled
+  talks outbound only" was false and is corrected.
+
+**Why a firewall and not flags.** The research, checked against the
+runtimes' own source, found that no flag confines these processes:
+
+- Ray's GCS, raylet, object manager, core-worker range and agent gRPC bind
+  every interface whenever the node address is not loopback; there is no
+  bind-address setting. Every torch TCPStore (vLLM's, SGLang's
+  `--dist-init-addr`, torchrun's, DeepSpeed's) binds `::` or `0.0.0.0`
+  whatever host it is given.
+- Binding a socket to a mesh address does not confine it to the mesh
+  interface: Linux accepts a packet for any of its own addresses on any
+  interface (the weak host model; Tailscale's own source says so and binds
+  its peer API to the device for that reason).
+
+So the rule keyed on the INPUT INTERFACE (`iifname <mesh> ip saddr
+@mesh_members accept`, everything else dropped) is load-bearing, not
+defense in depth. The alternative, a container network namespace whose
+only interface is the mesh, breaks the containers' internet egress (model
+downloads) and the dispatcher's `-p 127.0.0.1` path to the head's API.
+
+### Where the research overrides the brief
+
+- Tailscale mode is not "zero new public listeners" (above), and a mesh
+  address check of "starts with 100." accepts public addresses: tailnet
+  addresses are 100.64.0.0/10 only. The parser and the member set refuse
+  anything else (100.200.1.1 and 8.8.8.8 are tested).
+- WireGuard on Lambda needs the owner to open the UDP port: Lambda's
+  firewall admits only TCP 22 and ICMP by default. GCP's default network
+  drops inbound UDP from external addresses and admits internal traffic.
+  Shadeform documents no networking between instances, so a WireGuard
+  cluster there is refused at launch (shape check, before any I/O), with
+  tailscale named as the way.
+- Ubuntu's stock /etc/nftables.conf begins with `flush ruleset`, and
+  nftables.service runs it on start and reload and flushes everything on
+  stop and on a package-upgrade restart. An enabled nftables.service would
+  wipe Docker's, Tailscale's and Manifold's rules. So: a dedicated table,
+  never `flush ruleset`, never nftables.service (masked, below).
+- vLLM needs `VLLM_HOST_IP=<mesh ip>` on every node, and its image no
+  longer installs Ray (vLLM PR #36170). SGLang 1.0 needs
+  `SGLANG_HOST_IP=<mesh ip>` on every node, rejects `--dp-size > 1` with
+  `--nnodes > 1` (use `--attn-dp-size`), has no `--enable-ep-moe`
+  (`--ep-size`), and its `--host` already defaults to 127.0.0.1. Ray 2.61
+  turns token auth on by default, `ray start --head` aborts without a
+  token, and the token must never be on a command line;
+  `RAY_enable_metrics_collection=false` removes the metrics exporter.
+  `NCCL_SOCKET_IFNAME` takes `=wg-manifold` for an exact match,
+  `GLOO_SOCKET_IFNAME` the plain name, and NCCL uses an ACTIVE
+  InfiniBand/RoCE device unless `NCCL_IB_DISABLE=1`, which would carry
+  bulk data off the encrypted mesh. None of this is in a template yet
+  (the serving stage); the mesh check records what each node needs.
+
+### The host firewall
+
+**Decided.** `table inet manifold_cluster`, one input base chain, policy
+drop, IPv4 and IPv6 in one table. In order:
+
+- `iif "lo" accept`: the node talking to itself.
+- `ct state established,related accept`, then `ct state invalid drop`:
+  replies to connections the node made (package installs, image pulls,
+  DNS, the SSH forward's return path from a container).
+- ICMP `destination-unreachable`, `time-exceeded`, `parameter-problem`:
+  path MTU discovery ("fragmentation needed" is a destination-unreachable
+  code) and the error replies TCP depends on. Errors for the node's own
+  flows are also `related`; these cover the rest, because a host-wide PMTU
+  black hole stalls TCP in ways nothing reports.
+- ICMPv6: the same errors plus `packet-too-big` (IPv6 PMTU), neighbour
+  discovery (`nd-router-advert`, `nd-neighbor-solicit`,
+  `nd-neighbor-advert`) and `mld-listener-query`: without ND an IPv6 host
+  loses its neighbours and default route. RFC 4890's host list.
+- No echo request from the public network: nothing needs it to stay up,
+  and the mesh check pings over the mesh interface, which the member rule
+  covers.
+- `udp sport 67 udp dport 68` and `udp sport 547 udp dport 546`: DHCP and
+  DHCPv6 replies to the node's client. Most clients read through packet
+  sockets that bypass netfilter anyway, but a renewal over a UDP socket is
+  answered by unicast. ufw's stock rules admit the IPv4 pair for the same
+  reason. A spoofed reply still has to match the client's transaction.
+- `tcp dport 22 accept`, on any interface (the backend's own SSH, over
+  the public address or a tailnet address).
+- `udp dport <mesh port> accept` from anywhere: WireGuard answers nothing
+  that is not authenticated, and tailscaled needs it for direct paths.
+- `iifname "<wg-manifold|tailscale0>" ip saddr @mesh_members accept`: on
+  the mesh interface, this cluster's own members only. The set
+  (`type ipv4_addr`) is empty at boot and filled by the mesh stage over
+  SSH. With Tailscale this also shuts the rest of the user's tailnet out of
+  everything listening on a node (the default tailnet policy is
+  allow-all), except Tailscale SSH, which tailscaled serves from its own
+  network stack: that stays governed by the tailnet's ACLs.
+
+**Loading it.** Written by the boot script to
+`/etc/manifold/cluster-firewall.nft` and loaded by
+`manifold-cluster-firewall.service` (oneshot, `DefaultDependencies=no`,
+`Before=network-pre.target`, `After=nftables.service`, `WantedBy=
+sysinit.target`, the same early slot the stock unit uses). The file
+replaces only its own table with the add-then-delete idiom (`table`,
+`delete table`, then the definition), which works on jammy's nft 1.0.2
+(`destroy table` does not exist there); `nft -f` applies it atomically.
+No `ExecStop`: stopping the unit leaves the table in place. `ExecStartPost`
+re-applies `/etc/manifold/cluster-members.nft` when the mesh stage has
+written it, so the member set survives a reboot too.
+
+**nftables.service is masked, never stopped.** Masking keeps anything from
+starting it (and so from flushing every table); stopping it would run its
+flush right then. A package upgrade's restart of a masked unit fails, and
+debhelper's scripts ignore that failure.
+
+**First in the boot script.** The block runs right after `export
+DEBIAN_FRONTEND`, before the driver, Docker, the sidecar and Tailscale, so
+nothing that listens is ever up without the table. Under the script's
+`set -e` a table that cannot be loaded stops the script there; nothing
+else is installed on a host with no firewall, and the mesh check reports
+the table missing (fail closed). WireGuard nodes also get
+`wireguard-tools` there (no key: keys never go into user data, which the
+provider stores).
+
+**Docker.** Host-networked containers live in the host's network
+namespace, so the input hook sees their listeners exactly as it sees the
+host's: the table confines them. Bridged containers are unaffected: their
+traffic to and from the internet crosses the forward hook, which this
+table does not touch, and Docker's own rules stay as they are. Two
+consequences: a bridged container on a cluster node cannot open a new
+connection to a host address (nothing Manifold runs does), and Docker
+older than 28.0, where an L2 neighbour can reach ports published to
+127.0.0.1 through the forward path, is exactly as exposed as on a single
+instance (unchanged by this phase; the image's Docker version is
+unverified). If ufw is enabled on an image, its own drops win over these
+accepts; the mesh check would then show the pairs unreachable.
+
+### Bringing the mesh up
+
+**Decided.** The per-cluster reconciler drives it.
+`Orchestrator.sweep_cluster` derives the cluster's status, then
+`_mesh_tick` decides without awaiting: once every node's launch is active
+and its managed connection is up, `mesh_state` goes from pending to
+`configuring` (with `mesh_started_at`) before anything is awaited, and the
+bring-up and check run as their own task, one per cluster, so a slow node
+never holds up the telemetry tick. Until proven, the check repeats every
+`clusters.mesh_retry_seconds` (30). After `clusters.mesh_timeout_seconds`
+(900) from `mesh_started_at` the mesh is `degraded`; it keeps being
+checked, so an owner who opens the UDP port later gets `ready` without
+doing anything else. A node that is not connected past the timeout makes
+the mesh degraded with that reason. The mesh stage never terminates
+anything; teardown stays with a person or the idle sweep's guarded path.
+A teardown stops the mesh task first and forgets the cluster's keys. A
+ready mesh is not checked again in this stage.
+
+**WireGuard.**
+- Each node's `ip -j route` and `ip -j addr` are read first. The block is
+  the cluster's recorded `mesh_cidr` if it is still clear (a re-run after a
+  restart rewrites the nodes in place), otherwise the first /24 in
+  `clusters.wireguard_supernet` (10.77.0.0/16) that no other live cluster
+  holds and that meets nothing on any node; whatever a node already uses
+  is avoided and the next block tried. A node whose routes cannot be read
+  stops the choice: an unread route might be the one the mesh would take.
+  A route that covers the whole supernet is named in the reason.
+- Keys are made on the backend (`ClusterMeshKeys`) and held in memory
+  only: never SQLite, a log, an audit row, a response or an exception.
+  They are dropped when the mesh is proven ready and on teardown. A
+  backend restart loses them on purpose: the next pass makes new keys and
+  rewrites every node, which converges every node whatever state each was
+  left in (tested: new keys on both nodes, the block kept).
+- Per node, in order: the firewall's member set is filled (so the first
+  handshake is admitted), the config is delivered, and
+  `wg-quick@wg-manifold` is enabled and restarted through systemd.
+  Delivery stages the config with `sftp_write_private` (0600 at create,
+  O_EXCL) under `/tmp/manifold-wg-<cluster>-n<rank>.conf`, installs it with
+  `sudo -n install -m 600 -o root -g root` into
+  `/etc/wireguard/wg-manifold.conf`, and removes the staged copy in a
+  `finally` whose removal is its own shielded task: a cancel is held back
+  until the `rm` is done (bounded by the command timeout), then re-raised.
+  A removal that could not run (the link dropped) is remembered and
+  retried by the next sweep once the node answers; every pass also starts
+  by removing any `/tmp/manifold-wg-*.conf` the login user left (after a
+  restart nothing is remembered). A staging failure is reported by the
+  exception's type only, because an exception's own message could carry
+  the bytes it was writing (tested with one that does).
+- Endpoints are the nodes' public addresses (the cluster node's recorded
+  `ip`). Peers are exactly the other members.
+
+**Tailscale.** The mesh is its own axis, separate from the connection
+mode, which still differs only in the dial target: a node of a
+tailscale-mesh cluster gets the Tailscale block whatever its connection
+mode, under its deterministic hostname (the create name, which is the
+node name on Lambda and GCP; Shadeform still renames). Each node's tailnet
+address comes from `tailscale ip -4` through cluster_mesh's parser, never
+from an assumed DNS name, and anything outside 100.64.0.0/10 is refused
+before it can reach the member set. The auth key is no longer traced into
+the world-readable init log (`set +x` around `tailscale up`); it still
+sits in the provider's stored user data, which is unchanged. A key with a
+quote or control character is refused rather than written into a root
+script.
+
+### What "ready" means
+
+Ready only when all of these hold, on every node:
+
+- every ordered pair is proven over the mesh (`verify_mesh_connectivity`,
+  strict defaults: WireGuard needs a reply plus a recent handshake with the
+  planned key; Tailscale needs the node's own reported address and a
+  direct path, so a DERP relay is `relayed`, not ready);
+- the host firewall is read back with `nft -j list table inet
+  manifold_cluster` and judged (`cluster_firewall.check_firewall`): the
+  table exists; its input chain is a filter on the input hook with policy
+  drop; every accept rule is one of the kinds above and the five that
+  matter (loopback, replies, sshd, the mesh port, the member rule on this
+  mode's interface) are present; no rule Manifold could not have written
+  (a jump, a log, a range) sits in the chain; the member set is exactly
+  this cluster's members; the unit is enabled; nftables.service is masked.
+  The checker tolerates nft's printing differences (counters, a printed
+  protocol dependency, a list or a set on the right), not their meaning;
+- the listener audit (`sudo -n ss -Hltunp`) was READ. It is not judged:
+  the firewall is what confines, and the report lists every listener
+  reachable off the box and which of them the firewall admits from the
+  public network (TCP 22, the mesh port, the DHCP client ports);
+- the fabric probe (sysfs RDMA ports and `ip -j link`) was read, and each
+  node's NCCL interface is recorded (`cluster_nodes.nccl_interface`, the
+  bare name; the route also returns `=wg-manifold` for NCCL and the plain
+  name for Gloo). A detected RDMA fabric is reported, with the fact that
+  NCCL would use it unless `NCCL_IB_DISABLE=1`.
+
+The WireGuard dump is redacted on the node before it comes back: an awk
+step replaces the private key with "(none)" and each preshared key with a
+fixed placeholder that only says "one is set", so no key ever travels back
+to the backend. cluster_mesh's parser reads that unchanged.
+
+`derive_cluster_state` already made a multi-node cluster active only on
+mesh `ready`; while the mesh is configuring the cluster stays provisioning
+and its `status_detail` now carries the last check's reasons.
+
+### When a cloud firewall is in the way
+
+Manifold never edits cloud firewalls (the owner's decision). A WireGuard
+pair whose ping got no reply, or whose handshake never completed, gets a
+`fix` naming the UDP port and both nodes' public addresses, and the
+cluster's `mesh_error` leads with one instruction, worded for the
+provider: Lambda's firewall admits only TCP 22 and ICMP by default; GCP's
+default network drops inbound UDP from external addresses. A relayed
+tailnet path gets the same kind of hint for UDP 41641. GET
+`/clusters/{id}/mesh` carries it as `cloud_firewall` (port, provider,
+addresses, pairs, instruction).
+
+### The route and the tool
+
+`GET /clusters/{cluster_id}/mesh` is a viewer read (in
+`auth.ROUTE_ROLES`): mesh mode, interface, block, port, state and error,
+per node its mesh address, NCCL and Gloo interface names, state, error,
+firewall check, listener summary and fabric, per pair the verdict, and
+`firewall_ok` / `listeners_read`. Before any check, `pairs`,
+`firewall_ok` and `listeners_read` are null, not an empty list or false.
+No key material is stored, so none can be served. The last check's
+findings are stored as JSON in `clusters.mesh_report` and kept out of the
+generic cluster reads. The MCP tool `get_cluster_mesh_status` is one HTTP
+call to that route.
+
+### Schema
+
+`clusters` gains `mesh_port` (recorded at launch: the boot firewall admits
+exactly that port, so a later config edit never splits a running cluster's
+firewall from its mesh), `mesh_started_at`, `mesh_checked_at` and
+`mesh_report`, through the same idempotent Phase 118 migration.
+
+### Rollout: multi-node ships off
+
+**Decided (the owner's call).** `clusters.max_nodes` is 1 in config.yaml
+and as the code default (`DEFAULT_CLUSTER_MAX_NODES`). The code and its
+tests support 8, and every multi-node test sets it explicitly.
+config.yaml explains how to raise it: one live 2-node run whose
+`GET /clusters/<id>/mesh` reports ready, then raise it.
+
+### Smaller things
+
+- `cryptography` is now declared in `backend/pyproject.toml`
+  (`>=49.0`; 49.0.0 stays locked). `uv lock --offline` could not resolve
+  (the local cache lacks metadata for other Python and platform splits).
+  `uv run`, which the test command needs, re-locked by itself: the diff is
+  two lines that only declare the dependency on the project, no version
+  changed, and `uv lock --locked --offline` confirms it is consistent.
+- The GPU guide's multi-GPU note no longer says Manifold does not connect
+  separate machines: it says clusters exist, are off by default, and need
+  a proven mesh before the machines work together (its test pins that, and
+  that the old claim is gone).
+- Mesh reasons say "rank N", as cluster_mesh's verifier does; the status
+  derivation from stage 1 still says "nN".
+
+### Not done, not verified
+
+- Nothing here has run on a real cloud. The nft JSON the checker reads is
+  written from libnftables' documented format, not captured from jammy's
+  or noble's nft; the `ss`, `ip -j`, ping, `tailscale ping` and wg dump
+  formats come from the tools' documentation and source. The first live
+  2-node run is the test of all of it, which is why multi-node ships off.
+- Whether Lambda On-Demand instances can reach each other at all, whether
+  Lambda's firewall is stateful for UDP, Lambda's kernel (wireguard.ko)
+  and Docker versions, and whether their images ship ufw enabled.
+- A ready mesh is not re-checked; a node that reboots or loses its table
+  later is not noticed by this stage. The serving stage should re-check
+  before dispatching distributed work.
+- The dashboard does not show the mesh, and its cluster launch form still
+  says separate machines are not connected (it still launches one).
+- CONTRIBUTING.md carries a copy of the hard rules that still has the old
+  sentence; it names CLAUDE.md as the authoritative copy.
+- Templates, the serve route, `VLLM_HOST_IP`/`SGLANG_HOST_IP`,
+  `NCCL_IB_DISABLE`, the Ray token and group dispatch are the next stage.
+
+## 2026-12-11 - Phase 118: distributed runs across a cluster's nodes (stage 2b)
+
+Stage 2b runs work across the nodes of a multi-node cluster whose mesh
+stage 2a proved: one model served across every node, a Ray cluster, or a
+DeepSpeed training run. New: the `network: mesh` template mode and its
+`cluster` block (templates.py, run_capsules.py), cluster groups (tasks
+`group_id`/`group_rank`/`group_role`, `Database.create_task_group`,
+`cluster_jobs.py`), the dispatcher's whole-group pick, pre-start re-check
+and sibling stop, the mesh guard (`Orchestrator.guard_mesh_task`,
+`cluster_group_plan`, `recheck_mesh`, `mesh_stage.recheck_node`), the
+serving compiler's node dimension, `POST /clusters/{cluster_id}/serve`
+and `POST /clusters/{cluster_id}/jobs` (both operator), `GET
+/run-capsules?group_id=`, the MCP tools `serve_on_cluster` and
+`run_on_cluster`, and the four cluster templates rewritten (one new:
+`sglang-cluster`). Tests: `tests/test_cluster_groups.py`. Nothing here has
+run on a real cloud, and multi-node still ships off (`clusters.max_nodes:
+1`).
+
+### Where the research overrides the brief
+
+Checked against the runtimes' own source at the versions current today
+(groundwork and its two skeptic passes). Each item below is what the code
+does instead of what the brief said.
+
+- **vLLM across nodes uses vLLM's own multi-node mode, not Ray.** The brief
+  asks for `--distributed-executor-backend ray`. The template instead runs
+  `vllm serve` on every node with `--distributed-executor-backend mp
+  --nnodes N --node-rank R --master-addr <node 0's mesh address>
+  --master-port 29501`, and every node but node 0 with `--headless`
+  (documented in vLLM v0.35.0, `docs/serving/parallelism_scaling.md`, and
+  read in `vllm/engine/arg_utils.py` and `entrypoints/cli/serve.py`).
+  Reasons, in order of weight:
+  1. The `vllm/vllm-openai` image no longer contains Ray (vLLM PR #36170,
+     merged 2026-03-09). Ray would have to be pip-installed at every
+     container start: an unpinned download on every node, a version that
+     must match on every rank, and minutes of start-up.
+  2. Ray 2.61 refuses `ray start --head` without an auth token, and every
+     node must present the same one.
+  3. Ray adds five kinds of listener that bind every interface (GCS,
+     raylet, object manager, the core-worker port range, agent gRPC); the
+     MP mode adds one (the torch rendezvous store on master_port), plus
+     the message queues, which bind `VLLM_HOST_IP`.
+  The firewall confines either; fewer listeners and no second runtime is
+  the smaller surface. The image is pinned to `vllm/vllm-openai:v0.35.0`,
+  the version these flags were read in.
+- **`VLLM_HOST_IP` and `SGLANG_HOST_IP` are this node's mesh address on
+  every node.** Without them vLLM's and SGLang's message queues bind the
+  default-route (public) address. The dispatcher sets both on every mesh
+  container, and the vLLM and SGLang bootstraps set their own again from
+  their parameters.
+- **SGLang 1.0:** `--dp-size` above 1 with more than one node is rejected
+  ("multi-node data-parallel replicas are not supported"), so the template
+  offers `--attn-dp-size`; `--enable-ep-moe` does not exist, so it offers
+  `--ep-size`; `--tp-size` is spelled out (the docs' `--tp` works only as
+  an argparse abbreviation). `--host 127.0.0.1` is passed although it is
+  SGLang's default. The `lmsysorg/sglang` tag floats (no version tag was
+  checked); a cluster group pins every node to the digest the registry
+  reports (below).
+- **Ray 2.61 needs a token.** The brief's ray-cluster had none and would
+  abort. A fresh token is made per run (below).
+  `RAY_enable_metrics_collection=false` removes the Prometheus exporter,
+  one more all-interface listener. The image is pinned to `rayproject/ray:2.61.0-gpu`. On one
+  machine Ray now binds loopback only (`--node-ip-address=127.0.0.1`).
+- **Binding to the mesh address does not confine a socket to the mesh**
+  (stage 2a): the host firewall keyed on the input interface does. Mesh
+  containers therefore share the node's network namespace and the
+  firewall confines them; no template claims more than that.
+- **A "100." prefix is not a tailnet check.** Every mesh address parameter
+  goes through `cluster_mesh.require_mesh_ip` in the backend: WireGuard,
+  inside this cluster's /24 at that rank's own address; Tailscale, inside
+  100.64.0.0/10 AND equal to the address that node itself reported to the
+  mesh stage. Then it must also equal the address stage 2a recorded for
+  that rank.
+- **NCCL_SOCKET_IFNAME takes `=wg-manifold` (exact name); GLOO_SOCKET_IFNAME
+  the plain name.** `NCCL_SOCKET_FAMILY=AF_INET` because tailscale0 also
+  carries IPv6. `NCCL_IB_DISABLE=1` unless the run allows a fabric (below).
+- **DeepSpeed uses static rendezvous** (`--rdzv_backend=static`, torchrun's
+  default, said out loud): the c10d backend adds a second rendezvous store
+  on a random port and advertises the machine's hostname.
+
+### `network: mesh` and the `cluster` block
+
+**Decided.** A template declares `network: mesh` and a `cluster` block
+naming which of its parameters carry the facts the backend fills in per
+node: `rank` (required), `node_count`, `mesh_ip`, `head_mesh_ip`,
+`mesh_interface`, `role`, and the caller-set option `allow_rdma`. Each must
+name a declared parameter of the right type with a default, and rank, node
+count and role must default to their one-machine values (0, 1, "head"), so
+the template still runs on one machine with nothing set.
+
+- **Who may save one: an admin** (the `secret_env` gate). Its command runs
+  with the host's network stack on a cluster node, beside the mesh and the
+  distributed runtime's listeners. Bundled files and frozen capsule specs
+  are not re-judged.
+- **Host networking only for a cluster group member** on a node of a
+  cluster whose mesh is ready (the dispatcher's `mesh` argument to
+  `render_docker_command`). The same template queued on its own runs
+  bridged, ports published on 127.0.0.1, exactly as the four cluster
+  templates always ran on one machine, and the mesh guard holds its
+  parameters to one machine (rank 0, one node, role head, no mesh
+  address). This keeps single-machine vllm-cluster, ray-cluster and
+  deepspeed-cluster working; what is gated is the host networking, which
+  is never given to anything but a group member on a ready mesh. The
+  container is told which (`MANIFOLD_NETWORK=mesh` or `bridge`): bridged,
+  a server binds the container's 0.0.0.0 (only docker's loopback publish
+  reaches it); on the mesh it binds 127.0.0.1 itself. Anything else
+  defaults to 127.0.0.1, which fails safe (unreachable, never exposed).
+- **Ports are rank-aware.** `resolve_ports` returns nothing for a rank
+  other than 0, so a worker has no served port: no endpoint that never
+  answers (which the idle sweep would read as "loading" forever), no port
+  slot held. Under mesh networking the head's ports are not published
+  (there is nothing to publish to under host networking): the server
+  binds 127.0.0.1 itself, and the port is still its served port for the
+  gateway, the idle sweep's "loading" check and the collision checks.
+- **Shared memory: `--shm-size 32g` and `--ulimit memlock=-1`**, not `--ipc
+  host`. NCCL and PyTorch move tensors through /dev/shm and docker's 64 MB
+  stalls them; vLLM's multi-node script uses 10.24g, SGLang's docs 32g. A
+  tmpfs size is a ceiling, not memory taken. `--ipc host` would share the
+  host's IPC namespace with the container.
+- **The dispatcher sets the mesh environment on every mesh container**
+  (`mesh_environment`), after the template's own env so its values stand:
+  the mesh address as `VLLM_HOST_IP`/`SGLANG_HOST_IP`/`MANIFOLD_MESH_IP`,
+  the NCCL/Gloo interface variables, `NCCL_IB_DISABLE=1`, and
+  `MANIFOLD_ROLE`. A template cannot forget one.
+- **A fabric is opt-in and recorded.** `allow_rdma_fabric` (a template
+  parameter, so frozen in every member's capsule) leaves
+  `NCCL_IB_DISABLE` unset and says so in the member's log; bulk NCCL
+  traffic on InfiniBand/RoCE does not cross the encrypted mesh. Off by
+  default.
+- The capsule spec, the rendered preview and `to_api` carry `network` and
+  `cluster` only when set, so no existing capsule hash moves.
+
+### Cluster groups
+
+- **One transaction.** All N tasks and their N run capsules are written by
+  `Database.create_task_group`, or none are. Ids are made first
+  (`new_task_ids`) because each capsule's `group` block names the group,
+  the cluster, its own rank and role, and every member's task and capsule
+  id, and a capsule is immutable once written.
+- **The image.** Every member gets the same image reference. The registry
+  is asked once at submission (`ImageCheck.digest`, the
+  `Docker-Content-Digest` it answers with); when it answers, every
+  member's frozen spec is pinned to `repo@sha256:...`, so no node can pull
+  a different build (every rank needs the same vLLM, SGLang, torch and
+  Ray). When it does not, the tag is kept and the group block says
+  `image_digest: "not captured"`.
+- **One distributed workload per cluster.** A group is refused while any
+  task runs on, or is queued for, one of the cluster's nodes, and the
+  dispatcher never starts a second group there. Two would claim the same
+  GPUs and the same rendezvous ports.
+- **The caller does not set the facts.** Rank, node count, mesh addresses,
+  interface and role are filled in from the cluster's recorded mesh; a
+  request that sets one is refused (422), because an address someone
+  typed is exactly what the mesh guard exists to keep out.
+- **Checked at enqueue and again at dispatch** (`guard_mesh_task`), on
+  every path into the queue (POST /tasks, replay, Autopilot, chat tools,
+  the group routes), audited when it refuses (`mesh_task_refused`).
+- **Taken whole.** The pick takes every member in one tick or none: every
+  node connected, not provisioning, not auto-owned, free, its cluster
+  active with mesh_state ready.
+- **Re-checked before it starts.** Stage 2a never re-checks a ready mesh.
+  Before a group's members start, one gate per group re-reads every
+  node's host firewall (judged exactly as the mesh check judges it) and
+  pings every other node's mesh address (`recheck_node`). A failure marks
+  the mesh degraded, with the reason on the cluster and the node, and the
+  members stay queued with the reason in their logs; the mesh stage then
+  re-proves it (for WireGuard with new keys, which is safe here: nothing
+  runs on a cluster about to start a group), and the group starts once it
+  is ready again. The WireGuard handshake is not re-proved here: the
+  planned public keys are dropped once a mesh is ready (stage 2a), and a
+  reply over the mesh interface from a member address the firewall admits
+  is the evidence available.
+- **Stopped together.** When a member does not succeed (image check,
+  secret delivery, the mesh guard, GPU preflight, a non-zero exit, a
+  cancel), and when any member of a SERVER group ends at all, its
+  siblings are stopped: queued ones settle at once (a dispatch still in
+  its pre-start checks is cancelled first), running ones get the same
+  `docker rm -f` cancel uses and settle with "stopped: cluster group ...".
+  A batch rank that succeeds leaves the others alone (training ranks
+  finish together). The member that ended first carries the notification.
+- **Never replayed alone.** Replaying one member's capsule is refused
+  (409): half a program on a mesh whose addresses may have changed. The
+  group runs again from its route.
+- **Untargeted jobs never land on a node of a multi-node cluster.** A job
+  aimed at one by id still runs there: that was asked for by name. A
+  one-node cluster keeps today's behaviour (it has no group to disturb).
+- **A cancel during the pre-start checks now stops the dispatch.** Found
+  while building the group stop: `cancel_task` on a queued task that the
+  dispatcher had already picked settled it, but the dispatch carried on
+  and marked it running. It now cancels the in-flight dispatch, and a task
+  already settled is never marked running. This applies to every task.
+
+### The Ray token
+
+Made by the dispatcher (`secrets.token_hex(32)`), one per run, shared by
+every member of a group, and delivered as `RAY_AUTH_TOKEN` through the
+member's 0600 env-file, the path HF_TOKEN takes. It is never on a command
+line (Ray's docs: never), in a capsule, a log, a task row, the audit log,
+SQLite or a reply (tested against all of them). The in-memory copy is
+dropped once every member has built its env-file. `RAY_AUTH_TOKEN` is on
+the secret_env allowlist; it is never read from `.env`.
+
+### POST /clusters/{cluster_id}/serve and the compiler's node dimension
+
+- **The cluster is one machine to the compiler**: `HardwareOption.nodes`,
+  with per-node GPUs and memory. Tensor parallel inside a node (the GPUs of
+  one node), pipeline parallel across nodes (one stage per node), as vLLM's
+  and SGLang's docs advise: TP exchanges activations every layer, which a
+  socket mesh between machines makes very slow. When the attention heads
+  do not divide a node's GPUs, TP is the largest size that divides both
+  and each node holds several pipeline stages, so TP x PP is still every
+  GPU. More stages than layers is refused.
+- **Memory across every GPU** (`compute_memory_budget(pipeline_parallel=)`):
+  usable memory and per-GPU overhead count TP x PP GPUs; the KV cache is
+  sized as before (each stage keeps only its layers' cache). The plan's
+  hourly cost is node count x the node price.
+- **Not planned across nodes:** llama.cpp (one machine; refused), online
+  fp8 quantization and runtime LoRA (no such parameter in the cluster
+  templates), SGLang expert parallel (left at 1; `--ep-size` is there for
+  a caller who knows its model).
+- **The gateway needs no registration.** The head is a running server task
+  with a served port on a connected instance, so
+  `serving.list_serving_endpoints` already lists it, and `/v1/models`,
+  `/v1/chat/completions`, `/v1/messages` and `/v1/responses` route to it
+  through the managed SSH forward to 127.0.0.1 on node 0 (tested end to
+  end). A `registered_endpoints` row would outlive the task.
+- **`POST /clusters/{cluster_id}/jobs` is added** beside it: ray-cluster and
+  deepspeed-cluster need a way to run as a group, and /serve only plans
+  vLLM and SGLang. Same guards, same group machinery, the caller's own
+  parameters.
+
+### Smaller things
+
+- Two existing tests were changed on purpose
+  (`test_ray_cluster_rendered_argv_starts_a_head`,
+  `test_ray_cluster_lets_ray_count_the_gpus`): the ray-cluster bootstrap
+  now refuses to start without a delivered token, so they set one, and the
+  first now also pins that one machine binds loopback.
+- The mock SSH connection now ends a mock server's stream when it is sent
+  `docker rm -f` for it (exit 137, as docker does), and keeps a mesh server
+  (`MANIFOLD_ROLE=server`, nothing published) running like a published
+  one. Mock mode can show a group being stopped.
+- `estimates.DEFAULT_MINUTES["sglang-cluster"]` is None (a server).
+- vllm-cluster's old `head_ip` and `ray_port` parameters are gone
+  (`head_mesh_ip`, `master_port`); ray-cluster's `head_ip` is now
+  `head_mesh_ip`. A capsule frozen with the old names still replays its
+  own spec.
+
+### Not done, not verified
+
+- Nothing here has run on a real cloud. Not checked on hardware: vLLM's
+  multi-node MP mode over a WireGuard or tailnet interface; NCCL over
+  `wg-manifold`/`tailscale0` at all (one user report, NVIDIA/nccl #1606);
+  whether `--shm-size 32g` is enough for 8 GPUs per node; SGLang's PP
+  across nodes; that `vllm serve --headless` accepts the API-only flags
+  the template passes every rank; that the Ray worker's wait-then-join
+  works through Ray 2.61's token check.
+- Every node downloads the model into the same
+  `{persistent}/cache/huggingface` at once when a filesystem is attached. That relies on
+  huggingface_hub's file locks on the provider's NFS, which nobody has
+  checked; a per-node cache would avoid it at the cost of N downloads.
+- The gateway does not check that every member of the head's group is
+  still running before routing; the group stop takes a broken group's
+  head down, which removes its endpoint.
+- A member whose node cannot be reached when its group is stopped keeps
+  running, and says so in its log; the idle sweep and a person can still
+  end it.
+- The dashboard shows none of this (no group view, no serve form), and
+  CLAUDE.md's layout list does not name `cluster_jobs.py`.
+
+## 2026-12-11 - Phase 118: review repair pass (a stop that lands before the container, firewall_ok, zero-node workspaces)
+
+Three findings from the Phase 118 review, each confirmed in the code and
+by a reproduction before anything changed, and five of the eight nits.
+Each fix has a regression test that was checked to fail without it (the
+fix disabled, the test run, the file restored byte for byte). Nothing
+here has run on a real cloud; multi-node still ships off
+(`clusters.max_nodes: 1`). The research corrections recorded in the
+stage 2a and 2b entries (all-interface binds, the dedicated nft table and
+masked nftables.service, `VLLM_HOST_IP`/`SGLANG_HOST_IP`, SGLang 1.0's
+flags, Ray 2.61's token, `NCCL_SOCKET_IFNAME` taking `=<name>`,
+`NCCL_IB_DISABLE`,
+100.64.0.0/10, the owner opening the UDP port) are unchanged and still
+override the brief.
+
+### A stop that lands before a member's container exists (confirmed)
+
+**Found.** `_run_task` read the task's status for the last time before
+`mark_running`. After it, the dispatch still awaited the first-job GPU
+probe (up to `gpu_ready_timeout_seconds`, 180 s), the secret env-file
+delivery and, on a boot-race retry, a 20 s wait, and checked nothing
+before `docker run`. A sibling that failed or was cancelled in that
+window stopped the group: the member, already `running`, got the
+`docker rm -f` / `pkill` stop, which found no container and no wrapper,
+and then started its container anyway, after its group was gone. A
+headless vLLM worker, a Ray worker or a torchrun rank then waited for a
+head that no longer existed; a deepspeed rank is a batch task, so it also
+pinned its node against the idle sweep and deferred the cluster ceiling.
+The same hole existed for any task cancelled during its GPU probe
+(`cancel_task` on a running task); the container started after the
+cancel and was labelled "cancelled by user" only when it ended.
+
+**Decided.** A stop asked for a task (`_group_cancel` or
+`_cancel_requested`, or its row settled elsewhere) is honoured at the
+start: `_stop_reason` is read right after the GPU probe (before any
+secret is delivered) and again at the top of each attempt in
+`_run_attempts`, synchronously, with nothing awaited between that read
+and the command being sent. A member caught there is settled through the
+funnel ("stopped: cluster group ..." or "cancelled by user", with a "not
+started on ..." log line) and never starts. The GPU probe's wait also
+ends early once a stop is asked (the instance is not marked ready).
+"Stopped together" (stage 2b) now holds for a member in that window.
+
+**Why this closes it.** A stop sent after that last read travels on the
+same SSH connection as the command, behind it; sshd handles one
+connection's channel requests in order, so the stop's `pkill` runs after
+the command's shell (whose command line it matches) has been started, and
+`docker rm -f` finds the container if it exists. Not verified against a
+real sshd: a forked session child that has not yet exec'd its shell when
+`pkill` scans would not match. The remote alternative, a stop marker the
+wrapper checks before `docker run`, was not taken: it changes the wrapper
+every job runs under, for a window that ordering already closes in
+practice.
+
+**Tests** (`tests/test_cluster_groups.py`): a member stopped during its
+GPU probe never starts (vllm-cluster and deepspeed-cluster, entered by
+cancelling the head; nothing is left running, so nothing pins a node);
+the same with the head's container failing at once; a stop between the
+two boot-race attempts; a single task cancelled during a GPU probe that
+never comes ready stops waiting at once. The waits in these tests are
+bounded, so a regression fails instead of hanging.
+
+### `firewall_ok` said false for "could not be read" (confirmed)
+
+**Found.** `mesh_status_payload` returned `all(state == "ok")` once every
+node had an entry, so a node whose firewall could not be read
+(`unknown`: sudo refused, nft timed out, output not JSON) beside a good
+one gave `firewall_ok: false`, a definite claim that a firewall was
+wrong, against its own docstring and the "truthful or absent" rule.
+Readiness was not affected (it already required `firewall.ok` on every
+node).
+
+**Decided.** `firewall_ok` is true when every node's firewall was read and
+judged right, false when at least one was read and judged wrong
+(`failed`, a fact whatever the others say), and null otherwise.
+`listeners_read` keeps its meaning: false when a node's audit was not
+read is itself a fact about the reading.
+
+**Also decided (the secondary point).** `check_firewall` now keeps "could
+not be read" apart from "read and wrong": a table that is right in every
+respect beside unit states nobody could read (`systemctl is-enabled`
+gave nothing) is `unknown`, not `failed`; the same unreadable units beside
+a wrong table is `failed`. Neither is ok, so readiness still fails
+closed. The test that pinned `failed` for that case was changed on
+purpose.
+
+### A pre-118 workspace with no node could never be torn down (confirmed)
+
+**Found.** Before this phase, `launch_cluster` wrote the cluster row and
+then called `request_launch`; a refusal left the row `failed` with no
+`cluster_nodes` row. `terminate_cluster` on such a row (the dashboard
+shows Terminate for any status but terminated, MCP passes any id) stamped
+the teardown, had no node to report, and `derive_cluster_state` fell
+through to `_live_cluster_status(total=0)`, which answers provisioning.
+The workspace with no machine read "provisioning", joined the sweep for
+good, and every later teardown answered `terminated: false`.
+
+**Decided.** A cluster with no node row is decided first: terminated
+once a teardown is asked for ("no node was ever recorded for this
+cluster, so there was nothing to take down"), failed otherwise. The new
+launch path writes the cluster and its nodes in one transaction, so only
+pre-118 rows have this shape. Such a cluster holds no machine Manifold
+knows of: if an old launch row did exist without its node row, it is
+tracked as an ordinary instance, outside the cluster.
+
+### Nits fixed
+
+- **Cloud-firewall blame.** `_mesh_fix` named the cloud firewall for every
+  unreachable WireGuard pair, including one whose handshake was recent,
+  which proves UDP already crosses it. It now does so only when the dump
+  says the handshake did not complete ("no recent handshake"); an
+  unreadable dump blames nothing. Test: a pair whose host member set lost
+  a node, with the cloud firewall open, gets no `cloud_firewall`, no
+  `fix`, and the member-set reason.
+- **`busy` on a cluster node held by another.** `_judge_clusters` noted
+  the nodes it had judged idle as `cluster_active` with `busy: true`.
+  `busy` is the node's own work, which was idle: it is now false, like
+  `keep_alive`; the state and reason still say what holds the cluster.
+- **The on-node redaction was never run by a test.** A test now runs the
+  probe's own awk (the part of `WG_DUMP_PROBE` after `wg show ... dump |`)
+  over a raw dump holding a real private key and real preshared keys,
+  checks that none comes back, that "(none)" stays "(none)", and that
+  cluster_mesh's parser reads the result. Skipped only where no awk
+  exists. The fix is in the tests; the shipped awk was already right.
+- **The Ray token check read only the main SQLite file.** The database
+  runs in WAL mode, so the test now reads the main file and its `-wal`
+  and `-shm` files.
+- **A model too big for a cluster got single-machine advice.** The
+  compiler's cluster branch ("a bigger cluster, a quantized variant or a
+  shorter context") could never be reached: a cluster is always planned
+  with `require_fit=False`, whose branch came first and said "plan without
+  instance_id / instance_type". The cluster branch now comes first.
+- **A group a restart cut in half.** A backend restart (or
+  `Dispatcher.stop`) between one member's `mark_running` and another's
+  left a member running and a member queued: the pick wants every member
+  queued, and no member had settled, so nothing ever started the one or
+  stopped the other. `_stranded_group` now recognises it (a member
+  running, a member queued, no member dispatching in this process, which
+  a running dispatcher never shows: every member of a picked group holds
+  a dispatch until it settles), settles the queued ones ("not started")
+  and stops the running ones, once each running member's node is
+  connected, so the stop is not lost to a connection still coming back.
+  Tested, with a healthy group mid-dispatch shown not to qualify.
+
+### Found and not fixed
+
+- **The listener audit is read, not judged** (nit). Owner decision 1 says
+  "a check of listeners and firewall rules must pass"; the code requires
+  the audit to be read and reports what the public network can reach,
+  but does not judge which process owns TCP 22, the mesh port or the
+  DHCP client ports. Judging needs the process names `ss` prints on the
+  providers' images, which nobody has captured, and a wrong guess would
+  block a working cluster. Left for the owner and the first live run;
+  the firewall, which is judged, is what confines.
+- **SGLang worker ranks bind 127.0.0.1:{port} on their node** (nit,
+  confirmed in `templates/sglang-cluster.yaml`: every rank gets
+  `--port`), but `resolve_ports` gives worker ranks no port, so the
+  collision checks do not see it. A server aimed by id at that worker
+  node on the same port is admitted and then fails at bind (loopback
+  only: nothing is exposed). The stage 2b sentence "a worker has no
+  served port ... no port slot held" is true of the served port and not
+  of what the worker binds. A fix needs a "held but not served" port
+  kind through `serving.occupied_ports` and the dispatcher's slots.
+- **A stop that cannot land is still one-shot.** Unchanged from stage
+  2b: a member whose node cannot be reached when its group is stopped,
+  or whose stop task is cancelled by a shutdown, keeps running and says
+  so in its log; nothing re-sends the stop after a reconnect. The
+  restart case above is the one exception now handled.
+
+### Not verified
+
+- The ordering argument for the last instant before `docker run` (above)
+  against a real sshd and asyncssh.
+- Everything the stage 2a and 2b entries list as not verified still
+  stands.
+
+## 2026-12-11 - Phase 118: review round two
+
+Three findings from the second Phase 118 review, each reproduced on the
+unfixed tree before anything changed, and ten of the twelve nits. Each
+code fix has a regression test that was checked to fail without it (the
+fix disabled, the test run, the file restored byte for byte); the docs
+and the dashboard copy have none. Nothing here has run on a real cloud;
+multi-node still ships off (`clusters.max_nodes: 1`). The research
+corrections in the stage 2a and 2b entries still override the brief.
+
+### A stop left the job's stream open (confirmed)
+
+**Found.** The stop (`docker rm -f manifold-task-<id>; pkill -f
+'[m]anifold-task-<id>'`, used by `cancel_task` and by a cluster group's
+stop) also SIGTERMs the job's wrapper shell: the pattern matches the
+`--name manifold-task-<id>` in that shell's own command line. The wrapper
+kills its `tail -F` of the job log only at its normal end, so a wrapper
+killed outright left the tail running. The tail still held the SSH
+session's stdout, sshd keeps a session channel open until every holder of
+that stdout has closed it, and `_stream_run` never saw the stream end. The
+stopped task stayed `running` for as long as the backend ran. For a
+cluster group the cascade sends this stop with nobody asking: a rank that
+failed left its siblings `running`, the group stuck in `_group_stopping`,
+and a batch rank (deepspeed-cluster) pinned its node against the idle
+sweep and the cluster ceiling, so every node kept billing. A second
+cancel could not help (the tail's command line does not match). The same
+held for cancelling any running job on main. The mock SSH connection hid
+it: it ended a stream on `docker rm -f` by fiat. The round one entry's
+argument for the last instant before `docker run` relied on exactly the
+kill that orphaned the tail.
+
+**Decided.** The wrapper traps TERM (`trap 'kill $TAILPID 2>/dev/null;
+exit 143' TERM`, set just before the tail starts): a stopped wrapper takes
+its tail with it and exits 143 (128 + SIGTERM), so the stream ends and the
+task settles through the funnel ("cancelled by user" or "stopped: cluster
+group ..."). The trap runs once the wrapper's current `sleep 2` returns.
+The stop itself is unchanged, now one function (`stop_task_command`) for
+both callers, so the pkill still stops a job whose wrapper has started and
+whose `docker run` has not. Making the pkill miss the wrapper instead
+(anchoring it on `^docker run`) was not taken: it reopens that window.
+GNU tail's `--pid` was not taken either: BSD tail has no such option, so
+the real-shell tests could not run it.
+
+**What changes for a reader.** A stopped or cancelled running job now
+records exit code 143, the wrapper's, where the mock used to say 137. Its
+error says why ("cancelled by user", "stopped: ..."). The mock now ends
+the stream with 143 too.
+
+**Tests.** `tests/test_cancel.py` runs the REAL wrapper and the REAL stop
+in bash, with a stand-in docker on PATH and a pipe where the SSH channel
+would be: the stream ends with 143 and no process is left on the log; and
+`cancel_task` on a running job streamed that way settles it. In
+`tests/test_cluster_groups.py`, rank 1 of a deepspeed group fails and rank
+0, streaming its real wrapper, settles as "stopped: cluster group ...",
+with nothing left running and the group out of `_group_stopping`. Each
+test kills everything it started (a session per streamed command), so a
+regression fails within 15 s instead of leaving a stray tail. Also run,
+outside the suite: the reviewers' scratch reproduction through a real
+OpenSSH sshd on 127.0.0.1 with the project's asyncssh client; the stream
+now ends with 143, and the group member settles.
+
+### An untargeted deploy chose a node of a multi-node cluster (confirmed)
+
+**Found.** Stage 2b keeps untargeted work off a node of a multi-node
+cluster, in the dispatcher's pick. The serving planner had no such rule:
+`/models/plan` and `/models/deploy` with no instance named listed every
+connected instance, ranked an existing box that fits first, and the
+deploy queued its server with `target_instance_id` set to the node it had
+chosen. The dispatcher then took that as a job aimed at the node by name.
+The server took GPUs the cluster's distributed run needs, and the
+cluster's own `/serve` and `/jobs` were refused as busy. A queued group
+whose head looked idle to the planner could even share its GPUs with the
+deployed server.
+
+**Decided.** `_existing_options` skips such a node unless it is the one
+asked for (`instance_id` / `target_instance_id`), and lists it under
+`skipped_instances` with the reason and the cluster's `/serve` route. One
+rule for both: `Dispatcher.multi_node_cluster_of()`, which the pick now
+uses too. A deploy aimed at a node by name still runs there.
+
+### /clusters/{id}/serve planned a cluster as idle (confirmed)
+
+**Found.** `_cluster_option` planned the cluster as idle because
+`cluster_group_plan` had refused a busy one, but that refusal counted only
+Manifold tasks. A registered endpoint or an unsettled detached run on any
+node, or a fresh telemetry sample showing GPU memory held on one, left
+the plan saying "fits" with every GPU's memory counted. The ranks would
+have failed at load beside that memory. The single-machine planner treats
+all of these as occupants ("never planned as if it were empty").
+
+**Decided.**
+- `_cluster_occupants` (orchestrator) also counts registered endpoints
+  and unsettled detached runs on every node, so `/serve` and `/jobs`
+  refuse them as they refuse a task (409, each named, with what to do).
+- `/serve` refuses (409) when a fresh sample on any node shows at least 1
+  GiB held on its busiest GPU (`_cluster_memory_held`, the single-box
+  rule, mock mode's drawn telemetry excepted). A single box is planned
+  around such memory with a lower memory share for the server. A cluster
+  plan sets none: vllm-cluster has no such parameter, and the compiler's
+  cluster mapping does not lower sglang-cluster's `mem_fraction_static`.
+  So the answer is a false "no", never a false "fits". No sample, or a
+  stale one, is not evidence and does not refuse.
+
+### Nits fixed
+
+- **`firewall_ok` after a failed re-check.** `recheck_mesh` marked the
+  mesh degraded but left the stored report, so `GET /clusters/{id}/mesh`
+  said `firewall_ok: true` beside a node whose table the re-check had just
+  found gone. `mesh_stage.recheck_node` now returns its firewall reading
+  with its reasons (`NodeRecheck`). A failed re-check writes every node's
+  reading into the report, and the payload's new `firewall_rechecked_at`
+  says when.
+- **A one-machine address the script refuses.** `guard_mesh_task`
+  accepted empty or loopback for every mesh address on one machine;
+  vllm-, sglang- and ray-cluster refuse any address there (after the image
+  pull), deepspeed-cluster refuses an empty one. The value must now be the
+  kind the template declares as its default (`_one_machine_address`).
+- **A guessed GPU count.** With no telemetry from the head and no catalog,
+  `/serve` planned one GPU per node (TP 1 x PP N). It now refuses (409),
+  naming why the count is unknown.
+- **MCP `list_run_capsules`** takes `group_id`, as the route does.
+- **Docs out of date:** the MCP tool table (the seven cluster tools, the
+  capsule group filter, the handshake's tool count, now 60), a cluster
+  recipe in `docs/manifold-skill.md` (what `get_skill` returns),
+  `docs/custom-templates.md` (the secret_env allowlist with
+  `RAY_AUTH_TOKEN`, and `network: mesh` with its `cluster` block),
+  `.env.example` (`TAILSCALE_AUTHKEY` picks the cluster mesh default and
+  goes to every node of a tailscale-mesh cluster, which joins with
+  `--ssh`), the sshd-only sentences in README.md, docs/agent-on-gpu.md and
+  CONTRIBUTING.md, and CLAUDE.md's layout list (the four new modules, the
+  cluster templates, the playbook).
+- **Dashboard copy.** A multi-node cluster read "N historical nodes", and
+  the launch form said Manifold does not connect separate machines. It now
+  reads "N nodes", and the form says it launches one machine while a
+  cluster of several is launched through the API or MCP and is off until
+  the owner raises `clusters.max_nodes`. Copy and a comment only; `npx tsc
+  --noEmit` is clean.
+
+### Found and not fixed
+
+- **The host firewall admits more than the rule's text names** (nit). It
+  accepts DHCP and DHCPv6 replies to the client ports and some ICMP and
+  ICMPv6 types from the public network, as the stage 2a entry lists with
+  its reasons. Owner decision 1 and the amended CLAUDE.md sentence name
+  only TCP 22 and the mesh's UDP port. Dropping the DHCP accepts risks a
+  node losing its address on renewal (the IPv4 one may be redundant; the
+  DHCPv6 one is not), and that cannot be tested here. The owner decides:
+  keep them and widen the rule's wording, or drop them after the live run.
+- **No `TAILSCALE_AUTHKEY` means a WireGuard mesh** (nit). Owner decision
+  2 says Tailscale is the default mesh; the code (stage 1) picks tailscale
+  only when the key is set, as the brief's "(default when TAILSCALE_AUTHKEY
+  is configured)" says, and WireGuard needs a UDP port opened by hand. The
+  owner should confirm this, or ask for a refusal that names both options.
+- **A wrapper killed by anything but TERM** still leaves its tail running
+  (SIGKILL cannot be trapped), as does a TERM landing in the instant
+  between the tail starting and its pid being recorded. Manifold's own
+  stop sends TERM.
+- Still open from round one: the listener audit is read, not judged;
+  SGLang worker ranks bind a port Manifold does not record; a stop that
+  cannot reach its node is one-shot.
+
+### Not verified
+
+- The trap on Linux with bash 5 and procps pkill, and against a real
+  provider's sshd. It was run with macOS bash 3.2 and BSD pkill, through
+  a pipe and through a local OpenSSH sshd. procps pkill also kills the
+  stop's own shell (its `docker rm` names the container); nothing reads
+  that shell's status.
+- Everything the earlier Phase 118 entries list as not verified.
+
+## 2026-12-11 - Phase 118: review round three
+
+Four findings from the third Phase 118 review, each confirmed in the code
+and reproduced on the unfixed tree before anything changed, and two of
+the four nits (a third nit was the first finding again). Each fix has a
+regression test that was checked to fail without it (the fix disabled,
+the test run, the file restored byte for byte, same hash). Nothing here
+has run on a real cloud; multi-node still ships off
+(`clusters.max_nodes: 1`). The research corrections in the stage 2a and
+2b entries still override the brief.
+
+### A stop just after the container ended replaced its exit code (confirmed)
+
+**Found.** Round two's TERM trap (`kill $TAILPID; exit 143`) never read
+the job's exit file. The wrapper waits up to about 3 s after that file
+appears (the rest of its `sleep 2` poll, then a `sleep 1`), and bash runs
+a trap only once the current `sleep` returns, so a stop landing in that
+window (a cancel, or a cluster group's stop because a sibling failed at
+nearly the same moment) recorded 143 for a container that had already
+exited 0 or 3 on its own. Reproduced with the real wrapper and the real
+stop in bash: a cancel recorded 143 over an exit file saying 0, and over
+one saying 3; a deepspeed rank 0 that crashed with 3 was recorded 143.
+The code was gone from the task row, the `[manifold] exited N` log line,
+the worklog and the run capsule, while the restart poller (`_readopt_one`),
+which reads the file, would have recorded 3 for the same task. Not a
+regression against main (there the stream never ended), but a value no
+process produced.
+
+**Decided.** The trap reads the exit file first: `[ -s "$exitf" ] && exit
+"$(cat "$exitf")"; exit 143`. The code the runner wrote stands whenever
+there is one, the same rule the restart poller follows; 143 (the
+wrapper's own, 128 + SIGTERM) is left for a stop that got there before
+the runner wrote anything. The file's path is put in a shell variable
+first, so a quoted path never has to sit inside the trap's single quotes.
+Status and error are unchanged: "cancelled by user" and "stopped: cluster
+group ..." still come from the backend's own labels.
+
+**What changes for a reader.** Round two said a stopped or cancelled
+running job records 143. That still holds when the stop is what ended
+the job, with one more possibility: on a real node the stop's `docker rm
+-f` kills the container, and its runner may write docker's 137 before
+the stop's `pkill` reaches the runner. The trap then exits 137, the
+container's real code. Which of the two you get is a race on the box;
+both are true. The mock keeps saying 143. A job that had already ended
+keeps its own code.
+
+**Tests.** `tests/test_cancel.py`: with a stand-in docker whose container
+exits at once, a stop sent once the exit file exists ends the wrapper
+with that code (0 and 3), and `cancel_task` landing there records it on
+the row and in the `exited N` line. `tests/test_cluster_groups.py`: a
+deepspeed rank 0 that exited 3, stopped by its group when rank 1 failed,
+keeps 3. The two round-two tests of an ordinary stop now accept 137 or
+143.
+
+### The listener audit could not read `[v6]%dev:port` (confirmed)
+
+**Found.** iproute2's ss brackets a numeric IPv6 address and then
+appends a bound device after the bracket (`[fe80::1]%ens4:546`).
+`_split_local` read a device only inside the brackets, a form ss never
+prints, so such a line was "unparsed", the node's audit was `unknown`,
+and readiness, which needs every audit read, never came: the mesh stayed
+`configuring` and then `degraded` with every pair reachable and every
+firewall right. tailscaled binds its peer API to each tailnet address
+with SO_BINDTODEVICE on tailscale0 (the research's fetched source), so a
+Tailscale node prints exactly that line for its IPv6 address; a node
+whose systemd-networkd runs a DHCPv6 client prints one for `fe80::` on
+the public NIC. The owner's gating live 2-node run would have failed on
+this alone.
+
+**Decided.** `_split_local` accepts the device after the brackets (and
+still the inside form; both at once is refused). A Linux device name
+holds no `:`, so the last `:` starts the port. `_exposure` now calls a
+socket bound to a mesh interface `mesh` whatever its address: only
+traffic that arrived over the mesh reaches it. It used to call the
+tailnet IPv6 peer API `public` (the mesh address list holds only the
+IPv4), which the mesh payload would then list among the node's
+`exposed` listeners. A link-local address on the public NIC stays
+`public`, which is what it is. The audit is still read, not judged.
+
+**Tests.** A pure test of both formats and the classification, with
+lines that must stay unreadable. The mesh-stage FakeNode now prints
+tailscaled's two peer API listeners on every Tailscale node (as real
+nodes do), so the Tailscale happy path fails without the fix; a new test
+runs a WireGuard mesh with a DHCPv6 client line to ready.
+
+### A cluster's idle verdict was acted on after the whole pass (confirmed)
+
+**Found.** For a cluster node, `_check_idle` only records the verdict;
+`_judge_clusters` acts on it after the loop, cluster by cluster. In
+between, the pass awaits the inline rescue of every ordinary box later in
+the loop and the whole `terminate_cluster` of every cluster judged before
+(rsyncs of up to 600 s per node). A request to the head in that time, a
+node dropping to RECONNECTING, or a batch job starting was not seen. The
+cluster was torn down mid-request; worse, `terminate(force=False)` on a
+node it could no longer reach gets "attempted: false, unsaved: []" from
+the rescue and destroys the machine with nothing saved. A box on its own
+never had this: it is judged and terminated at its turn. This was a
+regression against main in the configuration that ships today: a
+one-node workspace is a cluster member, so it now goes through the
+deferred path.
+
+**Decided.** `_idle_verdict_changed` reads three things again just before
+the idle teardown, for every live node: still connected; not touched
+since the pass began (`touch_activity` stamps the clock, and an idle
+verdict needs every node quiet for a whole window before the pass
+began); no batch job running on it now (one fresh read of the running
+tasks). Any of them holds the cluster, and its nodes say why in their
+`cluster_active` reason. The next pass judges the cluster afresh. The
+ceiling branch already re-checks reachability at judge time
+(`_cluster_ceiling_blockers`) and is unchanged.
+
+**Tests** (`tests/test_clusters_multinode.py`): with a slow rescue of the
+first cluster (or of a lone box behind a cluster), traffic to the other
+cluster's head, its node dropping, or a batch job starting on it keeps
+it up; the first goes down as before.
+
+### A queued group whose cluster can never run it never settled (confirmed)
+
+**Found.** Two halves.
+- A group queued on a cluster that was then torn down, or that lost a
+  node, was passed over by the pick in silence every tick: its members
+  stayed `queued` for good, and an agent following `/serve`'s `next`
+  text polled the head task forever. The idle sweep does not count
+  queued work, so a group waiting on a degraded mesh is exactly what a
+  reaped cluster leaves behind.
+- While a teardown was requested but not finished (rescuing, or blocked
+  on unsaved files), the cluster still read `active` with mesh `ready`,
+  so the group was picked every 30 s. `recheck_mesh` hit
+  `cluster_group_plan`'s "being torn down" refusal and returned it as a
+  reason without probing or marking anything, and the gate wrote to
+  every member's log, a task event and a `cluster_group_held` audit row
+  that the mesh "was re-checked first and no longer holds, so it is
+  marked degraded until the mesh stage proves it again". None of that
+  happened, and the mesh stage never runs for a cluster under teardown.
+
+**Decided.**
+- `_settle_unstartable_groups` runs every tick, beside
+  `_settle_launch_bound` and for the same reason (the pick returns early
+  when nothing is connected, which is what a torn-down cluster leaves).
+  A queued group (no member dispatching or being stopped) whose cluster,
+  named by its capsule, is gone, terminated, failed, being torn down, or
+  has a node whose machine is gone (`launch_gone`) is settled: every
+  member "not started: its cluster <id> is being torn down" (or "is
+  terminated", "lost rank N (the machine is gone) ..."), one
+  `cluster_group_stopped` audit row, the head's settlement the one
+  notification. A teardown is never withdrawn and a gone machine never
+  comes back, so neither can be waited out. A degraded mesh with every
+  node still there keeps waiting, as designed. "Cannot tell" (no capsule
+  record, a read that fails) waits.
+- `recheck_mesh` now raises `LaunchRejected` when the cluster cannot be
+  re-checked at all, having probed and marked nothing. The gate words its
+  note from what happened: "not started yet: cluster <id> is being torn
+  down" for that, "the mesh could not be re-checked ..." for an error, and
+  the "marked degraded" text only when the re-check probed the nodes and
+  marked it.
+
+**Tests** (`tests/test_cluster_groups.py`): a group on a cluster whose
+teardown is blocked is settled with no held rows; one whose cluster was
+torn down, and one whose cluster lost rank 1, are settled; one waiting
+on a degraded mesh still waits; a teardown asked for during the gate
+gives the true note, leaves `mesh_state` ready, and the group is settled
+on the next tick.
+
+### Nits
+
+- **Fixed: the skill playbook** said untargeted work never lands on a
+  cluster node. That holds only for multi-node clusters, and every
+  cluster launchable today is one node. It now says so, and that MCP
+  `run_job` takes no target.
+- **Fixed: a self-contradictory one-machine refusal.** A custom mesh
+  template whose address default is neither empty nor loopback (say
+  `0.0.0.0`) was refused with "'mesh_ip' is '0.0.0.0' (one machine:
+  '0.0.0.0')". It now reads "(one machine: empty; its default '0.0.0.0'
+  is not a one-machine value)". Bundled templates read as before.
+- **Same as the first finding:** the real-shell reviewer's nit about the
+  trap and the exit file.
+
+### Found and not fixed
+
+- **The capacity guard can miss a create that answers during its own
+  await** (nit, pre-existing on main for single launches).
+  `_guard_capacity` lists the launching cloud, then awaits the other
+  clouds' lists, then counts pending rows. A row whose create answers in
+  that await is in neither count. Reading the pending rows earlier would
+  reopen the interleaving the one-admission design closes (its last await
+  must come before the count). The fix is to count as pending every
+  admitted row whose instance id is not in the list just taken, which
+  touches how rows on other clouds are counted, so it is left for its own
+  change. A cluster makes the gap N rows wide.
+- **The group stop blames whichever member's stream ended first.** A rank
+  that crashed first but whose wrapper was still in its window is
+  recorded "stopped: ... member <other> failed", with its own exit code
+  now kept. A member that exited 0 on its own just before a sibling's
+  failure is likewise recorded failed, "stopped: ...", exit code 0.
+- **A stop's exit code is a race between 137 and 143**, as above; both
+  are real.
+- **The cluster ceiling reads batch pins once per pass**, like main's
+  single-box ceiling.
+- Still open from rounds one and two: the listener audit is read, not
+  judged; SGLang worker ranks bind a port Manifold does not record; a
+  stop that cannot reach its node is one-shot; the host firewall admits
+  DHCP and some ICMP beyond the rule's text; no `TAILSCALE_AUTHKEY` means
+  a WireGuard mesh.
+
+### Not verified
+
+- The ss format with a device after the bracket comes from iproute2's
+  source (`inet_addr_print`, `sock_addr_print`), not a capture: this Mac
+  has no ss. Whether the stable tailscaled the nodes install already
+  binds its peer API by device was not checkable offline; the parse fix
+  holds either way.
+- The trap's 137-or-143 race on a real node with real docker, and the
+  trap with Ubuntu's bash 5 and procps pkill. Run here with macOS bash
+  3.2 and BSD pkill.
+- Everything the earlier Phase 118 entries list as not verified.
+
+## 2026-12-11 - Phase 118: review round four
+
+Two findings from the fourth Phase 118 review, each confirmed in the code
+and reproduced on the unfixed tree before anything changed, and four of
+the six nits. Each code fix has a regression test that was checked to
+fail without it (the fix disabled, the test run, the file restored byte
+for byte, same hash). Nothing here has run on a real cloud; multi-node
+still ships off (`clusters.max_nodes: 1`). The research corrections in
+the stage 2a and 2b entries still override the brief.
+
+### The idle re-read missed keep-alive and GPU work (confirmed)
+
+**Found.** Round three's `_idle_verdict_changed` read three things again
+before a cluster's idle teardown: the connection, the activity clock and
+running batch jobs. Two holds of the per-node pass touch nothing, so the
+clock could not see them change while the pass waited on other rescues:
+`set_keep_alive` (it writes the flag and an audit row saying "idle
+auto-termination off") and a telemetry sample (its own loop) showing GPU
+work. Reproduced: two idle clusters; keep-alive switched on for the
+second's head during the first's rescue, and the second was torn down
+anyway; the same with a 95% sample. In the configuration that ships this
+was a regression against main: with two one-node workspaces, main judged
+the second at its own turn and spared it; the branch recorded both
+verdicts first and tore the second down. Rescue-first still held
+(`force=False`), so files in scope were saved; the machine the user had
+protected was not. (The skeptics corrected the reviewer's other case, one
+workspace ahead of a lone box: main destroyed that workspace at its own
+turn too.)
+
+**Decided.** `_idle_verdict_changed` also asks, for every live node,
+`keep_alive_enabled` and `_telemetry_says_busy` over the same window the
+per-node gate uses (the node's effective idle timeout). Either holds the
+cluster, and its nodes say why in their `cluster_active` reason ("n0 was
+switched to keep-alive after it was judged idle", "n1 shows GPU work:
+..."). Every other per-node hold that can change while the pass waits
+already stamps the clock (a request, a job, an endpoint registered, a
+detached command started or seen alive). Two cannot appear on a node
+judged idle: a launch never goes back to booting, and an auto-managed
+job owns only the launch it made. The re-read stays a read; the next pass
+judges afresh, and its per-node gate spares and touches a busy node as
+before.
+
+**Tests** (`tests/test_clusters_multinode.py`): keep-alive switched on
+during another cluster's rescue; two one-node workspaces with keep-alive
+switched on for the second; a 95% sample during another rescue; and a 2%
+sample as the control, which still lets the cluster go down.
+
+### A multi-node cluster from before Phase 118 was taken for a mesh cluster (confirmed)
+
+**Found.** Until Phase 113b (`798e5ac`, 2026-12-10) `launch_cluster` made
+one ordinary launch per node with nothing between them, and the
+dashboard's form asked for two nodes by default; the published 0.2.16
+build is from before 113b. After the upgrade such a cluster has
+`node_count` 2, two node rows, and `mesh_mode` and `mesh_state` null (the
+migration adds them as NULL). Three things went wrong:
+
+- `Dispatcher._multi_node` counted rows only, so both nodes were kept off
+  untargeted work: with only those machines up, a plain `POST /tasks`
+  stayed queued for good (on main it ran at once). The serving planner
+  skipped both and advised `POST /clusters/<id>/serve`, which refused
+  saying the two-node cluster "has one node and no mesh".
+- Its status read `provisioning` with "waiting for the node mesh
+  (mesh_state pending)". No mesh would ever be built (`_mesh_applies`
+  needs a mode), and "pending" stood in for a null. The stuck
+  `provisioning` was main's too (nothing wrote `active` there); the false
+  detail was new.
+- The idle sweep judged two separate machines as one unit: node A kept
+  alive held an idle node B billing, where main reaped B on its own.
+
+Reproduced with the reviewer's script and with a database the pre-113b
+backend wrote itself (a real launch through its own route, under mocks),
+opened by this tree.
+
+**Decided.** `nodes_are_separate_machines(cluster)` (orchestrator.py,
+pure): more than one node and no mesh mode. Only a cluster from before
+Phase 118 has that shape: every multi-node cluster launched since records
+a mode (`launch_cluster` refuses one without), and a one-node cluster has
+none because it needs none.
+
+- `Dispatcher._cluster_members` leaves such a cluster out, so its nodes
+  are what main made them: ordinary boxes to the pick, the serving planner
+  and the idle sweep (each judged and reaped on its own, with its own
+  ceiling, through `_terminate_for`). `live_cluster_members` now returns
+  the cluster's `node_count` and `mesh_mode` for this.
+- Its status, every node active: `active`, with the detail "launched
+  before Phase 118 as N separate machines with no mesh between them: each
+  node works on its own, and nothing runs across them". A node reaped
+  alone reads `degraded` ("terminated outside a cluster teardown"), as for
+  any cluster; with every node gone it is `terminated`.
+- `cluster_group_plan` refuses it by what it is, and says to aim the job
+  at one node or launch a new cluster.
+- The waiting-for-mesh detail no longer puts "pending" where the stored
+  value is null; it says none is recorded (no cluster with a mode reaches
+  that line today).
+- The skill playbook's step 6 says such nodes take untargeted work.
+
+**Why not keep them as one unit.** The one-unit idle rule exists because
+the gateway touches only the head of a group running across a mesh, and
+untargeted work is kept off to leave a group its GPUs. Neither applies to
+machines that cannot run a group at all.
+
+**Tests** (`tests/test_clusters_multinode.py`): the status, detail and
+refusal of a pre-118 two-node cluster; an untargeted task picked onto one
+of its nodes, with a mesh cluster beside it still kept off; node A kept
+alive does not hold an idle node B, which is terminated alone with
+`force=False`.
+
+### Nits fixed
+
+- **A tailnet listener called "mesh" on a WireGuard cluster.**
+  `mesh_stage.probe_node` now gives `audit_listeners` only this cluster's
+  own mesh interface. On a WireGuard cluster in tailscale connection mode,
+  tailscaled's peer API (bound to tailscale0) reads `public`: reachable
+  off the box, by the tailnet, which is what the module means by public.
+  Tailscale-mesh clusters are unchanged. The audit is still read, not
+  judged. Test in `tests/test_mesh_stage.py`.
+- **A refused cluster teardown named the cluster under `instance_id`.**
+  `TerminationRefused` keeps its kind, and the 409 handler names the id
+  `cluster_id` for a cluster. A retry with `terminate_instance` would have
+  been a 404. The route test asserts it.
+- **`sync_outputs` said every rescue lands in `ephemeral-backup/`.** Its
+  MCP text now names the per-node folder for a cluster node, a one-node
+  workspace included, and points at the reply's `synced_to`.
+- **The dashboard read every unfinished teardown as unsaved files.** Only
+  a node blocked on unsaved files now gets "Kept running: some files could
+  not be saved", the billing sentence and the force button. Any other node
+  left up (an unconfirmed create, an ownership refusal, an error) gets
+  "Not finished: some nodes are not known to be down", its reason, "Run
+  the teardown again" and Dismiss; force is not offered, because it only
+  skips the rescue. "Node provisioning...", "provisioning..." and
+  "Assigning IP..." show only while the cluster or node status says it is
+  coming up ("none recorded" and "no IP" otherwise), and the cluster's
+  `status_detail` is shown under its row. `npx tsc --noEmit` is clean and
+  eslint reports nothing new; the dashboard has no tests.
+
+### Found and not fixed
+
+- **An idle teardown that took nothing down still marks the cluster as
+  being torn down** (nit). When every node is blocked, the stamp written
+  before any node is touched stays, nothing clears it, and
+  `cluster_group_plan` refuses `/serve` and `/jobs` for good while the
+  cluster reads `active`. Round three's rule (a teardown is never
+  withdrawn) is what lets a queued group settle instead of waiting
+  forever; withdrawing a request the backend made, when it destroyed
+  nothing, is a behaviour choice for the owner. It touches multi-node
+  clusters only: the stamp gates cluster groups, and a one-node workspace
+  whose idle teardown was blocked still takes ordinary work. The retry
+  keeps its backoff.
+- **A node whose sidecar could not be asked reports `files_found: 0` and
+  `unsaved: []`** (nit, pre-existing on main in `rescue()`, now shown per
+  node by the cluster report and MCP `terminate_cluster`). Only `attempted:
+  false` hints at it, and that is also false when the sidecar answered
+  with no flagged files. The fix is for `rescue()` to say "not asked"
+  (null) instead of 0 and an empty list, which changes a report every
+  caller and the dashboard read; left for its own change.
+- Still open from rounds one to three: the capacity guard can miss a
+  create that answers during its own await; the group stop blames
+  whichever member's stream ended first; a stop's exit code is 137 or 143;
+  the cluster ceiling reads batch pins once per pass; the listener audit
+  is read, not judged; SGLang worker ranks bind a port Manifold does not
+  record; a stop that cannot reach its node is one-shot; the host firewall
+  admits DHCP and some ICMP beyond the rule's text; no
+  `TAILSCALE_AUTHKEY` means a WireGuard mesh.
+
+### Not verified
+
+- The pre-113b reproduction ran under mocks, on a database the old
+  backend wrote; no real install was upgraded. The owner's local
+  databases hold no cluster rows (counted, read-only, by the reviewer).
+- The dashboard changes were type-checked and linted, not looked at in a
+  browser.
+- Everything the earlier Phase 118 entries list as not verified.
+
+## 2026-12-11 - Phase 118: review round five
+
+Two findings from the fifth Phase 118 review, each confirmed in the code
+and reproduced on the unfixed tree before anything changed, and two of
+the three nits. Each code fix has a regression test that was checked to
+fail without it (the fix disabled, the test run, the file restored byte
+for byte, same hash). Nothing here has run on a real cloud; multi-node
+still ships off (`clusters.max_nodes: 1`).
+
+### The node the idle re-check named was reported idle (confirmed)
+
+**Found.** Rounds three and four made `_idle_verdict_changed` read every
+node again just before a cluster's idle teardown, and it held the cluster
+correctly. But it returned only a reason, and `_judge_clusters` then
+noted every node it had judged idle as `cluster_active` with `busy:
+false`, the node the re-check had just found working included.
+Reproduced: a 95% GPU sample on n1 while another cluster was being
+rescued gave n1 `busy: false` in GET /instances (MCP `list_instances`);
+a node whose connection dropped got false where the per-node pass says
+`unreachable` with null; a batch job that started got false where the
+pass says `batch_running`, true. In the configuration that ships (every
+workspace a one-node cluster) this was a reporting regression against
+main, which judged the second box at its own turn and said `gpu_busy`,
+true. The wrong value lasted until the next pass (at least
+`idle.poll_seconds`); nothing was destroyed, and the reason text named
+the work.
+
+**Decided.** `_idle_verdict_changed` returns an `IdleHold` (the node's
+instance id, its state, its busy, and the reason for the whole cluster)
+instead of a string. The node it names is noted with its own state and
+busy. The other nodes judged idle keep `cluster_active`, false (their
+own work was idle), with the same reason. The checks now run in the
+order the per-node pass asks them, so the named node gets the state
+that pass would give it:
+
+- a batch job running on it: `batch_running`, true. Checked first now: a
+  real job start also touches the clock, and the touch used to win;
+- not connected: `unreachable`, null;
+- kept alive: `keep_alive`, false, as the per-node pass says;
+- GPU work in its window: `gpu_busy`, true;
+- touched since the pass began, or no activity record any more:
+  `cluster_active`, null. A touch is a request, a job, a terminal or a
+  file transfer. Whether work runs there now would need the endpoint
+  probe the per-node pass makes, so the re-check says it cannot tell,
+  not false and not true.
+
+The re-check is still a read, and the next pass still judges afresh.
+
+**Tests** (`tests/test_clusters_multinode.py`): one case per hold (GPU
+work, a dropped connection, a batch job whose start touches the clock,
+keep-alive, a touch), each checking the named node's state and busy and
+that the head stays `cluster_active`, false, with the same reason; and
+two one-node workspaces, where the second reads `gpu_busy`, true.
+
+### A worker that never connected held the cluster ceiling (confirmed)
+
+**Found.** `_cluster_ceiling_blockers` took a node as never connected
+only while it was launching, or booting with no `connected_at`. A worker
+whose launch FAILED before SSH ever answered (a boot timeout, or a box
+that came up `unhealthy`) keeps its machine id and is not gone, because
+its machine may still bill, so it stays a member of the cluster. With no
+connection it was reported "n1 is not reachable, so its files cannot be
+saved", and the head's `max_lifetime` was deferred on every pass. When
+the provider never lists the box as active (an `unhealthy` box), the row
+stays `failed` for good, and the healthy head billed past the user's
+ceiling until a person tore the cluster down. The documented rule (the
+foundations entry: "unless a node that was ever reachable is unreachable
+now") and the function's own docstring said otherwise. Reproduced with
+the reviewer's test. Not a regression against main, which refused
+clusters of more than one node.
+
+**Decided.** A `failed` launch with no `connected_at` counts as never
+connected, like a `booting` one. The provisioning gate stamps
+`connected_at` the first time SSH answers, before any failure that can
+follow, so on those two statuses its absence means SSH never answered.
+An `active` launch is still always taken as reached: adopted and
+orphan-repaired rows never get the stamp. The teardown is still
+`terminate_cluster(force=False)`: the never-connected node's rescue has
+nothing to ask and finds nothing, and every reachable node is rescued
+first, as before.
+
+One narrow window, reasoned from the code and not reproduced: after a
+launch fails, its connection's supervisor can still reach the box, and
+that is not stamped (the gate stamps only booting rows). The provider
+then lists the box as active, and the reconcile sweep's orphan repair
+makes the row `active` on its next pass, after which it is taken as
+reached. Between the two, a box that answered and then dropped again
+would be taken as never connected.
+
+**Tests** (`tests/test_clusters_multinode.py`): a worker failed with no
+`connected_at` and no connection; the head's ceiling takes the cluster
+down, both nodes with `force=False`, and no `ceiling_deferred` row is
+written. Control: a worker that failed after it answered SSH
+(`connected_at` set) and is unreachable now still defers the ceiling. A
+mutation that took every failed node as never connected makes the
+control fail.
+
+### Nits
+
+- **Fixed: the `cluster_nodes.status` schema comment** listed
+  `provisioning|running|failed|terminated`. It now lists the node's own
+  statuses (`booting|provisioning|active|failed|terminated`, from
+  `node_status_from_launch`) and says a row from before Phase 118 whose
+  launch row is missing keeps what it was written with. Only the comment
+  changed.
+- **Fixed: "Ignored for one node".** The comment on
+  `ClusterLaunchRequest.mesh_mode`, and the one in `_cluster_mesh_mode`,
+  now say that one node records no mesh for a valid mode and that an
+  unknown mode is refused (400) at any node count. The behaviour is
+  right (a typo in a networking setting is refused, not dropped), so the
+  words changed, not the code. `test_unknown_mesh_mode_is_refused` now
+  pins it for one node.
+- **Not fixed: a torn-down cluster keeps its last mesh state.** Listed
+  below.
+
+### Found and not fixed
+
+- **The mesh fields of a torn-down cluster are frozen** (nit). After a
+  teardown, `mesh_state` (on the cluster and its nodes), `mesh_error` and
+  the last check's `firewall_ok` stay what they were ('configuring',
+  'ready') beside `status: terminated`. Nothing acts on them
+  (`cluster_group_plan` and the group settle read the status first), and
+  the payload carries the status and `checked_at`. What a torn-down
+  cluster's mesh fields should say (null, a value of their own, or the
+  last check kept as history) touches the mesh payload, the stored
+  report and the dashboard, so it is left for its own change.
+- **A cluster with a worker that never connected is never idle-reaped.**
+  That is the documented idle rule (a node "without a connection holds
+  all of them"), unchanged here. With this round's fix a ceiling, when
+  one is set, now takes such a cluster down; without one, a person
+  does. Whether idle should follow the ceiling rule is the owner's call.
+- **`keep_alive` reports `busy: false` whatever the GPU is doing**
+  (pre-existing on main): the per-node pass returns before it asks the
+  telemetry. The re-check follows it, so the next pass does not
+  contradict it.
+- **`cluster_active` is missing from the vocabulary readers are given.**
+  MCP `list_instances` lists the states without it (and without
+  `gpu_busy`, `booting` and `detached_running`), and the dashboard's
+  `FleetPanel` shows a state it does not know as "not yet judged", so a
+  cluster node held by another reads "not yet judged" there. Wording and
+  UI only.
+- **A deferred cluster ceiling writes one audit row and sends no
+  notification**, unlike a single box's `ceiling_unreachable`.
+- Still open from rounds one to four: an idle teardown that took nothing
+  down still marks the cluster as being torn down; a node whose sidecar
+  could not be asked reports `files_found: 0` and `unsaved: []`; the
+  capacity guard can miss a create that answers during its own await;
+  the group stop blames whichever member's stream ended first; a stop's
+  exit code is 137 or 143; the cluster ceiling reads batch pins once per
+  pass; the listener audit is read, not judged; SGLang worker ranks bind
+  a port Manifold does not record; a stop that cannot reach its node is
+  one-shot; the host firewall admits DHCP and some ICMP beyond the rule's
+  text; no `TAILSCALE_AUTHKEY` means a WireGuard mesh.
+
+### Not verified
+
+- Nothing ran on a real cloud; every test uses mocks. The window in the
+  ceiling section was reasoned from the code, not reproduced.
+- Everything the earlier Phase 118 entries list as not verified.
+
+## 2026-12-11 - Phase 118: review round six
+
+Four findings from the sixth Phase 118 review, each confirmed in the code
+and reproduced on the unfixed tree with the reviewers' scratch tests
+before anything changed, and both nits. Three findings were round-five
+fixes that did not go far enough; the fourth is new. Each fix has a
+regression test that was checked to fail without it (the fix disabled,
+the test run, the file restored byte for byte, same hash). Nothing here
+has run on a real cloud; multi-node still ships off
+(`clusters.max_nodes: 1`).
+
+### The re-check stopped at the first node it found changed (confirmed)
+
+**Found.** Round five gave the node the idle re-check named its own state
+and busy. But `_idle_verdict_changed` returned at the first node with any
+hold, and every later node was still noted `cluster_active`, busy false,
+with a reason naming only the first. In multi-node serving that is the
+normal case: the gateway touches the head, so n0 is found first, and
+tensor or pipeline parallel drives every node's GPU. Reproduced: both
+nodes at 95% gave the head `gpu_busy`, true, and the worker
+`cluster_active`, false; a worker that dropped beside a touched head read
+false, not null; one that started a batch job read false, not true. The
+wrong value lasted until the next pass. Not a regression against main,
+which refused multi-node clusters.
+
+**Decided.** The re-check reads every live node and returns a list: one
+`IdleHold` per node that changed, with that node's first hold in the same
+order as before (batch job, connection, keep-alive, GPU work, a touch).
+Each held node is noted with its own state and busy; a node read again
+and found still idle keeps `cluster_active`, false, which is now true of
+it. The cluster's reason joins every hold's, so it names each node and
+what changed. The per-node check moved into `_node_idle_hold` so the loop
+reads plainly.
+
+**Tests** (`tests/test_clusters_multinode.py`): with the head touched
+during another cluster's rescue, the worker shows GPU work, drops, or
+starts a batch job; the worker reads `gpu_busy` true, `unreachable` null
+or `batch_running` true, the head `cluster_active` null, and both carry
+one reason naming both nodes. Both nodes at 95% read `gpu_busy`, true.
+
+### A drop the re-check found kept its idle clock (confirmed)
+
+**Found.** The per-node pass drops the idle clock of a node it finds
+unreachable ("don't count unreachable time as idle"), so after a
+reconnect the node starts a fresh window. The re-check noted the same
+state and kept the clock. So a node whose SSH dropped while the pass
+waited on another box's rescue, and came back before the next pass, was
+judged on a clock that counted the outage as idle time and reaped on
+that pass. In the configuration that ships this was a regression against
+main: two one-node workspaces, the second drops during the first's
+rescue and reconnects; main judged the second at its own turn, dropped
+its clock and gave it a full window, while the branch tore it down about
+15 s after it came back. Files in scope were still rescued
+(`force=False`); work started during the outage, which Manifold could
+not see, was stopped.
+
+**Decided.** When the re-check's hold on a node is `unreachable`,
+`_judge_clusters` drops that node's clock, as the per-node pass does. The
+re-check itself stays a read. The label and the clock reset now go
+together, which is what round five's "the state that pass would give it"
+meant.
+
+**Tests** (`tests/test_clusters_multinode.py`): one-node and two-node
+clusters; the last node drops during another cluster's rescue and
+reconnects; the next pass keeps it up and it reads `idle_countdown` at 0
+s of an 1800 s window.
+
+### "Ever reached" did not survive the orphan repair (confirmed)
+
+**Found.** Round five took a `failed` launch with no `connected_at` as
+never connected, and every `active` launch as reached. But a launch whose
+SSH never answered is failed by `_await_provisioning` only after the box
+is listed `active` at its provider (that is how `_wait_until_active`
+returned it), so the reconcile sweep's orphan repair makes the row
+`active` on its next pass: the adopt tick, every 30 s, or any GET
+/instances. From then on the worker counted as reached, its connection
+was not CONNECTED, and the head's `max_lifetime` was deferred on every
+pass, "n1 is not reachable, so its files cannot be saved". That is the
+symptom round five fixed, back within one reconcile tick, for the very
+case its docstring named. Reproduced through the real
+`_fail_provisioning` and `instances_with_state`. Round five's test set
+the row to failed by hand and never ran the reconcile.
+
+**Decided.** `connected_at` decides, whatever the status: a node with no
+stamp never answered SSH and holds nothing; a node with one was reached.
+For that to be true of every row, a new `ManagedConnection.on_connect`
+hook (the twin of `on_disconnect`) runs each time a session comes up,
+and `Orchestrator._open_connection`, the one place connections are made,
+registers `_stamp_first_connect`: if the instance's launch row has no
+`connected_at`, it gets one now. Failed and orphan-repaired rows that
+answer are stamped like booting ones. `_cluster_ceiling_blockers` reads
+the launch row again at judge time instead of using the rows read when
+the pass began, so a node that first answered while the pass waited is
+counted as reached.
+
+**Why this is safe for what reads `connected_at`.** The provisioning
+gate's budget, the booting card's countdown and a cluster node's
+`provisioning` status read it only for a `booting` row; the other reader
+is this ceiling rule. `boot_seconds` and the max_active budget use `active_at`, which the
+orphan repair still never invents. For a booting row the stamp now lands
+at the connect itself rather than at the gate's first tick that sees it,
+up to one gate tick earlier, so the provisioning budget starts at the
+first SSH answer it was always described as starting from. A box that
+answers once between two gate ticks and drops is now stamped, so it is
+failed as "answered SSH and then stopped answering" after its budget,
+not as "never accepted an SSH connection", which was false. A row from
+before this change that is reached again is stamped on that reconnect.
+
+**Changed test.** `test_an_adopted_box_has_no_row_and_is_never_gated`
+(`tests/test_provisioning_gate.py`) connected first and then pointed the
+row at another instance. The connect now stamps the row that names the
+box, so the row is pointed away before the connection opens, which is
+what an adopted box (no row at all) looks like. Its assertions are
+unchanged.
+
+**Tests** (`tests/test_clusters_multinode.py`): a worker failed by the
+real `_fail_provisioning`, then orphan-repaired to `active` by the real
+`instances_with_state`, with no `connected_at`: the head's ceiling takes
+the cluster down, `force=False`, and no `ceiling_deferred` row is
+written. A repaired worker whose real `ManagedConnection` (mock SSH)
+reaches CONNECTED is stamped, and once closed it defers the ceiling. A
+worker that first answers during another cluster's rescue and drops
+again defers it too (the judge-time read).
+
+### Removing one queued member let the rest of its group start (confirmed)
+
+**Found.** DELETE /tasks/{id} (the Jobs page's Remove, shown for any task
+not running) refused only running tasks and tasks with queued
+dependents. `db.delete_task` settled and deleted the row without the
+dispatcher's group cascade. The pick compared the group's rows with its
+queued rows, both now one short, so the head was taken alone: host
+networking, `nnodes=2`, waiting for a rank 1 that no longer existed and
+holding its node's GPUs until the runtime's own rendezvous timeout. The
+same while the group waited on its pre-start gate (its members are still
+`queued` there): the removed member's dispatch returned quietly and its
+sibling went on to `docker run`. Reproduced through the real route on
+the mock stack. This broke stage 2b's "taken whole or not at all".
+
+**Decided.**
+- The route refuses a queued member of a cluster group with 409: it is
+  rank N of group G, which runs only whole, and the way out is POST
+  /tasks/{id}/cancel, which stops the whole group; settled members can be
+  removed after that. The Jobs page already shows the route's text in
+  its error banner. A settled member can still be removed: by then its
+  group was taken whole, or has been settled or stopped, so no pick waits
+  on its row. The check sits beside the route's two existing ones.
+- Behind it, `_group_never_starts` compares the group's rows with the
+  roster frozen in its capsule. A queued group with a member missing is
+  settled like any group that can never start: every remaining member
+  "not started: its group's rank N no longer exists (removed before the
+  group started), and a group runs only whole", one
+  `cluster_group_stopped` row, the head's settlement the one
+  notification. The settle runs each tick just before the pick, in
+  `_dispatch_once` (the pick's only caller), so the pick never sees such
+  a group. It also covers a row removed by
+  any other path, for example a finished member cleared from history
+  across a restart that left a sibling queued.
+
+**Tests** (`tests/test_cluster_groups.py`): on the mock app stack, DELETE
+of either member while the group waits on its gate is refused and names
+the cancel route; the group then starts whole; after a cancel both settle
+and the worker can be removed. With a member's row deleted directly, the
+next ticks settle the head with that reason, it never starts, and one
+`cluster_group_stopped` row is written.
+
+### Nits
+
+- **Fixed: a worker's idle countdown ignored its cluster's clock.** GET
+  /instances `idle` for a worker whose head serves requests said it had
+  been idle past the timeout ("0m left" on the card and the fleet panel)
+  while the sweep, which judges on the cluster-wide clock, kept it up.
+  `idle_status` now counts a cluster node from its cluster's most recent
+  activity, as the sweep does, using the membership the last idle pass
+  read (kept in `_idle_cluster_of`, so the list costs no extra query).
+  Test: the head touched, the worker reads 0 of 1800 s.
+- **Fixed: two pieces of group bookkeeping were never cleared.** A
+  pre-start hold that has run out is dropped each tick (one entry per
+  held group used to stay for the life of the process, also for a group
+  settled while held). A member both cancelled by its user and stopped
+  by its group settles "cancelled by user", and the group's stop request
+  for it is now dropped with it, so `_stop_reason` no longer reports a
+  stop for a settled task. Neither changed anything visible. One test
+  each.
+
+### Found and not fixed
+
+- **The Jobs page still shows Remove on a queued group member.** The
+  click now gets the 409 text; hiding or relabelling the button is a UI
+  change, and the dashboard has no tests.
+- **A group with one member settled and another left queued by a restart
+  never settles** (reasoned from the code, not reproduced). If a member
+  settles on its own (a batch rank exiting 0) while a sibling is still in
+  its pre-start checks, and the backend restarts before that sibling is
+  marked running, the sibling stays queued: the pick wants every member
+  queued, the settle wants the same, and `_stranded_group` wants one
+  running. The window is a restart inside a sibling's pre-start checks,
+  after a rank that should be waiting for it has already finished.
+- **A worker's countdown uses the last idle pass's membership**, so the
+  node of a cluster launched since then counts on its own clock until
+  the next pass (at most `idle.poll_seconds`), and its `idle_countdown`
+  activity text, like before, gives the cluster's quiet time without
+  saying it is the cluster's.
+- Still open from rounds one to five: a torn-down cluster keeps its last
+  mesh fields; a cluster with a worker that never connected is never
+  idle-reaped; `keep_alive` reports busy false whatever the GPU does;
+  `cluster_active` is missing from the reader vocabulary (MCP
+  `list_instances`, FleetPanel); a deferred cluster ceiling writes one
+  audit row and sends no notification; an idle teardown that took
+  nothing down still marks the cluster as being torn down; a node whose
+  sidecar could not be asked reports `files_found: 0` and `unsaved: []`;
+  the capacity guard can miss a create that answers during its own
+  await; the group stop blames whichever member's stream ended first; a
+  stop's exit code is 137 or 143; the cluster ceiling reads batch pins
+  once per pass; the listener audit is read, not judged; SGLang worker
+  ranks bind a port Manifold does not record; a stop that cannot reach
+  its node is one-shot; the host firewall admits DHCP and some ICMP
+  beyond the rule's text; no `TAILSCALE_AUTHKEY` means a WireGuard mesh.
+
+### Not verified
+
+- Nothing ran on a real cloud; every test uses mocks. The connect hook
+  ran inside the real `ManagedConnection` supervisor against the mock
+  SSH connection, not asyncssh against a real sshd. The orphan repair
+  ran against `MockLambdaClient`.
+- The 409 text in the Jobs page's error banner was not looked at in a
+  browser.
+- Everything the earlier Phase 118 entries list as not verified.
+
+## 2026-12-11 - Phase 118: review round seven (report only, then fixed by hand)
+
+Round seven was a report-only review (two reviewers, two skeptics per
+finding, no repair agent): the round-six changes, and a final check of
+everything that ships (`clusters.max_nodes: 1`) against main. One finding
+was confirmed and three nits reported. The shipped-path reviewer found no
+other regression: 940 of main's unchanged tests pass against this tree, and
+the 7 failures among main's versions of the six changed test files are all
+deliberate (each is named in an entry above). The fixes below were made by
+hand, each with a test that fails without it.
+
+- **Fixed: "SSH never answered" now needs evidence (the confirmed
+  finding).** Round six read a missing `connected_at` as "SSH never
+  answered", stamped by a connect hook. A machine bound to its launch row
+  AFTER its connection was already up never got the stamp: the backend
+  restarted while a node's create was in flight (Phase 117), startup adopted
+  the machine before any reconcile, its SSH answered while it had no row,
+  and the reconcile then bound it. Unreachable later, the ceiling took that
+  node as never reached and destroyed it with nothing rescued, also for a
+  shipped one-node workspace whose connection dropped while the pass waited
+  on another workspace's rescue.
+  - New launch column `ssh_unanswered_at`: positive evidence, written only
+    where Manifold closes a launch knowing its SSH never answered (the box
+    did not become active in time, it entered a boot-abort status such as
+    'unhealthy', or its SSH never accepted a connection), and cleared the
+    first time its SSH does answer.
+  - The ceiling's rule is `dispatcher._ssh_never_answered`: still launching
+    or retrying, booting with no `connected_at`, or carrying that evidence.
+    Everything else, including every "cannot tell" (a row from before the
+    column, a machine bound after its connect), is treated as reached, so
+    the doubt falls on the side of the node's files. Round five's case (a
+    worker that never booted holding a healthy head's ceiling for good)
+    stays fixed, because a boot timeout writes the evidence and the orphan
+    repair does not clear it.
+  - Alternatives: keep stamping `connected_at` and also stamp at every
+    place a row is bound to a machine (the bind sites are several, and the
+    next one added would reopen the hole); or track "ever connected" in
+    memory (lost on restart, which is exactly the path that failed).
+- **Fixed: no invented `connected_at` (nit).** The round-six hook
+  (`_stamp_first_connect`, now `_note_ssh_answered`) wrote `connected_at`
+  on any row without one, so an active row from before Phase 110, or one
+  the orphan repair flipped, got a restart's time in a column that means
+  "the first moment SSH answered". It now writes `connected_at` only on a
+  'booting' row (where it is that moment), and otherwise only clears
+  `ssh_unanswered_at`. This affected single instances too.
+- **Fixed: a backend teardown that destroyed nothing is withdrawn (nit,
+  a regression in what ships).** Round four left this open as multi-node
+  only. It is not: in the shipped config every workspace is a one-node
+  cluster, and a blocked idle teardown left it reading "teardown requested
+  by backend ... and not finished; run the teardown again" for good while
+  its user worked on it, which invites an agent (or the playbook's "call it
+  again") to finish a teardown nobody wants. On main a blocked idle
+  termination left only its audit row and notification.
+  `terminate_cluster(withdraw_if_all_blocked=True)`, passed only by the
+  idle sweep's cluster teardown (idle and ceiling), takes the request back
+  when every node was left running to protect its files and this call is
+  the one that made the request (`db.withdraw_cluster_teardown` clears only
+  that exact stamp). It writes a `terminate_cluster_withdrawn` audit row.
+  The sweep still retries on its blocked backoff. A teardown that took any
+  node down keeps its request (the cluster really is coming down), and a
+  teardown a person or agent asked for is never withdrawn.
+- **Fixed: the missing-member settle message (nit).** It said "removed
+  before the group started", but a member that ran and finished can be
+  cleared from history (Clear finished) while a sibling a restart left
+  queued still waits. It now says only what is known: "its task row was
+  removed".
+
+- **Fixed: the cluster routes read status live (found by the live smoke
+  test, not by a reviewer).** The sweep writes node and cluster status on
+  the telemetry tick (30 s), so for up to a tick after a node's launch went
+  active, GET /clusters said the node was 'booting'. Before Phase 118 a
+  node's status was read off its launch row on every request. GET /clusters,
+  GET /clusters/{id} and GET /clusters/{id}/mesh now call
+  `sweep_cluster_now` (synchronous, DB-only) for a live cluster before they
+  answer. Alternative: derive the node status inside `get_cluster_nodes`
+  again; rejected because the sweep compares against what that returns and
+  would then never write the column.
+
+### Found and not fixed
+
+- Everything still open from rounds one to six, except the two items
+  fixed above (the never-withdrawn idle teardown stamp, and the invented
+  `connected_at`).
+- `_note_cluster_node_ip` runs at connect time, so on the same
+  bound-after-connect path a node's public IP is recorded only at its next
+  reconnect (seen by the round-seven reviewer, not traced).
+
+### Not verified
+
+- Nothing ran on a real cloud. The bound-after-connect path ran through the
+  real `adopt_running_instances`, `resume_pending_launches` and
+  `instances_with_state` against `MockLambdaClient` and the mock SSH
+  connection. The withdrawal ran through the real `terminate_cluster` and
+  `terminate` with the rescue stubbed to report an unsaved file.

@@ -70,7 +70,10 @@ enforces, at save time:
 - **Mounts** only under `{persistent}` or `/workspace/ephemeral`. A
   template asking for `/etc` or `/home` is rejected, whoever wrote it.
 - **Ports**, if declared, are always published on the instance's loopback.
-  Nothing a template says can open a public listener.
+  Nothing a template says can open a public listener. The one exception to
+  publishing is `network: mesh` (below): there the container shares a
+  cluster node's network, and the node's host firewall is what confines
+  it.
 - **Placeholders** must all be declared parameters, and every substituted
   value is shell-quoted at dispatch.
 
@@ -83,7 +86,7 @@ A model server declares a few more things:
 
 ```yaml
 role: server              # server | batch; default: server if ports, else batch
-secret_env: [HF_TOKEN]    # the ONLY name allowed; value comes from the backend .env
+secret_env: [HF_TOKEN]    # an allowlisted name; HF_TOKEN's value comes from the backend .env
 parameters:
   - {name: port, type: integer, description: API port, default: 8080}
 ports:
@@ -109,16 +112,55 @@ volumes:
   (a Ray head), which `ports:` alone cannot reveal.
 - **Ports**: two servers can share one instance when their ports differ.
   A job asking for a port that box already serves is refused at submission.
-- **secret_env**: the token travels in a private (0600) file that is
-  deleted as soon as the container starts. It never appears in the
-  template, the job record, the run capsule, the docker command or the
-  logs. Setting `HF_TOKEN` under `env:` is refused.
+- **secret_env**: only names on an allowlist: `HF_TOKEN`, whose value
+  comes from the backend `.env`, and `RAY_AUTH_TOKEN`, which the backend
+  makes fresh for each cluster group run and never reads from `.env`.
+  Saving a template that declares one takes the admin role. The token
+  travels in a private (0600) file that is deleted as soon as the
+  container starts. It never appears in the template, the job record, the
+  run capsule, the docker command or the logs. Setting `HF_TOKEN` under
+  `env:` is refused.
 - **No filesystem**: a template runs on a scratch-only box only when every
   `{persistent}` mount declares `fallback_ephemeral` or
   `optional_persistent`. The job is marked `storage_mode: ephemeral_cache`
   and its log says the downloaded weights die with the instance. On a box
   WITH a filesystem nothing changes: the mount must be proven before the
   job runs.
+
+## Running across a cluster's nodes (Phase 118)
+
+A template that runs one program across every node of a multi-node
+cluster (the bundled `vllm-cluster`, `sglang-cluster`, `ray-cluster` and
+`deepspeed-cluster`) declares `network: mesh` and a `cluster` block naming
+which of its parameters the backend fills in for each node:
+
+```yaml
+network: mesh
+cluster:
+  rank: node_rank              # required; must default to 0
+  node_count: nnodes           # must default to 1
+  mesh_ip: mesh_ip             # this node's mesh address
+  head_mesh_ip: head_mesh_ip   # node 0's mesh address
+  mesh_interface: mesh_iface   # wg-manifold or tailscale0
+  role: role                   # must default to "head"
+  allow_rdma: allow_rdma_fabric   # optional: a boolean the caller sets
+```
+
+- **Who may save one:** an admin. Its command runs with the host's network
+  stack on a cluster node.
+- **Run as a group only.** `POST /clusters/<id>/serve` and `POST
+  /clusters/<id>/jobs` (MCP `serve_on_cluster`, `run_on_cluster`) start
+  one member per node, together. The per-node values come from the
+  cluster's proven mesh, and a caller who sets one is refused.
+- **Host networking for group members only**, on a node of a cluster whose
+  mesh is ready; the ports are then not published (the server binds
+  127.0.0.1 itself). From the public network the node's host firewall
+  admits SSH and the mesh's UDP port, plus replies to the node's own
+  connections and the ICMP and DHCP control traffic DECISIONS.md lists
+  ("the mesh comes up behind a host firewall"). The same template queued on
+  its own runs on one machine, bridged and published on 127.0.0.1 as
+  usual, and its cluster parameters must keep their one-machine values.
+- **Only rank 0 serves the declared ports.** The other ranks hold none.
 
 ## Tips
 

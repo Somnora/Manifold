@@ -211,7 +211,10 @@ CREATE TABLE IF NOT EXISTS cluster_nodes (
     role                TEXT NOT NULL,   -- head|worker
     node_index          INTEGER NOT NULL,
     ip                  TEXT,
-    status              TEXT NOT NULL,   -- provisioning|running|failed|terminated
+    -- The node's own status since Phase 118 (node_status_from_launch):
+    -- booting|provisioning|active|failed|terminated. A row from before
+    -- Phase 118 whose launch row is missing keeps what it was written with.
+    status              TEXT NOT NULL,
     created_at          TEXT NOT NULL,
     PRIMARY KEY (cluster_id, instance_id)
 );
@@ -528,6 +531,30 @@ def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def node_status_from_launch(launch_status: str | None,
+                            connected_at: str | None) -> str | None:
+    """A cluster node's own status, read off its launch row (Phase 118).
+
+    booting       the create is being asked for, or the machine is coming
+                  up and SSH has not answered yet
+    provisioning  SSH answered; the box is installing its driver and
+                  runtime (the launch is still 'booting', with connected_at)
+    active        the launch passed the provisioning gate
+    failed        the launch failed (its error says why)
+    terminated    the launch was terminated
+
+    None for a status this function does not know: a node is never given
+    a word that was not established.
+    """
+    if launch_status in ("launching", "retrying"):
+        return "booting"
+    if launch_status == "booting":
+        return "provisioning" if connected_at else "booting"
+    if launch_status in ("active", "failed", "terminated"):
+        return launch_status
+    return None
+
+
 def _interval(start_iso: str | None, end_iso: str | None) -> float | None:
     """Seconds between two ISO timestamps, or None if either is missing."""
     if not start_iso or not end_iso:
@@ -650,6 +677,14 @@ class Database:
         # dispatcher runs it on that launch's machine once it is active,
         # and fails it with the reason if the launch ends first.
         self._ensure_column("tasks", "target_launch_id", "TEXT")
+        # Phase 118: a cluster group's members. Every member of one
+        # distributed run (a head and its workers) shares group_id;
+        # group_rank is the node rank it runs on (0 = head) and group_role
+        # "head" or "worker". NULL on every task that is not a member,
+        # which is every task written before this phase.
+        self._ensure_column("tasks", "group_id", "TEXT")
+        self._ensure_column("tasks", "group_rank", "INTEGER")
+        self._ensure_column("tasks", "group_role", "TEXT")
         self._ensure_column("watches", "provider", "TEXT")
         self._ensure_column("watches", "created_by", "TEXT")
         self._ensure_column("agent_runs", "created_by", "TEXT")
@@ -690,6 +725,18 @@ class Database:
         # started".
         self._ensure_column("launches", "create_unconfirmed_at", "TEXT")
         self._ensure_column("launches", "create_unconfirmed_name", "TEXT")
+        # Phase 118, review round seven: POSITIVE evidence that this
+        # launch's SSH never answered. Written only where Manifold closes a
+        # launch knowing that (the box never became active in time, it came
+        # up 'unhealthy', or its SSH never accepted a connection), and
+        # cleared the first time its SSH does answer. NULL is NOT "it
+        # answered": it is every historical row, every launch that never
+        # got that far, and every launch whose answer Manifold did not see
+        # (a machine bound to its row after its connection was already up).
+        # The cluster ceiling reads it, and only it, to tell a node that
+        # ran nothing (safe to take down unreachable) from one that may
+        # hold files (wait for it).
+        self._ensure_column("launches", "ssh_unanswered_at", "TEXT")
         # Phase 80: a principal's role. Pre-80 rows default to operator -
         # exactly what a minted token could do before roles existed (act,
         # but not manage credentials or policy).
@@ -709,6 +756,7 @@ class Database:
         # above stays as the derived "is anything gated" flag, so old rows and
         # old clients keep working.
         self._ensure_column("agent_runs", "approval_policy", "TEXT")
+        self._migrate_clusters_phase118()
         self._summarize_unsummarized_capsule_results()
         self._lock = threading.Lock()
 
@@ -731,6 +779,89 @@ class Database:
         if column not in cols:
             self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             self._conn.commit()
+
+    # Phase 118: the columns a cluster of N nodes needs, all nullable. NULL
+    # is the honest value on every row written before them: a historical
+    # workspace has no recorded owner, no mesh, and nothing measured about
+    # one.
+    _CLUSTER_COLUMNS_118 = (
+        # Who launched it and where: the ownership guard on teardown and
+        # the provider every node shares.
+        ("provider", "TEXT"),
+        ("created_by", "TEXT"),
+        ("connection_mode", "TEXT"),
+        # The private network between the nodes. mesh_mode is NULL on a
+        # one-node cluster (it has no mesh); mesh_cidr stays NULL until the
+        # mesh stage allocates a range; mesh_state is
+        # pending|configuring|ready|degraded.
+        ("mesh_mode", "TEXT"),
+        ("mesh_cidr", "TEXT"),
+        ("mesh_state", "TEXT"),
+        ("mesh_error", "TEXT"),
+        # Why the cluster has the status it has, in one sentence per node
+        # that is not well (the reconcile sweep writes it).
+        ("status_detail", "TEXT"),
+        # A teardown was asked for (by whom), and may not have finished:
+        # a node blocked on unsaved files keeps the cluster alive.
+        ("teardown_requested_at", "TEXT"),
+        ("teardown_requested_by", "TEXT"),
+        # The mesh stage (Phase 118, stage 2a). mesh_port is the UDP port
+        # the nodes' boot firewall admits, recorded at launch. The stage
+        # starts its clock (mesh_started_at) when every node is up and
+        # connected; mesh_checked_at is its last check, and mesh_report
+        # that check's per-node and per-pair findings as JSON. Never key
+        # material: the keys live in the backend's memory only.
+        ("mesh_port", "INTEGER"),
+        ("mesh_started_at", "TEXT"),
+        ("mesh_checked_at", "TEXT"),
+        ("mesh_report", "TEXT"),
+    )
+    _CLUSTER_NODE_COLUMNS_118 = (
+        # manifold-c-<cluster id>-n<rank>: the name the node's machine is
+        # created under, and the name it would join a tailnet under.
+        ("hostname", "TEXT"),
+        ("mesh_ip", "TEXT"),
+        ("mesh_state", "TEXT"),
+        ("mesh_error", "TEXT"),
+        ("nccl_interface", "TEXT"),
+        # The node's own reason for its status (a failed boot's error).
+        ("status_detail", "TEXT"),
+    )
+
+    def _migrate_clusters_phase118(self) -> None:
+        """Add the Phase 118 cluster columns, idempotently.
+
+        One data step rides along, run only on the open that adds
+        cluster_nodes.hostname (a database from before Phase 118):
+        cluster_nodes.status used to be written once, when the node was
+        added, and then hidden on every read behind its launch row's
+        status. From Phase 118 the column is the node's own status and is
+        shown as such, so the frozen values are replaced by what each
+        launch row says now. Without it, a terminated workspace from
+        before the upgrade would show its node as 'launching' forever.
+        """
+        node_cols = [r[1] for r in self._conn.execute(
+            "PRAGMA table_info(cluster_nodes)")]
+        backfill = "hostname" not in node_cols
+        for column, decl in self._CLUSTER_COLUMNS_118:
+            self._ensure_column("clusters", column, decl)
+        for column, decl in self._CLUSTER_NODE_COLUMNS_118:
+            self._ensure_column("cluster_nodes", column, decl)
+        if not backfill:
+            return
+        rows = self._conn.execute(
+            """SELECT n.cluster_id, n.instance_id, l.status, l.connected_at
+                 FROM cluster_nodes n
+                 LEFT JOIN launches l ON l.id = n.instance_id""").fetchall()
+        for cluster_id, launch_id, launch_status, connected_at in rows:
+            status = node_status_from_launch(launch_status, connected_at)
+            if status is None:
+                continue        # no launch row, or a status we do not know
+            self._conn.execute(
+                "UPDATE cluster_nodes SET status = ? "
+                "WHERE cluster_id = ? AND instance_id = ?",
+                (status, cluster_id, launch_id))
+        self._conn.commit()
 
     def _summarize_unsummarized_capsule_results(self) -> None:
         """Give every stored result its list summary (see the schema).
@@ -839,7 +970,44 @@ class Database:
         into a live writer's hazard.
         """
         launch_id = launch_id or uuid.uuid4().hex[:12]
-        self._execute(
+        self._execute(*self._launch_insert(
+            launch_id=launch_id, requested_type=requested_type,
+            region=region, filesystem=filesystem,
+            connection_mode=connection_mode,
+            hourly_rate_cents=hourly_rate_cents,
+            idle_timeout_seconds=idle_timeout_seconds,
+            max_lifetime_seconds=max_lifetime_seconds,
+            max_active_seconds=max_active_seconds, provider=provider,
+            created_at=created_at, created_by=created_by, purpose=purpose,
+            extra_filesystems=extra_filesystems, bootstrap=bootstrap))
+        return launch_id
+
+    @staticmethod
+    def _launch_insert(
+        *,
+        launch_id: str,
+        requested_type: str,
+        region: str,
+        filesystem: str | None,
+        connection_mode: str,
+        hourly_rate_cents: int,
+        idle_timeout_seconds: float | None = None,
+        max_lifetime_seconds: float | None = None,
+        max_active_seconds: float | None = None,
+        provider: str = "lambda",
+        created_at: str | None = None,
+        created_by: str | None = None,
+        purpose: str | None = None,
+        extra_filesystems: list[str] | None = None,
+        bootstrap: str | None = None,
+    ) -> tuple[str, tuple]:
+        """The one INSERT that writes a launch row, as (sql, params).
+
+        Shared by create_launch and create_cluster_with_nodes (Phase 118),
+        so a cluster node's launch row is written by exactly the statement
+        every other launch is: a second copy would drift on the next
+        column."""
+        return (
             """INSERT INTO launches
                (id, provider, created_at, requested_type, region, filesystem,
                 connection_mode, hourly_rate_cents, status,
@@ -857,7 +1025,6 @@ class Database:
              # NULL: "no bootstrap" has exactly one spelling.
              bootstrap if (bootstrap or "").strip() else None),
         )
-        return launch_id
 
     @staticmethod
     def _launch_dict(row: sqlite3.Row) -> dict:
@@ -885,6 +1052,7 @@ class Database:
             "idle_timeout_seconds", "last_seen_at", "resolved_at",
             "max_lifetime_seconds", "max_active_seconds",
             "create_unconfirmed_at", "create_unconfirmed_name",
+            "ssh_unanswered_at",
         }
         unknown = set(fields) - allowed
         if unknown:
@@ -1623,6 +1791,73 @@ class Database:
                 raise
         return task_id
 
+    @staticmethod
+    def new_task_ids(count: int) -> list[tuple[str, str]]:
+        """(task id, capsule id) pairs for tasks not written yet, in the
+        formats create_task uses. A cluster group needs every member's ids
+        BEFORE any row exists: each member's capsule names its siblings,
+        and a capsule is immutable once written."""
+        return [(uuid.uuid4().hex[:12], f"cap_{uuid.uuid4().hex[:12]}")
+                for _ in range(count)]
+
+    def create_task_group(self, members: list[dict]) -> list[str]:
+        """Write every member of a cluster group, task and capsule, in ONE
+        transaction (Phase 118): all of them or none.
+
+        Each entry carries task_id and capsule_id (from new_task_ids),
+        template, parameters, target_instance_id, created_by,
+        capsule_snapshot, group_id, group_rank and group_role. A group with
+        a member missing could never run (a head waits for workers that do
+        not exist), so a failure halfway must leave nothing behind."""
+        created_at = utcnow()
+        from .run_capsules import canonical_json, capsule_sha256
+        ids = []
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                for m in members:
+                    snapshot = m["capsule_snapshot"]
+                    self._conn.execute(
+                        """INSERT INTO tasks
+                           (id, created_at, template, parameters, status,
+                            auto_manage, target_instance_id, created_by,
+                            capsule_id, group_id, group_rank, group_role)
+                           VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?,
+                                   ?)""",
+                        (m["task_id"], created_at, m["template"],
+                         json.dumps(m["parameters"]),
+                         m["target_instance_id"], m.get("created_by"),
+                         m["capsule_id"], m["group_id"], m["group_rank"],
+                         m["group_role"]))
+                    self._conn.execute(
+                        """INSERT INTO run_capsules
+                           (id, task_id, parent_capsule_id, created_at,
+                            template_name, template_sha256, snapshot_json,
+                            capsule_sha256)
+                           VALUES (?, ?, NULL, ?, ?, ?, ?, ?)""",
+                        (m["capsule_id"], m["task_id"], created_at,
+                         m["template"],
+                         snapshot["template"]["rendered_sha256"],
+                         canonical_json(snapshot),
+                         capsule_sha256(
+                             task_id=m["task_id"], parent_capsule_id=None,
+                             created_at=created_at,
+                             template_name=m["template"],
+                             snapshot=snapshot)))
+                    ids.append(m["task_id"])
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
+        return ids
+
+    def group_tasks(self, group_id: str) -> list[dict]:
+        """Every member of a cluster group, rank order."""
+        rows = self._execute(
+            "SELECT * FROM tasks WHERE group_id = ? ORDER BY group_rank, id",
+            (group_id,)).fetchall()
+        return [self._task_row(r) for r in rows]
+
     def set_task_storage_mode(self, task_id: str, mode: str) -> None:
         """Record where a dispatched task's files went (Phase 114)."""
         if mode not in ("persistent", "ephemeral_cache", "scratch"):
@@ -1787,7 +2022,8 @@ class Database:
         ).fetchone()
         return self.get_run_capsule(row["id"]) if row else None
 
-    def list_run_capsules(self, limit: int = 100) -> list[dict]:
+    def list_run_capsules(self, limit: int = 100,
+                          group_id: str | None = None) -> list[dict]:
         """The capsule archive, newest first. Polled every 5 s by the Jobs
         page, so it reads only small rows: the submission snapshot and the
         result SUMMARY. It never reads run_capsule_results, whose
@@ -1797,17 +2033,26 @@ class Database:
         checking a result against its hash means reading all of it. The
         detail view (get_run_capsule) does that for one capsule, and says
         whether the summary shown here still agrees with the record.
+
+        group_id (Phase 118) keeps only the members of one cluster group,
+        read from the capsule's own frozen group block, so the members stay
+        linked after their task rows are cleared from history.
         """
+        where, params = "", [max(1, min(limit, 500))]
+        if group_id is not None:
+            where = "WHERE json_extract(c.snapshot_json, '$.group.group_id') = ?"
+            params.insert(0, group_id)
         rows = self._execute(
-            """SELECT c.*, s.recorded_at, s.status AS result_status,
+            f"""SELECT c.*, s.recorded_at, s.status AS result_status,
                       s.runtime_seconds, s.actual_cost_cents,
                       t.status AS task_status,
                       CASE WHEN t.id IS NULL THEN 0 ELSE 1 END AS task_present
                  FROM run_capsules c
             LEFT JOIN run_capsule_result_summaries s ON s.capsule_id = c.id
             LEFT JOIN tasks t ON t.id = c.task_id
+                {where}
                 ORDER BY c.created_at DESC, c.id DESC LIMIT ?""",
-            (max(1, min(limit, 500)),),
+            tuple(params),
         ).fetchall()
         from .run_capsules import capsule_sha256
         capsules = []
@@ -1846,6 +2091,9 @@ class Database:
                 # status says which).
                 "runtime_seconds": raw["runtime_seconds"],
                 "actual_cost_cents": raw["actual_cost_cents"],
+                # Phase 118: present only on a cluster group member.
+                **({"group": snapshot["group"]}
+                   if snapshot.get("group") else {}),
             })
         return capsules
 
@@ -2740,7 +2988,7 @@ class Database:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    # -- cluster orchestration -----------------------------------------------------
+    # -- clusters ------------------------------------------------------------------
 
     def create_cluster(self, *, cluster_id: str, name: str, gpu_type: str,
                        region: str, filesystem: str, node_count: int,
@@ -2753,6 +3001,65 @@ class Database:
             (cluster_id, name, utcnow(), gpu_type, region, filesystem, node_count,
              head_instance_id, head_ip),
         )
+
+    def create_cluster_with_nodes(self, *, cluster: dict,
+                                  nodes: list[dict]) -> None:
+        """Write a whole cluster in ONE transaction (Phase 118): the
+        cluster row, every node's launch row and every cluster_nodes row,
+        or none of them.
+
+        `cluster` carries id, name, gpu_type, region, filesystem,
+        node_count, head_instance_id, provider, created_by,
+        connection_mode, mesh_mode and mesh_state. Each entry of `nodes`
+        carries `launch` (the keyword arguments of _launch_insert,
+        launch_id included) and the node's role, node_index and hostname.
+
+        Atomic because the orchestrator admitted the whole cluster with one
+        guard, and the pending launch rows written here are what the NEXT
+        guard counts. A failure half way (a constraint, a full disk) must
+        not leave three admitted nodes of a four-node cluster behind,
+        holding guard slots for a cluster nobody can use. The caller does
+        not await anything between its guard and this call, so no other
+        admission can read the pending count in between.
+        """
+        now = utcnow()
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                self._conn.execute(
+                    """INSERT INTO clusters
+                       (id, name, created_at, status, gpu_type, region,
+                        filesystem, node_count, head_instance_id, provider,
+                        created_by, connection_mode, mesh_mode, mesh_state,
+                        mesh_port)
+                       VALUES (?, ?, ?, 'provisioning', ?, ?, ?, ?, ?, ?, ?,
+                               ?, ?, ?, ?)""",
+                    (cluster["id"], cluster["name"], now,
+                     cluster["gpu_type"], cluster["region"],
+                     cluster["filesystem"], cluster["node_count"],
+                     cluster.get("head_instance_id"), cluster.get("provider"),
+                     cluster.get("created_by"),
+                     cluster.get("connection_mode"),
+                     cluster.get("mesh_mode"), cluster.get("mesh_state"),
+                     cluster.get("mesh_port")),
+                )
+                for node in nodes:
+                    launch = dict(node["launch"])
+                    launch.setdefault("created_at", now)
+                    self._conn.execute(*self._launch_insert(**launch))
+                    self._conn.execute(
+                        """INSERT INTO cluster_nodes
+                           (cluster_id, instance_id, role, node_index, status,
+                            created_at, hostname, mesh_state)
+                           VALUES (?, ?, ?, ?, 'booting', ?, ?, ?)""",
+                        (cluster["id"], launch["launch_id"], node["role"],
+                         node["node_index"], now, node.get("hostname"),
+                         node.get("mesh_state")),
+                    )
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
 
     def add_cluster_node(self, *, cluster_id: str, instance_id: str, role: str,
                          node_index: int, ip: str | None = None,
@@ -2785,12 +3092,71 @@ class Database:
         sql = f"UPDATE clusters SET {', '.join(updates)} WHERE id = ?"
         self._execute(sql, tuple(params))
 
+    _CLUSTER_FIELDS = frozenset({
+        "status", "status_detail", "head_ip", "mesh_state", "mesh_error",
+        "mesh_cidr", "terminated_at", "teardown_requested_at",
+        "teardown_requested_by", "mesh_started_at", "mesh_checked_at",
+        "mesh_report",
+    })
+
+    def update_cluster(self, cluster_id: str, **fields: Any) -> None:
+        """Set named cluster columns (Phase 118). Unknown names raise, like
+        update_launch: a typo must not become a silent no-op."""
+        unknown = set(fields) - self._CLUSTER_FIELDS
+        if unknown:
+            raise ValueError(f"unknown cluster fields: {unknown}")
+        if not fields:
+            return
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        self._execute(f"UPDATE clusters SET {cols} WHERE id = ?",
+                      (*fields.values(), cluster_id))
+
+    def request_cluster_teardown(self, cluster_id: str, by: str) -> None:
+        """Stamp the FIRST teardown request; a retry keeps the original
+        time and asker, which is when the cluster started coming down."""
+        self._execute(
+            """UPDATE clusters
+                  SET teardown_requested_at = ?, teardown_requested_by = ?
+                WHERE id = ? AND teardown_requested_at IS NULL""",
+            (utcnow(), by, cluster_id))
+
+    def withdraw_cluster_teardown(self, cluster_id: str,
+                                  requested_at: str) -> bool:
+        """Take back a teardown request that destroyed nothing: only the
+        exact request `requested_at` names, so a later request (a user's)
+        is never cleared by mistake. True when it was withdrawn."""
+        cur = self._execute(
+            """UPDATE clusters
+                  SET teardown_requested_at = NULL,
+                      teardown_requested_by = NULL
+                WHERE id = ? AND teardown_requested_at = ?""",
+            (cluster_id, requested_at))
+        return cur.rowcount == 1
+
+    _CLUSTER_NODE_FIELDS = frozenset({
+        "status", "status_detail", "ip", "mesh_ip", "mesh_state",
+        "mesh_error", "nccl_interface",
+    })
+
+    def update_cluster_node(self, cluster_id: str, launch_id: str,
+                            **fields: Any) -> None:
+        """Set named columns on one node, keyed by its launch id."""
+        unknown = set(fields) - self._CLUSTER_NODE_FIELDS
+        if unknown:
+            raise ValueError(f"unknown cluster node fields: {unknown}")
+        if not fields:
+            return
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        self._execute(
+            f"UPDATE cluster_nodes SET {cols} "
+            f"WHERE cluster_id = ? AND instance_id = ?",
+            (*fields.values(), cluster_id, launch_id))
+
     def update_cluster_node_status(self, cluster_id: str, instance_id: str,
                                    status: str, ip: str | None = None) -> None:
-        # Superseded: get_cluster_nodes now resolves each node's status and
-        # real instance id LIVE from its launch row, so nothing needs to
-        # write cluster_nodes.status. Kept for callers that want to freeze a
-        # status onto the node row directly; currently unused.
+        # Kept for callers that write a node's status directly. Since
+        # Phase 118 the column is the node's own status, shown as such by
+        # get_cluster_nodes, and the cluster sweep keeps it current.
         if ip is not None:
             self._execute(
                 "UPDATE cluster_nodes SET status = ?, ip = ? WHERE cluster_id = ? AND instance_id = ?",
@@ -2807,6 +3173,10 @@ class Database:
         if not row:
             return None
         res = dict(row)
+        # The mesh check's raw findings are served, parsed, by
+        # GET /clusters/{id}/mesh (get_cluster_mesh_report); a JSON string
+        # inside every cluster read would only be noise.
+        res.pop("mesh_report", None)
         res["nodes"] = self.get_cluster_nodes(cluster_id)
         return res
 
@@ -2815,11 +3185,94 @@ class Database:
         clusters = []
         for r in rows:
             c = dict(r)
+            c.pop("mesh_report", None)
             c["nodes"] = self.get_cluster_nodes(c["id"])
             clusters.append(c)
         return clusters
 
+    def get_cluster_mesh_report(self, cluster_id: str) -> dict | None:
+        """The last mesh check's findings, parsed; None before any check
+        (or for a report that cannot be read, which is not a finding)."""
+        row = self._execute("SELECT mesh_report FROM clusters WHERE id = ?",
+                            (cluster_id,)).fetchone()
+        if not row or not row["mesh_report"]:
+            return None
+        try:
+            report = json.loads(row["mesh_report"])
+        except ValueError:
+            return None
+        return report if isinstance(report, dict) else None
+
+    def mesh_cidrs_in_use(self, *, exclude_cluster_id: str) -> list[str]:
+        """The mesh blocks other clusters that are not gone still hold, so
+        a new cluster never gets one of them."""
+        rows = self._execute(
+            """SELECT mesh_cidr FROM clusters
+                WHERE mesh_cidr IS NOT NULL AND id != ?
+                  AND status NOT IN ('terminated', 'failed')""",
+            (exclude_cluster_id,)).fetchall()
+        return [r["mesh_cidr"] for r in rows]
+
+    def live_cluster_ids(self) -> list[str]:
+        """Clusters the reconcile sweep still has something to say about:
+        every one that is not terminated, or failed by the pre-Phase-118
+        rollback (whose nodes that rollback already took down)."""
+        rows = self._execute(
+            """SELECT id FROM clusters
+                WHERE status NOT IN ('terminated', 'failed')
+                ORDER BY created_at""").fetchall()
+        return [r["id"] for r in rows]
+
+    def cluster_node_for_launch(self, launch_id: str) -> dict | None:
+        """The cluster node a launch row is, or None for a launch that is
+        not part of any cluster (every single-instance launch)."""
+        row = self._execute(
+            """SELECT * FROM cluster_nodes WHERE instance_id = ?
+                ORDER BY created_at DESC LIMIT 1""",
+            (launch_id,)).fetchone()
+        return dict(row) if row else None
+
+    def live_cluster_members(self) -> list[dict]:
+        """Every node of every cluster that is not terminated, joined to its
+        launch row: one read for the idle sweep (Phase 118), which judges
+        a cluster as one unit. Keys: cluster_id, launch_id, node_index,
+        role, hostname, from the cluster row node_count and mesh_mode, and
+        from the launch row launch_status, lambda_instance_id,
+        connected_at, resolved_at, terminated_at, create_unconfirmed_at
+        (all None when the launch row is missing)."""
+        rows = self._execute(
+            """SELECT n.cluster_id, n.instance_id AS launch_id,
+                      n.node_index, n.role, n.hostname,
+                      c.node_count, c.mesh_mode,
+                      l.status AS launch_status, l.lambda_instance_id,
+                      l.connected_at, l.resolved_at, l.terminated_at,
+                      l.create_unconfirmed_at
+                 FROM cluster_nodes n
+                 JOIN clusters c ON c.id = n.cluster_id
+                 LEFT JOIN launches l ON l.id = n.instance_id
+                WHERE c.status != 'terminated'
+                ORDER BY n.cluster_id, n.node_index""").fetchall()
+        return [dict(r) for r in rows]
+
     def get_cluster_nodes(self, cluster_id: str) -> list[dict]:
+        """A cluster's nodes, rank order, each with its launch's facts.
+
+        A node's stored `instance_id` is its LAUNCH id, the stable key the
+        dashboard uses from the moment the node is queued. Two things are
+        resolved from the launch row on every read, so nothing has to keep
+        them in step:
+
+        - `lambda_instance_id`, the real cloud instance id (null until the
+          node's create answers), which telemetry, SSH and terminate need;
+        - `launch_status`, the launch row's own status.
+
+        `status` is the NODE's status (Phase 118: booting | provisioning |
+        active | failed | terminated, kept current by the cluster sweep).
+        It used to be overwritten here with the launch status, which hid
+        anything written to the column; both are now returned, named.
+        `node_rank` is node_index under the name the cluster API uses:
+        one value, two keys, never two numbers.
+        """
         rows = self._execute(
             "SELECT * FROM cluster_nodes WHERE cluster_id = ? ORDER BY node_index",
             (cluster_id,),
@@ -2827,19 +3280,10 @@ class Database:
         nodes = []
         for r in rows:
             node = dict(r)
-            # A node's stored `instance_id` is the LAUNCH id — the stable node
-            # key the dashboard uses. But telemetry, SSH, and node lookups need
-            # the REAL cloud instance id, which the launch pipeline records as
-            # `lambda_instance_id` when the node reaches 'booting' (null before
-            # then). We also want the node's LIVE status, not the value frozen
-            # at add_cluster_node time. Resolve both from the launch row here,
-            # so no separate write path has to keep cluster_nodes in sync (this
-            # is why update_cluster_node_status has no callers).
+            node["node_rank"] = node["node_index"]
             launch = self.get_launch(node["instance_id"])
-            if launch:
-                node["lambda_instance_id"] = launch.get("lambda_instance_id")
-                node["status"] = launch["status"]
-            else:
-                node["lambda_instance_id"] = None
+            node["lambda_instance_id"] = (launch or {}).get(
+                "lambda_instance_id")
+            node["launch_status"] = (launch or {}).get("status")
             nodes.append(node)
         return nodes

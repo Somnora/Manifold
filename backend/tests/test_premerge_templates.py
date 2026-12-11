@@ -1104,9 +1104,11 @@ def test_enqueue_refuses_shell_text_for_a_quoted_placeholder(client):
 # =============================================================================
 
 
-def test_ray_cluster_lets_ray_count_the_gpus(templates):
+def test_ray_cluster_lets_ray_count_the_gpus(templates, monkeypatch):
     """The default used to be 8, and an explicit --num-gpus overrides Ray's
-    detection: a 1-GPU box advertised eight."""
+    detection: a 1-GPU box advertised eight. (Phase 118: the delivered Ray
+    token is simulated; the script refuses to start without one.)"""
+    monkeypatch.setenv("RAY_AUTH_TOKEN", "t" * 64)
     a = run_rendered(templates["ray-cluster"], {})["args"]
     assert not any(arg.startswith("--num-gpus") for arg in a)
     a = run_rendered(templates["ray-cluster"], {"num_gpus": 2})["args"]

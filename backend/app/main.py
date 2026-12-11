@@ -103,6 +103,7 @@ from .run_capsules import (UNSTORABLE_TEXT, build_capsule_snapshot,
                            capsule_markdown, model_pin, storable)
 from .hf_lookup import empty_metadata, local_metadata, split_model_ref
 from . import placement
+from . import cluster_jobs
 from . import autowake as autowake_module
 from .model_compiler import (SERVING_TEMPLATES, HardwareOption, PlanRequest,
                              compile_serving_plan, gpu_arch)
@@ -309,6 +310,9 @@ class ClusterLaunchRequest(BaseModel):
     instance_type: str
     region: str
     filesystem: str
+    # How many identical machines (Phase 118): 1 up to config.yaml's
+    # clusters.max_nodes. Every value is judged by the orchestrator, which
+    # admits the whole cluster with one guard or refuses it with no row.
     node_count: int
     connection_mode: str | None = None
     ssh_key_name: str | None = None
@@ -318,6 +322,49 @@ class ClusterLaunchRequest(BaseModel):
     # 'lambda', which silently sent a GCP-default account's workspace to a
     # cloud it had not chosen. An explicit name always wins.
     provider: str | None = None
+    # How the nodes of a multi-node cluster reach each other: "tailscale"
+    # or "wireguard". None = config.yaml's clusters.mesh_mode (automatic by
+    # default). One node has no mesh, so a valid mode is not recorded for
+    # it; an unknown value is still refused (400), whatever the node count.
+    mesh_mode: str | None = None
+
+
+class ClusterServeRequest(BaseModel):
+    """POST /clusters/{cluster_id}/serve (Phase 118): serve one model across
+    every node of a mesh-ready cluster. The plan comes from the serving
+    compiler with the cluster as its one machine: tensor parallel within a
+    node, pipeline parallel across the nodes."""
+    model_id: str = Field(min_length=1, max_length=300)
+    # Required, like a deploy: what the cluster's GPUs are for.
+    purpose: str = Field(min_length=1, max_length=200)
+    workload: Literal["agent", "chat", "swarm"] = "agent"
+    target_context: int | None = Field(default=None, ge=1024, le=1_048_576)
+    # llama.cpp does not run one model across machines.
+    engine_preference: Literal["auto", "vllm", "sglang"] = "auto"
+    quant_preference: str = Field(default="auto", max_length=32,
+                                  pattern=r"^[A-Za-z0-9_.-]+$")
+    prefix_caching: Literal["auto", "on", "aggressive", "off"] = "auto"
+    allow_remote_code: bool = False
+    max_num_seqs: int | None = Field(default=None, ge=1, le=1024)
+    # The name the gateway lists it under (empty = the model id).
+    served_model_name: str = Field(default="", max_length=200,
+                                   pattern=r"^[A-Za-z0-9._:/-]*$")
+    # The head's loopback API port (the gateway reaches it over SSH).
+    port: int = Field(default=8080, ge=1024, le=65535)
+    # Let NCCL use an InfiniBand/RoCE fabric if a node has one. Off by
+    # default: that traffic does not cross the encrypted mesh. Recorded in
+    # every member's capsule (it is a template parameter).
+    allow_rdma_fabric: bool = False
+
+
+class ClusterJobRequest(BaseModel):
+    """POST /clusters/{cluster_id}/jobs (Phase 118): run any network: mesh
+    template (ray-cluster, deepspeed-cluster, ...) as one group across a
+    mesh-ready cluster's nodes. `parameters` are shared by every node; the
+    per-node ones (rank, mesh addresses, ...) are filled in by Manifold."""
+    template: str
+    parameters: dict = Field(default_factory=dict)
+    purpose: str = Field(default="", max_length=200)
 
 
 class IdleTimeoutRequest(BaseModel):
@@ -1250,12 +1297,16 @@ def create_app(
         # how a box gets terminated on a second try instead of a question.
         # purpose is included for the same reason - "Tally extraction run"
         # ends the discussion faster than any policy text.
+        # A refused cluster teardown names the CLUSTER under cluster_id: a
+        # cluster id under instance_id is a value of the wrong kind, and
+        # terminate_instance with it is a 404 (review round four).
+        id_key = "cluster_id" if exc.kind == "Cluster" else "instance_id"
         return JSONResponse(
             status_code=409,
             content={
                 "detail": str(exc),
                 "refused": True,
-                "instance_id": exc.instance_id,
+                id_key: exc.instance_id,
                 "owner": exc.owner,
                 "purpose": exc.purpose,
                 "caller": exc.caller,
@@ -3790,6 +3841,13 @@ def create_app(
         orchestrator.guard_remote_code(
             template_name=req.template, parameters=parameters,
             created_by=current_principal())
+        # A network: mesh template queued on its own runs on ONE machine
+        # (Phase 118); across nodes only as a cluster group, whose mesh
+        # parameters Manifold fills in. Refused (422, audited) otherwise.
+        orchestrator.guard_mesh_task(
+            template=template, parameters=parameters,
+            target_instance_id=req.target_instance_id, group=None,
+            created_by=current_principal())
         if req.target_instance_id and not req.auto_manage:
             # A loopback port already held on the target box (a running
             # template server or a registered endpoint) is refused NOW,
@@ -3876,8 +3934,10 @@ def create_app(
         return {"task": queue.get(task_id)}
 
     @app.get("/run-capsules")
-    async def list_run_capsules(limit: int = 100):
-        return {"capsules": db.list_run_capsules(limit)}
+    async def list_run_capsules(limit: int = 100, group_id: str | None = None):
+        # group_id (Phase 118): only the members of one cluster group, each
+        # naming its siblings in its own frozen group block.
+        return {"capsules": db.list_run_capsules(limit, group_id=group_id)}
 
     @app.get("/run-capsules/{capsule_id}")
     async def get_run_capsule(capsule_id: str, log_tail: int | None = None):
@@ -3939,6 +3999,18 @@ def create_app(
                 and not source["result_integrity_verified"]):
             raise HTTPException(409, "Capsule integrity verification failed")
         snapshot = source["snapshot"]
+        group = snapshot.get("group")
+        if group:
+            # Phase 118: one member of a cluster group is half a program (a
+            # head waiting for workers that never come, or a worker joining
+            # a head that is not there), on a mesh whose addresses may have
+            # changed since. A group runs again as a whole, from its route.
+            raise HTTPException(
+                409, f"capsule {capsule_id} is rank {group.get('rank')} of "
+                     f"cluster group {group.get('group_id')} on cluster "
+                     f"{group.get('cluster_id')}, and one member is never "
+                     f"replayed on its own. Run the group again with POST "
+                     f"/clusters/<id>/serve or POST /clusters/<id>/jobs")
         try:
             template = parse_template(
                 snapshot["template"]["spec_yaml"],
@@ -3949,6 +4021,11 @@ def create_app(
             raise HTTPException(409, f"Frozen template cannot be replayed: {exc}")
         orchestrator.guard_remote_code(
             template_name=template.name, parameters=parameters,
+            created_by=current_principal())
+        orchestrator.guard_mesh_task(
+            template=template, parameters=parameters,
+            target_instance_id=(snapshot.get("environment") or {}).get(
+                "target_instance_id"), group=None,
             created_by=current_principal())
 
         env = snapshot.get("environment") or {}
@@ -4311,6 +4388,19 @@ def create_app(
         if task["status"] == "running":
             raise HTTPException(
                 409, "cannot remove a running job; wait for it to finish")
+        if task["status"] == "queued" and task.get("group_id"):
+            # A cluster group runs only whole (Phase 118). Removing one
+            # queued member left the rest to start alone: a head waiting on
+            # a worker that no longer exists, holding its node's GPUs
+            # (review round six). Cancel stops the whole group.
+            raise HTTPException(
+                409,
+                f"job {task_id} is rank {task.get('group_rank')} of cluster "
+                f"group {task['group_id']}, which runs only whole; removing "
+                f"it would leave the other members to start without it. "
+                f"Cancel it instead (POST /tasks/{task_id}/cancel), which "
+                f"stops the whole group; settled members can be removed "
+                f"after that")
         dependents = db.queued_dependents(task_id)
         if dependents:
             names = ", ".join(f"{t['id']} ({t['template']})"
@@ -5308,7 +5398,14 @@ def create_app(
                           ) -> tuple[list[HardwareOption], list[dict]]:
         """Connected instances a model server could land on now. Skipped
         ones are listed with the reason (auto-managed lifecycle owns it,
-        still provisioning, or not the one asked for).
+        still provisioning, a node of a multi-node cluster, or not the one
+        asked for).
+
+        A node of a multi-node cluster is offered only when it is the one
+        asked for (`only`), the dispatcher's rule for untargeted work
+        (Phase 118): chosen by the planner, a single-machine server took
+        GPUs the cluster's distributed run needs and then blocked the
+        cluster's own /serve and /jobs, without anyone naming the node.
 
         A box is busy when anything is known to be on it: a running
         Manifold task, a registered endpoint, an unsettled detached run,
@@ -5334,6 +5431,7 @@ def create_app(
                     409, f"instance {only} is not connected to Manifold")
             connected = [only]
         auto_owned = db.auto_managed_instance_ids()
+        cluster_nodes = {} if only else dispatcher.multi_node_cluster_of()
         telemetry = db.latest_telemetry(connected)
         running = db.running_tasks()
         options, skipped = [], []
@@ -5342,6 +5440,14 @@ def create_app(
             if iid in auto_owned:
                 skipped.append({"instance_id": iid, "reason":
                                 "owned by an auto-managed job's lifecycle"})
+                continue
+            if iid in cluster_nodes:
+                cid = cluster_nodes[iid]
+                skipped.append({"instance_id": iid, "reason": (
+                    f"a node of multi-node cluster {cid}, which takes only "
+                    f"work aimed at it by name (pass instance_id to plan "
+                    f"for it, or serve across the cluster with POST "
+                    f"/clusters/{cid}/serve)")})
                 continue
             if launch is not None and launch.get("status") == "booting":
                 skipped.append({"instance_id": iid,
@@ -6303,25 +6409,272 @@ def create_app(
                 # refused) inside the orchestrator, like every launch.
                 provider=req.provider,
                 created_by=current_principal(),
+                mesh_mode=req.mesh_mode or None,
             )
         except LaunchRejected as e:
             raise HTTPException(e.status_code, str(e))
 
+    # The cluster sweep writes node and cluster status on the telemetry
+    # tick. Reading through it here (synchronous, DB-only) means a node
+    # never reads 'booting' for up to a tick after its launch went active:
+    # before Phase 118 a node's status was read live off its launch row on
+    # every request, and the routes keep that (review round seven).
     @app.get("/clusters")
     async def list_clusters_route():
+        for cid in db.live_cluster_ids():
+            orchestrator.sweep_cluster_now(cid)
         return {"clusters": db.list_clusters()}
 
     @app.get("/clusters/{cluster_id}")
     async def get_cluster_route(cluster_id: str):
+        if cluster_id in db.live_cluster_ids():   # as the sweep chooses
+            orchestrator.sweep_cluster_now(cluster_id)
         cluster = db.get_cluster(cluster_id)
         if not cluster:
             raise HTTPException(404, f"Cluster {cluster_id} not found")
         return cluster
 
-    @app.post("/clusters/{cluster_id}/terminate")
-    async def terminate_cluster_route(cluster_id: str, force: bool = False):
+    @app.get("/clusters/{cluster_id}/mesh")
+    async def cluster_mesh_route(cluster_id: str):
+        # Phase 118: the mesh between a cluster's nodes, as the mesh stage
+        # last found it. Facts the orchestrator recorded; never a key.
+        if cluster_id in db.live_cluster_ids():
+            orchestrator.sweep_cluster_now(cluster_id)
+        status = orchestrator.cluster_mesh_status(cluster_id)
+        if status is None:
+            raise HTTPException(404, f"Cluster {cluster_id} not found")
+        return status
+
+    def _cluster_option(nodes_plan: dict, specs: dict,
+                        port: int) -> HardwareOption:
+        """The whole cluster as ONE machine for the serving compiler (Phase
+        118): per-node GPUs and memory as the head's telemetry (else the
+        catalog) says, and `nodes` the node count. Its price is per node;
+        the compiler reports the cluster's hourly cost as node count x
+        price. It is planned as idle, and the route makes that true before
+        it gets here: cluster_group_plan refused a cluster with anything
+        Manifold tracks on a node (a task, a registered endpoint, a
+        detached run), and _cluster_memory_held one whose telemetry shows
+        GPU memory held on a node."""
+        cluster = nodes_plan["cluster"]
+        head = nodes_plan["members"][0]
+        provider = cluster.get("provider") or "lambda"
+        itype = cluster.get("gpu_type")
+        spec = _spec_named(specs, provider, itype)
+        sample = db.latest_telemetry([head["instance_id"]]).get(
+            head["instance_id"]) or {}
+        gpus = sample.get("gpu_count") or (spec.gpus if spec is not None
+                                           else None)
+        card_total = sample.get("vram_total_mib")
+        per_gpu = None
+        if card_total:
+            per_gpu = round(card_total * 1048576 / 1e9, 2)
+        elif spec is not None and spec.gpus:
+            from .estimates import vram_from_spec
+            total = vram_from_spec(spec)
+            per_gpu = round(total / spec.gpus, 2) if total else None
+        launch = db.get_launch(head["launch_id"]) or {}
+        rate = launch.get("hourly_rate_cents")
+        if rate is None and spec is not None:
+            rate = spec.price_cents_per_hour
+        return HardwareOption(
+            kind="existing", provider=provider,
+            instance_type=itype or "unknown",
+            gpus=gpus, vram_per_gpu_gb=per_gpu,
+            gpu_arch=gpu_arch(sample.get("gpu_name"),
+                              getattr(spec, "gpu_type", None),
+                              getattr(spec, "description", None), itype),
+            price_usd_per_hour=(rate / 100 if rate is not None else None),
+            capacity="available",
+            description=getattr(spec, "description", "") or "",
+            instance_id=head["instance_id"], port=port,
+            nodes=len(nodes_plan["members"]))
+
+    def _cluster_memory_held(nodes_plan: dict) -> list[str]:
+        """The nodes whose fresh telemetry sample shows GPU memory held (at
+        least GPU_MEMORY_IN_USE_MIB on the busiest card), one line each.
+
+        This is the evidence _existing_options reads for one box, applied
+        to every node: memory that nothing Manifold tracks accounts for (a
+        process started through run_command or the terminal, or outside
+        Manifold). A single box is planned around it with a lower memory
+        share for the server. A cluster plan sets none (vllm-cluster has
+        no such parameter, and the compiler's cluster mapping does not
+        lower sglang-cluster's mem_fraction_static), so a cluster is
+        refused instead: a false "no", never a false "fits". No sample,
+        or a stale one, is not evidence of anything. Mock mode's stock
+        sidecar draws its memory figure for the chart, so it is not
+        evidence either (demo_telemetry)."""
+        if demo_telemetry:
+            return []
+        samples = db.latest_telemetry(
+            [m["instance_id"] for m in nodes_plan["members"]])
+        held = []
+        for member in nodes_plan["members"]:
+            sample = samples.get(member["instance_id"]) or {}
+            used = sample.get("vram_used_mib")
+            total = sample.get("vram_total_mib")
+            if (_telemetry_fresh(sample) and used is not None
+                    and total is not None and used >= GPU_MEMORY_IN_USE_MIB):
+                held.append(f"rank {member['rank']} "
+                            f"({member['instance_id']}): {used} of {total} "
+                            f"MiB held on its busiest GPU")
+        return held
+
+    @app.post("/clusters/{cluster_id}/serve", status_code=202)
+    async def serve_on_cluster_route(cluster_id: str,
+                                     req: ClusterServeRequest):
+        """Serve one model across every node of a mesh-ready cluster
+        (Phase 118): compile the plan with the cluster as one machine
+        (tensor parallel within a node, pipeline parallel across nodes),
+        then queue the head and its workers as ONE cluster group with
+        linked run capsules. The head's API binds 127.0.0.1 on node 0 and
+        is reached only through the managed SSH forward; once it answers,
+        the /v1 gateway serves it like any model (/v1/models,
+        /v1/chat/completions, /v1/messages, /v1/responses)."""
+        principal = current_principal()
+        if not storable(req.model_dump()):
+            raise HTTPException(422, UNSTORABLE_TEXT)
+        nodes_plan = orchestrator.cluster_group_plan(cluster_id)
+        cluster = nodes_plan["cluster"]
+        held = _cluster_memory_held(nodes_plan)
+        if held:
+            raise HTTPException(
+                409, f"cluster {cluster_id} has GPU memory in use that no "
+                     f"task, endpoint or detached run Manifold tracks "
+                     f"accounts for (seen in the last telemetry sample): "
+                     + "; ".join(held)
+                     + ". A model served across the cluster claims most of "
+                       "every GPU, so it is not planned beside that memory; "
+                       "free it first")
+        model = await _model_metadata(req.model_id)
+        provider = cluster.get("provider") or "lambda"
+        specs, catalog_errors = await _catalog_specs([provider])
+        option = _cluster_option(nodes_plan, specs, req.port)
+        if not option.gpus:
+            # TP x PP must be every GPU of the cluster. Planning around a
+            # guessed count of 1 gave TP 1 x PP N: one GPU per node.
+            unread = "; ".join(e["error"] for e in catalog_errors)
+            raise HTTPException(
+                409, f"how many GPUs each node of cluster {cluster_id} has "
+                     f"is not known: no telemetry sample from the head "
+                     f"says, and the {provider} catalog "
+                     + (f"could not be read ({unread})" if unread else
+                        f"does not list {cluster.get('gpu_type')!r}")
+                     + ". Tensor parallel x pipeline parallel must cover "
+                       "every GPU, so nothing is planned around a guess; "
+                       "retry once the head reports telemetry")
+        plan_req = PlanRequest(
+            model_id=req.model_id, workload=req.workload,
+            target_context=req.target_context,
+            engine_preference=req.engine_preference,
+            quant_preference=req.quant_preference,
+            prefix_caching=req.prefix_caching,
+            allow_remote_code=req.allow_remote_code,
+            max_num_seqs=req.max_num_seqs)
         try:
-            return await orchestrator.terminate_cluster(cluster_id, force=force)
+            # The cluster is the machine the caller chose: an "unknown"
+            # verdict may be used (with its warning), a "no" never.
+            plan = compile_serving_plan(model, plan_req, [option],
+                                        require_fit=False)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        plan["catalog_errors"] = catalog_errors
+        _label_prices(plan)
+        if not plan["deployable"]:
+            raise HTTPException(409, "not deployable on this cluster: "
+                                + "; ".join(plan["warnings"]))
+        template = templates.get(plan["template"])
+        if template is None:
+            raise HTTPException(404, f"template {plan['template']} is not "
+                                     f"installed")
+        shared = dict(plan["parameters"])
+        if req.served_model_name:
+            shared["served_model_name"] = req.served_model_name
+        rdma = template.cluster.allow_rdma if template.cluster else ""
+        if rdma:
+            shared[rdma] = req.allow_rdma_fabric
+        served_ref = str(shared.get("model_id") or req.model_id)
+        revision = shared.get("revision") or None
+        model_source = {
+            "model_id": req.model_id, "served_ref": served_ref,
+            "source": model.get("source"),
+            **model_pin(revision=revision,
+                        inspected_sha=model.get("hf_commit_sha"),
+                        local=served_ref.startswith("/")),
+            "gated": model.get("gated"), "engine": plan.get("engine"),
+            "workload": plan.get("workload"), "plan_supplied": False,
+            "purpose": req.purpose,
+        }
+        result = await cluster_jobs.submit_group(
+            orchestrator=orchestrator, queue=queue, db=db,
+            templates=templates, template=template, shared_parameters=shared,
+            cluster_id=cluster_id, created_by=principal,
+            image_checker=image_checker, model_source=model_source,
+            stage="cluster serve")
+        head_task = result["tasks"][0]
+        served_as = serving.task_model_id(head_task)
+        db.record_audit(
+            principal, "cluster_serve",
+            f"group {result['group_id']} {template.name} {req.model_id} on "
+            f"cluster {cluster_id} ({len(result['tasks'])} nodes, TP "
+            f"{shared.get('tensor_parallel')} x PP "
+            f"{shared.get('pipeline_parallel')}) as {served_as!r} "
+            f"purpose: {req.purpose}")
+        return {
+            **result,
+            "plan": plan,
+            "served_model": served_as,
+            "head": {"task_id": head_task["id"],
+                     "instance_id": head_task["target_instance_id"],
+                     "port": shared.get("port")},
+            "next": ("poll GET /tasks/<head task id> until running, then "
+                     "GET /instances/<head instance>/model until ready; the "
+                     "model is then listed by GET /v1/models and served on "
+                     "/v1/chat/completions, /v1/messages and /v1/responses"),
+        }
+
+    @app.post("/clusters/{cluster_id}/jobs", status_code=202)
+    async def run_on_cluster_route(cluster_id: str, req: ClusterJobRequest):
+        """Run a network: mesh template (ray-cluster, deepspeed-cluster,
+        vllm-cluster, sglang-cluster, or an admin's own) as ONE cluster
+        group across a mesh-ready cluster's nodes (Phase 118). Shared
+        parameters come from the request; rank, node count, mesh addresses,
+        mesh interface and role are filled in per node from the proven
+        mesh, and refused if the caller sets them."""
+        principal = current_principal()
+        if not storable(req.model_dump()):
+            raise HTTPException(422, UNSTORABLE_TEXT)
+        template = templates.get(req.template)
+        if template is None:
+            raise HTTPException(
+                404, f"Unknown template '{req.template}'. Available: "
+                     f"{', '.join(sorted(templates)) or '(none)'}")
+        result = await cluster_jobs.submit_group(
+            orchestrator=orchestrator, queue=queue, db=db,
+            templates=templates, template=template,
+            shared_parameters=req.parameters, cluster_id=cluster_id,
+            created_by=principal, image_checker=image_checker,
+            stage="cluster job")
+        db.record_audit(
+            principal, "cluster_job",
+            f"group {result['group_id']} {template.name} on cluster "
+            f"{cluster_id} ({len(result['tasks'])} nodes)"
+            + (f" purpose: {req.purpose}" if req.purpose else ""))
+        return result
+
+    @app.post("/clusters/{cluster_id}/terminate")
+    async def terminate_cluster_route(cluster_id: str, force: bool = False,
+                                      confirm_owner: str = ""):
+        # caller is passed here, as on DELETE /instances/{id}: a request
+        # has someone behind it, so the ownership guard applies (Phase
+        # 118). A refusal is TerminationRefused, answered 409 with the
+        # owner by its exception handler. A node blocked on unsaved files
+        # is NOT an error: it is in the per-node report, with its files.
+        try:
+            return await orchestrator.terminate_cluster(
+                cluster_id, force=force, caller=current_principal(),
+                confirm_owner=confirm_owner)
         except LaunchRejected as e:
             raise HTTPException(e.status_code, str(e))
 

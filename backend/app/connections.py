@@ -381,6 +381,7 @@ class ManagedConnection:
         self._supervisor: asyncio.Task | None = None
         self._closing = False
         self._disconnect_callbacks: list[Callable[[], None]] = []
+        self._connect_callbacks: list[Callable[[], None]] = []
         self._session_live = False      # a session is up and not yet ended
         # Pooled tunnels to this instance's model servers (Phase 116). The
         # pool hears about every session end through on_disconnect.
@@ -393,6 +394,20 @@ class ManagedConnection:
         Anything that lives on a session (a port forward) is dead by the
         time it runs. Callbacks are synchronous and must not raise."""
         self._disconnect_callbacks.append(callback)
+
+    def on_connect(self, callback: Callable[[], None]) -> None:
+        """Call `callback()` every time an SSH session comes up, just after
+        the state becomes CONNECTED (the first connect and every reconnect).
+        Callbacks are synchronous and must not raise; one that does is
+        logged and the connection carries on."""
+        self._connect_callbacks.append(callback)
+
+    def _session_started(self) -> None:
+        for callback in list(self._connect_callbacks):
+            try:
+                callback()
+            except Exception:
+                logger.exception("connect callback failed for %s", self.host)
 
     def _session_ended(self) -> None:
         """Tell subscribers the session is over: exactly once per session,
@@ -464,6 +479,7 @@ class ManagedConnection:
                 self.last_error = ""
                 self.state = ConnectionState.CONNECTED
                 self._session_live = True
+                self._session_started()
                 try:
                     await self._conn.wait_closed()
                 finally:
@@ -772,8 +788,10 @@ class MockSSHProcess:
         self._line = ""
         if command is not None:
             self.stdout._feed(f"mock output of: {command}\n")
-            if "-p 127.0.0.1:" in command:
-                # A server job (only server templates publish ports): a real
+            if "-p 127.0.0.1:" in command or "MANIFOLD_ROLE=server" in command:
+                # A server job (only server templates publish ports; a
+                # cluster group's server members publish nothing, run with
+                # host networking and say MANIFOLD_ROLE=server): a real
                 # vllm/sglang container streams for hours, so the mock stays
                 # RUNNING instead of exiting - that is what makes chat,
                 # autopilot, and serve+batch concurrency demoable in mock
@@ -961,6 +979,27 @@ class MockSSHConnection:
                 stderr = ""
 
             return _DetachedResult()
+
+        if command.startswith("docker rm -f manifold-task-"):
+            # The dispatcher's stop (stop_task_command) ends the job's
+            # stream, as it does on a real node: `docker rm -f` ends the
+            # container, and the pkill's TERM makes the job's wrapper take
+            # its log tail with it and exit 143 (wrap_remote_command). On a
+            # real node the wrapper exits with the container's own code
+            # instead when its runner wrote one first (137 after `docker rm
+            # -f`); the mock always says 143. So a
+            # cancelled mock server settles instead of streaming forever,
+            # and a cluster group's stop is observable end to end in mock
+            # mode. The real wrapper and the real stop are run together in
+            # a real shell by tests/test_cancel.py; this mock only stands
+            # in for that.
+            name = command.split()[3]
+            for process in self.processes:
+                if (process.exit_status is None and process.command
+                        and f"--name {name} " in process.command):
+                    process.stdout._feed_eof()
+                    process.stderr._feed_eof()
+                    process.exit_status = 143
 
         if command.startswith("rm -f /tmp/manifold-secret-"):
             # The dispatcher's secret env-file cleanup, made observable:

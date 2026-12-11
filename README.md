@@ -67,10 +67,13 @@ client:
 - **Termination saves before it destroys.** Shutting down first rescues
   ephemeral files per your data-safety policy, and refuses if something
   could not be saved. There is exactly one explicit "burn it" override.
-- **Nothing listens on the network.** GPU instances expose sshd and nothing
-  else; model servers bind to loopback and are reached only through the
-  managed SSH connection. The OpenAI-compatible proxy on your machine is the
-  one public face.
+- **Nothing listens on the network.** A GPU instance exposes sshd and
+  nothing else (in Tailscale mode, also tailscaled's own port). A node of a
+  multi-node cluster also admits its private mesh's UDP port, behind a host
+  firewall that is read back and verified before the cluster is ready.
+  Model servers bind to loopback and are reached only through the managed
+  SSH connection. The OpenAI-compatible proxy on your machine is the one
+  public face.
 - **Everything is audited.** Every launch, job, command, and agent tool call
   lands in one audit log that is never pruned. It once reconstructed a night
   of cross-agent terminations that two sessions remembered differently; the

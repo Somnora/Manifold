@@ -188,6 +188,9 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/spend/breakdown"): "viewer",
     ("GET", "/clusters"): "viewer",
     ("GET", "/clusters/{cluster_id}"): "viewer",
+    # Phase 118: the mesh status of a cluster (pairs, firewall check,
+    # listener audit). A read; it carries no key material.
+    ("GET", "/clusters/{cluster_id}/mesh"): "viewer",
     ("GET", "/filesystems"): "viewer",
     ("GET", "/volumes"): "viewer",
     ("GET", "/storage/files"): "viewer",
@@ -271,6 +274,11 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/agent/context/{session_id}/update"): "operator",
     ("POST", "/clusters/launch"): "operator",
     ("POST", "/clusters/{cluster_id}/terminate"): "operator",
+    # Phase 118: run work across a mesh-ready cluster's nodes. It starts
+    # containers on machines that already passed the launch guards (no new
+    # spend), like POST /tasks and /models/deploy on a connected box.
+    ("POST", "/clusters/{cluster_id}/serve"): "operator",
+    ("POST", "/clusters/{cluster_id}/jobs"): "operator",
     ("POST", "/filesystems"): "operator",
     ("DELETE", "/filesystems/{name}"): "operator",
     # A volume bills from creation by PROVISIONED size and its deletion is

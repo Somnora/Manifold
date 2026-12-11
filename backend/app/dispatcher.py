@@ -27,9 +27,11 @@ import asyncio
 import json
 import logging
 import re
+import secrets as secrets_module
 import shlex
 import time
 from datetime import datetime, timezone
+from typing import NamedTuple
 
 import asyncssh
 
@@ -40,7 +42,9 @@ from .db import LIVE_LAUNCH_STATUSES, Database, utcnow
 from .image_checker import ImageChecker
 from .lambda_api import LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
-from .orchestrator import LaunchRejected, Orchestrator, TerminationBlocked
+from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
+                           Orchestrator, TerminationBlocked, launch_gone,
+                           nodes_are_separate_machines)
 from . import serving
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
@@ -406,20 +410,34 @@ def secret_env_path(task_id: str) -> str:
 # ASKED for; this decides where the answer comes from.
 _SECRET_SETTINGS = {"HF_TOKEN": "hf_token"}
 
+# Secrets the dispatcher MAKES rather than reads (Phase 118). RAY_AUTH_TOKEN
+# is a fresh random token per run, shared by every member of a cluster
+# group: Ray 2.61 refuses `ray start --head` without one, every node must
+# present the same one, and Ray's docs say never to pass it on a command
+# line. It lives in the dispatcher's memory and in the members' 0600
+# env-files, nowhere else: not .env, SQLite, a capsule, a log or a reply.
+GENERATED_SECRETS = ("RAY_AUTH_TOKEN",)
 
-def secret_env_payload(template: JobTemplate, settings) -> tuple[bytes | None, str]:
+
+def secret_env_payload(template: JobTemplate, settings,
+                       generated: dict[str, str] | None = None
+                       ) -> tuple[bytes | None, str]:
     """(env-file bytes, note) for the secrets a template asked for.
 
     bytes None = nothing to inject. The note is safe to log: it names keys,
     never values. Refuses (ValueError) a value docker's env-file format
     cannot carry verbatim - a newline would split it into a second, forged
-    variable - and says so without echoing it.
+    variable - and says so without echoing it. `generated` holds the
+    values of GENERATED_SECRETS the dispatcher made for this run.
     """
     lines, missing = [], []
     keys = []
     for key in template.secret_env:
         attr = _SECRET_SETTINGS.get(key)
-        value = getattr(settings, attr, "") if attr else ""
+        if key in GENERATED_SECRETS:
+            value = (generated or {}).get(key, "")
+        else:
+            value = getattr(settings, attr, "") if attr else ""
         if not isinstance(value, str) or not value:
             missing.append(key)
             continue
@@ -435,10 +453,15 @@ def secret_env_payload(template: JobTemplate, settings) -> tuple[bytes | None, s
         note_parts.append(
             "injected " + ", ".join(keys)
             + " via a private env-file (value never logged)")
-    if missing:
+    missing_settings = [k for k in missing if k not in GENERATED_SECRETS]
+    if missing_settings:
         note_parts.append(
-            ", ".join(missing) + " not configured in .env; gated models "
-            "will fail to download")
+            ", ".join(missing_settings) + " not configured in .env; gated "
+            "models will fail to download")
+    if any(k in GENERATED_SECRETS for k in missing):
+        note_parts.append(
+            ", ".join(k for k in missing if k in GENERATED_SECRETS)
+            + " was not made for this run")
     payload = ("\n".join(lines) + "\n").encode() if lines else None
     return payload, "; ".join(note_parts)
 
@@ -468,9 +491,54 @@ def storage_plan(template: JobTemplate, filesystem: str | None) -> tuple[str, st
     return "scratch", None
 
 
+# How long a cluster group whose pre-start mesh re-check failed is left
+# alone before it may be picked again (Phase 118). The re-check marks the
+# mesh degraded, so the group normally waits for the mesh stage to prove it
+# ready; this only keeps a check that fails without changing any state
+# from running every second.
+GROUP_HOLD_SECONDS = 30.0
+
+# Shared memory for a mesh container (Phase 118). NCCL and PyTorch move
+# tensors between the GPU processes of one node through /dev/shm, and
+# docker's default of 64 MB stalls or crashes them. vLLM's own multi-node
+# script uses --shm-size 10.24g and SGLang's docs 32g; 32g is a ceiling on
+# a tmpfs, not memory taken up front. --shm-size rather than --ipc host,
+# which would share the HOST's IPC namespace with the container.
+MESH_SHM_SIZE = "32g"
+
+
+def mesh_environment(mesh: dict, *, role: str) -> list[tuple[str, str]]:
+    """The variables every mesh container gets (Phase 118), in order.
+
+    Set by the dispatcher for any network: mesh template, so no template
+    can forget one: the runtimes fall back to the default-route (PUBLIC)
+    address or to auto-selecting an interface when these are missing.
+      VLLM_HOST_IP / SGLANG_HOST_IP  this node's mesh address: vLLM's and
+          SGLang's message queues bind it (else the public default route)
+      NCCL_SOCKET_IFNAME =<iface>    '=' is NCCL's exact-name match
+      GLOO_SOCKET_IFNAME <iface>     Gloo takes the plain name, no '='
+      NCCL_SOCKET_FAMILY AF_INET     tailscale0 also carries IPv6
+      NCCL_IB_DISABLE 1              unless the run allowed a fabric: an
+          active InfiniBand/RoCE port would carry NCCL's bulk traffic off
+          the encrypted mesh
+    MANIFOLD_NETWORK / MANIFOLD_ROLE tell the bootstrap how it was started
+    (and the mock server which kind of job this is)."""
+    iface = mesh["interface"]
+    env = [("MANIFOLD_NETWORK", "mesh"), ("MANIFOLD_ROLE", role),
+           ("MANIFOLD_MESH_IP", mesh["mesh_ip"]),
+           ("VLLM_HOST_IP", mesh["mesh_ip"]),
+           ("SGLANG_HOST_IP", mesh["mesh_ip"]),
+           ("NCCL_SOCKET_IFNAME", f"={iface}"),
+           ("GLOO_SOCKET_IFNAME", iface),
+           ("NCCL_SOCKET_FAMILY", "AF_INET")]
+    if not mesh.get("allow_rdma"):
+        env.append(("NCCL_IB_DISABLE", "1"))
+    return env
+
+
 def render_docker_command(
     template: JobTemplate, parameters: dict, *, filesystem: str | None,
-    task_id: str, env_file: str | None = None,
+    task_id: str, env_file: str | None = None, mesh: dict | None = None,
 ) -> str:
     """Build the docker run invocation for a task.
 
@@ -492,7 +560,20 @@ def render_docker_command(
     run): fallback_ephemeral mounts go under /workspace/ephemeral and
     optional_persistent mounts are left out. env_file is a PATH, never a
     value - secrets reach the container through it and nowhere else.
+
+    mesh (Phase 118) is given only for a cluster group member of a
+    network: mesh template, dispatched onto a node of a mesh-ready cluster
+    ({mesh_ip, interface, allow_rdma}). The container then shares the
+    node's network namespace (the node's host firewall confines it to the
+    mesh), gets MESH_SHM_SIZE of shared memory and unlimited locked
+    memory for NCCL, and the mesh_environment variables; its ports are NOT
+    published, because there is nothing to publish under host networking:
+    the server binds 127.0.0.1 itself. A network: mesh template rendered
+    WITHOUT mesh runs exactly as before, bridged, ports published on
+    127.0.0.1, and is told so (MANIFOLD_NETWORK=bridge).
     """
+    if mesh is not None and not template.is_mesh:
+        raise ValueError(f"{template.name} is not a network: mesh template")
     persistent_root = f"/lambda/nfs/{filesystem}" if filesystem else None
 
     # coerce_parameters already refuses these, so reaching this is a caller
@@ -525,6 +606,10 @@ def render_docker_command(
         # publish on the host's 127.0.0.1. Mutually exclusive with ports
         # (enforced at template load).
         parts.append("--network host")
+    if mesh is not None:
+        parts.append("--network host")
+        parts.append(f"--shm-size {MESH_SHM_SIZE}")
+        parts.append("--ulimit memlock=-1")
     for volume in template.volumes:
         if volume.host.startswith(PERSISTENT_TOKEN) and persistent_root is None:
             if volume.optional_persistent:
@@ -557,10 +642,19 @@ def render_docker_command(
                 f"{EPHEMERAL_ROOT} may be mounted into a job container")
         suffix = ":ro" if volume.read_only else ""
         parts.append(f"-v {shlex.quote(host)}:{shlex.quote(volume.container)}{suffix}")
-    for host_port, container_port in resolve_ports(template, parameters):
-        parts.append(f"-p 127.0.0.1:{host_port}:{container_port}")
+    if mesh is None:
+        for host_port, container_port in resolve_ports(template, parameters):
+            parts.append(f"-p 127.0.0.1:{host_port}:{container_port}")
     for key, value in template.env.items():
         parts.append(f"-e {shlex.quote(f'{key}={value}')}")
+    # After the template's own env, so the mesh's values are the ones that
+    # stand (docker keeps the last of a repeated -e).
+    if mesh is not None:
+        for key, value in mesh_environment(
+                mesh, role="server" if template.is_server else "batch"):
+            parts.append(f"-e {shlex.quote(f'{key}={value}')}")
+    elif template.is_mesh:
+        parts.append("-e MANIFOLD_NETWORK=bridge")
     if env_file:
         parts.append(f"--env-file {shlex.quote(env_file)}")
     parts.append(template.image)
@@ -640,14 +734,60 @@ def wrap_remote_command(docker_cmd: str, remote_log: str, *,
     # satisfy: a hung SSH command instead of a refusal. Caught by the
     # real-shell test, which hangs when this is a `&&`.
     guard = f"{volumes.mount_guard(require_mount)}; " if require_mount else ""
+    # The tail holds the SSH session's stdout, and sshd keeps a session's
+    # channel open until every holder of that stdout has closed it. This
+    # shell kills its tail at its normal end, but a stop (stop_task_command)
+    # SIGTERMs this shell too: its pkill pattern matches the container
+    # name in this shell's own command line. Killed outright, the shell
+    # never reached `kill $TAILPID`, the tail ran on, the stream never
+    # ended, and the stopped task stayed 'running' for as long as the
+    # backend ran (Phase 118 review, round two). So the shell traps TERM:
+    # it takes its tail with it and exits 143 (128 + SIGTERM), which ends
+    # the stream. The trap runs once the current `sleep 2` returns. It is
+    # set before the tail starts; the tail and the runner do not inherit it.
+    #
+    # The trap reads the exit file first (round three). The container may
+    # have ended ON ITS OWN in the seconds this shell still waits after the
+    # exit file appears (the rest of a `sleep 2`, then the `sleep 1`). A
+    # stop landing there (a cancel, or a cluster group's stop because a
+    # sibling failed at the same moment) used to replace the container's
+    # real code, say 3, with 143. So the code the runner wrote stands
+    # whenever there is one, as it does for the restart poller
+    # (_readopt_one). 143 is left for a stop that got there before the
+    # runner wrote anything.
+    on_term = (f"exitf={exit_q}; "
+               "trap 'kill $TAILPID 2>/dev/null; "
+               "[ -s \"$exitf\" ] && exit \"$(cat \"$exitf\")\"; "
+               "exit 143' TERM; ")
     return (
         f"{guard}"
         f"mkdir -p {mkdirs} && rm -f {exit_q} && : > {log_q} && "
         f"nohup bash -c {shlex.quote(runner)} < /dev/null > /dev/null 2>&1 & "
+        f"{on_term}"
         f"tail -n +1 -F {log_q} 2>/dev/null & TAILPID=$!; "
         f"while [ ! -f {exit_q} ]; do sleep 2; done; sleep 1; "
         f"kill $TAILPID 2>/dev/null; rc=$(cat {exit_q}); exit $rc"
     )
+
+
+def stop_task_command(task_id: str) -> str:
+    """The remote command that stops a running task, for cancel_task and
+    for a cluster group's stop alike.
+
+    `docker rm -f` ends a running container (SIGKILL, then removed). The
+    pkill covers a job still pulling its image, where no container exists
+    yet and the docker CLIENT is the thing to stop. Its pattern also
+    matches the job's wrapper shell and runner, whose command lines carry
+    the container name, which stops a job whose `docker run` has not been
+    reached yet. The wrapper traps that TERM and takes its log tail with
+    it, so the job's stream ends and the task settles (wrap_remote_command).
+
+    The [m] bracket keeps the pattern from matching pkill's own command
+    line. On Linux it still matches this command's own shell (the `docker
+    rm` part names the container), which is harmless: nothing is left for
+    that shell to do."""
+    return (f"docker rm -f manifold-task-{task_id} >/dev/null 2>&1; "
+            f"pkill -f '[m]anifold-task-{task_id}' 2>/dev/null; true")
 
 
 def task_log_dir(filesystem: str | None) -> str:
@@ -675,6 +815,46 @@ def output_paths_for(template: JobTemplate, parameters: dict,
         host = volume.host.replace(PERSISTENT_TOKEN, persistent_root)
         paths.append(substitute_parameters(host, parameters))
     return paths
+
+
+class IdleHold(NamedTuple):
+    """One node of a cluster judged idle that is not idle any more: found
+    by Dispatcher._idle_verdict_changed just before the teardown.
+
+    `why` names the node and what changed ("n1 shows GPU work: ..."); the
+    cluster's reason joins every hold's. `state` and `busy` are that
+    node's own, as the per-node pass would note them, so the node is not
+    reported idle while it is a reason the cluster stays up (Phase 118
+    review, rounds five and six)."""
+    instance_id: str
+    state: str
+    busy: bool | None
+    why: str
+
+
+def _ssh_never_answered(launch: dict) -> bool:
+    """Is this launch KNOWN never to have answered SSH? Only on evidence:
+
+    - it is still being created (launching, retrying), or still booting
+      with no connected_at: nothing has answered yet;
+    - Manifold closed it knowing its SSH had never answered and nothing has
+      answered since (ssh_unanswered_at, see db.py). The orphan repair may
+      have made such a row 'active' (its provider lists the box), so the
+      status alone cannot say.
+
+    Everything else is False, including "cannot tell": a row from before
+    the column existed, or a machine bound to its row after its connection
+    was already up (Phase 117's unconfirmed create settled after a restart,
+    review round seven). Round six read a missing connected_at as "never
+    answered", and such a node was destroyed unreachable with nothing
+    rescued."""
+    status = launch.get("status")
+    if status in ("launching", "retrying"):
+        return True
+    if status == "booting":
+        return not launch.get("connected_at")
+    return bool(launch.get("ssh_unanswered_at")) and \
+        not launch.get("connected_at")
 
 
 class Dispatcher:
@@ -740,6 +920,10 @@ class Dispatcher:
         # Terminal activity is reported by the terminal WS handler (Phase 5);
         # jobs update it too, so "idle" means neither jobs nor shells.
         self.last_activity: dict[str, float] = {}
+        # Instance id -> cluster id, as the last idle pass read it (Phase
+        # 118), so idle_status counts a cluster node down on the same
+        # cluster-wide clock the sweep judges it by.
+        self._idle_cluster_of: dict[str, str] = {}
         # The idle sweep's own verdict per instance, kept so READERS can see
         # the reasoning the sweep already does (Phase 94). The sweep knows
         # the difference between a model that is still loading and a box
@@ -820,6 +1004,25 @@ class Dispatcher:
         self._ceiling_notes: dict[str, str] = {}
         self._ceiling_pings: dict[str, str] = {}
         self._ceiling_deferred: dict[str, str] = {}
+        # Cluster groups (Phase 118, stage 2b), all in memory:
+        #   _group_of      task id -> its group id, while it is dispatching
+        #   _group_gates   group id -> the one mesh re-check its members
+        #                  wait on before any of them starts
+        #   _group_hold    group id -> monotonic time before which it is
+        #                  not picked again (a gate that held it back)
+        #   _group_tokens  group id -> the Ray token its members share, kept
+        #                  until every member has built its env-file
+        #   _group_stopping groups whose members are being stopped because
+        #                  one of them ended (so the cascade runs once)
+        #   _group_cancel  member task id -> why it is being stopped (the
+        #                  label its own settlement carries)
+        self._group_of: dict[str, str] = {}
+        self._group_gates: dict[str, asyncio.Task] = {}
+        self._group_hold: dict[str, float] = {}
+        self._group_tokens: dict[str, list] = {}
+        self._group_stopping: set[str] = set()
+        self._group_cancel: dict[str, str] = {}
+        self._background: set[asyncio.Task] = set()
 
     # -- lifecycle ---------------------------------------------------------------
 
@@ -840,6 +1043,8 @@ class Dispatcher:
             self._loops.append(asyncio.create_task(self._adopt_loop()))
 
     async def stop(self) -> None:
+        for gate in list(self._group_gates.values()):
+            gate.cancel()
         for loop in self._loops:
             loop.cancel()
         for fut in self._dispatching.values():
@@ -868,9 +1073,15 @@ class Dispatcher:
                 await fut
             except asyncio.CancelledError:
                 pass
+        for fut in list(self._group_gates.values()) + list(self._background):
+            fut.cancel()
+            await asyncio.gather(fut, return_exceptions=True)
         self._loops = []
         self._dispatching = {}
         self._dispatching_on = {}
+        self._group_of = {}
+        self._group_gates = {}
+        self._group_tokens = {}
 
     def touch_activity(self, instance_id: str) -> None:
         """Record activity (job start/end, terminal traffic) on an instance."""
@@ -1235,7 +1446,19 @@ class Dispatcher:
             # "cancelled by user", not a baffling "container exited 137",
             # and skip the failure ping (they are standing right there).
             self._cancel_requested.discard(task_id)
+            # Its group may have asked for the same stop; that request is
+            # answered too, so it must not outlive the task.
+            self._group_cancel.pop(task_id, None)
             error = "cancelled by user"
+            notify = False
+            self.db.record_task_event(task_id, "interrupted", detail=error)
+        elif task_id in self._group_cancel:
+            # Stopped because another member of its cluster group ended
+            # (Phase 118): said so, and not pinged on its own; the member
+            # that ended first carries the notification.
+            # The container's own exit code stands; the error (set here)
+            # is what makes it not a success.
+            error = f"stopped: {self._group_cancel.pop(task_id)}"
             notify = False
             self.db.record_task_event(task_id, "interrupted", detail=error)
         elif exit_code == 0 and not error:
@@ -1252,6 +1475,11 @@ class Dispatcher:
         # - cancelled included, and whether or not anyone gets pinged. The
         # cascade must not depend on the notification path.
         downstream = [] if succeeded else self._skip_dependents(task_id)
+        # A cluster group member that ended takes its siblings with it
+        # (Phase 118): a head without workers, or a worker without its
+        # head, holds GPUs for nothing (and NCCL ranks hang, not exit).
+        stopped = self._cascade_group(task, succeeded) \
+            if task.get("group_id") else []
         if not notify or self.notifier is None:
             return
         name = task.get("template", "job")
@@ -1268,6 +1496,9 @@ class Dispatcher:
             body = f"{task_id}{where}\n{(error or f'exit {exit_code}')[:200]}"
             if downstream:
                 body += "\nSkipped downstream: " + ", ".join(downstream)
+            if stopped:
+                body += "\nStopped with it (cluster group): " + ", ".join(
+                    stopped)
             self.notifier.notify(
                 "job_failed", f"Job failed: {name}", body, ref=task_id,
             )
@@ -1374,6 +1605,217 @@ class Dispatcher:
                 frontier.append(t["id"])
         return skipped
 
+    # -- cluster groups (Phase 118, stage 2b) ------------------------------------------
+
+    def _cascade_group(self, task: dict, succeeded: bool) -> list[str]:
+        """A group member settled: stop the rest of its group. Returns the
+        ids of the siblings it settled or stopped.
+
+        Runs when a member did not succeed (failed at the image check,
+        secret delivery, GPU preflight, the mesh guard, or its container
+        exited non-zero, or it was cancelled), and when ANY member of a
+        server group ends at all: a server never finishes its work, so a
+        head or worker that exits has left the others serving nothing. A
+        batch member that succeeded (one rank of a training run finishing)
+        is left alone: the other ranks finish on their own.
+
+        Queued siblings settle now; one still in its pre-start checks has
+        its dispatch cancelled first (nothing has started on its node
+        before mark_running). Running siblings are stopped on their node
+        with the stop cancel_task uses (stop_task_command), and settle
+        through this funnel with the reason once their stream ends. Once
+        per group."""
+        group_id = task["group_id"]
+        if group_id in self._group_stopping:
+            if all(t["status"] not in ("queued", "running")
+                   for t in self.db.group_tasks(group_id)):
+                self._group_stopping.discard(group_id)
+            return []
+        if succeeded and not self._is_server(task):
+            return []
+        self._group_stopping.add(group_id)
+        how = ("was cancelled" if task.get("error") == "cancelled by user"
+               else "ended" if succeeded else "failed")
+        cause = (f"cluster group {group_id}: member {task['id']} (rank "
+                 f"{task.get('group_rank')}) {how}"
+                 + (f" ({str(task['error'])[:200]})"
+                    if task.get("error") and how != "was cancelled" else ""))
+        touched: list[str] = []
+        for sibling in self.db.group_tasks(group_id):
+            sid = sibling["id"]
+            if sid == task["id"]:
+                continue
+            if sibling["status"] == "queued":
+                fut = self._dispatching.get(sid)
+                if fut is not None and not fut.done():
+                    fut.cancel()
+                self._finish_task(sid, exit_code=-1, output_paths=[],
+                                  error=f"not started: {cause}",
+                                  notify=False)
+                touched.append(sid)
+            elif sibling["status"] == "running":
+                self._group_cancel[sid] = cause
+                self._spawn(self._stop_group_member(sibling, cause))
+                touched.append(sid)
+        self.db.record_audit(
+            "backend", "cluster_group_stopped",
+            f"{cause}; stopping {', '.join(touched) or 'nothing else'}")
+        if all(t["status"] not in ("queued", "running")
+               for t in self.db.group_tasks(group_id)):
+            self._group_stopping.discard(group_id)
+        return touched
+
+    def _spawn(self, coro) -> None:
+        """Run a coroutine in the background, kept referenced until done.
+        Outside a running loop (a unit test settling a task by hand) there
+        is nothing to stop on an instance, so it is closed unrun."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            coro.close()
+            return
+        fut = loop.create_task(coro)
+        self._background.add(fut)
+        fut.add_done_callback(self._background.discard)
+
+    async def _stop_group_member(self, task: dict, cause: str) -> None:
+        """Stop one running member with stop_task_command, as cancel_task
+        does. Its stream then ends (the wrapper takes its log tail with it)
+        or the restart poller sees the container gone, and it settles,
+        labelled with `cause`. A node that cannot be reached keeps the
+        member running and says so in its log; the idle sweep and a person
+        can still end it."""
+        task_id = task["id"]
+        iid = task.get("instance_id") or ""
+        conn = self.orchestrator.connections.get(iid)
+        self.queue.append_log(task_id, f"[manifold] stopping: {cause}")
+        if conn is None or conn.state != ConnectionState.CONNECTED:
+            self.queue.append_log(
+                task_id, f"[manifold] could not stop it: no connection to "
+                         f"{iid}")
+            return
+        try:
+            await conn.run(stop_task_command(task_id))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:   # noqa: BLE001 - said in the log
+            self.queue.append_log(
+                task_id, f"[manifold] could not stop it on {iid}: "
+                         f"{type(exc).__name__}")
+        finally:
+            group_id = task.get("group_id")
+            if group_id and all(
+                    t["status"] not in ("queued", "running")
+                    for t in self.db.group_tasks(group_id)):
+                self._group_stopping.discard(group_id)
+
+    def _stop_reason(self, task_id: str) -> str | None:
+        """Why a task already marked running must not start a container
+        now, or None. Set when a stop was asked for it (its cluster group
+        was stopped, or its user cancelled it) or its row was settled
+        elsewhere. Synchronous: a caller checks it and starts the
+        container with nothing awaited in between."""
+        if task_id in self._group_cancel:
+            return self._group_cancel[task_id]
+        if task_id in self._cancel_requested:
+            return "cancelled by user"
+        row = self.queue.get(task_id)
+        if row is None:
+            return "its task row is gone"
+        if row["status"] in ("succeeded", "failed", "skipped"):
+            return f"it is already {row['status']}"
+        return None
+
+    def _settle_if_stopped(self, task_id: str, instance_id: str) -> bool:
+        """True when the task must not start its container: a stop landed
+        after mark_running but before the container existed (during the
+        first-job GPU probe, the secret delivery, or the boot-race retry's
+        wait). The remote `docker rm -f`/`pkill` that stop sent found
+        nothing to stop, so without this the container started anyway,
+        after its cluster group had been stopped (Phase 118 review).
+
+        A task still 'running' is settled here through the funnel, which
+        labels it from the stop ("stopped: cluster group ..." or
+        "cancelled by user"); one already settled is left as it is."""
+        why = self._stop_reason(task_id)
+        if why is None:
+            return False
+        row = self.queue.get(task_id)
+        if row is not None and row["status"] == "running":
+            self.queue.append_log(
+                task_id, f"[manifold] not started on {instance_id}: a stop "
+                         f"was asked for before its container started "
+                         f"({why})")
+            self._finish_task(task_id, exit_code=-1, output_paths=[])
+        return True
+
+    def _group_record(self, task: dict) -> dict | None:
+        """The group block frozen in a member's run capsule: which cluster,
+        which rank. The capsule is the record of what was submitted, so it
+        is read from there and never inferred from where the task is."""
+        try:
+            capsule = self.db.get_run_capsule_for_task(task["id"])
+        except Exception:   # noqa: BLE001 - None is "not known"
+            return None
+        group = ((capsule or {}).get("snapshot") or {}).get("group")
+        if not isinstance(group, dict) or \
+                group.get("group_id") != task.get("group_id"):
+            return None
+        return group
+
+    async def _group_gate(self, group_id: str, cluster_id: str) -> str | None:
+        """Re-check the cluster's mesh once for a group that is about to
+        start (Orchestrator.recheck_mesh). None: start. Otherwise the
+        reason, written to every member's log; the members stay queued and
+        the group is not picked again for 30 s. The note says what the
+        re-check did: only one that probed the nodes and found the mesh no
+        longer holds marks it degraded (the group then waits until the
+        mesh stage has proven it ready again). A cluster that could not be
+        re-checked at all (being torn down, a node gone or not connected)
+        is named as such, with nothing marked; the next pick settles a
+        group that can never start there. Never raises: a member awaiting
+        this must not crash."""
+        try:
+            reasons = await self.orchestrator.recheck_mesh(cluster_id)
+        except asyncio.CancelledError:
+            raise
+        except LaunchRejected as exc:
+            note = f"not started yet: {exc.detail}"
+        except Exception as exc:   # noqa: BLE001 - held, with the reason
+            logger.exception("mesh re-check failed for %s", cluster_id)
+            note = (f"not started yet: the mesh could not be re-checked "
+                    f"before the start ({type(exc).__name__}); it is tried "
+                    f"again when the group is next picked")
+        else:
+            if not reasons:
+                return None
+            note = ("not started yet: the cluster's mesh was re-checked "
+                    "first and no longer holds, so it is marked degraded "
+                    "until the mesh stage proves it again: "
+                    + "; ".join(reasons))
+        note = note[:1500]
+        self._group_hold[group_id] = self._clock() + GROUP_HOLD_SECONDS
+        for member in self.db.group_tasks(group_id):
+            self.queue.append_log(member["id"], f"[manifold] {note}")
+            self.db.record_task_event(member["id"], "held", detail=note)
+        self.db.record_audit("backend", "cluster_group_held",
+                             f"{group_id} on {cluster_id}: {note[:600]}")
+        return note
+
+    def _group_token(self, group_id: str) -> str:
+        """The Ray token a group's members share, made on first use and
+        dropped once every member has built its env-file."""
+        entry = self._group_tokens.get(group_id)
+        if entry is None:
+            size = len(self.db.group_tasks(group_id)) or 1
+            entry = self._group_tokens[group_id] = [
+                secrets_module.token_hex(32), size]
+        entry[1] -= 1
+        token = entry[0]
+        if entry[1] <= 0:
+            self._group_tokens.pop(group_id, None)
+        return token
+
     # -- idle keep-alive ---------------------------------------------------------------
 
     def keep_alive_enabled(self, instance_id: str) -> bool:
@@ -1445,8 +1887,18 @@ class Dispatcher:
         route sets inst["idle"] to None for a box that is not connected, and
         an unreachable box past its ceiling is exactly the one whose limit
         the user most needs to see. See ceiling_status.
+
+        A cluster node counts from its cluster's most recent activity, as
+        the sweep judges it: a worker whose head serves requests is not
+        "0m left" (Phase 118 review, round six).
         """
         last = self.last_activity.get(instance_id)
+        cluster_id = self._idle_cluster_of.get(instance_id)
+        if last is not None and cluster_id is not None:
+            last = max([last] + [
+                self.last_activity[other]
+                for other, cid in self._idle_cluster_of.items()
+                if cid == cluster_id and other in self.last_activity])
         idle = max(0.0, self._clock() - last) if last is not None else 0.0
         return {
             "idle_seconds": round(idle),
@@ -1922,6 +2374,16 @@ class Dispatcher:
           their ports differ; server+batch coexist (see _busy_map);
         - and never an instance whose launch is still 'booting' (see
           _still_provisioning).
+
+        Phase 118:
+        - an untargeted manual job never lands on a node of a multi-node
+          cluster (it would share the GPUs, and could take a port, of a
+          distributed run). A job aimed at such a node by id still runs
+          there: that was asked for by name;
+        - a cluster group is taken whole or not at all, in one tick: every
+          member's node connected, free, not auto-owned, its cluster
+          active with its mesh ready, and no other group running or
+          starting on that cluster. Its members then start together.
         """
         connected = {
             iid: conn
@@ -1964,9 +2426,26 @@ class Dispatcher:
             if task["id"] in self._dispatching and iid:
                 hold(task, iid, self._is_server(task))
 
+        cluster_of, cluster_nodes = self._cluster_members()
+        multi_node = self._multi_node(cluster_of, cluster_nodes)
+        groups: dict[str, list[dict]] = {}
+        for task in queued:
+            if task.get("group_id"):
+                groups.setdefault(task["group_id"], []).append(task)
+        considered: set[str] = set()
+
         for task in queued:
             if task["id"] in self._dispatching:
                 continue   # picked on a previous tick, not yet marked running
+            group_id = task.get("group_id")
+            if group_id:
+                if group_id not in considered:
+                    considered.add(group_id)
+                    for member, iid in self._pick_group(
+                            group_id, groups[group_id], connected,
+                            auto_owned, cluster_of, free):
+                        take(member, iid, self._is_server(member))
+                continue
             met, blocked = self._dep_state(task)
             if blocked:
                 # Normally the cascade settles these the moment the parent
@@ -1993,13 +2472,196 @@ class Dispatcher:
                     if target is None:
                         continue
                 candidates = [target] if target else [
-                    iid for iid in connected if iid not in auto_owned]
+                    iid for iid in connected
+                    if iid not in auto_owned and iid not in multi_node]
                 for iid in candidates:
                     if (iid in connected and iid not in auto_owned
                             and free(iid, task, server)):
                         take(task, iid, server)
                         break
         return picks
+
+    def _pick_group(self, group_id: str, queued_members: list[dict],
+                    connected: dict, auto_owned: set, cluster_of: dict,
+                    free) -> list[tuple[dict, str]]:
+        """Every member of one cluster group with its node, or [] when the
+        group cannot start whole right now (it then simply waits; one that
+        never can is settled by _settle_unstartable_groups).
+
+        A member that is no longer queued means the group is being
+        stopped (the cascade settles the rest); a group held back by a
+        failed pre-start re-check waits out its hold; a member already
+        mid-dispatch means the group was taken on an earlier tick."""
+        if self._clock() < self._group_hold.get(group_id, 0.0):
+            return []
+        members = self.db.group_tasks(group_id)
+        if self._stranded_group(group_id, members, connected):
+            return []
+        if not members or len(members) != len(queued_members) or any(
+                m["status"] != "queued" or m["id"] in self._dispatching
+                for m in members):
+            return []
+        targets = [m.get("target_instance_id") for m in members]
+        clusters = {cluster_of.get(t) for t in targets}
+        if len(clusters) != 1 or None in clusters:
+            return []
+        cluster_id = clusters.pop()
+        cluster = self.db.get_cluster(cluster_id) or {}
+        if cluster.get("status") != "active" or \
+                cluster.get("mesh_state") != "ready":
+            return []
+        # One distributed workload per cluster: no member of another group
+        # may be running or starting on any of its nodes.
+        nodes = {iid for iid, cid in cluster_of.items() if cid == cluster_id}
+        for running in self.db.running_tasks():
+            if running.get("group_id") and running.get("group_id") != \
+                    group_id and running.get("instance_id") in nodes:
+                return []
+        for other_id, iid in self._dispatching_on.items():
+            other = self._group_of.get(other_id)
+            if other and other != group_id and iid in nodes:
+                return []
+        picks = []
+        for member in members:
+            iid = member.get("target_instance_id")
+            server = self._is_server(member)
+            if iid not in connected or iid in auto_owned or \
+                    not free(iid, member, server):
+                return []
+            picks.append((member, iid))
+        return picks
+
+    def _settle_unstartable_groups(self) -> None:
+        """Settle every queued cluster group that can never start (see
+        _group_never_starts). Runs each tick on its own, like
+        _settle_launch_bound: the pick returns early when no instance is
+        connected, which is exactly what a torn-down cluster leaves. A
+        group being started or stopped is left to that path."""
+        queued: dict[str, int] = {}
+        for task in self.db.queued_tasks():
+            if task.get("group_id"):
+                queued[task["group_id"]] = queued.get(task["group_id"], 0) + 1
+        for group_id, count in queued.items():
+            if group_id in self._group_stopping:
+                continue
+            members = self.db.group_tasks(group_id)
+            if len(members) != count or any(
+                    m["id"] in self._dispatching for m in members):
+                continue
+            why = self._group_never_starts(members)
+            if why is not None:
+                self._settle_unstarted_group(group_id, members, why)
+
+    def _group_never_starts(self, members: list[dict]) -> str | None:
+        """Why a queued cluster group can never start, or None while it
+        still may (its mesh being proven again, a node reconnecting: it
+        waits in the queue, as designed).
+
+        A group runs only on the cluster its capsule names, across every
+        node of it. A teardown, once asked for, is never withdrawn, and a
+        node whose machine is gone never comes back. Either way the pick
+        used to pass the group over in silence, every tick, and an agent
+        polling its head task waited forever; while a teardown was blocked
+        the group was even picked, and its gate held it again every 30 s
+        (Phase 118 review, round three).
+
+        A member missing from the queue never comes back either. The pick
+        compares the rows that exist, so a group whose member's row was
+        removed looked whole and its other members started alone (review
+        round six; DELETE /tasks now refuses a queued member, and this is
+        the check behind it). The roster frozen in the capsule says who
+        belongs. "Cannot tell" (no record, a read that fails) is None."""
+        try:
+            group = self._group_record(members[0]) or {}
+            cluster_id = group.get("cluster_id")
+            if not cluster_id:
+                return None
+            present = {m["id"] for m in members}
+            missing = [entry.get("rank") for entry in group.get("members") or []
+                       if entry.get("task_id") not in present]
+            if missing:
+                ranks = ", ".join(f"rank {r}" for r in missing)
+                # Not "removed before the group started": a member that
+                # ran and finished can be cleared from history while a
+                # sibling a restart left queued still waits (review round
+                # seven). Only the absence is known.
+                return (f"its group's {ranks} no longer exists (its task "
+                        f"row was removed), and a group runs only whole")
+            cluster = self.db.get_cluster(cluster_id)
+            if cluster is None:
+                return f"its cluster {cluster_id} no longer exists"
+            if cluster.get("status") in ("terminated", "failed"):
+                return f"its cluster {cluster_id} is {cluster['status']}"
+            if cluster.get("teardown_requested_at"):
+                return f"its cluster {cluster_id} is being torn down"
+            lost = [n.get("node_index") for n in cluster.get("nodes") or []
+                    if launch_gone(self.db.get_launch(n["instance_id"]))]
+        except Exception:   # noqa: BLE001 - "cannot tell" means wait
+            logger.exception("could not read the cluster of a queued group")
+            return None
+        if lost:
+            ranks = ", ".join(f"rank {r}" for r in lost)
+            return (f"its cluster {cluster_id} lost {ranks} (the machine is "
+                    f"gone), and a group runs across every node")
+        return None
+
+    def _settle_unstarted_group(self, group_id: str, members: list[dict],
+                                why: str) -> None:
+        """Settle every member of a queued group that can never start,
+        with the reason. The head's settlement is the one notification."""
+        self._group_stopping.add(group_id)     # no cascade per member
+        for member in members:
+            self._finish_task(member["id"], exit_code=-1, output_paths=[],
+                              error=f"not started: {why}",
+                              notify=member.get("group_rank") == 0)
+        self.db.record_audit(
+            "backend", "cluster_group_stopped",
+            f"cluster group {group_id}: not started, {why}; settled "
+            f"{', '.join(m['id'] for m in members)}")
+
+    def _stranded_group(self, group_id: str, members: list[dict],
+                        connected: dict) -> bool:
+        """Stop a group that can never start whole: a member is RUNNING,
+        another is still QUEUED, and no member is dispatching in this
+        process. In a running dispatcher every member of a picked group
+        holds a dispatch until it settles, so this is a group a backend
+        restart (or Dispatcher.stop) cut in half: one member had started
+        its container, another had not reached mark_running. The queued
+        one is never picked again (the pick wants every member queued) and
+        no member has settled, so no cascade would ever stop the running
+        one: a headless rank holding its GPUs (a deepspeed rank also pins
+        its node against the idle sweep) until its runtime gives up.
+
+        Waits until every running member's node is connected, so the stop
+        is not lost to a connection still coming back after the restart.
+        Returns True when it stopped the group (or is waiting to)."""
+        if group_id in self._group_stopping:
+            return False
+        running = [m for m in members if m["status"] == "running"]
+        queued = [m for m in members if m["status"] == "queued"]
+        if not running or not queued or any(
+                m["id"] in self._dispatching for m in members):
+            return False
+        if any(m.get("instance_id") not in connected for m in running):
+            return True      # stranded, but its stop could not land yet
+        cause = (f"cluster group {group_id}: "
+                 + ", ".join(f"member {m['id']} (rank {m.get('group_rank')})"
+                             for m in running)
+                 + " was left running without the rest of its group (the "
+                   "backend stopped while the group was starting)")
+        self._group_stopping.add(group_id)
+        touched = []
+        for member in queued:
+            self._finish_task(member["id"], exit_code=-1, output_paths=[],
+                              error=f"not started: {cause}", notify=False)
+            touched.append(member["id"])
+        for member in running:
+            self._group_cancel[member["id"]] = cause
+            self._spawn(self._stop_group_member(member, cause))
+            touched.append(member["id"])
+        self.db.record_audit("backend", "cluster_group_stopped",
+                             f"{cause}; stopping {', '.join(touched)}")
+        return True
 
     def _settle_launch_bound(self) -> None:
         """Fail every queued launch-bound task whose launch has ended.
@@ -2057,8 +2719,33 @@ class Dispatcher:
         for task_id in [t for t, fut in self._dispatching.items() if fut.done()]:
             self._dispatching.pop(task_id)
             self._dispatching_on.pop(task_id, None)
+            self._group_of.pop(task_id, None)
+        # A group's pre-start gate (and any token it did not hand out) is
+        # dropped once none of its members is dispatching any more.
+        live_groups = set(self._group_of.values())
+        for group_id in [g for g in self._group_gates if g not in live_groups]:
+            gate = self._group_gates.pop(group_id)
+            if not gate.done():
+                gate.cancel()
+            self._group_tokens.pop(group_id, None)
+        # A hold that has run out holds nothing; drop it, or one entry per
+        # held group stays for the life of the process.
+        now = self._clock()
+        for group_id in [g for g, until in self._group_hold.items()
+                         if until <= now]:
+            del self._group_hold[group_id]
         self._settle_launch_bound()
+        self._settle_unstartable_groups()
         for task, instance_id, conn in self._pick_dispatchable():
+            group_id = task.get("group_id")
+            if group_id:
+                self._group_of[task["id"]] = group_id
+                group = self._group_record(task) or {}
+                # No record, no gate: the member fails on that in _run_task.
+                if group_id not in self._group_gates and \
+                        group.get("cluster_id"):
+                    self._group_gates[group_id] = asyncio.create_task(
+                        self._group_gate(group_id, group["cluster_id"]))
             self._dispatching_on[task["id"]] = instance_id
             self._dispatching[task["id"]] = asyncio.create_task(
                 self._run_task_guarded(task, instance_id, conn))
@@ -2231,6 +2918,24 @@ class Dispatcher:
     async def _run_task(self, task: dict, instance_id: str,
                         conn: ManagedConnection) -> None:
         task_id = task["id"]
+        group_id = task.get("group_id")
+        group = None
+        if group_id:
+            # A cluster group member (Phase 118): its record says which
+            # cluster and rank; every member waits for the one mesh
+            # re-check before anything of the group starts.
+            group = self._group_record(task)
+            if group is None:
+                self._finish_task(
+                    task_id, exit_code=-1, output_paths=[],
+                    error=f"its cluster group record ({group_id}) is "
+                          f"missing from its run capsule")
+                return
+            gate = self._group_gates.get(group_id)
+            # Shielded: stopping ONE member (a sibling's failure cancels
+            # its dispatch) must not cancel the gate the others wait on.
+            if gate is not None and await asyncio.shield(gate) is not None:
+                return      # held: stays queued, with the reason in its log
         self.db.record_task_event(task_id, "launched", instance_id=instance_id, detail="Assigned to instance")
         template = self._template_for_task(task)
         if template is None:
@@ -2289,6 +2994,31 @@ class Dispatcher:
                               error=exc.detail)
             return
 
+        # The mesh guard (Phase 118), again at the last moment: a mesh can
+        # stop being ready between enqueue and now, and a group member
+        # runs only with the mesh parameters the proven mesh recorded. A
+        # task on its own of a mesh template must still be one machine's.
+        mesh = None
+        try:
+            self.orchestrator.guard_mesh_task(
+                template=template, parameters=parameters,
+                target_instance_id=instance_id,
+                group=({"cluster_id": group.get("cluster_id"),
+                        "rank": task.get("group_rank")}
+                       if group is not None else None),
+                stage="dispatch", created_by=task.get("created_by"),
+                task_id=task_id)
+            if group is not None:
+                mesh = self.orchestrator.mesh_member(
+                    group.get("cluster_id"), task.get("group_rank"))
+                rdma = template.cluster.allow_rdma if template.cluster \
+                    else ""
+                mesh["allow_rdma"] = bool(rdma and parameters.get(rdma))
+        except LaunchRejected as exc:
+            self._finish_task(task_id, exit_code=-1, output_paths=[],
+                              error=exc.detail)
+            return
+
         # Image preflight: a definitively-missing image fails the job here,
         # before any docker pull ever runs on the instance.
         image_error = await self._image_preflight(template)
@@ -2301,21 +3031,48 @@ class Dispatcher:
                 f"{task_id} ({task['template']}): {image_error}")
             return
 
+        generated = {}
+        if "RAY_AUTH_TOKEN" in template.secret_env:
+            # One token per run; every member of a group gets the same one
+            # (Ray needs that). Made here, in memory, and never written
+            # anywhere but this run's 0600 env-file(s).
+            generated["RAY_AUTH_TOKEN"] = (
+                self._group_token(group_id) if group_id
+                else secrets_module.token_hex(32))
         try:
             secret_payload, secret_note = secret_env_payload(
-                template, self.settings)
+                template, self.settings, generated)
         except ValueError as exc:
             self._finish_task(task_id, exit_code=-1, output_paths=[],
                               error=str(exc))
             return
+        finally:
+            generated.clear()
         secret_file = secret_env_path(task_id) if secret_payload else None
 
         docker_cmd = render_docker_command(
             template, parameters, filesystem=filesystem, task_id=task_id,
-            env_file=secret_file,
+            env_file=secret_file, mesh=mesh,
         )
+        if mesh is not None:
+            self.queue.append_log(task_id, (
+                f"[manifold] cluster group {group_id}, rank "
+                f"{task.get('group_rank')}: host networking on "
+                f"{instance_id} behind its host firewall, mesh "
+                f"{mesh['mode']} on {mesh['interface']} ({mesh['mesh_ip']})"
+                + ("; NCCL may use an RDMA fabric (allowed by this run), "
+                   "whose traffic does not cross the encrypted mesh"
+                   if mesh.get("allow_rdma") else
+                   "; NCCL_IB_DISABLE=1: NCCL stays on the mesh")))
         outputs = output_paths_for(template, parameters, filesystem)
 
+        # Settled while it was being prepared (cancelled by its user, or
+        # stopped with its cluster group): it must not start now. Nothing
+        # is awaited between this read and mark_running.
+        current = self.queue.get(task_id)
+        if current is None or current["status"] in ("succeeded", "failed",
+                                                     "skipped"):
+            return
         self.queue.mark_running(task_id, instance_id)
         self.db.set_task_storage_mode(task_id, storage_mode)
         if storage_mode == "ephemeral_cache":
@@ -2348,6 +3105,10 @@ class Dispatcher:
         # initializable (fabric manager on SXM boxes), instead of burning
         # billed minutes on a container that dies with "No CUDA GPUs".
         await self._ensure_gpu_ready(conn, instance_id, task_id)
+        # Stopped while it waited for the GPU (a sibling failed, or its user
+        # cancelled it): no secret delivered, no container started.
+        if self._settle_if_stopped(task_id, instance_id):
+            return
         self.queue.append_log(task_id, f"[manifold] dispatching to {instance_id}")
         if storage_mode != "persistent":
             # Said in the job's own log, where whoever reads it later will
@@ -2449,6 +3210,20 @@ class Dispatcher:
                             outputs: list[str], *,
                             redeliver=None) -> None:
         for attempt in (1, 2):
+            # The last word before a container starts, with nothing awaited
+            # between it and the command being sent: a stop that landed
+            # while the secret was delivered or the retry waited is honoured
+            # here. A stop sent after this travels on the same SSH
+            # connection as the command, behind it, and finds the wrapper
+            # (whose command line `pkill` matches, and which then ends the
+            # stream: see wrap_remote_command) or the container.
+            if self._stop_reason(task_id) is not None:
+                if attempt == 2:
+                    # The first attempt's own stderr is still worth keeping.
+                    for line in stderr.splitlines():
+                        self.queue.append_log(task_id, f"[stderr] {line}")
+                self._settle_if_stopped(task_id, instance_id)
+                return
             try:
                 self.db.record_task_event(task_id, "started", instance_id=instance_id, detail="Command execution started")
                 exit_code, stdout, stderr = await self._stream_run(
@@ -2577,6 +3352,11 @@ class Dispatcher:
                 if waiting_logged:
                     self.queue.append_log(
                         task_id, f"[manifold] GPU ready ({reason})")
+                return
+            if self._stop_reason(task_id) is not None:
+                # Stopped while it waited (its cluster group, or its user):
+                # no reason to hold it for the rest of the window. The
+                # caller settles it; the instance is not marked ready.
                 return
             if self._clock() >= deadline:
                 self.queue.append_log(
@@ -2716,6 +3496,14 @@ class Dispatcher:
         # Self-heal the subagent registry on the same cadence (see
         # sync_subagent_endpoints for why a reconnect needs it; never raises).
         self.sync_subagent_endpoints()
+        # Phase 118: a cluster is judged as ONE unit. Its nodes go through
+        # the per-instance checks below exactly like any box, but a verdict
+        # that would destroy one is only recorded here, and the whole
+        # cluster is judged after the loop (_judge_clusters). Instances
+        # that belong to no cluster never touch these maps.
+        cluster_of, cluster_nodes = self._cluster_members()
+        self._idle_cluster_of = cluster_of
+        cluster_verdicts: dict[str, dict[str, tuple[str, str]]] = {}
         for instance_id, conn in list(self.orchestrator.connections.items()):
             # One poison instance must not disable termination for every box
             # behind it in this iteration. Only TerminationBlocked used to be
@@ -2753,10 +3541,15 @@ class Dispatcher:
                         self._note_ceiling_deferred(
                             instance_id, "batch job running")
                     else:
-                        self._clear_ceiling_deferral(instance_id)
-                        await self._terminate_for(
+                        if instance_id not in cluster_of:
+                            # A cluster node's deferral is the cluster's
+                            # to clear (_judge_clusters): clearing it here
+                            # every pass would re-audit it every pass.
+                            self._clear_ceiling_deferral(instance_id)
+                        await self._reap(
                             instance_id, "ceiling",
-                            f"{over:.0f}s past {over_kind}")
+                            f"{over:.0f}s past {over_kind}",
+                            cluster_of, cluster_verdicts)
                     continue
 
                 self._clear_ceiling_deferral(instance_id)
@@ -2835,6 +3628,16 @@ class Dispatcher:
                     continue
                 timeout = self._effective_timeout(instance_id)
                 last = self.last_activity.setdefault(instance_id, now)
+                cluster_id = cluster_of.get(instance_id)
+                if cluster_id is not None:
+                    # A cluster node is as recently active as the most
+                    # recently active node of its cluster: traffic to the
+                    # head (the gateway, a terminal, a job) is traffic the
+                    # workers serve.
+                    last = max([last] + [
+                        self.last_activity[other]
+                        for other, cid in cluster_of.items()
+                        if cid == cluster_id and other in self.last_activity])
                 # Registrations past their loading grace whose server does
                 # not answer. Named in each verdict below: "a registration
                 # is here and nothing answers behind it" is a fact a reader
@@ -2893,13 +3696,366 @@ class Dispatcher:
                             f"{instance_id}: {busy}")
                     continue
                 self._gpu_busy_noted.pop(instance_id, None)
-                await self._terminate_for(
+                await self._reap(
                     instance_id, "idle",
                     f"idle {now - last:.0f}s (limit {timeout:.0f}s); "
-                    f"{self._telemetry_note(instance_id, timeout)}")
+                    f"{self._telemetry_note(instance_id, timeout)}",
+                    cluster_of, cluster_verdicts)
             except Exception:   # noqa: BLE001 - see the comment above
                 logger.exception("idle check failed for %s", instance_id)
                 continue
+        await self._judge_clusters(cluster_verdicts, cluster_of,
+                                   cluster_nodes, auto_owned, pinned_batch,
+                                   pass_started=now)
+
+    # -- clusters as one unit (Phase 118) ---------------------------------------
+
+    def _cluster_members(self) -> tuple[dict[str, str], dict[str, list]]:
+        """(instance id -> cluster id, cluster id -> its node rows).
+
+        Only nodes whose machine may still be running are members: a node
+        whose launch is gone (terminated, or failed with no machine) is no
+        reason to treat an instance as part of a cluster, and on GCP its
+        instance id (a name) may since belong to someone else's box.
+
+        A cluster from before Phase 118 whose nodes are separate machines
+        (nodes_are_separate_machines: more than one node, no mesh) has no
+        members here at all. Its nodes were launched as ordinary boxes
+        with nothing between them, main dispatched to and reaped each on
+        its own, and they still are: untargeted work may land on them, and
+        one node kept alive does not keep an idle other billing (review
+        round four).
+
+        Never raises: a read that fails leaves every instance judged on
+        its own, which is today's behaviour, never a skipped sweep.
+        """
+        try:
+            rows = self.db.live_cluster_members()
+        except Exception:   # noqa: BLE001 - see the docstring
+            logger.exception("could not read cluster membership")
+            return {}, {}
+        cluster_of: dict[str, str] = {}
+        nodes: dict[str, list] = {}
+        for row in rows:
+            if nodes_are_separate_machines(row):
+                continue
+            nodes.setdefault(row["cluster_id"], []).append(row)
+            iid = row.get("lambda_instance_id")
+            if iid and not launch_gone(self._member_launch(row)):
+                cluster_of[iid] = row["cluster_id"]
+        return cluster_of, nodes
+
+    @staticmethod
+    def _multi_node(cluster_of: dict[str, str],
+                    cluster_nodes: dict[str, list]) -> dict[str, str]:
+        """The part of cluster_of whose cluster has more than one node."""
+        return {iid: cid for iid, cid in cluster_of.items()
+                if len(cluster_nodes.get(cid) or []) > 1}
+
+    def multi_node_cluster_of(self) -> dict[str, str]:
+        """Instance id -> cluster id, for every instance that is a node of
+        a multi-node cluster (Phase 118). Such a node takes only work aimed
+        at it by name: the pick above keeps an untargeted task off it, and
+        the serving planner (POST /models/plan, /models/deploy) does not
+        choose it for a caller who named no machine."""
+        return self._multi_node(*self._cluster_members())
+
+    @staticmethod
+    def _member_launch(row: dict) -> dict:
+        """A live_cluster_members row in the shape launch_gone reads."""
+        return {"status": row.get("launch_status"),
+                "lambda_instance_id": row.get("lambda_instance_id"),
+                "terminated_at": row.get("terminated_at"),
+                "resolved_at": row.get("resolved_at"),
+                "create_unconfirmed_at": row.get("create_unconfirmed_at")}
+
+    async def _reap(self, instance_id: str, kind: str, detail: str,
+                    cluster_of: dict[str, str],
+                    verdicts: dict[str, dict[str, tuple[str, str]]]) -> None:
+        """Act on a destroy verdict for one instance: terminate it, or, for
+        a cluster node, record the verdict for _judge_clusters. A cluster
+        never loses one node to a verdict about that node alone."""
+        cluster_id = cluster_of.get(instance_id)
+        if cluster_id is None:
+            await self._terminate_for(instance_id, kind, detail)
+            return
+        verdicts.setdefault(cluster_id, {})[instance_id] = (kind, detail)
+
+    def _node_hold_reason(self, node: dict) -> str:
+        """'n1 is serving' for a node that keeps its cluster up."""
+        iid = node.get("lambda_instance_id")
+        if not iid:
+            # No machine yet: the create has not answered.
+            state = node.get("launch_status") or "unknown"
+        elif iid not in self.orchestrator.connections:
+            # Checked before the stored verdict, which may be from before
+            # the connection went away.
+            state = (f"{node.get('launch_status') or 'unknown'} with no "
+                     f"managed connection")
+        else:
+            seen = self._activity.get(iid)
+            state = (seen or {}).get("state") or "not judged yet"
+        return f"n{node.get('node_index')} is {state}"
+
+    def _cluster_ceiling_blockers(self, live: list[dict], auto_owned,
+                                  pinned_batch) -> list[str]:
+        """Why a cluster past a ceiling may NOT go down yet, per node: the
+        same three things that defer a single instance's ceiling, asked of
+        every node, because the teardown takes every node.
+
+        - not reachable, unless the node is KNOWN never to have answered
+          SSH: its files cannot be rescued, and the single-instance ceiling
+          never destroys what it cannot rescue. A node whose SSH never
+          answered ran nothing and holds nothing; its machine may still
+          exist and bill, so its launch is not gone and it is still a
+          member. It used to count as "not reachable" here, and one such
+          worker held a healthy head past the user's ceiling for good
+          (review round five). "Known never to have answered" needs
+          evidence (_ssh_never_answered); anything Manifold cannot tell is
+          treated as reached, so the doubt always falls on the side of the
+          node's files (review round seven). The row is read again here,
+          not taken from the rows read when the pass began: a node that
+          first answered while the pass waited has lost its mark since;
+        - a batch job running on it (a fine-tune's 90%);
+        - an auto-managed job owning it.
+        """
+        blockers = []
+        for node in live:
+            iid = node.get("lambda_instance_id")
+            rank = node.get("node_index")
+            launch = self.db.get_launch(node.get("launch_id")) or node
+            never_connected = _ssh_never_answered(launch)
+            conn = self.orchestrator.connections.get(iid) if iid else None
+            if iid and not never_connected and (
+                    conn is None or conn.state != ConnectionState.CONNECTED):
+                blockers.append(f"n{rank} is not reachable, so its files "
+                                f"cannot be saved")
+            elif iid in pinned_batch:
+                blockers.append(f"a batch job is running on n{rank}")
+            elif iid in auto_owned:
+                blockers.append(f"an auto-managed job owns n{rank}")
+        return blockers
+
+    async def _judge_clusters(self, verdicts, cluster_of: dict[str, str],
+                              cluster_nodes: dict[str, list], auto_owned,
+                              pinned_batch, *, pass_started: float) -> None:
+        """The cluster half of the idle sweep (Phase 118).
+
+        CEILING: one node past max_lifetime/max_active takes the cluster
+        down, through terminate_cluster(force=False), unless a node cannot
+        be rescued or is running a batch job (then nothing goes down and
+        the deferral is noted on the node that hit the ceiling).
+
+        IDLE: the cluster goes down only when EVERY node whose machine may
+        still be running reached the idle verdict in this same pass. One
+        node serving, loading, busy, booting, pinned by a batch job, kept
+        alive, unreachable or without a connection keeps all of them up,
+        and the nodes that would have been idle say so. Those verdicts are
+        read again just before the teardown (_idle_verdict_changed): the
+        pass has awaited other boxes' rescues since they were reached.
+
+        Never force, never one node: a cluster with a node gone is a
+        cluster billing for nothing, and a node destroyed by force is data
+        nobody chose to lose.
+        """
+        for cluster_id, judged in verdicts.items():
+            try:
+                nodes = cluster_nodes.get(cluster_id, [])
+                live = [n for n in nodes
+                        if not launch_gone(self._member_launch(n))]
+                members = [iid for iid, cid in cluster_of.items()
+                           if cid == cluster_id]
+                over = {iid: detail for iid, (kind, detail) in judged.items()
+                        if kind == "ceiling"}
+                if over:
+                    blockers = self._cluster_ceiling_blockers(
+                        live, auto_owned, pinned_batch)
+                    if blockers:
+                        why = "; ".join(blockers)
+                        for iid in over:
+                            self._note_ceiling_deferred(
+                                iid, f"its cluster {cluster_id} cannot go "
+                                     f"down as one yet ({why})")
+                        continue
+                    for iid in over:
+                        self._clear_ceiling_deferral(iid)
+                    detail = "; ".join(f"{iid} {d}" for iid, d in over.items())
+                    await self._terminate_cluster_for(
+                        cluster_id, "ceiling", detail, members)
+                    continue
+                holding = [n for n in live
+                           if judged.get(n.get("lambda_instance_id"),
+                                         ("", ""))[0] != "idle"]
+                changed = [] if holding else \
+                    self._idle_verdict_changed(live, pass_started)
+                if not holding and not changed:
+                    detail = "; ".join(f"{iid} {d}"
+                                       for iid, (_, d) in judged.items())
+                    await self._terminate_cluster_for(
+                        cluster_id, "idle", f"every node idle: {detail}",
+                        members)
+                    continue
+                why = "; ".join(h.why for h in changed) if changed else \
+                    ", ".join(self._node_hold_reason(n) for n in holding)
+                held = {h.instance_id: h for h in changed}
+                for iid in judged:
+                    # busy is this node's OWN work, and the per-node checks
+                    # found it idle: false, like keep_alive. Whatever keeps
+                    # the cluster up is in the state and the reason.
+                    state, busy = "cluster_active", False
+                    hold = held.get(iid)
+                    if hold is not None:
+                        # Except a node the re-check just found no longer
+                        # idle (busy, unreachable, kept alive or used
+                        # since): it gets its own state and busy (review
+                        # rounds five and six).
+                        state, busy = hold.state, hold.busy
+                        if state == "unreachable":
+                            # And, like the per-node pass, its idle clock
+                            # is dropped: time it could not be reached is
+                            # not idle time, so after a reconnect it starts
+                            # a fresh window (review round six).
+                            self.last_activity.pop(iid, None)
+                    self._note_activity(
+                        iid, state, busy,
+                        f"part of cluster {cluster_id}, which is only ever "
+                        f"reaped as one unit, and {why}")
+            except Exception:   # noqa: BLE001 - one cluster's failure must
+                # not stop the others from being judged.
+                logger.exception("idle check failed for cluster %s",
+                                 cluster_id)
+
+    def _idle_verdict_changed(self, live: list[dict],
+                              pass_started: float) -> list[IdleHold]:
+        """Every node that keeps a cluster whose every node was judged idle
+        in this pass from going down after all; an empty list when nothing
+        has changed.
+
+        A box on its own is judged and terminated at its turn in the pass,
+        with nothing awaited in between. A cluster is torn down only after
+        the whole pass, and in the meantime the pass awaited the rescue of
+        every ordinary box behind it and the teardown of every cluster
+        judged before it (minutes, with a long rsync). A request to the
+        head, a dropped SSH connection or a batch job started in that time
+        was not seen, so the cluster was torn down mid-request, or a node
+        it could no longer reach was destroyed with no rescue attempted
+        (Phase 118 review, round three). So every hold of the per-node pass
+        that can change while the pass waits is read again here, just
+        before the teardown, in the order the per-node pass asks them:
+
+        - no batch job is running on a node now (batch_running, busy
+          true);
+        - every node is still connected: the single-box path never destroys
+          a box it cannot reach, because the rescue of an unreachable box
+          reports nothing found and the destroy would go ahead
+          (unreachable, busy null: nothing can be concluded about it);
+        - no node was switched to keep-alive. set_keep_alive touches
+          nothing, so the clock below cannot see it (review round four;
+          keep_alive, busy false, as the per-node pass says);
+        - no node's GPU shows work in its window. Telemetry samples arrive
+          from their own loop and touch nothing either; this is the same
+          question the per-node LAST GATE asks (review round four;
+          gpu_busy, busy true);
+        - no node was touched since the pass began (touch_activity stamps
+          the clock; an idle verdict needs every node quiet for a whole
+          window before the pass began). A request, a job starting, a
+          detached command seen alive, a terminal and a file transfer all
+          touch it. Which of them it was, and whether work is running
+          there now, is not known here (the per-node pass would have to
+          probe its endpoints), so its busy is null: "could not tell",
+          never false.
+
+        Each node found is returned with the state and busy above (its
+        first hold, in that order), so the caller does not report it idle
+        (review round five). Every node is read, not only up to the first
+        hold: in multi-node serving one request touches the head and
+        drives the GPUs of every node, and a node read no further would be
+        reported idle beside its own 95% (review round six). Two holds are
+        not read again because they cannot appear on a node judged idle: a
+        launch never goes back to booting, and an auto-managed job owns
+        only the launch it made itself. The next pass judges the cluster
+        afresh either way."""
+        batch = {t["instance_id"] for t in self.db.running_tasks()
+                 if t.get("instance_id") and not self._is_server(t)}
+        holds: list[IdleHold] = []
+        for node in live:
+            hold = self._node_idle_hold(node, batch, pass_started)
+            if hold is not None:
+                holds.append(hold)
+        return holds
+
+    def _node_idle_hold(self, node: dict, batch: set,
+                        pass_started: float) -> IdleHold | None:
+        """The first hold _idle_verdict_changed finds on one node, or None
+        when that node is still idle."""
+        iid = node.get("lambda_instance_id")
+        rank = node.get("node_index")
+        conn = self.orchestrator.connections.get(iid) if iid else None
+        if iid in batch:
+            return IdleHold(iid, "batch_running", True,
+                            f"a batch job started on n{rank}")
+        if conn is None or conn.state != ConnectionState.CONNECTED:
+            return IdleHold(iid, "unreachable", None,
+                            f"n{rank} is no longer reachable, so its "
+                            f"files cannot be saved")
+        if self.keep_alive_enabled(iid):
+            return IdleHold(iid, "keep_alive", False,
+                            f"n{rank} was switched to keep-alive after "
+                            f"it was judged idle")
+        busy = self._telemetry_says_busy(iid, self._effective_timeout(iid))
+        if busy is not None:
+            return IdleHold(iid, "gpu_busy", True,
+                            f"n{rank} shows GPU work: {busy}")
+        touched = self.last_activity.get(iid)
+        if touched is None:       # dropped since: cannot tell, so hold
+            return IdleHold(iid, "cluster_active", None,
+                            f"n{rank} has no activity record any more")
+        if touched >= pass_started:
+            return IdleHold(iid, "cluster_active", None,
+                            f"n{rank} saw activity after it was judged idle")
+        return None
+
+    async def _terminate_cluster_for(self, cluster_id: str, kind: str,
+                                     detail: str,
+                                     members: list[str]) -> None:
+        """The cluster twin of _terminate_for: the same single destructive
+        call per verdict, force=False, the same blocked-retry backoff
+        (keyed by the cluster), and the same bookkeeping for every node."""
+        key = f"cluster:{cluster_id}"
+        retry_at, last_delay = self._blocked_retry.get(key, (0.0, 0.0))
+        if self._clock() < retry_at:
+            return
+        logger.info("cluster %s: %s termination requested (%s)",
+                    cluster_id, kind, detail)
+        self.db.record_audit("backend", f"{kind}_termination",
+                             f"cluster {cluster_id}: {detail}")
+        try:
+            res = await self.orchestrator.terminate_cluster(
+                cluster_id, force=False, reason=f"{kind}: {detail}",
+                withdraw_if_all_blocked=True)
+        except Exception as exc:   # noqa: BLE001 - recorded, retried
+            logger.exception("%s termination of cluster %s failed",
+                             kind, cluster_id)
+            res = {"terminated": False, "reports": [],
+                   "error": f"{type(exc).__name__}: {exc}"}
+        if res.get("terminated"):
+            self._blocked_retry.pop(key, None)
+        else:
+            delay = min(self.BLOCKED_RETRY_MAX_SECONDS,
+                        max(self.BLOCKED_RETRY_BASE_SECONDS, last_delay * 2))
+            self._blocked_retry[key] = (self._clock() + delay, delay)
+            left = [f"n{r.get('node_rank')} {r.get('outcome')}"
+                    for r in res.get("reports", [])
+                    if r.get("outcome") not in CLUSTER_NODE_GONE_OUTCOMES]
+            self.db.record_audit(
+                "backend", f"{kind}_termination_blocked",
+                f"cluster {cluster_id}: not every node could be taken down "
+                f"({', '.join(left) or res.get('error') or 'unknown'}); "
+                f"those nodes are left running and stay tracked")
+        for iid in members:
+            self.last_activity.pop(iid, None)
+            self._activity.pop(iid, None)
+            self._gpu_busy_noted.pop(iid, None)
 
     # -- the ceiling ---------------------------------------------------------------
 
@@ -3504,6 +4660,13 @@ class Dispatcher:
         if task["auto_manage"] and task["status"] != "running":
             return await self.cancel_auto_managed(task_id)
         if task["status"] == "queued":
+            # A task picked on an earlier tick is still 'queued' while its
+            # pre-start checks run; its dispatch is stopped too, so it
+            # cannot go on to start a container after this (Phase 118: a
+            # cancelled cluster group member would otherwise still start).
+            fut = self._dispatching.get(task_id)
+            if fut is not None and not fut.done():
+                fut.cancel()
             self._finish_task(task_id, exit_code=-1, output_paths=[],
                               error="cancelled by user", notify=False)
             self.db.record_audit("backend", "task_cancelled",
@@ -3521,16 +4684,10 @@ class Dispatcher:
         # Label FIRST so however the stop lands (rm -f, or the client dying
         # mid-pull), the completion funnel records a cancel, not a crash.
         self._cancel_requested.add(task_id)
-        # `docker rm -f` covers a running container (SIGKILL + remove); the
-        # pkill covers a job still in image-pull, where no container exists
-        # yet and the docker CLIENT is the thing to stop. The [b]racket trick
-        # keeps pkill from matching this very command line.
-        stop_cmd = (
-            f"docker rm -f manifold-task-{task_id} >/dev/null 2>&1; "
-            f"pkill -f '[m]anifold-task-{task_id}' 2>/dev/null; true"
-        )
         try:
-            await conn.run(stop_cmd)
+            # What it stops and why it ends the job's stream: see
+            # stop_task_command and wrap_remote_command.
+            await conn.run(stop_task_command(task_id))
         except Exception as exc:
             self._cancel_requested.discard(task_id)
             raise LaunchRejected(
@@ -3806,6 +4963,29 @@ class Dispatcher:
                 gpu_count=len(gpus),
             )
             self._maybe_notify_idle(instance_id)
+        # After every box's provisioning gate has had its say this tick, so
+        # a node promoted just now is seen as active in the same tick.
+        await self._sweep_clusters()
+
+    async def _sweep_clusters(self) -> None:
+        """The cluster reconciler (Phase 118), on the telemetry tick like
+        the provisioning and bootstrap sweeps: for every cluster still
+        open, derive its status from its nodes' launch rows and write it
+        (Orchestrator.sweep_cluster, serialized per cluster). Anchored in
+        the database, so a restart loses nothing. It never terminates
+        anything: a node that failed to boot or provision makes its
+        cluster degraded, with the reason, and teardown stays a decision
+        for a person or the idle sweep's guarded path."""
+        try:
+            cluster_ids = self.db.live_cluster_ids()
+        except Exception:   # noqa: BLE001 - telemetry must keep running
+            logger.exception("could not list clusters for the sweep")
+            return
+        for cluster_id in cluster_ids:
+            try:
+                await self.orchestrator.sweep_cluster(cluster_id)
+            except Exception:   # noqa: BLE001 - one cluster, not the rest
+                logger.exception("cluster sweep failed for %s", cluster_id)
 
     def _maybe_notify_idle(self, instance_id: str) -> None:
         """Ping ONCE when an instance has been idle long enough to matter, in

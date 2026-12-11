@@ -1,0 +1,276 @@
+# Serve one very large model with SGLang: on one multi-GPU machine, or
+# across every node of a mesh-ready multi-node cluster (Phase 118).
+#
+# Across nodes it runs only as a cluster group (POST /clusters/<id>/serve
+# plans it; POST /clusters/<id>/jobs takes your own parameters). Manifold
+# fills in node_rank, nnodes, mesh_ip and head_mesh_ip for each node from
+# the proven mesh and checks them. Every node runs sglang.launch_server with
+# --nnodes/--node-rank and --dist-init-addr <node 0's mesh address>:<port>;
+# node 0 serves the OpenAI API on 127.0.0.1 (reached only through
+# Manifold's SSH forward; the /v1 gateway serves it). The other nodes start
+# SGLang's own small health server on 127.0.0.1 too, which nothing reads.
+#
+# Checked against SGLang 1.0.0 (the research for this phase):
+#   - `--dp-size` above 1 with more than one node is REJECTED ("multi-node
+#     data-parallel replicas are not supported"): across nodes, data
+#     parallelism is attention DP, --attn-dp-size;
+#   - `--enable-ep-moe` does not exist: expert parallelism is --ep-size;
+#   - SGLANG_HOST_IP must be this node's mesh address on EVERY node: SGLang's
+#     message queue binds it, and would bind the public default route
+#     without it;
+#   - --host already defaults to 127.0.0.1; it is passed anyway.
+# The image tag floats (lmsysorg/sglang:latest; no version tag was checked):
+# a cluster group pins every node to the digest the registry reports at
+# submission, so all nodes run the same build, and says when it could not.
+#
+# The container shares the node's network, behind the node's host firewall
+# (sshd and the mesh's UDP port from the public network; the cluster's own
+# nodes on the mesh). The torch rendezvous store on dist_init_port binds
+# every interface whatever address it is given: the firewall is what keeps
+# it on the mesh. NCCL and Gloo are pinned to the mesh interface and
+# NCCL_IB_DISABLE=1 keeps NCCL off any InfiniBand/RoCE fabric unless
+# allow_rdma_fabric is set (the dispatcher sets these for every mesh
+# container).
+#
+# On one machine (no group) it runs bridged, its port published on
+# 127.0.0.1 only, like sglang-serve.
+name: sglang-cluster
+description: Serve a very large model with SGLang on one multi-GPU machine, or across every node of a mesh-ready multi-node cluster (tensor parallel inside each node, pipeline parallel across nodes, attention DP and expert parallel optional; API on 127.0.0.1 of node 0, reached through the SSH forward and the /v1 gateway).
+image: lmsysorg/sglang:latest
+
+# Serve images ship opinionated ENTRYPOINTs that would eat this command as
+# their own arguments (see vllm-serve).
+entrypoint: python3
+role: server
+secret_env: [HF_TOKEN]
+
+network: mesh
+cluster:
+  rank: node_rank
+  node_count: nnodes
+  mesh_ip: mesh_ip
+  head_mesh_ip: head_mesh_ip
+  allow_rdma: allow_rdma_fabric
+
+command: >
+  -c 'import ipaddress, os, shlex, socket, sys
+
+  args = sys.argv[1:]
+
+  if len(args) != 22:
+      sys.exit(f"manifold: sglang-cluster bootstrap expected 22 arguments, got {len(args)}")
+
+  (model_id, node_rank, nnodes, mesh_ip, head_mesh_ip, dist_init_port, port,
+   tensor_parallel, pipeline_parallel, attn_dp_size, ep_size, max_context,
+   tool_call_parser, reasoning_parser, served_model_name, mem_fraction_static,
+   kv_cache_dtype, enable_prefix_caching, revision, allow_remote_code,
+   allow_rdma_fabric, enable_metrics) = args
+
+  def refuse(message):
+      print("manifold error: " + message, file=sys.stderr)
+      sys.exit(1)
+
+  def mesh_address(value, what):
+      try:
+          ip = ipaddress.ip_address(value.strip())
+      except ValueError:
+          refuse(f"{what} {value!r} is not an IP address")
+      tailnet = ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10")
+      if ip.version != 4 or ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip.is_multicast or not (ip.is_private or tailnet):
+          refuse(f"{what} {ip} is not a private mesh address; SGLang runs across nodes only on the cluster mesh")
+      return str(ip)
+
+  def on_this_node(ip):
+      probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+      try:
+          probe.bind((ip, 0))
+      except OSError:
+          refuse(f"mesh_ip {ip} is not an address of this node")
+      finally:
+          probe.close()
+
+  on = lambda value: str(value).strip().lower() in ("true", "1", "yes")
+
+  count = lambda value: int(value) if str(value).strip().isdigit() else 0
+
+  if model_id.strip().startswith("-"):
+      refuse("model_id is a model id or path, not a flag; it may not start with -")
+
+  multi = int(nnodes) > 1
+
+  rank = int(node_rank)
+
+  cmd = [
+      "python3", "-m", "sglang.launch_server",
+      "--model-path", model_id,
+      "--context-length", max_context,
+      "--tp-size", tensor_parallel,
+      "--port", port,
+  ]
+
+  if count(pipeline_parallel) > 1:
+      cmd.extend(["--pp-size", str(count(pipeline_parallel))])
+
+  if count(attn_dp_size) > 1:
+      cmd.extend(["--attn-dp-size", str(count(attn_dp_size))])
+
+  if count(ep_size) > 1:
+      cmd.extend(["--ep-size", str(count(ep_size))])
+
+  if multi:
+      if os.environ.get("MANIFOLD_NETWORK") != "mesh":
+          refuse("SGLang across nodes runs only as a Manifold cluster group on the mesh")
+      mesh_ip = mesh_address(mesh_ip, "mesh_ip")
+      head_mesh_ip = mesh_address(head_mesh_ip, "head_mesh_ip")
+      on_this_node(mesh_ip)
+      os.environ["SGLANG_HOST_IP"] = mesh_ip
+      if not on(allow_rdma_fabric):
+          os.environ["NCCL_IB_DISABLE"] = "1"
+      cmd += ["--nnodes", nnodes, "--node-rank", str(rank),
+              "--dist-init-addr", f"{head_mesh_ip}:{dist_init_port}",
+              "--host", "127.0.0.1"]
+  else:
+      if mesh_ip.strip() or head_mesh_ip.strip() or rank != 0:
+          refuse("on one machine leave node_rank, mesh_ip and head_mesh_ip at their defaults; across nodes this runs as a cluster group")
+      api_host = "0.0.0.0" if os.environ.get("MANIFOLD_NETWORK") == "bridge" else "127.0.0.1"
+      cmd += ["--host", api_host]
+
+  if rank == 0 and on(enable_metrics):
+      cmd.extend(["--enable-metrics", "--enable-cache-report"])
+
+  if mem_fraction_static.strip():
+      cmd.extend(["--mem-fraction-static", mem_fraction_static.strip()])
+
+  if tool_call_parser.strip():
+      cmd.extend(["--tool-call-parser", tool_call_parser.strip()])
+
+  if reasoning_parser.strip():
+      cmd.extend(["--reasoning-parser", reasoning_parser.strip()])
+
+  if served_model_name.strip():
+      cmd.extend(["--served-model-name", served_model_name.strip()])
+
+  if kv_cache_dtype.strip() not in ("", "auto"):
+      cmd.extend(["--kv-cache-dtype", kv_cache_dtype.strip()])
+
+  if not on(enable_prefix_caching):
+      cmd.append("--disable-radix-cache")
+
+  if revision.strip():
+      cmd.extend(["--revision", revision.strip()])
+
+  if on(allow_remote_code):
+      cmd.append("--trust-remote-code")
+
+  print(f"manifold: launching sglang rank {rank} of {nnodes} -> {shlex.join(cmd)}", flush=True)
+
+  os.execvp(cmd[0], cmd)
+  ' {{model_id}} {{node_rank}} {{nnodes}} {{mesh_ip}} {{head_mesh_ip}} {{dist_init_port}} {{port}} {{tensor_parallel}} {{pipeline_parallel}} {{attn_dp_size}} {{ep_size}} {{max_context}} {{tool_call_parser}} {{reasoning_parser}} {{served_model_name}} {{mem_fraction_static}} {{kv_cache_dtype}} {{enable_prefix_caching}} {{revision}} {{allow_remote_code}} {{allow_rdma_fabric}} {{enable_metrics}}
+
+parameters:
+  - name: model_id
+    type: string
+    description: HuggingFace model id to serve, or a local path under /data/models.
+  - name: node_rank
+    type: integer
+    default: 0
+    description: This node's rank (0 serves the API). Filled in by Manifold for a cluster group; 0 on one machine.
+  - name: nnodes
+    type: integer
+    default: 1
+    description: Nodes the model spans (--nnodes). Filled in by Manifold for a cluster group; 1 on one machine.
+  - name: mesh_ip
+    type: string
+    default: ""
+    description: This node's mesh address (SGLANG_HOST_IP). Filled in by Manifold from the proven mesh for a cluster group; empty on one machine.
+  - name: head_mesh_ip
+    type: string
+    default: ""
+    description: Node 0's mesh address, the rendezvous (--dist-init-addr). Filled in by Manifold for a cluster group; empty on one machine.
+  - name: dist_init_port
+    type: integer
+    default: 29500
+    description: The rendezvous port on node 0 (--dist-init-addr host:port; attention DP also uses the six ports after it). Reachable only from the cluster's own nodes over the mesh.
+  - name: port
+    type: integer
+    default: 8080
+    description: The API port (127.0.0.1 on node 0 across nodes; the loopback publish on one machine).
+  - name: tensor_parallel
+    type: integer
+    default: 8
+    description: Tensor parallel size (--tp-size; the GPUs of one node).
+  - name: pipeline_parallel
+    type: integer
+    default: 1
+    description: Pipeline parallel size (--pp-size; one stage per node across a cluster).
+  - name: attn_dp_size
+    type: integer
+    default: 1
+    description: Attention data parallel size (--attn-dp-size). SGLang rejects --dp-size above 1 across nodes; this is its multi-node data parallelism.
+  - name: ep_size
+    type: integer
+    default: 1
+    description: Expert parallel size for mixture-of-experts models (--ep-size; SGLang 1.0 has no --enable-ep-moe).
+  - name: max_context
+    type: integer
+    default: 32768
+    description: Maximum context length in tokens.
+  - name: tool_call_parser
+    type: string
+    default: ""
+    description: SGLang tool-call parser (qwen25, qwen3_coder, llama3, mistral, deepseekv3, kimi_k2, glm45, gpt-oss, ...). Empty = no tool calling.
+  - name: reasoning_parser
+    type: string
+    default: ""
+    description: SGLang reasoning parser (qwen3, deepseek-r1, glm45, gpt-oss, ...). Empty = off.
+  - name: served_model_name
+    type: string
+    default: ""
+    description: Name the API reports in /v1/models (empty = the model path).
+  - name: mem_fraction_static
+    type: number
+    default: 0.88
+    description: GPU memory fraction for weights and the KV cache.
+  - name: kv_cache_dtype
+    type: string
+    default: auto
+    description: KV cache dtype (auto, fp8_e4m3, fp8_e5m2).
+  - name: enable_prefix_caching
+    type: boolean
+    default: true
+    description: RadixAttention prefix reuse. false passes --disable-radix-cache.
+  - name: revision
+    type: string
+    default: ""
+    description: HuggingFace commit (or branch/tag) to serve. Empty = the repo's main at download time.
+  - name: allow_remote_code
+    type: boolean
+    default: false
+    description: Pass --trust-remote-code. Refused unless policy.yaml permits it (see vllm-serve).
+  - name: allow_rdma_fabric
+    type: boolean
+    default: false
+    description: Across nodes, let NCCL use an InfiniBand/RoCE fabric if a node has one. Off by default (NCCL_IB_DISABLE=1), because that traffic does not cross the encrypted mesh.
+  - name: enable_metrics
+    type: boolean
+    default: true
+    description: Prometheus metrics and cache reports on node 0's API (the gateway's load balancing reads /metrics).
+
+volumes:
+  - host: "{persistent}/cache/huggingface"
+    container: /root/.cache/huggingface
+    fallback_ephemeral: true
+  - host: "{persistent}/models"
+    container: /data/models
+    read_only: true
+    optional_persistent: true
+
+ports:
+  # On one machine: published on 127.0.0.1. Across nodes: not published
+  # (host networking), bound on 127.0.0.1 by node 0's server itself, and
+  # still its served port. Worker ranks have no port.
+  - host: "{{port}}"
+    container: "{{port}}"
+
+env:
+  HF_HOME: /root/.cache/huggingface

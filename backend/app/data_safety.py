@@ -20,6 +20,7 @@ tested without an instance, an SSH server, or a byte of network.
 from __future__ import annotations
 
 import posixpath
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -181,6 +182,48 @@ def local_path(local_dir: str, instance_id: str, rel_path: str) -> Path:
     if not str(target).startswith(str(root) + "/") and target != root:
         raise ValueError(f"path escapes the rescue directory: {rel_path!r}")
     return target
+
+
+# Where the rescue rsyncs scratch on the persistent filesystem. Under the
+# filesystem's mount point; the single-instance path is exactly this, as
+# it has always been.
+BACKUP_DIR = "ephemeral-backup"
+
+# A cluster id or rank that goes into a shell command line. Cluster ids
+# are uuid hex; anything else is refused rather than quoted.
+_SAFE_COMPONENT = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def backup_destination(filesystem: str, *, cluster_id: str | None = None,
+                       node_rank: int | None = None) -> str:
+    """The directory a rescue copies scratch into (Phase 118).
+
+    A single instance: /lambda/nfs/<fs>/ephemeral-backup/, byte for byte
+    what it always was. A cluster node:
+    /lambda/nfs/<fs>/ephemeral-backup/<cluster_id>/n<rank>/.
+
+    Why the cluster path differs: the nodes of a cluster share one
+    filesystem, and the rescue copies each node's WHOLE scratch dir.
+    Into one shared folder, two nodes holding outputs/model.pt would
+    overwrite each other while both rescues reported success, and the
+    terminate that followed would destroy the copy that lost. One folder
+    per node keeps every node's files.
+
+    Raises ValueError for a cluster id or rank that is not plain (the path
+    goes into a shell command); the rescue reports that as a failed sync,
+    which leaves the files counted as unsaved.
+    """
+    base = f"/lambda/nfs/{filesystem}/{BACKUP_DIR}/"
+    if cluster_id is None and node_rank is None:
+        return base
+    if (cluster_id is None or node_rank is None
+            or not _SAFE_COMPONENT.match(str(cluster_id))
+            or isinstance(node_rank, bool) or not isinstance(node_rank, int)
+            or node_rank < 0):
+        raise ValueError(
+            f"cannot build a per-node backup path from cluster "
+            f"{cluster_id!r} and rank {node_rank!r}")
+    return f"{base}{cluster_id}/n{node_rank}/"
 
 
 def summarize(report: dict) -> str:

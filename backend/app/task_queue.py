@@ -78,6 +78,12 @@ class TaskQueue(abc.ABC):
         immutable after enqueue."""
 
     @abc.abstractmethod
+    def enqueue_group(self, members: list[dict]) -> list[str]:
+        """Add every member of a cluster group (Phase 118) at once, each
+        with its run capsule: all of them or none. Returns the task ids in
+        the order given. See Database.create_task_group for the shape."""
+
+    @abc.abstractmethod
     def next_queued(self) -> dict | None:
         """The oldest queued task, or None."""
 
@@ -142,6 +148,15 @@ class SQLiteTaskQueue(TaskQueue):
             task_id, "queued",
             detail=f"after {', '.join(depends_on)}" if depends_on else None)
         return task_id
+
+    def enqueue_group(self, members: list[dict]) -> list[str]:
+        ids = self._db.create_task_group(members)
+        for m in members:
+            self._db.record_task_event(
+                m["task_id"], "queued",
+                detail=(f"cluster group {m['group_id']}, rank "
+                        f"{m['group_rank']} ({m['group_role']})"))
+        return ids
 
     def next_queued(self) -> dict | None:
         return self._db.next_queued_task()

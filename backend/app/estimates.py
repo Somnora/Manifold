@@ -49,6 +49,7 @@ DEFAULT_MINUTES: dict[str, float | None] = {
     "deepspeed-cluster": None,
     "ray-cluster": None,
     "vllm-cluster": None,
+    "sglang-cluster": None,    # Phase 118: a server across nodes
     "axolotl-finetune": 120,
     "lora-merge": 10,
     "tao-train": 120,

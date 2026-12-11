@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import abc
 import logging
+import re
 import time
 from dataclasses import dataclass
 
@@ -37,6 +38,10 @@ class ImageCheck:
     image: str
     exists: bool | None      # True=found, False=definitively missing, None=undetermined
     detail: str
+    # The manifest digest the registry answered with (its
+    # Docker-Content-Digest header), "sha256:<64 hex>", or None when it did
+    # not say. Phase 118: a cluster group pins every member to it.
+    digest: str | None = None
 
     @property
     def definitely_missing(self) -> bool:
@@ -68,6 +73,15 @@ def parse_image_ref(ref: str) -> tuple[str, str, str]:
     else:
         api_host = registry
     return api_host, repo, reference
+
+
+_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def _digest_header(resp: httpx.Response) -> str | None:
+    """The manifest digest a registry reported, when it is well formed."""
+    value = (resp.headers.get("Docker-Content-Digest") or "").strip().lower()
+    return value if _DIGEST_RE.fullmatch(value) else None
 
 
 class ImageChecker(abc.ABC):
@@ -114,7 +128,10 @@ class RealImageChecker(ImageChecker):
                     resp = await client.get(
                         url, headers={**headers,
                                       "Authorization": f"Bearer {token}"})
-                return self._classify(image, resp.status_code, api_host)
+                result = self._classify(image, resp.status_code, api_host)
+                if result.exists:
+                    result.digest = _digest_header(resp)
+                return result
         except httpx.HTTPError as exc:
             return ImageCheck(image, None, f"registry check errored: {exc}")
 
@@ -163,12 +180,16 @@ class RealImageChecker(ImageChecker):
 
 class MockImageChecker(ImageChecker):
     """Offline checker for tests and mock mode. Approves everything except a
-    configured set of missing/undetermined images."""
+    configured set of missing/undetermined images. `digests` maps an image
+    to the digest the mock registry answers with (none by default: a found
+    image whose digest the registry did not report)."""
 
     def __init__(self, *, missing: set[str] = frozenset(),
-                 undetermined: set[str] = frozenset()):
+                 undetermined: set[str] = frozenset(),
+                 digests: dict[str, str] | None = None):
         self.missing = set(missing)
         self.undetermined = set(undetermined)
+        self.digests = dict(digests or {})
         self.checked: list[str] = []
 
     async def image_exists(self, image: str) -> ImageCheck:
@@ -177,4 +198,5 @@ class MockImageChecker(ImageChecker):
             return ImageCheck(image, None, "undetermined (mock)")
         if image in self.missing:
             return ImageCheck(image, False, "not found (mock)")
-        return ImageCheck(image, True, "found (mock)")
+        return ImageCheck(image, True, "found (mock)",
+                          digest=self.digests.get(image))

@@ -1,13 +1,33 @@
-# Start a Ray head node for distributed compute on a single instance.
-# Loopback-safe: no host networking, and the dashboard binds to 127.0.0.1, so
-# nothing here can listen on a public interface (hard rule). Without host
-# networking the GCS and dashboard ports stay container-internal.
-# Multi-node join (role=worker) needs head-IP discovery and inter-node comms
-# over the managed SSH tunnel, which is not wired yet: a worker exits with a
-# clear error instead of silently opening the network (phase 2 work).
+# A Ray cluster: a head on rank 0 and a worker on every other node of a
+# multi-node cluster, or a single head on one machine.
+#
+# Across nodes (Phase 118) it runs only as a cluster group (POST
+# /clusters/<id>/jobs), on a cluster whose mesh is proven. Manifold fills in
+# node_rank, nnodes, mesh_ip, head_mesh_ip and role for each node and checks
+# them against the mesh; the container then shares the node's network,
+# behind the node's host firewall, which admits only sshd and the mesh's UDP
+# port from the public network and only the cluster's own nodes on the mesh.
+# That firewall is what confines Ray: its GCS, raylet, object manager,
+# worker and agent gRPC ports bind every interface whatever address they
+# are given (Ray has no bind-address setting). The dashboard stays on
+# 127.0.0.1 (or off), and the metrics exporter is switched off.
+#
+# Ray 2.61 requires a token (`ray start --head` refuses to start without
+# one). Manifold makes a fresh one per run, shared by every node of the
+# group, and delivers it as RAY_AUTH_TOKEN through the 0600 env-file:
+# never on a command line, in a capsule, a log or a reply.
+#
+# On one machine (no group) it runs bridged and Ray binds 127.0.0.1 only
+# (--node-ip-address=127.0.0.1); nothing is published.
 name: ray-cluster
-description: Start a Ray head node for distributed GPU compute on a single instance. Multi-node worker join is not yet supported.
-image: rayproject/ray:latest-gpu
+description: Start a Ray cluster. On one machine, a Ray head bound to loopback; across a mesh-ready multi-node cluster (POST /clusters/{id}/jobs), a head on node 0 and a worker on every other node, joined over the private mesh with a per-run auth token.
+# Pinned: every node must run the same Ray, and 2.61 is the version whose
+# listeners, flags and token rules Phase 118 was checked against.
+image: rayproject/ray:2.61.0-gpu
+
+# The Ray image runs as uid 1000; root keeps the HuggingFace cache mount
+# (NFS) writable, as for the other templates that set it.
+user: root
 
 # A Ray head blocks forever (`ray start --block`) and publishes no port, so
 # `ports` cannot classify it. Declared a server (Phase 114): before this it
@@ -15,50 +35,130 @@ image: rayproject/ray:latest-gpu
 # AND defers the max-lifetime ceiling - forever, since it never exits.
 role: server
 
+network: mesh
+cluster:
+  rank: node_rank
+  node_count: nnodes
+  mesh_ip: mesh_ip
+  head_mesh_ip: head_mesh_ip
+  role: role
+
+secret_env: [RAY_AUTH_TOKEN]
+
 command: >
-  python3 -c 'import os, sys
+  python3 -c 'import ipaddress, os, socket, sys, time
 
-  role, head_ip, ray_port, dashboard_port, num_gpus = sys.argv[1:6]
+  (role, node_rank, nnodes, mesh_ip, head_mesh_ip, ray_port, dashboard_port, include_dashboard, num_gpus, join_timeout) = sys.argv[1:11]
 
-  if role.lower() != "head":
-      print("manifold error: multi-node Ray join (role=worker) is not yet supported; run role=head for a single-node cluster", file=sys.stderr)
+  def refuse(message):
+      print("manifold error: " + message, file=sys.stderr)
       sys.exit(1)
 
-  cmd = [
-      "ray", "start", "--head",
-      f"--port={ray_port}",
-      "--dashboard-host=127.0.0.1",
-      f"--dashboard-port={dashboard_port}",
-      "--block",
-  ]
+  def mesh_address(value, what):
+      try:
+          ip = ipaddress.ip_address(value.strip())
+      except ValueError:
+          refuse(f"{what} {value!r} is not an IP address")
+      tailnet = ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10")
+      if ip.version != 4 or ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip.is_multicast or not (ip.is_private or tailnet):
+          refuse(f"{what} {ip} is not a private mesh address; this runs across nodes only on the cluster mesh")
+      return str(ip)
+
+  def on_this_node(ip):
+      probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+      try:
+          probe.bind((ip, 0))
+      except OSError:
+          refuse(f"mesh_ip {ip} is not an address of this node")
+      finally:
+          probe.close()
+
+  on = lambda value: str(value).strip().lower() in ("true", "1", "yes")
+
+  multi = int(nnodes) > 1
+
+  if not os.environ.get("RAY_AUTH_TOKEN"):
+      refuse("no Ray auth token was delivered (RAY_AUTH_TOKEN); Ray 2.61 will not start a cluster without one")
+
+  if multi:
+      if os.environ.get("MANIFOLD_NETWORK") != "mesh":
+          refuse("a Ray cluster across nodes runs only as a Manifold cluster group on the mesh")
+      mesh_ip = mesh_address(mesh_ip, "mesh_ip")
+      head_mesh_ip = mesh_address(head_mesh_ip, "head_mesh_ip")
+      on_this_node(mesh_ip)
+      node_ip = mesh_ip
+  else:
+      if mesh_ip.strip() or head_mesh_ip.strip() or role != "head" or node_rank.strip() != "0":
+          refuse("on one machine this runs only as the head (role head, rank 0, no mesh addresses); across nodes it runs as a cluster group")
+      node_ip = "127.0.0.1"
+
+  common = [f"--node-ip-address={node_ip}", "--disable-usage-stats", "--block"]
 
   if num_gpus and str(num_gpus).isdigit() and int(num_gpus) > 0:
-      cmd.append(f"--num-gpus={num_gpus}")
+      common.append(f"--num-gpus={num_gpus}")
+
+  if role == "head":
+      cmd = ["ray", "start", "--head", f"--port={ray_port}"]
+      if on(include_dashboard):
+          cmd += ["--dashboard-host=127.0.0.1", f"--dashboard-port={dashboard_port}"]
+      else:
+          cmd += ["--include-dashboard=false"]
+      cmd += common
+  elif role == "worker":
+      deadline = time.monotonic() + int(join_timeout)
+      while True:
+          try:
+              socket.create_connection((head_mesh_ip, int(ray_port)), timeout=3).close()
+              break
+          except OSError:
+              if time.monotonic() > deadline:
+                  refuse(f"the Ray head at {head_mesh_ip}:{ray_port} did not answer within {join_timeout}s")
+              print(f"manifold: waiting for the Ray head at {head_mesh_ip}:{ray_port}", flush=True)
+              time.sleep(5)
+      cmd = ["ray", "start", f"--address={head_mesh_ip}:{ray_port}"] + common
+  else:
+      refuse(f"role must be head or worker, got {role!r}")
 
   joined = " ".join(cmd)
 
-  print(f"manifold: launching ray {role} node -> {joined}", flush=True)
+  print(f"manifold: launching ray {role} (rank {node_rank} of {nnodes}) -> {joined}", flush=True)
 
   os.execvp(cmd[0], cmd)
-  ' {{role}} {{head_ip}} {{ray_port}} {{dashboard_port}} {{num_gpus}}
+  ' {{role}} {{node_rank}} {{nnodes}} {{mesh_ip}} {{head_mesh_ip}} {{ray_port}} {{dashboard_port}} {{include_dashboard}} {{num_gpus}} {{join_timeout}}
 
 parameters:
   - name: role
     type: string
     default: head
-    description: Role of this Ray node. Only 'head' (single-node) works today; 'worker' exits with an error until multi-node join is wired up.
-  - name: head_ip
+    description: head or worker. Filled in by Manifold for each node of a cluster group (rank 0 is the head); on one machine it is the head.
+  - name: node_rank
+    type: integer
+    default: 0
+    description: This node's rank. Filled in by Manifold for a cluster group; 0 on one machine.
+  - name: nnodes
+    type: integer
+    default: 1
+    description: Nodes in the Ray cluster. Filled in by Manifold for a cluster group; 1 on one machine.
+  - name: mesh_ip
     type: string
     default: ""
-    description: Reserved for multi-node join (not yet supported). Leave empty.
+    description: This node's mesh address. Filled in by Manifold from the proven mesh for a cluster group; empty on one machine.
+  - name: head_mesh_ip
+    type: string
+    default: ""
+    description: The head's mesh address, which workers join. Filled in by Manifold for a cluster group; empty on one machine.
   - name: ray_port
     type: integer
     default: 6379
-    description: Ray GCS port. Container-internal; nothing is published on the instance.
+    description: Ray GCS port on the head. Across nodes it is reachable only from the cluster's own nodes over the mesh (host firewall).
   - name: dashboard_port
     type: integer
     default: 8265
-    description: Ray dashboard port, bound to 127.0.0.1 inside the container.
+    description: Ray dashboard port, bound to 127.0.0.1 on the head.
+  - name: include_dashboard
+    type: boolean
+    default: true
+    description: Start the Ray dashboard on 127.0.0.1 of the head. false leaves it off.
   # 0 leaves --num-gpus off, so Ray counts the node's GPUs itself. The old
   # default of 8 was a guess about the hardware: an explicit --num-gpus
   # overrides Ray's detection, so a 1-GPU box advertised 8 and handed tasks
@@ -67,9 +167,21 @@ parameters:
     type: integer
     default: 0
     description: GPUs on this node to expose to Ray. 0 = let Ray detect them (recommended); a number overrides detection.
+  - name: join_timeout
+    type: integer
+    default: 1200
+    description: Seconds a worker waits for the head's GCS port to answer before giving up (the nodes pull the image at their own pace).
 
 volumes:
+  # Ray's own session directory stays inside each container (node-local):
+  # several nodes must never share one session directory on NFS.
   - host: "{persistent}/cache/huggingface"
     container: /root/.cache/huggingface
-  - host: "{persistent}/ray_data"
-    container: /tmp/ray
+    fallback_ephemeral: true
+
+env:
+  HF_HOME: /root/.cache/huggingface
+  # No Prometheus exporter: it would be one more listener on every
+  # interface, and nothing reads it.
+  RAY_enable_metrics_collection: "false"
+  RAY_USAGE_STATS_ENABLED: "0"

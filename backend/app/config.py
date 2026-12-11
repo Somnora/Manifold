@@ -368,6 +368,53 @@ class AutoManageSettings:
     poll_seconds: float = 5.0
 
 
+# Phase 118: the two ways the nodes of a multi-node cluster may reach each
+# other. One list, read by the shape check in the orchestrator and by the
+# loader below.
+CLUSTER_MESH_MODES = ("tailscale", "wireguard")
+# The shipped default for clusters.max_nodes. One value: the owner may
+# change it, and 1 switches multi-node off. The owner's rollout decision
+# (Phase 118): multi-node ships OFF, here and in config.yaml, and is raised
+# only after one real 2-node run has passed the mesh check. The code and
+# its tests support up to 8; every multi-node test sets this explicitly.
+DEFAULT_CLUSTER_MAX_NODES = 1
+
+# The mesh's defaults (Phase 118, stage 2a). The WireGuard UDP port is the
+# one port besides sshd's that a cluster node's host firewall admits from
+# the public network in wireguard mode; the supernet is where each cluster
+# takes its private /24 (see cluster_mesh.DEFAULT_MESH_SUPERNET for why
+# 10.77.0.0/16 and not the brief's 10.200.x).
+DEFAULT_WIREGUARD_PORT = 51820
+DEFAULT_WIREGUARD_SUPERNET = "10.77.0.0/16"
+DEFAULT_MESH_TIMEOUT_SECONDS = 900.0
+DEFAULT_MESH_RETRY_SECONDS = 30.0
+
+
+@dataclass(frozen=True)
+class ClusterSettings:
+    """Tunables for multi-node clusters (Phase 118)."""
+    # The most nodes one cluster request may ask for. 1 = multi-node off.
+    max_nodes: int = DEFAULT_CLUSTER_MAX_NODES
+    # The mesh a multi-node cluster gets when its request names none.
+    # "" = automatic (tailscale when TAILSCALE_AUTHKEY is set, otherwise
+    # wireguard). Kept as written: an unknown value is refused at launch,
+    # naming this key, rather than quietly read as automatic.
+    mesh_mode: str = ""
+    # WireGuard mode only: the UDP port every node listens on. Recorded on
+    # the cluster at launch (the boot firewall admits exactly it), so a
+    # later edit here never splits a running cluster's firewall from its
+    # mesh.
+    wireguard_port: int = DEFAULT_WIREGUARD_PORT
+    # WireGuard mode only: the private range clusters take a /24 from.
+    wireguard_supernet: str = DEFAULT_WIREGUARD_SUPERNET
+    # How long the mesh stage keeps a cluster 'configuring' before calling
+    # its mesh degraded (it keeps checking afterwards; it never terminates
+    # anything). Counted from the moment every node was up and connected.
+    mesh_timeout_seconds: float = DEFAULT_MESH_TIMEOUT_SECONDS
+    # How often a mesh that is not proven yet is checked again.
+    mesh_retry_seconds: float = DEFAULT_MESH_RETRY_SECONDS
+
+
 @dataclass(frozen=True)
 class GCPSettings:
     project_id: str = ""
@@ -418,6 +465,7 @@ class Settings:
     server: ServerSettings = field(default_factory=ServerSettings)
     idle_spend: IdleSpendSettings = field(default_factory=IdleSpendSettings)
     auto_manage: AutoManageSettings = field(default_factory=AutoManageSettings)
+    clusters: ClusterSettings = field(default_factory=ClusterSettings)
     gcp: GCPSettings = field(default_factory=GCPSettings)
     preferences: "Preferences" = field(default_factory=lambda: Preferences())
     default_connection_mode: str = "direct-ssh"
@@ -527,6 +575,7 @@ def load_settings(
     server = raw.get("server", {})
     idle_spend = raw.get("idle_spend", {})
     auto_manage = raw.get("auto_manage", {})
+    clusters = raw.get("clusters") or {}
     gcp = raw.get("gcp", {})
     # Defaults for the Settings-page policies. A garbage value here can never
     # stop the backend from starting: preferences_from_dict ignores what it
@@ -685,6 +734,23 @@ def load_settings(
         ),
         auto_manage=AutoManageSettings(
             poll_seconds=float(auto_manage.get("poll_seconds", 5)),
+        ),
+        # At least 1: 0 or a negative number reads as "multi-node off",
+        # which is what 1 already says, never as "no cluster at all".
+        clusters=ClusterSettings(
+            max_nodes=max(1, int(clusters.get(
+                "max_nodes", DEFAULT_CLUSTER_MAX_NODES))),
+            mesh_mode=str(clusters.get("mesh_mode") or "").strip(),
+            # Read as written: a bad port or range is refused at launch,
+            # naming its key, by the orchestrator's shape check.
+            wireguard_port=int(clusters.get(
+                "wireguard_port", DEFAULT_WIREGUARD_PORT)),
+            wireguard_supernet=str(clusters.get(
+                "wireguard_supernet") or DEFAULT_WIREGUARD_SUPERNET).strip(),
+            mesh_timeout_seconds=max(0.0, float(clusters.get(
+                "mesh_timeout_seconds", DEFAULT_MESH_TIMEOUT_SECONDS))),
+            mesh_retry_seconds=max(1.0, float(clusters.get(
+                "mesh_retry_seconds", DEFAULT_MESH_RETRY_SECONDS))),
         ),
         preferences=preferences,
         ssh=SSHSettings(

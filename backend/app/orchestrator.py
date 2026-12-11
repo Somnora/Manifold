@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
+import json
 import logging
 import uuid
 import re
@@ -43,10 +45,15 @@ from typing import Awaitable, Callable
 
 import httpx
 
+from . import cluster_firewall
+from . import cluster_mesh
+from . import mesh_stage
+from . import templates as templates_mod
 from .cloud_init import DEFAULT_LOGIN_USER, build_user_data
-from .config import Settings
+from .config import CLUSTER_MESH_MODES, Settings
 from .data_safety import (
     GIB,
+    backup_destination,
     local_path,
     plan_local_transfer,
     remote_path,
@@ -63,7 +70,7 @@ from .connections import (
     TailscaleConnectionManager,
     backoff_delay,
 )
-from .db import Database, utcnow
+from .db import Database, node_status_from_launch, utcnow
 from .lambda_api import (
     FilesystemInfo,
     InstanceInfo,
@@ -219,15 +226,18 @@ class TerminationRefused(Exception):
     """
 
     def __init__(self, instance_id: str, owner: str, purpose: str | None,
-                 caller: str):
+                 caller: str, *, kind: str = "Instance"):
+        # kind="Cluster" (Phase 118): terminate_cluster checks the owner of
+        # the whole cluster once, and says that is what it checked.
         detail = f" It is described as: {purpose}." if purpose else ""
         super().__init__(
-            f"Instance {instance_id} was launched by {owner!r}, not by "
+            f"{kind} {instance_id} was launched by {owner!r}, not by "
             f"{caller!r}.{detail} If you are certain it should be "
             f"terminated, pass confirm_owner={owner!r}. Prefer asking its "
             f"owner first: a box that looks idle may be loading a model."
         )
         self.instance_id = instance_id
+        self.kind = kind
         self.owner = owner
         self.purpose = purpose
         self.caller = caller
@@ -249,6 +259,72 @@ class LaunchPlan:
     # (they exist, they are in `region`, no duplicates). Only the provider
     # call reads them; every other step still means the primary.
     extra_filesystems: list[str] = field(default_factory=list)
+    # Phase 118: set only for a node of a cluster with MORE than one node.
+    # The boot script then puts the host firewall in first (admitting sshd
+    # and this UDP port from the public network), and a tailscale mesh
+    # carries the auth key whatever the connection mode: the mesh is its
+    # own axis, and connection modes still differ only in the dial target.
+    mesh_mode: str | None = None
+    mesh_port: int | None = None
+
+
+@dataclass
+class LaunchAdmission:
+    """A launch that passed every check, not yet written (Phase 118).
+
+    The output of Orchestrator._admit_launch and the input of the commit
+    that follows it. `added_count` instances of `instance_type` were judged
+    by the capacity guard TOGETHER: one for request_launch, node_count for
+    a cluster. The commit must follow without an await, or another
+    admission could read the same pending rows this one was judged against.
+    """
+    instance_type: str
+    region: str
+    filesystem: str
+    connection_mode: str
+    provider: str
+    ssh_key_name: str
+    price_cents: int
+    candidates: list[str]            # requested type first, then fallbacks
+    prices: dict[str, int]
+    idle_timeout_seconds: float | None
+    max_lifetime_seconds: float | None
+    max_active_seconds: float | None
+    created_by: str | None
+    purpose: str
+    extra_filesystems: list[str]
+    bootstrap: str
+    added_count: int
+    capacity_warnings: list[str]
+
+
+@dataclass
+class _MeshRuntime:
+    """What the mesh stage holds about one cluster, IN MEMORY ONLY.
+
+    The WireGuard keys live here and nowhere else: never SQLite, a log,
+    an audit row, a response or an exception. A backend restart loses them
+    on purpose: the next run makes new keys and rewrites every node, which
+    converges every node on the new keys whatever state each was left in.
+    The whole runtime is dropped once the mesh is ready, and when the
+    cluster is torn down, so no private key outlives its use.
+    """
+    keys: "cluster_mesh.ClusterMeshKeys | None" = None
+    mesh_cidr: str | None = None
+    configured: bool = False
+    configured_ranks: set = field(default_factory=set)
+    next_attempt: float = 0.0
+
+
+@dataclass
+class _MeshOutcome:
+    """One mesh check's result, before it is written. No secrets."""
+    ready: bool
+    reasons: list[str]
+    nodes: dict[int, dict] = field(default_factory=dict)
+    pairs: list[dict] | None = None
+    notes: list[str] = field(default_factory=list)
+    cloud_firewall: dict | None = None
 
 
 # A launch a poller can stop watching: nothing further will change on its own.
@@ -444,6 +520,365 @@ def validate_max_active(settings, value: float | None) -> float | None:
     return float(value)
 
 
+# -- clusters: pure helpers (Phase 118) ------------------------------------------
+
+# Outcomes of terminate_cluster's per-node report that mean "this node no
+# longer runs a machine". Anything else keeps the cluster open.
+CLUSTER_NODE_GONE_OUTCOMES = frozenset(
+    {"terminated", "already_terminated", "not_running"})
+
+
+def _empty_or_loopback(value) -> bool:
+    """Empty, or a loopback address ("localhost" included)."""
+    text = str(value or "").strip()
+    if not text:
+        return True
+    try:
+        return ipaddress.ip_address(text).is_loopback
+    except ValueError:
+        return text == "localhost"
+
+
+def _one_machine_address(value, default) -> bool:
+    """Whether a mesh address parameter holds its ONE-machine value (Phase
+    118): the kind its template declares as the default, which is what
+    the template's own script accepts there. An empty default means empty
+    (vllm-, sglang- and ray-cluster refuse any address on one machine); a
+    loopback default means loopback (deepspeed-cluster's master_addr is
+    127.0.0.1, and its script refuses an empty one). Accepting either for
+    every template let a task in that its script then refused on the box,
+    after the image pull (review nit, round two)."""
+    text = str(value or "").strip()
+    if str(default or "").strip() and _empty_or_loopback(default):
+        return bool(text) and _empty_or_loopback(text)
+    return not text
+
+
+def _one_machine_hint(default) -> str:
+    """What _one_machine_address accepts, said in a refusal. The default
+    is named only when it is itself accepted: a custom template may give
+    an address a default no single machine takes (0.0.0.0, a LAN address),
+    and the refusal used to name that refused value as the one required
+    (Phase 118 review, round three)."""
+    if _one_machine_address(default, default):
+        return repr(default) if str(default or "").strip() else "empty"
+    return f"empty; its default {default!r} is not a one-machine value"
+
+
+def cluster_hostname(cluster_id: str, rank: int) -> str:
+    """The deterministic name of a cluster node: manifold-c-<id>-n<rank>.
+
+    Lower-case letters, digits and hyphens only, at most 63 characters (a
+    DNS label, so it is valid as a GCE instance name, a Tailscale/MagicDNS
+    host name and a Linux hostname alike). The cluster's whole 12-character
+    id rather than a prefix of it: the name is also what the reconcile
+    sweep matches a create with a lost answer by, so two clusters must
+    never share one.
+    """
+    short = re.sub(r"[^a-z0-9]", "", str(cluster_id).lower()) or "x"
+    return f"manifold-c-{short}-n{int(rank)}"[:63]
+
+
+def launch_gone(launch: dict | None) -> bool:
+    """Is the machine behind this launch row known not to be running?
+
+    True for a terminated launch; for a failed one whose machine was seen
+    to stop or concluded gone (terminated_at / resolved_at); and for a
+    failed one that never got a machine, unless its create's outcome is
+    still unknown (an unconfirmed create the reconcile sweep has not
+    settled: a machine may exist). False for everything else, including
+    no row at all: "cannot tell" is never "gone".
+    """
+    if not launch:
+        return False
+    status = launch.get("status")
+    if status == "terminated":
+        return True
+    if status != "failed":
+        return False
+    if launch.get("lambda_instance_id"):
+        return bool(launch.get("terminated_at") or launch.get("resolved_at"))
+    unsettled = (launch.get("create_unconfirmed_at")
+                 and not launch.get("resolved_at"))
+    return not unsettled
+
+
+def nodes_are_separate_machines(cluster: dict) -> bool:
+    """A cluster of more than one node with no mesh mode recorded. Pure.
+
+    Only a cluster launched before Phase 118 has this shape. Until Phase
+    113b (2026-12-10) launch_cluster made one ordinary launch per node with
+    nothing between them, and the dashboard's form asked for two nodes by
+    default. Every multi-node cluster launched since records a mesh mode
+    (launch_cluster refuses one without), and a one-node cluster has none
+    because it needs none.
+
+    Such nodes cannot reach each other privately, so nothing can run
+    across them (cluster_group_plan refuses), and main ran each one as an
+    ordinary box. They still are: the dispatcher's pick and the serving
+    planner may choose them, the idle sweep judges each on its own, and
+    the cluster is never described as waiting for a mesh that nothing will
+    build (Phase 118 review, round four).
+
+    `cluster` is a clusters row (db.get_cluster) or a live_cluster_members
+    row; both carry node_count and mesh_mode."""
+    return (cluster.get("node_count") or 0) > 1 \
+        and not cluster.get("mesh_mode")
+
+
+def derive_cluster_state(cluster: dict,
+                         launches: dict[str, dict | None]) -> dict:
+    """A cluster's status, from its nodes' launch rows. Pure.
+
+    `cluster` is db.get_cluster's dict (nodes included); `launches` maps
+    each node's launch id to its launch row (None when there is none).
+    Returns {"cluster": {status, status_detail, head_ip},
+             "nodes": {launch_id: {status, status_detail}}}.
+
+    Cluster status, first match wins:
+    - no node recorded at all (only a pre-Phase-118 workspace whose launch
+      was refused): terminated once a teardown is asked for, failed
+      otherwise; never provisioning, which would claim machines;
+    - teardown requested and every node gone: terminated;
+    - every node gone with no teardown asked for: terminated when every
+      node was terminated (one at a time), failed otherwise;
+    - any node failed, or terminated outside a teardown: degraded, with
+      one reason per such node (a boot or provisioning timeout says so
+      itself: those timeouts fail the launch row);
+    - any node still booting or provisioning: provisioning;
+    - every node active: active for one node. For more than one node the
+      cluster is usable only over its mesh: active when mesh_state is
+      ready, degraded when the mesh stage said degraded, otherwise
+      provisioning (waiting for the mesh). A cluster from before Phase 118
+      whose nodes are separate machines (nodes_are_separate_machines) has
+      no mesh to wait for: active, and status_detail says what it is.
+
+    Never destroys anything and never invents a reason: a node with no
+    launch row is described as such and keeps the status it had.
+    """
+    node_out: dict[str, dict] = {}
+    reasons: list[str] = []
+    gone, booting, active, unknown = [], [], [], []
+    torn = bool(cluster.get("teardown_requested_at"))
+    for node in cluster.get("nodes", []):
+        launch_id = node.get("instance_id")
+        rank = node.get("node_index")
+        launch = launches.get(launch_id)
+        if launch is None:
+            unknown.append(rank)
+            detail = "no launch row is recorded for this node"
+            node_out[launch_id] = {"status_detail": detail}
+            reasons.append(f"n{rank}: {detail}")
+            continue
+        status = node_status_from_launch(launch.get("status"),
+                                         launch.get("connected_at"))
+        detail = None
+        if launch.get("status") == "failed":
+            detail = launch.get("error") or "the launch failed"
+        elif launch.get("status") == "terminated" and not torn:
+            detail = "terminated outside a cluster teardown"
+        want = {"status_detail": detail}
+        if status is not None:
+            want["status"] = status
+        node_out[launch_id] = want
+        if launch_gone(launch):
+            gone.append(rank)
+            if detail and not torn:
+                reasons.append(f"n{rank}: {detail}")
+        elif launch.get("status") == "failed":
+            # Failed, but a machine may still exist (an unknown create, or
+            # a boot timeout on a box that may be up): not well, not gone.
+            reasons.append(f"n{rank}: {detail}")
+            unknown.append(rank)
+        elif status == "active":
+            active.append(rank)
+        else:
+            booting.append(rank)
+
+    total = len(cluster.get("nodes", []))
+    head = next((n for n in cluster.get("nodes", [])
+                 if n.get("node_index") == 0), None)
+    out = {"head_ip": (head or {}).get("ip") or cluster.get("head_ip")}
+    if not total:
+        # No node row at all: only a workspace from before Phase 118 whose
+        # launch was refused after its row was written (that launch path
+        # wrote the cluster first and its nodes later; this one writes them
+        # together). Such a cluster holds no machine Manifold knows of.
+        # Calling it provisioning would claim machines are coming up, and a
+        # teardown could then never finish.
+        if torn:
+            out.update(status="terminated",
+                       status_detail="no node was ever recorded for this "
+                                     "cluster, so there was nothing to take "
+                                     "down")
+        else:
+            out.update(status="failed",
+                       status_detail="no node is recorded for this cluster; "
+                                     "its launch never recorded one")
+        return {"cluster": out, "nodes": node_out}
+    if torn:
+        if total and len(gone) == total:
+            out.update(status="terminated", status_detail=None)
+        else:
+            left = sorted(n.get("node_index") for n in cluster.get("nodes", [])
+                          if n.get("node_index") not in gone)
+            out["status_detail"] = (
+                f"teardown requested by "
+                f"{cluster.get('teardown_requested_by') or 'backend'} at "
+                f"{cluster.get('teardown_requested_at')} and not finished: "
+                + ", ".join(f"n{r}" for r in left)
+                + " not known to be down; run the teardown again")
+            # Part of it gone, or a node not well: not whole, and saying
+            # anything better would be a claim about machines that are not
+            # there. Otherwise it is still exactly what it was.
+            out["status"] = ("degraded" if gone or reasons else
+                             _live_cluster_status(cluster, total, booting,
+                                                  active)[0])
+        return {"cluster": out, "nodes": node_out}
+    if total and len(gone) == total:
+        if all((launches.get(n.get("instance_id")) or {}).get("status")
+               == "terminated" for n in cluster.get("nodes", [])):
+            # Every node was terminated, one at a time and outside a
+            # cluster teardown: the cluster is gone, and calling that a
+            # failure would be a claim nobody made.
+            out.update(status="terminated",
+                       status_detail="every node was terminated outside a "
+                                     "cluster teardown")
+        else:
+            out.update(status="failed",
+                       status_detail="; ".join(reasons)
+                       or "no node is running")
+    elif reasons:
+        out.update(status="degraded", status_detail="; ".join(reasons))
+    else:
+        status, detail = _live_cluster_status(cluster, total, booting, active)
+        out.update(status=status, status_detail=detail)
+    return {"cluster": out, "nodes": node_out}
+
+
+def _live_cluster_status(cluster: dict, total: int, booting: list,
+                         active: list) -> tuple[str, str | None]:
+    """Status of a cluster none of whose nodes failed (see above)."""
+    if booting or len(active) < total or not total:
+        waiting = ", ".join(f"n{r}" for r in sorted(booting))
+        return "provisioning", (f"waiting for {waiting} to come up"
+                                if waiting else None)
+    if total == 1:
+        return "active", None
+    if nodes_are_separate_machines(cluster):
+        # Launched before Phase 118: no mesh was ever asked for, and none
+        # will be built (_mesh_applies needs a mesh mode). Saying it waits
+        # for one would be a promise nothing keeps.
+        return "active", (f"launched before Phase 118 as {total} separate "
+                          f"machines with no mesh between them: each node "
+                          f"works on its own, and nothing runs across them")
+    mesh = cluster.get("mesh_state")
+    if mesh == "ready":
+        return "active", None
+    if mesh == "degraded":
+        return "degraded", (f"the mesh between the nodes is degraded: "
+                            f"{cluster.get('mesh_error') or 'no reason given'}")
+    detail = (f"all {total} nodes are up; waiting for the "
+              f"{cluster.get('mesh_mode')} mesh "
+              + (f"(mesh_state {mesh})" if mesh
+                 else "(no mesh_state recorded)"))
+    if mesh == "configuring" and cluster.get("mesh_error"):
+        detail += f"; last check: {cluster['mesh_error']}"
+    return "provisioning", detail
+
+
+def mesh_status_payload(cluster: dict, report: dict | None) -> dict:
+    """GET /clusters/{id}/mesh, from the cluster row and the last check.
+
+    Pure. No key material can appear: none is ever stored. A field that no
+    check has established is null, never a reassuring default: before the
+    first check `pairs` is null (not an empty list), and `firewall_ok` is
+    null unless every node's firewall was actually read, or one that was
+    read is wrong (false: that much is known even beside an unread node).
+    """
+    mode = cluster.get("mesh_mode")
+    nodes_report = (report or {}).get("nodes") or {}
+    nodes = []
+    for node in cluster.get("nodes", []):
+        entry = nodes_report.get(str(node.get("node_index"))) or {}
+        iface = node.get("nccl_interface")
+        nodes.append({
+            "node_rank": node.get("node_index"),
+            "role": node.get("role"),
+            "hostname": node.get("hostname"),
+            "launch_id": node.get("instance_id"),
+            "instance_id": node.get("lambda_instance_id"),
+            "public_ip": node.get("ip"),
+            "status": node.get("status"),
+            "mesh_ip": node.get("mesh_ip"),
+            "mesh_state": node.get("mesh_state"),
+            "mesh_error": node.get("mesh_error"),
+            "nccl_interface": iface,
+            # What a template sets on this node: NCCL's '=' is an exact
+            # interface match, Gloo takes the bare name.
+            "nccl_socket_ifname": f"={iface}" if iface else None,
+            "gloo_socket_ifname": iface or None,
+            "rdma_state": entry.get("rdma_state"),
+            "nccl_would_use_rdma": entry.get("nccl_would_use_rdma"),
+            "firewall": entry.get("firewall"),
+            "listeners": entry.get("listeners"),
+            "fabric": entry.get("fabric"),
+        })
+
+    def every(key: str, good: str):
+        states = [((n.get(key) or {}).get("state")) for n in nodes]
+        if not nodes or any(s is None for s in states):
+            return None if not any(s not in (None, good) for s in states) \
+                else False
+        return all(s == good for s in states)
+
+    def firewall_ok():
+        # True: every node's firewall was read and judged right. False: at
+        # least one was read and judged WRONG ('failed'), which is a fact
+        # whatever the other nodes say. Anything else (a node whose
+        # firewall could not be read, 'unknown', or that no check reached)
+        # is "cannot tell": null, never false.
+        states = [((n.get("firewall") or {}).get("state")) for n in nodes]
+        if not nodes:
+            return None
+        if any(s == "failed" for s in states):
+            return False
+        if all(s == "ok" for s in states):
+            return True
+        return None
+
+    payload = {
+        "cluster_id": cluster.get("id"),
+        "status": cluster.get("status"),
+        "node_count": cluster.get("node_count"),
+        "mesh_mode": mode,
+        "mesh_interface": (cluster_mesh.interface_for_mode(mode)
+                           if mode in cluster_mesh.MESH_MODES else None),
+        "mesh_cidr": cluster.get("mesh_cidr"),
+        "mesh_port": cluster.get("mesh_port"),
+        "mesh_state": cluster.get("mesh_state"),
+        "mesh_error": cluster.get("mesh_error"),
+        "mesh_started_at": cluster.get("mesh_started_at"),
+        "checked_at": cluster.get("mesh_checked_at"),
+        # Set when a pre-start re-check that failed replaced the firewall
+        # readings (recheck_mesh); firewall_ok and each node's firewall
+        # are then that re-check's, not the check at checked_at.
+        "firewall_rechecked_at": (report.get("firewall_rechecked_at")
+                                  if report else None),
+        "nodes": nodes,
+        "pairs": report.get("pairs") if report else None,
+        "firewall_ok": firewall_ok() if report else None,
+        "listeners_read": every("listeners", "ok") if report else None,
+        "notes": report.get("notes") if report else None,
+        "cloud_firewall": report.get("cloud_firewall") if report else None,
+    }
+    if not mode:
+        payload["detail"] = ("a one-node cluster has no mesh"
+                             if cluster.get("node_count") == 1
+                             else "this cluster records no mesh")
+    return payload
+
+
 def launch_options(
     instance_types: dict[str, InstanceTypeInfo],
     filesystems: list[FilesystemInfo],
@@ -592,6 +1027,18 @@ class Orchestrator:
         # find the session cannot reach docker, and the second redial drops
         # the session the first one just rebuilt.
         self._provisioning_sweeps: set[str] = set()
+        # Clusters a reconcile sweep is working on right now (Phase 118),
+        # same skip-not-queue rule as _provisioning_sweeps.
+        self._cluster_sweeps: set[str] = set()
+        # The mesh stage (Phase 118, stage 2a): per cluster, its in-memory
+        # runtime (the WireGuard keys included, see _MeshRuntime) and the
+        # one check that may be running for it.
+        self._mesh_runtime: dict[str, _MeshRuntime] = {}
+        self._mesh_tasks: dict[str, asyncio.Task] = {}
+        # Staged WireGuard configs whose removal from a node has not been
+        # confirmed (the link dropped mid-removal), by cloud instance id.
+        # Retried by the reconcile sweep once the node is reachable again.
+        self._mesh_staged: dict[str, set[str]] = {}
         # Unconfirmed creates the sweep found a machine for and would not
         # choose (more than one machine, or more than one launch it could
         # belong to), with the reason. Logged once each (the sweep runs
@@ -720,6 +1167,53 @@ class Orchestrator:
         operator approved that machine's price, so the launch tries that
         type only and never config.yaml's launch.fallback_instance_types.
         Every guard is unchanged either way.
+
+        Two steps since Phase 118, with nothing awaited between them: the
+        async ADMIT (every validation, policy.yaml, the capacity guard,
+        the fallback types) and the synchronous COMMIT (the row, the plan,
+        the background task). launch_cluster runs the same admit once for
+        all of its nodes and commits them together; see LaunchAdmission.
+        """
+        admission = await self._admit_launch(
+            instance_type=instance_type, region=region,
+            filesystem=filesystem, connection_mode=connection_mode,
+            ssh_key_name=ssh_key_name,
+            idle_timeout_seconds=idle_timeout_seconds,
+            max_lifetime_seconds=max_lifetime_seconds,
+            max_active_seconds=max_active_seconds, provider=provider,
+            created_by=created_by, purpose=purpose,
+            extra_filesystems=extra_filesystems, bootstrap=bootstrap,
+            allow_fallback_types=allow_fallback_types, added_count=1)
+        return self._commit_launch(admission, name=name)
+
+    async def _admit_launch(
+        self,
+        *,
+        instance_type: str,
+        region: str,
+        filesystem: str,
+        connection_mode: str | None = None,
+        ssh_key_name: str | None = None,
+        idle_timeout_seconds: float | None = None,
+        max_lifetime_seconds: float | None = None,
+        max_active_seconds: float | None = None,
+        provider: str | None = None,
+        created_by: str | None = None,
+        purpose: str = "",
+        extra_filesystems: list[str] | None = None,
+        bootstrap: str = "",
+        allow_fallback_types: bool = True,
+        added_count: int = 1,
+        policy_label: str = "launch",
+    ) -> "LaunchAdmission":
+        """Everything that may refuse a launch, for `added_count` identical
+        instances at once. Writes nothing but audit rows; the caller must
+        commit synchronously (no await) once this returns, because the
+        capacity guard's reading of the pending rows is only true until
+        the event loop runs something else.
+
+        `policy_label` names the thing in a policy refusal and its audit
+        row ("launch", or "2-node cluster").
         """
         extra_filesystems = list(extra_filesystems or [])
         mode = connection_mode or self.settings.default_connection_mode
@@ -932,18 +1426,23 @@ class Orchestrator:
         if denial is not None:
             self.db.record_audit(
                 created_by or "api", "policy_denied",
-                f"launch {instance_type} in {region}: {denial}")
+                f"{policy_label} {instance_type} in {region}: {denial}")
             raise LaunchRejected(
-                403, f"Launch denied by policy: {denial}. The policy file "
+                403, f"{policy_label[:1].upper()}{policy_label[1:]} denied "
+                     f"by policy: {denial}. The policy file "
                      f"is {self.policy.source}; changing it is a reviewed "
                      f"edit, not a setting.",
                 reason_code="policy")
+        # The LAST await of the admission (Phase 118). Everything after it
+        # up to the caller's commit is synchronous, so the pending rows
+        # this guard counted are still the only ones when the commit
+        # writes its own.
         current_spend, budget_cents, capacity_warnings = \
             await self._guard_capacity(
                 cloud_provider=cloud_provider,
                 instance_type=instance_type,
                 unit_price_cents=price,
-                added_count=1,
+                added_count=added_count,
                 created_by=created_by,
             )
 
@@ -966,44 +1465,88 @@ class Orchestrator:
                 continue
             candidates.append(fb)
 
-        launch_id = self.db.create_launch(
-            requested_type=instance_type,
+        return LaunchAdmission(
+            instance_type=instance_type,
             region=region,
             filesystem=filesystem,
             connection_mode=mode,
-            hourly_rate_cents=price,
+            provider=provider,
+            ssh_key_name=resolved_key,
+            price_cents=price,
+            candidates=candidates,
+            prices={t: types[t].price_cents_per_hour for t in candidates},
             idle_timeout_seconds=idle_timeout_seconds,
             max_lifetime_seconds=max_lifetime_seconds,
+            # Validated here, after the guard, exactly where request_launch
+            # always validated it (as an argument to create_launch), so a
+            # bad value and a full account are refused in the same order.
             max_active_seconds=validate_max_active(
                 self.settings, max_active_seconds),
-            provider=provider,
             created_by=created_by,
             purpose=purpose,
             extra_filesystems=extra_filesystems,
             bootstrap=bootstrap,
+            added_count=added_count,
+            capacity_warnings=capacity_warnings,
         )
-        plan = LaunchPlan(
+
+    @staticmethod
+    def _launch_row(admission: "LaunchAdmission",
+                    launch_id: str | None = None) -> dict:
+        """The keyword arguments of the launch row an admission writes.
+        No launch_id = the database picks a fresh one."""
+        return dict(
             launch_id=launch_id,
-            region=region,
-            filesystem=filesystem,
-            connection_mode=mode,
-            ssh_key_name=resolved_key,
-            types_to_try=candidates,
-            prices={t: types[t].price_cents_per_hour for t in candidates},
-            name=name or f"manifold-{launch_id}",
-            provider=provider,
-            extra_filesystems=extra_filesystems,
+            requested_type=admission.instance_type,
+            region=admission.region,
+            filesystem=admission.filesystem,
+            connection_mode=admission.connection_mode,
+            hourly_rate_cents=admission.price_cents,
+            idle_timeout_seconds=admission.idle_timeout_seconds,
+            max_lifetime_seconds=admission.max_lifetime_seconds,
+            max_active_seconds=admission.max_active_seconds,
+            provider=admission.provider,
+            created_by=admission.created_by,
+            purpose=admission.purpose,
+            extra_filesystems=admission.extra_filesystems,
+            bootstrap=admission.bootstrap,
         )
+
+    @staticmethod
+    def _plan_for(admission: "LaunchAdmission", launch_id: str,
+                  name: str) -> LaunchPlan:
+        return LaunchPlan(
+            launch_id=launch_id,
+            region=admission.region,
+            filesystem=admission.filesystem,
+            connection_mode=admission.connection_mode,
+            ssh_key_name=admission.ssh_key_name,
+            types_to_try=list(admission.candidates),
+            prices=dict(admission.prices),
+            name=name,
+            provider=admission.provider,
+            extra_filesystems=list(admission.extra_filesystems),
+        )
+
+    def _commit_launch(self, admission: "LaunchAdmission", *,
+                       name: str = "") -> dict:
+        """Write one admitted launch and start its pipeline. Synchronous on
+        purpose: see _admit_launch."""
+        launch_id = self.db.create_launch(**self._launch_row(admission))
+        plan = self._plan_for(admission, launch_id,
+                              name or f"manifold-{launch_id}")
         self._launch_tasks[launch_id] = asyncio.create_task(self._run_launch(plan))
         launch = self.db.get_launch(launch_id)
-        self._note_capacity_warnings(capacity_warnings, created_by,
+        self._note_capacity_warnings(admission.capacity_warnings,
+                                     admission.created_by,
                                      f"launch {launch_id}")
-        if capacity_warnings and launch is not None:
+        if admission.capacity_warnings and launch is not None:
             # On the response, so the caller (dashboard, MCP agent) sees
             # that the guard's count of the OTHER clouds was a floor, not
             # a reading. Never a field that implies "verified": absent
             # means every cloud answered.
-            launch["cross_provider_warning"] = "; ".join(capacity_warnings)
+            launch["cross_provider_warning"] = "; ".join(
+                admission.capacity_warnings)
         return launch
 
     def _note_capacity_warnings(self, warnings: list[str],
@@ -1685,6 +2228,103 @@ class Orchestrator:
         return {"deleted": name, "zone": disk["zone"],
                 "size_gb": int(disk["size_gb"])}
 
+    # -- clusters (Phase 118) -------------------------------------------------------
+
+    def _cluster_mesh_mode(self, node_count: int,
+                           mesh_mode: str | None) -> str | None:
+        """The SHAPE checks of a cluster request, before any I/O; returns
+        the mesh mode the cluster will record (None for one node).
+
+        Pure: no provider, no catalog, no row. A request that cannot be a
+        cluster costs nothing to refuse. Multi-node refusals carry the
+        reason code multi_node_unsupported, as the one-machine refusal
+        before Phase 118 did, so a client that branched on it still knows
+        what it is looking at.
+        """
+        if (isinstance(node_count, bool) or not isinstance(node_count, int)
+                or node_count < 1):
+            raise LaunchRejected(
+                400,
+                f"node_count must be a whole number of at least 1, not "
+                f"{node_count!r}.")
+        max_nodes = self.settings.clusters.max_nodes
+        if node_count > max_nodes:
+            if max_nodes == 1:
+                detail = (
+                    f"Multi-node GPU clusters are switched off: requested "
+                    f"node_count={node_count}, and clusters.max_nodes in "
+                    f"config.yaml is 1. Launch one machine (node_count=1), "
+                    f"or raise clusters.max_nodes.")
+            else:
+                detail = (
+                    f"A cluster may have at most {max_nodes} nodes "
+                    f"(clusters.max_nodes in config.yaml); requested "
+                    f"node_count={node_count}.")
+            raise LaunchRejected(400, detail,
+                                 reason_code="multi_node_unsupported")
+        if mesh_mode and mesh_mode not in CLUSTER_MESH_MODES:
+            raise LaunchRejected(
+                400,
+                f"Unknown mesh_mode {mesh_mode!r}. A multi-node cluster's "
+                f"nodes reach each other over one of: "
+                f"{', '.join(CLUSTER_MESH_MODES)}.",
+                reason_code="multi_node_unsupported")
+        if node_count == 1:
+            # One machine has no mesh, so it records none, whichever valid
+            # mode was asked (an unknown one was refused just above, on any
+            # node count): a mesh_mode on it would describe a network that
+            # does not exist.
+            return None
+        configured = self.settings.clusters.mesh_mode
+        if not mesh_mode and configured and \
+                configured not in CLUSTER_MESH_MODES:
+            raise LaunchRejected(
+                400,
+                f"clusters.mesh_mode in config.yaml is {configured!r}, "
+                f"which is not one of {', '.join(CLUSTER_MESH_MODES)}. "
+                f"Fix it, or name a mesh_mode on the request.",
+                reason_code="multi_node_unsupported")
+        mode = mesh_mode or configured or (
+            "tailscale" if self.settings.tailscale_authkey else "wireguard")
+        if mode == "tailscale" and not self.settings.tailscale_authkey:
+            raise LaunchRejected(
+                400,
+                "mesh_mode 'tailscale' needs TAILSCALE_AUTHKEY in .env, and "
+                "it is not set. Add one, or use mesh_mode 'wireguard'.",
+                reason_code="multi_node_unsupported")
+        if mode == "wireguard":
+            # The port goes into every node's boot firewall and the range
+            # into every node's routes: a bad value is refused now, naming
+            # its key, not found out after N machines are billing.
+            try:
+                cluster_firewall.validate_port(
+                    self.settings.clusters.wireguard_port)
+            except ValueError:
+                raise LaunchRejected(
+                    400,
+                    f"clusters.wireguard_port in config.yaml is "
+                    f"{self.settings.clusters.wireguard_port!r}; it must be "
+                    f"a UDP port from 1 to 65535 other than 22.",
+                    reason_code="multi_node_unsupported") from None
+            try:
+                cluster_mesh.validate_mesh_supernet(
+                    self.settings.clusters.wireguard_supernet)
+            except cluster_mesh.MeshError as exc:
+                raise LaunchRejected(
+                    400, f"clusters.wireguard_supernet in config.yaml: "
+                         f"{exc}.",
+                    reason_code="multi_node_unsupported") from None
+        return mode
+
+    def _mesh_port(self, mesh_mode: str | None) -> int | None:
+        """The UDP port a cluster's mesh needs from the public network,
+        recorded on the cluster at launch: the boot firewall admits exactly
+        this port, so a later config edit never splits the two."""
+        if not mesh_mode:
+            return None
+        return cluster_firewall.mesh_port_for(
+            mesh_mode, self.settings.clusters.wireguard_port)
+
     async def launch_cluster(
         self,
         *,
@@ -1697,184 +2337,1394 @@ class Orchestrator:
         name: str = "",
         provider: str | None = None,
         created_by: str | None = None,
+        mesh_mode: str | None = None,
     ) -> dict:
-        """Launch one guarded GPU workspace on a single cloud instance.
+        """Launch a cluster of `node_count` identical GPU machines.
 
-        The cluster rows/API predate the actual networking needed to make
-        separate machines one compute substrate. Keep that durable surface
-        for history and termination, but new launches are deliberately
-        single-node: tensor/pipeline parallelism may use several GPUs INSIDE
-        the chosen instance; Manifold does not connect multiple instances.
+        Every node is the same instance type on the same provider in the
+        same region (no fallback types: a fallback would change both the
+        GPU count the cluster was planned around and the price the guard
+        approved). The whole cluster is ADMITTED ONCE: one capacity guard
+        for node_count machines, the policy for the instance type, every
+        validation request_launch does. Then, with no await in between,
+        the cluster row, every node's launch row and every node row are
+        written in one transaction and the node launches start. So a guard
+        refusal leaves no row, and a launch running concurrently can never
+        be admitted between node 0 and node 1: there is no such moment.
 
-        `node_count` stays in the public contract so an old dashboard or MCP
-        bridge cannot silently reinterpret a former 2-node request as one
-        expensive node. Anything other than exactly 1 is refused before a
-        provider lookup, database row, or spend action.
+        What this does NOT do (Phase 118 foundations): connect the nodes.
+        A cluster of more than one node records the mesh it will get
+        (mesh_mode) and waits in mesh_state 'pending'; the mesh stage
+        configures it. The reconcile sweep (sweep_cluster) derives the
+        cluster's status from its nodes from here on.
         """
-        if node_count != 1:
-            raise LaunchRejected(
-                400,
-                f"Multi-node GPU clusters are not available: requested "
-                f"node_count={node_count}. Manifold can launch one "
-                f"multi-GPU instance and use the GPUs inside that machine "
-                f"with tensor or pipeline parallelism; set node_count to 1.",
-                reason_code="multi_node_unsupported",
-            )
-
-        # The capability refusal above runs before this provider lookup. That
-        # ordering is part of the safety contract: an unsupported request
-        # neither spends nor leaves a ghost row behind.
-        # Phase 114: resolved like every other launch (None = the account
-        # default; an unknown name is a clean 400, not a registry ValueError).
+        mesh = self._cluster_mesh_mode(node_count, mesh_mode)
+        # Resolved before the volume rule below, which depends on it; the
+        # admission resolves it again (a resolved name resolves to itself).
         provider = self.resolve_provider(provider)
-        cloud_provider = self.providers.get_provider(provider)
-        # Through _catalog_of, like request_launch: a catalog that cannot
-        # be read is a named 503/502, not a bare 500.
-        types = {t.name: t for t in await self._catalog_of(cloud_provider)}
-        if instance_type not in types:
+        if node_count > 1 and provider == "gcp" and filesystem:
             raise LaunchRejected(
                 400,
-                f"Unknown instance type '{instance_type}'. "
-                f"Valid types: {', '.join(sorted(types))}",
-            )
-        # Phase 82: policy first, like the single-launch path - a denied
-        # workspace must leave no ghost row and cost no guard work.
-        denial = self.policy.allows_launch(
-            instance_type=instance_type, region=region,
-            hourly_rate_usd=types[instance_type].price_cents_per_hour / 100.0,
-            max_lifetime_seconds=None,
-            role=self._role_of(created_by))
-        if denial is not None:
-            self.db.record_audit(
-                created_by or "api", "policy_denied",
-                f"GPU workspace {instance_type} in {region}: "
-                f"{denial}")
+                f"A GCP data volume cannot be shared by a {node_count}-node "
+                f"cluster: a Persistent Disk attaches read-write to one "
+                f"instance at a time. Launch the cluster without a "
+                f"filesystem (scratch only), or launch one node with "
+                f"'{filesystem}'.",
+                reason_code="multi_node_unsupported")
+        if mesh == "wireguard" and provider == "shadeform":
+            # Shadeform documents no networking between its instances, and
+            # some clouds behind it reach a box only through port forwards,
+            # so inbound UDP between nodes cannot be assumed or opened.
             raise LaunchRejected(
-                403, f"GPU workspace denied by policy: {denial}. The policy file "
-                     f"is {self.policy.source}.",
-                reason_code="policy")
-        _, _, capacity_warnings = await self._guard_capacity(
-            cloud_provider=cloud_provider,
-            instance_type=instance_type,
-            unit_price_cents=types[instance_type].price_cents_per_hour,
-            added_count=1,
-            created_by=created_by,
-        )
-        self._note_capacity_warnings(capacity_warnings, created_by,
-                                     f"GPU workspace {instance_type}")
+                400,
+                "A WireGuard mesh is not offered on Shadeform: it documents "
+                "no networking between instances, so the nodes' UDP port "
+                "cannot be assumed reachable. Use mesh_mode 'tailscale' "
+                "(needs TAILSCALE_AUTHKEY), or another provider.",
+                reason_code="multi_node_unsupported")
+        label = ("cluster" if node_count == 1
+                 else f"{node_count}-node cluster")
+        admission = await self._admit_launch(
+            instance_type=instance_type, region=region,
+            filesystem=filesystem, connection_mode=connection_mode,
+            ssh_key_name=ssh_key_name, provider=provider,
+            created_by=created_by, allow_fallback_types=False,
+            added_count=node_count, policy_label=label)
+        # NO await from here to the return: see the docstring.
+        return self._commit_cluster(admission, node_count=node_count,
+                                    name=name, mesh_mode=mesh)
 
+    def _commit_cluster(self, admission: LaunchAdmission, *,
+                        node_count: int, name: str,
+                        mesh_mode: str | None) -> dict:
+        """Write an admitted cluster in one transaction and start its node
+        launches. Synchronous on purpose, like _commit_launch."""
         cluster_id = uuid.uuid4().hex[:12]
-        cluster_name = name or f"workspace-{cluster_id}"
-
-        # Initialize cluster record in database
-        self.db.create_cluster(
-            cluster_id=cluster_id,
-            name=cluster_name,
-            gpu_type=instance_type,
-            region=region,
-            filesystem=filesystem,
-            node_count=node_count,
-        )
-
-        try:
-            # The persisted role remains "head" for compatibility with
-            # historical cluster rows and clients; there are no workers.
-            head_name = f"{cluster_name}-head"
-            head_launch = await self.request_launch(
-                instance_type=instance_type,
-                region=region,
-                filesystem=filesystem,
-                connection_mode=connection_mode,
-                ssh_key_name=ssh_key_name,
-                name=head_name,
-                provider=provider,
-                created_by=created_by,
-            )
-            self.db.add_cluster_node(
-                cluster_id=cluster_id,
-                instance_id=head_launch["id"],
-                role="head",
-                node_index=0,
-                status=head_launch.get("status", "provisioning"),
-            )
-            self.db.update_cluster_status(cluster_id, "provisioning", head_instance_id=head_launch["id"])
-
-        except Exception:
-            # The launch was refused after the durable workspace row was
-            # created. Tear down anything that did launch, mark the row
-            # failed, and let the original error reach the caller.
-            logger.exception(
-                "cluster %s failed mid-launch; rolling back", cluster_id)
-            try:
-                await self.terminate_cluster(cluster_id, force=False)
-            except Exception:
-                logger.exception(
-                    "cluster %s rollback termination failed", cluster_id)
-            try:
-                self.db.update_cluster_status(cluster_id, "failed")
-            except Exception:
-                # A DB error marking the cluster failed must not mask the
-                # real launch exception we are about to re-raise.
-                logger.exception(
-                    "cluster %s could not be marked failed", cluster_id)
-            raise
-
+        cluster_name = name or (f"workspace-{cluster_id}" if node_count == 1
+                                else f"cluster-{cluster_id}")
+        mesh_state = "pending" if mesh_mode else None
+        mesh_port = self._mesh_port(mesh_mode)
+        nodes, plans = [], []
+        for rank in range(node_count):
+            launch_id = uuid.uuid4().hex[:12]
+            hostname = cluster_hostname(cluster_id, rank)
+            nodes.append({
+                "launch": self._launch_row(admission, launch_id),
+                "role": "head" if rank == 0 else "worker",
+                "node_index": rank,
+                "hostname": hostname,
+                "mesh_state": mesh_state,
+            })
+            # Built BEFORE the transaction, so the only thing left after
+            # the rows exist is starting the tasks, which cannot fail. The
+            # machine is created under the node's hostname: unique per
+            # node, which is also what lets the reconcile sweep bind a
+            # create whose answer was lost to the right node.
+            plan = self._plan_for(admission, launch_id, hostname)
+            plan.mesh_mode, plan.mesh_port = mesh_mode, mesh_port
+            plans.append(plan)
+        self.db.create_cluster_with_nodes(
+            cluster={
+                "id": cluster_id, "name": cluster_name,
+                "gpu_type": admission.instance_type,
+                "region": admission.region,
+                "filesystem": admission.filesystem,
+                "node_count": node_count,
+                "head_instance_id": nodes[0]["launch"]["launch_id"],
+                "provider": admission.provider,
+                "created_by": admission.created_by,
+                "connection_mode": admission.connection_mode,
+                "mesh_mode": mesh_mode, "mesh_state": mesh_state,
+                "mesh_port": mesh_port,
+            },
+            nodes=nodes)
+        for plan in plans:
+            self._launch_tasks[plan.launch_id] = asyncio.create_task(
+                self._run_launch(plan))
+        self._note_capacity_warnings(
+            admission.capacity_warnings, admission.created_by,
+            f"cluster {cluster_id}")
         self.db.record_audit(
-            created_by or "backend", "cluster_launch",
-            f"Launched single-node GPU workspace {cluster_id} "
-            f"({instance_type} in {region})")
+            admission.created_by or "backend", "cluster_launch",
+            f"Launched {node_count}-node cluster {cluster_id} "
+            f"({node_count}x {admission.instance_type} in "
+            f"{admission.region} on {admission.provider}"
+            + (f", mesh {mesh_mode}" if mesh_mode else "") + ")")
         cluster = self.db.get_cluster(cluster_id) or {}
-        if capacity_warnings and cluster:
-            cluster["cross_provider_warning"] = "; ".join(capacity_warnings)
+        if admission.capacity_warnings and cluster:
+            cluster["cross_provider_warning"] = "; ".join(
+                admission.capacity_warnings)
         return cluster
 
-    async def terminate_cluster(self, cluster_id: str, *, force: bool = False) -> dict:
-        """Safely terminate every instance persisted in a GPU workspace."""
+    def _cluster_owner(self, cluster: dict) -> str:
+        """Who launched a cluster: its own column, or (a cluster from
+        before Phase 118) the launch rows of its nodes, when they agree.
+        "" when nobody is recorded, which the ownership guard reads as
+        unattributed, exactly as terminate() does."""
+        if cluster.get("created_by"):
+            return cluster["created_by"]
+        owners = {(self.db.get_launch(n["instance_id"]) or {}).get(
+                      "created_by") or "" for n in cluster.get("nodes", [])}
+        owners.discard("")
+        return owners.pop() if len(owners) == 1 else ""
+
+    async def terminate_cluster(self, cluster_id: str, *,
+                                force: bool = False,
+                                caller: str | None = None,
+                                confirm_owner: str = "",
+                                reason: str = "",
+                                withdraw_if_all_blocked: bool = False) -> dict:
+        """Take a whole cluster down, saving before destroying, node by
+        node and all nodes at once.
+
+        Every node goes through terminate(force=force): with force=False
+        its scratch is rescued first and a node whose files cannot be
+        saved is left running and reported as blocked, with those files.
+        The other nodes still go down. The cluster is terminated only when
+        every node is, so a blocked node is never lost track of: run this
+        again after saving its files (or with force=true) and the nodes
+        already gone are reported as such and not touched again.
+
+        `caller` opts into the ownership guard, like terminate(): the
+        cluster's owner is checked ONCE, before any node is touched, so a
+        refusal cancels nothing. The idle sweep passes no caller.
+
+        A node whose create call is in flight has its launch task
+        cancelled. If its create had not been sent, the launch is closed
+        as terminated. If it had, whether a machine was started is
+        unknown, so it is recorded as an unconfirmed create (Phase 117):
+        the reconcile sweep looks for a machine under the node's name and
+        binds it to the launch if one appears, and the cluster stays open
+        until that is settled.
+
+        `withdraw_if_all_blocked` is for the backend's own idle and
+        ceiling teardowns. When every node was left running to protect its
+        files (all blocked: this call destroyed nothing) and this call is
+        the one that asked for the teardown, the request is taken back, as
+        a single box's blocked idle termination leaves nothing behind but
+        its audit row and notification. Otherwise a one-node workspace
+        would say "teardown requested and not finished; run the teardown
+        again" for good while its user works on it, inviting an agent to
+        finish a teardown nobody wants (review round seven). The sweep
+        retries on its own backoff once the box is idle again. A teardown
+        a person or agent asked for is never withdrawn.
+
+        Returns {cluster_id, terminated, status, reports}: one report per
+        node with its rank, launch id, instance id (None before its create
+        answered) and an outcome: terminated | already_terminated |
+        not_running | blocked | refused | create_unconfirmed | error.
+        `terminated` and `error` keep the keys clients read before.
+        """
         cluster = self.db.get_cluster(cluster_id)
         if not cluster:
             raise LaunchRejected(404, f"GPU workspace {cluster_id} not found")
-
-        reports = []
-        for node in cluster.get("nodes", []):
-            inst_id = node.get("instance_id")
-            if not inst_id:
-                continue
-            launch = self.db.get_launch(inst_id)
-            if launch and not launch.get("lambda_instance_id"):
-                # The node was admitted but its detached launch task may
-                # still be running (retrying for capacity). Cancel it FIRST,
-                # or it would go on to create a real billed instance whose
-                # row already says terminated.
-                task = self._launch_tasks.get(inst_id)
-                if task is not None:
-                    task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
-                    # The task may have won the race and created the
-                    # instance just before the cancel landed; re-read so a
-                    # real instance goes down the real terminate path below.
-                    launch = self.db.get_launch(inst_id)
-            if launch and not launch.get("lambda_instance_id"):
-                self.db.update_launch(inst_id, status="terminated", terminated_at=utcnow())
-                reports.append({"instance_id": inst_id, "terminated": True})
-            else:
-                target_id = (launch.get("lambda_instance_id") if launch else None) or inst_id
-                try:
-                    res = await self.terminate(target_id, force=force)
-                    reports.append(res)
-                except TerminationBlocked as e:
-                    reports.append({"error": str(e), "instance_id": target_id})
-                except Exception as e:
-                    reports.append({"error": str(e), "instance_id": target_id})
-
-        blocked = any("error" in r for r in reports)
-        if not blocked:
-            self.db.update_cluster_status(cluster_id, "terminated")
+        actor = caller or "backend"
+        if caller is not None:
+            owner = self._cluster_owner(cluster)
+            if owner and owner != caller and confirm_owner != owner:
+                self.db.record_audit(
+                    caller, "terminate_refused",
+                    f"cluster {cluster_id}: launched by {owner}, not "
+                    f"{caller}; refused (pass confirm_owner to override)")
+                raise TerminationRefused(cluster_id, owner, None, caller,
+                                         kind="Cluster")
+        asked_before = cluster.get("teardown_requested_at")
+        self.db.request_cluster_teardown(cluster_id, actor)
+        # The mesh stage stops first and forgets the cluster's keys; it
+        # never runs again for a cluster whose teardown was asked for.
+        await self._stop_mesh(cluster_id)
+        nodes = cluster.get("nodes", [])
+        reports = list(await asyncio.gather(*(
+            self._terminate_cluster_node(
+                cluster_id, node, force=force, caller=caller,
+                confirm_owner=confirm_owner, reason=reason)
+            for node in nodes)))
+        if (withdraw_if_all_blocked and not asked_before and reports
+                and all(r["outcome"] == "blocked" for r in reports)):
+            stamp = (self.db.get_cluster(cluster_id) or {}).get(
+                "teardown_requested_at")
+            if stamp and self.db.withdraw_cluster_teardown(cluster_id, stamp):
+                self.db.record_audit(
+                    actor, "terminate_cluster_withdrawn",
+                    f"cluster {cluster_id}: every node was left running to "
+                    f"protect its files and nothing was destroyed, so this "
+                    f"teardown request is withdrawn ({reason or 'no reason'})")
+        status = self.sweep_cluster_now(cluster_id)
+        done = status == "terminated"
+        if done:
             self.db.record_audit(
-                "backend", "terminate_cluster",
-                f"GPU workspace {cluster_id} terminated")
+                actor, "terminate_cluster",
+                f"cluster {cluster_id}: all {len(nodes)} node(s) terminated")
+        else:
+            left = [f"n{r['node_rank']} {r['outcome']}" for r in reports
+                    if r["outcome"] not in CLUSTER_NODE_GONE_OUTCOMES]
+            self.db.record_audit(
+                actor, "terminate_cluster_incomplete",
+                f"cluster {cluster_id}: not every node is down ("
+                + ", ".join(left) + "); the cluster stays open and its "
+                "remaining nodes stay tracked")
+        return {"cluster_id": cluster_id, "terminated": done,
+                "status": status, "reports": reports}
 
-        return {"cluster_id": cluster_id, "terminated": not blocked, "reports": reports}
+    async def _terminate_cluster_node(self, cluster_id: str, node: dict, *,
+                                      force: bool, caller: str | None,
+                                      confirm_owner: str,
+                                      reason: str) -> dict:
+        """Take one node down; never raises (the report says what
+        happened). See terminate_cluster for the outcomes."""
+        launch_id = node.get("instance_id")
+        rank = node.get("node_index")
+        report: dict = {"node_rank": rank, "role": node.get("role"),
+                        "launch_id": launch_id,
+                        "hostname": node.get("hostname")}
+
+        def done(outcome: str, terminated: bool, instance_id=None,
+                 **extra) -> dict:
+            return {**report, "instance_id": instance_id,
+                    "outcome": outcome, "terminated": terminated, **extra}
+
+        launch: dict | None = None
+        try:
+            launch = self.db.get_launch(launch_id) if launch_id else None
+            if launch is None:
+                return done("error", False,
+                            error="no launch row is recorded for this node, "
+                                  "so Manifold cannot tell which machine it "
+                                  "is; check the provider's console")
+            if launch["status"] == "terminated":
+                return done("already_terminated", True,
+                            launch.get("lambda_instance_id"))
+            task = self._launch_tasks.get(launch_id)
+            if task is not None and not task.done():
+                # Stop the node's launch pipeline FIRST. Before its create
+                # answered, the task would otherwise go on to create a
+                # billed machine whose row already says terminated; after,
+                # it is only waiting for the box to boot or provision, and
+                # left running it would write 'failed' over the
+                # 'terminated' this teardown is about to record.
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            # The task may have won the race and created the machine just
+            # before the cancel landed: re-read.
+            launch = self.db.get_launch(launch_id) or launch
+            instance_id = launch.get("lambda_instance_id")
+            if not instance_id:
+                return self._close_uncreated_node(launch, done)
+            if launch["status"] == "failed" and (
+                    launch.get("terminated_at") or launch.get("resolved_at")):
+                # Seen to stop, or concluded gone by the reconcile sweep.
+                return done("not_running", True, instance_id,
+                            detail=launch.get("error") or "")
+            node_reason = reason or (f"cluster {cluster_id} teardown "
+                                     f"requested by {caller or 'backend'}")
+            try:
+                res = await self.terminate(
+                    instance_id, force=force, caller=caller,
+                    confirm_owner=confirm_owner, reason=node_reason)
+            except TerminationBlocked as exc:
+                return done("blocked", False, instance_id,
+                            error=str(exc), unpersisted_files=exc.files,
+                            rescue=exc.report)
+            except TerminationRefused as exc:
+                return done("refused", False, instance_id, error=str(exc),
+                            owner=exc.owner)
+            return done("terminated", True, instance_id,
+                        rescue=res.get("rescue"))
+        except Exception as exc:   # noqa: BLE001 - one node's failure is
+            # that node's report, never the end of the others' teardown.
+            logger.exception("cluster %s: terminating node %s failed",
+                             cluster_id, rank)
+            return done("error", False,
+                        (launch or {}).get("lambda_instance_id"),
+                        error=f"{type(exc).__name__}: {exc}")
+
+    def _close_uncreated_node(self, launch: dict, done) -> dict:
+        """A node with no instance id after its launch task was stopped."""
+        launch_id = launch["id"]
+        status = launch["status"]
+        stamp = launch.get("create_unconfirmed_at")
+        if status in CREATE_IN_FLIGHT_STATUSES:
+            if stamp:
+                # The task was cancelled with a create call in flight: the
+                # cloud may have started a machine. Not "terminated" (that
+                # row is never settled, and the machine would be adopted as
+                # launched outside Manifold, keep-alive on): an unconfirmed
+                # create, which the reconcile sweep settles.
+                self._record_unconfirmed_create(
+                    launch_id, launch.get("provider") or "lambda",
+                    launch.get("create_unconfirmed_name") or "",
+                    "The cluster was torn down while this node's create "
+                    "call was in flight", sent_at=stamp)
+                return done(
+                    "create_unconfirmed", False,
+                    error=("its create call was in flight when the teardown "
+                           "cancelled it, so whether a machine was started "
+                           "is unknown; Manifold looks for one named "
+                           f"'{launch.get('create_unconfirmed_name')}' and "
+                           "takes it on as this node's if it appears. Run "
+                           "the teardown again once it is settled."))
+            # Cancelled between attempts: no create was in flight, so
+            # nothing was started and nothing will be.
+            self.db.update_launch(launch_id, status="terminated",
+                                  terminated_at=utcnow())
+            return done("terminated", True,
+                        detail="cancelled before any machine was created")
+        if status == "failed" and stamp and not launch.get("resolved_at"):
+            return done(
+                "create_unconfirmed", False,
+                error=(launch.get("error") or "a create whose outcome is "
+                       "unknown")
+                + " Run the teardown again once the reconcile sweep has "
+                  "settled it.")
+        # Failed with no machine (refused, out of capacity, or an
+        # unconfirmed create the sweep settled as nothing started).
+        return done("not_running", True,
+                    detail=launch.get("error") or "no machine was created")
+
+    def sweep_cluster_now(self, cluster_id: str) -> str | None:
+        """Derive and write a cluster's status from its nodes, right now.
+
+        Synchronous and DB-only: reads the cluster, its nodes and their
+        launch rows, writes what derive_cluster_state concludes, returns
+        the cluster status (None when the cluster is gone). The reconcile
+        sweep calls it on every telemetry tick; terminate_cluster calls it
+        once at the end, so its answer and the cluster row agree.
+        """
+        cluster = self.db.get_cluster(cluster_id)
+        if cluster is None:
+            return None
+        launches = {n["instance_id"]: self.db.get_launch(n["instance_id"])
+                    for n in cluster.get("nodes", [])}
+        state = derive_cluster_state(cluster, launches)
+        for node in cluster.get("nodes", []):
+            want = state["nodes"].get(node["instance_id"])
+            if not want:
+                continue
+            changes = {k: v for k, v in want.items()
+                       if node.get(k) != v}
+            if changes:
+                self.db.update_cluster_node(cluster_id, node["instance_id"],
+                                            **changes)
+        changes = {k: v for k, v in state["cluster"].items()
+                   if cluster.get(k) != v}
+        if changes.get("status") == "terminated":
+            changes["terminated_at"] = utcnow()
+        if changes:
+            self.db.update_cluster(cluster_id, **changes)
+            if "status" in changes:
+                self.db.record_audit(
+                    "backend", "cluster_status",
+                    f"cluster {cluster_id}: {cluster.get('status')} -> "
+                    f"{changes['status']}"
+                    + (f" ({state['cluster'].get('status_detail')})"
+                       if state["cluster"].get("status_detail") else ""))
+        return state["cluster"]["status"]
+
+    async def sweep_cluster(self, cluster_id: str) -> None:
+        """One sweep per cluster at a time: the status, then the mesh.
+
+        Serialized like sweep_provisioning: a second caller for the same
+        cluster skips rather than queues, because whatever the first one
+        decides is written to the rows and the next tick asks again.
+
+        After the status, the mesh stage (Phase 118, stage 2a): once every
+        node of a multi-node cluster is up and connected, its mesh_state
+        goes to 'configuring' HERE, synchronously, before anything is
+        awaited, and the bring-up and check run as their own task (one per
+        cluster) so a slow node never holds up the telemetry tick. Last,
+        a staged WireGuard config whose removal could not be confirmed
+        (the link dropped) is removed now that the node answers again.
+        """
+        if cluster_id in self._cluster_sweeps:
+            return
+        self._cluster_sweeps.add(cluster_id)
+        try:
+            self.sweep_cluster_now(cluster_id)
+            self._mesh_tick(cluster_id)
+            await self._clean_staged(cluster_id)
+        finally:
+            self._cluster_sweeps.discard(cluster_id)
+
+    # -- the mesh stage (Phase 118, stage 2a) ------------------------------------
+    #
+    # What it does, per cluster of more than one node, once every node's
+    # launch is active and its managed connection is up:
+    #
+    # wireguard  read each node's routes; take a /24 that no other cluster
+    #            holds and that meets nothing on any node; make the keys IN
+    #            MEMORY; render each node's config; on each node: fill the
+    #            host firewall's member set, deliver the config (0600 O_EXCL
+    #            under /tmp, `sudo install` root-only into /etc/wireguard,
+    #            staged copy removed in a finally a cancel cannot skip), and
+    #            start wg-quick@wg-manifold through systemd.
+    # tailscale  read each node's `tailscale ip -4` (never an assumed DNS
+    #            name), refuse anything outside 100.64.0.0/10, fill the
+    #            member set with those addresses.
+    #
+    # Then the check: every ordered pair proven over the mesh, each node's
+    # firewall read back and judged, its listeners and fabric read, its
+    # NCCL interface recorded. Ready only when all of that holds. Until
+    # then 'configuring' with the latest reasons; after
+    # clusters.mesh_timeout_seconds, 'degraded'. A degraded mesh keeps
+    # being checked (an owner who opens the UDP port later gets 'ready').
+    # The mesh stage never terminates anything.
+
+    def mesh_task(self, cluster_id: str) -> asyncio.Task | None:
+        """The mesh check running (or last run) for a cluster, if any."""
+        return self._mesh_tasks.get(cluster_id)
+
+    @staticmethod
+    def _mesh_applies(cluster: dict | None) -> bool:
+        return bool(cluster and cluster.get("mesh_mode")
+                    and (cluster.get("node_count") or 0) > 1
+                    and not cluster.get("teardown_requested_at")
+                    and cluster.get("status") not in ("terminated", "failed"))
+
+    def _mesh_timed_out(self, cluster: dict) -> bool:
+        started = cluster.get("mesh_started_at")
+        if not started:
+            return False
+        elapsed = _interval_seconds(started, utcnow())
+        return (elapsed is not None
+                and elapsed >= self.settings.clusters.mesh_timeout_seconds)
+
+    def _mesh_members(self, cluster: dict) -> list[dict]:
+        """Each node, rank order, with what the mesh stage needs: its
+        launch, cloud instance id, public address and live connection."""
+        out = []
+        for node in sorted(cluster.get("nodes", []),
+                           key=lambda n: n.get("node_index") or 0):
+            iid = node.get("lambda_instance_id")
+            out.append({
+                "rank": node.get("node_index"),
+                "launch_id": node.get("instance_id"),
+                "instance_id": iid,
+                "public_ip": node.get("ip"),
+                "launch_status": node.get("launch_status"),
+                "conn": self.connections.get(iid) if iid else None,
+            })
+        return out
+
+    @staticmethod
+    def _connected(conn) -> bool:
+        return conn is not None and \
+            getattr(conn, "state", None) == ConnectionState.CONNECTED
+
+    def _mesh_tick(self, cluster_id: str) -> None:
+        """Decide, without awaiting, whether a mesh check starts now."""
+        cluster = self.db.get_cluster(cluster_id)
+        if not self._mesh_applies(cluster):
+            if cluster is not None and (
+                    cluster.get("teardown_requested_at")
+                    or cluster.get("status") in ("terminated", "failed")):
+                self._mesh_runtime.pop(cluster_id, None)
+            return
+        state = cluster.get("mesh_state")
+        if state == "ready":
+            return
+        task = self._mesh_tasks.get(cluster_id)
+        if task is not None and not task.done():
+            return
+        members = self._mesh_members(cluster)
+        if not members or any(m["launch_status"] != "active"
+                              for m in members):
+            # Still booting or provisioning, or a node failed: the status
+            # derivation already says which and why.
+            return
+        unconnected = [m["rank"] for m in members
+                       if not self._connected(m["conn"])]
+        if state in (None, "pending"):
+            if unconnected:
+                return
+            self.db.update_cluster(cluster_id, mesh_state="configuring",
+                                   mesh_started_at=utcnow(), mesh_error=None)
+            for m in members:
+                self.db.update_cluster_node(cluster_id, m["launch_id"],
+                                            mesh_state="configuring",
+                                            mesh_error=None)
+            self.db.record_audit(
+                "backend", "cluster_mesh",
+                f"cluster {cluster_id}: every node is up; bringing up the "
+                f"{cluster['mesh_mode']} mesh")
+            self.sweep_cluster_now(cluster_id)
+        elif unconnected:
+            if state == "configuring" and self._mesh_timed_out(cluster):
+                self._set_mesh_state(
+                    cluster, "degraded",
+                    "the mesh could not be checked: "
+                    + ", ".join(f"rank {r}" for r in unconnected)
+                    + " not connected over SSH")
+            return
+        runtime = self._mesh_runtime.get(cluster_id)
+        if runtime is not None and \
+                asyncio.get_running_loop().time() < runtime.next_attempt:
+            return
+        self._mesh_tasks[cluster_id] = asyncio.create_task(
+            self._run_mesh(cluster_id))
+
+    def _set_mesh_state(self, cluster: dict, state: str,
+                        error: str | None) -> None:
+        cluster_id = cluster["id"]
+        prev = cluster.get("mesh_state")
+        self.db.update_cluster(cluster_id, mesh_state=state, mesh_error=error)
+        for node in cluster.get("nodes", []):
+            if node.get("mesh_state") != "ready":
+                self.db.update_cluster_node(cluster_id, node["instance_id"],
+                                            mesh_state=state)
+        if prev != state:
+            self.db.record_audit(
+                "backend", "cluster_mesh",
+                f"cluster {cluster_id}: mesh {prev or 'pending'} -> {state}"
+                + (f" ({error[:300]})" if error else ""))
+        self.sweep_cluster_now(cluster_id)
+
+    async def _stop_mesh(self, cluster_id: str) -> None:
+        """Stop a cluster's mesh check (a teardown) and forget its keys.
+        The check's staged-file cleanup still runs: it is shielded."""
+        task = self._mesh_tasks.pop(cluster_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self._mesh_runtime.pop(cluster_id, None)
+
+    def _staged_set(self, instance_id: str | None) -> set[str]:
+        return self._mesh_staged.setdefault(instance_id or "", set())
+
+    async def _clean_staged(self, cluster_id: str) -> None:
+        """Remove staged configs a dropped link left behind, now that the
+        node answers (never while a check for the cluster is running: that
+        check owns its staged file)."""
+        task = self._mesh_tasks.get(cluster_id)
+        if task is not None and not task.done():
+            return
+        cluster = self.db.get_cluster(cluster_id)
+        for m in self._mesh_members(cluster or {}):
+            pending = self._mesh_staged.get(m["instance_id"] or "")
+            if not pending or not self._connected(m["conn"]):
+                continue
+            for path in sorted(pending):
+                await mesh_stage.remove_staged(m["conn"], path, pending)
+
+    async def _run_mesh(self, cluster_id: str) -> None:
+        """One bring-up-and-check pass for a cluster (its own task)."""
+        loop = asyncio.get_running_loop()
+        retry = self.settings.clusters.mesh_retry_seconds
+        runtime = self._mesh_runtime.setdefault(cluster_id, _MeshRuntime())
+        runtime.next_attempt = loop.time() + retry
+        outcome: _MeshOutcome | None = None
+        try:
+            cluster = self.db.get_cluster(cluster_id)
+            if not self._mesh_applies(cluster):
+                return
+            members = self._mesh_members(cluster)
+            if cluster["mesh_mode"] == "wireguard":
+                outcome = await self._mesh_wireguard(cluster, members,
+                                                     runtime)
+            else:
+                outcome = await self._mesh_tailscale(cluster, members,
+                                                     runtime)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:   # noqa: BLE001 - recorded, never fatal
+            # The type only: nothing in this stage puts a key in an
+            # exception, and nothing here quotes one either.
+            logger.exception("mesh stage failed for cluster %s", cluster_id)
+            outcome = _MeshOutcome(False, [
+                f"the mesh stage hit an internal error "
+                f"({type(exc).__name__}); it will try again"])
+        finally:
+            # The interval counts from the end of this pass.
+            runtime.next_attempt = loop.time() + retry
+        if outcome is not None:
+            self._record_mesh(cluster_id, outcome)
+
+    @staticmethod
+    def _unchecked_nodes(members: list[dict], reasons_by_rank: dict,
+                         mesh_ips: dict | None = None) -> dict[int, dict]:
+        """Node entries for a pass that stopped before the check."""
+        out = {}
+        for m in members:
+            rank = m["rank"]
+            out[rank] = {
+                "rank": rank, "ok": False,
+                "mesh_ip": (mesh_ips or {}).get(rank),
+                "reasons": reasons_by_rank.get(rank) or [
+                    "not checked: the mesh is not up on every node yet"],
+                "nccl_interface": None, "nccl_socket_ifname": None,
+                "gloo_socket_ifname": None, "rdma_state": None,
+                "nccl_would_use_rdma": None, "fabric": None,
+                "firewall": None, "listeners": None,
+            }
+        return out
+
+    def _choose_mesh_cidr(self, cluster: dict,
+                          reads: dict[int, tuple]) -> tuple[str | None,
+                                                            list[str]]:
+        """A /24 no other live cluster holds and nothing on any node uses.
+
+        The cluster's recorded block is kept when it is still clear (a
+        re-run after a restart), so nodes are rewritten in place. Each
+        candidate is checked against every node's own `ip -j route` and
+        `ip -j addr`; whatever meets it is avoided and the next one tried.
+        A node whose routes cannot be read stops the choice: an unread
+        route might be exactly the one the mesh would hijack.
+        """
+        supernet = self.settings.clusters.wireguard_supernet
+        in_use = self.db.mesh_cidrs_in_use(exclude_cluster_id=cluster["id"])
+        avoid: list[str] = []
+        found_on: list[str] = []
+        preferred = cluster.get("mesh_cidr")
+        if preferred:
+            try:
+                block = cluster_mesh.validate_mesh_cidr(preferred,
+                                                        supernet=supernet)
+                if any(block.overlaps(ipaddress.ip_network(u, strict=False))
+                       for u in in_use):
+                    preferred = None
+            except (cluster_mesh.MeshError, ValueError):
+                preferred = None
+        for _ in range(512):
+            if preferred:
+                candidate, preferred = preferred, None
+            else:
+                try:
+                    candidate = cluster_mesh.allocate_mesh_cidr(
+                        in_use, supernet=supernet, avoid=avoid)
+                except cluster_mesh.MeshError as exc:
+                    detail = (f" ({'; '.join(found_on[:6])})"
+                              if found_on else "")
+                    return None, [f"no mesh range could be allocated: "
+                                  f"{exc}{detail}"]
+            overlaps: list[str] = []
+            for rank in sorted(reads):
+                routes, addrs = reads[rank]
+                report = cluster_mesh.check_mesh_overlap(
+                    candidate, ip_route_json=routes, ip_addr_json=addrs)
+                if report.state == "unknown":
+                    return None, [f"rank {rank}: {report.reason}"]
+                for item in report.overlaps:
+                    overlaps.append(item.network)
+                    found_on.append(
+                        f"rank {rank} already uses {item.network}"
+                        + (f" on {item.device}" if item.device else ""))
+            if not overlaps:
+                return candidate, []
+            avoid.extend(overlaps + [candidate])
+        return None, ["no mesh range could be allocated: every candidate "
+                      "met a network already on a node"]
+
+    async def _configure_wireguard(self, cluster: dict, members: list[dict],
+                                   runtime: _MeshRuntime,
+                                   port: int) -> dict[int, list[str]]:
+        """Bring the WireGuard mesh up on every node. Returns reasons by
+        rank (-1 for the cluster as a whole); empty when every node is
+        configured."""
+        cluster_id = cluster["id"]
+        reasons: dict[int, list[str]] = {}
+        endpoints: dict[int, str] = {}
+        for m in members:
+            try:
+                ip = ipaddress.ip_address(m["public_ip"] or "")
+            except ValueError:
+                reasons.setdefault(m["rank"], []).append(
+                    f"rank {m['rank']}: no public address is recorded for "
+                    f"this node, so its peers have nothing to dial")
+                continue
+            endpoints[m["rank"]] = str(ip)
+        if reasons:
+            return reasons
+        reads = dict(zip(
+            [m["rank"] for m in members],
+            await asyncio.gather(*(mesh_stage.read_routes(m["conn"])
+                                   for m in members))))
+        cidr, why = self._choose_mesh_cidr(cluster, reads)
+        if cidr is None:
+            return {-1: why}
+        if cidr != cluster.get("mesh_cidr"):
+            self.db.update_cluster(cluster_id, mesh_cidr=cidr)
+        if runtime.mesh_cidr != cidr:
+            runtime.configured_ranks = set()
+        runtime.mesh_cidr = cidr
+        ranks = [m["rank"] for m in members]
+        if runtime.keys is None or list(runtime.keys.ranks) != sorted(ranks):
+            runtime.keys = cluster_mesh.ClusterMeshKeys.generate(ranks)
+            runtime.configured_ranks = set()
+        mesh_ips = {r: cluster_mesh.mesh_address(cidr, r) for r in ranks}
+        try:
+            configs = cluster_mesh.render_cluster_configs(
+                [cluster_mesh.MeshMember(
+                    rank=r, mesh_ip=mesh_ips[r],
+                    public_key=runtime.keys.public_key(r),
+                    endpoint_host=endpoints[r], listen_port=port)
+                 for r in ranks],
+                runtime.keys, mesh_cidr=cidr)
+        except cluster_mesh.MeshError as exc:
+            # cluster_mesh never quotes a key in an error.
+            return {-1: [f"the WireGuard configs could not be rendered: "
+                         f"{exc}"]}
+        results = await asyncio.gather(*(
+            mesh_stage.configure_wireguard_node(
+                m["conn"],
+                staged=mesh_stage.staged_path(cluster_id, m["rank"]),
+                config=configs[m["rank"]],
+                member_ips=list(mesh_ips.values()),
+                pending=self._staged_set(m["instance_id"]))
+            for m in members))
+        del configs
+        for m, why in zip(members, results):
+            if why:
+                reasons.setdefault(m["rank"], []).append(
+                    f"rank {m['rank']}: {why}")
+            else:
+                runtime.configured_ranks.add(m["rank"])
+        runtime.configured = not reasons
+        if runtime.configured:
+            self.db.record_audit(
+                "backend", "cluster_mesh",
+                f"cluster {cluster_id}: WireGuard configured on "
+                f"{len(members)} node(s) (range {cidr}, UDP {port}); keys "
+                f"made by the backend and held in memory only")
+        return reasons
+
+    async def _mesh_wireguard(self, cluster: dict, members: list[dict],
+                              runtime: _MeshRuntime) -> _MeshOutcome:
+        port = cluster.get("mesh_port") or \
+            self.settings.clusters.wireguard_port
+        await asyncio.gather(*(mesh_stage.remove_stale_staged(m["conn"])
+                               for m in members))
+        if not runtime.configured:
+            reasons = await self._configure_wireguard(cluster, members,
+                                                      runtime, port)
+            if reasons:
+                flat = [r for rank in sorted(reasons) for r in reasons[rank]]
+                mesh_ips = ({r: cluster_mesh.mesh_address(runtime.mesh_cidr,
+                                                          r)
+                             for r in runtime.configured_ranks}
+                            if runtime.mesh_cidr else {})
+                return _MeshOutcome(False, flat, nodes=self._unchecked_nodes(
+                    members, reasons, mesh_ips))
+        ranks = [m["rank"] for m in members]
+        mesh_ips = {r: cluster_mesh.mesh_address(runtime.mesh_cidr, r)
+                    for r in ranks}
+        observations = dict(zip(ranks, await asyncio.gather(*(
+            mesh_stage.probe_node(
+                m["conn"], mode="wireguard", rank=m["rank"],
+                peer_ips=mesh_ips, own_mesh_ip=mesh_ips[m["rank"]],
+                mesh_port=port, member_ips=list(mesh_ips.values()))
+            for m in members))))
+        verdict = cluster_mesh.verify_mesh_connectivity(
+            mode="wireguard", expected_mesh_ips=mesh_ips,
+            probes={r: o.probe for r, o in observations.items()},
+            mesh_cidr=runtime.mesh_cidr,
+            public_keys=runtime.keys.public_keys())
+        return self._mesh_outcome(cluster, members, "wireguard", port,
+                                  mesh_ips, observations, verdict)
+
+    async def _mesh_tailscale(self, cluster: dict, members: list[dict],
+                              runtime: _MeshRuntime) -> _MeshOutcome:
+        port = cluster.get("mesh_port") or \
+            cluster_firewall.TAILSCALE_UDP_PORT
+        reports = await asyncio.gather(*(
+            mesh_stage.read_tailnet_ip(m["conn"]) for m in members))
+        reasons: dict[int, list[str]] = {}
+        ips: dict[int, str] = {}
+        for m, report in zip(members, reports):
+            rank = m["rank"]
+            if report.state != "known":
+                reasons.setdefault(rank, []).append(
+                    f"rank {rank}: its tailnet address could not be read "
+                    f"(tailscale ip -4: {report.reason})")
+                continue
+            try:
+                ips[rank] = cluster_mesh.require_mesh_ip(
+                    report.ip, mode="tailscale",
+                    reported_tailnet_ip=report.ip)
+            except cluster_mesh.MeshAddressRefused as exc:
+                reasons.setdefault(rank, []).append(f"rank {rank}: {exc}")
+        if len(set(ips.values())) != len(ips):
+            reasons.setdefault(-1, []).append(
+                "two nodes reported the same tailnet address")
+        if not reasons:
+            fills = await asyncio.gather(*(
+                mesh_stage.fill_member_set(m["conn"], list(ips.values()))
+                for m in members))
+            for m, why in zip(members, fills):
+                if why:
+                    reasons.setdefault(m["rank"], []).append(
+                        f"rank {m['rank']}: {why}")
+        if reasons:
+            flat = [r for rank in sorted(reasons) for r in reasons[rank]]
+            return _MeshOutcome(False, flat, nodes=self._unchecked_nodes(
+                members, reasons, ips))
+        runtime.configured = True
+        observations = dict(zip(
+            [m["rank"] for m in members], await asyncio.gather(*(
+                mesh_stage.probe_node(
+                    m["conn"], mode="tailscale", rank=m["rank"],
+                    peer_ips=ips, own_mesh_ip=ips[m["rank"]],
+                    mesh_port=port, member_ips=list(ips.values()),
+                    tailnet_ip=report)
+                for m, report in zip(members, reports)))))
+        verdict = cluster_mesh.verify_mesh_connectivity(
+            mode="tailscale", expected_mesh_ips=ips,
+            probes={r: o.probe for r, o in observations.items()})
+        return self._mesh_outcome(cluster, members, "tailscale", port, ips,
+                                  observations, verdict)
+
+    _CLOUD_FIREWALL_WHERE = {
+        "lambda": ("Lambda's firewall admits only TCP 22 and ICMP by "
+                   "default: add an inbound rule for UDP {port} from each "
+                   "of these addresses (the Firewall page, or a firewall "
+                   "ruleset)"),
+        "gcp": ("GCP's default network drops inbound UDP from external "
+                "addresses: add a VPC firewall rule admitting UDP {port} "
+                "from these addresses to these instances"),
+    }
+
+    def _mesh_fix(self, mode: str, port: int, direction,
+                  public: dict[int, str | None]) -> str | None:
+        """What would let one direction through, when it is the cloud's
+        firewall that the evidence points at. Manifold never edits it."""
+        src, dst = direction.source_rank, direction.target_rank
+        where = (f"to rank {dst} ({public.get(dst) or 'address unknown'}) "
+                 f"from rank {src} ({public.get(src) or 'address unknown'})")
+        if mode == "wireguard":
+            # Only when the dump SAYS the handshake did not complete
+            # (never, or stale). A recent handshake proves UDP already
+            # crosses the cloud firewall both ways, so an unanswered ping
+            # there has another cause (the host member set, a route), and
+            # an unreadable dump proves nothing either way: neither is
+            # blamed on the cloud firewall.
+            no_tunnel = direction.state in ("unreachable", "unknown") and \
+                any("no recent handshake" in r for r in direction.reasons)
+            if no_tunnel:
+                return (f"allow inbound UDP {port} {where} in the cloud "
+                        f"provider's firewall; Manifold never edits cloud "
+                        f"firewalls")
+        elif direction.state == "relayed":
+            return (f"for a direct path, allow inbound UDP {port} {where} in "
+                    f"the cloud provider's firewall; Manifold never edits "
+                    f"cloud firewalls")
+        return None
+
+    def _mesh_outcome(self, cluster: dict, members: list[dict], mode: str,
+                      port: int, mesh_ips: dict[int, str],
+                      observations: dict, verdict) -> _MeshOutcome:
+        """The verdict, the firewall checks and the listener audits as one
+        result: ready only when all three say so."""
+        public = {m["rank"]: m["public_ip"] for m in members}
+        pairs, fixes = [], []
+        for d in verdict.directions:
+            entry = {"source_rank": d.source_rank,
+                     "target_rank": d.target_rank,
+                     "target_ip": d.target_ip, "state": d.state,
+                     "path": d.path, "reasons": list(d.reasons)}
+            fix = self._mesh_fix(mode, port, d, public)
+            if fix:
+                entry["fix"] = fix
+                fixes.append((d.source_rank, d.target_rank))
+            pairs.append(entry)
+
+        reasons: list[str] = []
+        cloud_firewall = None
+        if fixes:
+            ranks = sorted({r for pair in fixes for r in pair})
+            addresses = [public.get(r) or f"rank {r}: unknown" for r in ranks]
+            provider = cluster.get("provider") or "lambda"
+            where = self._CLOUD_FIREWALL_WHERE.get(
+                provider, "open inbound UDP {port} between these addresses "
+                          "in the provider's firewall").format(port=port)
+            what = ("WireGuard handshakes did not complete" if mode ==
+                    "wireguard" else "the tailnet path is relayed, not direct")
+            instruction = (f"{what} between "
+                           + ", ".join(f"rank {a}<->rank {b}"
+                                       for a, b in fixes[:8])
+                           + f". {where}: {', '.join(addresses)}. Manifold "
+                             f"never edits cloud firewalls; the next check "
+                             f"picks the change up.")
+            cloud_firewall = {"udp_port": port, "provider": provider,
+                              "node_public_ips": {str(r): public.get(r)
+                                                  for r in ranks},
+                              "pairs": [list(p) for p in fixes],
+                              "instruction": instruction}
+            reasons.append(instruction)
+        reasons.extend(verdict.reasons)
+
+        nodes: dict[int, dict] = {}
+        all_firewalls_ok = all_listeners_read = True
+        for nv in verdict.nodes:
+            obs = observations.get(nv.rank)
+            node_reasons = list(nv.reasons)
+            firewall = obs.firewall if obs else None
+            listeners = obs.listeners if obs else None
+            if firewall is None or not firewall.ok:
+                all_firewalls_ok = False
+                for why in (firewall.reasons if firewall
+                            else ("not checked",)):
+                    node_reasons.append(f"rank {nv.rank}: host firewall: "
+                                        f"{why}")
+            if listeners is None or listeners.state != "ok":
+                all_listeners_read = False
+                node_reasons.append(
+                    f"rank {nv.rank}: the listener audit could not be read"
+                    f" ({listeners.reason if listeners else 'not run'})")
+            reasons.extend(r for r in node_reasons if r not in nv.reasons)
+            pair_reasons = [
+                f"rank {d.source_rank} -> rank {d.target_rank}: {d.state}"
+                for d in verdict.directions
+                if d.state != "reachable"
+                and nv.rank in (d.source_rank, d.target_rank)]
+            fabric = obs.probe.fabric if obs else None
+            nodes[nv.rank] = {
+                "rank": nv.rank,
+                "ok": not node_reasons and not pair_reasons,
+                "mesh_ip": mesh_ips.get(nv.rank),
+                "reasons": node_reasons + pair_reasons,
+                # The bare interface name, only when it is up; the env
+                # forms are what a template will set (NCCL's '=' is an
+                # exact match, Gloo takes the plain name).
+                "nccl_interface": nv.gloo_socket_ifname,
+                "nccl_socket_ifname": nv.nccl_socket_ifname,
+                "gloo_socket_ifname": nv.gloo_socket_ifname,
+                "rdma_state": nv.rdma_state,
+                "nccl_would_use_rdma": nv.nccl_would_use_rdma,
+                "fabric": None if fabric is None else {
+                    "mesh_interface": fabric.mesh_interface,
+                    "mesh_interface_state": fabric.mesh_interface_state,
+                    "rdma_state": fabric.rdma_state,
+                    "fabric_ports": [
+                        {"device": p.device, "port": p.port,
+                         "link_layer": p.link_layer}
+                        for p in fabric.fabric_ports],
+                    "nccl_would_use_rdma": fabric.nccl_would_use_rdma,
+                    "notes": list(fabric.notes)},
+                "firewall": firewall.to_dict() if firewall else None,
+                "listeners": cluster_firewall.listener_summary(
+                    listeners, mesh_port=port),
+            }
+        ready = verdict.ready and all_firewalls_ok and all_listeners_read
+        return _MeshOutcome(ready, [] if ready else reasons, nodes=nodes,
+                            pairs=pairs, notes=list(verdict.notes),
+                            cloud_firewall=cloud_firewall)
+
+    @staticmethod
+    def _mesh_summary(reasons: list[str], limit: int = 1500) -> str:
+        text, shown = "", 0
+        for reason in reasons:
+            piece = reason if not text else f"; {reason}"
+            if len(text) + len(piece) > limit:
+                break
+            text += piece
+            shown += 1
+        if shown < len(reasons):
+            text += f" (and {len(reasons) - shown} more: see the mesh report)"
+        return text or "the mesh is not proven"
+
+    def _record_mesh(self, cluster_id: str, outcome: _MeshOutcome) -> None:
+        """Write one check's result: the cluster's mesh state, each node's,
+        and the report GET /clusters/{id}/mesh serves. No key material:
+        nothing in an outcome carries any."""
+        cluster = self.db.get_cluster(cluster_id)
+        if not self._mesh_applies(cluster):
+            return          # torn down while the check ran: say nothing
+        prev = cluster.get("mesh_state")
+        if outcome.ready:
+            state = "ready"
+        elif prev == "degraded" or self._mesh_timed_out(cluster):
+            state = "degraded"
+        else:
+            state = "configuring"
+        now = utcnow()
+        error = None if outcome.ready else self._mesh_summary(outcome.reasons)
+        report = {
+            "checked_at": now, "mode": cluster.get("mesh_mode"),
+            "state": state, "ready": outcome.ready,
+            "reasons": outcome.reasons,
+            "nodes": {str(rank): entry
+                      for rank, entry in sorted(outcome.nodes.items())},
+            "pairs": outcome.pairs, "notes": outcome.notes,
+            "cloud_firewall": outcome.cloud_firewall,
+        }
+        self.db.update_cluster(cluster_id, mesh_state=state,
+                               mesh_error=error, mesh_checked_at=now,
+                               mesh_report=json.dumps(report))
+        for node in cluster.get("nodes", []):
+            entry = outcome.nodes.get(node.get("node_index"))
+            if entry is None:
+                self.db.update_cluster_node(cluster_id, node["instance_id"],
+                                            mesh_state=state)
+                continue
+            self.db.update_cluster_node(
+                cluster_id, node["instance_id"],
+                mesh_state="ready" if entry["ok"] else state,
+                mesh_error=(None if entry["ok"] else
+                            self._mesh_summary(entry["reasons"], 1000)),
+                mesh_ip=entry["mesh_ip"],
+                nccl_interface=entry["nccl_interface"])
+        if prev != state:
+            self.db.record_audit(
+                "backend", "cluster_mesh",
+                f"cluster {cluster_id}: mesh {prev or 'pending'} -> {state}"
+                + (f" ({error[:300]})" if error else ""))
+        if outcome.ready:
+            # Proven: the keys have done their job and are dropped. A later
+            # re-run (none today) would make new ones, like a restart.
+            self._mesh_runtime.pop(cluster_id, None)
+        self.sweep_cluster_now(cluster_id)
+
+    def cluster_mesh_status(self, cluster_id: str) -> dict | None:
+        """GET /clusters/{id}/mesh: None when the cluster does not exist."""
+        cluster = self.db.get_cluster(cluster_id)
+        if cluster is None:
+            return None
+        return mesh_status_payload(
+            cluster, self.db.get_cluster_mesh_report(cluster_id))
+
+    # -- cluster groups (Phase 118, stage 2b) --------------------------------------
+    #
+    # A cluster group is one distributed run: one task per node of a
+    # multi-node cluster, created together and dispatched together, on the
+    # nodes of a cluster whose mesh is proven. The guards for it live here,
+    # like every guard: which nodes a group may use (cluster_group_plan),
+    # what each member's mesh parameters must be (guard_mesh_task, at
+    # enqueue and again at dispatch), and whether a ready mesh is still
+    # ready when a group is about to start (recheck_mesh).
+
+    def cluster_group_plan(self, cluster_id: str, *,
+                           new_group: bool = True) -> dict:
+        """The nodes a cluster group runs on, or LaunchRejected saying why
+        it cannot run there now.
+
+        Only a cluster whose mesh is proven: more than one node, status
+        active, mesh_state ready, every node's launch active with its
+        machine connected and its mesh address recorded. new_group also
+        refuses a cluster with anything Manifold tracks on one of its nodes
+        (_cluster_occupants): a cluster runs one distributed workload at a
+        time, because two would claim the same GPUs and the same
+        rendezvous ports.
+
+        Returns {cluster, mode, interface, mesh_cidr, mesh_port,
+        head_mesh_ip, members: [{rank, role, launch_id, instance_id,
+        mesh_ip, public_ip}]} in rank order. Pure reads; no I/O."""
+        cluster = self.db.get_cluster(cluster_id)
+        if cluster is None:
+            raise LaunchRejected(404, f"cluster {cluster_id} not found")
+        node_count = cluster.get("node_count") or 0
+        mode = cluster.get("mesh_mode")
+        if nodes_are_separate_machines(cluster):
+            raise LaunchRejected(
+                409, f"cluster {cluster_id} was launched before Phase 118 as "
+                     f"{node_count} separate machines with no mesh between "
+                     f"them, so nothing runs across its nodes: run the job "
+                     f"on one node like any single machine (POST /tasks "
+                     f"with target_instance_id), or launch a new cluster",
+                reason_code="mesh")
+        if node_count < 2 or not mode:
+            raise LaunchRejected(
+                409, f"cluster {cluster_id} has one node and no mesh: run "
+                     f"the job on that node like any single machine (POST "
+                     f"/tasks with target_instance_id)", reason_code="mesh")
+        if cluster.get("teardown_requested_at") or cluster.get("status") \
+                in ("terminated", "failed"):
+            raise LaunchRejected(
+                409, f"cluster {cluster_id} is "
+                     + ("being torn down" if cluster.get("status")
+                        not in ("terminated", "failed")
+                        else cluster["status"]),
+                reason_code="mesh")
+        state = cluster.get("mesh_state") or "pending"
+        if state != "ready" or cluster.get("status") != "active":
+            why = cluster.get("mesh_error") or cluster.get("status_detail")
+            raise LaunchRejected(
+                409, f"cluster {cluster_id}'s mesh is {state} (the cluster "
+                     f"is {cluster.get('status')}): nothing runs across its "
+                     f"nodes until GET /clusters/{cluster_id}/mesh reports "
+                     f"mesh_state ready"
+                     + (f". Last finding: {why[:500]}" if why else ""),
+                reason_code="mesh")
+        nodes = sorted(cluster.get("nodes") or [],
+                       key=lambda n: n.get("node_index") or 0)
+        if len(nodes) != node_count:
+            raise LaunchRejected(
+                409, f"cluster {cluster_id} records {len(nodes)} nodes, not "
+                     f"{node_count}", reason_code="mesh")
+        members, problems = [], []
+        for node in nodes:
+            rank = node.get("node_index")
+            iid = node.get("lambda_instance_id")
+            conn = self.connections.get(iid) if iid else None
+            if node.get("launch_status") != "active" or not iid:
+                problems.append(f"rank {rank}: its launch is "
+                                f"{node.get('launch_status') or 'missing'}")
+            elif not self._connected(conn):
+                problems.append(f"rank {rank} ({iid}) is not connected "
+                                f"over SSH")
+            elif not node.get("mesh_ip"):
+                problems.append(f"rank {rank} has no mesh address recorded")
+            members.append({
+                "rank": rank, "role": "head" if rank == 0 else "worker",
+                "launch_id": node.get("instance_id"), "instance_id": iid,
+                "mesh_ip": node.get("mesh_ip"),
+                "public_ip": node.get("ip")})
+        if problems:
+            raise LaunchRejected(
+                409, f"cluster {cluster_id} cannot run a cluster group now: "
+                     + "; ".join(problems), reason_code="mesh")
+        if new_group:
+            busy = self._cluster_occupants(members)
+            if busy:
+                raise LaunchRejected(
+                    409, f"cluster {cluster_id} already has work on its "
+                         f"nodes ({'; '.join(busy[:4])}): a cluster runs one "
+                         f"distributed workload at a time. End it first "
+                         f"(cancel the task, deregister the endpoint, or "
+                         f"let the detached run finish)",
+                    reason_code="busy")
+        if mode == "wireguard":
+            port = cluster.get("mesh_port") or \
+                self.settings.clusters.wireguard_port
+        else:
+            port = cluster.get("mesh_port") or \
+                cluster_firewall.TAILSCALE_UDP_PORT
+        return {"cluster": cluster, "mode": mode,
+                "interface": cluster_mesh.interface_for_mode(mode),
+                "mesh_cidr": cluster.get("mesh_cidr"), "mesh_port": port,
+                "head_mesh_ip": members[0]["mesh_ip"], "members": members}
+
+    def _cluster_occupants(self, members: list[dict]) -> list[str]:
+        """Everything Manifold tracks on any of these nodes: tasks running
+        on or queued for one, a registered endpoint (a server someone
+        started by hand and adopted), and a detached run that has not
+        settled. Each holds GPUs a cluster group would claim, so any one of
+        them means the cluster is not free (the planner's notion of a busy
+        box, see _existing_options in main.py). GPU memory that telemetry
+        shows held but nothing tracked accounts for is judged by POST
+        /clusters/{id}/serve itself, where the plan is made."""
+        iids = {m["instance_id"] for m in members}
+        launches = {m["launch_id"] for m in members}
+        out = []
+        for task in self.db.running_tasks():
+            if task.get("instance_id") in iids:
+                out.append(f"task {task['id']} ({task['template']}) runs "
+                           f"on {task['instance_id']}")
+        for task in self.db.queued_tasks():
+            if task.get("target_instance_id") in iids or \
+                    task.get("target_launch_id") in launches:
+                out.append(f"task {task['id']} ({task['template']}) is "
+                           f"queued for one of its nodes")
+        for iid in sorted(i for i in iids if i):
+            for row in self.db.list_registered_endpoints(iid):
+                out.append(f"registered endpoint {row['model_id']!r} "
+                           f"(port {row['port']}) on {iid}")
+            for row in self.db.open_detached(iid):
+                out.append(f"detached run {row['handle']} on {iid}")
+        return out
+
+    def guard_mesh_task(self, *, template, parameters: dict,
+                        target_instance_id: str | None,
+                        group: dict | None, stage: str = "enqueue",
+                        created_by: str | None = None,
+                        task_id: str | None = None) -> None:
+        """Refuse a task of a network: mesh template whose mesh parameters
+        are not exactly what this cluster's proven mesh says (Phase 118).
+
+        Checked at enqueue (every path into the queue) and again at
+        dispatch, like guard_remote_code: a mesh can stop being ready in
+        between, and a task can reach the queue by a path that never asked.
+
+        group None (a task on its own): the template runs on ONE machine,
+        bridged, so every cluster fact must hold its single-machine value:
+        rank 0, one node, role head, no mesh address (the template's own
+        one-machine value: empty, or loopback where that is its default,
+        see _one_machine_address) and no mesh interface. Across nodes it
+        runs only as a group.
+
+        group {group_id, cluster_id, rank} (a member): the cluster must be
+        mesh-ready (cluster_group_plan), the target must be that rank's
+        machine, and rank, node count, role and mesh interface must match.
+        Every mesh address parameter must pass
+        cluster_mesh.require_mesh_ip (inside this cluster's WireGuard
+        block at that rank's own address, or the tailnet address that node
+        itself reported, never a public address) AND equal the address the
+        mesh stage recorded for that rank. Raises LaunchRejected (409 for
+        the cluster's state, 422 for a wrong value), audited."""
+        if not getattr(template, "is_mesh", False):
+            if group is not None:
+                raise LaunchRejected(
+                    422, f"{template.name} does not declare network: mesh, "
+                         f"so it cannot run as a cluster group member",
+                    reason_code="mesh")
+            return
+        spec = template.cluster
+
+        def value(fact: str):
+            name = spec.parameter(fact)
+            return name, (parameters.get(name) if name else None)
+
+        problems: list[str] = []
+        if group is None:
+            for fact, single in templates_mod.SINGLE_NODE_VALUES.items():
+                name, v = value(fact)
+                if name and v != single:
+                    problems.append(f"'{name}' is {v!r} (one machine: "
+                                    f"{single!r})")
+            defaults = {p.name: p.default for p in template.parameters}
+            for fact in ("mesh_ip", "head_mesh_ip"):
+                name, v = value(fact)
+                default = defaults.get(name)
+                if name and not _one_machine_address(v, default):
+                    problems.append(f"'{name}' is {v!r} (one machine: "
+                                    f"{_one_machine_hint(default)})")
+            name, v = value("mesh_interface")
+            if name and str(v or "").strip():
+                problems.append(f"'{name}' is {v!r} (one machine: empty)")
+            if problems:
+                self._refuse_mesh_task(
+                    422, f"{template.name} runs across several machines only "
+                         f"as a cluster group (POST /clusters/<id>/serve or "
+                         f"POST /clusters/<id>/jobs), where Manifold fills "
+                         f"these in for each node from the proven mesh. On "
+                         f"one machine leave them at their defaults: "
+                         + "; ".join(problems),
+                    template.name, stage, created_by, task_id)
+            return
+
+        try:
+            plan = self.cluster_group_plan(group["cluster_id"],
+                                           new_group=False)
+        except LaunchRejected as exc:
+            self._refuse_mesh_task(exc.status_code, exc.detail,
+                                   template.name, stage, created_by, task_id)
+        rank = group.get("rank")
+        member = next((m for m in plan["members"] if m["rank"] == rank),
+                      None)
+        if member is None:
+            self._refuse_mesh_task(
+                409, f"cluster {group['cluster_id']} has no rank {rank}",
+                template.name, stage, created_by, task_id)
+        if target_instance_id != member["instance_id"]:
+            self._refuse_mesh_task(
+                409, f"rank {rank} of cluster {group['cluster_id']} runs on "
+                     f"{member['instance_id']}, not {target_instance_id}",
+                template.name, stage, created_by, task_id)
+        expected = {"rank": rank, "node_count": len(plan["members"]),
+                    "role": member["role"],
+                    "mesh_interface": plan["interface"]}
+        for fact, want in expected.items():
+            name, v = value(fact)
+            if name and v != want:
+                problems.append(f"'{name}' is {v!r}, expected {want!r}")
+        mode = plan["mode"]
+        head = plan["members"][0]
+        for fact, owner in (("mesh_ip", member), ("head_mesh_ip", head)):
+            name, v = value(fact)
+            if not name:
+                continue
+            try:
+                checked = cluster_mesh.require_mesh_ip(
+                    v, mode=mode, mesh_cidr=plan["mesh_cidr"],
+                    reported_tailnet_ip=owner["mesh_ip"],
+                    rank=owner["rank"] if mode == "wireguard" else None)
+            except cluster_mesh.MeshAddressRefused as exc:
+                problems.append(f"'{name}' {v!r} is refused: {exc}")
+                continue
+            if checked != owner["mesh_ip"]:
+                problems.append(
+                    f"'{name}' is {checked}, but rank {owner['rank']}'s "
+                    f"mesh address is {owner['mesh_ip']}")
+        if problems:
+            self._refuse_mesh_task(
+                422, f"cluster group member rank {rank} of "
+                     f"{group['cluster_id']}: " + "; ".join(problems),
+                template.name, stage, created_by, task_id)
+
+    def _refuse_mesh_task(self, status: int, detail: str, template_name: str,
+                          stage: str, created_by: str | None,
+                          task_id: str | None):
+        where = template_name + (f" task={task_id}" if task_id else "")
+        self.db.record_audit(created_by or "backend", "mesh_task_refused",
+                             f"{where} ({stage}): {detail[:600]}")
+        raise LaunchRejected(status, detail, reason_code="mesh")
+
+    def mesh_member(self, cluster_id: str, rank: int) -> dict:
+        """What the dispatcher renders a member's container with: this
+        rank's mesh address, the mesh interface and mode. LaunchRejected
+        when the cluster cannot run a group now."""
+        plan = self.cluster_group_plan(cluster_id, new_group=False)
+        member = next((m for m in plan["members"] if m["rank"] == rank),
+                      None)
+        if member is None:
+            raise LaunchRejected(409, f"cluster {cluster_id} has no rank "
+                                      f"{rank}", reason_code="mesh")
+        return {"mesh_ip": member["mesh_ip"], "interface": plan["interface"],
+                "mode": plan["mode"], "instance_id": member["instance_id"]}
+
+    async def recheck_mesh(self, cluster_id: str) -> list[str]:
+        """Re-check a ready mesh before a cluster group starts on it.
+
+        Each node's host firewall is read back and judged, and each node
+        pings every other node's mesh address (mesh_stage.recheck_node).
+        Returns the reasons it is no longer ready; empty means it held.
+        On any reason the mesh is marked degraded, with the reason on the
+        cluster and on each node that gave one: the group stays queued, and
+        the mesh stage, which keeps checking a degraded mesh, brings it
+        back up and proves it again (for WireGuard that means new keys and
+        every node rewritten, which is safe here: no group is running on a
+        cluster that is about to start one). Never terminates anything.
+
+        Raises LaunchRejected, having probed and marked nothing, when the
+        cluster cannot run a group at all right now (cluster_group_plan:
+        being torn down, a node gone or not connected, its mesh not
+        ready). It used to return that refusal as a reason, and the
+        dispatcher's note then said the mesh was re-checked and marked
+        degraded when neither had happened (Phase 118 review, round
+        three)."""
+        plan = self.cluster_group_plan(cluster_id, new_group=False)
+        peer_ips = {m["rank"]: m["mesh_ip"] for m in plan["members"]}
+        results = await asyncio.gather(*(
+            mesh_stage.recheck_node(
+                self.connections.get(m["instance_id"]), mode=plan["mode"],
+                rank=m["rank"], peer_ips=peer_ips,
+                mesh_port=plan["mesh_port"],
+                member_ips=list(peer_ips.values()))
+            for m in plan["members"]))
+        reasons = [r for res in results for r in res.reasons]
+        if not reasons:
+            return []
+        for m, res in zip(plan["members"], results):
+            if res.reasons:
+                self.db.update_cluster_node(
+                    cluster_id, m["launch_id"], mesh_state="degraded",
+                    mesh_error=self._mesh_summary(res.reasons, 1000))
+        self._note_rechecked_firewalls(cluster_id, plan["members"], results)
+        cluster = self.db.get_cluster(cluster_id)
+        if cluster is not None:
+            self._set_mesh_state(
+                cluster, "degraded",
+                "re-checked before a cluster run was started, and it no "
+                "longer holds: " + self._mesh_summary(reasons))
+        return reasons
+
+    def _note_rechecked_firewalls(self, cluster_id: str, members: list[dict],
+                                  results: list) -> None:
+        """Put a failed re-check's own firewall readings into the stored
+        mesh report. GET /clusters/{id}/mesh builds firewall_ok and each
+        node's firewall from that report; left alone, it kept the last
+        full check's readings, so it said firewall_ok true beside a node
+        whose table the re-check had just found gone. Every node's
+        firewall was read in the re-check, so every node's entry is
+        replaced, and the report says when."""
+        report = self.db.get_cluster_mesh_report(cluster_id)
+        if report is None:
+            return
+        nodes = report.setdefault("nodes", {})
+        for member, res in zip(members, results):
+            entry = nodes.setdefault(str(member["rank"]), {})
+            entry["firewall"] = res.firewall.to_dict()
+        report["firewall_rechecked_at"] = utcnow()
+        self.db.update_cluster(cluster_id, mesh_report=json.dumps(report))
+
 
     async def delete_filesystem(self, name: str, *,
                                 confirm_name: str = "") -> dict:
@@ -2318,7 +4168,8 @@ class Orchestrator:
 
     async def sync_ephemeral(self, instance_id: str) -> dict:
         """rsync ephemeral scratch to the persistent filesystem, over the
-        managed connection. Destination: <mount>/ephemeral-backup/.
+        managed connection. Destination: <mount>/ephemeral-backup/, or for
+        a cluster node <mount>/ephemeral-backup/<cluster id>/n<rank>/.
 
         THE MOUNT ASSERTION IS LOAD-BEARING, and it is why this function can
         be trusted at all. `rescue` sets unsaved=[] the moment synced_to is
@@ -2346,7 +4197,19 @@ class Orchestrator:
             raise LaunchRejected(
                 409, f"no filesystem recorded for {instance_id}; cannot sync"
             )
-        dest = f"/lambda/nfs/{filesystem}/ephemeral-backup/"
+        # A cluster node gets a folder of its own (Phase 118): the nodes
+        # share the filesystem, and one shared folder would let a node's
+        # rescue overwrite another's files. A single instance keeps the
+        # path it always had, byte for byte. See backup_destination.
+        node = self.db.cluster_node_for_launch(launch["id"]) if launch \
+            else None
+        try:
+            dest = (backup_destination(filesystem,
+                                       cluster_id=node["cluster_id"],
+                                       node_rank=node["node_index"])
+                    if node else backup_destination(filesystem))
+        except ValueError as exc:
+            raise LaunchRejected(409, f"cannot sync {instance_id}: {exc}")
         # rsync of scratch can legitimately move a lot of data; bound it
         # generously (10 min) rather than at the default command timeout.
         exit_status, stdout, stderr = await conn.run(
@@ -2900,6 +4763,16 @@ class Orchestrator:
         """Close background tasks and connections (instances keep running)."""
         for task in self._launch_tasks.values():
             task.cancel()
+        # Mesh checks first, while the connections are still up: a check
+        # cancelled mid-delivery still removes its staged config (the
+        # removal is shielded). Their in-memory keys go with them.
+        mesh = [t for t in self._mesh_tasks.values() if not t.done()]
+        for task in mesh:
+            task.cancel()
+        if mesh:
+            await asyncio.gather(*mesh, return_exceptions=True)
+        self._mesh_tasks.clear()
+        self._mesh_runtime.clear()
         for conn in list(self.connections.values()):
             await conn.close()
         self.connections.clear()
@@ -2972,10 +4845,14 @@ class Orchestrator:
                 # here is Manifold's own and sent nothing, so it must never
                 # be read as a create whose outcome is unknown.
                 user_data = build_user_data(
-                    # Only a tailscale-mode launch carries the key.
+                    # Only a launch that joins a tailnet carries the key:
+                    # one in tailscale connection mode, or a node of a
+                    # cluster whose mesh is tailscale (Phase 118: the mesh
+                    # is its own axis, whatever the connection mode).
                     tailscale_authkey=(
                         self.settings.tailscale_authkey
-                        if plan.connection_mode == "tailscale" else ""
+                        if plan.connection_mode == "tailscale"
+                        or plan.mesh_mode == "tailscale" else ""
                     ),
                     hostname=create_name,
                     # The account this cloud's images log in as (Phase
@@ -2983,6 +4860,11 @@ class Orchestrator:
                     # unchanged.
                     login_user=(getattr(cloud, "boot_login_user", None)
                                 or DEFAULT_LOGIN_USER),
+                    # Phase 118: the host firewall, first, for a node of
+                    # a multi-node cluster; None everywhere else, which
+                    # leaves the script byte for byte as it was.
+                    cluster_mesh_mode=plan.mesh_mode,
+                    cluster_mesh_port=plan.mesh_port,
                 )
                 # Stamped BEFORE the call, cleared once the call's outcome
                 # is known (review, round three). While it is set on a
@@ -3275,6 +5157,10 @@ class Orchestrator:
                     "error": f"instance entered status '{instance.status}' "
                              f"while booting"
                              + (f": {detail}" if detail else ""),
+                    # It never became active, so no connection was ever
+                    # opened: its SSH never answered Manifold (see the
+                    # column in db.py; the cluster ceiling reads it).
+                    "ssh_unanswered_at": utcnow(),
                 }
                 if instance.status in OBSERVED_STOP_STATUSES:
                     # Same observed stop as above: we watched it reach a
@@ -3290,6 +5176,7 @@ class Orchestrator:
                           f"{policy.boot_timeout_seconds:.0f}s; it may still be "
                           f"running and billing; check the dashboard and terminate "
                           f"it if unwanted.",
+                    ssh_unanswered_at=utcnow(),   # no connection was opened
                 )
                 return None
             await asyncio.sleep(policy.boot_poll_seconds)
@@ -3355,6 +5242,7 @@ class Orchestrator:
                         f"connection within "
                         f"{policy.provisioning_timeout_seconds:.0f}s of "
                         f"becoming reachable",
+                        ssh_never_answered=True,
                     )
                 return
             await asyncio.sleep(policy.boot_poll_seconds)
@@ -3526,7 +5414,8 @@ class Orchestrator:
                 f"absent - the box is up, its setup is not proven")
         self.db.update_launch(launch_id, **fields)
 
-    def _fail_provisioning(self, launch_id: str, detail: str) -> None:
+    def _fail_provisioning(self, launch_id: str, detail: str, *,
+                           ssh_never_answered: bool = False) -> None:
         """Close a launch that never became usable, WITHOUT touching the box.
 
         Same honest copy as the boot timeout: the instance is probably still
@@ -3535,14 +5424,20 @@ class Orchestrator:
         will flip this row back to active so its cost keeps being counted -
         which is exactly why the bootstrap sweep checks the init signal
         itself rather than trusting a row that says active.
+
+        `ssh_never_answered` is passed only by the caller that knows it (the
+        first connection never came up); it records ssh_unanswered_at, the
+        positive evidence the cluster ceiling reads (see db.py).
         """
         launch = self.db.get_launch(launch_id)
         if launch is None or launch["status"] != "booting":
             return
+        extra = {"ssh_unanswered_at": utcnow()} if ssh_never_answered else {}
         self.db.update_launch(
             launch_id, status="failed",
             error=f"{detail}; it may still be running and billing; check the "
                   f"dashboard and terminate it if unwanted.",
+            **extra,
         )
         self.db.record_audit(
             "backend", "provisioning_timeout",
@@ -3873,8 +5768,62 @@ class Orchestrator:
             username=username,
             port=port,
         )
+        conn.on_connect(lambda: self._note_ssh_answered(instance.id))
         conn.start()
         self.connections[instance.id] = conn
+        self._note_cluster_node_ip(instance)
+
+    def _note_ssh_answered(self, instance_id: str) -> None:
+        """Called every time this instance's SSH session comes up. Two
+        facts about its launch row, and nothing invented:
+
+        - a 'booting' row with no connected_at gets it now. This IS the
+          first moment SSH answered on that box (the gate used to stamp it
+          on its next tick, up to one tick later);
+        - a row carrying ssh_unanswered_at ("SSH never answered", written
+          when Manifold closed the launch) has it cleared: it just did.
+
+        It never writes connected_at on a row in any other status. Round
+        six did, and on an active row from before Phase 110 (or one the
+        orphan repair flipped) that put a restart's time into a column
+        that means "the first moment SSH answered" (review round seven).
+
+        Best effort: never stops a connect (the callback runs inside the
+        connection's supervisor)."""
+        try:
+            launch = self.db.find_launch_by_instance(instance_id)
+            if launch is None:
+                return          # adopted boxes have no row
+            fields = {}
+            if launch.get("status") == "booting" and \
+                    not launch.get("connected_at"):
+                fields["connected_at"] = utcnow()
+            if launch.get("ssh_unanswered_at"):
+                fields["ssh_unanswered_at"] = None
+            if fields:
+                self.db.update_launch(launch["id"], **fields)
+        except Exception:   # noqa: BLE001 - see the docstring
+            logger.warning("could not record the SSH answer of %s",
+                           instance_id, exc_info=True)
+
+    def _note_cluster_node_ip(self, instance: InstanceInfo) -> None:
+        """Record a cluster node's address when its connection opens
+        (Phase 118). Every path that connects to a box (the launch, resume
+        after a restart, adoption) comes through _open_connection, and the
+        provider's answer in hand is the only place the address is known:
+        the launch row does not keep it. The cluster sweep copies the
+        head's into clusters.head_ip. Best effort: never stops a connect."""
+        try:
+            ip = getattr(instance, "ip", None)
+            launch = self.db.find_launch_by_instance(instance.id)
+            node = (self.db.cluster_node_for_launch(launch["id"])
+                    if launch and ip else None)
+            if node and node.get("ip") != ip:
+                self.db.update_cluster_node(node["cluster_id"],
+                                            launch["id"], ip=ip)
+        except Exception:   # noqa: BLE001 - see the docstring
+            logger.warning("could not record the address of %s",
+                           getattr(instance, "id", "?"), exc_info=True)
 
     async def adopt_running_instances(self, *, startup: bool = True) -> int:
         """Establish managed connections to instances running on Lambda but

@@ -47,7 +47,9 @@ are money and data loss.
    if a file could *not* be saved. No caller reimplements that dance.
    `force=true` is the single explicit "burn it".
 4. **Nothing on a GPU instance listens on a non-loopback interface except sshd.**
-   All instance communication rides the managed SSH connection.
+   All instance communication rides the managed SSH connection. Amended for
+   the nodes of a multi-node cluster, which also admit the cluster mesh's
+   UDP port behind a host firewall; `CLAUDE.md` has the exact text.
 5. **Secrets stay in `.env`.** Never hardcode, log, or echo them. `config.yaml`
    is for tunables; the two never mix.
 6. **Connection modes differ only in the dial target.** `direct-ssh` and

@@ -235,12 +235,19 @@ def test_vllm_serve_and_sglang_rendered_argv(templates):
     assert got["args"][got["args"].index("--port") + 1] == "8124"
 
 
-def test_ray_cluster_rendered_argv_starts_a_head(templates):
+def test_ray_cluster_rendered_argv_starts_a_head(templates, monkeypatch):
     """With the stray token, role was "manifold" and the script refused
-    every launch as an unsupported worker join."""
+    every launch as an unsupported worker join.
+
+    Phase 118 changed this test on purpose: Ray 2.61 will not start a head
+    without an auth token, so the dispatcher now delivers one through the
+    env-file and the script refuses to start without it. The env-file is
+    simulated here; on one machine Ray now binds loopback only."""
+    monkeypatch.setenv("RAY_AUTH_TOKEN", "t" * 64)
     got = run_rendered(templates["ray-cluster"], {})
     assert got["args"][:3] == ["ray", "start", "--head"]
     assert "--dashboard-host=127.0.0.1" in got["args"]
+    assert "--node-ip-address=127.0.0.1" in got["args"]
 
 
 def test_deepspeed_cluster_rendered_argv_trains(templates):
