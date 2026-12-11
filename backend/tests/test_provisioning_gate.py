@@ -364,6 +364,56 @@ async def test_cloud_init_finished_without_our_marker_promotes_with_a_warning(
     assert len(gate.audits("provisioning_incomplete")) == 1
 
 
+def _on_shadeform(gate: "Gate") -> None:
+    """Make the gate's launch a Shadeform one: Manifold's boot script is
+    run there by Shadeform's own startup service, not by cloud-init."""
+    from app.providers import MockShadeformProvider
+    gate.orch.providers.register("shadeform", MockShadeformProvider())
+    gate.db._execute("UPDATE launches SET provider = 'shadeform' "
+                     "WHERE id = ?", (gate.launch_id,))
+
+
+async def test_where_cloud_init_does_not_run_the_script_only_the_marker_counts(
+        tmp_path, db):
+    """Review, round two. On Shadeform the image's own cloud-init writes
+    boot-finished on its own schedule, which says nothing about Manifold's
+    script (it may still be installing the driver, or may have died at its
+    first line). The fallback above promoted every such box to active on
+    the first tick SSH answered. There, only the marker counts."""
+    box = Box(init_done=False, cloud_init_done=True)
+    gate = await open_gate(tmp_path, db, box)
+    _on_shadeform(gate)
+
+    await gate.sweep()
+    assert gate.launch()["status"] == "booting"
+    assert gate.audits("provisioning_incomplete") == []
+
+    box.init_done = True                     # the script reached its end
+    await gate.sweep()
+    launch = gate.launch()
+    assert launch["status"] == "active"
+    assert launch["error"] is None
+
+
+async def test_where_cloud_init_does_not_run_the_script_a_missing_marker_fails(
+        tmp_path, db):
+    """And a script that never writes the marker (it stopped at a chown
+    for the wrong login user, say) runs into the budget and fails the
+    launch, leaving the box alone: the safe failure the boot script's
+    docstring promises, which the fallback used to turn into "active"."""
+    box = Box(init_done=False, cloud_init_done=True)
+    gate = await open_gate(tmp_path, db, box)
+    _on_shadeform(gate)
+    gate.db.update_launch(gate.launch_id,
+                          connected_at="2020-01-01T00:00:00+00:00")
+
+    await gate.sweep()
+    launch = gate.launch()
+    assert launch["status"] == "failed"
+    assert "did not finish provisioning" in launch["error"]
+    assert gate.client.instances[gate.instance_id].status == "active"
+
+
 async def test_a_terminate_landing_mid_provision_is_not_resurrected(tmp_path,
                                                                     db):
     """The gate asks the box questions over SSH, which takes time, and a user

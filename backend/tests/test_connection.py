@@ -155,11 +155,15 @@ def test_contract_both_managers_are_interchangeable():
         assert isinstance(manager, ConnectionManager)
         host = manager.dial_target(instance)
         assert isinstance(host, str) and host
-        # ConnectionManager's whole public surface is `mode` and
-        # `dial_target` — anything more would be a place for mode-specific
-        # logic to hide.
+        # ConnectionManager's whole public surface is `mode` and the dial
+        # target: WHERE to dial (dial_target) and, since Phase 117, WHO to
+        # log in as on which port there (dial_login). Anything more would
+        # be a place for mode-specific logic to hide.
         public = {n for n in dir(manager) if not n.startswith("_")}
-        assert public == {"mode", "dial_target"}
+        assert public == {"mode", "dial_target", "dial_login"}
+        # A Lambda instance names no user and no port, so both modes fall
+        # back to the configured default: nothing about its dial changed.
+        assert manager.dial_login(instance) == (None, None)
 
 
 def test_direct_ssh_dials_public_ip():

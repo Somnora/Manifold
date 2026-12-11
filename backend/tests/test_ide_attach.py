@@ -44,6 +44,22 @@ def test_write_ssh_config_block(mock_ssh_config):
     assert "HostName 1.2.3.4" not in content2
     assert content2.count("Host manifold-inst-1") == 1
 
+def test_ssh_config_block_uses_the_connections_login(mock_ssh_config):
+    """Phase 117: an IDE logs in the way Manifold does. The default block
+    is what it always was (ubuntu, no Port line); a cloud with its own
+    user and a forwarded port gets both."""
+    write_ssh_config_block("inst-1", "1.2.3.4", "/key", "/known_hosts")
+    content = mock_ssh_config.read_text()
+    assert "    User ubuntu\n    IdentityFile /key" in content
+    assert "Port" not in content
+
+    write_ssh_config_block("inst-1", "1.2.3.4", "/key", "/known_hosts",
+                           ssh_user="shadeform", ssh_port=2222)
+    content = mock_ssh_config.read_text()
+    assert "    User shadeform\n    Port 2222\n    IdentityFile /key" in content
+    assert "User ubuntu" not in content
+
+
 def test_remove_ssh_config_block(mock_ssh_config):
     mock_ssh_config.write_text("Host custom\n  HostName 8.8.8.8\n")
     write_ssh_config_block("inst-1", "1.2.3.4", "/key", "/known_hosts")
@@ -182,3 +198,23 @@ def test_attach_happy_path_writes_config(tmp_path):
     assert f"IdentityFile {expected_key}" in content
     assert "host_keys.json" in content
 
+
+@pytest.mark.parametrize("field,value", [
+    ("ssh_user", "shadeform\n    ProxyCommand sh -c 'touch /tmp/owned'"),
+    ("ssh_user", "two words"),
+    ("host_ip", "203.0.113.9\n    ProxyCommand evil"),
+    ("instance_id", "inst-1\nHost *"),
+])
+def test_a_value_that_would_add_a_directive_writes_nothing(
+        mock_ssh_config, field, value):
+    """Phase 117. The host, the login user and the instance id come from
+    a cloud's answer. A newline or a space in one would add a directive
+    to ~/.ssh/config (ProxyCommand runs a local command on the next ssh),
+    so the block is refused whole and the file is not touched."""
+    mock_ssh_config.write_text("Host custom\n  HostName 8.8.8.8\n")
+    args = {"instance_id": "inst-1", "host_ip": "203.0.113.9",
+            "ssh_key_path": "/key", "host_keys_file_path": "/known_hosts",
+            "ssh_user": "shadeform", field: value}
+    with pytest.raises(ValueError):
+        write_ssh_config_block(**args)
+    assert mock_ssh_config.read_text() == "Host custom\n  HostName 8.8.8.8\n"

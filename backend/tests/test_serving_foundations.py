@@ -666,6 +666,45 @@ secret_env: [HF_TOKEN]
                                 / "gated-download.yaml").read_text()
 
 
+def test_a_shutdown_during_secret_delivery_removes_the_file(tmp_path,
+                                                            monkeypatch):
+    """Phase 117 review, round four. The backend shuts down (uvicorn
+    --reload on a save, the desktop app quitting) while the secret
+    env-file is being DELIVERED: the exclusive create and the write are
+    done, the last SFTP round trip (chmod) is pending. Dispatcher.stop()
+    cancels the dispatch there. The delivery used to sit outside the
+    try/finally that removes the file, guarded by `except Exception`,
+    which does not catch a cancel: no `rm` was sent, and the remote trap
+    never ran because the job's command had not started. The 0600 file
+    holding the token stayed on the box until the box died."""
+    from app import connections
+    real_chmod = connections.MockSFTP.chmod
+
+    async def slow_chmod(self, path, mode):
+        await asyncio.sleep(5.0)      # cut short by the cancel
+        return await real_chmod(self, path, mode)
+
+    monkeypatch.setattr(connections.MockSFTP, "chmod", slow_chmod)
+    with app_client(tmp_path, hf_token=SENTINEL) as client:
+        iid = launch_connected_on(client)
+        task = client.post("/tasks", json={
+            "template": "vllm-serve", "target_instance_id": iid,
+            "parameters": {"model_id": "m", "port": 8100}}).json()["task"]
+        path = secret_env_path(task["id"])
+        ssh = ssh_of(client, iid)
+        deadline = time.monotonic() + 10
+        while path not in ssh.sftp_files and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ssh.sftp_files.get(path) == f"HF_TOKEN={SENTINEL}\n".encode()
+        # Leaving the block runs the lifespan shutdown, and with it
+        # Dispatcher.stop(), while the delivery is still in flight.
+    assert f"rm -f {path}" in ssh.commands
+    assert path not in ssh.sftp_files
+    # The job's command never started, so nothing else could have removed
+    # it: the remote trap lives inside that command.
+    assert not any("manifold-task-" in c for c in ssh.commands)
+
+
 def test_a_malformed_token_fails_the_job_without_echoing_it(tmp_path):
     with app_client(tmp_path, hf_token=SENTINEL + "\nINJECTED=1") as client:
         iid = launch_connected_on(client)

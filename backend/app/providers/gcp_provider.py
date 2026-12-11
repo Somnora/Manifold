@@ -8,6 +8,7 @@ from app.providers.base import (
     CloudInstanceInfo,
     ProviderError,
     ProviderUnavailable,
+    ProviderUnreachable,
 )
 
 logger = logging.getLogger("manifold.providers.gcp")
@@ -219,6 +220,11 @@ class RealGCPProvider(GCPProvider):
     BOOT_DISK_GB = 200
     # GPUs cannot live-migrate; GCE refuses GPU instances without this.
     SCHEDULING = {"on_host_maintenance": "TERMINATE", "automatic_restart": True}
+    # The id every caller holds is the instance NAME (_to_info), and GCE
+    # accepts a name again once its instance is deleted. See
+    # CloudProvider.instance_id_is_name. Not set on MockGCPProvider, whose
+    # ids are random and never come back.
+    instance_id_is_name = True
 
     def __init__(self, project_id: str, default_zone: str,
                  credentials_file: Optional[str] = None,
@@ -235,7 +241,8 @@ class RealGCPProvider(GCPProvider):
     def unconfigured_reason(self) -> Optional[str]:
         """No project id means nothing here can work, and the catalog says
         so by being empty (list_instance_types returns [] rather than
-        guessing). Said in words instead, so a launch that resolves to GCP
+        guessing; with a project id it returns the shelf or raises). Said
+        in words instead, so a launch that resolves to GCP
         before anyone has set it up refuses with the two steps that fix it
         rather than with an empty list of valid instance types."""
         if not self.project_id:
@@ -335,10 +342,22 @@ class RealGCPProvider(GCPProvider):
         except ProviderUnavailable:
             raise
         except Exception as exc:
-            # A catalog that cannot be fetched is EMPTY, not invented; the
-            # log carries the why. Sweeps and the launch form stay alive.
+            # A catalog that could not be READ raises; it is never returned
+            # as an empty one. Phase 87 returned [] here, and once Phase
+            # 117 put clouds side by side that [] read as "Google answered
+            # and offers nothing": provider=all listed GCP as read, with no
+            # targets and no outage named. A configured project always
+            # yields one spec per shelf entry, so [] could only ever have
+            # meant this failure. ProviderUnreachable: the project is set
+            # up, and this call (a Google 5xx, a network error, the
+            # Compute API not yet enabled) gave no answer. Every caller
+            # already turns that into a named 503 or an "unknown".
             logger.warning("GCP catalog unavailable: %s", exc)
-            return []
+            detail = " ".join(str(exc).split())[:300] or "no detail"
+            raise ProviderUnreachable(
+                f"Could not read the Google Cloud catalog "
+                f"({type(exc).__name__}: {detail}). Its GPU types and "
+                f"zones are unknown, not empty.") from exc
         return [shelf_spec(entry, gcp_catalog.zones_for(entry, zones))
                 for entry in gcp_catalog.SHELF]
 

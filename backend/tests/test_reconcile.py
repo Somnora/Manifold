@@ -270,7 +270,18 @@ async def test_rows_of_a_provider_that_did_not_list_are_left_alone(
         settings, db, mock_client):
     """Per-provider scoping. GCP cannot be read at all, so its rows are not
     evidence of anything — while Lambda's rows still reconcile normally."""
-    gcp = RealGCPProvider(project_id="my-proj", default_zone="us-central1-a")
+
+    class _UnreadableGCP(RealGCPProvider):
+        """Without the network. A bare RealGCPProvider reaches Google's live
+        API with the developer's own ADC when it is valid (see the note in
+        test_adopted_connection_is_reaped_when_a_provider_is_unavailable
+        below); the mocks-only rule forbids that."""
+
+        async def list_instances(self, *, fresh: bool = False):
+            from app.providers.base import ProviderUnavailable
+            raise ProviderUnavailable("this provider cannot be read")
+
+    gcp = _UnreadableGCP(project_id="my-proj", default_zone="us-central1-a")
     lambda_row = _seed(db, "i-lambda-gone", "active",
                        launched_at="2026-08-10T20:00:00+00:00")
     gcp_row = _seed(db, "gcp-1", "active", provider="gcp",
@@ -368,6 +379,58 @@ async def test_adopted_connection_survives_a_transient_provider_failure(
     assert instance_id in orch.connections
     assert not any(entry["action"] == "external_termination_detected"
                    for entry in db.list_audit())
+    await orch.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_adopted_connection_survives_an_unreachable_provider(
+        settings, db, mock_client):
+    """Phase 117. ProviderUnreachable is a ProviderUnavailable (so every
+    guard treats it as "nothing was read"), but here it must land on the
+    TRANSIENT side: a provider that is set up and timed out on this call
+    may be running the very instance about to be written off. Read as
+    plain 'unavailable', one Shadeform 503 would reap every adopted
+    connection."""
+    from app.providers.base import ProviderUnavailable, ProviderUnreachable
+    from app.providers.shadeform_provider import MockShadeformProvider
+
+    class _TimedOut(MockShadeformProvider):
+        async def list_instances(self, *, fresh: bool = False):
+            raise ProviderUnreachable("Shadeform did not answer within 30s.")
+
+    assert issubclass(ProviderUnreachable, ProviderUnavailable)
+    instance_id = await _live_instance(mock_client)
+    orch = _orchestrator(settings, db, mock_client,
+                         extra=[("shadeform", _TimedOut())])
+    _adopt(orch, mock_client, instance_id)
+
+    del mock_client.instances[instance_id]
+    await orch.instances_with_state()
+
+    assert instance_id in orch.connections
+    assert orch._listed_providers == {"lambda"}
+    assert orch._unavailable_providers == set()
+    await orch.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shadeform_without_a_key_does_not_block_reaping(
+        settings, db, mock_client):
+    """The always-registered, never-configured case (what every install
+    without a Shadeform key runs): it cannot be read at all, so it owns
+    nothing and must not veto conclusions. No request is made."""
+    from app.providers.shadeform_provider import RealShadeformProvider
+
+    instance_id = await _live_instance(mock_client)
+    orch = _orchestrator(settings, db, mock_client,
+                         extra=[("shadeform", RealShadeformProvider(""))])
+    _adopt(orch, mock_client, instance_id)
+
+    del mock_client.instances[instance_id]
+    await orch.instances_with_state()
+
+    assert instance_id not in orch.connections
+    assert orch._unavailable_providers == {"shadeform"}
     await orch.shutdown()
 
 

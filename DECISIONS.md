@@ -9495,3 +9495,1824 @@ an agent pointed at mock mode can finish a turn.
   auth of its own.
 - **`on_disconnect` fires exactly once per session,** and never when
   there was no session to end.
+
+## 2026-12-10 — Phase 117: the Shadeform provider
+
+Shadeform is an aggregator: one REST API and one API key in front of
+about a dozen GPU clouds, plain SSH-able VMs, billed per second from a
+prepaid wallet. It is registered as ONE provider named `shadeform` beside
+`lambda` and `gcp`, and every launch on it goes through
+`orchestrator.request_launch` like any other.
+
+NOT verified on a real account. The contract was read on 2026-12-10 from
+Shadeform's OpenAPI document, its docs pages, a live fetch of the public
+catalog route and four open-source clients, then checked by a second
+reader. No authenticated call has been made and no instance has been
+launched, so every create, delete and error behaviour below is documented,
+not observed. "To confirm at the first live launch" at the end of this
+entry is the list.
+
+### Names: `cloud:shade_instance_type` and `cloud:region`
+
+**Decided:** a Shadeform machine type is the pair (cloud,
+shade_instance_type), so Manifold's type name is the two joined by a
+colon: `hyperstack:A100_80G`. A region is `hyperstack:montreal-canada-2`.
+At launch the three parts go back to Shadeform as three separate fields,
+spelled exactly as the catalog spelled them, and a region whose cloud is
+not the type's cloud is refused before anything is sent.
+
+**Alternatives:** an underscore, as SkyPilot does (`hyperstack_A100_80G`);
+a slash; a bare region name with the cloud carried only by the type.
+
+**Why:** the same shade_instance_type string repeats across clouds (59 of
+them in today's catalog), so the name has to carry the cloud. An
+underscore is ambiguous because shade types contain underscores. A slash
+would break the first time a type name is put in a URL path. The colon
+occurs in neither half: cloud names are lowercase letters, shade types
+are letters, digits and underscores. A region is qualified too because a
+Shadeform region name means nothing outside its cloud, and a launch row,
+a policy allowlist or an audit line that says `hyperstack:oslo-norway-1`
+needs no second column to be read. A catalog row whose own name contains
+a colon is skipped, so the split can never be wrong.
+
+### Which catalog rows Manifold offers
+
+**Decided:** a row is offered only if it is an NVIDIA GPU virtual machine
+with a CUDA image, on a cloud other than `lambdalabs`. Left out:
+
+- CPU-only rows (21 today). Manifold launches GPUs.
+- `lambdalabs` (23 rows). Manifold already drives Lambda directly, with
+  persistent filesystems and the user's own account. The same hardware
+  through Shadeform is the same capacity pool at the same list price,
+  scratch-only, logged in as a different user and billed to a different
+  wallet. It adds no capacity, only a worse way to launch the same box.
+- Bare-metal rows (7, all 8-GPU). How, or whether, the startup script
+  runs on bare metal is not documented, and those rows advertise the
+  longest boots. Revisit after one has been launched by hand.
+- Non-NVIDIA accelerators (one Intel Gaudi row). The boot script, the GPU
+  probe and the container runtime are all NVIDIA's.
+- Rows with no `*_cuda*_shade_os` image (none today besides the Gaudi
+  row), and rows missing a number the spec needs (price, GPU count, VRAM,
+  vCPUs, RAM). A missing number is never filled in with 0.
+
+Flex VMs are offered: they are VMs.
+
+**Why the rule is in one function (`skip_reason`):** the same function
+answers the catalog and the launch, so a type that is not listed cannot
+be launched by naming it.
+
+### Availability is a capacity reading, re-read just before a launch
+
+**Decided:** `regions_available` holds only regions whose `on_demand`
+entry says `available: true`, and `reports_capacity` is true. Spot entries
+are ignored. A region listed twice counts once, and if its entries
+disagree it counts as not available. Nothing is cached. `launch_instance`
+re-reads the row for its own type immediately before creating, and
+refuses with `ProviderCapacityError`, before anything is sent, when the
+region is no longer available. A region the row does not list at all is
+a plain `ProviderError` naming the regions it is sold in (review fix
+pass below): it is never sold there, so there is nothing to wait for.
+
+**Why:** Shadeform documents the flag as "can be launched in this region
+right now". Two fetches 50 minutes apart showed 26 of 727 on-demand flags
+flipped, so a catalog the user chose from a minute ago is already a
+guess. The live catalog really does repeat a region (hyperstack
+H100_sxm5x8 lists Montreal twice), and a spot-only region must never make
+an on-demand launch look possible.
+
+### What a launch sends, and what it never sends
+
+**Decided:** `POST /instances/create` with `cloud`, `region`,
+`shade_instance_type`, `shade_cloud: true`, `name`, `os`, `ssh_key_id`,
+`tags: ["manifold"]`, and Manifold's existing boot script as
+`launch_configuration` of type `script` (base64).
+
+- `os` is always chosen and always sent: the newest Ubuntu, then the
+  newest CUDA, among the type's `*_cuda*_shade_os` images. Which image is
+  the default when `os` is omitted is not documented, and some clouds
+  also list bare `ubuntu22.04` images whose contents are not documented.
+- `shade_cloud: true` is sent explicitly because its default is not
+  documented.
+- The script is refused with a `ProviderError`, before the create call,
+  if it is over 40000 characters once encoded. What Shadeform does with a
+  longer one is not documented. Today's script is about 31800 characters
+  (32400 with the Tailscale block); a test fails if it outgrows the limit.
+
+Never sent:
+
+- `queue_window`. It lets Shadeform start a billable machine later, on
+  its own, outside Manifold's budget and concurrency guards. Manifold has
+  its own capacity queue.
+- `rental_type`. Omitted means on-demand; spot is never requested.
+- `volume_ids` (see storage below).
+- `auto_delete`. A provider-side deletion would skip the rule that
+  termination saves before it destroys.
+
+### Create is not idempotent, so an unconfirmed create is looked up
+
+**Decided:** if the create call times out, answers 5xx, or answers 200
+without an id or with a body that is not JSON, the adapter lists the
+account's instances. A tagged, non-deleted instance with the exact name
+this create sent is the one just created, and the launch continues with
+it. If there is none, or the listing fails too, the adapter raises
+`ProviderCreateUnconfirmed` carrying that name, and the launch records
+that a machine may exist (review round two, below). None of these is a
+`ProviderCapacityError`. (Until review round three, an instance missing
+from the listing meant "nothing was started. Launch again." A listing
+read a moment after a create the client gave up on proves nothing; see
+round three below.)
+
+Every create sends a name no other create has: the launch's name made to
+fit Shadeform's rule, then a dash and 8 random hex characters (review
+round two). Before that, every deploy of one model sent `serve-<model>`,
+and the lookup could take an older running machine for the new one. The
+launch pipeline gets that name before the create (`create_name`, review
+round three), so the boot script's tailscale hostname is the same name.
+
+**Why:** create has no idempotency key. A blind retry after a timeout can
+start a second billable machine.
+
+### Capacity, money and the 409 nobody has seen
+
+**Decided:** failures are classified by HTTP status alone; no response
+body is ever matched against text.
+
+- 401 and 403: `ProviderUnavailable`, with where to make a new key.
+- 5xx, a timeout, a body that is not what the route returns:
+  `ProviderUnreachable` (below).
+- A 409 at create ("the operation was refused"): the adapter re-reads the
+  catalog row. If the type is now unavailable in that region the refusal
+  is a `ProviderCapacityError`; otherwise it is a plain `ProviderError`
+  quoting Shadeform's `error` and `error_code` and pointing at the
+  billing page. If the re-read fails, it is a plain `ProviderError`.
+
+**Alternatives:** treat every 409 as capacity; match the error text.
+
+**Why:** Shadeform publishes no error codes. Capacity, a low balance and
+an account limit all arrive as the same 409 with free text. Calling all
+of them capacity would make the retry loop spin on an empty wallet, which
+`base.py` forbids. The catalog is the one independent signal: the type
+was available a moment before the create (the pre-flight read), so a
+flag that reads unavailable right after the refusal is evidence of a
+stockout. It can still be wrong (a flag can flip for unrelated reasons
+while the real cause is the balance), and the retry loop is bounded, so
+the cost of a wrong guess is a few retries and a "no capacity" message.
+The refusal's status, text and code are logged at info (they hold no
+secret) so the real codes can be learned. **This mapping must be
+confirmed at the first live launch and then tightened to match the
+code.**
+
+A creation that fails later, asynchronously, shows up as status `error`
+with a free-text `status_details`. That is covered next.
+
+### Status mapping, and the instance that failed to exist
+
+**Decided:** `creating`, `pending_provider`, `pending` are `booting`;
+`active` is `active`; `deleting` is `terminating`; `deleted` is
+`terminated`; `error` is `unhealthy`; anything else is `unknown`.
+
+- `error` means creation failed after Shadeform's own retries, and the
+  record still exists and must be deleted explicitly. Whether it bills is
+  not documented. `unhealthy` is Manifold's word for "exists, counted by
+  the guards, never usable": the boot wait ends at once, the launch
+  fails with Shadeform's own explanation in the error
+  (`CloudInstanceInfo.status_detail`, new), no stop time is written, and
+  the record stays listed until someone terminates it. Manifold does not
+  delete it on its own in this phase.
+- `unknown` counts as running (`is_running`). The spend guards read that
+  property, and "not running" is the one wrong answer that lets a launch
+  through on top of a machine that may be billing.
+- `deleting` rows are in the list Shadeform returns. They are kept as
+  `terminating`, which is not running, not counted and not a card.
+
+**Known gap:** a launch that fails asynchronously with a capacity message
+fails outright. It does not fall through to the next fallback type,
+because the reason is free text. The pre-flight availability read is what
+keeps this rare.
+
+### Terminate says "terminated" only when Shadeform said so
+
+**Decided:** delete is `POST /instances/{id}/delete`. A 200 (its body is
+empty and is not parsed) or a 404 is success. Anything else is not: the
+adapter looks at the instance once more, and unless it is gone or
+`deleting` it raises, with "NOT terminated" in the message. An instance
+that is still `creating` cannot be deleted, so terminate waits up to 45
+seconds for it to move on and then says it is still creating. An instance
+without the `manifold` tag is refused and never sent a delete.
+
+**Why not branch on 409:** the docs say an instance "cannot be deleted
+while it is creating" but give no status code for it. The rule "only 200
+and 404 are success" needs no guess.
+
+### Only Manifold's instances exist
+
+**Decided:** every launch is tagged `manifold`. List, get and terminate
+see only instances with exactly that tag, plus ids this process created
+(tags are not a required field of the instance object). Filtering is done
+here because the list route has no tag filter.
+
+**Why a plain word:** the allowed characters in a tag are not documented.
+`manifold=<id>` was the first idea and nothing says `=` is legal.
+
+The list is read with `limit=100` and an offset until a short page, and
+goes on while `total` promises more. A page that fails fails the whole
+listing; a partial list would let the reconcile sweep write off whatever
+was on the missing page. A 200 with no `instances` field is unreadable,
+not an empty account.
+
+### ProviderUnreachable: a new subclass, for the reconcile sweep
+
+**Decided:** `ProviderUnreachable(ProviderUnavailable)` in `base.py`.
+The Shadeform adapter raises it for a timeout, a 5xx or an undecodable
+body, and raises plain `ProviderUnavailable` only for no key. A refused
+key (401/403) raises `ProviderAuthRefused`, a subclass of
+`ProviderUnreachable` (changed in the review fix pass below; it used to be
+plain `ProviderUnavailable`). `instances_with_state` catches the subclass
+first and puts the provider in neither the listed set nor the unavailable
+set.
+
+**Alternatives:** raise `ProviderUnavailable` for everything, as the brief
+words it; raise a non-`ProviderError` exception for outages, as the GCP
+adapter effectively does.
+
+**Why:** every guard that catches `ProviderUnavailable` wants both cases
+treated alike (nothing was read, conclude nothing), and they still are.
+The reconcile sweep is the exception. It reads plain "unavailable" as
+"this provider cannot be read at all, so it runs nothing of ours" and
+stops waiting for it (`_may_conclude`). That is right for a provider with
+no key and wrong for one that timed out once: it may be running the very
+box about to be written off, and one 503 would have reaped every adopted
+connection. A subclass keeps the brief's mapping true for every caller
+and gives the sweep the one distinction it needs.
+
+### The login user and port are dial-target data
+
+**Decided:**
+- `CloudInstanceInfo` gains optional `ssh_user` and `ssh_port`. The
+  adapter copies what Shadeform reported, or leaves None. None means the
+  configured default (`ssh.username`, port 22). Lambda and GCP never set
+  them.
+- `ConnectionManager.dial_login(instance)` returns (user, port).
+  Direct SSH returns both as reported. Tailscale returns the user and no
+  port: `ssh_port` describes the public address (a cloud's port forward),
+  and the tailnet reaches the box itself.
+- `ManagedConnection` takes `username` and `port`. A port is passed to
+  asyncssh only when one was given, so a Lambda or GCP dial is unchanged.
+- Host-key pins are stored under `[host]:port` for a non-default port
+  (OpenSSH's own spelling), so two machines behind one address do not
+  share a pin.
+- The IDE attach block writes the connection's own user and port.
+
+**Why in the ConnectionManager:** CLAUDE.md says connection modes differ
+only in the dial target, and the port genuinely differs by mode. Deciding
+it in the orchestrator would have been a mode branch outside the swap
+point. The contract test that pins the manager's public surface now names
+`dial_login` beside `dial_target`.
+
+**Never invented:** the docs show a non-`shadeform` login in one example,
+and their own active example has `ssh_port: null`. A null user is not
+replaced with `shadeform`, and a null port is not replaced by the adapter
+(the dial falls back to SSH's default, as it does for every cloud).
+
+**Never passed on unchecked** (review fix pass): a reported user that is
+not a POSIX login name is left None, and the IDE attach block refuses to
+write a user, host or instance id that is not one plain token.
+
+### The boot script takes the login user as a parameter
+
+**Decided:** `build_user_data(login_user="ubuntu")`. Every place the
+script named the account (docker group, socket ACL, `/workspace/ephemeral`
+owner, the sidecar unit's `User=`, the Claude CLI's home and `.bashrc`)
+uses the parameter. A provider names its user in
+`CloudProvider.boot_login_user` (None for Lambda and GCP, `shadeform` for
+Shadeform) and the launch pipeline passes it. The value must be a plain
+account name; it is written into a root script.
+
+With the default the script is byte-for-byte the script from before the
+parameter existed (checked against the previous commit's output, and
+pinned by a test that swaps the name back).
+
+**Why a constant per provider and not the instance's own `ssh_user`:** the
+script is built before the instance exists, and `ssh_user` is known only
+afterwards. If an instance ever reports a different user, the dial uses
+the reported one and the script, built for `shadeform`, stops at its
+first `chown` under `set -e`: the init marker is never written and the
+launch fails at the provisioning gate instead of reporting ready. That is
+the safe failure. It holds on Shadeform only since review round two: the
+gate's cloud-init fallback used to promote such a box to active with a
+warning (see "The provisioning gate waits for the marker on Shadeform"
+below). On Lambda and GCP the fallback still promotes with a warning.
+Home is assumed to be `/home/<user>`.
+
+### Storage: scratch-only, said plainly
+
+**Decided:** `filesystem_supported` is False on the Shadeform provider (a
+new `CloudProvider` attribute, True by default). A Shadeform launch that
+names a filesystem is refused by the orchestrator (the existing
+scratch-only rule for any provider that is not Lambda or GCP) and again
+by the adapter. Templates that mark a cache mount `fallback_ephemeral`
+run as they do on any scratch box.
+
+**Why not volumes:** Shadeform has persistent volumes, but they do not
+fit how Manifold uses a filesystem. One volume per instance; same cloud
+and region only; attach at launch only; which clouds have them at all
+needs an authenticated call nobody has made; and the volume arrives as a
+raw block device whose documented setup is `mkfs`, which would erase a
+volume that already holds data. Wiring that up without a real account to
+test against would be faking persistence.
+
+### The key
+
+**Decided:** `SHADEFORM_API_KEY` in `.env` only, read into
+`Settings.shadeform_api_key` (excluded from the dataclass repr). It is
+sent as the `X-API-KEY` header. The adapter's repr says only whether a
+key is set; error text is built from the HTTP status and Shadeform's
+words with the key scrubbed out (before the text is shortened to 300
+characters, never after; see the review fix pass); httpx exceptions are
+not chained,
+because they hold the request and its headers. Instance and SSH-key
+bodies are never logged or kept: they carry the startup script (which
+holds the Tailscale auth key in tailscale mode), env values and the
+private half of Shadeform's own managed key.
+
+`POST /settings/shadeform-key` (admin) validates a key with one read-only
+call (list instances), writes it to `.env`, hands it to the running
+provider, audits the fact, and answers with presence and length only.
+
+Without a key the provider makes no request at all, including to the
+public catalog route: an install that never asked for Shadeform should
+not be calling it. It is still registered, and explains itself through
+`unconfigured_reason`.
+
+**Every Shadeform key is an admin key** (there is no read-only kind), and
+in tailscale mode the Tailscale auth key is stored by Shadeform inside
+the startup script. Both are worth knowing before the first real launch.
+
+### The SSH key is found by its material
+
+**Decided:** Shadeform installs a registered key, named by id. The
+adapter reads the account's keys, matches on key type plus base64 blob
+(never the name or the comment), and registers Manifold's local public
+key under a name nobody holds if it is missing. `ssh_key_id` is always
+sent, and a launch with no local public key is refused.
+
+**Why:** omitting `ssh_key_id` installs Shadeform's own managed key,
+which Manifold cannot log in with: a paid box nobody can open. A
+same-named stale key would do the same.
+
+### To confirm at the first live launch
+
+1. The status, `error` text and `error_code` of an out-of-capacity
+   refusal and of a low-balance refusal at create. Then replace the
+   catalog re-read with a match on the code.
+2. Whether the startup script runs before or after `active` (the docs say
+   both), and whether it runs again after a restart.
+3. Whether an `active` instance always reports `ssh_user` and `ssh_port`.
+4. What a delete answers while an instance is `creating`, and for an
+   instance already deleted.
+5. Whether `/home/shadeform` is the login user's home on every cloud, and
+   whether the images really ship Docker, the driver and the toolkit (the
+   script installs what is missing, as it does on GCE).
+6. Whether a bare `GET /instances` is capped, and what `total` counts.
+7. The body of a 401 for a wrong key (only the missing-key case has been
+   seen).
+8. Whether an instance in `error` bills.
+9. That a catalog row lists every region its type is sold in, available
+   or not. A region missing from the row is refused as "not offered
+   there" rather than waited on as "no capacity" (review fix pass).
+
+### Not done in this phase
+
+- The dashboard has no Shadeform key form yet; the route exists.
+- `orchestrator.terminate` picks the provider from the launch row and
+  falls back to `lambda` for an adopted instance with no row. That was
+  already wrong for an adopted GCP instance and is wrong for an adopted
+  Shadeform one.
+- The launch timeout is still one number for every cloud. Shadeform
+  publishes a per-type boot range (300 seconds to several hours); nothing
+  reads it yet.
+
+## 2026-12-10 — Phase 117: cross-cloud smart placement (`provider=all`)
+
+`GET /launch-options` and `POST /models/plan` can now be asked about every
+configured cloud at once. The reading lives in `main.py`, the ordering in
+the new pure module `placement.py`, and every guard stays where it was.
+Nothing in this entry launches, queues, audits or stores anything.
+
+### `all` is an explicit value, and leaving `provider` out means what it did
+
+**Decided:** `provider=all` is the only thing that turns the cross-cloud
+answer on. `GET /launch-options` with no provider still follows the
+account's default provider and returns the same keys and the same row
+shape as before. `POST /models/plan` and `POST /models/deploy` with no
+provider draw new machines from the account's default provider, and gain
+no new fields (changed in review round two; until then they planned over
+every registered cloud, as in Phase 115, see below). `all` is not a
+provider name: `request_launch` and `/models/deploy` refuse it like any
+other unregistered name.
+
+**Alternatives:**
+- Make cross-cloud the default for `/launch-options`. Agents are taught to
+  copy the first target into `launch_gpu`, and the launch form reads the
+  one-cloud shape. Changing the default would move launches to another
+  cloud without anyone asking.
+- Treat `provider=all` on `/models/plan` as the same thing as leaving it
+  out. The candidate set is the same, but an explicit cross-cloud question
+  gets the stricter answer (outage map, spend limit, storage labels), and
+  the old answer must not change under existing callers.
+
+**Why:** The brief asks that existing behaviour never surprises anyone.
+A test pins the exact key set of the default response.
+
+**Changed in review round two (the plan's default).** Keeping "every
+registered cloud" for a plan with no provider did surprise people once
+Shadeform existed. Before Phase 117 the only other cloud was GCP, whose
+capacity reads `unknown` and ranks below Lambda's `available`, so a
+no-provider deploy stayed on Lambda in practice. Shadeform reports
+capacity and is often cheaper, so the plan's first machine, and so the
+deploy, moved there: scratch-only, logged in as another user, billed to
+a separate prepaid wallet, while `default_provider` still said Lambda.
+The brief names `POST /models/plan` beside `GET /launch-options` in the
+same sentence. Connected instances on every cloud are still considered
+(their catalogs are still read), because reusing a running box moves no
+spend anywhere.
+
+### An unreadable cloud is named in `unavailable_providers`, and the request still succeeds
+
+**Decided:** In `all` mode each cloud is read in its own task
+(`asyncio.gather`), each bounded by `PLACEMENT_READ_TIMEOUT_SECONDS` (20).
+A cloud that is not configured, raises `ProviderUnavailable`, raises any
+other `ProviderError` or `LambdaAPIError`, or does not answer in time is
+left out of the targets and put in `unavailable_providers: {provider:
+reason}` with the provider's own sentence. The field is always present, so
+`{}` means every registered cloud was read. `providers` lists the ones
+that answered. If every cloud fails the answer is still 200, with no
+targets and every cloud named.
+
+An exception of an unexpected type is reported by its class name only.
+Provider errors are written to be shown; an arbitrary exception's text is
+not known to be free of request details.
+
+This holds only if a provider RAISES when it cannot read its catalog. The
+GCP adapter returned an empty catalog instead (Phase 87), which made a
+GCP outage read as "answered, offers nothing" with `{}` here. The review
+fix pass below made it raise.
+
+**Alternatives:**
+- Fail the whole request when one cloud is down (what the one-cloud route
+  does, and still does). That would make the cross-cloud view least useful
+  exactly when one cloud is out, which is the case it exists for.
+- Return 503 when no cloud answers. The body would then lose the map that
+  says why. One shape for every outcome is easier for an agent to read.
+- Drop the unreadable cloud silently. That is an outage reported as empty
+  capacity, which the hard rules forbid.
+
+**Why:** "No targets on Shadeform" and "Shadeform could not be read" lead
+to different actions. The second must never look like the first.
+
+### Ranking: fit, then storage when asked, then price
+
+**Decided:** `placement.rank_targets` orders rows by
+1. model fit, when `model_id` is given;
+2. persistent storage, when `persistent=true`: co-located with a
+   filesystem that holds data, then an empty one, then `unknown`, then
+   `scratch`;
+3. hourly price, then provider, type and region for a stable order.
+`ranking` in the response lists the rules actually applied.
+
+Storage is a ranking rule only when asked for. The one-cloud route always
+puts co-located targets first. The brief says "when requested" for the
+cross-cloud one, and a caller who wants the cheapest GPU anywhere should
+not get a Lambda row first because a filesystem happens to exist.
+
+A row with fit verdict `no` stays in `targets`, ranked last, with the
+verdict on it. It is not refused by anything, and a caller may know
+something the estimate does not. The MCP docstring says that first place
+is not a fit when the verdict says `no`.
+
+Capacity is not a ranking rule here, because the brief's order does not
+include it. Every row states its `capacity` (`available`, or `unknown` for
+a cloud that does not report it).
+
+### The fit verdict is the Phase 115 compiler's, run once over every type
+
+**Decided:** With `model_id`, the route builds the same `HardwareOption`
+list `/models/plan` builds and calls `compile_serving_plan` once, with the
+default agent workload. Each row gets `fit: {verdict, context,
+context_lowered_from}` from the candidate for its machine type. Three
+small additions to `model_compiler.py` make that possible without copying
+any arithmetic:
+- `max_candidates=None` returns every candidate instead of the first 12;
+- `fit_rank(candidate)` is the verdict-then-context ordering, now shared
+  by the compiler's own ranking and by `placement.py`;
+- `HardwareOption.storage` and `PlanRequest.prefer_persistent` carry the
+  storage label and preference. Both default to off, and a candidate has a
+  `storage` key only when the caller set one.
+
+A test asserts that the verdict on every launch-options row equals the
+verdict `/models/plan` gives the same type.
+
+A machine with no GPU is not sized by the compiler. Its row carries
+`fit: null` and sorts after every judged row.
+
+**Alternative:** a lighter "does the VRAM cover the weights" check in the
+route. It would disagree with the plan for the same model (KV cache,
+tensor parallelism, quantization), and two answers to one question is how
+a launch ends up on a machine the deploy then refuses.
+
+### Refused targets are returned apart from the ranked ones
+
+**Decided:** A row that `policy.yaml` refuses (judged in that row's own
+region, for the caller's role), that the spend limit refuses, or that the
+engine cannot load is moved out of `targets` into `blocked_targets`, with
+`blocked` giving every reason. In a plan, the candidate keeps its place in
+`candidates` with `blocked` set, which the compiler already never chooses.
+
+**Alternative:** keep refused rows in `targets` with a flag and sort them
+last. If every row is refused, the first target is then a refused one, and
+"copy the first target" picks it.
+
+### The spend check in planning compares the price with the limit alone
+
+**Decided:** `orchestrator.price_over_budget(price_cents, created_by)`
+returns a reason when a machine's own hourly price exceeds the account's
+limit or the calling key's ceiling. It does not add what is already
+running. The response says so in `budget_note`. The limit itself now comes
+from one method, `hourly_budget_cents()`, which `_guard_capacity` also
+calls.
+
+**Alternatives:**
+- Compute the real headroom. The guard does that by listing every cloud
+  live with `fresh=True`, bypassing caches. Doing it on a read route costs
+  provider calls on every poll, and when a cloud cannot be listed the
+  headroom is unknown, which the row could only show as a guess.
+- No budget check. Then the cheapest fitting machine can be one that can
+  never launch.
+
+**Why:** The check is one-sided and says so. A reason is certain: that
+launch is refused even on an empty account. No reason only means the
+price alone does not rule it out. `request_launch` remains the only place
+a launch is admitted.
+
+On `/models/plan` this check runs only with `provider: "all"`. Without it
+the plan is what Phase 115 shipped, where the spend limit is met at
+deploy.
+
+### Storage labels: `persistent`, `scratch`, and `unknown` for GCP
+
+**Decided:** Every cross-cloud row says `storage`:
+- `persistent`: the row names a filesystem in its region (Lambda);
+- `scratch`: nothing persistent can attach there. That is a Lambda region
+  with no filesystem, or any Shadeform target (`filesystem_supported` is
+  false);
+- `unknown`: the cloud has volumes this list cannot show (GCP, by the
+  Phase 112 decision that a target row cannot state a disk's used bytes).
+`storage_notes` explains the label per cloud. A row without a filesystem
+carries `filesystem_bytes_used: null` in this mode. The one-cloud rows
+keep their `0`, because that shape is not this phase's to change.
+
+**Alternative:** label GCP rows `scratch`. A GCP launch can attach a data
+volume, so that would be a wrong value standing in for "not looked at".
+
+In a plan a candidate is a machine type, not a type in one region. It is
+`persistent` when a Lambda filesystem lives in at least one region the
+type can launch in and policy allows. If the Lambda filesystems cannot be
+listed, Lambda candidates get no label and a warning says so.
+
+### Two changes that reach beyond `provider=all`
+
+1. `_launch_options` (the plan's catalog candidates) claimed capacity
+   knowledge with `provider == "lambda"`. It now reads
+   `spec.reports_capacity`. Lambda and GCP answer as before. Shadeform
+   reports capacity, so a Shadeform type with none anywhere is now
+   capacity `none` instead of `unknown`, and a plan can no longer choose
+   it. This affects every plan, including one with no provider.
+2. `_catalog_specs` reads the catalogs in parallel instead of one after
+   another. The result and its order are unchanged. Only the `all` plan
+   passes a timeout.
+
+### Not done in this stage
+
+- The dashboard does not use `provider=all`. No dashboard file changed.
+- GCP volumes are still not part of any target row.
+- Prices are compared across clouds as listed. A GCP price is a dated
+  list price for one region and is labelled (`price_basis`), but it is
+  still sorted against live prices from the other clouds.
+- `/launch-options?model_id=` always uses the default agent workload.
+  `/models/plan` takes the others.
+
+## 2026-12-10 — Phase 117: opt-in scale-from-zero model aliases (autowake)
+
+An autowake alias is a model name that launches its own GPU when a chat
+request asks for it and nothing serves it, and goes back to costing
+nothing when the machine has been idle for its timeout. The rules and the
+state machine are in the new `backend/app/autowake.py`, the table and its
+guarded updates in `db.py`, the wiring and three routes in `main.py`, and
+one hook in `Gateway.plan`. No dashboard file and no MCP tool changed.
+
+This is the first thing in Manifold that lets an API request cause
+spend, so every choice below leans the same way: when in doubt, nothing
+is launched and the caller is told why.
+
+### Off by default, and only a literal `true` switches it on
+
+**Decided:** `config.yaml` `gateway.autowake_enabled: false`, parsed as
+`gateway.get("autowake_enabled", False) is True`. "Literal" means a value
+YAML loads as the boolean true: PyYAML follows YAML 1.1, so an unquoted
+`yes` or `on` counts too (the docs said otherwise until review round two;
+they now say so). A quoted string never does. The switch is checked
+in two places: in `Autowake.route` before a wake is started, and again in
+`Autowake._launch` immediately before the deploy call. With it off, a
+request for a sleeping alias gets a `503` with code `autowake_disabled`
+and no `Retry-After`. Aliases can still be saved and listed while it is
+off.
+
+**Alternatives:**
+- `bool(value)`. Then `autowake_enabled: "false"` (a quoted string, an
+  easy YAML slip) switches unattended launches ON.
+- A Settings toggle in SQLite. The switch would then be one API call
+  away from any admin token. A config.yaml edit plus a restart is slower
+  on purpose.
+- Refuse to save aliases while it is off. Configuring is harmless and
+  lets an operator prepare before the owner flips the switch.
+
+**Why:** A switch that allows unattended spend must not be flipped by a
+typo, and the check at the last step means a wake that was approved
+before a restart with the switch off still launches nothing.
+
+### Everything a launch needs is pinned at save time; nothing is defaulted at wake time
+
+**Decided:** `validate_alias` refuses an alias unless it carries `name`,
+`model_id`, `provider`, `instance_type`, `region`, `max_active_seconds`
+and `idle_timeout_seconds`. `region` is required because
+`request_launch` needs one and choosing "wherever has capacity" at wake
+time is exactly the kind of decision this feature must not make alone.
+Optional, and stored explicitly: `filesystem` (`""` = scratch only),
+`max_lifetime_seconds` (`null` = none; needed where policy.yaml sets
+`require_max_lifetime`), `require_approval`, and `options` (the serving
+choices of `POST /models/deploy`). `provider` must be one registered
+cloud; `all` is refused. The two time bounds are rejected when out of
+range, not clamped, although `request_launch` clamps an idle timeout:
+the number stored must be the number that applies. `options` may not
+carry `allow_remote_code`: an unattended wake does not get to opt into
+running a model repo's own Python.
+
+Saving checks nothing against the cloud. The catalog, capacity, policy
+and budget are judged when the alias wakes, because that is when the
+answer is true.
+
+### A wake is `_deploy`, the body of `POST /models/deploy`
+
+**Decided:** The deploy route's body moved into `_deploy(req, principal,
+*, allow_fallback_types=True)`; the route is now one line that calls it
+with `current_principal()`. A wake builds a `ModelDeployRequest` from the
+alias row (`auto_launch=True`) and calls the same function. `autowake.py`
+contains no launch call: it is handed `deploy(alias, wake_id)` and knows
+only `WakeRefused`.
+
+So a wake passes, in order: the planner (fit, catalog, the planner's own
+policy check), `orchestrator.guard_remote_code`, then
+`orchestrator.request_launch` with all of its guards (policy.yaml, the
+hourly spend limit, the per-key ceiling, the concurrency limit, region
+and filesystem checks), then the task queue's own checks. It leaves the
+same `model_deploy` audit row and run capsule as a deploy made by hand.
+
+**Alternative:** a second, smaller launch path inside autowake. Shorter,
+and the first place a guard would be forgotten.
+
+**Why:** "Goes through every guard" is only believable if there is one
+path. The existing deploy tests pass unmodified over the refactor.
+
+### `request_launch(allow_fallback_types=False)` for a pinned type
+
+**Decided:** `request_launch` gained `allow_fallback_types` (default
+`True`, so every existing caller is unchanged). A wake passes `False`:
+`launch.fallback_instance_types` from config.yaml is not tried.
+
+**Why:** The operator pinned one machine and, where there is an approval
+gate, a person approved that machine's price. A fallback type would
+launch something else under the same approval, and the serving plan was
+compiled for the pinned type. When the pinned type has no capacity the
+wake fails and says so.
+
+### A wake is judged under the limits of whoever saved the alias
+
+**Decided:** The launch's `created_by` is the alias's `created_by` (the
+principal who last saved it), not the principal whose request woke it.
+The planner's own policy check is judged for the same principal (review
+round two: it used to read the request's principal, so the same wake was
+refused or not depending on who asked, and a refusal then answered every
+caller for the cooldown).
+The requester is recorded as `woken_by` and in the `autowake_wake` audit
+row. If the saver's key has since been revoked, the wake is refused
+(`creator_revoked`) until a current operator saves the alias again. This
+is checked when the wake begins and again right before the launch, so a
+key revoked while an approval card waits does not get a launch made in
+its name once someone approves (review fix pass below).
+
+**Alternatives:**
+- Attribute to the requester. Most gateway traffic arrives with the
+  proxy key, which has no role and no ceiling, so role policy and the
+  per-key spend ceiling would bind almost nothing.
+- Check both. `request_launch` takes one principal; calling it twice is
+  not a guard.
+
+**Why:** This is the chain attribution Manifold already uses for
+capacity watches and auto-managed jobs: the standing instruction's
+author is who the spend is attributed to. It is a trade: an operator
+with a low ceiling can wake an alias saved by someone with a higher one.
+That is what sharing an alias means, and saving one needs the operator
+role.
+
+### The approval gate is the existing launch gate, and a wake waits on it
+
+**Decided:** Before this phase the approval gate lived only in the
+Autopilot loop (`preferences.approvals.launch_gpu`, default on);
+`request_launch` itself has no gate. A wake is an unattended launch like
+an Autopilot one, so it reads the same preference. When launches are
+gated, or the alias sets `require_approval: true`, the wake creates a row
+in the existing `approvals` table (`run_id` `autowake:<alias>`, action
+`launch_gpu`), sends the existing `approval_requested` notification, and
+launches NOTHING. It shows up in `GET /approvals/pending` and is decided
+through the existing `POST /approvals/{id}`. The reconciler launches on
+approval, and treats a denial, an expiry (the existing
+`autopilot.approval_timeout_seconds`) or a vanished approval row as a
+refusal. `require_approval` on an alias can only add a gate.
+
+**Consequence worth knowing:** with stock settings every wake needs a
+human Approve. An owner who wants hands-off scale-from-zero must switch
+the launch gate off in Settings (an admin action), which also ungates
+Autopilot launches. A separate preference for autowake was not added in
+this stage.
+
+**Alternative:** put the gate inside `request_launch`. That would gate
+every launch, including the human clicking Launch, and change behaviour
+for every existing caller.
+
+### Single flight is one guarded UPDATE, and the state lives in the database
+
+**Decided:** `autowake_aliases` holds the configuration and the state
+(`sleeping | waking | awake`, `wake_id`, `approval_id`, `launch_id`,
+`task_id`, `instance_id`, timestamps, the last refusal).
+`db.claim_autowake_wake` is `UPDATE ... SET state='waking', wake_id=?
+WHERE name=? AND state='sleeping' AND launch_id IS NULL`. Whoever gets
+rowcount 1 owns the wake. Every later write carries `WHERE wake_id IS ?`,
+so a stale writer cannot move a row that has gone on to another wake.
+The launch itself runs in a task owned by `Autowake`, never inside the
+request: a client hanging up cannot cancel it between "launch admitted"
+and "launch recorded". Requests that arrive during the guard check wait
+on that same task (up to `DECISION_WAIT_SECONDS`, 15) so the refusal
+reaches the callers that caused it.
+
+**Restart mid-wake:**
+- Row has `launch_id`: the reconciler follows the launch (which
+  `resume_pending_launches` already picks up) and the task. No new
+  launch. A launch whose create call was in flight when the backend
+  stopped is recorded as a create with an unknown outcome, which holds
+  the alias until the sweep settles it (review round three; it used to
+  read "interrupted before an instance was created", and the alias woke
+  a second machine).
+- Row is `waking` with an `approval_id`: the same card is still pending.
+- Row is `waking` with neither, and nothing in flight in this process:
+  the backend stopped between claiming and recording. The wake id is
+  written into the launch's `purpose` (`[wake <id>]`), so the reconciler
+  looks for that launch. Found: it is adopted, with whatever task is
+  bound to it. Not found: nothing was launched, and the alias sleeps.
+
+**Alternatives:**
+- An in-memory lock. Correct until the first restart.
+- A new `launches.autowake_wake_id` column instead of the purpose tag.
+  Cleaner to query, but it threads a new argument through
+  `request_launch` and `create_launch` for a window a few statements
+  wide. The tag is a random 12 hex characters.
+
+### A refusal is remembered, answered from the row, and not retried for a cooldown
+
+**Decided:** A refused wake (planner, guard, denied or expired approval,
+failed launch, unexpected error) puts the alias back to `sleeping` with
+`last_refusal`, `last_refusal_code` and `last_refusal_at`. For
+`gateway.autowake_refusal_cooldown_seconds` (default 300, floor 30)
+requests are answered with that stored refusal and no guard is asked.
+The response is `503`, code `autowake_refused`, with the guard's own
+sentence. `Retry-After` is sent only for refusals that can clear by
+themselves (budget, concurrency, provider, failed launch). A pinned type
+whose catalog could not be read is a `provider` refusal carrying the
+outage's own reason, not a `plan` one (review round two). An unexpected
+exception is recorded by class name only, never its message.
+
+**Why 503 and not the guard's own status:** to the client this is a
+model that is not available. A `403` from a policy rule would read as
+"your key is wrong" in every SDK.
+
+### A machine that is up without a working model server blocks a re-wake
+
+**Decided:** If the instance is active but the serving task is missing
+or has ended, the alias goes to `sleeping` with the reason and KEEPS its
+`launch_id`. The claim requires `launch_id IS NULL`, so no new machine
+is launched while that one is up. The reconciler clears the id when the
+launch is no longer live. Autowake does not terminate the machine: the
+standard idle reaper does, after the pinned idle timeout.
+
+**Alternative:** clear the launch and let the next request wake again. A
+model that crashes on load would then stack one machine per cooldown up
+to the concurrency limit.
+
+The same rule covers a launch that ended `failed` with its machine
+possibly still up (review fix pass below): refusal code
+`launch_failed_instance_up`, launch id kept until the reconcile sweep
+records the machine gone.
+
+### Going back to sleep adds no termination path
+
+**Decided:** The launch carries the alias's `idle_timeout_seconds` and
+`max_active_seconds`, so the dispatcher's existing idle and ceiling
+verdicts apply (rescue first, a loading server counts as activity, a
+gateway request resets the clock). Autowake only observes: when the
+launch is no longer live the reconciler sets the alias to `sleeping`
+(audit `autowake_sleep`). There is no terminate call in `autowake.py`.
+Deleting an alias does not terminate its machine either; the response
+names it in `left_running`.
+
+### The 503 while waking
+
+**Decided:** `503`, `Retry-After: 30`, and the status inside the error
+object under `autowake`, for all three protocols: `{alias, state:
+"waking", stage, instance_id, eta_note}`. OpenAI and Responses clients
+get `{"error": {"message", "type": "api_error", "code": "model_waking",
+"autowake": {...}}}`; Anthropic clients get `{"type": "error", "error":
+{"type": "overloaded_error", "message", "autowake": {...}},
+"request_id"}`. `RouteError` gained `extra`, a dict merged into the error
+object, for this.
+
+`stage` has a third value the brief did not list, `awaiting_approval`,
+because "provisioning" would be untrue while nothing is being
+provisioned. `instance_id` is null until the cloud has named the
+instance. `eta_note` says what the wait depends on and never names a
+duration: Manifold measures none of these in advance.
+
+`gateway.autowake_wait_seconds` (default 0, capped at 45 in the loader)
+holds a request open only in stage `loading_model`. A boot is never
+held.
+
+### Smaller choices
+
+- **Only chat requests wake.** `Gateway.plan` takes `wake=True` from
+  `/v1/chat/completions`, `/v1/messages` and `/v1/responses`. Embeddings
+  and token counting get "asleep" and start nothing. `GET /v1/models`
+  does not list sleeping aliases: tools that enumerate models and probe
+  each one would start machines.
+- **A served name still wins.** The hook runs only when rules 1 and 2
+  (instance id, served name) do not match. If something already serves
+  the pinned `model_id`, a sleeping alias routes to it and launches
+  nothing.
+- **Names cannot collide.** `POST /gateway/autowake-aliases` refuses a
+  name that is a plain alias; `PUT /gateway/aliases` refuses one that is
+  an autowake alias. A plain alias that lists an autowake alias as a
+  target does not wake it.
+- **Roles.** `GET` is viewer; `POST` and `DELETE` are operator, the same
+  bar as `POST /instances`, since an alias can cause exactly a launch an
+  operator could request directly. Saves and deletes are audited
+  (`autowake_alias_saved`, `autowake_alias_deleted`).
+- **A live alias cannot be rewritten** (409). The configuration a wake
+  was admitted under is not changed underneath it.
+
+### Known gaps
+
+- Nothing here was run against a real cloud or a real model server.
+- An abandoned wake still costs one boot plus one idle timeout.
+- A launch that is admitted and then loses its alias (deleted mid-wake)
+  continues as an ordinary instance. It is audited
+  (`autowake_orphaned_launch`), not stopped.
+- If the backend dies in the few statements between the launch being
+  admitted and the serving task being queued, recovery adopts the launch
+  with no task. The alias then reports the machine as up without a model
+  server and waits for the idle reaper. It does not queue the task
+  again.
+- Approval cards for a wake have no `run_goal` (they belong to no
+  Autopilot run). The dashboard was not checked for how it renders one.
+- No dashboard page and no MCP tool manage autowake aliases yet.
+
+## 2026-12-10 — Phase 117: review fix pass (refused keys, key fragments, GCP catalog outages, failed wakes)
+
+Fixes for the defects the Phase 117 review confirmed. Each one has a
+regression test that fails without it (checked by reverting the fix).
+
+### A refused Shadeform key blocks conclusions, like an outage
+
+**Decided:** a 401 or 403 from Shadeform raises `ProviderAuthRefused`, a
+new subclass of `ProviderUnreachable` in `base.py`. Plain
+`ProviderUnavailable` now means only "not set up" (no key).
+`POST /settings/shadeform-key` catches the new class first and still
+answers 400 "did not accept this key", not 502.
+
+**Why:** the reconcile sweep reads plain `ProviderUnavailable` as "this
+provider runs nothing of ours". That is true with no key. It is false for
+a key that worked and was then revoked or rotated, which the "every key
+is an admin key" note above invites. Revoking a key stops no machine. An
+adopted Shadeform box (no launch row: a lost database, a second install
+on the same account, a late unconfirmed create) was reaped on the next
+sweep, its host-key pin forgotten, an audit row said it "is no longer
+running", and `instance_known_gone` let the dispatcher fail a detached
+task on it. Test: `test_a_revoked_key_does_not_write_off_an_adopted_box`.
+
+**Cost:** while a configured Shadeform key is refused, no ADOPTED
+connection on any cloud can be reaped, because a box with no launch row
+waits for every provider to answer or be not set up. A Shadeform outage
+already had the same cost. Launch rows are unaffected: each waits only on
+its own provider. Fixing the key, or removing it from `.env`, resumes
+reaping.
+
+**Alternatives:**
+- Decide it in the orchestrator: a provider whose `unconfigured_reason()`
+  is None never reads as unusable. Rejected for now: GCP reports an
+  expired login as plain `ProviderUnavailable` with a project id set, so
+  the rule would also change GCP's sweep behaviour, in the direction the
+  `_may_conclude` docstring records as a bug already shipped once. That
+  deserves its own decision.
+- Record which provider an adopted connection came from, so it waits only
+  on its own cloud. The right long-term fix, and larger than a repair.
+
+**Not changed:** GCP's expired-login mapping has the same shape. It
+predates this phase.
+
+### The key is scrubbed before the error text is shortened
+
+**Decided:** `_error_text` removes the key from the whole body first, then
+collapses whitespace and cuts to 300 characters.
+
+**Why:** cutting first left the front of a key that straddled the cut. A
+fragment no longer matches the key, so the scrub let it through, into
+exception messages and from there into launch rows, audit rows, HTTP
+responses and the refused-create log line. Scrubbing first loses nothing:
+a key wholly inside the window is removed either way. Test:
+`test_a_key_that_straddles_the_cut_leaves_no_fragment`.
+
+### A GCP catalog that cannot be read raises
+
+**Decided:** `RealGCPProvider.list_instance_types` raises
+`ProviderUnreachable`, with Google's own text (up to 300 characters),
+when its one live call fails for any reason other than the two auth
+failures `_run` already maps. It no longer returns `[]`. This reverses
+Phase 87's "degrades to empty", and the test that pinned it was
+rewritten.
+
+**Why:** a configured project always yields one spec per shelf entry, so
+`[]` only ever meant "the read failed". `provider=all` (launch options and
+the plan) trusted it and listed GCP among the clouds that answered, with
+no targets and `unavailable_providers: {}`: an outage shown as empty
+capacity, which is what that field exists to prevent. Test:
+`test_a_real_gcp_whose_catalog_read_fails_is_named_not_empty`.
+
+**Who else sees it:** every other caller already handles a catalog that
+raises. `/instance-types` and the one-cloud `/launch-options` answer 503
+with the reason instead of an empty list; a launch says 503 instead of
+"Unknown instance type ... Valid types: " with nothing after it; capacity
+checks and the advisory estimate read "unknown". `launch_cluster` read
+the catalog directly and would have let the exception out as a 500; it
+now goes through `_catalog_of`, like `request_launch`.
+
+**Alternative:** have placement treat an empty catalog from a configured
+cloud as unreadable. Rejected: it fixes one reader and leaves the adapter
+saying something false to every other one.
+
+### A failed wake whose machine may still be up keeps the alias's launch
+
+**Decided:** `autowake.machine_may_be_up(launch)` is true for a launch
+that is `failed`, has an instance id, and has neither `terminated_at` nor
+`resolved_at`. In every state (`waking`, `awake`, `sleeping`) such a
+launch puts the alias to `sleeping` with refusal code
+`launch_failed_instance_up`, keeps `launch_id`, and names the instance.
+The claim needs `launch_id IS NULL`, so no second machine is launched.
+The id is released once the reconcile sweep stamps `terminated_at` (stop
+observed) or `resolved_at` (found missing). The code is not transient, so
+the 503 carries no `Retry-After`.
+
+**Why:** a boot timeout, a provisioning timeout, an `unhealthy` boot and a
+Shadeform `error` all fail the launch WITHOUT terminating the box. The
+alias cleared its launch under the transient code `launch_failed`, so
+after each cooldown the next request launched another machine while the
+first still billed, up to the concurrency limit: the stacking the
+stranded rule above exists to prevent. Tests:
+`test_a_failed_boot_that_left_its_machine_up_is_not_woken_around` (end to
+end through the orchestrator and the mock cloud) and
+`test_a_failed_launch_whose_machine_may_be_up_blocks_a_rewake` (the pure
+state machine).
+
+**Only `failed`:** a `terminated` row always carries `terminated_at`. A
+failed launch that never got an instance releases the alias at once only
+when its create was definitely refused. "Never got an instance id" is not
+"nothing was started": a create whose reply was lost may have started a
+machine (review round two, `launch_outcome_unknown`).
+
+**Known cost:** nothing in Manifold stops a box stuck in `booting` or
+`unhealthy` (the idle reaper walks connections, and such a box has none).
+Until a person terminates it the alias stays refused, and the refusal
+says why.
+
+### Smaller fixes from the same review
+
+- **Revoked creator, approval path.** `_launch` asks `_creator_problem`
+  again right before the deploy. A key revoked while its alias's approval
+  card waited used to get a launch made in its name once someone
+  approved. Test:
+  `test_a_creator_revoked_while_the_wake_awaits_approval_launches_nothing`.
+- **A region a Shadeform type is never sold in** is a `ProviderError`
+  that names where it is sold, not a `ProviderCapacityError`. The catalog
+  lists every region a type is sold in, available or not (the fixture
+  copy of the live catalog has 31 unavailable entries), so a missing
+  region is a typo, not a stockout. Before, the launch backed off through
+  every retry and ended "No capacity after N attempts", and a parked job
+  waited for stock that could never appear. Three existing tests used
+  `massedcompute:kansascity-usa-2`, which the A6000 row does not list;
+  they now use `kansascity-usa-1`, which it lists as out of stock, so they
+  still test what they meant to. This leans on the documented catalog
+  shape, which joins the first-live-launch list.
+- **A provider refusal no route translated** (Shadeform will not delete a
+  box that is still `creating`) reached `DELETE /instances` as a bare
+  500. A `ProviderError` exception handler now answers 503 for
+  `ProviderUnavailable` and 502 otherwise, with the provider's own
+  sentence. Test:
+  `test_a_delete_shadeform_refuses_reaches_the_caller_in_its_words`.
+- **The reported login user is checked.** Shadeform's `ssh_user` is
+  passed on only when it is a POSIX login name, and
+  `write_ssh_config_block` refuses a user, host or instance id that is not
+  one plain token (the route answers 502 and writes nothing). A newline
+  in the user wrote a `ProxyCommand` line into `~/.ssh/config`. Local
+  paths are not checked: the default data directory has a space in it.
+- **The default plan's timeout message.** `_catalog_specs` formatted its
+  `timeout` when a provider raised its own `TimeoutError` with no bound
+  set, so `None` became a `TypeError` and the whole plan a 500. With no
+  bound, the provider's own text is reported.
+- **The all-clouds plan bounds the Lambda filesystem read** with
+  `PLACEMENT_READ_TIMEOUT_SECONDS`, like the catalog reads. A stall
+  becomes the existing storage warning.
+
+### Found and not fixed here
+
+- An unconfirmed Shadeform create is matched by name alone. A launch with
+  an explicit name that collides with an older running Manifold instance
+  can bind to the old machine. (Fixed in review round two: every create's
+  name is unique.)
+- An alias whose type or region policy.yaml forbids is accepted at save
+  time; each wake then asks a person to approve a launch that cannot pass.
+- A stranded alias (and now a failed-but-up one) reports `state:
+  sleeping` while its machine may bill. The refusal says so in words and
+  `instance_id` is set, but the state field reads as the calm value.
+- `orchestrator.terminate` closes the managed connection and forgets the
+  pin before the provider call, so a refused delete leaves a live box
+  disconnected until the adoption sweep re-dials it.
+- `orchestrator.terminate` sends a box with no launch row (an adopted
+  one) to the `lambda` provider whatever cloud it runs on.
+
+## 2026-12-10 — Phase 117: review fix pass, round two (unknown creates, names, defaults, scratch-only)
+
+Fixes for the defects the second Phase 117 review confirmed. Each has a
+regression test that fails without it (checked by undoing the fix and
+running the test, then restoring it).
+
+### A create whose outcome is unknown is not "nothing was started"
+
+**Decided:** the launch pipeline sorts every create failure into one of
+two kinds.
+
+- Definitely nothing started: a `ProviderCapacityError`, any other
+  `ProviderError` (the adapters raise these only before or instead of a
+  create), a Lambda answer under 500, and `httpx.ConnectError` /
+  `ConnectTimeout` (nothing was sent). As before.
+- Outcome unknown: `ProviderCreateUnconfirmed` (new, in `base.py`; the
+  Shadeform adapter raises it when its create did not confirm and the
+  follow-up listing failed too), a Lambda 5xx, and any exception no
+  adapter classified (a read timeout, a reply that is not JSON). The
+  launch is `failed` with no instance id, as before, but now carries
+  `create_unconfirmed_at` and `create_unconfirmed_name` (two new launch
+  columns) and an error that says a machine may exist and what Manifold
+  will do about it. Only the exception's class name is recorded. (Round
+  three: the pair is written before every create call and cleared when
+  its answer is known, so a restart mid-call is caught too; and the
+  Shadeform adapter raises `ProviderCreateUnconfirmed` whenever the
+  listing does not show the machine.)
+
+The reconcile sweep settles such a row once its own provider has been
+listed (`_settle_unconfirmed_create`). Exactly one live machine on that
+provider with the recorded name and no launch row: it is bound to the
+launch (instance id, the type it reports, its rate, and the time of the
+create call as `launched_at`, the earliest it can have started billing),
+and the existing orphan rule repairs the row to `active` once the machine
+is up. None after `UNCONFIRMED_CREATE_GRACE_SECONDS` (300) from the call:
+`resolved_at` is stamped, meaning nothing was started. More than one:
+nothing is written. (Round three: nor when another launch's create under
+the same name may have made it, and a machine found already stopped is
+bound with a bounded cost. Round four: on GCP, where the instance id is
+the instance name, a launch row that ended before the create was sent no
+longer counts as holding a running machine of that name.)
+
+`autowake.machine_may_be_up` is true for an unsettled unconfirmed create.
+The alias keeps its launch id and answers `launch_outcome_unknown` (not
+transient, so no `Retry-After`) until the sweep settles it; once a
+machine is bound, the alias is held by that machine like any other
+failed-but-up launch, and names it.
+
+**Why:** the review reproduced it end to end. Lambda created the box, the
+reply was lost (`httpx.ReadTimeout`, which the Lambda client does not
+catch), the launch read "internal error" with no instance id, the alias
+cleared its launch under the transient `launch_failed`, and after the
+cooldown the next request launched a second machine while the first
+booted and billed, up to the concurrency limit. The Shadeform message
+even said "Check ... before launching again" while the alias relaunched
+on its own. Binding also fixes what happened to the lost machine outside
+autowake: it was adopted as "launched outside Manifold", with keep-alive
+on, no idle reaping and no cost.
+
+**Alternatives:**
+- Keep the alias blocked until a person deletes and saves it again. Safe,
+  but every lost reply would need a person, including the common case
+  where nothing was created.
+- Release after a fixed time without looking. A machine that did start
+  would then be stacked on after the timer.
+- Match the lost machine by anything but name. The only thing Manifold
+  chose before the create was the name. Lambda reports no creation time
+  (its adapter fills in "now"), so a time window cannot help.
+
+**Tests:** `test_a_create_whose_reply_was_lost_is_not_nothing_started`,
+`test_an_unconfirmed_create_that_made_nothing_is_settled_after_a_grace`,
+`test_only_a_create_that_may_have_reached_the_cloud_is_unknown`,
+`test_a_create_with_a_lost_reply_does_not_stack_a_second_machine`,
+`test_a_launch_whose_create_outcome_is_unknown_blocks_a_rewake`,
+`test_an_unconfirmed_shadeform_create_is_recorded_and_settled`.
+
+### Shadeform names: made to fit, and unique per create
+
+**Decided:** `instance_name()` in the Shadeform adapter replaces every
+character outside `[A-Za-z0-9_-]` with a dash, cuts the name to 41
+characters, and adds a dash and 8 random hex characters. `plan_launch`
+no longer refuses a name. The launch row keeps the caller's name; the
+instance on Shadeform (and its card) carries the derived one.
+
+**Why:** two confirmed defects with one cause.
+- `/models/deploy` and every autowake wake name the launch
+  `serve-<model>`. Most model ids have a dot (Llama-3.1, Qwen2.5, v0.3),
+  which Shadeform's rule does not allow, so the launch was admitted with
+  202 and then failed "Rename the launch" to a caller with no name field.
+  An alias for such a model failed once per cooldown, forever.
+- The unconfirmed-create lookup matches by name, and every deploy of one
+  model sent the same one, so it could bind the launch to an older
+  running machine and leave the new one untracked. With a name no other
+  create has sent, it can only find its own machine.
+
+**Alternative:** generate a portable name in `_deploy`. That fixes only
+generated names, and keeps the collision for a user who reuses a name.
+
+**Tests:** `test_every_name_is_made_to_fit_and_unique`,
+`test_a_dotted_name_launches_under_a_fitting_unique_name`,
+`test_a_dotted_model_deploys_on_shadeform`, and the older-box case in
+`test_an_unconfirmed_create_is_checked_before_anyone_retries`.
+
+### A plan or deploy with no provider uses the default provider
+
+See the changed entry under cross-cloud placement above. Implemented in
+`_plan`: new machines come from `[provider]`, every registered cloud for
+`all`, or `orchestrator.resolve_provider(None)` otherwise (a stored
+default that is no longer registered is refused as a launch would refuse
+it). Catalogs for connected instances are still read from every cloud.
+Test: `test_a_plan_or_deploy_without_a_provider_stays_on_the_default`.
+
+### The planner judges policy for the principal the launch is attributed to
+
+**Decided:** `_policy_block`, `_launch_options`, `_auto_launch_region` and
+`_plan` take the principal; `_deploy` passes its own (for a wake, the
+alias's saver). With none given they still read the request's.
+
+**Why:** the planner read `current_principal()`, which inside a wake is
+whoever's request started it (or the reconciler's, after an approval).
+An alias the owner saved for a type the operator role may not launch was
+refused with code `plan` when an operator asked, and that stored refusal
+then answered the owner too for the whole cooldown. The opposite case
+passed the planner and was caught only by `request_launch`. Now both
+checks judge the same role. Tests:
+`test_a_wake_the_saver_may_make_is_not_refused_for_the_asker`,
+`test_a_wake_is_judged_under_the_savers_role_whoever_asks`.
+
+### Scratch-only clouds refuse auto-manage and auto-launch watches up front
+
+**Decided:** `POST /tasks` with `auto_manage` on a provider whose
+`filesystem_supported` is false answers 422, and `POST /watches` with
+`auto_launch` there answers 400, each saying why. A notify-only watch on
+Shadeform is still accepted.
+
+**Why:** an auto-managed job requires a filesystem (it syncs outputs there
+before it terminates the box) and an auto-launch watch attaches one, and
+Shadeform refuses every launch that names a filesystem. Both were
+accepted, then the job failed at launch, or parked with a notification
+promising it would "launch, run, and terminate on its own when capacity
+appears", and the watch announced "Auto-launching" and was always turned
+away. Those promises were false fields.
+
+**Alternative:** let auto-manage run on scratch. Its last steps (sync to
+the persistent filesystem, then terminate) have nothing to sync to; that
+is a design change, not a repair.
+
+Test: `test_auto_manage_and_auto_launch_watches_are_refused_on_shadeform`.
+
+### The provisioning gate waits for the marker on Shadeform
+
+**Decided:** `CloudProvider.boot_script_via_cloud_init` (True by default,
+False on Shadeform). Where it is False, `provisioning_signal` never
+answers `incomplete`: only Manifold's init marker promotes the launch,
+and a marker that never appears runs into the provisioning budget and
+fails the launch, leaving the box alone. The dispatcher's bootstrap step
+asks the same way.
+
+**Why:** the fallback "cloud-init finished but our marker is absent:
+promote with a warning" assumes cloud-init ran our script. On Shadeform
+the script runs from Shadeform's own startup service, and the image's
+cloud-init writes `boot-finished` on its own schedule. A Shadeform box
+was promoted to `active` on the first tick SSH answered, while the
+script might still be installing the driver, and a script that died at
+its first `chown` (wrong login user) gave an active box, not the "safe
+failure" the boot script's docstring and the entry above promised. The
+docstring now says what happens on each kind of cloud. Tests:
+`test_where_cloud_init_does_not_run_the_script_only_the_marker_counts`,
+`test_where_cloud_init_does_not_run_the_script_a_missing_marker_fails`.
+
+### One unanswered read during the boot wait is one more poll
+
+**Decided:** `_wait_until_active` catches `ProviderUnreachable` from
+`get_instance`, logs it, and polls again inside the same boot timeout.
+If the timeout passes while reads keep failing, the launch fails with
+the usual "it may still be running and billing" and the last read's
+reason. (Round four: the boot timeout is time on the clock since the
+wait began, whatever the reads and pauses in it took.)
+
+**Why:** "nothing was read, conclude nothing" is that class's contract.
+One 502 used to reach `_run_launch`'s catch-all, which marked the launch
+failed ("internal error") while the box kept booting with nobody waiting
+for it, and dropped it from the guard's floor for an unlistable provider.
+Shadeform raises this on every transient error and boots can take an
+hour. Test: `test_one_unanswered_read_during_boot_does_not_fail_the_launch`.
+
+### Smaller fixes from the same review
+
+- **A catalog that cannot be read is an outage, not a typo.** A deploy
+  with a pinned type whose provider's catalog could not be read answered
+  422 "not in the readable catalogs" and dropped the reason. It answers
+  503 with the provider's own sentence, and a wake maps that to the
+  transient code `provider` (with `Retry-After`) instead of `plan`. Test:
+  `test_a_pinned_type_whose_catalog_cannot_be_read_is_a_provider_refusal`.
+- **The 45-second hold is wall-clock time.** `_hold` counted only its own
+  pauses, and each look at the model servers can take seconds, so a hold
+  could run past two minutes. It now stops at a deadline and bounds each
+  look by the time left. Test:
+  `test_hold_open_is_bounded_by_the_clock_not_by_its_pauses`.
+- **The docs about the switch.** `autowake_enabled` accepts what YAML
+  reads as true, unquoted `yes` and `on` included; the docs and the
+  config comment now say so.
+- **A held alias names the machine it was found to be held by** (the
+  sleeping state learns the instance id once the sweep binds a lost
+  create's machine).
+- **`Dispatcher.stop()` cancels a task again until it is done.** Found
+  while running the suite for this pass, not by the review:
+  `tests/test_premerge_bridge.py` failed about one run in four (11 of 40)
+  on the Phase 117 tree, and 2 of 40 at HEAD, with asgi_lifespan's 5
+  second shutdown timeout. Timing showed `dispatcher.stop()` taking
+  exactly 5 seconds, held by a dispatched task in the GPU preflight.
+  Python 3.11's `asyncio.wait_for` (inside `ManagedConnection.run`)
+  returns the result and drops a cancel that lands just as the command
+  finishes (fixed in 3.12); the task then slept its 5 second poll. stop()
+  now re-cancels every 0.1 s until the task ends. 0 of 30 after. Test:
+  `test_stop_does_not_wait_out_a_task_that_lost_its_cancel`. Other
+  callers of `conn.run` can lose a cancel the same way; only shutdown
+  was changed here.
+
+### Found and not fixed in round two
+
+- `RealGCPProvider.launch_instance` maps a timeout waiting for the insert
+  operation to a plain `ProviderError` ("GCE launch failed"), which reads
+  as nothing started although the instance may exist. GCE refuses a
+  second instance of the same name, which limits stacking, but GCE names
+  must be lowercase and `serve-<model>` usually is not, so a deploy on
+  GCP probably fails at create. Neither is new in Phase 117.
+- `LambdaProvider.get_instance` turns every error into None, so a
+  transient Lambda read during the boot wait reads as "instance no
+  longer exists": the launch fails and an observed stop is stamped that
+  nobody observed. Predates Phase 117.
+- An unconfirmed create on Lambda is matched by name among machines with
+  no launch row. A machine launched outside Manifold under the same name
+  could be bound if ours never appeared; more than one match binds none.
+- If startup adoption connects a lost create's machine before the first
+  sweep binds it, the in-memory "launched outside Manifold" keep-alive
+  default stays on for it until the next restart. Since round three this
+  also covers a create cut off by a restart, which is recorded only after
+  startup adoption has run.
+- `db.tracked_live_launches` (the guard's floor for a provider it cannot
+  list) does not count an unsettled unconfirmed create, which has no
+  instance id.
+- On Lambda and GCP the "setup did not complete" warning stays on a row
+  even if the init marker appears later.
+- A wake whose pinned type has no capacity in any region is refused by
+  the planner as `plan` (no `Retry-After`), although stock can return.
+- A wake pinned to a Shadeform region the type is never sold in fails at
+  launch as the transient `launch_failed`, so it is retried each cooldown.
+  A notify-only watch on such a region never fires.
+- `GET /instances` (and MCP `list_instances`) drop every machine of a
+  cloud that could not be listed, with no field saying that cloud was not
+  read. Predates Phase 117; Shadeform is one more cloud it applies to.
+- The GCP catalog wrapper puts Google's exception text (up to 300
+  characters) into `ProviderUnreachable`, which can reach autowake's
+  stored refusal and audit rows; autowake's own rule records unexpected
+  exceptions by class name only.
+
+## 2026-12-10 - Phase 117: review fix pass, round three (creates in flight, sibling launches, Shadeform names)
+
+Fixes for the defects the third Phase 117 review confirmed, and four of
+its smaller findings. Each has a regression test that fails without it
+(checked by undoing the fix in a scratch copy of the tree and running
+the test).
+
+### A create is stamped before it is sent, so a restart cannot lose it
+
+**Decided:** `_launch_with_retry` asks the cloud for the name this create
+sends (`CloudProvider.create_name`, below), then writes
+`create_unconfirmed_at` (now) and `create_unconfirmed_name` on the row
+BEFORE the call. Every answer that settles the outcome clears both, in
+the same UPDATE that records it: an instance id, a capacity refusal, any
+other `ProviderError`, a Lambda answer under 500, a connection that never
+opened. An unknown outcome keeps them, and `create_unconfirmed_at` is now
+the time the call was made (it was the time it failed), the earliest a
+machine from it can have started billing. On a `launching` or `retrying`
+row the pair means "a create is in flight right now".
+
+`resume_pending_launches` reads it. A launching/retrying row with no
+instance id and the stamp set was cut off in the middle of its create
+call by the restart (`uvicorn --reload` on a save, the desktop app
+quitting, a crash). It is recorded as an unconfirmed create ("the backend
+stopped while the create call was in flight") and the sweep settles it
+like any other. Without the stamp the old message stands, and is now
+true: the task died in a backoff pause or before its call.
+
+**Why:** the review reproduced it. A restart during the create call
+cancelled the launch task (`CancelledError` is not an `Exception`, so
+round two's classifier never saw it), and the row was closed as
+"interrupted by a backend restart before an instance was created;
+relaunch it", with no marker. The machine the cloud did start was
+adopted as launched outside Manifold (keep-alive on, no cost), and an
+autowake alias settled under the transient `launch_failed` and woke a
+second machine after the cooldown. That contradicted this phase's own
+"a restart mid-wake launches no second machine".
+
+**Alternatives:**
+- Let shutdown wait for the create to answer. A lifespan shutdown has
+  seconds, a GCE insert can take minutes, and a crash waits for nothing.
+- A separate "create sent" pair of columns. The same facts as the
+  existing pair, and two more columns to keep in step with it.
+
+**Deliberate side effect:** `GET /launches/{id}` shows
+`create_unconfirmed_at` while a create is in flight. That is what the
+field says: a create was sent and its answer is not confirmed yet.
+
+Tests: `test_a_restart_during_the_create_call_is_an_unknown_outcome`, and
+the capacity case of
+`test_only_a_create_that_may_have_reached_the_cloud_is_unknown` (each
+known answer clears the stamp).
+
+### A machine another launch's create may have made is never bound
+
+**Decided:** before `_settle_unconfirmed_create` binds a machine (running
+or stopped), it asks `db.open_creates_named` for any other launch row on
+the same provider, under the same create name, with no instance id, that
+is either in flight (launching/retrying, stamped) or an unsettled
+unconfirmed create. If there is one, nothing is written (logged once) and
+the row keeps saying a machine may exist. Several rows for one machine
+are treated like several machines for one row.
+
+**Why:** Lambda names repeat: `serve-<model>` for every deploy and every
+wake, and any name a user reuses. "No launch row holds this instance id"
+cannot see a sibling whose create has not answered yet, or a second
+unconfirmed row. The review reproduced both:
+- A retried deploy's machine was bound to the first launch while the
+  retry's create was still in flight. Two rows for one machine: doubled
+  spend, the guard's floor counting it twice, and later a false
+  "terminated outside Manifold" on the first row.
+- Of two unconfirmed rows of one name, the newer (list order is newest
+  first) took the older one's machine: the wrong principal's ceiling was
+  charged, and the creator's row was stamped "nothing was started", which
+  releases an autowake alias to wake a second machine.
+
+**Cost of the choice:** when two unconfirmed creates of one name leave
+one machine, neither row takes it. The machine is adopted as launched
+outside Manifold (no cost on either row), and both rows, and any alias
+waiting on them, keep saying a machine may exist until it is gone. Wrong
+attribution was worse: every field it wrote was false. On Shadeform this
+cannot happen, since every create's name is unique.
+
+Tests: `test_a_machine_a_sibling_create_may_have_made_is_never_bound`,
+`test_two_unconfirmed_creates_of_one_name_leave_the_machine_unbound`.
+
+### A lost create's machine that is already stopped is still found
+
+**Decided:** the sweep also hands `_settle_unconfirmed_create` the
+machines its listing shows stopped or stopping. With no running
+candidate and exactly one stopped one, that machine is bound with
+`resolved_at` (not `terminated_at`: the stop itself was not seen), so the
+launch's cost is the bounded range spend.py gives a box nobody watched
+stop. The "nothing was started" audit now says what it rests on: nothing
+of that name was listed, running or stopped. (Round four: that range now
+ends at `resolved_at` and is not cut to one boot window, and the audit
+row names any machine of that name that was listed under another
+launch's id.)
+
+**Why:** the launch's own error tells the user to terminate the machine
+in the cloud console. Doing that before any sweep saw it running settled
+the row as "nothing was started" with no cost, although the machine ran
+and billed. A machine that is gone from the listing altogether before
+any sweep is still not seen, and the audit says so.
+
+Test: `test_a_lost_creates_machine_stopped_before_any_sweep_saw_it_is_found`.
+
+### Shadeform: the name is chosen before the create, and the boot script uses it
+
+**Decided:** `CloudProvider.create_name(name)` (the name unchanged, by
+default) is asked once per create, before the boot script is built.
+Shadeform answers `instance_name(name)` and remembers it as issued; its
+`launch_instance` sends an issued name unchanged, once, and still makes
+any other name fitting and unique. The launch pipeline puts the answer
+in the boot script as the tailscale hostname, sends it as the name, and
+stamps it on the row.
+
+**Why:** round two derived the name inside the adapter, after the boot
+script was built with the launch's own name. In tailscale mode the box
+joined the tailnet as `my-box` while Manifold dialed the instance's
+reported name, `my-box-1cb8a27c`. Every tailscale launch on Shadeform
+(every deploy and wake too, when tailscale is the default mode) got no
+SSH: a failed launch over a billing box that the idle reaper and the
+lifetime ceiling both skip because it is not connected. Round one sent a
+fitting name unchanged, so the two had agreed. Side effect: on Shadeform
+the hostname in the script is now always `[A-Za-z0-9_-]`.
+
+**Alternative:** dial the launch's name in tailscale mode. One connection
+mode would then read a different field, and the rule is that modes
+differ only in the dial target, which is the instance's name.
+
+Tests: `test_a_tailscale_launch_on_shadeform_dials_the_name_its_box_joined_as`,
+`test_the_name_handed_out_before_the_create_is_the_name_sent`.
+
+### Shadeform: an accepted or unanswered create is never "nothing was started"
+
+**Decided:** two changes to the adapter's create.
+- A 200 whose body is not JSON goes to the follow-up listing, like a 200
+  with no id. It used to raise `ProviderUnreachable` straight out of the
+  create, a plain `ProviderError`, which the pipeline records as
+  "nothing was started", without ever looking at the listing.
+- When the listing does not show the name, the adapter raises
+  `ProviderCreateUnconfirmed` instead of "nothing appears to have been
+  started. Launch again." A create the client gave up on after 30
+  seconds may still be running on Shadeform's side, and a 5xx from a
+  gateway says nothing about the request behind it, so a listing read a
+  moment later proves nothing. The sweep keeps looking for the name for
+  the grace period.
+
+A listing that shows the machine still continues the launch with it.
+
+**Cost:** a create that really started nothing now holds an autowake
+alias for up to `UNCONFIRMED_CREATE_GRACE_SECONDS` (300) instead of
+letting it retry at once, and the launch says a machine may exist.
+Lambda's 5xx has had that treatment since round two.
+
+Tests: the non-JSON and the "not listed yet" cases of
+`test_an_unconfirmed_create_is_checked_before_anyone_retries`, and
+`test_an_accepted_create_with_an_unreadable_answer_is_unknown` (end to
+end over the real adapter).
+
+### Smaller fixes from the same review
+
+- **Failed reads count toward the boot timeout.** `_wait_until_active`
+  adds the time a read that got no answer took (up to the client's own
+  30 s on Shadeform) to its count. Counting only the pauses let a launch
+  hold `booting`, and its concurrency slot, about four times
+  `boot_timeout_seconds`; with no pause configured it never timed out.
+  Test: `test_reads_that_time_out_count_toward_the_boot_timeout`.
+  (Round four: reads that DO answer were still not counted. The wait now
+  reads the clock instead of adding up its parts.)
+- **`Dispatcher.stop()` leaves the secret env-file removal alone.** Round
+  two made stop() cancel again every 0.1 s, which also aborted the
+  `rm -f` of a job's 0600 secrets file in `_run_task`'s `finally` and
+  left the file on the box. A task inside `_remove_secret_file` is not
+  cancelled again; that step is bounded by the SSH command timeout,
+  which is how long stop() waited for it before round two. Test:
+  `test_stop_lets_the_secret_env_file_removal_finish`. (Round four: the
+  DELIVERY of the file was outside that `finally`; it is inside now.)
+
+### Found and not fixed in round three
+
+- `terminate_cluster` cancels a node's launch task even while its create
+  call is in flight, then marks the row `terminated` with no instance id.
+  A machine that create made is not bound: the row keeps the stamp as the
+  record, and nothing settles a terminated row. Predates Phase 117.
+- When two unconfirmed creates of one name leave one machine, neither is
+  bound (above), and the machine is adopted as launched outside Manifold
+  until it is gone.
+- A launch task cancelled by shutdown after the stamp but before its
+  request left (inside the Shadeform adapter's catalog read or key
+  registration) is recorded as an unconfirmed create, so it waits out
+  the grace period before it is settled as nothing started.
+- To confirm: Tailscale makes a hostname DNS-safe before it names the
+  node. Case does not matter to DNS, but if it turns `_` into `-`, a
+  tailscale launch whose name has an underscore (allowed on Shadeform,
+  and passed through unchanged on Lambda and GCP) is dialed under a name
+  the tailnet does not have. Not tested against a tailnet; the other
+  clouds predate Phase 117.
+
+## 2026-12-11 - Phase 117: review fix pass, round four (a reused GCP name, the audit's wording, small leaks)
+
+One defect the fourth Phase 117 review confirmed in round three's repair,
+and six smaller findings. Each fix has a regression test that fails
+without it (checked by running the new tests against the code as it was
+before this pass, and by undoing each rule on its own in a scratch copy
+of the tree).
+
+### On GCP an ended launch does not hold a later machine of the same name
+
+**Decided:** `CloudProvider.instance_id_is_name` (False by default, True
+on `RealGCPProvider`) says that the instance id Manifold keeps is the
+instance name, which GCE takes again once its instance is deleted. Where
+it is True, `_settle_unconfirmed_create` does not count a launch row as
+holding a RUNNING machine if that row was seen to end at or before the
+moment the unconfirmed create was sent. "Seen to end" is
+`_seen_ended_by`: the row is `terminated` or `failed` and carries
+`terminated_at` or `resolved_at`. The machine is then a candidate like
+any machine with no launch row, and the rest of the rule is unchanged
+(exactly one, and no other open create of that name, is bound).
+
+`db.find_launch_by_instance` still returns the newest row with the id.
+Rows made in the same second are now ordered by insertion (`rowid`), so
+"newest" is exact; once the lost create's launch is bound it is
+normally the newest, and every reader (the instances view, the idle
+reaper, `terminate`) sees the machine as that launch's. Not always:
+"newest" is by `created_at`, so a launch that was created BEFORE the
+ended one and bound after it is not the newest (round five, below).
+
+The orphan rule in `_reconcile_launches` ("a failed launch whose instance
+is alive is repaired to active") now repairs only the newest row with the
+instance id (`_is_newest_holder`). The older launch in this case can also
+be one that failed with a machine (a boot timeout) and whose machine was
+later found gone. Without the limit the sweep bound the new machine to
+the new launch and, in the same pass, brought the old failed launch back
+to `active` from it: two active rows for one machine. On Lambda and
+Shadeform no two rows share an id, so nothing changes there.
+
+**Why:** the review reproduced it. Launch `trainbox` on GCP, terminate
+it, launch `trainbox` again, and restart the backend while the insert is
+in flight (a save under `uvicorn --reload`, or quitting the app, during
+the up to 180 seconds the adapter waits for the operation). Round three
+records that as an unconfirmed create, which on GCP is the only way one
+arises: the adapter wraps every other create failure in `ProviderError`.
+The sweep then looked for a machine named `trainbox` "with no launch
+row", found the ended first launch holding the id, and never saw the
+machine. After the grace the new launch was closed with an audit row
+saying no machine of that name was listed, while the same listing showed
+it running. The machine was attributed to the old launch: adopted with
+its connection mode, reaped on its idle timeout, and when it was
+terminated the old row's `terminated_at` was rewritten, which turned a
+settled one-hour cost into days. The mock GCP provider hands out random
+ids, so no suite test could see any of it.
+
+**What the rule does not cover, on purpose:**
+- A machine listed as stopping under an ended launch's name is left with
+  that launch. It may be that launch's own machine on its way out (a row
+  is closed when its machine is seen stopping), and nothing in a listing
+  tells the two apart. If it was the lost create's machine, deleted in
+  the console before any sweep saw it run, the launch is closed as
+  "nothing was started"; the audit row names the machine it saw.
+- Lambda and Shadeform are unchanged. They issue the id and never issue
+  it twice, so a row with the id is that machine's launch whatever state
+  the row is in. Applying the rule there would bind a box whose listing
+  has not caught up with its terminate to a later lost create of the
+  same name, and Lambda deploy names repeat.
+
+**Where the rule can be wrong:** a GCE instance that was stopped (not
+deleted) outside Manifold, or stopped by GCE for host maintenance, has
+its launch closed when the sweep no longer lists it, and can start again
+under the same name. If a later launch of that name had its create cut
+off by a restart (GCE refuses that create, since the name is taken) and
+the old instance starts again inside the grace period, it is bound to
+the later launch. It is then counted and idle-stopped under a launch
+that did not make it. The same box today sits behind a terminated row,
+counted by nothing. Telling the two apart needs the instance's creation
+time, which the GCP adapter does not read (`created_at` is filled with
+the time of the listing).
+
+**Alternatives:**
+- Refuse a launch on GCP whose name an older launch still holds as its
+  instance id. No row would ever share an id, but every second deploy of
+  one model (`serve-<model>`) and every reused name would be refused.
+- Compare GCE's `creationTimestamp` with the time the create was sent.
+  The exact test. It needs a real field mapped in the real adapter, which
+  mocks cannot confirm, and a clock comparison across two machines.
+- Make the mock GCP provider use names as ids. More faithful, and it
+  changes what a large number of existing tests launch. The regression
+  tests use a small provider with the real adapter's identity rule
+  instead.
+
+Tests:
+`test_an_ended_launch_of_a_reused_gcp_name_does_not_hide_a_lost_creates_machine`,
+`test_an_older_failed_gcp_launch_neither_hides_the_machine_nor_comes_back`,
+`test_a_live_launch_of_the_same_gcp_name_still_holds_its_machine`,
+`test_a_gcp_launch_that_ended_after_the_create_was_sent_keeps_its_machine`,
+`test_a_stopping_machine_under_an_ended_gcp_launchs_name_stays_with_it`,
+`test_where_the_cloud_issues_ids_an_ended_launch_keeps_its_machine`, and
+`test_the_instance_id_is_the_name_and_the_adapter_says_so` (the flag is
+set on the real adapter, where `_to_info` makes the id the name, and on
+no cloud that issues its own ids).
+
+### The "nothing was started" audit row says what the listing showed
+
+**Decided:** `unconfirmed_create_resolved` has three wordings. Each
+gives the time since the create was sent as it was, not the grace
+constant.
+- Nothing of that name is listed: as before, "no machine named X is
+  listed on P, running or stopped, so Manifold concludes nothing was
+  started".
+- Machines of that name are listed and each carries another launch's
+  instance id: the row lists them (instance id, running or stopped, the
+  launch) and says none without a launch is listed.
+- Nothing is listed now, but at an earlier sweep one was and the sweep
+  would not choose an owner for it: the row says so, gives the reason,
+  and says the launch is closed with no machine and no cost of its own.
+  It does not say nothing was started.
+
+**Why:** round three's text said "no machine named X was listed, running
+or stopped, within 300s" in all three cases. In the second, one was in
+that very listing (Lambda deploy names repeat, so an older `serve-<model>`
+box is the usual case). In the third, one of the two creates did start
+the machine, and both rows said nothing was started. The decisions are
+unchanged; the audit log is what the owner reviews, and it stated things
+that were not so.
+
+The earlier-sweep note is kept in memory (`_ambiguous_creates`, now a
+dict of launch id to reason). After a restart the row closes with the
+first wording, which is true of what that process saw.
+
+Tests: `test_the_resolved_audit_names_a_listed_machine_another_launch_holds`,
+`test_the_resolved_audit_after_an_unchosen_machine_has_gone`, and the
+audit assertions in the two GCP tests above.
+
+### A lost create's machine is not cost-capped at a boot window nobody waited through
+
+**Decided:** in `spend.launch_cost`, the `boot_timeout` ceiling of an
+`unresolved` range applies only to a launch whose boot Manifold waited
+on. A row that still carries `create_unconfirmed_at` and has a machine
+was bound after the fact by the sweep; no boot wait ran. Its ceiling is
+`resolved_at - launched_at` (or the last sighting plus the unwatched
+hour, when there is one).
+
+**Why:** the boot-window ceiling rests on "it was watched for that long
+and did not come up". The case round three added binding for is the
+opposite: the app was quit mid-create, the box ran five hours, and it was
+terminated in the console just before the app came back. Found already
+stopped, it reported a ceiling of one 40-minute boot window, flagged
+`capped` with basis `boot_timeout`, below what it had billed. The floor
+is still zero: nobody saw it run.
+
+**How the rows are told apart:** the orchestrator clears
+`create_unconfirmed_at` from every launch whose create answered, and
+keeps it on a launch settled by the sweep, as the record. spend.py reads
+that one column and nothing else about the orchestrator.
+
+Test: `test_a_lost_create_found_already_stopped_is_not_capped_at_a_boot_window`.
+
+### Smaller fixes from the same review
+
+- **The boot timeout is time on the clock.** `_wait_until_active` added
+  up its pauses and, since round three, the reads that got no answer. A
+  read that did answer was not counted, so a cloud that takes 20 seconds
+  to say "still creating" against a 10 second poll held a launch in
+  `booting`, and its concurrency slot, about three times
+  `boot_timeout_seconds`; with `boot_poll_seconds: 0` the sum never grew
+  and the wait never ended. The wait now compares the event loop's clock
+  with the moment it began. With the default settings a launch times out
+  a little sooner than before (the read times used to come on top of the
+  2400 seconds). Test:
+  `test_reads_that_answer_count_toward_the_boot_timeout`.
+- **The secret env-file's removal is attempted however its delivery ends.**
+  `_run_task` wrote the file before the `try/finally` that removes it,
+  guarded by `except Exception`, which a cancel is not. A shutdown that
+  landed during the write's last SFTP round trip left the 0600 file with
+  the token on the box: no `rm` was sent, and the remote trap never ran
+  because the job's command had not started. The delivery is now inside
+  the same `try/finally` as the run. One order changed with it: a
+  delivery that fails now marks the job failed and then removes the
+  file, where it used to remove first. The removal is one `rm` over
+  the same connection: if that connection is dead at that moment, the
+  file stays (round five, below).
+  Test: `test_a_shutdown_during_secret_delivery_removes_the_file`.
+- **An issued Shadeform name is forgotten at the start of
+  `launch_instance`.** `_name_to_send` ran after the catalog read, so a
+  missing key, an unreadable catalog, a bad type name or a cancelled
+  launch each left one name in `_issued_names` for the life of the
+  process. It is now the first statement in both the real and the mock
+  adapter. Test:
+  `test_an_issued_name_is_forgotten_when_the_create_never_goes_out`.
+- **The two refusals nobody tested.** Round three's entry says every
+  known answer clears the create stamp and cites a test that only raises
+  Lambda's own errors. Removing the clear from the
+  `ProviderCapacityError` or the plain `ProviderError` branch passed the
+  whole suite. `test_a_providers_own_refusal_clears_the_create_stamp`
+  covers both, and checks the stamp is present while the call is in
+  flight.
+
+### Found and not fixed in round four
+
+- Outside the unconfirmed-create lookup, an ended launch row on GCP is
+  still read as the launch of whatever machine carries its name now:
+  the instances view attributes the machine to it, startup adoption
+  dials with its connection mode, the idle reaper uses its timeout, and
+  `terminate` stamps its `terminated_at` again, which rewrites a settled
+  cost. This is reachable when the machine has no newer row of its own:
+  an instance stopped outside Manifold (or by GCE for host maintenance)
+  and started again after its row was closed, an instance made outside
+  Manifold with the `manifold` label under an old launch's name, and the
+  seconds between a restart and the first sweep in the case fixed above
+  (adoption runs first, so the connection opened then keeps the old
+  launch's connection mode until it drops). Predates Phase 117.
+- The same reuse means everything keyed on the instance id alone
+  matches every row that has it on GCP. `mark_launches_seen` stamps
+  `last_seen_at` on the older rows too, and `spend.launch_cost` reads an
+  older FAILED row (no `terminated_at`) as `orphaned` for as long as a
+  newer machine of its name is listed, then as an `unresolved` range
+  whose floor runs to that newer machine's last sighting. An older row
+  with `terminated_at` (the case fixed above) is unaffected: a seen stop
+  outranks everything in spend.py. The task-duration join counts a task
+  once per row. All of this happens on any reuse of a failed GCP
+  launch's name, with or without a lost create. Predates Phase 117.
+- The GCP adapter fills `created_at` with the time of the listing (so
+  does Lambda's, whose API reports none). GCE does report a creation
+  time; reading it would let the lookup above prove which machine is
+  new instead of inferring it from the old row. To confirm at the first
+  live GCP launch, together with the rule itself: restart the backend
+  during an insert under a name used before.
+- `boot_poll_seconds: 0` is still accepted by config.py. The boot wait
+  now ends at its timeout, but until then it reads the provider with no
+  pause.
+- A Shadeform name handed out by `create_name` stays in memory if the
+  launch pipeline fails between that call and `launch_instance` (building
+  the boot script, or the row update). Nothing known does.
+- The earlier-sweep note in the audit row does not survive a restart
+  (above).
+
+## 2026-12-11 - Phase 117: review round five (report only, nothing changed in code)
+
+**What.** Two reviewers read the exact diff of the round-four repair
+(reconcile and spend; the dispatcher's secret file, the boot wait and
+Shadeform names). Neither found a defect that had to be fixed before the
+phase gate. Three small ones are recorded here instead of fixed, and two
+sentences in the round-four entry that claimed too much were corrected
+above. The review loop stops here: five rounds found 4, 10, 4, 1 and 0
+confirmed defects.
+
+**Why stop instead of a sixth repair.** Every item below is a narrow GCP
+race around a reused instance name plus a backend restart in the middle
+of a create, or predates this phase. Each repair so far has itself
+needed review, and the remaining cases are better settled with one live
+GCP launch (read GCE's own creation time, see round four's list) than
+with a fourth inference rule.
+
+### Found and not fixed in round five
+
+- **GCP: an old launch stamped as ended AFTER the new create was sent
+  still hides the new machine.** `terminated_at` records when Manifold
+  learned of the end, and the GCP adapter learns it up to about 20
+  seconds after GCE has freed the name (it polls the delete operation).
+  A same-name create sent in that gap, followed by a backend restart
+  during its insert, is settled as "nothing was started" while its
+  machine runs, and the machine is shown under the old launch. Needs a
+  same-name create racing a terminate and a restart mid-insert.
+- **GCP: a bound launch that is older than the ended one is not "the
+  newest".** A launch that sat in `retrying` while a later launch of the
+  same name ran and ended, and whose own create was then lost, is bound
+  correctly, but `find_launch_by_instance` still returns the later,
+  ended row. The bound launch stays `failed` over a running machine
+  (the orphan rule skips it) and `terminate` stamps the wrong row. The
+  later launch's whole life has to fit inside the first one's retry
+  window.
+- **The secret env-file stays on the box when the SSH connection is dead
+  at removal time.** A delivery that fails because the link dropped
+  after the file was created is followed by one `rm` over the same dead
+  link; that fails, and nothing sends it again after the reconnect. The
+  job's own remote trap cannot help because the job never started. The
+  file is 0600 from creation and lives until the instance is
+  terminated. Predates Phase 117 (the old code made the same single
+  attempt); a fix is a cleanup of `/tmp/manifold-secret-*.env` on
+  reconnect.
+- **A listing read before a create answered can fail a fresh launch.**
+  `instances_with_state` lists Lambda first and then waits for the other
+  clouds. A Lambda create that answers in that gap is judged against the
+  older Lambda listing: the row was marked failed ("disappeared from the
+  provider") with `terminated_at`, then repaired to active with the stamp
+  still set, so spend showed a running machine as billed at $0.00.
+  Present before this phase; a third cloud to wait for makes the gap
+  longer.
+- `ssh.command_timeout_seconds: 0` is accepted by config.py and means no
+  timeout, which would let a shutdown wait without limit on the secret
+  file's removal.
+- Not checked against a cloud: GCE instance names are unique per zone,
+  so two same-named machines in different zones would share one id in
+  Manifold.

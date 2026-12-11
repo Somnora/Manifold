@@ -41,7 +41,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from .cloud_init import build_user_data
+import httpx
+
+from .cloud_init import DEFAULT_LOGIN_USER, build_user_data
 from .config import Settings
 from .data_safety import (
     GIB,
@@ -75,9 +77,18 @@ from .sidecar_client import RealSidecarClient, SidecarClient, SidecarError
 from .ide_attach import remove_ssh_config_block
 from .providers import ProviderRegistry
 from .providers.base import ProviderCapacityError, ProviderError
-from .providers.base import ProviderUnavailable
+from .providers.base import ProviderCreateUnconfirmed
+from .providers.base import ProviderUnavailable, ProviderUnreachable
 
 logger = logging.getLogger("manifold.orchestrator")
+
+
+def _pin_name(conn) -> str:
+    """The name a connection's host key is pinned under: "[host]:port" for
+    a non-default SSH port, the bare host otherwise (Phase 117). A
+    connection object that predates the port (a test double) pins under
+    its host, which is what the default port gives anyway."""
+    return getattr(conn, "host_key_name", None) or conn.host
 
 # Statuses that end a boot: keep waiting for one of these is pointless, the
 # launch has failed.
@@ -100,6 +111,23 @@ NVIDIA_SMI_METRICS = (
     "nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu "
     "--format=csv,noheader,nounits"
 )
+
+# How long after a create call with an unknown outcome a machine from it
+# may still be missing from its cloud's listing before the sweep concludes
+# none was started (Phase 117 review). A create the cloud did accept shows
+# up in its listing within seconds on Lambda, GCP and Shadeform alike;
+# this is several times that, because concluding "nothing" too early is
+# what lets an autowake alias launch a second machine.
+UNCONFIRMED_CREATE_GRACE_SECONDS = 300.0
+
+# Written with a create's known outcome: the call answered (an instance id,
+# or a refusal that means nothing was started), so the stamp made before
+# the call (see _launch_with_retry) no longer stands for anything.
+_NO_CREATE_PENDING = {"create_unconfirmed_at": None,
+                      "create_unconfirmed_name": None}
+
+# Launch statuses in which a create call may be in flight right now.
+CREATE_IN_FLIGHT_STATUSES = ("launching", "retrying")
 
 # -- the provisioning gate's three questions (Phase 110) -----------------------
 #
@@ -314,6 +342,24 @@ def _interval_seconds(start_iso, end_iso) -> float | None:
     if end.tzinfo is None:
         end = end.replace(tzinfo=timezone.utc)
     return (end - start).total_seconds()
+
+
+def _seen_ended_by(launch: dict, when_iso) -> bool:
+    """Was this launch's machine seen stopped or gone at or before
+    `when_iso`?
+
+    True only on a recorded observation: the row is over ('terminated' or
+    'failed') and carries terminated_at (a stop that was seen) or
+    resolved_at (a sweep found the machine gone or already stopped), no
+    later than `when_iso`. A 'failed' row with neither stamp is a boot
+    that gave up on a machine which may still be running, so it has not
+    ended; a time that cannot be read is not an observation either.
+    """
+    if launch.get("status") not in ("terminated", "failed"):
+        return False
+    ended = launch.get("terminated_at") or launch.get("resolved_at")
+    gap = _interval_seconds(ended, when_iso)
+    return gap is not None and gap >= 0
 
 
 def max_lifetime_bounds(settings) -> tuple[float, float]:
@@ -546,6 +592,12 @@ class Orchestrator:
         # find the session cannot reach docker, and the second redial drops
         # the session the first one just rebuilt.
         self._provisioning_sweeps: set[str] = set()
+        # Unconfirmed creates the sweep found a machine for and would not
+        # choose (more than one machine, or more than one launch it could
+        # belong to), with the reason. Logged once each (the sweep runs
+        # every few seconds), and quoted in the audit row if the launch
+        # is later closed with nothing bound. In memory only.
+        self._ambiguous_creates: dict[str, str] = {}
         # Evidence from the last instances_with_state() sweep: which ids the
         # cloud listed as running, and which providers actually answered.
         # Kept so read-only consumers (the polled spend routes) can classify
@@ -627,6 +679,7 @@ class Orchestrator:
         purpose: str = "",
         extra_filesystems: list[str] | None = None,
         bootstrap: str = "",
+        allow_fallback_types: bool = True,
     ) -> dict:
         """Validate and admit a launch; returns the persisted launch row.
 
@@ -661,6 +714,12 @@ class Orchestrator:
         connection is still coming up. See bootstrap.py. Nothing about the
         launch depends on it, and a launch with one is admitted exactly as
         a launch without one.
+
+        allow_fallback_types (Phase 117) is False for a caller that PINNED
+        its instance type: an autowake alias names one machine, and its
+        operator approved that machine's price, so the launch tries that
+        type only and never config.yaml's launch.fallback_instance_types.
+        Every guard is unchanged either way.
         """
         extra_filesystems = list(extra_filesystems or [])
         mode = connection_mode or self.settings.default_connection_mode
@@ -892,7 +951,9 @@ class Orchestrator:
         # pass the same policy the requested type passed; ones that don't
         # are skipped rather than failing the launch.
         candidates = [instance_type]
-        for fb in self.settings.launch.fallback_instance_types:
+        fallbacks = (self.settings.launch.fallback_instance_types
+                     if allow_fallback_types else ())
+        for fb in fallbacks:
             if fb == instance_type or fb in candidates or fb not in types:
                 continue
             if current_spend + types[fb].price_cents_per_hour > budget_cents:
@@ -1116,10 +1177,7 @@ class Orchestrator:
                          + sum(r.get("hourly_rate_cents") or 0
                                for r in floor_rows)
                          + self.db.pending_launch_spend_cents())
-        budget_usd = (prefs_guard.max_hourly_spend_usd
-                      if prefs_guard and prefs_guard.max_hourly_spend_usd > 0
-                      else self.settings.guardrails.max_hourly_spend_usd)
-        budget_cents = round(budget_usd * 100)
+        budget_cents = self.hourly_budget_cents()
         added_cents = added_count * unit_price_cents
         if current_spend + added_cents > budget_cents:
             if added_count == 1:
@@ -1172,6 +1230,45 @@ class Orchestrator:
                         f"raise the ceiling (Settings -> API access).",
                         reason_code="principal_budget")
         return current_spend, budget_cents, warnings
+
+    def hourly_budget_cents(self) -> int:
+        """The account's hourly spend limit, in cents: the Settings value
+        when the user set one (0 = unset), else config.yaml's
+        max_hourly_spend_usd. One definition, read by the budget guard and
+        by the planning advice below."""
+        prefs_guard = self.prefs.get().guardrails if self.prefs else None
+        budget_usd = (prefs_guard.max_hourly_spend_usd
+                      if prefs_guard and prefs_guard.max_hourly_spend_usd > 0
+                      else self.settings.guardrails.max_hourly_spend_usd)
+        return round(budget_usd * 100)
+
+    def price_over_budget(self, price_cents: int,
+                          created_by: str | None = None) -> str | None:
+        """ADVICE for planning routes, not a guard: the reason a machine at
+        this hourly price can never pass the budget guard, or None.
+
+        It compares the price with the limits ALONE and reads nothing
+        live, so planning stays free of provider calls and side effects.
+        That makes it one-sided on purpose: a reason here is certain (the
+        launch would be refused even with nothing else running), while
+        None only means "not refused by its price alone". What is already
+        running is counted by _guard_capacity when a launch is actually
+        requested, and that is the only place a launch is admitted."""
+        budget_cents = self.hourly_budget_cents()
+        if price_cents > budget_cents:
+            return (f"over the hourly spend limit on its own: "
+                    f"${price_cents / 100:.2f}/hr against a limit of "
+                    f"${budget_cents / 100:.2f} "
+                    f"(Settings -> Spending guardrails)")
+        if created_by:
+            row = self.db.principal_by_name(created_by)
+            ceiling_usd = (row or {}).get("max_hourly_spend_usd")
+            if ceiling_usd and price_cents > round(ceiling_usd * 100):
+                return (f"over the hourly spend ceiling of the key "
+                        f"'{created_by}' on its own: "
+                        f"${price_cents / 100:.2f}/hr against "
+                        f"${ceiling_usd:.2f}")
+        return None
 
     async def _other_provider_load(self, target: CloudProvider):
         """(live instances, tracked floor rows, warnings) for every
@@ -1631,7 +1728,9 @@ class Orchestrator:
         # default; an unknown name is a clean 400, not a registry ValueError).
         provider = self.resolve_provider(provider)
         cloud_provider = self.providers.get_provider(provider)
-        types = {t.name: t for t in await cloud_provider.list_instance_types()}
+        # Through _catalog_of, like request_launch: a catalog that cannot
+        # be read is a named 503/502, not a bare 500.
+        types = {t.name: t for t in await self._catalog_of(cloud_provider)}
         if instance_type not in types:
             raise LaunchRejected(
                 400,
@@ -1963,7 +2062,7 @@ class Orchestrator:
             await conn.close()
             # The IP may be recycled to a future instance with a new host
             # key; keeping the pin would wrongly reject that instance.
-            self.host_keys.forget(conn.host)
+            self.host_keys.forget(_pin_name(conn))
         launch = self.db.find_launch_by_instance(instance_id)
         provider_name = launch['provider'] if launch else 'lambda'
         await self.providers.get_provider(provider_name).terminate_instance(instance_id)
@@ -2288,8 +2387,20 @@ class Orchestrator:
             try:
                 listed.extend(await p.list_instances())
                 listed_providers.add(name)
+            except ProviderUnreachable as exc:
+                # Set up, and gave no usable answer THIS time (a timeout, a
+                # 5xx, a key it now refuses). It may be running our boxes:
+                # a revoked key stops no machine. So it joins neither set
+                # and keeps blocking conclusions, exactly like the generic
+                # failure below. Its own branch only because it is a
+                # subclass of ProviderUnavailable, and falling into the
+                # branch under this one would read it as "runs nothing of
+                # ours".
+                logger.debug("instances view: provider %r did not answer: %s",
+                             name, exc)
             except ProviderUnavailable as exc:
-                # The provider could not be READ at all. An empty answer from
+                # The provider is not set up (no key, no project), so it
+                # could not be READ at all. An empty answer from
                 # it is not evidence of anything, so it stays OUT of
                 # listed_providers and none of its rows are judged this sweep.
                 # It goes into unavailable_providers instead, because a
@@ -2334,7 +2445,7 @@ class Orchestrator:
                 continue
             conn = self.connections.pop(instance_id)
             await conn.close()
-            self.host_keys.forget(conn.host)   # IP may be recycled
+            self.host_keys.forget(_pin_name(conn))   # IP may be recycled
             # The box is gone, and its scratch disk with it. An ADOPTED box
             # has no launch row for the reconcile pass below to clean up
             # after, so its declared caches are forgotten here: left
@@ -2352,7 +2463,9 @@ class Orchestrator:
                     f"close)",
                 )
 
-        self._reconcile_launches(live, listed_providers)
+        self._reconcile_launches(
+            live, listed_providers,
+            {i.id: i for i in listed if i.status in gone_statuses})
 
         result = []
         # User display names overlay Lambda's launch-time names (which
@@ -2445,10 +2558,13 @@ class Orchestrator:
         not owe one, and conflating them is a bug we have already shipped:
 
         - the provider LISTED, so its answer is in hand;
-        - the provider is UNAVAILABLE (raised ProviderUnavailable), meaning it
-          cannot be read at all. A provider we cannot read is also a provider
-          we never launched through, so it owns no instances by construction
-          and it has no answer to owe. Treating "unavailable" as "silent" is
+        - the provider is UNAVAILABLE (raised plain ProviderUnavailable),
+          meaning it is not set up and cannot be read at all. A provider we
+          cannot read is also a provider we never launched through, so it
+          owns no instances by construction and it has no answer to owe.
+          A provider that IS set up and refuses its key raises
+          ProviderAuthRefused instead, and blocks like any outage: the key
+          worked once, and the machines it launched outlive it. Treating "unavailable" as "silent" is
           what made filling in GCP_PROJECT_ID silently disable connection
           reaping for everything, leaving supervisors reconnect-looping at
           dead hosts forever.
@@ -2463,7 +2579,8 @@ class Orchestrator:
         return (launch.get("provider") or "lambda") in listed_providers
 
     def _reconcile_launches(self, live: dict,
-                            listed_providers: set[str]) -> None:
+                            listed_providers: set[str],
+                            gone: dict | None = None) -> None:
         """Bring launch rows back in line with what the cloud actually runs.
 
         ONE pass with an explicit state dispatch. Two passes would let a row
@@ -2484,6 +2601,11 @@ class Orchestrator:
         for launch in self.db.list_launches():
             instance_id = launch.get("lambda_instance_id")
             if not instance_id:
+                if (launch["status"] == "failed"
+                        and launch.get("create_unconfirmed_at")
+                        and not launch.get("resolved_at")
+                        and self._may_conclude(launch, listed_providers)):
+                    self._settle_unconfirmed_create(launch, live, gone)
                 continue
             if not self._may_conclude(launch, listed_providers):
                 continue
@@ -2541,7 +2663,8 @@ class Orchestrator:
                     f"rather than left counting up forever",
                 )
             elif (status == "failed" and instance is not None
-                    and instance.status == "active"):
+                    and instance.status == "active"
+                    and self._is_newest_holder(launch, instance_id)):
                 # ORPHAN: the launch gave up (usually a boot timeout) but the
                 # instance came up anyway and is billing. Repair the status
                 # only from a genuinely ACTIVE instance — repairing a
@@ -2550,6 +2673,12 @@ class Orchestrator:
                 # never saw this boot finish, and inventing the timestamp
                 # would fabricate the very boot_seconds figure we publish to
                 # show how much of the bill is boot.
+                #
+                # Only the NEWEST row with this id (review, round four). On
+                # GCP the id is the instance name, and a newer launch of a
+                # reused name has the same one: the machine is that
+                # launch's, and repairing an older failed launch from it
+                # would give one machine two active rows.
                 self.db.update_launch(launch["id"], status="active")
                 self.db.record_audit(
                     "backend", "orphan_repaired",
@@ -2571,6 +2700,201 @@ class Orchestrator:
                     f"and its stop was never observed; cost bounded as a "
                     f"range rather than guessed",
                 )
+
+    def _is_newest_holder(self, launch: dict, instance_id: str) -> bool:
+        """Is `launch` the newest launch row that has `instance_id`?
+
+        Always, where the cloud issues ids: no two rows share one. On GCP
+        the id is the instance name, which can be used again, and the
+        machine listed under it belongs to the newest row that has it
+        (db.find_launch_by_instance)."""
+        newest = self.db.find_launch_by_instance(instance_id)
+        return newest is None or newest["id"] == launch["id"]
+
+    def _settle_unconfirmed_create(self, launch: dict, live: dict,
+                                   gone: dict | None = None) -> None:
+        """Find out what a create with an unknown outcome did (see
+        _record_unconfirmed_create). Called only when the launch's own
+        provider has just been listed in full. `live` holds the machines
+        that listing shows running; `gone` the ones it shows stopped or
+        stopping (Lambda lists a terminated box for a while).
+
+        A CANDIDATE is a machine on that provider that carries the recorded
+        name and belongs to no launch row. "Belongs to" is the row that
+        has its instance id, with one exception (review, round four): on a
+        cloud whose instance id is the instance NAME (GCP, see
+        CloudProvider.instance_id_is_name) a RUNNING machine does not
+        belong to a row that was seen to end before this create was sent.
+        That row describes an earlier machine of the same name, and
+        counting it as the holder hid the very machine this create made.
+
+        - Another launch of this install may have made a candidate: a
+          create under the same name in flight right now (its row has no
+          instance id until the answer arrives), or another unsettled
+          unconfirmed create (db.open_creates_named). Which launch the
+          machine belongs to cannot be told from a name, so nothing is
+          written and the row keeps saying a machine may exist. Review,
+          round three: Lambda deploy names repeat (`serve-<model>`), and
+          this used to bind the machine to whichever row the sweep reached
+          first: two rows for one machine (double spend, a false "terminated
+          outside Manifold" later), or the wrong principal's row, with the
+          creator's row stamped "nothing was started".
+        - Exactly one running candidate: the create did go through. It is
+          bound to this launch (instance id, launched type, rate, and the
+          time of the create call as launched_at, the earliest it can have
+          started billing), so it is counted in spend, reaped when idle,
+          and repaired to active by the orphan rule below once it is up.
+          Left alone it would have been adopted as a box "launched outside
+          Manifold", with keep-alive on and no cost.
+        - None running and exactly one already stopped (someone terminated
+          it in the cloud's console, as the launch's error invites, before
+          any sweep saw it run): bound the same way, with resolved_at, so
+          its cost is the bounded range of a box nobody watched stop
+          instead of nothing at all.
+        - None at all, and the grace period since the create call has
+          passed: nothing was started, as far as any listing can show.
+          resolved_at is stamped, which is what lets an autowake alias
+          wake again. The audit row says what the listing showed: nothing
+          of that name, or only machines that belong to other launches.
+        - More than one: which one is ours cannot be told. Nothing is
+          written, and the row keeps saying a machine may exist.
+        """
+        provider = launch.get("provider") or "lambda"
+        name = launch.get("create_unconfirmed_name") or ""
+        sent_at = launch["create_unconfirmed_at"]
+        cloud = dict(self.providers.items()).get(provider)
+        ids_are_names = bool(getattr(cloud, "instance_id_is_name", False))
+
+        def named(machines: dict | None, *, running: bool) -> tuple[list,
+                                                                    list]:
+            """The listed machines that carry the recorded name, as
+            (free, held): `free` belong to no launch row, `held` are
+            (machine, row) pairs."""
+            free, held = [], []
+            for inst in (machines or {}).values():
+                if ((getattr(inst, "provider", None) or "lambda") != provider
+                        or not name or inst.name != name):
+                    continue
+                row = self.db.find_launch_by_instance(inst.id)
+                if (row is not None and running and ids_are_names
+                        and _seen_ended_by(row, sent_at)):
+                    # The id is the NAME here, and the newest row that has
+                    # it was seen to end before this create was sent. What
+                    # runs under the name now is taken to have been made
+                    # after that, so it is not that row's machine. Review,
+                    # round four: GCE takes a name again once its instance
+                    # is deleted, and an ended launch of a reused name
+                    # ("trainbox") hid the machine a lost create had made.
+                    # The row was settled as "nothing was started" while
+                    # the box ran, attributed to the old launch.
+                    #
+                    # Running machines only. One listed as stopping under
+                    # an ended row's id may be that row's own machine on
+                    # its way out, so there the id is still trusted. And
+                    # only where ids are names: a cloud that issues ids
+                    # never hands one out twice, so a row with the id is
+                    # that machine's row whatever state either is in.
+                    # (The one way this is wrong is recorded in
+                    # DECISIONS.md, round four: an instance stopped, not
+                    # deleted, outside Manifold and started again.)
+                    row = None
+                if row is None:
+                    free.append(inst)
+                else:
+                    held.append((inst, row))
+            return free, held
+
+        matches, held_running = named(live, running=True)
+        stopped, held_stopped = named(gone, running=False)
+        if matches:
+            stopped = []        # a stopped one matters only with none running
+
+        def ambiguous(why: str) -> None:
+            if launch["id"] not in self._ambiguous_creates:
+                logger.warning("launch %s: %s; not choosing", launch["id"],
+                               why)
+            self._ambiguous_creates[launch["id"]] = why
+
+        if matches or stopped:
+            others = self.db.open_creates_named(provider, name,
+                                                exclude_id=launch["id"])
+            if others:
+                ambiguous(
+                    f"a machine named {name!r} on {provider} may come from "
+                    f"this launch's create or from launch(es) "
+                    f"{', '.join(o['id'] for o in others)}")
+                return
+        found = matches or stopped
+        if len(found) == 1:
+            inst = found[0]
+            fields: dict = {
+                "lambda_instance_id": inst.id,
+                "launched_type": getattr(inst, "instance_type", None)
+                or launch["requested_type"],
+                "launched_at": sent_at,
+                "error": (f"{launch.get('error') or 'launch failed'} "
+                          f"The create did go through: instance {inst.id} "
+                          f"was found on {provider} and belongs to this "
+                          f"launch"
+                          + (", already stopped." if stopped else ".")),
+            }
+            if getattr(inst, "hourly_rate_cents", 0):
+                fields["hourly_rate_cents"] = inst.hourly_rate_cents
+            if stopped:
+                # Seen stopped, never seen stop: the time is not known, so
+                # resolved_at bounds the cost and terminated_at stays empty.
+                fields["resolved_at"] = utcnow()
+            self.db.update_launch(launch["id"], **fields)
+            self._ambiguous_creates.pop(launch["id"], None)
+            self.db.record_audit(
+                "backend", "unconfirmed_create_found",
+                f"launch {launch['id']}: instance {inst.id} named '{name}' "
+                f"on {provider} came from its unconfirmed create; "
+                + ("it was already stopped when first seen, so its cost is "
+                   "bounded as a range" if stopped else
+                   "bound to the launch so it is counted and idle-stopped"))
+            return
+        if found:
+            ambiguous(f"{len(found)} machines named {name!r} on {provider} "
+                      f"have no launch row, and which one this launch's "
+                      f"create made cannot be told")
+            return
+        waited = _interval_seconds(sent_at, utcnow())
+        if waited is None or waited < UNCONFIRMED_CREATE_GRACE_SECONDS:
+            return
+        self.db.update_launch(launch["id"], resolved_at=utcnow())
+        # The audit row states what THIS listing showed (review, round
+        # four). It used to say no machine of that name was listed even
+        # when one was and belonged to another launch (deploy names
+        # repeat), and after a machine the sweep had declined to choose
+        # an owner for had gone.
+        held = ([(inst, row, "running") for inst, row in held_running]
+                + [(inst, row, "stopped") for inst, row in held_stopped])
+        earlier = self._ambiguous_creates.pop(launch["id"], None)
+        after = f"{waited:.0f}s after its unconfirmed create was sent"
+        nothing = ("so Manifold concludes nothing was started (a machine "
+                   "removed before any listing showed it could not be seen)")
+        if held:
+            detail = (
+                f"{after}, every machine named '{name}' that {provider} "
+                f"lists carries the instance id of another launch ("
+                + "; ".join(f"{inst.id}, {state}, launch {row['id']}"
+                            for inst, row, state in held)
+                + f") and none without a launch is listed, running or "
+                  f"stopped, {nothing}")
+        elif earlier:
+            detail = (
+                f"{after}, no machine named '{name}' is listed on "
+                f"{provider}, running or stopped. One was listed at an "
+                f"earlier sweep and was not bound to this launch, because "
+                f"{earlier}. Manifold stops looking: the launch is closed "
+                f"with no machine and no cost of its own")
+        else:
+            detail = (
+                f"{after}, no machine named '{name}' is listed on "
+                f"{provider}, running or stopped, {nothing}")
+        self.db.record_audit("backend", "unconfirmed_create_resolved",
+                             f"launch {launch['id']}: {detail}")
 
     async def shutdown(self) -> None:
         """Close background tasks and connections (instances keep running)."""
@@ -2632,9 +2956,51 @@ class Orchestrator:
                     return None
                 attempts += 1
                 self.db.update_launch(plan.launch_id, attempts=attempts)
+                p_name = launch_rec['provider'] if launch_rec else 'lambda'
+                cloud = self.providers.get_provider(p_name)
+                # The name THIS create sends (review, round three). Asked
+                # for before the call because it is also the boot script's
+                # hostname (a tailscale box joins the tailnet under it, and
+                # Manifold dials the name the cloud reports) and the name
+                # stamped below. The same as plan.name except where the
+                # cloud needs its own (Shadeform: fitting, unique per
+                # create).
+                namer = getattr(cloud, "create_name", None)
+                create_name = namer(plan.name) if callable(namer) \
+                    else plan.name
+                # Built BEFORE the create call, outside its try: a failure
+                # here is Manifold's own and sent nothing, so it must never
+                # be read as a create whose outcome is unknown.
+                user_data = build_user_data(
+                    # Only a tailscale-mode launch carries the key.
+                    tailscale_authkey=(
+                        self.settings.tailscale_authkey
+                        if plan.connection_mode == "tailscale" else ""
+                    ),
+                    hostname=create_name,
+                    # The account this cloud's images log in as (Phase
+                    # 117). None on Lambda and GCP, whose script is
+                    # unchanged.
+                    login_user=(getattr(cloud, "boot_login_user", None)
+                                or DEFAULT_LOGIN_USER),
+                )
+                # Stamped BEFORE the call, cleared once the call's outcome
+                # is known (review, round three). While it is set on a
+                # launching/retrying row, a create may be in flight under
+                # this name, so:
+                # - a backend restart (or crash) that cancels the call is
+                #   recorded by resume_pending_launches as a create whose
+                #   outcome is unknown, not as "interrupted before an
+                #   instance was created", which nobody could know;
+                # - the reconcile sweep never binds a machine of this name
+                #   to ANOTHER launch's unconfirmed create while this one
+                #   may be the one that made it.
+                sent_at = utcnow()
+                self.db.update_launch(
+                    plan.launch_id, create_unconfirmed_at=sent_at,
+                    create_unconfirmed_name=create_name)
                 try:
-                    p_name = launch_rec['provider'] if launch_rec else 'lambda'
-                    instance_id = await self.providers.get_provider(p_name).launch_instance(
+                    instance_id = await cloud.launch_instance(
                         instance_type=candidate,
                         region=plan.region,
                         ssh_key_names=[plan.ssh_key_name],
@@ -2645,16 +3011,18 @@ class Orchestrator:
                         filesystem_names=(
                             [plan.filesystem, *plan.extra_filesystems]
                             if plan.filesystem else []),
-                        name=plan.name,
-                        user_data=build_user_data(
-                            # Only a tailscale-mode launch carries the key.
-                            tailscale_authkey=(
-                                self.settings.tailscale_authkey
-                                if plan.connection_mode == "tailscale" else ""
-                            ),
-                            hostname=plan.name,
-                        ),
+                        name=create_name,
+                        user_data=user_data,
                     )
+                except ProviderCreateUnconfirmed as err:
+                    # The adapter could not find out whether its create
+                    # started a machine. Before ProviderError: it IS one,
+                    # but "nothing was started" is exactly what it is not.
+                    self._record_unconfirmed_create(
+                        plan.launch_id, p_name,
+                        err.instance_name or create_name, str(err),
+                        sent_at=sent_at)
+                    return None
                 except ProviderCapacityError as err:
                     # GCE "resource pool exhausted": same transient shape as
                     # Lambda's insufficient-capacity, same treatment.
@@ -2663,13 +3031,15 @@ class Orchestrator:
                         plan.launch_id, candidate, attempts)
                     self.db.update_launch(
                         plan.launch_id, status="retrying",
-                        error=f"attempt {attempts}: {err}")
+                        error=f"attempt {attempts}: {err}",
+                        **_NO_CREATE_PENDING)
                     continue
                 except ProviderError as err:
                     # Not transient (quota, bad config): the message already
                     # carries the fix, so retrying would only obscure it.
                     self.db.update_launch(
-                        plan.launch_id, status="failed", error=str(err))
+                        plan.launch_id, status="failed", error=str(err),
+                        **_NO_CREATE_PENDING)
                     return None
                 except LambdaAPIError as err:
                     if err.is_capacity_error:
@@ -2681,13 +3051,56 @@ class Orchestrator:
                             plan.launch_id, status="retrying",
                             error=f"attempt {attempts}: no capacity for "
                                   f"{candidate} in {plan.region}",
+                            **_NO_CREATE_PENDING,
                         )
                         continue
+                    if err.status >= 500:
+                        # Lambda failed while handling the create. It may
+                        # have started the machine before it failed, so
+                        # this is not "nothing was started".
+                        self._record_unconfirmed_create(
+                            plan.launch_id, p_name, create_name,
+                            f"Lambda answered the create with HTTP "
+                            f"{err.status} ({err.code}: {err.message})",
+                            sent_at=sent_at)
+                        return None
                     # Non-capacity errors are not retryable: fail loudly.
                     self.db.update_launch(
                         plan.launch_id, status="failed",
                         error=f"{err.code}: {err.message}",
+                        **_NO_CREATE_PENDING,
                     )
+                    return None
+                except Exception as err:   # noqa: BLE001 - classified here
+                    # Anything the adapter did not classify: a timeout or a
+                    # dropped connection on the create call, a reply that
+                    # was not JSON (the Lambda client lets these through).
+                    # The request may have reached the cloud and started a
+                    # machine before the answer was lost. It used to fall
+                    # through to _run_launch's catch-all as an "internal
+                    # error" with no instance id, which every reader took
+                    # for "nothing was started": an autowake alias then
+                    # launched a second box on top of the first.
+                    if isinstance(err, (httpx.ConnectError,
+                                        httpx.ConnectTimeout)):
+                        # Never connected, so nothing was sent.
+                        self.db.update_launch(
+                            plan.launch_id, status="failed",
+                            error=f"could not reach {p_name} to create the "
+                                  f"instance ({type(err).__name__}); "
+                                  f"nothing was sent.",
+                            **_NO_CREATE_PENDING)
+                        return None
+                    logger.warning(
+                        "launch %s: create call on %s ended in %s; its "
+                        "outcome is unknown", plan.launch_id, p_name,
+                        type(err).__name__)
+                    # The class name only: an arbitrary exception's text is
+                    # not known to be free of request details.
+                    self._record_unconfirmed_create(
+                        plan.launch_id, p_name, create_name,
+                        f"the create call ended in {type(err).__name__}",
+                        sent_at=sent_at)
                     return None
                 self.db.update_launch(
                     plan.launch_id,
@@ -2697,6 +3110,10 @@ class Orchestrator:
                     hourly_rate_cents=plan.prices[candidate],
                     launched_at=utcnow(),
                     error=None,
+                    # The answer arrived: nothing about this create is
+                    # unknown any more. Same UPDATE as the instance id, so
+                    # no reader ever sees the row with neither.
+                    **_NO_CREATE_PENDING,
                 )
                 return instance_id, candidate
             if round_no < policy.max_attempts - 1:
@@ -2713,6 +3130,34 @@ class Orchestrator:
                              "add fallback types in config.yaml."),
         )
         return None
+
+    def _record_unconfirmed_create(self, launch_id: str, provider: str,
+                                   name: str, detail: str, *,
+                                   sent_at: str) -> None:
+        """Close a launch whose create call has an unknown outcome.
+
+        'failed', because the launch is over: nothing is waiting for a
+        machine and no task will run on one. But NOT "nothing was
+        started": create_unconfirmed_at/name say a machine named `name`
+        may exist. The reconcile sweep settles it (_settle_unconfirmed_
+        create) and autowake will not wake around it meanwhile
+        (autowake.machine_may_be_up).
+
+        `sent_at` is when the create call was made (stamped before it),
+        the earliest a machine from it can have started billing."""
+        self.db.update_launch(
+            launch_id, status="failed",
+            create_unconfirmed_at=sent_at, create_unconfirmed_name=name,
+            error=(f"{detail.rstrip('.')}. Whether a machine was started "
+                   f"is unknown. Manifold looks for one named '{name}' on "
+                   f"{provider} and takes it on as this launch's if it "
+                   f"appears, so it is counted and idle-stopped like any "
+                   f"other; check the {provider} console meanwhile and "
+                   f"terminate it there if you do not want it."))
+        self.db.record_audit(
+            "backend", "launch_create_unconfirmed",
+            f"launch {launch_id}: the create call on {provider} for "
+            f"'{name}' did not confirm; a machine may exist")
 
     async def _capacity_hint(self, plan: "LaunchPlan") -> str:
         """Best-effort: name where the requested types DO have capacity right
@@ -2751,11 +3196,61 @@ class Orchestrator:
         self, plan: LaunchPlan, instance_id: str
     ) -> InstanceInfo | None:
         policy = self.settings.launch
-        waited = 0.0
+        loop = asyncio.get_running_loop()
+        # The boot timeout is time on the clock since this wait began
+        # (review, round four). It used to be a SUM: of the pauses
+        # (boot_poll_seconds each) and, since round three, of the reads
+        # that got no answer. A read that did answer was never counted,
+        # so a cloud that takes 20 s to say "still creating" held a launch
+        # in 'booting', and its concurrency slot, about three times
+        # boot_timeout_seconds; and with boot_poll_seconds: 0 the sum
+        # never grew, so the wait polled without a pause and without end.
+        started = loop.time()
+
+        def waited() -> float:
+            return loop.time() - started
+
         while True:
             launch_rec = self.db.get_launch(plan.launch_id)
             p_name = launch_rec['provider'] if launch_rec else 'lambda'
-            instance = await self.providers.get_provider(p_name).get_instance(instance_id)
+            try:
+                instance = await self.providers.get_provider(
+                    p_name).get_instance(instance_id)
+            except ProviderUnreachable as exc:
+                # The read that got no answer counts toward the timeout
+                # too (review, round three): it can take the client's own
+                # timeout (30s on Shadeform) before it fails, and counting
+                # only the pauses let a launch sit in 'booting', holding
+                # its concurrency slot, about four times as long as
+                # boot_timeout_seconds while reads kept timing out. Since
+                # round four the clock counts it, like everything else.
+                #
+                # One read that got no answer (a timeout, a 5xx, a key the
+                # provider refuses right now). The contract of this class
+                # is "nothing was read, conclude nothing", and the machine
+                # is booting and billing whatever this read says, so it is
+                # NOT a failed launch: wait and ask again, inside the same
+                # boot timeout. It used to fall through to _run_launch's
+                # catch-all and mark the launch failed with an "internal
+                # error" while the box went on booting with nobody waiting
+                # for it. Shadeform raises this on every transient error
+                # and boots can take an hour, so one 502 was the common
+                # case there.
+                logger.info("launch %s: could not read instance %s this "
+                            "time: %s", plan.launch_id, instance_id, exc)
+                if waited() >= policy.boot_timeout_seconds:
+                    self.db.update_launch(
+                        plan.launch_id, status="failed",
+                        error=f"instance {instance_id} could not be seen "
+                              f"to become active within "
+                              f"{policy.boot_timeout_seconds:.0f}s; the "
+                              f"last read failed ({exc}). It may still "
+                              f"be running and billing; check the "
+                              f"dashboard and terminate it if unwanted.",
+                    )
+                    return None
+                await asyncio.sleep(policy.boot_poll_seconds)
+                continue
             if instance is None:
                 # OBSERVED: the provider we just launched through no longer
                 # has this instance. That is the best evidence in the system —
@@ -2771,10 +3266,15 @@ class Orchestrator:
             if instance.status == "active" and instance.ip:
                 return instance
             if instance.status in BOOT_ABORT_STATUSES:
+                # The cloud's own words for why, when it gave any (Shadeform
+                # explains a failed creation in free text). Absent
+                # otherwise: nothing is made up to fill the gap.
+                detail = getattr(instance, "status_detail", None)
                 fields: dict = {
                     "status": "failed",
                     "error": f"instance entered status '{instance.status}' "
-                             f"while booting",
+                             f"while booting"
+                             + (f": {detail}" if detail else ""),
                 }
                 if instance.status in OBSERVED_STOP_STATUSES:
                     # Same observed stop as above: we watched it reach a
@@ -2783,7 +3283,7 @@ class Orchestrator:
                     fields["terminated_at"] = fields["resolved_at"] = utcnow()
                 self.db.update_launch(plan.launch_id, **fields)
                 return None
-            if waited >= policy.boot_timeout_seconds:
+            if waited() >= policy.boot_timeout_seconds:
                 self.db.update_launch(
                     plan.launch_id, status="failed",
                     error=f"instance {instance_id} did not become active within "
@@ -2793,7 +3293,6 @@ class Orchestrator:
                 )
                 return None
             await asyncio.sleep(policy.boot_poll_seconds)
-            waited += policy.boot_poll_seconds
 
     async def _establish_connection(
         self, plan: LaunchPlan, instance: InstanceInfo
@@ -2955,7 +3454,8 @@ class Orchestrator:
         if not connected_at:
             connected_at = utcnow()
             self.db.update_launch(launch_id, connected_at=connected_at)
-        signal = await self.provisioning_signal(conn)
+        signal = await self.provisioning_signal(
+            conn, cloud_init_fallback=self.boot_script_via_cloud_init(launch))
         if signal in ("pending", "unknown"):
             if self._provisioning_overdue(connected_at):
                 # "pending" and "unknown" both wait, and they are different
@@ -2966,8 +3466,8 @@ class Orchestrator:
                 detail = (
                     f"answered SSH but did not finish provisioning within "
                     f"{budget:.0f}s (the driver, Docker and the sidecar are "
-                    f"installed by cloud-init after first boot; see "
-                    f"/var/log/manifold-init.log on the box)"
+                    f"installed by Manifold's boot script after first "
+                    f"boot; see /var/log/manifold-init.log on the box)"
                     if signal == "pending" else
                     f"answered SSH, but Manifold could not ask it whether "
                     f"provisioning had finished within {budget:.0f}s - the "
@@ -3048,11 +3548,25 @@ class Orchestrator:
             "backend", "provisioning_timeout",
             f"launch {launch_id}: {detail}; the instance was NOT terminated")
 
-    async def provisioning_signal(self, conn) -> str:
+    def boot_script_via_cloud_init(self, launch: dict | None) -> bool:
+        """Is this launch's boot script run by cloud-init? Only then does
+        cloud-init's "boot finished" say anything about it (see
+        CloudProvider.boot_script_via_cloud_init). A row with no provider
+        is Lambda's, and a provider that does not say is taken to be
+        cloud-init: that is every cloud before Shadeform."""
+        name = (launch or {}).get("provider") or "lambda"
+        try:
+            cloud = self.providers.get_provider(name)
+        except ValueError:
+            return True
+        return getattr(cloud, "boot_script_via_cloud_init", True)
+
+    async def provisioning_signal(self, conn, *,
+                                  cloud_init_fallback: bool = True) -> str:
         """What the box says about its own setup, in one word.
 
-        "ready"      Manifold's init marker is there: cloud-init ran our
-                     script to the last line, so everything it installs is
+        "ready"      Manifold's init marker is there: our boot script ran
+                     to the last line, so everything it installs is
                      installed.
         "incomplete" cloud-init has finished but the marker is absent: the
                      script stopped somewhere. The box is as done as it will
@@ -3063,11 +3577,22 @@ class Orchestrator:
                      not ask" and "we asked and the box said no" are
                      different answers, and a caller that wanted to treat
                      them differently should not have to guess which it got.
+
+        cloud_init_fallback=False (a cloud whose boot script is NOT run by
+        cloud-init, i.e. Shadeform) never answers "incomplete": there,
+        cloud-init finishing says nothing about our script, which may still
+        be installing the driver or may have died at its first line. Only
+        the marker counts, and a script that never writes it runs into the
+        provisioning budget and fails the launch, which is the honest end.
+        Treating boot-finished as "the script is over" there promoted every
+        Shadeform box to active on the first tick SSH answered (review).
         """
         try:
             code, _out, _err = await conn.run(INIT_MARKER_PROBE, timeout=30.0)
             if code == 0:
                 return "ready"
+            if not cloud_init_fallback:
+                return "pending"
             code, _out, _err = await conn.run(
                 CLOUD_INIT_DONE_PROBE, timeout=30.0)
             return "incomplete" if code == 0 else "pending"
@@ -3335,11 +3860,18 @@ class Orchestrator:
         the launch pipeline and reconnect-on-startup."""
         manager = self.managers[connection_mode]
         host = manager.dial_target(instance)   # the only mode-specific step
+        # ...and who to log in as there, on which port (Phase 117). Still
+        # the dial target: a cloud with its own login user or a forwarded
+        # SSH port says so on the instance, and (None, None) is the
+        # configured default every Lambda and GCP box gets.
+        username, port = manager.dial_login(instance)
         conn = ManagedConnection(
             host,
             self.settings.ssh,
             connect_fn=self._connect_fn(host) if self._connect_fn else None,
             host_keys=self.host_keys,
+            username=username,
+            port=port,
         )
         conn.start()
         self.connections[instance.id] = conn
@@ -3435,13 +3967,30 @@ class Orchestrator:
         """
         resumed = 0
         for launch in self.db.list_launches():
-            if (launch["status"] in ("launching", "retrying")
+            if (launch["status"] in CREATE_IN_FLIGHT_STATUSES
                     and launch["id"] not in self._launch_tasks
                     and not launch.get("lambda_instance_id")):
                 # Its launch task died with the old process before an
-                # instance existed. Close the row: nothing will ever finish
-                # it, and the spend guard counts open pending rows, so a
-                # stale one would wrongly eat a concurrency slot forever.
+                # instance id was recorded. Close the row: nothing will
+                # ever finish it, and the spend guard counts open pending
+                # rows, so a stale one would wrongly eat a concurrency slot
+                # forever.
+                if launch.get("create_unconfirmed_at"):
+                    # The process stopped while a create call was in flight
+                    # (the stamp is made before the call and cleared when
+                    # its answer arrives). The cloud may well have made the
+                    # machine; nobody heard. Review, round three: this used
+                    # to read "interrupted ... before an instance was
+                    # created", so the machine was adopted as a box
+                    # "launched outside Manifold" (keep-alive on, no cost)
+                    # and an autowake alias woke a second one.
+                    self._record_unconfirmed_create(
+                        launch["id"], launch.get("provider") or "lambda",
+                        launch.get("create_unconfirmed_name") or "",
+                        "the backend stopped while the create call was in "
+                        "flight",
+                        sent_at=launch["create_unconfirmed_at"])
+                    continue
                 self.db.update_launch(
                     launch["id"], status="failed",
                     error="launch was interrupted by a backend restart "

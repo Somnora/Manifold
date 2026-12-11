@@ -32,6 +32,7 @@ npm run dev     # then open http://localhost:3000
 - `backend/app/` — FastAPI backend
   - `config.py` — .env (secrets) + config.yaml (tunables); never mix the two
   - `lambda_api.py` — `LambdaClient` interface + real (httpx) and mock clients
+  - `providers/` — `CloudProvider` interface and registry: `lambda_provider.py`, `gcp_provider.py`, `shadeform_provider.py` (Shadeform aggregator: one API over many clouds, scratch-only, logs in as `shadeform`; every endpoint and quirk documented in the module)
   - `connections.py` — `ConnectionManager` (mode swap point) + `ManagedConnection` (SSH supervisor) + `TunnelPool` (one pooled port forward and HTTP client per instance port; dies with its SSH session)
   - `storage.py` — `StorageClient` interface + S3-adapter and mock backends
   - `orchestrator.py` — launch pipeline: validate → guards → retry → persist → connect; termination safety hook; sync
@@ -50,6 +51,8 @@ npm run dev     # then open http://localhost:3000
   - `estimates.py` — pure cost/utilization functions: pre-launch estimate + post-run right-size hint (advisory only, off the launch path)
   - `hf_lookup.py` — HuggingFace metadata: `lookup_weights_gb` (model-fit) and `inspect_model` (config, quantization, GGUF files, commit sha; cached, token never kept). `hf_fixtures.py` is mock mode's zero-network stand-in
   - `model_compiler.py` — pure serving compiler (POST /models/plan): memory arithmetic, engine choice, agent parsers per family, ranked machines. No I/O; /models/deploy routes its plan through request_launch and the queue
+  - `placement.py` — pure: cross-cloud ranking for `provider=all` on /launch-options and /models/plan (fit, then storage, then price; policy- and budget-blocked rows set aside with the reason). A cloud that could not be read is named in `unavailable_providers`, never shown as empty
+  - `autowake.py` — opt-in scale-from-zero model aliases (off unless `gateway.autowake_enabled: true`): single-flight wake anchored in the `autowake_aliases` table, launched only through the deploy path and `request_launch` (and the launch approval gate); the standard idle reaper puts it back to sleep
   - `distill.py` — pure prompt-building + allowlist validation for brain-written axolotl configs (POST /distill/config); returns for review, never saves, never trains
   - `agent.py` — Autopilot: agent loop driven by any brain; fixed action allowlist; per-action human approval gates on spend actions
   - `brains.py` — brain registry: instance-served models, local Ollama/LM Studio (auto-detected), frontier APIs (key-gated)

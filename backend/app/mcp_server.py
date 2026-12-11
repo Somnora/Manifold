@@ -286,7 +286,9 @@ async def get_work_log(limit: int = 20, note: str = "") -> dict:
 
 
 @mcp.tool()
-async def list_launch_options(provider: str = "", note: str = "") -> dict:
+async def list_launch_options(provider: str = "", model_id: str = "",
+                              persistent: bool = False,
+                              note: str = "") -> dict:
     """Launchable {instance_type, region, filesystem} targets your cloud can
     satisfy RIGHT NOW, ranked best-first. CALL THIS BEFORE launch_gpu: it is
     the only way to see which instance types have capacity in which regions,
@@ -318,8 +320,35 @@ async def list_launch_options(provider: str = "", note: str = "") -> dict:
     One that does not (Google Cloud) marks each target `capacity: "unknown"`
     and adds a `capacity_note`: those targets are where the type is OFFERED,
     and a launch there can still be turned away for stock - which the launch
-    then says, so try another zone."""
-    params = {"provider": provider} if provider else {}
+    then says, so try another zone.
+
+    CROSS-CLOUD: provider="all" asks every configured cloud at once and
+    returns one ranked list. It is opt-in; nothing else changes the answer
+    above. Each target names its `provider`, and you MUST pass that same
+    provider to launch_gpu with the target's instance_type and region.
+    Ranking: (1) with `model_id` (a HuggingFace repo, as in
+    plan_model_deployment), machines the model fits on come first - each
+    target carries `fit` {verdict: fits|tight|unknown|no, context}, and a
+    target ranked first is still not a fit when its verdict says "no";
+    (2) with persistent=true, targets co-located with one of your
+    filesystems come before the rest - every target says `storage`:
+    "persistent", "scratch" (nothing on that box survives termination), or
+    "unknown" (the cloud has volumes this list does not show; see
+    `storage_notes`); (3) cheapest first. Read these before acting:
+    `unavailable_providers` {provider: reason} names every cloud that could
+    NOT be read. That is an outage or a missing credential, not "no
+    capacity there": report it, and do not conclude the listed targets are
+    the cheapest that exist. `blocked_targets` are targets policy.yaml or
+    the hourly spend limit refuses, each with `blocked` saying why: never
+    launch one. The spend check is on price alone, so launch_gpu can still
+    refuse a listed target once what is already running is counted. A
+    `price_basis` on a target means its price is a dated list price, not a
+    live rate. model_id and persistent need provider="all"."""
+    params: dict = {"provider": provider} if provider else {}
+    if model_id:
+        params["model_id"] = model_id
+    if persistent:
+        params["persistent"] = "true"
     return await _call(
         "list_launch_options", "GET", "/launch-options", note=note,
         args=params, params=params,
@@ -834,6 +863,7 @@ async def plan_model_deployment(model_id: str, workload: str = "agent",
                                 allow_remote_code: bool = False,
                                 prefix_caching: str = "auto",
                                 max_num_seqs: int | None = None,
+                                persistent: bool = False,
                                 note: str = "") -> dict:
     """Plan serving ANY open-weight model - nothing is launched or queued.
 
@@ -848,7 +878,19 @@ async def plan_model_deployment(model_id: str, workload: str = "agent",
     arithmetic from published metadata, not a measurement. To deploy what
     you planned, give deploy_model the SAME arguments you gave here
     (engine_preference and quant_preference included), or the returned
-    plan itself."""
+    plan itself.
+
+    provider: empty plans new machines on the account's default provider
+    (Settings), the cloud a launch with no provider lands on; a name
+    restricts the launchable machines to that cloud. provider="all"
+    is the explicit cross-cloud plan: the answer then also carries
+    `unavailable_providers` {provider: reason} for every cloud that could
+    not be read (an outage, not "nothing there"), each launch candidate
+    says `storage` (persistent / scratch / unknown), and a candidate the
+    hourly spend limit refuses on price alone is `blocked` with the reason
+    and never chosen. persistent=true (with provider="all") ranks machines
+    that can attach one of your filesystems ahead of scratch-only ones,
+    after fit and before price."""
     body: dict = {"model_id": model_id, "workload": workload,
                   "engine_preference": engine_preference,
                   "enable_lora": enable_lora,
@@ -863,6 +905,8 @@ async def plan_model_deployment(model_id: str, workload: str = "agent",
         body["max_num_seqs"] = max_num_seqs
     if provider:
         body["provider"] = provider
+    if persistent:
+        body["persistent"] = True
     if instance_id:
         body["instance_id"] = instance_id
     return await _call(
@@ -907,7 +951,8 @@ async def deploy_model(purpose: str, model_id: str = "",
     Where it runs: target_instance_id (a connected box), or
     auto_launch=true (a NEW GPU through the guarded launch path - budget,
     concurrency and policy.yaml all apply; bound its spend with
-    max_active_seconds, max_lifetime_seconds or idle_timeout_seconds), or
+    max_active_seconds, max_lifetime_seconds or idle_timeout_seconds; with
+    no provider it launches on the account's default provider), or
     neither (the best connected box that fits; nothing is ever launched
     without auto_launch). purpose is required and lands in the audit log.
     --trust-remote-code is refused unless policy.yaml permits it. Returns

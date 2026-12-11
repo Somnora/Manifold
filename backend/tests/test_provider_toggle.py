@@ -145,7 +145,7 @@ def test_registered_providers_are_published_for_the_settings_control(client):
     """The Settings control renders from this list instead of hardcoding
     names, so it can never offer a cloud the launch path would refuse."""
     assert client.get("/preferences").json()["registered_providers"] == [
-        "gcp", "lambda"]
+        "gcp", "lambda", "shadeform"]
 
 
 # -- what a flip must not move --------------------------------------------------

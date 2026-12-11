@@ -199,6 +199,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/v1/messages/count_tokens"): "viewer",
     ("GET", "/gateway/metrics"): "viewer",
     ("GET", "/gateway/aliases"): "viewer",
+    ("GET", "/gateway/autowake-aliases"): "viewer",
     # -- work ------------------------------------------------------------
     ("POST", "/instances"): "operator",
     ("POST", "/instances/{instance_id}/idle-timeout"): "operator",
@@ -286,12 +287,19 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     # Loading an adapter changes what a running server answers to.
     ("POST", "/instances/{instance_id}/loras/load"): "operator",
     ("POST", "/instances/{instance_id}/loras/unload"): "operator",
+    # Autowake aliases (Phase 117). Operator, like POST /instances: an
+    # alias can cause exactly the launch an operator could request by
+    # hand, through the same guards. The master switch is config.yaml's.
+    ("POST", "/gateway/autowake-aliases"): "operator",
+    ("DELETE", "/gateway/autowake-aliases/{name:path}"): "operator",
     # -- govern ----------------------------------------------------------
     # Aliases decide where requests go, including whether a paid frontier
     # API may ever answer one (allow_paid): that is governing.
     ("PUT", "/gateway/aliases"): "admin",
     ("POST", "/settings/lambda-key"): "admin",
     ("POST", "/settings/gcp-config"): "admin",
+    # A Shadeform key has full access to the account it belongs to.
+    ("POST", "/settings/shadeform-key"): "admin",
     ("POST", "/settings/s3-keys"): "admin",
     ("PUT", "/preferences"): "admin",
     ("POST", "/principals"): "admin",
