@@ -258,6 +258,13 @@ class StorageSettings:
     rate_usd_per_gb_month: float = 0.20
 
 
+# The longest a /v1 request is ever held open for a waking alias. A cap in
+# code, not a default: most HTTP clients give up at 60 seconds.
+AUTOWAKE_MAX_WAIT_SECONDS = 45.0
+# The shortest refusal cooldown config.yaml can ask for.
+AUTOWAKE_MIN_COOLDOWN_SECONDS = 30.0
+
+
 @dataclass(frozen=True)
 class GatewaySettings:
     """Tunables for the /v1 gateway (Phase 116). See gateway_router.py."""
@@ -284,6 +291,21 @@ class GatewaySettings:
     readiness_wait_seconds: float = 2.0
     # Rows kept in the proxy_requests table (newest win).
     request_log_keep: int = 20_000
+    # Scale-from-zero aliases (Phase 117, autowake.py). OFF unless
+    # config.yaml says `autowake_enabled: true` in so many words: with it
+    # off, no request can cause a launch, whatever aliases are stored.
+    autowake_enabled: bool = False
+    # How long a request for an alias whose model is LOADING is held open
+    # hoping it finishes, instead of answering 503 at once. 0 = never
+    # hold. Never more than AUTOWAKE_MAX_WAIT_SECONDS.
+    autowake_wait_seconds: float = 0.0
+    # After a wake is refused (a guard, a denied approval, a failed
+    # launch), how long the alias answers with that refusal before a
+    # request may try again. This is what keeps a retrying client from
+    # hammering the launch guards.
+    autowake_refusal_cooldown_seconds: float = 300.0
+    # How often the reconciler compares each alias with its launch and task.
+    autowake_poll_seconds: float = 5.0
 
 
 @dataclass(frozen=True)
@@ -374,6 +396,11 @@ class Settings:
     # Optional HuggingFace token: lets the model-fit preflight read exact
     # sizes for gated repos whose license this account has accepted.
     hf_token: str = ""
+    # Optional Shadeform API key (Phase 117): one key reaches every cloud in
+    # Shadeform's catalog, and every Shadeform key is an admin key. From
+    # SHADEFORM_API_KEY in .env only: never config.yaml, never SQLite.
+    # repr=False so printing or logging a Settings object cannot show it.
+    shadeform_api_key: str = field(default="", repr=False)
 
     guardrails: Guardrails = field(default_factory=Guardrails)
     launch: LaunchPolicy = field(default_factory=LaunchPolicy)
@@ -518,6 +545,7 @@ def load_settings(
         proxy_api_key=os.environ.get("MANIFOLD_PROXY_KEY", ""),
         api_token=os.environ.get("MANIFOLD_API_TOKEN", ""),
         hf_token=os.environ.get("HF_TOKEN", ""),
+        shadeform_api_key=os.environ.get("SHADEFORM_API_KEY", "").strip(),
         guardrails=Guardrails(
             max_concurrent_instances=int(guard.get("max_concurrent_instances", 1)),
             max_hourly_spend_usd=float(guard.get("max_hourly_spend_usd", 4.00)),
@@ -611,6 +639,20 @@ def load_settings(
             # and "0" must not come to mean "keep everything forever".
             request_log_keep=max(
                 100, int(gateway.get("request_log_keep", 20_000))),
+            # `is True`: only a value YAML loads as the boolean true
+            # switches autowake on. That is `true`, and also an unquoted
+            # `yes` or `on` (PyYAML follows YAML 1.1). A quoted string
+            # ("true", "yes") or a 1 does not, because a switch that allows
+            # unattended launches must not be flipped by a typo.
+            autowake_enabled=gateway.get("autowake_enabled", False) is True,
+            autowake_wait_seconds=max(0.0, min(
+                AUTOWAKE_MAX_WAIT_SECONDS,
+                float(gateway.get("autowake_wait_seconds", 0)))),
+            autowake_refusal_cooldown_seconds=max(
+                AUTOWAKE_MIN_COOLDOWN_SECONDS,
+                float(gateway.get("autowake_refusal_cooldown_seconds", 300))),
+            autowake_poll_seconds=max(
+                1.0, float(gateway.get("autowake_poll_seconds", 5))),
         ),
         telemetry=TelemetrySettings(
             sample_seconds=float(telemetry.get("sample_seconds", 30)),

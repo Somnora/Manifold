@@ -170,6 +170,32 @@ def test_a_row_that_never_came_up_is_bounded_by_its_boot_window(db):
     assert cost["usd_low"] == 0.0
 
 
+def test_a_lost_create_found_already_stopped_is_not_capped_at_a_boot_window(db):
+    """Phase 117 review, round four. The create's answer was lost (the
+    desktop app quit mid-call), the machine ran for five hours with the
+    backend down, and it was terminated in the cloud's console just
+    before the app came back. The sweep binds it, already stopped, with
+    launched_at = the create call and resolved_at = now. Nobody waited on
+    that box's boot, so the boot window is not evidence about it: capped
+    there, the "ceiling" was 40 minutes of a box that billed five hours.
+    create_unconfirmed_at, which the orchestrator keeps on exactly these
+    rows, is what tells them from a boot that was watched and timed out
+    (the test above, unchanged)."""
+    lid = _seed_launch(db, status="failed", launched_at=_iso(),
+                       resolved_at=_iso(5 * 3600),
+                       create_unconfirmed_at=_iso(),
+                       create_unconfirmed_name="serve-Qwen3-8B")
+
+    cost = spend.launch_cost(_row(db, lid), now_iso=_iso(6 * 3600),
+                             live_ids=set(), boot_timeout_seconds=2400.0)
+    assert cost["state"] == "unresolved"
+    assert cost["usd"] is None
+    assert cost["usd_low"] == 0.0                  # it may have died at once
+    assert cost["usd_high"] == pytest.approx(5 * 1.29)   # gone by resolved_at
+    assert cost["bound_basis"] == "resolved_at"
+    assert cost["capped"] is False
+
+
 def test_a_row_that_did_come_up_is_not_bounded_by_the_boot_window(db):
     """The mirror image: active_at proves it ran, so a crash six hours in is
     NOT capped at the boot timeout, and the floor rises to the boot."""

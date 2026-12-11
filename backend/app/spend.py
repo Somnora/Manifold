@@ -248,7 +248,11 @@ def launch_cost(row: dict, *, now_iso: str, live_ids: set[str] | None = None,
                       boot_timeout_seconds   only when NEITHER last_seen_at
                         nor active_at is set, i.e. it was never demonstrably
                         alive, so we have no evidence it outlived its boot
-                        window
+                        window. And only for a launch whose boot Manifold
+                        waited on: a machine found later from a create
+                        whose answer never arrived (create_unconfirmed_at
+                        is still on the row) had no boot wait at all, so
+                        the boot window says nothing about it.
                     Never now - launched_at.
       min_duration  last_seen_at - launched_at, else active_at - launched_at,
                     else 0 — with no evidence it may have died immediately.
@@ -388,7 +392,17 @@ def launch_cost(row: dict, *, now_iso: str, live_ids: set[str] | None = None,
         # Alive THEN, plus however long it could have run unwatched after.
         ceilings.append(((_span_seconds(launched, last_seen) or 0.0)
                          + UNWATCHED_GRACE_SECONDS, "last_seen_at"))
-    if last_seen is None and active is None:
+    # A machine bound to this launch AFTER its create call's answer was lost
+    # (orchestrator._settle_unconfirmed_create) was never waited on: no boot
+    # wait ran, so "it did not come up inside its boot window" is not
+    # something anyone observed. The orchestrator keeps create_unconfirmed_at
+    # on such a row as the record, and clears it from every launch whose
+    # create answered. Review, round four: the backend was down while such a
+    # box ran for five hours and was then terminated in the cloud's console;
+    # found already stopped, it was "capped" at one 40-minute boot window,
+    # below what it had billed. resolved_at is the only bound it has.
+    boot_was_watched = not row.get("create_unconfirmed_at")
+    if last_seen is None and active is None and boot_was_watched:
         # Never demonstrably alive, so we have no evidence it outlived its own
         # boot window. NOTE what this is and is not: a boot timeout does not
         # terminate anything (the orchestrator's own error text says the box

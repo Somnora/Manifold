@@ -8,13 +8,34 @@ def _get_block_delimiters(instance_id: str):
     end = f"# <<< manifold managed {instance_id} <<<"
     return start, end
 
-def write_ssh_config_block(instance_id: str, host_ip: str, ssh_key_path: str, host_keys_file_path: str):
+# The values in a block that came from a cloud: the instance id, the host
+# and the login user. In ssh_config a space or a newline starts a new
+# directive (a ProxyCommand line runs a local command), so each must be
+# one plain token or nothing is written. Hosts are IPv4, IPv6 or DNS names.
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
+_LOGIN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9._-]{0,31}$")
+
+
+def write_ssh_config_block(instance_id: str, host_ip: str, ssh_key_path: str, host_keys_file_path: str,
+                           ssh_user: str = "ubuntu", ssh_port: int | None = None):
+    # ssh_user and ssh_port are the managed connection's own dial target
+    # (Phase 117): an IDE has to log in the way Manifold does, and not every
+    # cloud logs in as ubuntu on port 22. No Port line is written for the
+    # default port, so a Lambda or GCP block is what it always was.
+    for what, value, rule in (("instance id", instance_id, _TOKEN_RE),
+                              ("host", host_ip, _TOKEN_RE),
+                              ("login user", ssh_user, _LOGIN_RE)):
+        if not isinstance(value, str) or not rule.match(value):
+            raise ValueError(
+                f"refusing to write an SSH config block: the {what} "
+                f"{value!r} is not a plain {what}")
     start, end = _get_block_delimiters(instance_id)
+    port_line = f"    Port {int(ssh_port)}\n" if ssh_port else ""
     block = f"""{start}
 Host manifold-{instance_id}
     HostName {host_ip}
-    User ubuntu
-    IdentityFile {ssh_key_path}
+    User {ssh_user}
+{port_line}    IdentityFile {ssh_key_path}
     StrictHostKeyChecking yes
     UserKnownHostsFile {host_keys_file_path}
 {end}

@@ -13,6 +13,7 @@ somewhere step and no extra credentials.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from .config import RESOURCE_ROOT
@@ -64,7 +65,7 @@ if ! command -v docker >/dev/null; then
   curl -fsSL https://get.docker.com | sh
 fi
 # The SSH user runs docker; ensure it can reach the daemon socket.
-usermod -aG docker ubuntu || true
+usermod -aG docker {login_user} || true
 if ! command -v nvidia-ctk >/dev/null; then
   curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \\
     | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
@@ -96,7 +97,7 @@ systemctl restart docker || true
 # shipped and never ran. Both lines say so out loud now: a repair that can
 # fail silently is a repair nobody can trust.
 command -v setfacl >/dev/null || apt-get install -y -qq acl || echo "manifold: WARNING acl install failed (docker socket ACL cannot be applied)"
-setfacl -m u:ubuntu:rw /var/run/docker.sock || echo "manifold: WARNING setfacl on the docker socket failed (sessions opened before this may not reach docker)"
+setfacl -m u:{login_user}:rw /var/run/docker.sock || echo "manifold: WARNING setfacl on the docker socket failed (sessions opened before this may not reach docker)"
 # Boot-time proof that GPU containers work, recorded in this init log (view
 # it from the in-app Terminal: cat /var/log/manifold-init.log). Also warms
 # the base image gpu-smoke uses.
@@ -108,7 +109,7 @@ fi
 
 # --- Workspace layout ------------------------------------------------------
 mkdir -p /workspace/ephemeral
-chown ubuntu:ubuntu /workspace/ephemeral
+chown {login_user}:{login_user} /workspace/ephemeral
 
 # --- Sidecar: single file, loopback only, systemd-supervised ---------------
 # Install deps into the SAME interpreter systemd runs (/usr/bin/python3).
@@ -136,7 +137,7 @@ After=network.target
 ExecStart=/usr/bin/python3 /opt/manifold/manifold_sidecar.py
 Restart=always
 RestartSec=2
-User=ubuntu
+User={login_user}
 
 [Install]
 WantedBy=multi-user.target
@@ -145,16 +146,16 @@ systemctl daemon-reload
 systemctl enable --now manifold-sidecar
 
 # --- Claude Code CLI (auth is manual/interactive on first use) -------------
-curl -fsSL https://claude.ai/install.sh | HOME=/home/ubuntu bash || true
-chown -R ubuntu:ubuntu /home/ubuntu/.local || true
+curl -fsSL https://claude.ai/install.sh | HOME=/home/{login_user} bash || true
+chown -R {login_user}:{login_user} /home/{login_user}/.local || true
 # The installer drops the binary in ~/.local/bin but does not put it on PATH,
 # so a fresh Open Terminal shell can't find `claude`. Add it for every login
 # shell (profile.d) AND interactive bash (.bashrc), so it just works.
 echo 'export PATH="$HOME/.local/bin:$PATH"' > /etc/profile.d/manifold-path.sh
 chmod 644 /etc/profile.d/manifold-path.sh
-grep -q '.local/bin' /home/ubuntu/.bashrc 2>/dev/null \
-  || echo 'export PATH="$HOME/.local/bin:$PATH"' >> /home/ubuntu/.bashrc
-chown ubuntu:ubuntu /home/ubuntu/.bashrc || true
+grep -q '.local/bin' /home/{login_user}/.bashrc 2>/dev/null \
+  || echo 'export PATH="$HOME/.local/bin:$PATH"' >> /home/{login_user}/.bashrc
+chown {login_user}:{login_user} /home/{login_user}/.bashrc || true
 {tailscale_block}
 # --- The init signal -------------------------------------------------------
 # The one thing the backend reads to learn that this machine is PROVISIONED,
@@ -181,8 +182,41 @@ tailscale up --authkey='{authkey}' --ssh --hostname='{hostname}'
 """
 
 
-def build_user_data(*, tailscale_authkey: str = "", hostname: str = "") -> str:
-    """Render the cloud-init script; embeds the sidecar source."""
+# The account the script sets up when the caller names none: the user
+# Lambda and GCP images log in as.
+DEFAULT_LOGIN_USER = "ubuntu"
+
+# What a login user may look like. It is written into a script that runs as
+# root, so anything that is not a plain Linux account name is refused
+# rather than quoted.
+_LOGIN_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+
+
+def build_user_data(*, tailscale_authkey: str = "", hostname: str = "",
+                    login_user: str = DEFAULT_LOGIN_USER) -> str:
+    """Render the cloud-init script; embeds the sidecar source.
+
+    login_user (Phase 117) is the account Manifold's SSH connection logs in
+    as on this cloud's images, and so the account that must reach Docker,
+    own /workspace/ephemeral, run the sidecar and find `claude` on its
+    PATH. It is "ubuntu" on Lambda and GCP and "shadeform" on Shadeform;
+    its home is taken to be /home/<login_user>. With the default the script
+    is byte-for-byte what it was before the parameter existed.
+
+    The script does not create the account. On an image without it,
+    `chown` fails under `set -e` and the init signal at the bottom is
+    never written. What the provisioning gate does then depends on who ran
+    the script. Where cloud-init ran it (Lambda, GCP), cloud-init's own
+    "boot finished" file says the script is over, and the launch is
+    promoted to active WITH a warning that setup did not complete. Where
+    it did not (Shadeform runs it from its own startup service), only the
+    marker counts, so the launch waits out its provisioning budget and
+    fails instead of reporting ready on a box nobody can use.
+    """
+    if not _LOGIN_USER_RE.match(login_user or ""):
+        raise ValueError(
+            f"login_user must be a plain Linux account name, got "
+            f"{login_user!r}")
     sidecar_source = SIDECAR_PATH.read_text()
     if "MANIFOLD_SIDECAR_EOF" in sidecar_source:
         raise ValueError("sidecar source must not contain the heredoc marker")
@@ -198,4 +232,5 @@ def build_user_data(*, tailscale_authkey: str = "", hostname: str = "") -> str:
         sidecar_source=sidecar_source,
         tailscale_block=ts_block,
         tailscale_note=note,
+        login_user=login_user,
     )

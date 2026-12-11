@@ -481,6 +481,46 @@ CREATE TABLE IF NOT EXISTS gateway_responses (
 );
 CREATE INDEX IF NOT EXISTS idx_gateway_responses_expires
     ON gateway_responses(expires_at);
+
+-- Scale-from-zero model aliases (Phase 117, autowake.py). One row is both
+-- the alias's CONFIGURATION (what an operator pinned; never defaulted at
+-- wake time) and its STATE. The state lives here and not in memory so a
+-- backend restart in the middle of a wake neither launches a second
+-- machine nor forgets the first: every transition is a guarded UPDATE on
+-- this row, and autowake's reconciler brings it back in line with the
+-- launch and task it points at.
+CREATE TABLE IF NOT EXISTS autowake_aliases (
+    name                 TEXT PRIMARY KEY,
+    -- configuration ---------------------------------------------------------
+    model_id             TEXT NOT NULL,
+    provider             TEXT NOT NULL,
+    instance_type        TEXT NOT NULL,
+    region               TEXT NOT NULL,
+    filesystem           TEXT NOT NULL DEFAULT '',   -- '' = scratch only
+    max_active_seconds   REAL NOT NULL,
+    idle_timeout_seconds REAL NOT NULL,
+    max_lifetime_seconds REAL,                       -- NULL = none set
+    require_approval     INTEGER NOT NULL DEFAULT 0, -- can only ADD a gate
+    options              TEXT NOT NULL DEFAULT '{}', -- JSON serving options
+    created_by           TEXT NOT NULL,              -- whose limits a wake is judged under
+    created_at           TEXT NOT NULL,
+    updated_at           TEXT NOT NULL,
+    -- state -----------------------------------------------------------------
+    state                TEXT NOT NULL DEFAULT 'sleeping', -- sleeping|waking|awake
+    wake_id              TEXT,      -- one per wake; also tags the launch's purpose
+    wake_started_at      TEXT,
+    woken_by             TEXT,      -- the principal whose request started it
+    approval_id          TEXT,      -- set while the wake waits on a human
+    launch_id            TEXT,
+    task_id              TEXT,
+    instance_id          TEXT,      -- NULL until the cloud has named it
+    awake_at             TEXT,
+    -- the last wake that did not happen, and why (NULL: none on record)
+    last_refusal         TEXT,
+    last_refusal_code    TEXT,
+    last_refusal_at      TEXT,
+    last_slept_at        TEXT
+);
 """
 
 
@@ -635,6 +675,21 @@ class Database:
         # "": "" and "no bootstrap" are the same fact, and keeping two
         # spellings of it would give every reader a second thing to check.
         self._ensure_column("launches", "bootstrap", "TEXT")
+        # Phase 117 review: a create call whose outcome is not known. The
+        # time of that call and the name a machine from it would carry.
+        # Written just BEFORE every create call and cleared in the same
+        # UPDATE that records its answer (an instance id, or a refusal
+        # that means nothing was started), so on a launching/retrying row
+        # they mean "a create is in flight right now" (review, round
+        # three). They stay on a 'failed' row whose create timed out, was
+        # failed mid-request by the cloud, or was cut off by a backend
+        # restart. Such a launch may still have a machine: the reconcile
+        # sweep looks for one by this name, binds it to the row if it
+        # appears, and stamps resolved_at if it has not appeared after a
+        # grace period. Until then nothing reads the row as "nothing was
+        # started".
+        self._ensure_column("launches", "create_unconfirmed_at", "TEXT")
+        self._ensure_column("launches", "create_unconfirmed_name", "TEXT")
         # Phase 80: a principal's role. Pre-80 rows default to operator -
         # exactly what a minted token could do before roles existed (act,
         # but not manage credentials or policy).
@@ -829,6 +884,7 @@ class Database:
             "keep_alive",
             "idle_timeout_seconds", "last_seen_at", "resolved_at",
             "max_lifetime_seconds", "max_active_seconds",
+            "create_unconfirmed_at", "create_unconfirmed_name",
         }
         unknown = set(fields) - allowed
         if unknown:
@@ -882,6 +938,31 @@ class Database:
                   AND lambda_instance_id IS NULL""",
         ).fetchone()
         return row["c"] or 0
+
+    def open_creates_named(self, provider: str, name: str, *,
+                           exclude_id: str) -> list[dict]:
+        """Other launch rows on `provider` whose create under `name` may
+        have made a machine nobody has bound yet (Phase 117 review, round
+        three): a create in flight right now (launching/retrying, stamped
+        before the call, no instance id yet), or a create whose outcome is
+        unknown and not yet settled. The reconcile sweep will not decide
+        which of several such launches a machine of that name belongs to.
+
+        A 'terminated' row (a cluster node cancelled mid-create) is not
+        counted: nothing ever settles it, and counting it would block the
+        name for good."""
+        rows = self._execute(
+            """SELECT * FROM launches
+                WHERE provider = ?
+                  AND create_unconfirmed_name = ?
+                  AND id != ?
+                  AND lambda_instance_id IS NULL
+                  AND resolved_at IS NULL
+                  AND create_unconfirmed_at IS NOT NULL
+                  AND status IN ('launching', 'retrying', 'failed')""",
+            (provider, name, exclude_id),
+        ).fetchall()
+        return [self._launch_dict(r) for r in rows]
 
     def tracked_live_launches(self, provider: str) -> list[dict]:
         """Launch rows on `provider` that Manifold believes are holding a
@@ -1387,9 +1468,16 @@ class Database:
         return cur.rowcount
 
     def find_launch_by_instance(self, lambda_instance_id: str) -> dict | None:
+        """The NEWEST launch row that has this instance id, whatever its
+        status. Usually the only one: Lambda and Shadeform never issue an
+        id twice. On GCP the id is the instance name, which can be used
+        again once its instance is deleted, so several rows can carry it
+        and the newest is the one a machine of that name belongs to now.
+        created_at has one-second resolution, so rows made in the same
+        second are told apart by insertion order (rowid)."""
         row = self._execute(
             """SELECT * FROM launches WHERE lambda_instance_id = ?
-               ORDER BY created_at DESC LIMIT 1""",
+               ORDER BY created_at DESC, rowid DESC LIMIT 1""",
             (lambda_instance_id,),
         ).fetchone()
         return self._launch_dict(row) if row else None
@@ -2412,6 +2500,139 @@ class Database:
                 "principal": row["principal"], "model": row["model"],
                 "messages": messages, "created_at": row["created_at"],
                 "expires_at": row["expires_at"]}
+
+    # -- autowake aliases (Phase 117) -------------------------------------------------
+
+    AUTOWAKE_CONFIG_COLUMNS = (
+        "name", "model_id", "provider", "instance_type", "region",
+        "filesystem", "max_active_seconds", "idle_timeout_seconds",
+        "max_lifetime_seconds", "require_approval", "options", "created_by",
+    )
+    AUTOWAKE_STATE_COLUMNS = (
+        "state", "wake_id", "wake_started_at", "woken_by", "approval_id",
+        "launch_id", "task_id", "instance_id", "awake_at", "last_refusal",
+        "last_refusal_code", "last_refusal_at", "last_slept_at",
+    )
+
+    @staticmethod
+    def _autowake_row(row) -> dict:
+        out = dict(row)
+        out["require_approval"] = bool(out["require_approval"])
+        try:
+            options = json.loads(out["options"] or "{}")
+        except json.JSONDecodeError:
+            options = {}
+        out["options"] = options if isinstance(options, dict) else {}
+        return out
+
+    def get_autowake_alias(self, name: str) -> dict | None:
+        row = self._execute(
+            "SELECT * FROM autowake_aliases WHERE name = ?", (name,)
+        ).fetchone()
+        return self._autowake_row(row) if row else None
+
+    def list_autowake_aliases(self) -> list[dict]:
+        rows = self._execute(
+            "SELECT * FROM autowake_aliases ORDER BY name").fetchall()
+        return [self._autowake_row(r) for r in rows]
+
+    def save_autowake_alias(self, alias: dict) -> bool:
+        """Create the alias, or replace its configuration. False when the
+        alias exists and is NOT at rest (waking, awake, or still pointing
+        at a launch): the configuration a running wake was admitted under
+        is never rewritten underneath it. A saved alias starts with a
+        clean slate (no remembered refusal)."""
+        now = utcnow()
+        values = dict(alias)
+        values["require_approval"] = 1 if alias.get("require_approval") else 0
+        values["options"] = json.dumps(alias.get("options") or {})
+        columns = self.AUTOWAKE_CONFIG_COLUMNS
+        cur = self._execute(
+            f"""INSERT INTO autowake_aliases
+                    ({', '.join(columns)}, created_at, updated_at)
+                VALUES ({', '.join('?' for _ in columns)}, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    {', '.join(f'{c} = excluded.{c}'
+                               for c in columns if c != 'name')},
+                    updated_at = excluded.updated_at,
+                    last_refusal = NULL, last_refusal_code = NULL,
+                    last_refusal_at = NULL
+                WHERE autowake_aliases.state = 'sleeping'
+                  AND autowake_aliases.launch_id IS NULL""",
+            (*(values.get(c) for c in columns), now, now))
+        return cur.rowcount > 0
+
+    def delete_autowake_alias(self, name: str) -> bool:
+        cur = self._execute(
+            "DELETE FROM autowake_aliases WHERE name = ?", (name,))
+        return cur.rowcount > 0
+
+    def claim_autowake_wake(self, name: str, wake_id: str,
+                            woken_by: str) -> bool:
+        """sleeping -> waking, for exactly one caller. THE single-flight
+        point: the WHERE clause lets one UPDATE through however many
+        requests (or processes) try at once, so whoever gets True is the
+        only one that may go on to launch. An alias still pointing at a
+        launch is not claimable: its last machine has not gone yet."""
+        cur = self._execute(
+            """UPDATE autowake_aliases
+                  SET state = 'waking', wake_id = ?, wake_started_at = ?,
+                      woken_by = ?, approval_id = NULL, launch_id = NULL,
+                      task_id = NULL, instance_id = NULL, awake_at = NULL
+                WHERE name = ? AND state = 'sleeping'
+                  AND launch_id IS NULL""",
+            (wake_id, utcnow(), woken_by, name))
+        return cur.rowcount > 0
+
+    def take_autowake_approval(self, name: str, approval_id: str) -> bool:
+        """Clear a waking alias's approval, for exactly one caller: the one
+        that gets True acts on the decision (launches, or puts the alias
+        back to sleep). Same compare-and-set idea as the claim."""
+        cur = self._execute(
+            """UPDATE autowake_aliases SET approval_id = NULL
+                WHERE name = ? AND state = 'waking' AND approval_id = ?""",
+            (name, approval_id))
+        return cur.rowcount > 0
+
+    def update_autowake_alias(self, name: str, wake_id: str | None,
+                              **fields: Any) -> bool:
+        """Set state columns on the alias, but only while it is still on
+        the wake the caller read (`wake_id`; None = never woken). False
+        when the row has moved on or is gone - the caller's picture was
+        stale, and its update is dropped rather than applied to a
+        different wake."""
+        unknown = set(fields) - set(self.AUTOWAKE_STATE_COLUMNS)
+        if unknown:
+            raise ValueError(f"not autowake state column(s): {unknown}")
+        if not fields:
+            return False
+        cur = self._execute(
+            f"""UPDATE autowake_aliases
+                   SET {', '.join(f'{c} = ?' for c in fields)}
+                 WHERE name = ? AND wake_id IS ?""",
+            (*fields.values(), name, wake_id))
+        return cur.rowcount > 0
+
+    def find_launch_by_purpose_tag(self, tag: str) -> dict | None:
+        """The newest launch whose purpose contains `tag`. Autowake writes
+        its wake id into the purpose, so a wake whose backend stopped
+        between "launch admitted" and "launch id written on the alias" can
+        still find its machine instead of launching another."""
+        escaped = (tag.replace("\\", "\\\\").replace("%", "\\%")
+                   .replace("_", "\\_"))
+        row = self._execute(
+            """SELECT * FROM launches WHERE purpose LIKE ? ESCAPE '\\'
+               ORDER BY created_at DESC LIMIT 1""",
+            (f"%{escaped}%",)).fetchone()
+        return self._launch_dict(row) if row else None
+
+    def task_for_launch(self, launch_id: str) -> dict | None:
+        """The (newest) task bound to this launch at enqueue time."""
+        row = self._execute(
+            """SELECT * FROM tasks WHERE target_launch_id = ?
+               ORDER BY created_at DESC, id LIMIT 1""",
+            (launch_id,)).fetchone()
+        return self._task_row(row) if row else None
 
     # -- preferences (Phase 37) -----------------------------------------------------
 

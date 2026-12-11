@@ -39,6 +39,64 @@ class ProviderUnavailable(ProviderError):
     """
     pass
 
+
+class ProviderUnreachable(ProviderUnavailable):
+    """A provider that IS set up gave no usable answer to this one call:
+    a timeout, a 5xx, a body that could not be decoded (Phase 117).
+
+    A subclass, so every caller that already handles ProviderUnavailable
+    (the launch guards, adoption, the catalog routes) treats it the same
+    way: nothing was read, so nothing is concluded.
+
+    The one place that tells the two apart is the reconcile sweep. A plain
+    ProviderUnavailable there means "this provider is not set up" (no key),
+    which the sweep takes as "it runs nothing of ours" and stops waiting
+    on it. That is wrong for a provider that IS set up and merely gave no
+    answer this time: it may well be running one of our boxes, so it has
+    to keep blocking conclusions until it answers. Raise this class
+    whenever the provider is set up, and the plain one only when it is not.
+    """
+    pass
+
+
+class ProviderAuthRefused(ProviderUnreachable):
+    """A provider that IS set up refused its own credentials: a key that
+    was revoked, rotated or mistyped (HTTP 401/403).
+
+    A subclass of ProviderUnreachable on purpose. Revoking a key stops no
+    machine: a box launched or adopted with the old key keeps running and
+    billing, so the reconcile sweep must not read the refusal as "it runs
+    nothing of ours" and write that box off as gone. It blocks conclusions
+    exactly like an outage until a working key lets the provider answer.
+
+    Its own class only so a caller validating a NEW key can say "this key
+    was refused" instead of "could not reach the provider".
+    """
+    pass
+
+class ProviderCreateUnconfirmed(ProviderError):
+    """A create call whose outcome nobody can tell: it may have started a
+    billable machine, or it may not (Phase 117 review).
+
+    Raised only by launch_instance, and only when the adapter could not
+    find out itself: the create timed out, failed on the provider's side,
+    or was accepted with an answer that cannot be read, and the follow-up
+    look for the machine failed or did not show it yet. Every OTHER
+    ProviderError from launch_instance means nothing was started.
+
+    instance_name is the name such a machine would carry. The launch
+    records it, and the reconcile sweep looks for a machine of that name
+    once the provider answers again: found, it becomes this launch's
+    machine; still absent after a grace period, nothing was started.
+    Until then the launch counts as one whose machine may be up, so an
+    autowake alias does not launch a second one on top of it.
+    """
+
+    def __init__(self, message: str, *, instance_name: str):
+        super().__init__(message)
+        self.instance_name = instance_name
+
+
 class CloudInstanceTypeSpec(BaseModel):
     name: str
     description: str
@@ -94,6 +152,19 @@ class CloudInstanceInfo(BaseModel):
     gpu_description: str = ""
     gpu_type: Optional[str] = None
     file_system_names: List[str] = []
+    # How to log in to THIS instance, when the cloud says (Phase 117).
+    # Dial-target data only: the connection layer reads these to choose
+    # the SSH user and port, and nothing else may branch on them.
+    #   None = the cloud did not say. The dial then uses the configured
+    #          default (ssh.username in config.yaml, port 22). Never fill
+    #          in a guess here: a provider that does not know leaves None.
+    # Lambda and GCP never set them, so their dial is unchanged.
+    ssh_user: Optional[str] = None
+    ssh_port: Optional[int] = None
+    # The cloud's own free-text note on the status above (for example why
+    # a creation failed). None when it gave none. For people to read; no
+    # code may parse it.
+    status_detail: Optional[str] = None
 
     @property
     def filesystem_names(self) -> List[str]:
@@ -109,9 +180,68 @@ class CloudInstanceInfo(BaseModel):
 
     @property
     def is_running(self) -> bool:
-        return self.status in ("booting", "active", "unhealthy")
+        # "unknown" is a status the cloud reported that this code does not
+        # recognise (Phase 117). It counts as running: the spend guards
+        # read this property, and "not running" is the one wrong answer
+        # that lets a launch through on top of a machine that is billing.
+        return self.status in ("booting", "active", "unhealthy", "unknown")
 
 class CloudProvider(ABC):
+    # The user this cloud's images log in as, when it is not the configured
+    # default (Phase 117). The launch pipeline hands it to
+    # cloud_init.build_user_data so the boot script sets up the right
+    # account. None = the configured default ("ubuntu"), which is what
+    # Lambda and GCP images use.
+    boot_login_user: Optional[str] = None
+
+    # Can a launch on this cloud attach persistent storage the way a Lambda
+    # filesystem or a GCP data volume attaches? False means scratch-only:
+    # everything on the box is ephemeral, and saying otherwise would be
+    # faking persistence.
+    filesystem_supported: bool = True
+
+    # Does cloud-init run Manifold's boot script on this cloud? True on
+    # Lambda and GCP, where the script is user-data. Then cloud-init's own
+    # "boot finished" file means the script has stopped, and the
+    # provisioning gate may use it as its fallback ("our marker is absent
+    # but the script is over": promote with a warning). False where the
+    # cloud runs the script some other way (Shadeform's own startup
+    # service): there the image's cloud-init finishes on its own schedule,
+    # says nothing about the script, and only Manifold's marker counts.
+    boot_script_via_cloud_init: bool = True
+
+    # Is an instance's id on this cloud its NAME? False where the cloud
+    # issues the id itself and never issues it twice (Lambda, Shadeform):
+    # a launch row with that id is that machine's launch for good. True on
+    # GCP, where the id Manifold keeps is the instance name and GCE takes
+    # a name again once the instance that had it is deleted. There a row
+    # that was seen to END still carries the id of whatever is created
+    # under that name next, so "a launch row has this id" is not "this
+    # machine belongs to that launch" (Phase 117 review, round four: an
+    # ended row hid a lost create's running machine from the sweep that
+    # looks for it). Read by the orchestrator's unconfirmed-create lookup
+    # and nothing else.
+    instance_id_is_name: bool = False
+
+    def create_name(self, name: str) -> str:
+        """The instance name ONE create call sends for a launch named
+        `name`. Unchanged by default (Lambda, GCP).
+
+        The launch pipeline asks once per create, BEFORE the call, and
+        uses the answer three ways (Phase 117 review, round three): it is
+        the name passed to launch_instance; it is the boot script's
+        hostname, which a tailscale box joins the tailnet under while
+        Manifold dials the instance's reported name; and it is recorded on
+        the launch row before the call, so a create whose answer never
+        arrives (a lost reply, a backend restart mid-call) can still be
+        looked up by the name its machine would carry.
+
+        A provider that sends a different name than it is given (Shadeform
+        makes names fit its rule and unique per create) overrides this and
+        then sends exactly the name it handed out here.
+        """
+        return name
+
     def unconfigured_reason(self) -> Optional[str]:
         """Why this provider cannot launch anything yet, in the words that
         fix it - or None when it is ready to be used.

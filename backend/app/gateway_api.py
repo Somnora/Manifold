@@ -169,8 +169,8 @@ def _error_headers(err: RouteError, request_id: str) -> dict:
 def openai_error(err: RouteError, request_id: str) -> JSONResponse:
     return JSONResponse(
         status_code=err.status,
-        content={"error": {"message": err.message, "type": err.kind,
-                           "code": err.code}},
+        content={"error": {**(err.extra or {}), "message": err.message,
+                           "type": err.kind, "code": err.code}},
         headers=_error_headers(err, request_id))
 
 
@@ -192,11 +192,15 @@ def anthropic_message(err: RouteError) -> str:
 
 
 def anthropic_error(err: RouteError, request_id: str) -> JSONResponse:
+    body = anthropic_error_body(
+        err.status, anthropic_message(err),
+        _ANTHROPIC_KINDS.get(err.kind), request_id=request_id)
+    if err.extra:
+        # Same structured fields as the OpenAI envelope, inside `error`.
+        body["error"] = {**err.extra, **body["error"]}
     return JSONResponse(
         status_code=err.status,
-        content=anthropic_error_body(
-            err.status, anthropic_message(err),
-            _ANTHROPIC_KINDS.get(err.kind), request_id=request_id),
+        content=body,
         headers={**_error_headers(err, request_id),
                  "request-id": request_id})
 
@@ -589,7 +593,7 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
             cache_key = body.get("prompt_cache_key")
             plan = await gateway.plan(requested, affinity=affinity_key(
                 body, explicit=cache_key if isinstance(cache_key, str)
-                else None))
+                else None), principal=principal, wake=True)
             raw = _wants_raw(request, body)
             options = MiddlewareOptions.for_chat_payload(
                 body, raw=raw, id_seed=request_id)
@@ -750,7 +754,8 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
                 raise RouteError(exc.status, exc.message, "invalid_request")
             payload = translation.payload
             plan = await gateway.plan(requested, affinity=affinity_key(
-                payload, explicit=translation.session_hint))
+                payload, explicit=translation.session_hint),
+                principal=principal, wake=True)
             raw = request.headers.get("x-manifold-raw", "").strip() == "1"
             options = MiddlewareOptions.for_chat_payload(
                 payload, raw=raw, id_seed=request_id)
@@ -874,7 +879,8 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
             # object is what will actually happen.
             store = translation.store and gateway.can_store(conversation)
             plan = await gateway.plan(requested, affinity=affinity_key(
-                payload, explicit=translation.cache_key))
+                payload, explicit=translation.cache_key),
+                principal=principal, wake=True)
             raw = request.headers.get("x-manifold-raw", "").strip() == "1"
             options = MiddlewareOptions.for_chat_payload(
                 payload, raw=raw, id_seed=request_id)

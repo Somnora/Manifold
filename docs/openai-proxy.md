@@ -28,9 +28,12 @@ The gateway translates the other protocols to and from it.
    request over the managed SSH connection, and streams the reply back in
    the protocol the client spoke.
 
-The gateway adds **no listener** on any instance and **launches nothing**.
-It only reaches models that are already running, whose launch already
-cleared the budget and concurrency guards. It is a router, not a spender.
+The gateway adds **no listener** on any instance and, as shipped,
+**launches nothing**. It only reaches models that are already running,
+whose launch already cleared the budget and concurrency guards. It is a
+router, not a spender. The one exception is opt-in and off by default:
+an [autowake alias](#autowake-a-model-that-starts-its-own-gpu) can
+launch the GPU you pinned for it, through those same guards.
 
 Requests ride a pooled tunnel: the first request to a model server opens
 one SSH port forward and one HTTP client, and every later request reuses
@@ -144,6 +147,124 @@ with a `503` until it is fixed. The other aliases keep working.
 
 Set `"include_local_engines": true` to list running local models in
 `GET /v1/models`. They are routable by `local:` ref either way.
+
+### Autowake: a model that starts its own GPU
+
+An autowake alias is a model name that costs nothing while nobody uses
+it. The first chat request for it launches the GPU you pinned, starts
+the model server on it, and tells the client to come back. When the
+machine has been idle for its timeout, Manifold terminates it the way it
+terminates any idle instance (files are rescued first) and the alias is
+asleep again.
+
+A request that can start a machine is a request that can spend money, so
+this is **off by default** and stays inside every guard:
+
+1. **Switch it on** in `config.yaml`, then restart Manifold. Only a
+   YAML boolean that reads as true counts. Write `true`. YAML also reads
+   an unquoted `yes` or `on` as true, so those switch it on too. A quoted
+   string such as `"true"` or `"yes"` does not.
+
+   ```yaml
+   gateway:
+     autowake_enabled: true
+   ```
+
+2. **Configure the alias.** Every launch field must be pinned. Nothing is
+   filled in when it wakes, and a save with a field missing is refused.
+
+   ```bash
+   curl -X POST http://localhost:8000/gateway/autowake-aliases \
+     -H "Authorization: Bearer $MANIFOLD_API_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"name": "manifold/coder",
+          "model_id": "Qwen/Qwen3-8B",
+          "provider": "lambda",
+          "instance_type": "gpu_1x_a10",
+          "region": "us-west-1",
+          "max_active_seconds": 14400,
+          "idle_timeout_seconds": 900}'
+   ```
+
+   Optional fields: `filesystem` (leave it out for scratch only),
+   `max_lifetime_seconds`, `require_approval`, and `options` (the serving
+   choices `POST /models/deploy` takes: `workload`, `target_context`,
+   `engine_preference`, `quant_preference`, `prefix_caching`,
+   `max_num_seqs`, `enable_lora`). Saving needs the operator role, is
+   audited, and launches nothing.
+
+3. **Ask for it** like any model: `"model": "manifold/coder"`.
+
+What a wake goes through, in order:
+
+- **The planner**, exactly as `POST /models/deploy` runs it. A model that
+  does not fit the pinned machine is refused.
+- **`policy.yaml`, the hourly spend limit and the concurrency limit**, in
+  the same launch guard as every other launch. The launch is judged under
+  the limits of whoever saved the alias, and it uses the pinned instance
+  type only (never a fallback type). The planner's own policy check uses
+  the same person's role, so who sent the request never changes the
+  answer.
+- **The approval gate.** If launches need approval (Settings, on by
+  default) or the alias sets `"require_approval": true`, the wake stops at
+  an approval card. Nothing is launched until somebody approves it, and it
+  is denied if nobody answers in time.
+
+While the alias is waking, every request gets HTTP `503` with
+`Retry-After: 30` and a status inside the error object, in the envelope
+of the protocol the client spoke:
+
+```json
+{"error": {"type": "api_error", "code": "model_waking",
+           "message": "Model alias 'manifold/coder' is waking ...",
+           "autowake": {"alias": "manifold/coder", "state": "waking",
+                        "stage": "provisioning", "instance_id": null,
+                        "eta_note": "The GPU instance is being launched ..."}}}
+```
+
+`stage` is `awaiting_approval`, `provisioning` or `loading_model`.
+`instance_id` is `null` until the cloud has named the instance.
+`eta_note` says what the wait depends on. Manifold does not estimate it.
+However many requests arrive, one launch is made.
+
+If the wake is refused, the `503` carries the guard's own reason
+(`code: autowake_refused`), nothing is launched, and the alias answers
+with that same refusal for `autowake_refusal_cooldown_seconds` (300 by
+default) before another request may try. `Retry-After` is sent only for
+refusals that can clear on their own, such as the spend limit or a cloud
+whose catalog could not be read (`refusal_code: provider`).
+
+Good to know:
+
+- With `autowake_enabled: false`, a request for a sleeping alias gets a
+  `503` that says autowake is disabled. Nothing wakes.
+- Only `/v1/chat/completions`, `/v1/messages` and `/v1/responses` wake an
+  alias. Embeddings, token counting and `GET /v1/models` never do.
+- If the pinned model is already being served, the alias uses that server
+  and launches nothing.
+- Set `autowake_wait_seconds` (at most 45) to hold a request open while
+  the model finishes loading, so the client's first retry is not needed.
+  A request is never held through a boot.
+- `GET /gateway/autowake-aliases` lists each alias with its state
+  (`sleeping`, `waking`, `awake`) and its last refusal. `DELETE
+  /gateway/autowake-aliases/<name>` removes one. A machine it already
+  woke is not terminated by the delete. It stays an ordinary instance
+  with the same idle timeout.
+- If a wake's launch fails but its machine may still be running (a boot
+  that timed out, for example), the alias does not launch another one.
+  It answers `refusal_code: launch_failed_instance_up`, names the
+  instance, and wakes again only once Manifold sees that machine gone.
+  Terminate it yourself if you do not want it.
+- If the create call itself got no answer (it timed out, or the cloud
+  failed in the middle of it), nobody knows whether a machine was
+  started. The alias answers `refusal_code: launch_outcome_unknown` and
+  launches nothing. Manifold looks for the machine in the cloud's own
+  listing: if it is there, it becomes that launch's machine and is
+  stopped when idle like any other; if nothing has appeared after five
+  minutes, the alias can wake again.
+- A client that gives up after the first `503` still leaves a machine
+  coming up. It serves nobody, goes idle, and is terminated after
+  `idle_timeout_seconds`. That is the most one abandoned wake costs.
 
 ## Claude Code
 

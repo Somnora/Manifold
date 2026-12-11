@@ -15,6 +15,9 @@ DECISIONS.md):
     2. a name a server answers to: its served ids as its own /v1/models
        lists them (base models AND LoRA adapters), or the model id Manifold
        registered it under
+       (2b. an autowake alias, Phase 117: a name that may LAUNCH its
+       pinned machine when nothing serves it. Decided by autowake.py,
+       called from Gateway.plan; never by the pure resolve() below.)
     3. a configured alias        ("manifold/coder" -> an ordered list of
        targets; the first usable one answers, the next is the fallback)
     4. a local engine ref        ("local:ollama/qwen3:8b")
@@ -158,13 +161,18 @@ class RouteError(Exception):
 
     def __init__(self, status: int, message: str, code: str,
                  kind: str = "invalid_request_error", *,
-                 retry_after: int | None = None, upstream: bool = False):
+                 retry_after: int | None = None, upstream: bool = False,
+                 extra: dict | None = None):
         super().__init__(message)
         self.status = status
         self.message = message
         self.code = code
         self.kind = kind
         self.retry_after = retry_after
+        # Structured fields that go INSIDE the client's error object, next
+        # to the message (Phase 117: {"autowake": {...}} for a waking
+        # alias). Never anything a model server said.
+        self.extra = extra
         # True when `message` is a model server's own text. Such text can
         # quote the request back (validation errors do), so it goes to the
         # client that sent the request and is NOT kept in the request log.
@@ -725,6 +733,10 @@ class Gateway:
         self._invalidate = invalidate_readiness or (lambda task_id: None)
         self._monotonic = monotonic
         self._now = now
+        # Scale-from-zero aliases (Phase 117): autowake.Autowake, set by
+        # main.py after both exist. None = the feature is not wired (unit
+        # tests of the router), and no alias can wake anything.
+        self.autowake = None
         self._loads: dict[str, tuple[float, ReplicaLoad | None]] = {}
         self._load_tasks: dict[str, asyncio.Task] = {}  # key -> /metrics read
         self._probes: dict[str, asyncio.Task] = {}      # task id -> probe
@@ -1025,19 +1037,38 @@ class Gateway:
         return [attempts[key] for key in balance.order], balance, None
 
     async def plan(self, requested: str, *,
-                   affinity: str | None = None) -> Plan:
+                   affinity: str | None = None,
+                   principal: str | None = None,
+                   wake: bool = False) -> Plan:
         """Where to send a request for `requested`, in the order to try.
-        Raises RouteError when nothing can serve it."""
+        Raises RouteError when nothing can serve it.
+
+        principal and wake matter only for an autowake alias (Phase 117).
+        wake=True is passed by the chat routes alone: it lets a request
+        for a SLEEPING alias start that alias's guarded launch. The
+        request itself still gets a 503 saying the model is waking;
+        nothing here waits for a machine to boot.
+        """
         config = self.config()
         endpoints = await self.endpoints()
-        needs_local = requested.startswith("local:") or any(
-            t.startswith("local:")
-            for t in (config["aliases"].get(requested) or {}).get(
-                "targets", ()))
-        resolutions = resolve(
-            requested, endpoints, config,
-            local_refs=await self._local_refs() if needs_local else (),
-            api_refs=self._api_refs())
+        if self.autowake is not None \
+                and resolve_served(requested, endpoints) is None \
+                and self.autowake.has(requested):
+            # Rules 1 and 2 still win: a name a running server answers to
+            # is that server, alias or not. Otherwise the alias decides,
+            # and raises the 503 that says where its wake has got to.
+            resolutions = [await self.autowake.route(
+                requested, endpoints, principal=principal or "anonymous",
+                allow_wake=wake)]
+        else:
+            needs_local = requested.startswith("local:") or any(
+                t.startswith("local:")
+                for t in (config["aliases"].get(requested) or {}).get(
+                    "targets", ()))
+            resolutions = resolve(
+                requested, endpoints, config,
+                local_refs=await self._local_refs() if needs_local else (),
+                api_refs=self._api_refs())
         attempts: list[Attempt] = []
         balance: Balance | None = None
         first_error: RouteError | None = None

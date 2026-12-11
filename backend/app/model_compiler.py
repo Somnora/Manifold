@@ -650,7 +650,14 @@ class HardwareOption:
     busy says other work runs here. free_vram_gb is then the memory free
     PER GPU on the box's busiest card at the last fresh telemetry sample
     (never a total across the cards), or None when no fresh sample says:
-    the verdict is then "unknown", not a figure for an empty GPU."""
+    the verdict is then "unknown", not a figure for an empty GPU.
+
+    storage (Phase 117) is what a launch of this type can attach, as the
+    caller worked it out: "persistent" (a filesystem lives where the type
+    can launch), "scratch" (nothing persistent there), "unknown" (the
+    cloud has volumes the caller could not list), or "" when the caller
+    did not look. It is a label; it only moves the ranking when
+    the request sets prefer_persistent."""
     kind: str
     provider: str
     instance_type: str
@@ -668,6 +675,7 @@ class HardwareOption:
     port: int = 8080
     regions_offered: list[str] = field(default_factory=list)
     blocked: str = ""
+    storage: str = ""
 
 
 @dataclass
@@ -681,6 +689,10 @@ class PlanRequest:
     prefix_caching: str = "auto"
     allow_remote_code: bool = False
     max_num_seqs: int | None = None
+    # Rank a launch type that can attach persistent storage ahead of a
+    # scratch-only one (after fit, before price). Off by default, so the
+    # ranking is unchanged unless a caller asks (Phase 117).
+    prefer_persistent: bool = False
 
 
 GGUF_PREFERENCE = ("Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0", "UD-Q4_K_XL",
@@ -688,6 +700,8 @@ GGUF_PREFERENCE = ("Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0", "UD-Q4_K_XL",
 _ONLINE_QUANTS = frozenset({"auto", "none", "fp8"})
 _VERDICT_RANK = {"fits": 0, "tight": 1, "unknown": 2, "no": 3}
 _CAPACITY_RANK = {"available": 0, "unknown": 1, "none": 2}
+# "unknown": the cloud has volumes the caller could not list.
+_STORAGE_RANK = {"persistent": 0, "unknown": 1, "scratch": 2}
 MAX_CANDIDATES = 12
 
 
@@ -1007,19 +1021,36 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
         "verdict": mem["verdict"],
         "memory": mem,
         "notes": notes,
+        # Present only when the caller labelled the option (Phase 117).
+        **({"storage": option.storage} if option.storage else {}),
     }
 
 
-def _rank_key(c: dict) -> tuple:
-    usable = c["verdict"] in ("fits", "tight") and not c["blocked"]
-    price = c["price_usd_per_hour"]
-    return (0 if (c["kind"] == "existing" and usable) else 1,
-            1 if c["blocked"] else 0,
-            _VERDICT_RANK.get(c["verdict"], 3),
+def fit_rank(c: dict) -> tuple:
+    """How well a fitted candidate holds the model, lower is better: the
+    verdict, then whether the context had to be cut to get it. Public so
+    another ranking (GET /launch-options?provider=all) orders machines by
+    fit with this rule instead of a copy of it."""
+    return (_VERDICT_RANK.get(c["verdict"], 3),
             # A machine that meets the target context beats one that fits
             # only by cutting it: an agent at 9K is not the agent asked for.
-            1 if c["context_lowered_from"] else 0,
+            1 if c["context_lowered_from"] else 0)
+
+
+def _rank_key(c: dict, prefer_persistent: bool = False) -> tuple:
+    usable = c["verdict"] in ("fits", "tight") and not c["blocked"]
+    price = c["price_usd_per_hour"]
+    # Only when the request asked for persistent storage: a machine that
+    # can attach it beats a scratch-only one, after fit and before price.
+    # A machine whose storage nobody labelled sorts in the middle.
+    storage = 0
+    if prefer_persistent and c["kind"] == "launch":
+        storage = _STORAGE_RANK.get(c.get("storage"), 1)
+    return (0 if (c["kind"] == "existing" and usable) else 1,
+            1 if c["blocked"] else 0,
+            *fit_rank(c),
             _CAPACITY_RANK.get(c["capacity"], 1),
+            storage,
             math.inf if price is None else price,
             c["gpus"] or 0, c["instance_type"])
 
@@ -1096,7 +1127,9 @@ def _parameters(engine: str, model: dict, request: PlanRequest,
 
 def compile_serving_plan(model: dict, request: PlanRequest,
                          options: list[HardwareOption], *,
-                         require_fit: bool = True) -> dict:
+                         require_fit: bool = True,
+                         max_candidates: int | None = MAX_CANDIDATES
+                         ) -> dict:
     """The serving plan for `request.model_id` over these machines.
 
     Returns the plan dict (engine, template, parameters ready for POST
@@ -1106,7 +1139,11 @@ def compile_serving_plan(model: dict, request: PlanRequest,
 
     require_fit=False is for a machine the caller CHOSE (a named instance
     or type): an "unknown" verdict may then be used, with a warning. A
-    "no" is never chosen. Raises ValueError only for a malformed request."""
+    "no" is never chosen. Raises ValueError only for a malformed request.
+
+    max_candidates=None returns every candidate instead of the first
+    MAX_CANDIDATES: for a caller that needs the verdict on every machine
+    (the cross-cloud launch options), not a short list to show."""
     if request.workload not in WORKLOADS:
         raise ValueError(f"workload must be one of "
                          f"{', '.join(sorted(WORKLOADS))}")
@@ -1157,7 +1194,8 @@ def compile_serving_plan(model: dict, request: PlanRequest,
 
     fitted = [_fit_option(model, request, engine, recipe, opt, weights_gb,
                           target, concurrency) for opt in options]
-    ranked = sorted(fitted, key=_rank_key)
+    ranked = sorted(
+        fitted, key=lambda c: _rank_key(c, request.prefer_persistent))
     # Candidates a warning names are always shown, even past the cut.
     referenced: list[dict] = []
     usable = ("fits", "tight") if require_fit else ("fits", "tight",
@@ -1374,6 +1412,6 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         "basis": ("a plan computed from published metadata and catalog "
                   "figures; the readiness probe verifies it once the "
                   "server is up"),
-        "candidates": ranked[:MAX_CANDIDATES] + [
-            c for c in referenced if c not in ranked[:MAX_CANDIDATES]],
+        "candidates": ranked[:max_candidates] + [
+            c for c in referenced if c not in ranked[:max_candidates]],
     }

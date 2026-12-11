@@ -392,6 +392,24 @@ gateway:
   readiness_wait_seconds: 2
   # Rows kept in the per-request log behind GET /gateway/metrics.
   request_log_keep: 20000
+  # Scale-from-zero model aliases (docs/openai-proxy.md, "Autowake").
+  # An autowake alias is a model name that, when requested while nothing
+  # serves it, LAUNCHES the GPU an operator pinned for it. That is spend
+  # caused by an API request, so it is off unless this line says true.
+  # With it off no request can start a machine, whatever aliases are
+  # stored. With it on, every wake still goes through the normal launch
+  # guards: policy.yaml, the spend and concurrency limits, and the launch
+  # approval gate in Settings (a wake then waits for your Approve).
+  autowake_enabled: false
+  # Seconds a request is held open when the alias's model is already
+  # loading, hoping it finishes, before answering 503. 0 answers at once.
+  # Capped at 45.
+  autowake_wait_seconds: 0
+  # After a refused wake, how long the alias keeps answering with that
+  # refusal before a request may try again (at least 30).
+  autowake_refusal_cooldown_seconds: 300
+  # How often each alias is compared with its launch and its model server.
+  autowake_poll_seconds: 5
 
 telemetry:
   # Sampling cadence for the per-instance GPU rows (see backend docs), and

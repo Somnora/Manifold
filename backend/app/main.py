@@ -35,7 +35,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from .sidecar_client import SidecarError
 
@@ -102,6 +102,8 @@ from .templates import AUTOPILOT_AUTHOR, load_templates, parse_template
 from .run_capsules import (UNSTORABLE_TEXT, build_capsule_snapshot,
                            capsule_markdown, model_pin, storable)
 from .hf_lookup import empty_metadata, local_metadata, split_model_ref
+from . import placement
+from . import autowake as autowake_module
 from .model_compiler import (SERVING_TEMPLATES, HardwareOption, PlanRequest,
                              compile_serving_plan, gpu_arch)
 from .ide_attach import write_ssh_config_block, get_ide_urls
@@ -111,7 +113,9 @@ from .terminal_sessions import (
     TerminalSessionManager,
 )
 from .providers import ProviderRegistry, LambdaProvider, GCPProvider, MockGCPProvider, RealGCPProvider
-from .providers.base import ProviderError, ProviderUnavailable
+from .providers import MockShadeformProvider, RealShadeformProvider
+from .providers.base import (ProviderAuthRefused, ProviderError,
+                             ProviderUnavailable, ProviderUnreachable)
 from .subagent_engine import engine, NoHealthyEndpoint, SubagentDispatchError
 
 logger = logging.getLogger("manifold.main")
@@ -122,6 +126,11 @@ logger = logging.getLogger("manifold.main")
 # grace window and was force-killed. A rising sigkill count is the smell
 # of a rogue utility or wedged CLI living inside the terminals.
 TERMINAL_TEARDOWNS = {"sighup": 0, "sigkill": 0}
+
+# Phase 117: how long one cloud may take to answer an all-clouds read
+# before it is reported as unavailable and the others are returned. A
+# module constant so a test can shorten it.
+PLACEMENT_READ_TIMEOUT_SECONDS = 20.0
 
 # Strong references to in-flight reap tasks. asyncio.create_task keeps
 # only a weak reference; without this set a pending reap could be
@@ -370,8 +379,15 @@ class ModelPlanRequest(BaseModel):
     target_context: int | None = Field(default=None, ge=1024, le=1_048_576)
     engine_preference: Literal["auto", "vllm", "sglang", "llamacpp"] = "auto"
     # Restricts the LAUNCHABLE candidates to one cloud; connected instances
-    # are listed whatever cloud they are on.
+    # are listed whatever cloud they are on. "all" (Phase 117) is the
+    # explicit cross-cloud plan: every configured cloud is read in
+    # parallel, the ones that could not answer are named in
+    # unavailable_providers, and each launch candidate is checked against
+    # the spend limit and labelled for storage.
     provider: str | None = None
+    # With provider "all" only: rank a type that can attach persistent
+    # storage ahead of a scratch-only one (after fit, before price).
+    persistent: bool = False
     # Plan for exactly this connected instance instead of the catalog.
     instance_id: str | None = None
     enable_lora: bool = False
@@ -560,6 +576,12 @@ class ChatRequest(BaseModel):
 class LambdaKeyRequest(BaseModel):
     api_key: str
 
+
+class ShadeformKeyRequest(BaseModel):
+    # repr=False: a validation error or a debug print of the request must
+    # not show the key.
+    api_key: str = Field(repr=False)
+
 class GCPConfigRequest(BaseModel):
     # Only the project id is required. ADC (`gcloud auth application-default
     # login`) is the PRIMARY auth path and involves no credentials file, so
@@ -657,6 +679,7 @@ def create_app(
     hf_lookup_fn=None,             # async (model_id, token) -> dict|None; model-fit exactness
     hf_inspect_fn=None,            # async (model_ref, token) -> metadata dict; the serving compiler
     lambda_client_factory=None,    # (api_key) -> LambdaClient, for key validation
+    shadeform_provider_factory=None,  # (api_key) -> provider, for key validation
     notification_sender=None,      # (title, body) -> None; tests record, mock no-ops
     env_path=None,                 # where /settings writes secrets (.env)
     research_keys_path=None,       # research-key vault file (DATA_ROOT/research-keys.env)
@@ -852,6 +875,9 @@ def create_app(
     if mock:
         mock_gcp = MockGCPProvider()
         providers.register('gcp', mock_gcp)
+        # Shadeform in mock mode (Phase 117): a trimmed copy of the real
+        # catalog and instances that live in memory. No key, no network.
+        providers.register('shadeform', MockShadeformProvider())
         # The demo disk needs Manifold's OWN row to be usable. Without one
         # it lists as "not created by Manifold - unusable here" and the
         # launch form disables it, so the zero-credential demo opened on the
@@ -886,6 +912,14 @@ def create_app(
             settings.gcp.project_id, settings.gcp.default_zone,
             settings.gcp.credentials_file,
             public_key_fn=_local_public_key))
+        # Shadeform (Phase 117). Registered whether or not a key is set:
+        # without one it makes no network call at all, and says how to fix
+        # that (unconfigured_reason) wherever a launch or a catalog asks.
+        # The same local public key as GCP: Shadeform registers it once and
+        # installs it on every instance, so the box is reachable with the
+        # key pair ManagedConnection already dials with.
+        providers.register('shadeform', RealShadeformProvider(
+            settings.shadeform_api_key, public_key_fn=_local_public_key))
     # A mock model server answers to the model the app says is served on
     # that port, the way a real one answers to the name it was started
     # with (Phase 116: the gateway routes by the server's own listing).
@@ -1057,6 +1091,10 @@ def create_app(
             logger.info("marked %d orphaned autopilot run(s) failed", orphaned)
         dispatcher.start()
         term_sessions.start()
+        # Phase 117: the autowake reconciler. After the launches above
+        # were resumed, so a wake a restart interrupted is matched to its
+        # launch rather than started again.
+        app.state.autowake.start()
         # A heartbeat that measures its own oversleep. If a synchronous call
         # ever blocks the event loop, every request stalls at once and each
         # handler still looks innocent on its own; this is the only line
@@ -1076,6 +1114,7 @@ def create_app(
         if lag_task is not None:
             lag_task.cancel()
         await autopilot.stop()
+        await app.state.autowake.stop()
         await dispatcher.stop()
         await term_sessions.stop()
         await orchestrator.shutdown()
@@ -1233,6 +1272,21 @@ def create_app(
                      "code": exc.code, "suggestion": exc.suggestion},
         )
 
+    @app.exception_handler(ProviderError)
+    async def _provider_error(request, exc: ProviderError):
+        from fastapi.responses import JSONResponse
+        # A cloud's refusal that no route translated itself. The commonest
+        # (Phase 117): DELETE /instances on a Shadeform box that is still
+        # being created, which Shadeform will not delete. The provider
+        # wrote the sentence that matters ("It is NOT terminated. Try
+        # again in a minute."), and a bare "Internal Server Error" threw it
+        # away. Same split as the catalog routes: 503 when the cloud could
+        # not be read, 502 when it answered with a refusal.
+        status = 503 if isinstance(exc, ProviderUnavailable) else 502
+        return JSONResponse(status_code=status,
+                            content={"detail": str(exc)
+                                     or type(exc).__name__})
+
     # -- meta -------------------------------------------------------------------
 
     @app.get("/health")
@@ -1263,6 +1317,7 @@ def create_app(
             "mock": mock,
             "lambda_configured": bool(settings.lambda_api_key),
             "gcp_configured": bool(settings.gcp.project_id),
+            "shadeform_configured": bool(settings.shadeform_api_key),
             "s3_configured": bool(
                 settings.s3_access_key_id and settings.s3_secret_access_key
             ),
@@ -1321,6 +1376,63 @@ def create_app(
             "valid": True,
             "instance_types_visible": len(types),
             "applied_live": not mock,
+        }
+
+    @app.post("/settings/shadeform-key")
+    async def set_shadeform_key(req: ShadeformKeyRequest):
+        """Validate a Shadeform API key with one read-only call, save it to
+        .env as SHADEFORM_API_KEY, and hand it to the running provider.
+
+        The key is never logged, audited or returned: the answer says that
+        a key is set and how long it is, nothing more. Validation lists
+        instances, which costs nothing and starts nothing.
+
+        Every Shadeform key has full access to the account (there is no
+        read-only kind), so this is an admin route.
+        """
+        nonlocal settings
+        api_key = req.api_key.strip()
+        if not api_key:
+            raise HTTPException(422, "The Shadeform API key is empty.")
+        factory = shadeform_provider_factory or RealShadeformProvider
+        candidate = factory(api_key)
+        try:
+            visible = await candidate.list_instances(fresh=True)
+        except ProviderAuthRefused as exc:
+            # First: it is a ProviderUnreachable too (see its docstring),
+            # but here it is an answer, and the answer is "no".
+            raise HTTPException(
+                400, f"Shadeform did not accept this key: {exc}")
+        except ProviderUnreachable as exc:
+            raise HTTPException(
+                502, f"Could not reach Shadeform to validate the key: {exc}")
+        except ProviderError as exc:
+            raise HTTPException(
+                400, f"Shadeform did not accept this key: {exc}")
+
+        update_env_file(env_file, {"SHADEFORM_API_KEY": api_key})
+        settings = replace(settings, shadeform_api_key=api_key)
+        orchestrator.settings = settings
+        dispatcher.settings = settings
+        applied_live = False
+        if not mock:
+            live = orchestrator.providers.get_provider("shadeform")
+            if hasattr(live, "set_api_key"):
+                live.set_api_key(api_key)
+                applied_live = True
+        # In mock mode the demo catalog keeps serving; the key is saved for
+        # the next real-mode start.
+        db.record_audit(
+            current_principal(), "settings_shadeform_key",
+            f"Shadeform API key validated ({len(visible)} Manifold "
+            f"instance(s) visible) and saved to .env",
+        )
+        return {
+            "valid": True,
+            "configured": True,
+            "key_length": len(api_key),
+            "manifold_instances_visible": len(visible),
+            "applied_live": applied_live,
         }
 
     @app.post("/settings/gcp-config")
@@ -1674,35 +1786,24 @@ def create_app(
                 f"?project={project}")
         return out
 
-    @app.get("/launch-options")
-    async def launch_options_route(provider: str | None = None):
-        """Launchable (type, region, filesystem) targets one cloud can
-        satisfy right now, ranked so options co-located with the user's
-        existing data come first. The launch form and any agent use this to
-        pick an available, co-located target instead of guessing a region.
+    async def _provider_targets(resolved: str, want_specs: bool = False
+                                ) -> tuple[dict, list | None]:
+        """One cloud's launch targets, exactly as GET /launch-options has
+        always built them: (the options dict, the catalog specs when
+        want_specs asks for them, else None).
 
-        Which cloud: the account's default provider (Phase 102) unless
-        ?provider= names another. Agents are taught to copy a target
-        straight into launch_gpu, so after a default flip this route MUST
-        follow - Lambda targets against a GCP default are a list of
-        guaranteed rejections. Every row names its own provider, and so
-        does the response.
-
-        "Right now" holds for a cloud that reports live capacity (Lambda).
-        One that does not (GCP) gets its rows marked capacity "unknown"
-        and a capacity_note on the response: the rows are where each type
-        is offered, and only a launch finds out whether it is in stock.
-        """
-        try:
-            resolved = orchestrator.resolve_provider(provider)
-        except LaunchRejected as exc:
-            # Same shape /instance-types uses for an unknown provider.
-            raise HTTPException(422, exc.detail)
+        Raises what the provider raises (ProviderUnavailable,
+        ProviderError, LambdaAPIError). The caller decides what an
+        unreadable cloud means: the one-cloud route fails the request, the
+        all-clouds route names the cloud and carries on."""
         cloud = orchestrator.providers.get_provider(resolved)
         capacity_unknown: set[str] = set()
+        specs = None
         if resolved == "lambda":
             types = await lambda_client.list_instance_types()
             filesystems = await lambda_client.list_filesystems()
+            if want_specs:
+                specs = await cloud.list_instance_types()
         else:
             # DELIBERATELY EMPTY, still (Phase 112). GCP now has persistent
             # storage - data volumes - but a target row carries
@@ -1714,12 +1815,7 @@ def create_app(
             # the name itself. Making these rows volume-aware needs a target
             # shape that can say "size unknown" first.
             filesystems = []
-            try:
-                specs = await cloud.list_instance_types()
-            except ProviderUnavailable as exc:
-                raise HTTPException(503, str(exc))
-            except ProviderError as exc:
-                raise HTTPException(502, str(exc))
+            specs = await cloud.list_instance_types()
             # Types whose (type, region) rows below are "sold here", not
             # "in stock here": this cloud's catalog does not report
             # capacity. Each such row says so (see below).
@@ -1760,6 +1856,243 @@ def create_app(
                 f"are where each type is offered, not where it is in "
                 f"stock; only a launch finds out, and it says so if the "
                 f"zone is out.")
+        return options, specs
+
+    async def _read_provider_targets(name: str, want_specs: bool):
+        """(name, options, specs, reason) for one cloud of an all-clouds
+        read. Never raises: a cloud that is not set up, did not answer in
+        time or failed is returned with the reason and no options, so the
+        caller can name it beside the clouds that did answer. An outage is
+        never turned into an empty target list."""
+        cloud = orchestrator.providers.get_provider(name)
+        reason = cloud.unconfigured_reason()
+        if reason:
+            return name, None, None, reason
+        try:
+            options, specs = await asyncio.wait_for(
+                _provider_targets(name, want_specs),
+                timeout=PLACEMENT_READ_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            return name, None, None, (
+                f"{name} did not answer within "
+                f"{PLACEMENT_READ_TIMEOUT_SECONDS:.0f} seconds; its "
+                f"capacity is unknown, not empty")
+        except LambdaAPIError as exc:
+            return name, None, None, f"Lambda API: {exc.message}"
+        except ProviderError as exc:
+            return name, None, None, str(exc) or type(exc).__name__
+        except Exception as exc:   # noqa: BLE001 - named in the answer
+            # Only the type: an unexpected exception's text is not known
+            # to be free of request details.
+            logger.warning("launch options: reading %s failed: %s", name,
+                           type(exc).__name__)
+            return name, None, None, (
+                f"{name} could not be read ({type(exc).__name__})")
+        return name, options, specs, None
+
+    async def _fit_by_type(model_id: str, specs: dict
+                           ) -> tuple[dict, dict]:
+        """Phase 115's compiler run over every catalog type, for the
+        all-clouds target list: (a summary of the model and the plan's
+        assumptions, {(provider, instance_type): candidate}).
+
+        The options go in with no policy reason attached, so a candidate's
+        "blocked" here is only the engine's own refusal (a quantized
+        checkpoint this GPU generation cannot load). Policy and budget are
+        judged per (type, region) row by the caller."""
+        model = await _model_metadata(model_id)
+        options = [replace(option, blocked="")
+                   for option in _launch_options(specs)]
+        plan = compile_serving_plan(model, PlanRequest(model_id=model_id),
+                                    options, max_candidates=None)
+        by_type = {(c["provider"], c["instance_type"]): c
+                   for c in plan["candidates"]}
+        summary = {
+            "model_id": model_id,
+            "workload": plan["workload"],
+            "engine": plan["engine"],
+            "target_context": plan["target_context"],
+            "weights_gb": plan["weights_gb"],
+            "warnings": plan["warnings"],
+            "note": ("fit is the serving compiler's verdict for the "
+                     "default agent workload; POST /models/plan "
+                     "(plan_model_deployment) gives the full plan and "
+                     "takes the other workloads"),
+        }
+        return summary, by_type
+
+    async def _all_launch_options(model_id: str | None,
+                                  persistent: bool) -> dict:
+        """GET /launch-options?provider=all: every configured cloud, read
+        in parallel, as one ranked list (see placement.py for the order).
+        Read-only: nothing is launched, queued, audited or stored."""
+        names = sorted(n for n, _ in orchestrator.providers.items())
+        want_specs = bool(model_id)
+        reads = await asyncio.gather(
+            *(_read_provider_targets(name, want_specs) for name in names))
+        unavailable_providers: dict[str, str] = {}
+        answered: list[str] = []
+        specs_by_provider: dict[str, list] = {}
+        rows: list[dict] = []
+        unavailable: list[dict] = []
+        capacity_notes: dict[str, str] = {}
+        storage_notes: dict[str, str] = {}
+        for name, options, specs, reason in reads:
+            if reason is not None:
+                unavailable_providers[name] = reason
+                continue
+            answered.append(name)
+            if specs is not None:
+                specs_by_provider[name] = specs
+            cloud = orchestrator.providers.get_provider(name)
+            # Lambda is the one cloud whose filesystems are in the target
+            # rows (see _provider_targets).
+            lists_filesystems = name == "lambda"
+            note = placement.storage_note(
+                name, lists_filesystems=lists_filesystems,
+                filesystem_supported=cloud.filesystem_supported)
+            if note:
+                storage_notes[name] = note
+            if options.get("capacity_note"):
+                capacity_notes[name] = options["capacity_note"]
+            unavailable += [{"provider": name, "instance_type": itype}
+                            for itype in options["unavailable"]]
+            basis, basis_region = _price_basis(name)
+            for row in options["targets"]:
+                row["storage"] = placement.row_storage(
+                    filesystem=row["filesystem"],
+                    lists_filesystems=lists_filesystems,
+                    filesystem_supported=cloud.filesystem_supported)
+                if not row["filesystem"]:
+                    # No filesystem, so no size to report: null, not the
+                    # 0 the one-cloud rows have always carried.
+                    row["filesystem_bytes_used"] = None
+                # Rows of a cloud that reports capacity exist BECAUSE the
+                # region has it; said outright here, where they sit next
+                # to rows that say "unknown".
+                row.setdefault("capacity", "available")
+                if basis:
+                    row["price_basis"] = basis
+                    row["price_basis_region"] = basis_region
+                rows.append(row)
+
+        model = None
+        fit_by_type: dict = {}
+        if model_id:
+            model, fit_by_type = await _fit_by_type(model_id,
+                                                    specs_by_provider)
+        principal = current_principal()
+        for row in rows:
+            price = row["price_usd_per_hour"]
+            reasons = []
+            refusal, _allowed = _policy_block(
+                row["instance_type"], [row["region"]], price)
+            if refusal:
+                reasons.append(refusal)
+            over = orchestrator.price_over_budget(round(price * 100),
+                                                  principal)
+            if over:
+                reasons.append(over)
+            if model_id:
+                candidate = fit_by_type.get(
+                    (row["provider"], row["instance_type"]))
+                row["_fit"] = candidate
+                # null: a machine the compiler does not size (no GPU).
+                row["fit"] = None if candidate is None else {
+                    "verdict": candidate["verdict"],
+                    "context": candidate["context"],
+                    "context_lowered_from":
+                        candidate["context_lowered_from"],
+                }
+                if candidate is not None and candidate["blocked"]:
+                    reasons.append(candidate["blocked"])
+            if reasons:
+                row["blocked"] = "; ".join(reasons)
+        targets, blocked_targets = placement.rank_targets(
+            rows, by_fit=bool(model_id), persistent=persistent)
+        out = {
+            "provider": placement.ALL_PROVIDERS,
+            "providers": answered,
+            # ALWAYS present. {} means every registered cloud answered;
+            # a cloud named here was NOT read, and says nothing about
+            # its capacity.
+            "unavailable_providers": unavailable_providers,
+            "targets": targets,
+            # Refused by policy.yaml, the spend limit or the engine, with
+            # the reason on each row. Never in `targets`.
+            "blocked_targets": blocked_targets,
+            "unavailable": sorted(
+                unavailable,
+                key=lambda u: (u["provider"], u["instance_type"])),
+            "ranking": placement.ranking_applied(
+                by_fit=bool(model_id), persistent=persistent),
+            "capacity_notes": capacity_notes,
+            "storage_notes": storage_notes,
+            "budget_note": (
+                "blocked_targets holds what the hourly spend limit refuses "
+                "on price alone. What is already running is counted when a "
+                "launch is requested, so a target listed here can still be "
+                "refused then."),
+            # Agents act on this data: fixture state is self-identifying.
+            "mock": mock,
+        }
+        if model is not None:
+            out["model"] = model
+        return out
+
+    @app.get("/launch-options")
+    async def launch_options_route(provider: str | None = None,
+                                   model_id: str | None = None,
+                                   persistent: bool = False):
+        """Launchable (type, region, filesystem) targets one cloud can
+        satisfy right now, ranked so options co-located with the user's
+        existing data come first. The launch form and any agent use this to
+        pick an available, co-located target instead of guessing a region.
+
+        Which cloud: the account's default provider (Phase 102) unless
+        ?provider= names another. Agents are taught to copy a target
+        straight into launch_gpu, so after a default flip this route MUST
+        follow - Lambda targets against a GCP default are a list of
+        guaranteed rejections. Every row names its own provider, and so
+        does the response.
+
+        "Right now" holds for a cloud that reports live capacity (Lambda).
+        One that does not (GCP) gets its rows marked capacity "unknown"
+        and a capacity_note on the response: the rows are where each type
+        is offered, and only a launch finds out whether it is in stock.
+
+        ?provider=all (Phase 117) is the explicit cross-cloud question:
+        every configured cloud at once, ranked by model fit (?model_id=),
+        then persistent storage (?persistent=true), then price. A cloud
+        that could not be read is named in unavailable_providers beside
+        the targets from the ones that answered. Without provider=all
+        this route answers exactly as it did before that existed.
+        """
+        if provider == placement.ALL_PROVIDERS:
+            if model_id is not None and not (
+                    0 < len(model_id) <= 300 and storable(model_id)):
+                raise HTTPException(
+                    422, "model_id must be 1 to 300 characters of "
+                         "storable text")
+            return await _all_launch_options(model_id, persistent)
+        if model_id is not None or persistent:
+            # Refused, not ignored: an answer ranked the old way would
+            # read as if the model or the storage had been considered.
+            raise HTTPException(
+                422, "model_id and persistent rank targets across clouds "
+                     "and need provider=all")
+        try:
+            resolved = orchestrator.resolve_provider(provider)
+        except LaunchRejected as exc:
+            # Same shape /instance-types uses for an unknown provider.
+            raise HTTPException(422, exc.detail)
+        cloud = orchestrator.providers.get_provider(resolved)
+        try:
+            options, _specs = await _provider_targets(resolved)
+        except ProviderUnavailable as exc:
+            raise HTTPException(503, str(exc))
+        except ProviderError as exc:
+            raise HTTPException(502, str(exc))
         # An empty target list from a cloud nobody has set up yet would read
         # as "no capacity anywhere". Present ONLY when there is a reason, so
         # its absence still means what it always meant.
@@ -1985,12 +2318,20 @@ def create_app(
         key_path = os.path.expanduser(settings.ssh.private_key_path)
         host_keys_path = os.path.join(
             os.path.dirname(settings.db_path), "host_keys.json")
-        write_ssh_config_block(
-            instance_id=instance_id,
-            host_ip=conn.host,
-            ssh_key_path=key_path,
-            host_keys_file_path=host_keys_path,
-        )
+        try:
+            write_ssh_config_block(
+                instance_id=instance_id,
+                host_ip=conn.host,
+                ssh_key_path=key_path,
+                host_keys_file_path=host_keys_path,
+                # The user and port the managed connection itself dialled.
+                ssh_user=conn.username,
+                ssh_port=conn.port,
+            )
+        except ValueError as exc:
+            # A value the cloud reported would have written a second
+            # directive into ~/.ssh/config. Nothing was written.
+            raise HTTPException(502, str(exc))
 
         db.record_audit(current_principal(), "ide_attach", f"Generated SSH config block for instance {instance_id}")
         return get_ide_urls(instance_id)
@@ -2729,6 +3070,9 @@ def create_app(
     # connection's pooled tunnels. The gateway adds NO listener on any
     # instance and launches nothing: it only reaches models already
     # running, whose launch already cleared the budget/concurrency guards.
+    # (One opt-in exception since Phase 117, wired further down: an
+    # autowake alias asks _deploy to launch its pinned machine, through
+    # those same guards. Off unless config.yaml switches it on.)
     # Routing, replica choice, failover and telemetry: gateway_router.py.
     # The protocol routes themselves: gateway_api.py.
 
@@ -2825,6 +3169,15 @@ def create_app(
             body = await request.json()
         except Exception:
             raise HTTPException(400, "Request body is not valid JSON.")
+        # One name, one meaning: an autowake alias (Phase 117) and a plain
+        # alias may not share a name.
+        if isinstance(body, dict) and isinstance(body.get("aliases"), dict):
+            clash = sorted(set(body["aliases"]) & {
+                row["name"] for row in db.list_autowake_aliases()})
+            if clash:
+                raise HTTPException(
+                    422, f"{', '.join(clash)}: already an autowake alias "
+                         f"(DELETE /gateway/autowake-aliases/<name> first)")
         try:
             saved = gateway.save_config(body)
         except AliasConfigError as exc:
@@ -3732,6 +4085,22 @@ def create_app(
 
     async def _validate_auto_manage(req: "TaskRequest",
                                     provider: str = "lambda") -> None:
+        if not orchestrator.providers.get_provider(
+                provider).filesystem_supported:
+            # Refused at submission. An auto-managed job needs a
+            # filesystem (its outputs are synced there before the machine
+            # is terminated), and a scratch-only cloud refuses every launch
+            # that names one. Accepted, the job could only fail when it
+            # launched, or park "until capacity appears" with a promise to
+            # launch that could never be kept.
+            raise HTTPException(
+                422, f"auto-manage cannot run on {provider}: an "
+                     f"auto-managed job syncs its outputs to a persistent "
+                     f"filesystem before it terminates the machine, and "
+                     f"{provider} launches are scratch-only. Launch a "
+                     f"{provider} instance yourself (POST /instances) and "
+                     f"run the job on it, or auto-manage on a cloud with "
+                     f"persistent storage.")
         if not (req.gpu_type and req.region and req.filesystem):
             raise HTTPException(
                 422, "auto-manage needs gpu_type, region, and filesystem")
@@ -4304,6 +4673,18 @@ def create_app(
                 f"never fire. Launch it instead: a launch {provider} "
                 f"turns away for capacity says so.",
             )
+        if req.auto_launch and not orchestrator.providers.get_provider(
+                provider).filesystem_supported:
+            # Refused here, not at fire time. auto_launch attaches the
+            # watch's filesystem, and a scratch-only cloud refuses every
+            # launch that names one, so the watch would announce
+            # "Auto-launching" and then always be turned away.
+            raise HTTPException(
+                400, f"auto_launch attaches a filesystem, and {provider} "
+                     f"launches are scratch-only, so an auto-launch there "
+                     f"could never be admitted. Create the watch without "
+                     f"auto_launch to be notified when {req.instance_type} "
+                     f"has capacity, then launch it yourself.")
         if req.auto_launch:
             if not req.filesystem:
                 raise HTTPException(
@@ -4726,27 +5107,49 @@ def create_app(
         age = (datetime.now(timezone.utc) - at).total_seconds()
         return age <= max(120.0, 4 * settings.telemetry.sample_seconds)
 
-    async def _catalog_specs(names: list[str]) -> tuple[dict, list[dict]]:
+    async def _catalog_specs(names: list[str], timeout: float | None = None
+                             ) -> tuple[dict, list[dict]]:
         """{provider: [spec, ...]} for every readable catalog, and one
         {provider, error} per cloud that could not be read. An unreadable
         cloud is named, never silently dropped: "no candidates there" and
-        "could not look" are different answers."""
-        specs, errors = {}, []
-        for name in names:
+        "could not look" are different answers.
+
+        timeout bounds each cloud's read (the all-clouds plan passes one);
+        None waits as long as the provider's own client does."""
+        async def read(name: str):
+            """(specs, None) or (None, the reason it could not be read)."""
             try:
                 cloud = orchestrator.providers.get_provider(name)
             except ValueError:
-                errors.append({"provider": name, "error": "unknown provider"})
-                continue
+                return None, "unknown provider"
             reason = cloud.unconfigured_reason()
             if reason:
-                errors.append({"provider": name, "error": reason})
-                continue
+                return None, reason
             try:
-                specs[name] = await cloud.list_instance_types()
+                return await asyncio.wait_for(
+                    cloud.list_instance_types(), timeout=timeout), None
+            except asyncio.TimeoutError as exc:
+                if timeout is None:
+                    # Not ours to describe: with no bound set, this is the
+                    # provider's own timeout (builtin TimeoutError since
+                    # Python 3.11), and formatting None used to turn it
+                    # into a TypeError that failed the whole plan.
+                    return None, str(exc) or type(exc).__name__
+                return None, (f"{name} did not answer within "
+                              f"{timeout:.0f} seconds; its capacity is "
+                              f"unknown, not empty")
             except Exception as exc:   # noqa: BLE001 - named in the answer
-                errors.append({"provider": name,
-                               "error": str(exc) or type(exc).__name__})
+                return None, str(exc) or type(exc).__name__
+
+        # In parallel (Phase 117): one slow cloud no longer makes the
+        # others wait in line. The results keep the order of `names`.
+        results = await asyncio.gather(*(read(name) for name in names))
+        specs, errors = {}, []
+        for name, (rows, reason) in zip(names, results):
+            if reason is not None:
+                errors.append({"provider": name, "error": reason})
+            else:
+                specs[name] = rows
         return specs, errors
 
     def _spec_named(specs: dict, provider: str | None, name: str | None):
@@ -4757,11 +5160,18 @@ def create_app(
 
     def _policy_block(instance_type: str, regions: list[str],
                       rate_usd: float | None,
-                      max_lifetime: float | None = None
+                      max_lifetime: float | None = None, *,
+                      principal: str | None = None
                       ) -> tuple[str, list[str]]:
         """What policy.yaml says about launching this type in these
         regions: (the refusal as a sentence, or "" when a launch could
         pass; the regions it allows).
+
+        Judged for the role of `principal`, the one the launch would be
+        attributed to. None means the caller of this request. A wake
+        passes the alias's saver: the planner and request_launch must
+        judge the same principal, or a wake is refused (or let through
+        to the launch guard) depending on who happened to ask.
 
         allowed_regions is a per-region rule, so a type is refused only
         when EVERY region it could launch in is refused. With no region to
@@ -4786,7 +5196,9 @@ def create_app(
                 # not the machine type's: it is checked for real at launch.
                 max_lifetime_seconds=(max_lifetime if max_lifetime is not None
                                       else 1.0),
-                role=orchestrator._role_of(current_principal()))
+                role=orchestrator._role_of(
+                    principal if principal is not None
+                    else current_principal()))
 
         if not regions:
             reason = denial("")
@@ -4828,7 +5240,8 @@ def create_app(
             plan["price_basis_region"] = hardware["price_basis_region"]
 
     def _auto_launch_region(provider: str | None, instance_type: str,
-                            hardware: dict) -> str | None:
+                            hardware: dict, *,
+                            principal: str | None = None) -> str | None:
         """Where an auto_launch deploy launches when the caller named no
         region. Regions the cloud reports capacity in come first, then the
         others the type is sold in. A region policy.yaml refuses is never
@@ -4849,7 +5262,8 @@ def create_app(
         price = hardware.get("price_usd_per_hour")
         if isinstance(price, bool) or not isinstance(price, (int, float)):
             price = None
-        _refusal, allowed = _policy_block(instance_type, regions, price)
+        _refusal, allowed = _policy_block(instance_type, regions, price,
+                                          principal=principal)
         # All refused: keep the list, so request_launch gives the reason.
         regions = allowed or regions
         _basis, basis_region = _price_basis(provider)
@@ -5006,11 +5420,24 @@ def create_app(
         return options, skipped
 
     def _launch_options(specs: dict, only_type: str | None = None,
-                        region: str | None = None) -> list[HardwareOption]:
+                        region: str | None = None, *,
+                        check_budget: bool = False,
+                        filesystem_regions: set[str] | None = None,
+                        label_storage: bool = False,
+                        principal: str | None = None
+                        ) -> list[HardwareOption]:
         """Catalog types a plan could launch. region is the one the caller
         asked to launch in, when it named one: policy is then judged THERE,
         as request_launch will judge it. Otherwise it is judged in every
-        region the type is offered in."""
+        region the type is offered in. principal is who a launch would be
+        attributed to (see _policy_block); None means the caller.
+
+        The keyword arguments are the all-clouds plan's (Phase 117) and
+        change nothing when left alone. check_budget adds the spend
+        limit's refusal (price alone) to `blocked`. label_storage sets
+        each option's storage label: filesystem_regions is where the
+        account's Lambda filesystems live, or None when they could not be
+        read, in which case a Lambda type is left unlabelled."""
         options = []
         for provider, rows in specs.items():
             for spec in rows:
@@ -5019,13 +5446,28 @@ def create_app(
                 from .estimates import vram_from_spec
                 total = vram_from_spec(spec)
                 regions = list(spec.regions_available)
-                # Lambda's catalog lists regions WITH capacity; other
-                # clouds list where a type is sold and only a launch finds
-                # out (Phase 110). So capacity is only claimed for Lambda.
-                reports = provider == "lambda"
+                # A catalog either lists regions WITH capacity (Lambda,
+                # Shadeform) or where a type is sold, and then only a
+                # launch finds out (GCP, Phase 110). The spec says which,
+                # so capacity is claimed only for a cloud that reports it.
+                # (Until Phase 117 this read `provider == "lambda"`, which
+                # would have listed a Shadeform type with no capacity
+                # anywhere as "unknown" and let a plan choose it.)
+                reports = spec.reports_capacity
                 rate = spec.price_cents_per_hour / 100
-                blocked, _allowed = _policy_block(
-                    spec.name, [region] if region else regions, rate)
+                blocked, allowed = _policy_block(
+                    spec.name, [region] if region else regions, rate,
+                    principal=principal)
+                if check_budget:
+                    over = orchestrator.price_over_budget(
+                        spec.price_cents_per_hour,
+                        principal if principal is not None
+                        else current_principal())
+                    blocked = "; ".join(b for b in (blocked, over) if b)
+                storage = ""
+                if label_storage:
+                    storage = _type_storage(provider, allowed or regions,
+                                            filesystem_regions)
                 options.append(HardwareOption(
                     kind="launch", provider=provider, instance_type=spec.name,
                     gpus=spec.gpus,
@@ -5039,25 +5481,90 @@ def create_app(
                     regions_with_capacity=regions if reports else [],
                     regions_offered=regions,
                     description=spec.description,
-                    blocked=blocked))
+                    blocked=blocked, storage=storage))
         return options
+
+    def _type_storage(provider: str, regions: list[str],
+                      filesystem_regions: set[str] | None) -> str:
+        """The storage label for a launch TYPE (a plan candidate is a
+        type, not a type in one region): "persistent" when a filesystem
+        lives in at least one region the type can launch in."""
+        cloud = orchestrator.providers.get_provider(provider)
+        if provider != "lambda":
+            return placement.row_storage(
+                filesystem=None, lists_filesystems=False,
+                filesystem_supported=cloud.filesystem_supported)
+        if filesystem_regions is None:
+            return ""    # could not read the filesystems: no label
+        return (placement.STORAGE_PERSISTENT
+                if any(r in filesystem_regions for r in regions)
+                else placement.STORAGE_SCRATCH)
 
     async def _plan(req, *, instance_id: str | None = None,
                     launch_only: bool = False, provider: str | None = None,
                     instance_type: str | None = None,
-                    region: str | None = None) -> dict:
+                    region: str | None = None,
+                    all_clouds: bool = False,
+                    principal: str | None = None) -> dict:
+        """all_clouds is POST /models/plan with provider "all" (Phase
+        117): the same plan over every registered cloud, with the extras
+        an explicit cross-cloud question gets - a bounded read per cloud,
+        unavailable_providers, the spend limit as a blocking reason and a
+        storage label on every launch candidate. Deploy never sets it."""
         plan_req = _plan_request(req)
+        if all_clouds:
+            plan_req.prefer_persistent = bool(
+                getattr(req, "persistent", False))
         model = await _model_metadata(req.model_id)
         registered = [n for n, _ in orchestrator.providers.items()]
         if provider and provider not in registered:
             raise HTTPException(
                 422, f"unknown provider '{provider}' (registered: "
                      f"{', '.join(sorted(registered))})")
-        names = [provider] if provider else registered
-        # Every catalog is read even for an existing box: its spec names
-        # the GPU when telemetry has not.
+        # Where a NEW machine may come from. A named cloud is that cloud;
+        # "all" is every registered one. Left out, it is the account's
+        # default provider, as it is for a launch (the brief: an omitted
+        # provider "still honors the account's default_provider"). Until
+        # the Shadeform review it meant every registered cloud, which sent
+        # a no-provider deploy to whichever cloud was cheapest: once
+        # Shadeform was set up, a scratch-only box billed to another
+        # wallet that nobody asked for.
+        if provider:
+            launch_from = [provider]
+        elif all_clouds:
+            launch_from = registered
+        elif instance_id:
+            launch_from = []     # an existing box: nothing is launched
+        else:
+            try:
+                launch_from = [orchestrator.resolve_provider(None)]
+            except LaunchRejected as exc:
+                raise HTTPException(exc.status_code, exc.detail)
+        # Every catalog is read for an existing box, named or connected:
+        # its spec names the GPU when telemetry has not.
+        reads_existing = bool(instance_id) or (
+            not launch_only and not provider)
         specs, catalog_errors = await _catalog_specs(
-            names if not instance_id else registered)
+            registered if reads_existing else launch_from,
+            timeout=PLACEMENT_READ_TIMEOUT_SECONDS if all_clouds else None)
+        launch_specs = {name: specs[name] for name in launch_from
+                        if name in specs}
+        filesystem_regions: set[str] | None = None
+        storage_warning = ""
+        if all_clouds and "lambda" in launch_specs:
+            try:
+                # Bounded like the catalog reads: "a bounded read per
+                # cloud" covers every read the all-clouds plan makes.
+                filesystem_regions = {
+                    fs.region
+                    for fs in await asyncio.wait_for(
+                        lambda_client.list_filesystems(),
+                        timeout=PLACEMENT_READ_TIMEOUT_SECONDS)}
+            except Exception as exc:   # noqa: BLE001 - said in the plan
+                storage_warning = (
+                    f"the Lambda filesystems could not be listed "
+                    f"({type(exc).__name__}), so Lambda candidates carry "
+                    f"no storage label")
         options: list[HardwareOption] = []
         skipped: list[dict] = []
         chosen = bool(instance_id or instance_type)
@@ -5065,13 +5572,29 @@ def create_app(
             existing, skipped = _existing_options(specs, instance_id)
             options += existing
         if not instance_id:
-            options += _launch_options(specs, instance_type, region)
+            options += _launch_options(
+                launch_specs, instance_type, region,
+                check_budget=all_clouds,
+                filesystem_regions=filesystem_regions,
+                label_storage=all_clouds, principal=principal)
             if instance_type and not any(o.kind == "launch"
                                          for o in options):
+                unread = [e for e in catalog_errors
+                          if e["provider"] in launch_from]
+                if unread:
+                    # Not "no such type": the catalog that would say could
+                    # not be read. An outage is a 503 with the provider's
+                    # own reason, never a client error that reads as a typo.
+                    raise HTTPException(
+                        503, f"instance type '{instance_type}' cannot be "
+                             f"checked: "
+                             + "; ".join(f"{e['provider']}: {e['error']}"
+                                         for e in unread))
                 raise HTTPException(
                     422, f"instance type '{instance_type}' is not in the "
                          f"readable catalogs"
-                         + (f" ({provider})" if provider else ""))
+                         + (f" ({', '.join(launch_from)})"
+                            if launch_from else ""))
         try:
             plan = compile_serving_plan(model, plan_req, options,
                                         require_fit=not chosen)
@@ -5097,6 +5620,26 @@ def create_app(
                 f"{skipped[0]['reason']}"))
         plan["catalog_errors"] = catalog_errors
         plan["skipped_instances"] = skipped
+        if all_clouds:
+            # The same facts as catalog_errors, in the shape GET
+            # /launch-options?provider=all uses. ALWAYS present here: {}
+            # means every registered cloud was read.
+            plan["providers"] = sorted(specs)
+            plan["unavailable_providers"] = {
+                e["provider"]: e["error"] for e in catalog_errors}
+            if plan["unavailable_providers"]:
+                plan["warnings"].append(
+                    "not every cloud could be read, so a cheaper or "
+                    "better machine may exist on: "
+                    + ", ".join(sorted(plan["unavailable_providers"])))
+            if storage_warning:
+                plan["warnings"].append(storage_warning)
+            plan["storage_notes"] = {
+                name: note for name in sorted(specs)
+                if (note := placement.storage_note(
+                    name, lists_filesystems=name == "lambda",
+                    filesystem_supported=orchestrator.providers
+                    .get_provider(name).filesystem_supported))}
         _label_prices(plan)
         return plan
 
@@ -5105,6 +5648,14 @@ def create_app(
         """Compile a serving plan: hardware fit, engine, agent parsers,
         ranked machines (connected instances that fit come first). Pure
         planning - nothing is launched, queued, or written."""
+        if req.provider == placement.ALL_PROVIDERS:
+            return await _plan(req, instance_id=req.instance_id,
+                               all_clouds=True)
+        if req.persistent:
+            # Refused, not ignored: see GET /launch-options.
+            raise HTTPException(
+                422, "persistent ranks launch types across clouds and "
+                     "needs provider \"all\"")
         return await _plan(req, instance_id=req.instance_id,
                            provider=req.provider)
 
@@ -5131,7 +5682,18 @@ def create_app(
         concurrency, policy.yaml) and the task queue (parameter
         validation, port collisions, remote-code policy) - with a run
         capsule recording the model's HuggingFace commit."""
-        principal = current_principal()
+        return await _deploy(req, current_principal())
+
+    async def _deploy(req: ModelDeployRequest, principal: str, *,
+                      allow_fallback_types: bool = True) -> dict:
+        """The body of POST /models/deploy, with the principal passed in.
+
+        A function of its own since Phase 117 so an autowake alias wakes
+        through EXACTLY this code (see _autowake_deploy) rather than a
+        copy of it: the same planner, the same request_launch guards, the
+        same capsule and audit row. `principal` is who the launch and the
+        task are attributed to. allow_fallback_types=False is passed only
+        by a caller that pinned its instance type."""
         # Before anything is planned or launched (see enqueue_task).
         if not storable(req.model_dump()):
             raise HTTPException(422, UNSTORABLE_TEXT)
@@ -5168,7 +5730,12 @@ def create_app(
                                # A region only means something for a NEW
                                # launch; policy is then judged there.
                                region=(req.region if req.auto_launch
-                                       else None))
+                                       else None),
+                               # Judged for whoever the launch is
+                               # attributed to, as request_launch judges
+                               # it: for a wake that is the alias's saver,
+                               # not the request that woke it.
+                               principal=principal)
             if not plan["deployable"]:
                 raise HTTPException(409, "not deployable: "
                                     + "; ".join(plan["warnings"]))
@@ -5232,7 +5799,8 @@ def create_app(
             instance_type = req.instance_type or hardware.get("instance_type")
             provider = req.provider or hardware.get("provider")
             region = req.region or (
-                _auto_launch_region(provider, instance_type, hardware)
+                _auto_launch_region(provider, instance_type, hardware,
+                                    principal=principal)
                 if instance_type else None)
             if not instance_type or not region:
                 raise HTTPException(
@@ -5250,7 +5818,8 @@ def create_app(
                 max_lifetime_seconds=req.max_lifetime_seconds,
                 max_active_seconds=req.max_active_seconds,
                 provider=provider, created_by=principal,
-                purpose=req.purpose)
+                purpose=req.purpose,
+                allow_fallback_types=allow_fallback_types)
         else:
             target_instance = req.target_instance_id or hardware.get(
                 "instance_id")
@@ -5322,6 +5891,141 @@ def create_app(
             "next": ("poll GET /instances/{id}/model (agent_ready turns "
                      "true once a real tool call has come back)"),
         }
+
+    # -- scale-from-zero model aliases (Phase 117) ---------------------------------
+    # An autowake alias is a model name that launches its own GPU when a
+    # chat request asks for it while nothing serves it. The rules, the
+    # state machine and the reconciler are in autowake.py; this block is
+    # only the wiring. Two things here are load-bearing:
+    #   - a wake IS _deploy (below), so it passes the planner and every
+    #     request_launch guard, attributed to whoever configured the alias;
+    #   - gateway.autowake_enabled gates all of it and is false by default.
+
+    def _autowake_request(alias: dict, purpose: str) -> ModelDeployRequest:
+        """The deploy request an alias stands for. Built from the stored
+        row and nothing else: no field is invented here."""
+        return ModelDeployRequest(
+            model_id=alias["model_id"], purpose=purpose, auto_launch=True,
+            provider=alias["provider"],
+            instance_type=alias["instance_type"], region=alias["region"],
+            filesystem=alias["filesystem"] or None,
+            max_active_seconds=alias["max_active_seconds"],
+            max_lifetime_seconds=alias["max_lifetime_seconds"],
+            idle_timeout_seconds=alias["idle_timeout_seconds"],
+            **alias["options"])
+
+    async def _autowake_deploy(alias: dict, wake_id: str) -> dict:
+        req = _autowake_request(
+            alias, autowake_module.wake_purpose(alias, wake_id))
+        try:
+            result = await _deploy(req, alias["created_by"],
+                                   allow_fallback_types=False)
+        except LaunchRejected as exc:
+            raise autowake_module.WakeRefused(exc.detail, exc.reason_code)
+        except HTTPException as exc:
+            # The planner's refusal (does not fit, blocked by policy, type
+            # not in the catalog). Nothing was launched. A 503 is not a
+            # verdict on the alias: the catalog it needed could not be read
+            # (an outage), which can clear by itself, so it is a provider
+            # refusal and the client is told when to retry.
+            raise autowake_module.WakeRefused(
+                str(exc.detail),
+                "provider" if exc.status_code == 503 else "plan")
+        except LambdaAPIError as exc:
+            raise autowake_module.WakeRefused(
+                f"Lambda API: {exc.message}", "provider")
+        except ProviderError as exc:
+            raise autowake_module.WakeRefused(str(exc), "provider")
+        return {"launch": result["launch"], "task": result["task"]}
+
+    autowake = autowake_module.Autowake(
+        db=db, deploy=_autowake_deploy, endpoints=gateway.endpoints,
+        enabled=settings.gateway.autowake_enabled,
+        providers=lambda: [n for n, _ in orchestrator.providers.items()],
+        idle_bounds=(settings.idle.timeout_min_seconds,
+                     settings.idle.timeout_max_seconds),
+        active_bounds=(settings.idle.timeout_min_seconds,
+                       settings.idle.max_lifetime_max_seconds),
+        lifetime_bounds=max_lifetime_bounds(settings),
+        # The same switch that gates an Autopilot launch (Settings ->
+        # approvals). Read per wake, so changing it needs no restart.
+        gated=lambda: prefs.get().approvals.launch_gpu,
+        approval_timeout_seconds=settings.autopilot.approval_timeout_seconds,
+        wait_seconds=settings.gateway.autowake_wait_seconds,
+        cooldown_seconds=settings.gateway.autowake_refusal_cooldown_seconds,
+        poll_seconds=settings.gateway.autowake_poll_seconds,
+        notify=notifier.notify,
+    )
+    gateway.autowake = autowake
+    app.state.autowake = autowake
+
+    @app.get("/gateway/autowake-aliases")
+    async def list_autowake_aliases():
+        """Every autowake alias: what it pins and where it is (sleeping,
+        waking with its stage, or awake). `enabled` is the config.yaml
+        switch; while it is false no alias here can wake anything."""
+        return {"enabled": autowake.enabled, "aliases": autowake.list()}
+
+    @app.post("/gateway/autowake-aliases")
+    async def save_autowake_alias(request: Request):
+        """Create an autowake alias or replace a sleeping one. Every
+        launch field must be pinned (model_id, provider, instance_type,
+        region, max_active_seconds, idle_timeout_seconds). Saving
+        launches nothing and checks nothing against the cloud: the
+        guards judge the launch when the alias wakes, under the limits
+        of the principal who saved it."""
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(400, "Request body is not valid JSON.")
+        if not storable(body):
+            raise HTTPException(422, UNSTORABLE_TEXT)
+        try:
+            alias = autowake.validate(
+                body, taken_names=tuple(gateway.config()["aliases"]))
+            # The serving options go through the deploy request's own
+            # validation now, so a bad one is refused here and not at 3am
+            # when the alias first wakes.
+            _autowake_request(alias, "validation")
+        except autowake_module.AutowakeConfigError as exc:
+            raise HTTPException(422, str(exc))
+        except ValidationError as exc:
+            raise HTTPException(422, "; ".join(
+                f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}"
+                for e in exc.errors()))
+        principal = current_principal()
+        try:
+            saved = autowake.save(alias, created_by=principal)
+        except autowake_module.AutowakeConfigError as exc:
+            raise HTTPException(422, str(exc))
+        except autowake_module.AliasBusy as exc:
+            raise HTTPException(409, str(exc))
+        db.record_audit(
+            principal, "autowake_alias_saved",
+            f"{alias['name']} -> {alias['model_id']} on "
+            f"{alias['instance_type']} in {alias['region']} "
+            f"({alias['provider']}), max_active "
+            f"{alias['max_active_seconds']:.0f}s, idle "
+            f"{alias['idle_timeout_seconds']:.0f}s"
+            + (", approval required" if alias["require_approval"] else ""))
+        return {"enabled": autowake.enabled, "alias": saved}
+
+    @app.delete("/gateway/autowake-aliases/{name:path}")
+    async def delete_autowake_alias(name: str):
+        """Remove an autowake alias. A machine it already woke is NOT
+        terminated: it stays an ordinary instance (still bounded by its
+        idle timeout and max_active) and is named in `left_running`."""
+        removed = autowake.delete(name)
+        if removed is None:
+            raise HTTPException(404, f"no autowake alias named '{name}'")
+        left = ({"launch_id": removed["launch_id"],
+                 "instance_id": removed["instance_id"]}
+                if removed["launch_id"] else None)
+        db.record_audit(
+            current_principal(), "autowake_alias_deleted",
+            f"{name} (was {removed['state']})"
+            + (f"; launch {left['launch_id']} left running" if left else ""))
+        return {"deleted": name, "left_running": left}
 
     # -- cost/utilization intelligence (read-only; advisory) -----------------------
 

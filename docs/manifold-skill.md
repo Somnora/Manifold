@@ -158,6 +158,20 @@ do not carry across providers. If a response carries
 `unavailable_reason`, that cloud is not set up yet - report the sentence
 instead of reading the empty target list as "no capacity".
 
+To compare every configured cloud in one call, pass
+`list_launch_options(provider="all")`. It is opt-in and changes nothing
+about the default call. Add `model_id` to put machines the model fits on
+first (each target carries `fit`), and `persistent=true` to put targets
+next to one of your filesystems first (each target says `storage`:
+persistent, scratch, or unknown). After that the order is cheapest first.
+Pass the target's own `provider` to `launch_gpu` along with its type and
+region. Three fields need reading before you act: `unavailable_providers`
+names each cloud that could NOT be read and why, which is an outage or a
+missing credential and never "no capacity there"; `blocked_targets` are
+refused by policy or the spend limit and must not be launched; and a
+target whose `fit.verdict` is "no" does not hold the model even when it is
+listed.
+
 Persistent storage differs between the two, and `launch_gpu`'s
 `filesystem` carries both. On Lambda it is a filesystem from
 `list_filesystems`, region-locked. On Google Cloud it is a **data volume**
@@ -178,8 +192,10 @@ not mounted refuses instead of writing to a disk that dies with the box.
 HuggingFace (or a GGUF repo with `:Q4_K_M`, or a `/data/models` path),
 picks the engine (vLLM, SGLang for swarms, llama.cpp for GGUF), the
 tool-call and reasoning parsers for the family, and does the memory
-arithmetic against connected instances (first) and every launchable type.
-It spends nothing. Read `warnings` and `confidence`.
+arithmetic against connected instances (first) and every type the
+account's default provider can launch (pass `provider` to plan on another
+cloud, or `provider="all"` to compare every cloud). It spends nothing.
+Read `warnings` and `confidence`.
 
 Then `deploy_model(purpose=..., model_id=...)` with `target_instance_id`,
 or `auto_launch=true` (+ `max_active_seconds`) to launch the planned GPU

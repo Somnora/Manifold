@@ -59,6 +59,19 @@ class ConnectionManager(abc.ABC):
     def dial_target(self, instance: InstanceInfo) -> str:
         """Return the host/IP the managed SSH connection should dial."""
 
+    def dial_login(self, instance: InstanceInfo) -> tuple[str | None, int | None]:
+        """(user, port) to dial with, each None when the cloud did not say.
+
+        Part of the dial target, like the host (Phase 117): some clouds
+        log in as their own user and put sshd behind a forwarded port, and
+        they say so on the instance (ssh_user, ssh_port). None means "use
+        the configured default" (ssh.username, port 22); nothing is
+        invented here. Lambda's and GCP's instances carry neither field,
+        so their dial is exactly what it always was.
+        """
+        return (getattr(instance, "ssh_user", None) or None,
+                getattr(instance, "ssh_port", None) or None)
+
 
 class DirectSSHConnectionManager(ConnectionManager):
     mode = "direct-ssh"
@@ -86,6 +99,14 @@ class TailscaleConnectionManager(ConnectionManager):
                 f"instance {instance.id} has no name to resolve on the tailnet"
             )
         return instance.name
+
+    def dial_login(self, instance: InstanceInfo) -> tuple[str | None, int | None]:
+        # The login user is the machine's, whichever way it is reached.
+        # The port is not: ssh_port describes the PUBLIC address (a cloud's
+        # port forward), and the tailnet reaches the box itself, where sshd
+        # listens on the default port.
+        user, _public_port = super().dial_login(instance)
+        return user, None
 
 
 class HostKeyStore:
@@ -127,6 +148,16 @@ class HostKeyStore:
         pins = self._load()
         if pins.pop(host, None) is not None:
             self._save(pins)
+
+
+def host_key_name(host: str, port: int | None = None) -> str:
+    """The name a host key is pinned under: the host alone on the default
+    SSH port, "[host]:port" on any other. That is OpenSSH's own known_hosts
+    spelling, which asyncssh matches against, and it keeps two machines
+    behind one address on different forwarded ports from sharing a pin."""
+    if port in (None, 22):
+        return host
+    return f"[{host}]:{port}"
 
 
 def backoff_delay(attempt: int, base: float, cap: float) -> float:
@@ -329,9 +360,18 @@ class ManagedConnection:
         sleep: Callable[[float], Awaitable] = asyncio.sleep,
         host_keys: HostKeyStore | None = None,
         tunnel_client_factory: Callable | None = None,
+        username: str | None = None,
+        port: int | None = None,
     ):
         self.host = host
         self._ssh = ssh
+        # Dial-target data from ConnectionManager.dial_login (Phase 117).
+        # None = the configured default: ssh.username, and SSH's own port.
+        self.username = username or ssh.username
+        self.port = port
+        # The name this host's key is pinned under; the orchestrator
+        # forgets the pin by this name when the instance goes away.
+        self.host_key_name = host_key_name(host, port)
         self._host_keys = host_keys
         self._connect_fn = connect_fn or self._default_connect
         self._sleep = sleep
@@ -371,16 +411,21 @@ class ManagedConnection:
     async def _default_connect(self):
         # TOFU pinning: the first connect to a host trusts and records the
         # key it presents; every later connect must match that pin.
-        pinned = self._host_keys.get(self.host) if self._host_keys else None
+        pin_name = self.host_key_name
+        pinned = self._host_keys.get(pin_name) if self._host_keys else None
+        # Only a non-default port is passed: with none, asyncssh dials 22
+        # exactly as it did before the port was dial-target data.
+        port_args = {"port": self.port} if self.port else {}
         try:
             conn = await asyncssh.connect(
                 self.host,
-                username=self._ssh.username,
+                username=self.username,
                 client_keys=[os.path.expanduser(self._ssh.private_key_path)],
                 known_hosts=(
-                    asyncssh.import_known_hosts(f"{self.host} {pinned}\n")
+                    asyncssh.import_known_hosts(f"{pin_name} {pinned}\n")
                     if pinned else None
                 ),
+                **port_args,
                 connect_timeout=self._ssh.connect_timeout_seconds,
                 # Detect a silently-dead link in ~45s (3 x 15s) so the
                 # supervisor reconnects, instead of the OS taking ~15 min.
@@ -397,7 +442,7 @@ class ManagedConnection:
             key = conn.get_server_host_key()
             if key is not None:
                 self._host_keys.record(
-                    self.host, key.export_public_key().decode()
+                    pin_name, key.export_public_key().decode()
                 )
         return conn
 

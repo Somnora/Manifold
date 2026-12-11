@@ -14,7 +14,8 @@ from __future__ import annotations
 import pytest
 
 from app.providers import gcp_catalog
-from app.providers.base import ProviderCapacityError, ProviderError
+from app.providers.base import (ProviderCapacityError, ProviderError,
+                                ProviderUnreachable)
 from app.providers.gcp_provider import RealGCPProvider
 
 
@@ -104,14 +105,22 @@ async def test_catalog_joins_shelf_with_live_zones(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_catalog_failure_degrades_to_empty_not_invented(monkeypatch):
+async def test_a_catalog_that_cannot_be_read_raises_never_returns_empty(
+        monkeypatch):
+    """Phase 117 reversed Phase 87 here. An empty catalog from a
+    configured project read, beside the other clouds, as "Google answered
+    and offers nothing", so provider=all hid a GCP outage as an empty
+    shelf. A configured project returns the whole shelf or raises."""
     p = configured()
 
     async def boom():
-        raise RuntimeError("api unreachable")
+        raise RuntimeError("503 The service is currently unavailable.")
 
     monkeypatch.setattr(p, "_accelerator_zones", boom)
-    assert await p.list_instance_types() == []
+    with pytest.raises(ProviderUnreachable) as err:
+        await p.list_instance_types()
+    assert "503 The service is currently unavailable" in str(err.value)
+    assert "unknown, not empty" in str(err.value)
 
 
 @pytest.mark.asyncio
@@ -179,6 +188,29 @@ async def test_terminate_of_a_missing_instance_is_idempotent(monkeypatch):
 
     monkeypatch.setattr(p, "_find", nothing)
     assert await p.terminate_instance("manifold-gone") is True
+
+
+def test_the_instance_id_is_the_name_and_the_adapter_says_so():
+    """Phase 117 review, round four. On GCP the id every caller holds is
+    the instance NAME, and GCE takes a name again once its instance is
+    deleted, so an ended launch row can carry the id of a later machine.
+    The orchestrator's lookup for a lost create's machine reads
+    instance_id_is_name to know that (tests/test_launch.py pins what it
+    does with it). This pins the flag to the fact it describes, on the
+    real adapter, and that no cloud which issues its own ids claims it."""
+    from types import SimpleNamespace
+    from app.providers import (LambdaProvider, MockGCPProvider,
+                               MockShadeformProvider, RealShadeformProvider)
+    info = configured()._to_info(SimpleNamespace(
+        name="trainbox", status="RUNNING", network_interfaces=[], disks=[],
+        machine_type="zones/us-central1-a/machineTypes/g2-standard-4"),
+        "us-central1-a")
+    assert info.id == info.name == "trainbox"
+    assert RealGCPProvider.instance_id_is_name is True
+    # Random ids, never handed out twice.
+    for issues_its_own_ids in (LambdaProvider, MockGCPProvider,
+                               MockShadeformProvider, RealShadeformProvider):
+        assert issues_its_own_ids.instance_id_is_name is False
 
 
 # -- the seams (mock mode / test app) ----------------------------------------

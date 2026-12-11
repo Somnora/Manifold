@@ -729,6 +729,9 @@ class Dispatcher:
         # Guards the queued->running gap against double-dispatch and lets
         # stop() cancel work in progress.
         self._dispatching: dict[str, asyncio.Task] = {}
+        # Tasks inside _remove_secret_file right now. stop() lets them
+        # finish that step instead of cancelling it (see stop()).
+        self._cleaning_up: set[asyncio.Task] = set()
         # The instance each of those was picked for. A picked task stays
         # 'queued' in the database until its dispatch reaches mark_running
         # (the image preflight is awaited first), and for that stretch this
@@ -840,8 +843,27 @@ class Dispatcher:
         for loop in self._loops:
             loop.cancel()
         for fut in self._dispatching.values():
-            fut.cancel()
+            if fut not in self._cleaning_up:
+                fut.cancel()
         for fut in list(self._loops) + list(self._dispatching.values()):
+            # Cancelled again until it is done. Python 3.11's
+            # asyncio.wait_for (which ManagedConnection.run uses) returns
+            # the result and DROPS a cancel that lands just as the command
+            # it wraps finishes (fixed in 3.12). A dispatched task then
+            # carried on: the GPU preflight slept its whole poll interval
+            # and held the backend's shutdown for 5 seconds, which failed
+            # the test harness's lifespan timeout about one run in four.
+            #
+            # EXCEPT while the task is removing a job's secret env-file
+            # from the box (review, round three). The first cancel is what
+            # sends it into that `finally`; cancelling again would abort
+            # the `rm` and leave the 0600 file holding the job's secrets
+            # on the instance. The step is bounded by the SSH command
+            # timeout, which is how long stop() waited for it before.
+            while not fut.done():
+                if fut not in self._cleaning_up:
+                    fut.cancel()
+                await asyncio.wait({fut}, timeout=0.1)
             try:
                 await fut
             except asyncio.CancelledError:
@@ -995,7 +1017,9 @@ class Dispatcher:
         # stopped, the marker is never going to appear, and refusing to run
         # the user's setup script forever on a box that is otherwise up
         # would lose it as surely as running it too early did.
-        if await self.orchestrator.provisioning_signal(conn) not in (
+        if await self.orchestrator.provisioning_signal(
+                conn, cloud_init_fallback=self.orchestrator
+                .boot_script_via_cloud_init(launch)) not in (
                 "ready", "incomplete"):
             return
         started = await det.start_detached(
@@ -2365,25 +2389,34 @@ class Dispatcher:
         )
 
         redeliver = None
-        if secret_payload is not None:
-            try:
-                await conn.sftp_write_private(secret_file, secret_payload)
-            except Exception as exc:   # noqa: BLE001 - never echo the payload
-                await self._remove_secret_file(conn, secret_file)
-                self._finish_task(
-                    task_id, exit_code=-1, output_paths=[],
-                    error=(f"could not deliver {', '.join(template.secret_env)} "
-                           f"to {instance_id} ({type(exc).__name__}); the job "
-                           f"did not start"))
-                return
-
-            async def redeliver():
-                # The instance-side watcher deleted the file the moment the
-                # first container existed, so the boot-race retry below
-                # needs a fresh one or `docker run --env-file` fails.
-                await conn.sftp_write_private(secret_file, secret_payload)
-
+        # ONE try/finally from before the first byte of the secret file is
+        # sent until this dispatch is over, so the file is removed whichever
+        # way this leaves. Review, round four: the delivery used to sit
+        # OUTSIDE it, guarded by `except Exception`, which a cancel is not.
+        # A shutdown (Dispatcher.stop, on every --reload save or app quit)
+        # that landed while the write's last SFTP round trip was pending
+        # left the 0600 file with the token on the box: no `rm` was sent,
+        # and the remote trap never ran because the command never started.
         try:
+            if secret_payload is not None:
+                try:
+                    await conn.sftp_write_private(secret_file, secret_payload)
+                except Exception as exc:   # noqa: BLE001 - never echo the payload
+                    self._finish_task(
+                        task_id, exit_code=-1, output_paths=[],
+                        error=(f"could not deliver "
+                               f"{', '.join(template.secret_env)} to "
+                               f"{instance_id} ({type(exc).__name__}); the "
+                               f"job did not start"))
+                    return
+
+                async def redeliver():
+                    # The instance-side watcher deleted the file the moment
+                    # the first container existed, so the boot-race retry
+                    # below needs a fresh one or `docker run --env-file`
+                    # fails.
+                    await conn.sftp_write_private(secret_file, secret_payload)
+
             await self._run_attempts(task, task_id, instance_id, conn, wrapped,
                                      filesystem, remote_log, outputs,
                                      redeliver=redeliver)
@@ -2394,12 +2427,21 @@ class Dispatcher:
     async def _remove_secret_file(self, conn: ManagedConnection,
                                   path: str) -> None:
         """Best effort: the remote trap and /tmp dying with the box are the
-        other two paths. Never raises into a dispatch."""
+        other two paths. Never raises into a dispatch.
+
+        Marked as cleanup while it runs, so a shutdown does not cancel it
+        part-way (Dispatcher.stop)."""
+        me = asyncio.current_task()
+        if me is not None:
+            self._cleaning_up.add(me)
         try:
             await conn.run(f"rm -f {shlex.quote(path)}")
         except Exception:   # noqa: BLE001
             logger.debug("secret env-file cleanup on the instance failed; "
                          "the remote trap removes it", exc_info=True)
+        finally:
+            if me is not None:
+                self._cleaning_up.discard(me)
 
     async def _run_attempts(self, task: dict, task_id: str, instance_id: str,
                             conn: ManagedConnection, wrapped: str,
