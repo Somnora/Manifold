@@ -9,15 +9,21 @@ Nothing in this module talks to the network or the database.
 
 from __future__ import annotations
 
+import io
 import logging
+import math
 import os
 import re
+import secrets
+import stat
 import sys
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
+from dotenv.parser import parse_stream
 
 from .preferences import Preferences, preferences_from_dict
 
@@ -375,6 +381,281 @@ class GCPSettings:
     credentials_file: str = ""
 
 
+# The approval classes the agent harness (Phase 119, app/harness/) knows.
+# They live HERE and not in app/harness/approvals.py (which re-exports them
+# as APPROVAL_CLASSES) because config.py is imported by nearly everything:
+# if config imported from app.harness, a harness module that imports config
+# would form an import cycle the moment app/harness/__init__.py grows its
+# exports.
+HARNESS_APPROVAL_CLASSES: tuple[str, ...] = (
+    "gpu_spend", "shell_mutating", "shell_destructive",
+    "external_mcp_write", "file_write")
+# How a LOCAL workspace runs shell commands: "auto" uses Docker when it is
+# usable and otherwise the host (where every command that is not plainly
+# read-only asks first), "docker" refuses local sessions without Docker,
+# "host" never uses Docker.
+HARNESS_LOCAL_SANDBOXES: tuple[str, ...] = ("auto", "docker", "host")
+
+
+@dataclass(frozen=True)
+class HarnessSettings:
+    """Tunables for the agent harness (Phase 119). See app/harness/.
+
+    Everything here can be wrong in config.yaml without stopping the
+    backend: harness_settings_from_dict() logs the bad value and keeps the
+    default (or clamps it). The harness is one feature among many, and a
+    backend that refuses to boot also stops the idle reaper that protects
+    the GPU bill.
+    """
+    # Folders a LOCAL workspace may be opened in (and their subfolders).
+    # Empty = local sessions are off. Only absolute paths (or ~/...) count:
+    # a relative path would mean a different folder depending on where the
+    # backend was started from.
+    local_roots: tuple[str, ...] = ()
+    local_sandbox: str = "auto"              # one of HARNESS_LOCAL_SANDBOXES
+    # The image Docker-sandboxed commands run in. It has no network and
+    # none of the host's toolchain.
+    sandbox_image: str = "python:3.12-slim"
+    # The per-reply output cap. Not 2048: a reasoning model spends that
+    # much thinking before it writes a word.
+    max_output_tokens: int = 16384
+    # Used only when the model server does not report its context window.
+    default_context_window: int = 32768
+    # Compact older turns once the context is this full (a fraction).
+    compact_threshold: float = 0.78
+    keep_recent_turns: int = 8
+    # A tool output over either threshold is saved to the session scratch
+    # dir and replaced in context by its head, tail and a read pointer.
+    spill_threshold_bytes: int = 16384
+    spill_threshold_tokens: int = 4096
+    spill_head_lines: int = 40
+    spill_tail_lines: int = 40
+    # One run stops (paused, step_limit_reached) after this many model calls.
+    max_steps_per_run: int = 100
+    shell_timeout_seconds: float = 120.0
+    max_shell_timeout_seconds: float = 1800.0
+    # An approval nobody answers is denied after this long.
+    approval_timeout_seconds: float = 600.0
+    # Classes that ask a human first. Sessions may ADD classes, never remove
+    # them. Two gates are floors that no setting removes: a non-read-only
+    # command on the host sandbox, and an MCP tool not listed in its
+    # server's auto_approve.
+    gated_classes: tuple[str, ...] = (
+        "gpu_spend", "shell_mutating", "shell_destructive",
+        "external_mcp_write")
+    # Repository instruction files copied into the system prompt at session
+    # creation, up to pinned_max_bytes in total.
+    pinned_files: tuple[str, ...] = ("AGENTS.md", "CLAUDE.md")
+    pinned_max_bytes: int = 24576
+    # External MCP servers, in a JSON file next to the database.
+    mcp_servers_file: str = "mcp_servers.json"
+    mcp_call_timeout_seconds: float = 60.0
+    # Untracked files bigger than this are not copied into checkpoints, so
+    # writing one asks first (it could not be undone).
+    checkpoint_max_file_bytes: int = 52_428_800
+    # read_file shows at most this many bytes of output per call.
+    read_max_bytes: int = 24576
+
+
+# Every harness number has a ceiling, because a finite value can still be
+# unusable (review round 26): 1e12 seconds added to "now" is past year 9999
+# (OverflowError at every approval), and 1e20 does not fit the SQLite
+# INTEGER column a session's limits are stored in. A key with no ceiling of
+# its own gets one of these.
+HARNESS_MAX_SECONDS = 30 * 86400.0          # 30 days
+HARNESS_MAX_INT = 2 ** 53                   # exact as a float; fits INTEGER
+# The cap mcp_servers.json already holds one server's call_timeout_seconds
+# to (mcp_client.MAX_CALL_TIMEOUT_SECONDS; a test keeps the two equal).
+HARNESS_MAX_MCP_CALL_SECONDS = 3600.0
+# What a session request may ask for (main.py's CreateHarnessSession).
+HARNESS_MAX_OUTPUT_TOKENS = 262144
+HARNESS_MAX_CONTEXT_WINDOW = 10_000_000
+
+
+def _harness_number(section: dict, key: str, default, *, cast, minimum=None,
+                    maximum=None):
+    """Read one numeric harness key: default when absent, default plus a
+    warning when it is not a number, clamped (with a warning) to the range.
+    With no `maximum`, the ceiling is HARNESS_MAX_INT for an integer key
+    and HARNESS_MAX_SECONDS for a float one (they are all seconds).
+
+    A bool is refused even though Python counts it as an int: `yes` in YAML
+    loads as True, and "max_steps_per_run: yes" meaning 1 would be a
+    surprise nobody asked for."""
+    value = section.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        logger.warning("config harness.%s: %r is not a number; using %r",
+                       key, value, default)
+        return default
+    try:
+        number = cast(value)
+        # .inf and .nan are floats to YAML: int(inf) raises OverflowError
+        # (it stopped the boot), and a NaN passes both clamps below and
+        # breaks every run that uses it (review round 25).
+        finite = math.isfinite(float(value)) and math.isfinite(number)
+    except (TypeError, ValueError, OverflowError):
+        finite = False
+    if not finite:
+        logger.warning("config harness.%s: %r is not a number; using %r",
+                       key, value, default)
+        return default
+    if maximum is None:
+        maximum = HARNESS_MAX_INT if cast is int else HARNESS_MAX_SECONDS
+    if minimum is not None and number < minimum:
+        logger.warning("config harness.%s: %r is below %r; using %r",
+                       key, number, minimum, minimum)
+        number = cast(minimum)
+    if maximum is not None and number > maximum:
+        logger.warning("config harness.%s: %r is above %r; using %r",
+                       key, number, maximum, maximum)
+        number = cast(maximum)
+    return number
+
+
+def _harness_strings(section: dict, key: str) -> list[str] | None:
+    """A list of strings, or None (with a warning) when the value is
+    present but not a list. Non-string entries are dropped with a warning.
+    None also means absent: the caller then keeps its default."""
+    value = section.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)):
+        logger.warning("config harness.%s must be a list; got %r, "
+                       "ignoring it", key, value)
+        return None
+    out = []
+    for entry in value:
+        if isinstance(entry, str) and entry.strip():
+            out.append(entry.strip())
+        else:
+            logger.warning("config harness.%s: dropping entry %r (not a "
+                           "non-empty string)", key, entry)
+    return out
+
+
+def harness_settings_from_dict(section) -> HarnessSettings:
+    """Build HarnessSettings from the config.yaml `harness:` block.
+
+    Every key has its own line below: a key not named here would be
+    silently unreadable (see the busy_util_pct note in load_settings). No
+    value here can stop the backend from starting."""
+    if not isinstance(section, dict):
+        logger.warning("config harness: expected a mapping, got %r; "
+                       "using the defaults", section)
+        section = {}
+    d = HarnessSettings()
+
+    # Security allowlist: when in doubt, leave a folder OUT. A non-list
+    # value turns local sessions off rather than guessing what was meant.
+    roots = []
+    for entry in _harness_strings(section, "local_roots") or []:
+        if os.path.isabs(os.path.expanduser(entry)):
+            roots.append(entry)
+        else:
+            logger.warning("config harness.local_roots: dropping %r (not an "
+                           "absolute path or ~/...)", entry)
+
+    sandbox = section.get("local_sandbox", d.local_sandbox)
+    if sandbox not in HARNESS_LOCAL_SANDBOXES:
+        logger.warning("config harness.local_sandbox: %r is not one of %s; "
+                       "using 'auto'", sandbox,
+                       ", ".join(HARNESS_LOCAL_SANDBOXES))
+        sandbox = "auto"
+
+    # Gates: when in doubt, keep MORE of them. A non-list value keeps the
+    # default set; an unknown name is dropped (it gates nothing anyway).
+    gated_raw = _harness_strings(section, "gated_classes")
+    if gated_raw is None:
+        gated = d.gated_classes
+    else:
+        unknown = [g for g in gated_raw if g not in HARNESS_APPROVAL_CLASSES]
+        if unknown:
+            logger.warning("config harness.gated_classes: dropping unknown "
+                           "class(es) %s; known: %s", ", ".join(unknown),
+                           ", ".join(HARNESS_APPROVAL_CLASSES))
+        gated = tuple(dict.fromkeys(
+            g for g in gated_raw if g in HARNESS_APPROVAL_CLASSES))
+
+    pinned_raw = _harness_strings(section, "pinned_files")
+    pinned = d.pinned_files if pinned_raw is None else tuple(pinned_raw)
+
+    image = section.get("sandbox_image", d.sandbox_image)
+    if not isinstance(image, str) or not image.strip():
+        logger.warning("config harness.sandbox_image: %r is not an image "
+                       "name; using %r", image, d.sandbox_image)
+        image = d.sandbox_image
+
+    mcp_file = section.get("mcp_servers_file", d.mcp_servers_file)
+    if not isinstance(mcp_file, str) or not mcp_file.strip():
+        logger.warning("config harness.mcp_servers_file: %r is not a file "
+                       "name; using %r", mcp_file, d.mcp_servers_file)
+        mcp_file = d.mcp_servers_file
+
+    n = _harness_number
+    max_shell = n(section, "max_shell_timeout_seconds",
+                  d.max_shell_timeout_seconds, cast=float, minimum=1)
+    shell = n(section, "shell_timeout_seconds", d.shell_timeout_seconds,
+              cast=float, minimum=1)
+    if shell > max_shell:
+        # The default timeout may not exceed the cap every call is held to.
+        logger.warning("config harness.shell_timeout_seconds: %r is above "
+                       "max_shell_timeout_seconds; using %r", shell, max_shell)
+        shell = max_shell
+    return HarnessSettings(
+        local_roots=tuple(roots),
+        local_sandbox=sandbox,
+        sandbox_image=image.strip(),
+        max_output_tokens=n(section, "max_output_tokens",
+                            d.max_output_tokens, cast=int, minimum=1,
+                            maximum=HARNESS_MAX_OUTPUT_TOKENS),
+        # 1024 is the smallest window a session request may name.
+        default_context_window=n(section, "default_context_window",
+                                 d.default_context_window, cast=int,
+                                 minimum=1024,
+                                 maximum=HARNESS_MAX_CONTEXT_WINDOW),
+        # Below 0.3 the harness would compact almost every turn and lose
+        # the prefix cache; above 0.95 there is no room left to compact in.
+        compact_threshold=n(section, "compact_threshold",
+                            d.compact_threshold, cast=float,
+                            minimum=0.3, maximum=0.95),
+        keep_recent_turns=n(section, "keep_recent_turns",
+                            d.keep_recent_turns, cast=int, minimum=1),
+        spill_threshold_bytes=n(section, "spill_threshold_bytes",
+                                d.spill_threshold_bytes, cast=int,
+                                minimum=1),
+        spill_threshold_tokens=n(section, "spill_threshold_tokens",
+                                 d.spill_threshold_tokens, cast=int,
+                                 minimum=1),
+        spill_head_lines=n(section, "spill_head_lines", d.spill_head_lines,
+                           cast=int, minimum=0),
+        spill_tail_lines=n(section, "spill_tail_lines", d.spill_tail_lines,
+                           cast=int, minimum=0),
+        max_steps_per_run=n(section, "max_steps_per_run",
+                            d.max_steps_per_run, cast=int, minimum=1),
+        shell_timeout_seconds=shell,
+        max_shell_timeout_seconds=max_shell,
+        approval_timeout_seconds=n(section, "approval_timeout_seconds",
+                                   d.approval_timeout_seconds, cast=float,
+                                   minimum=1),
+        gated_classes=gated,
+        pinned_files=pinned,
+        pinned_max_bytes=n(section, "pinned_max_bytes", d.pinned_max_bytes,
+                           cast=int, minimum=0),
+        mcp_servers_file=mcp_file.strip(),
+        mcp_call_timeout_seconds=n(section, "mcp_call_timeout_seconds",
+                                   d.mcp_call_timeout_seconds, cast=float,
+                                   minimum=1,
+                                   maximum=HARNESS_MAX_MCP_CALL_SECONDS),
+        checkpoint_max_file_bytes=n(section, "checkpoint_max_file_bytes",
+                                    d.checkpoint_max_file_bytes, cast=int,
+                                    minimum=0),
+        read_max_bytes=n(section, "read_max_bytes", d.read_max_bytes,
+                         cast=int, minimum=1024),
+    )
+
+
 @dataclass(frozen=True)
 class Settings:
     # Secrets (from .env). Empty string means "not configured".
@@ -419,9 +700,54 @@ class Settings:
     idle_spend: IdleSpendSettings = field(default_factory=IdleSpendSettings)
     auto_manage: AutoManageSettings = field(default_factory=AutoManageSettings)
     gcp: GCPSettings = field(default_factory=GCPSettings)
+    harness: HarnessSettings = field(default_factory=HarnessSettings)
     preferences: "Preferences" = field(default_factory=lambda: Preferences())
     default_connection_mode: str = "direct-ssh"
     db_path: str = str(DATA_ROOT / "manifold.db")
+
+
+def env_line_problem(text: str) -> bool:
+    """True when `text` cannot be written as part of one .env line.
+
+    The one rule for .env values, used by the writer below and by the
+    settings routes before they validate anything. Refused: every control
+    character (Unicode category Cc: NUL, tab, CR, LF, form feed, NEL and the
+    rest) and the line and paragraph separators U+2028 / U+2029. That is a
+    superset of what str.splitlines() (this file's own reader) and dotenv
+    treat as a line end, so a value can never become a second setting.
+    Everything else is ordinary text and is kept exactly: a no-break space,
+    a joiner inside a Persian word or an emoji, a new emoji. (Round 5 used
+    str.isprintable(), which also refused those.) Being one line is not
+    enough for the value to read back the same: see env_value_problem."""
+    return any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in text)
+
+
+def env_value_problem(key: str, value: str) -> str | None:
+    """Why KEY=value cannot be saved in .env so that it reads back exactly,
+    or None.
+
+    update_env_file writes the value as it is, and every later start reads
+    it with dotenv (load_dotenv, interpolation on). dotenv reads some plain
+    text differently: " #" starts a comment, ${NAME} is replaced, a leading
+    quote starts a quoted value, trailing spaces are dropped. Rather than a
+    list of such cases (the next one would be missed), the value is read
+    back with dotenv's own parser, exactly as a start would read it, and
+    refused unless it comes back identical."""
+    if env_line_problem(f"{key}{value}"):
+        return "a line break or another control character"
+    logger = logging.getLogger("dotenv.main")
+    was_disabled = logger.disabled
+    logger.disabled = True          # its "could not parse" warning is expected here
+    try:
+        read = dotenv_values(stream=io.StringIO(f"{key}={value}\n"),
+                             interpolate=True).get(key)
+    finally:
+        logger.disabled = was_disabled
+    if read != value:
+        return ("text .env would read back differently (\" #\" starts a "
+                "comment, ${...} is replaced, a leading quote or a trailing "
+                "space changes it)")
+    return None
 
 
 def update_env_file(path: Path, updates: dict[str, str]) -> None:
@@ -429,20 +755,121 @@ def update_env_file(path: Path, updates: dict[str, str]) -> None:
 
     Existing keys are updated in place; missing keys are appended. Values
     are written verbatim and never logged.
+
+    A value that would not read back exactly is refused (ValueError, see
+    env_value_problem): a line break would make the rest of it another
+    setting read at the next start, and " #" or ${...} would make the next
+    start read another value than the one that was checked.
     """
-    lines = path.read_text().splitlines() if path.exists() else []
-    remaining = dict(updates)
+    for key, value in updates.items():
+        problem = env_value_problem(key, value)
+        if problem is not None:
+            raise ValueError(f"{key}: a .env value cannot hold {problem}")
+    # UTF-8 by name, never the locale's encoding: every reader of .env
+    # (load_dotenv at start, doctor.py, desktop.py) reads UTF-8, and on
+    # Windows the locale is cp1252.
+    # newline="": read the line endings as they are (CRLF stays CRLF).
+    if path.exists():
+        # utf-8-sig drops a leading byte-order mark, as every reader of
+        # .env now does; the file is written back without it.
+        with open(path, encoding="utf-8-sig", newline="") as handle:
+            text = handle.read()
+    else:
+        text = ""
+    # The file is read with dotenv's own parser, so the writer sees exactly
+    # the bindings every start reads: lines split only where dotenv splits
+    # them (not at a form feed or U+2028, as str.splitlines() did), every
+    # spelling of a key (`export<TAB>KEY=`, a quoted 'KEY'), and a
+    # multi-line quoted value kept whole. Everything else is kept byte for
+    # byte: the pieces join back to the file exactly.
+    written = set()
     out = []
-    for line in lines:
-        stripped = line.strip()
-        key = stripped.split("=", 1)[0] if "=" in stripped else None
-        if key and not stripped.startswith("#") and key in remaining:
-            out.append(f"{key}={remaining.pop(key)}")
-        else:
-            out.append(line)
-    for key, value in remaining.items():
-        out.append(f"{key}={value}")
-    path.write_text("\n".join(out) + "\n")
+    for binding in parse_stream(io.StringIO(text)):
+        piece = binding.original.string
+        if binding.key in updates:
+            # EVERY copy of the key is rewritten: dotenv keeps the last one
+            # it reads, so leaving an older copy kept it in force. The blank
+            # lines dotenv counts as part of this binding, and its line
+            # ending (CRLF in a file edited on Windows), are kept.
+            leading = piece[: len(piece) - len(piece.lstrip())]
+            ending = ("\r\n" if piece.endswith("\r\n")
+                      else "\n" if piece.endswith("\n")
+                      else "\r" if piece.endswith("\r") else "")
+            piece = f"{leading}{binding.key}={updates[binding.key]}{ending}"
+            written.add(binding.key)
+        out.append(piece)
+    new_text = "".join(out)
+    missing = [f"{key}={value}\n" for key, value in updates.items() if key not in written]
+    if missing and new_text and not new_text.endswith("\n"):
+        new_text += "\n"
+    new_text += "".join(missing)
+    if not new_text.endswith("\n"):
+        new_text += "\n"
+    # The whole file must still read as before, with only these keys
+    # changed. Each value was checked on its own line, but a file can hold
+    # an unclosed quote that a new value's quote would close, swallowing
+    # the lines between (the API token among them).
+    if _read_values(new_text) != {**_read_values(text), **updates}:
+        raise ValueError(
+            f"{', '.join(updates)}: saving would change how other settings in "
+            f".env are read (an unclosed quote earlier in the file?); "
+            f"nothing was saved")
+    _replace_file(path, new_text)
+
+
+def _read_values(text: str) -> dict:
+    """KEY -> value as dotenv reads `text`, without ${...} expansion (the
+    comparison must not depend on this process's environment)."""
+    logger = logging.getLogger("dotenv.main")
+    was_disabled = logger.disabled
+    logger.disabled = True          # its "could not parse" warning is expected here
+    try:
+        return dict(dotenv_values(stream=io.StringIO(text), interpolate=False))
+    finally:
+        logger.disabled = was_disabled
+
+
+def _replace_file(path: Path, text: str) -> None:
+    """Write `text` to `path` in one step: a temporary file in the same
+    folder, then os.replace. A write that fails part way (a full disk)
+    leaves the old .env whole: writing in place would already have emptied
+    it, and with it the API token every agent config uses.
+
+    - The temporary file is created with the old file's permissions (0600
+      for a new file) from the first byte: .env holds secrets, and a file
+      created with the umask's 0644 and narrowed afterwards was readable by
+      other users for a moment.
+    - A symlinked .env keeps its link: the file it points to is replaced.
+    - When no file can be created next to .env (a read-only folder holding
+      a writable .env), it is written in place, as before round 8."""
+    target = Path(os.path.realpath(path))
+    try:
+        mode = stat.S_IMODE(target.stat().st_mode)
+    except FileNotFoundError:
+        mode = 0o600
+    data = text.encode("utf-8")
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(tmp, flags, mode)      # the umask can only narrow `mode`
+    except PermissionError:
+        with open(target, "wb") as handle:
+            handle.write(data)
+        return
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, mode)             # exactly the old file's mode
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        raise
 
 
 # Migrations for SHIPPED DEFAULTS that later proved wrong in the field. The
@@ -484,7 +911,10 @@ def load_settings(
     """Build Settings from config.yaml + .env under DATA_ROOT (the repo
     root in development, the platform app-data dir in the packaged app)."""
     DATA_ROOT.mkdir(parents=True, exist_ok=True)
-    load_dotenv(env_path or DATA_ROOT / ".env")
+    # utf-8-sig: a .env re-saved by an editor that writes a byte-order mark
+    # (Notepad's "UTF-8 with BOM", PowerShell 5.1) would otherwise hide its
+    # first setting behind the mark (review round 18).
+    load_dotenv(env_path or DATA_ROOT / ".env", encoding="utf-8-sig")
 
     raw: dict = {}
     path = config_path or DATA_ROOT / "config.yaml"
@@ -705,6 +1135,9 @@ def load_settings(
             default_zone=str(gcp.get("default_zone", os.environ.get("GCP_DEFAULT_ZONE", "us-central1-a"))),
             credentials_file=str(gcp.get("credentials_file", os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", ""))),
         ),
+        # Null-safe on purpose: an empty `harness:` block loads as None.
+        # Every key is read, one line each, in harness_settings_from_dict.
+        harness=harness_settings_from_dict(raw.get("harness") or {}),
         default_connection_mode=str(conn.get("default_mode", "direct-ssh")),
         db_path=db_path,
     )

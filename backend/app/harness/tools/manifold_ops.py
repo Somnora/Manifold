@@ -1,0 +1,702 @@
+"""manifold_ops: Manifold's own GPU, job, spend and model operations as one
+harness tool (Phase 119, DESIGN 10.2 and 8.4).
+
+Every op calls the SAME guarded function its HTTP route calls, with the
+session's principal: launches go through orchestrator.request_launch (the
+budget, concurrency, policy and region guards), termination through
+orchestrator.terminate (which rescues the instance's files first), jobs
+through coerce_parameters -> guard_remote_code -> a run capsule -> the
+queue. A guard's refusal comes back to the model as "Error: <the guard's
+own sentence>".
+
+Launches are tagged `purpose = "harness:<session id> <purpose>"`, which is
+how a session's spend is found (spend_for_session) and how its
+spend_limit_usd is enforced before the next launch.
+
+What this module must never do:
+- reach a cloud, the queue or the database around a guard;
+- run an op in the name of a principal whose key has been revoked (asked
+  again in the op's own task, right before the guarded call);
+- terminate with force=True, or override another principal's ownership
+  (confirm_owner): the model gets the owner's message instead;
+- launch past the session's spend limit, or launch at all when the
+  session's spend cannot be bounded (a launch with no known rate);
+- launch a different machine than the one the approval card showed:
+  request_launch gets allow_fallback_types=False, so config.yaml's
+  fallback types never stand in for the approved type and price;
+- let an interrupt cut a spending or destructive op in half: those ops
+  are shielded, left to finish, and their real outcome is audited;
+- say an op failed when it may have taken effect (ok is None then);
+- invent a value: a field the source did not give is absent.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any, Awaitable, Callable
+
+from app import spend
+from app.auth import bind_principal
+from app.db import utcnow
+from app.dispatcher import ParameterError, coerce_parameters
+from app.harness.approvals import gpu_spend_preview, principal_problem
+from app.harness.tools import (
+    Prepared,
+    Tool,
+    ToolCall,
+    ToolContext,
+    ToolOutput,
+    ToolProblem,
+    approval_for,
+    audit_tool,
+    session_id,
+)
+from app.lambda_api import LambdaAPIError
+from app.orchestrator import LaunchRejected, TerminationBlocked, TerminationRefused
+from app.providers.base import (
+    ProviderAuthRefused,
+    ProviderCreateUnconfirmed,
+    ProviderError,
+    ProviderUnreachable,
+)
+from app.run_capsules import manual_job_snapshot
+from app.serving import port_collisions
+
+logger = logging.getLogger("manifold.harness.tools.manifold_ops")
+
+# The launch route caps purpose at 200 characters; "harness:hs_<12 hex> "
+# takes 24 of them.
+PURPOSE_MAX_CHARS = 170
+LOG_TAIL_DEFAULT = 50
+LOG_TAIL_MAX = 500
+
+# op -> (required args, optional args, read-only?). Arg types are in the
+# schema below; this table says which op takes which.
+OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool]] = {
+    "list_instances": ((), (), True),
+    "list_instance_types": ((), ("provider",), True),
+    "launch_gpu": (("instance_type", "region", "filesystem"),
+                   ("provider", "purpose", "name"), False),
+    "get_launch_status": (("launch_id",), (), True),
+    "terminate_instance": (("instance_id",), (), False),
+    "list_templates": ((), (), True),
+    "run_job": (("template",), ("parameters", "instance_id"), False),
+    "get_job_status": (("task_id",), (), True),
+    "get_job_logs": (("task_id",), ("tail",), True),
+    "sync_outputs": (("instance_id",), (), False),
+    "spend_summary": ((), (), True),
+    "list_models": ((), (), True),
+}
+READ_OPS = frozenset(op for op, (_, _, read) in OPS.items() if read)
+
+ARG_PROPERTIES: dict[str, dict] = {
+    "instance_type": {"type": "string", "minLength": 1,
+                      "description": "e.g. gpu_1x_a10 (from list_instance_types)."},
+    "region": {"type": "string", "minLength": 1},
+    "filesystem": {"type": "string", "minLength": 1,
+                   "description": "Persistent filesystem to mount."},
+    "provider": {"type": "string", "minLength": 1,
+                 "description": "Cloud name; default: the account's default cloud."},
+    "purpose": {"type": "string", "maxLength": PURPOSE_MAX_CHARS,
+                "description": "Why this GPU is needed (shown to the user)."},
+    "name": {"type": "string", "maxLength": 64},
+    "launch_id": {"type": "string", "minLength": 1},
+    "instance_id": {"type": "string", "minLength": 1},
+    "template": {"type": "string", "minLength": 1},
+    "parameters": {"type": "object", "description": "Template parameters."},
+    "task_id": {"type": "string", "minLength": 1},
+    "tail": {"type": "integer", "minimum": 1, "maximum": LOG_TAIL_MAX},
+}
+
+PARAMS = {
+    "type": "object",
+    "properties": {
+        "op": {"type": "string", "enum": list(OPS)},
+        "args": {"type": "object", "properties": ARG_PROPERTIES,
+                 "additionalProperties": False,
+                 "description": "The op's arguments, listed in the tool description."},
+    },
+    "required": ["op"],
+    "additionalProperties": False,
+}
+
+DESCRIPTION = (
+    "Use Manifold itself: GPU instances, jobs, spend and served models. Every op "
+    "goes through Manifold's guards; launch_gpu and run_job may wait for a "
+    "human's approval. Ops and their args:\n"
+    "- list_instances {}\n"
+    "- list_instance_types {provider?}\n"
+    "- launch_gpu {instance_type, region, filesystem, provider?, purpose?, name?}: "
+    "starts billing; then poll get_launch_status. Launches exactly that type, "
+    "never swapped for another type: with no capacity the launch fails, and you "
+    "may ask for another type\n"
+    "- get_launch_status {launch_id}\n"
+    "- terminate_instance {instance_id}: saves the instance's files first\n"
+    "- list_templates {}\n"
+    "- run_job {template, parameters?, instance_id?}: queues a job\n"
+    "- get_job_status {task_id}\n"
+    "- get_job_logs {task_id, tail?}\n"
+    "- sync_outputs {instance_id}: copies scratch files to persistent storage\n"
+    "- spend_summary {}\n"
+    "- list_models {}: models the gateway can serve right now")
+
+
+# -- argument checks the schema cannot express --------------------------------------
+
+
+def check_args(arguments: Any) -> list[str]:
+    """Which args each op takes. Copes with malformed input (the schema
+    check reports that)."""
+    if not isinstance(arguments, dict):
+        return []
+    op = arguments.get("op")
+    args = arguments.get("args") or {}
+    if op not in OPS or not isinstance(args, dict):
+        return []
+    required, optional, _ = OPS[op]
+    problems = []
+    if "force" in args:
+        problems.append("force is not allowed: termination always saves the "
+                        "instance's files first, and the harness may never skip that")
+    if "confirm_owner" in args:
+        problems.append("confirm_owner is not allowed: an instance another principal "
+                        "launched is terminated only by them or by a human")
+    for key in args:
+        if key in ARG_PROPERTIES and key not in required and key not in optional:
+            takes = ", ".join(required + optional) or "no args"
+            problems.append(f"{op} does not take {key!r} (it takes: {takes})")
+    for key in required:
+        if key not in args:
+            problems.append(f"{op} needs args.{key}")
+    return problems
+
+
+# -- spend (DESIGN 8.4) ----------------------------------------------------------------
+
+
+def session_purpose_prefix(sid: str) -> str:
+    return f"harness:{sid}"
+
+
+def _is_session_launch(row: dict, sid: str) -> bool:
+    purpose = row.get("purpose") or ""
+    prefix = session_purpose_prefix(sid)
+    return purpose == prefix or purpose.startswith(prefix + " ")
+
+
+def spend_for_session(db, orchestrator, sid: str, *, now_iso: str | None = None) -> dict:
+    """What the instances this session launched have cost, from the launch
+    rows tagged with its purpose prefix, priced by spend.launch_cost with
+    the same evidence /spend uses (never a second accrual).
+
+    {"spend_usd": sum of point costs, or None if any is unknown,
+     "spend_usd_upper": sum of upper bounds, or None if any is unknown,
+     "complete": every upper bound known, "launches": count}
+    """
+    rows = [r for r in db.list_launches() if _is_session_launch(r, sid)]
+    live_ids, listed_providers = orchestrator.last_cloud_snapshot()
+    boot_timeout = orchestrator.settings.launch.boot_timeout_seconds
+    now = now_iso or utcnow()
+    costs = []
+    for row in rows:
+        provider = row.get("provider") or "lambda"
+        listed = True if listed_providers is None else provider in listed_providers
+        costs.append(spend.launch_cost(row, now_iso=now, live_ids=live_ids,
+                                       provider_listed=listed,
+                                       boot_timeout_seconds=boot_timeout))
+    points = [c["usd"] for c in costs]
+    uppers = [c["usd_high"] for c in costs]
+    return {
+        "spend_usd": None if any(v is None for v in points) else round(sum(points), 4),
+        "spend_usd_upper": None if any(v is None for v in uppers) else round(sum(uppers), 4),
+        "complete": all(v is not None for v in uppers),
+        "launches": len(rows),
+    }
+
+
+def _refuse_over_spend_limit(ctx: ToolContext) -> None:
+    """Before launch_gpu: refuse when the session's spend limit is reached,
+    or when its spend cannot be bounded (conservative: the upper bound is
+    what is compared)."""
+    limit = ctx.session.get("spend_limit_usd")
+    if limit is None:
+        return
+    spent = ctx.services.spend_of_session(session_id(ctx))
+    upper = spent.get("spend_usd_upper")
+    if upper is None:
+        raise ToolProblem("launch refused: this session has a spend limit, and the cost "
+                          "of an instance it already launched is not known, so its "
+                          "spend cannot be bounded. Ask the user.")
+    if upper >= limit:
+        raise ToolProblem(f"launch refused: this session's spend limit of ${limit:.2f} "
+                          f"is reached (up to ${upper:.2f} so far). Ask the user to "
+                          f"raise it.")
+
+
+# -- prepare ---------------------------------------------------------------------------
+
+
+def _services(ctx: ToolContext):
+    if ctx.services is None:
+        raise ToolProblem("Manifold operations are not available in this session")
+    return ctx.services
+
+
+async def _hourly_rate(services, provider: str, instance_type: str) -> float | None:
+    """The provider's own list price, for the approval card. Unknown (the
+    list cannot be read, or does not have the type) is None, never 0."""
+    try:
+        specs = await services.orchestrator.providers.get_provider(
+            provider).list_instance_types()
+    except Exception:   # noqa: BLE001 - an unreadable price is an absent price
+        return None
+    for spec in specs:
+        if getattr(spec, "name", None) == instance_type:
+            cents = getattr(spec, "price_cents_per_hour", None)
+            return None if cents is None else cents / 100
+    return None
+
+
+async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
+    op = call.arguments["op"]
+    args = call.arguments.get("args") or {}
+    services = _services(ctx)
+    cls = approval_for(ctx, "manifold_ops", op=op)
+    preview = None
+    if op == "launch_gpu":
+        _refuse_over_spend_limit(ctx)
+        try:
+            provider = services.orchestrator.resolve_provider(args.get("provider") or None)
+        except LaunchRejected as exc:
+            raise ToolProblem(exc.detail) from exc
+        if cls is not None:
+            preview = gpu_spend_preview(
+                op=op, instance_type=args["instance_type"], region=args["region"],
+                filesystem=args["filesystem"],
+                hourly_rate_usd=await _hourly_rate(services, provider,
+                                                   args["instance_type"]))
+            preview["provider"] = provider
+            if args.get("purpose"):
+                preview["purpose"] = args["purpose"]
+    elif op == "run_job":
+        template = services.templates.get(args["template"])
+        if template is None:
+            raise ToolProblem(_unknown_template(services, args["template"]))
+        try:
+            coerce_parameters(template, args.get("parameters") or {})
+        except ParameterError as exc:
+            raise ToolProblem(str(exc)) from exc
+        if cls is not None:
+            preview = gpu_spend_preview(op=op, template=args["template"],
+                                        instance_id=args.get("instance_id"))
+            preview["parameters"] = args.get("parameters") or {}
+    return Prepared(call=call, approval_class=cls, preview=preview,
+                    parallel_safe=op in READ_OPS)
+
+
+# -- the ops -----------------------------------------------------------------------------
+
+Handler = Callable[[ToolContext, dict, "str | None"], Awaitable[Any]]
+
+
+def _present(row: dict, keys: tuple[str, ...]) -> dict:
+    """The keys the row actually has (absent stays absent)."""
+    return {k: row[k] for k in keys if k in row}
+
+
+def _unknown_template(services, name: str) -> str:
+    return (f"unknown template {name!r}. Available: "
+            f"{', '.join(sorted(services.templates)) or '(none)'}")
+
+
+async def _list_instances(ctx, args, principal):
+    instances = await ctx.services.orchestrator.instances_with_state()
+    keys = ("id", "name", "status", "region", "instance_type", "hourly_rate_usd",
+            "connection_state", "provider")
+    return {"instances": [_present(i, keys) for i in instances]}
+
+
+async def _list_instance_types(ctx, args, principal):
+    orchestrator = ctx.services.orchestrator
+    provider = orchestrator.resolve_provider(args.get("provider") or None)
+    specs = await orchestrator.providers.get_provider(provider).list_instance_types()
+
+    def where(spec) -> dict:
+        # Only a cloud that reports live capacity gets "regions_with_capacity";
+        # one that only says where a type is sold says so, with capacity
+        # "unknown" (the Autopilot list_instance_types rule).
+        if spec.regions_with_capacity is None:
+            return {"regions_offered": list(spec.regions_available),
+                    "capacity": "unknown"}
+        return {"regions_with_capacity": spec.regions_with_capacity}
+
+    return {"provider": provider, "instance_types": {
+        spec.name: {"usd_per_hour": spec.price_cents_per_hour / 100, **where(spec)}
+        for spec in sorted(specs, key=lambda s: s.name)}}
+
+
+async def _launch_gpu(ctx, args, principal):
+    _refuse_over_spend_limit(ctx)
+    orchestrator = ctx.services.orchestrator
+    provider = orchestrator.resolve_provider(args.get("provider") or None)
+    purpose = (args.get("purpose") or "agent session")[:PURPOSE_MAX_CHARS]
+    # allow_fallback_types=False: the approval card names ONE type and its
+    # price, so that type is the only one tried (the Phase 117 rule for a
+    # pinned, approved type). Listing config.yaml's fallbacks on the card
+    # instead would mean re-deriving request_launch's budget and policy
+    # filter here, and that set can change between the card and the launch.
+    launch = await orchestrator.request_launch(
+        instance_type=args["instance_type"], region=args["region"],
+        filesystem=args["filesystem"], provider=provider,
+        name=args.get("name") or "", created_by=principal,
+        purpose=f"{session_purpose_prefix(session_id(ctx))} {purpose}",
+        allow_fallback_types=False)
+    return {"launch": _present(launch, ("id", "status", "provider", "region",
+                                        "requested_type")),
+            "next": "poll get_launch_status with this launch id until its status is "
+                    "active or failed; large GPUs can take 15-40 minutes to boot"}
+
+
+async def _get_launch_status(ctx, args, principal):
+    launch = ctx.services.db.get_launch(args["launch_id"])
+    if launch is None:
+        raise ToolProblem(f"launch {args['launch_id']} not found")
+    return _present(launch, ("id", "status", "lambda_instance_id", "launched_type",
+                             "region", "provider", "attempts", "error"))
+
+
+async def _terminate_instance(ctx, args, principal):
+    # force is never passed: termination rescues the instance's files first.
+    return await ctx.services.orchestrator.terminate(
+        args["instance_id"], force=False, caller=principal)
+
+
+async def _list_templates(ctx, args, principal):
+    return {"templates": [
+        {"name": t.name, "description": t.description,
+         "parameters": [{"name": p.name, "type": p.type, "required": p.required,
+                         "default": p.default} for p in t.parameters]}
+        for t in ctx.services.templates.values()]}
+
+
+async def _run_job(ctx, args, principal):
+    services = ctx.services
+    name = args["template"]
+    parameters = args.get("parameters") or {}
+    target = args.get("instance_id")
+    template = services.templates.get(name)
+    if template is None:
+        raise ToolProblem(_unknown_template(services, name))
+    try:
+        coerced = coerce_parameters(template, parameters)
+    except ParameterError as exc:
+        raise ToolProblem(str(exc)) from exc
+    if target:
+        # A port the target already serves on is refused now, not found as
+        # a bind error after a multi-GB image pull (the POST /tasks rule).
+        collisions = port_collisions(template, coerced, services.templates,
+                                     services.db, target)
+        if collisions:
+            raise ToolProblem("; ".join(collisions))
+    services.orchestrator.guard_remote_code(
+        template_name=name, parameters=coerced, created_by=principal, stage="harness")
+    # Every submitted job gets a run capsule: the frozen spec dispatch runs.
+    snapshot = manual_job_snapshot(
+        template=template, parameters=coerced,
+        launch=services.db.find_launch_by_instance(target) if target else None,
+        target_instance_id=target, created_by=principal)
+    task_id = services.queue.enqueue(
+        template=name, parameters=parameters, target_instance_id=target,
+        created_by=principal, capsule_snapshot=snapshot)
+    task = {"id": task_id, "status": "queued"}
+    if target:
+        task["instance_id"] = target
+    return {"task": task,
+            "next": "poll get_job_status with this task id; read logs with get_job_logs"}
+
+
+async def _get_job_status(ctx, args, principal):
+    task = ctx.services.queue.get(args["task_id"])
+    if task is None:
+        raise ToolProblem(f"task {args['task_id']} not found")
+    return _present(task, ("id", "template", "status", "exit_code", "error",
+                           "output_paths", "instance_id"))
+
+
+async def _get_job_logs(ctx, args, principal):
+    task_id = args["task_id"]
+    if ctx.services.queue.get(task_id) is None:
+        raise ToolProblem(f"task {task_id} not found")
+    tail = args.get("tail", LOG_TAIL_DEFAULT)
+    lines = [row["line"] for row in ctx.services.queue.get_logs(task_id, tail=tail)]
+    if not lines:
+        return f"task {task_id} has no log lines yet"
+    return f"last {len(lines)} log lines of task {task_id}:\n" + "\n".join(lines)
+
+
+async def _sync_outputs(ctx, args, principal):
+    return await ctx.services.orchestrator.sync_ephemeral(args["instance_id"])
+
+
+async def _spend_summary(ctx, args, principal):
+    """The same spend.summarize /spend/summary uses, with the same evidence
+    (the last cloud sweep, never a fresh cloud call), in UTC."""
+    services = ctx.services
+    orchestrator = services.orchestrator
+    live_ids, listed_providers = orchestrator.last_cloud_snapshot()
+    budget = 0.0
+    if getattr(orchestrator, "prefs", None) is not None:
+        budget = orchestrator.prefs.get().guardrails.monthly_budget_usd
+    return spend.summarize(
+        services.db.list_launches(), now_iso=utcnow(), live_ids=live_ids,
+        listed_providers=listed_providers,
+        boot_timeout_seconds=orchestrator.settings.launch.boot_timeout_seconds,
+        monthly_budget_usd=budget)
+
+
+async def _list_models(ctx, args, principal):
+    return {"models": await ctx.services.gateway.list_models()}
+
+
+HANDLERS: dict[str, Handler] = {
+    "list_instances": _list_instances,
+    "list_instance_types": _list_instance_types,
+    "launch_gpu": _launch_gpu,
+    "get_launch_status": _get_launch_status,
+    "terminate_instance": _terminate_instance,
+    "list_templates": _list_templates,
+    "run_job": _run_job,
+    "get_job_status": _get_job_status,
+    "get_job_logs": _get_job_logs,
+    "sync_outputs": _sync_outputs,
+    "spend_summary": _spend_summary,
+    "list_models": _list_models,
+}
+
+
+# -- running an op ------------------------------------------------------------------------
+
+# Ops that spend money or change something. An interrupt (or a backend
+# stop) must never cut one of these in half: orchestrator.terminate, for
+# one, closes the connection and forgets the host-key pin before it calls
+# the cloud, and stamps the launch row only after. So such an op runs in
+# its own task behind asyncio.shield: the interrupt still reaches the
+# runtime at once, the op runs to its end, and its real outcome is
+# audited when it ends. Read ops stay cancellable: stopping one loses
+# nothing.
+SHIELDED_OPS = frozenset(OPS) - READ_OPS
+
+# Refusals: a guard said no, or the cloud answered with an error. Mostly
+# raised before the op did anything; _answer_lost() picks out the cloud
+# errors that are NOT an answer (a timeout, a 5xx), after which a write may
+# have happened.
+REFUSALS = (LaunchRejected, TerminationBlocked, TerminationRefused, ToolProblem,
+            ProviderError, LambdaAPIError)
+
+# Ops whose own cloud call is a WRITE the op waits on: terminate_instance
+# deletes the box before it returns. launch_gpu is not one: request_launch
+# only admits the launch (its cloud calls before it returns are reads), and
+# the create call runs in a background task that reports through the
+# launch row. run_job and sync_outputs make no cloud call.
+CLOUD_WRITE_OPS = frozenset({"terminate_instance"})
+
+# Shielded ops still running after their caller stopped waiting. Held here
+# so finish_in_flight() can wait for them before the backend closes its
+# connections, and so a task is never garbage-collected mid-flight (the
+# event loop keeps only a weak reference to a task).
+_IN_FLIGHT: set[asyncio.Task] = set()
+
+
+def _this_loops_in_flight() -> list[asyncio.Task]:
+    loop = asyncio.get_running_loop()
+    return [t for t in _IN_FLIGHT if not t.done() and t.get_loop() is loop]
+
+
+def in_flight_count() -> int:
+    """How many interrupted ops are still running on this event loop."""
+    return len(_this_loops_in_flight())
+
+
+async def finish_in_flight(timeout: float) -> int:
+    """Wait up to `timeout` seconds for interrupted ops to finish. The
+    lifespan shutdown calls this after stopping the harness and before
+    the orchestrator closes its connections. Returns how many are still
+    running when it stops waiting."""
+    pending = _this_loops_in_flight()
+    if pending:
+        await asyncio.wait(pending, timeout=timeout)
+    return in_flight_count()
+
+
+def _start_as_principal(principal: str | None,
+                        work: Callable[[], Awaitable[Any]]) -> asyncio.Task:
+    """Start `work()` in its own task with `principal` bound
+    (auth.bind_principal). A task runs in a COPY of the current context,
+    so the binding ends with it and the caller's binding is unchanged."""
+    async def bound():
+        bind_principal(principal)
+        return await work()
+    return asyncio.create_task(bound())
+
+
+def _answer_lost(exc: BaseException) -> bool:
+    """True when a cloud call got NO usable answer: the request may have
+    been carried out, and only the reply was lost (review finding conf4).
+
+    - ProviderUnreachable: a timeout, a transport error, a 5xx, a body that
+      could not be read. Except its subclass ProviderAuthRefused: a 401/403
+      is the cloud refusing the key, so nothing was done.
+    - ProviderCreateUnconfirmed: a create whose outcome nobody could tell.
+    - LambdaAPIError with a 5xx status, except Manifold's own placeholder
+      for an install with no Lambda key ("manifold/not-configured", 503),
+      which never sends anything.
+    Every other cloud error is an answer that refused: a 4xx, a quota."""
+    if isinstance(exc, ProviderAuthRefused):
+        return False
+    if isinstance(exc, (ProviderUnreachable, ProviderCreateUnconfirmed)):
+        return True
+    if isinstance(exc, LambdaAPIError):
+        return exc.status >= 500 and not exc.code.startswith("manifold/")
+    return False
+
+
+def _ok_for(op: str, exc: BaseException) -> bool | None:
+    """`ok` for an op that raised. False when it provably did nothing: a
+    refusal, or any failure of a read op. None (unknown) when an op that
+    spends or changes something may have taken effect anyway: it broke in
+    an unexpected way (a timeout, a dropped connection, a bug), or its
+    cloud write got no answer (_answer_lost). Never False for "could not
+    determine" (CLAUDE.md)."""
+    if op in READ_OPS:
+        return False
+    if op in CLOUD_WRITE_OPS and _answer_lost(exc):
+        return None
+    if isinstance(exc, REFUSALS):
+        return False
+    return None
+
+
+def _failure_text(op: str, exc: BaseException, ok: bool | None) -> str:
+    """The sentence the model reads for a failed op (DESIGN 10.2)."""
+    if ok is None:
+        # A cloud error carries its own sentence; anything else is named by
+        # its type, because its message alone may say nothing useful.
+        cause = (str(exc) if isinstance(exc, REFUSALS)
+                 else f"{type(exc).__name__}: {exc}")
+        return (f"{op} did not finish cleanly, and it may have taken effect "
+                f"before that: {cause.rstrip('.')}. Check with list_instances, "
+                f"get_launch_status or get_job_status before repeating it.")
+    if isinstance(exc, REFUSALS):
+        return _guard_message(exc)
+    return f"{op} failed ({type(exc).__name__}: {exc})"
+
+
+def _log_failure(op: str, exc: BaseException, ok: bool | None, when: str = "") -> None:
+    """A refusal is the guard's normal answer: not logged. A cloud write
+    whose answer was lost is worth a line for the operator, without a
+    traceback (the cloud's sentence says it all). Anything else is a bug
+    or an outage: logged with its traceback."""
+    suffix = f" {when}" if when else ""
+    if ok is None and isinstance(exc, REFUSALS):
+        logger.warning("manifold_ops %s%s: the cloud gave no usable answer, so whether "
+                       "it took effect is unknown: %s", op, suffix, exc)
+    elif not isinstance(exc, REFUSALS):
+        logger.error("manifold_ops %s failed%s", op, suffix, exc_info=exc)
+
+
+def _left_to_finish_text(op: str) -> str:
+    return (f"The session was interrupted while manifold_ops {op} was running. "
+            f"Manifold never cuts a launch, a termination, a job submission or a "
+            f"sync in half, so it was left to finish; how it ended was not known "
+            f"when the session stopped. Check with list_instances, get_launch_status "
+            f"or get_job_status before relying on it or repeating it.")
+
+
+def _guard_message(exc: Exception) -> str:
+    """The guard's own sentence for the model (DESIGN 10.2)."""
+    if isinstance(exc, LaunchRejected):
+        return exc.detail
+    if isinstance(exc, TerminationBlocked):
+        files = [str(f.get("path", f)) if isinstance(f, dict) else str(f)
+                 for f in exc.files]
+        shown = ", ".join(files[:20]) + (f", ... ({len(files)} files)" if len(files) > 20 else "")
+        return (f"termination blocked: {len(files)} file(s) on {exc.instance_id} could "
+                f"not be saved, so the instance was NOT terminated. Unsaved: {shown}. "
+                f"Save them (sync_outputs) or ask the user.")
+    return str(exc)
+
+
+def _leave_to_finish(task: asyncio.Task, op: str,
+                     audit: Callable[..., None]) -> None:
+    """After an interrupt: keep the op's task running, and audit how it
+    really ended once it does."""
+    _IN_FLIGHT.add(task)
+
+    def finished(done: asyncio.Task) -> None:
+        _IN_FLIGHT.discard(done)
+        if done.cancelled():
+            # Only the event loop itself shutting down cancels it.
+            audit(None, finished_after_interrupt=False)
+            return
+        exc = done.exception()
+        if exc is None:
+            audit(True, finished_after_interrupt=True)
+            return
+        ok = _ok_for(op, exc)
+        _log_failure(op, exc, ok, "after an interrupt")
+        audit(ok, finished_after_interrupt=True)
+
+    task.add_done_callback(finished)
+
+
+async def _run(ctx: ToolContext, prepared: Prepared) -> ToolOutput:
+    op = prepared.call.arguments["op"]
+    args = prepared.call.arguments.get("args") or {}
+    _services(ctx)
+    principal = ctx.session.get("created_by")
+
+    def audit(ok: bool | None, **facts: Any) -> None:
+        detail = {"op": op, **facts}
+        audit_tool(ctx, "harness_op", tool="manifold_ops", ok=ok, detail=detail,
+                   local_safe=detail)
+
+    async def act():
+        # Asked again here, in the op's own task right before the guarded
+        # call, not only when the run or the call began: an approval can
+        # wait for minutes, and the creator's key may be revoked meanwhile.
+        # An op never runs in a revoked principal's name (review round 15,
+        # contested1). A ToolProblem is a refusal: ok False, nothing done.
+        problem = principal_problem(ctx.services.db, principal)
+        if problem is not None:
+            raise ToolProblem(f"not run: {problem}")
+        return await HANDLERS[op](ctx, args, principal)
+
+    task = _start_as_principal(principal, act)
+    try:
+        # A cancel of `await task` cancels the task too; through shield it
+        # does not (SHIELDED_OPS above says why).
+        result = await (asyncio.shield(task) if op in SHIELDED_OPS else task)
+    except asyncio.CancelledError:
+        if op in SHIELDED_OPS:
+            _leave_to_finish(task, op, audit)
+            prepared.extra["interrupted_text"] = _left_to_finish_text(op)
+        else:
+            audit(None)   # a read cut short; it changed nothing
+        raise
+    except Exception as exc:   # noqa: BLE001 - becomes the model's error text
+        ok = _ok_for(op, exc)
+        _log_failure(op, exc, ok)
+        audit(ok)
+        return ToolOutput(text=f"Error: {_failure_text(op, exc, ok)}", ok=ok,
+                          data={"op": op}, spillable=True)
+    audit(True)
+    if isinstance(result, str):
+        text = result
+    else:
+        text = json.dumps(result, ensure_ascii=False, sort_keys=True, default=str, indent=1)
+    return ToolOutput(text=text, ok=True, data={"op": op}, spillable=True)
+
+
+TOOL = Tool("manifold_ops", DESCRIPTION, PARAMS, _prepare, _run, check_args=check_args)

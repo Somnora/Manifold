@@ -3,6 +3,9 @@
 guardrails:
   # Hard limits enforced BEFORE any launch API call. A launch that would
   # exceed either limit is rejected outright, never queued.
+  # The spend limit must be a real dollar amount. `.inf`, `.nan` or a
+  # number too large to count in cents is not "no limit": the budget guard
+  # cannot compare with it, so it refuses every launch until this is fixed.
   max_concurrent_instances: 1
   max_hourly_spend_usd: 4.00
 
@@ -419,3 +422,77 @@ telemetry:
   # telemetry. 0 keeps everything forever. The audit log is NEVER pruned.
   sample_seconds: 30
   retain_days: 30
+
+harness:
+  # The agent harness (docs/agent-harness.md): coding-agent sessions driven
+  # by any model the gateway can reach, working in a local folder, on a GPU
+  # instance, or with no workspace at all. Every value below is the default.
+  # Read when the backend starts: restart it after a change
+  # (mcp_servers.json, named below, is re-read on every use instead).
+  #
+  # Folders a LOCAL session may work in (and anything under them), as
+  # absolute paths or ~/... . Empty = local sessions are off. Only an admin
+  # can open one, and only when the backend has an API token, is not in
+  # mock mode and is not on Windows. Never allowed whatever this says: /,
+  # your home folder itself or a folder containing it, and a folder that
+  # is, contains or sits inside Manifold's data folder, its database's
+  # folder or Manifold's own backend, and a folder that holds the file the
+  # .env, the research keys, the database or the MCP servers file really
+  # is (a symlink's target, or an absolute mcp_servers_file inside it).
+  local_roots: []
+  # How a local session runs shell commands, decided when the session is
+  # created. auto: in a Docker container that sees only the workspace and
+  # has no network, when Docker is usable; otherwise on this machine, where
+  # every command that is not plainly read-only asks you first. docker:
+  # Docker or no local sessions (a host session made earlier stops with
+  # access_revoked). host: never Docker.
+  local_sandbox: auto
+  # The container image for sandboxed commands. It has none of this
+  # machine's tools; build one with your toolchain and name it here.
+  sandbox_image: python:3.12-slim
+  # Output cap per model reply, and the context window assumed when the
+  # model server does not report one.
+  max_output_tokens: 16384
+  default_context_window: 32768
+  # Older turns are summarized once the context is this full (0.3-0.95);
+  # the turns the model is about to answer always stay word for word, the
+  # user's current request is repeated after the summary when it fits, and
+  # up to keep_recent_turns newest ones as far as half the window allows.
+  compact_threshold: 0.78
+  keep_recent_turns: 8
+  # A tool output larger than either threshold is saved to a scratch file;
+  # the model sees its first and last lines and where to read the rest.
+  spill_threshold_bytes: 16384
+  spill_threshold_tokens: 4096
+  spill_head_lines: 40
+  spill_tail_lines: 40
+  # A run pauses after this many model calls (resume to continue).
+  max_steps_per_run: 100
+  # Shell command timeout: the default, and the most a call may ask for.
+  shell_timeout_seconds: 120
+  max_shell_timeout_seconds: 1800
+  # An approval nobody answers is denied after this long (at most 30 days;
+  # a larger number, like every number here that is past what the code can
+  # use, is cut to its limit with a warning in the log).
+  approval_timeout_seconds: 600
+  # What asks a human first: gpu_spend, shell_mutating, shell_destructive,
+  # external_mcp_write, file_write. A session can add classes, never remove
+  # them. Two gates hold whatever this says: a command on this machine that
+  # is not plainly read-only, and an MCP tool its server's auto_approve does
+  # not list. file_write is off by default because every write is
+  # checkpointed first; a write checkpoints cannot undo still asks.
+  gated_classes: [gpu_spend, shell_mutating, shell_destructive, external_mcp_write]
+  # Repository instruction files copied into each session's system prompt,
+  # and the most bytes of them kept.
+  pinned_files: [AGENTS.md, CLAUDE.md]
+  pinned_max_bytes: 24576
+  # External MCP servers, configured in this JSON file next to the database
+  # (see mcp_servers.example.json), and how long one call may take (at
+  # most 3600 seconds). A folder holding this file cannot be a workspace.
+  mcp_servers_file: mcp_servers.json
+  mcp_call_timeout_seconds: 60
+  # Untracked files larger than this are not copied into checkpoints, so a
+  # write to one asks first.
+  checkpoint_max_file_bytes: 52428800
+  # The most bytes one read_file call returns.
+  read_max_bytes: 24576

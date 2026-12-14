@@ -1035,8 +1035,12 @@ class Autowake:
             if left <= 0:
                 return None
             try:
-                endpoints = await asyncio.wait_for(self._endpoints(),
-                                                   timeout=left)
+                # asyncio.timeout, not wait_for: this hold is on a harness
+                # run's path when its alias is waking, and on Python 3.11
+                # wait_for can swallow a cancel that arrives just after the
+                # call finished (review rounds 25 and 26).
+                async with asyncio.timeout(left):
+                    endpoints = await self._endpoints()
             except asyncio.TimeoutError:
                 return None
             row = self.reconcile(name, endpoints)

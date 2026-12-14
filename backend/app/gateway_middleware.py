@@ -54,10 +54,24 @@ from typing import Mapping
 # ---------------------------------------------------------------------------
 
 
+# The largest count anything downstream can keep: SQLite's INTEGER is a
+# signed 64-bit number.
+_MAX_COUNT = 2**63 - 1
+
+
 def _count(value) -> int | None:
     """A token count the upstream actually reported, or None. bool is an
-    int in Python; a server that sent `true` did not send a count."""
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+    int in Python; a server that sent `true` did not send a count.
+
+    Neither did one that sent a number past 2**63-1: no model produces
+    that many tokens, and binding it to a SQLite column raises
+    OverflowError (Phase 119 review round 5, conf11: one such count failed
+    an agent-harness run as an "internal error"). It reads as "not
+    reported", like every other value that is not a count. The server's
+    own usage object is still passed on to a /v1 client as it came
+    (raw_usage)."""
+    if (isinstance(value, int) and not isinstance(value, bool)
+            and 0 <= value <= _MAX_COUNT):
         return value
     return None
 
@@ -224,12 +238,24 @@ def _not_json(token: str):
     raise ValueError(f"{token} is not JSON")
 
 
+def _finite_float(text: str) -> float:
+    """A JSON number with a fraction or an exponent, as a float. One too
+    large for a float (1e999) reads as infinity in Python: the same hazard
+    as the Infinity token, written in valid JSON grammar (Phase 119 review
+    round 5, conf9)."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text[:40]} is too large to be a JSON number")
+    return value
+
+
 def _loads(text: str):
     """json.loads, strictly: Python's parser also accepts NaN, Infinity and
-    -Infinity, which no JSON consumer downstream can read back. Raises
-    ValueError for anything that is not JSON."""
+    -Infinity, and reads a number such as 1e999 as infinity; no JSON
+    consumer downstream can read those back. Raises ValueError for anything
+    that is not JSON, and for JSON holding such a number."""
     try:
-        return json.loads(text, parse_constant=_not_json)
+        return json.loads(text, parse_constant=_not_json, parse_float=_finite_float)
     except RecursionError as exc:
         raise ValueError("nested too deeply") from exc
 
@@ -656,7 +682,10 @@ def _error_message(chunk: dict) -> str:
 
 
 def synth_call_id(seed: str, index: int, name: str) -> str:
-    digest = hashlib.sha256(f"{seed}:{index}:{name}".encode()).hexdigest()
+    # surrogatepass: a model server's name can hold a lone surrogate (an
+    # unpaired JSON escape); hashing it must not fail the turn (round 4).
+    digest = hashlib.sha256(
+        f"{seed}:{index}:{name}".encode("utf-8", "surrogatepass")).hexdigest()
     return f"call_{digest[:24]}"
 
 
@@ -707,7 +736,9 @@ class ChatStreamNormalizer:
             return []
         try:
             chunk = json.loads(data)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # RecursionError: nested too deeply to parse; skipped like any
+            # other chunk that is not JSON (review round 3, conf9).
             return []
         return self.feed_chunk(chunk)
 
@@ -1187,13 +1218,20 @@ def estimate_tokens(payload: dict) -> int:
     tokens: UTF-8 bytes of every message's text and of the tool
     definitions, divided by ESTIMATE_BYTES_PER_TOKEN, plus a few tokens of
     framing per message. Images are not counted (their cost is the model's
-    business and unknown here). Same input, same number, always."""
+    business and unknown here). Same input, same number, always.
+
+    It only MEASURES, so it never raises: a lone UTF-16 surrogate (a
+    file name that is not UTF-8, an unpaired escape from a server) counts
+    as the 3 bytes "surrogatepass" gives it. A strict encode here used to
+    stop every request of a session before it was sent (Phase 119 review
+    round 4, conf9)."""
     messages = [m for m in payload.get("messages") or []
                 if isinstance(m, dict)]
-    size = sum(len(_message_text(m).encode("utf-8")) for m in messages)
+    size = sum(len(_message_text(m).encode("utf-8", "surrogatepass"))
+               for m in messages)
     tools = payload.get("tools")
     if tools:
         size += len(json.dumps(tools, ensure_ascii=False,
-                               sort_keys=True).encode("utf-8"))
+                               sort_keys=True).encode("utf-8", "surrogatepass"))
     return (math.ceil(size / ESTIMATE_BYTES_PER_TOKEN)
             + ESTIMATE_TOKENS_PER_MESSAGE * len(messages))

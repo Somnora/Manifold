@@ -52,5 +52,13 @@ manifold-worklog.md
 # otherwise show up as untracked churn in the user's clone.
 /hub-scratch/
 
+# Phase 119, the agent harness. Both live next to the database, which is
+# the repo root in development. Spilled tool output (full command logs)
+# goes in harness-scratch/; mcp_servers.json is the user's own list of
+# external MCP servers and names their env vars (see
+# mcp_servers.example.json for the format).
+/harness-scratch/
+/mcp_servers.json
+
 # Agent worktrees (created by orchestrated subagents; never repo content)
 .claude/worktrees/

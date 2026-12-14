@@ -224,7 +224,7 @@ export default function AutopilotPage() {
             <div className="rounded border border-zinc-200 bg-zinc-50 p-2.5">
               <div className="flex items-baseline justify-between">
                 <p className="text-xs font-medium text-zinc-600">
-                  Project brief (saved; included in every run)
+                  Project brief (saved; included in every Autopilot run, and in agent sessions as the guide describes)
                 </p>
                 {briefSaved && (
                   <span className="font-mono text-[11px] text-teal-500">

@@ -140,7 +140,7 @@ def test_revoked_token_stops_working_immediately(owner):
 
 
 @pytest.mark.parametrize("bad", ["owner", "backend", "autopilot", "api",
-                                 "anonymous", "x", "Has Caps", "sp ace",
+                                 "anonymous", "harness", "x", "Has Caps", "sp ace",
                                  "way-too-long-" + "x" * 40])
 def test_reserved_and_malformed_names_are_422(owner, bad):
     assert owner.post("/principals", json={"name": bad}).status_code == 422

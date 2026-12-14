@@ -21,6 +21,7 @@ data_safety  what happens to files on an instance when it is torn down.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 
@@ -257,7 +258,14 @@ def _coerce(section, raw: dict):
     """Apply a raw dict onto a frozen prefs dataclass, ignoring unknown keys
     and keeping each field's declared type. Unknown/garbage values keep the
     current value rather than raising — a preferences file must never be able
-    to stop the backend from starting."""
+    to stop the backend from starting.
+
+    A number that is not finite is garbage too (review round 5):
+    Infinity was saved, could not be written back as JSON, and GET
+    /preferences then failed for every reader, restart or not; the budget
+    guard crashed on it as well. Because stored preferences are loaded
+    through this same function, a row an older build saved that way reads
+    as the default again."""
     updates: dict[str, Any] = {}
     for key, value in (raw or {}).items():
         if not hasattr(section, key):
@@ -269,7 +277,11 @@ def _coerce(section, raw: dict):
             elif isinstance(current, int):
                 updates[key] = int(value)
             elif isinstance(current, float):
-                updates[key] = float(value)
+                number = float(value)
+                # Checked AFTER the conversion: float() also reads the
+                # strings "inf" and "nan".
+                if math.isfinite(number):
+                    updates[key] = number
             elif isinstance(current, str):
                 updates[key] = str(value)
             elif isinstance(current, tuple):
@@ -278,7 +290,8 @@ def _coerce(section, raw: dict):
                 if isinstance(value, (list, tuple)):
                     updates[key] = tuple(
                         str(v) for v in value if isinstance(v, str))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # OverflowError: int(Infinity), float() of a 400-digit integer.
             continue
     section = replace(section, **updates)
     return _validate(section)

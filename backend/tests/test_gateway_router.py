@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.gateway_balance import ReplicaLoad, affinity_key, home_replica
-from app.gateway_middleware import Usage
+from app.gateway_middleware import Usage, estimate_tokens
 from app.gateway_router import (
     AliasConfigError,
     Endpoint,
@@ -678,7 +678,10 @@ async def test_list_models_shows_only_what_answers_including_adapters():
 async def test_count_tokens_uses_the_server_tokenizer_or_says_unknown():
     fleet = Fleet({})
     plan = await fleet.gateway.plan(BASE)
-    assert await fleet.gateway.count_tokens(plan, CHAT) == 7
+    # The mock counts a prompt like its chat usage (estimate_tokens of the
+    # payload the gateway sends; review round 16), so compare with that.
+    sent = await fleet.gateway.count_tokens(plan, CHAT)
+    assert sent == estimate_tokens(fleet.mocks["i-a"].tokenize_requests[-1]["payload"])
     assert fleet.mocks["i-a"].tokenize_requests[-1]["payload"]["model"] == BASE
     fleet.mocks["i-a"].tokenize_supported = False
     assert await fleet.gateway.count_tokens(plan, CHAT) is None

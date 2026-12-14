@@ -20,6 +20,7 @@ into a LaunchRejected - policy never has its own enforcement path.
 from __future__ import annotations
 
 import fnmatch
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -146,7 +147,10 @@ def _parse_rules(raw: dict, where: str) -> RuleSet:
         raise PolicyError(f"{where}.allowed_regions must be a list of "
                           f"strings")
     rate = raw.get("max_hourly_rate_usd", 0)
-    if not isinstance(rate, (int, float)) or isinstance(rate, bool) or rate < 0:
+    # NaN compares False with everything, so `rate < 0` alone lets `.nan`
+    # through, and a NaN cap caps nothing (Phase 119 review round 5).
+    if (not isinstance(rate, (int, float)) or isinstance(rate, bool)
+            or not math.isfinite(rate) or rate < 0):
         raise PolicyError(f"{where}.max_hourly_rate_usd must be a "
                           f"non-negative number")
     require = raw.get("require_max_lifetime", False)

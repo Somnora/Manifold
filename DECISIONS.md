@@ -11316,3 +11316,2575 @@ with a fourth inference rule.
 - Not checked against a cloud: GCE instance names are unique per zone,
   so two same-named machines in different zones would share one id in
   Manifold.
+
+## 2026-12-11 - Phase 119: the native agent harness
+
+Manifold gets its own coding and general agent runtime
+(`backend/app/harness/`): durable sessions driven by any model the `/v1`
+gateway routes, working in a local folder, on a GPU instance or with no
+workspace, behind Manifold's approval gates and audit log. Autopilot
+(`agent.py`) and the chat tools (`chat_tools.py`) are unchanged.
+
+Owner decisions (2026-12-11), binding on everything below:
+1. Local shell: sandbox in Docker when it is usable; without Docker, every
+   command that is not plainly read-only asks first.
+2. Local workspaces need the admin role.
+3. Local roots are an allowlist in config.yaml; empty means off; `/`, the
+   home folder itself and the data dir are always refused.
+4. External MCP tools ask unless the admin lists the tool under the
+   server's `auto_approve`; a server's read-only hints are shown, never
+   trusted.
+
+NOT verified against a real model, real Docker, a real GPU instance or a
+real MCP server process. Every test runs on a scripted model, a fake
+Docker, a local stand-in for SSH and in-memory MCP servers. The real paths
+are wired and read, not exercised.
+
+### The prefix-cache rule: messages[0] and the tools never change
+
+**Decided:** a session's system prompt and its `tools` list are rendered
+once, at creation, and stored byte for byte (`system_prompt`, `tools_json`,
+and a hash of both). Every request sends exactly those, then messages
+rendered deterministically from stored turn rows. Everything that changes
+per step (step count, git changes, token use, context percentage, spend)
+goes only into a reminder attached to the NEWEST turn before it is first
+sent, stored in that turn's `meta.reminder` and rendered identically ever
+after. Adjacent user messages are merged after rendering (Gemma and Mistral
+templates refuse two user turns in a row), which is also deterministic.
+Pinned files (`AGENTS.md`, `CLAUDE.md`) and the project brief are read at
+creation, so an edit reaches new sessions only, and so does a change to an
+MCP server's tools.
+
+**Alternatives:** rebuild the system prompt each step with live state
+(Autopilot's approach); truncate old messages to fit, as Autopilot does
+after 40 messages.
+
+**Why:** vLLM's automatic prefix caching and SGLang's RadixAttention reuse
+the KV cache only for a byte-identical prefix. One changed byte early in
+the prompt makes the whole conversation recompute every step, which on a
+local model is most of the latency of a long session. Truncation has the
+same effect at every cut. The only sanctioned changes are compaction
+(below), which starts a new epoch while messages[0] stays identical, and
+the native-to-fallback switch, which happens only before the first reply
+exists (so no cached prefix is lost).
+
+### The reminder tag is `<harness_status>`
+
+**Decided:** the per-step reminder is wrapped in `<harness_status>`, and the
+system prompt says a message may end with one, written by Manifold, and that
+it is information, not a request from the user. The design draft used
+`<system-reminder>`; it was renamed during the build.
+
+**Alternatives:** `<system-reminder>`.
+
+**Why (as understood; the rename itself left no recorded reason):**
+`<system-reminder>` is the tag agent hosts such as Claude Code use for their
+own instructions. A harness that writes status under that name invites a
+model to treat it as a host instruction, and makes text a tool returned
+(a file, command output) that happens to contain the tag look like one too.
+A tag named after the harness says what it is.
+
+### Compaction instead of truncation
+
+**Decided:** at `harness.compact_threshold` (0.78) of the effective window,
+older turns are summarized by the session's own model into one
+`<compaction_summary>` with five fixed sections (goal, decisions, work done,
+plan, open problems) plus a "Files touched" list that is computed, not
+written by the model. The newest turns are copied after it verbatim, never
+splitting a tool call from its results, and bounded by tokens as well as by
+count. One database transaction writes the summary, copies the tail and
+bumps `prefix_epoch`. A summary that fails (an error, a reply cut at the
+length limit, or no text once `<think>` is removed) is replaced by a
+mechanical digest, and `summary_source` says which one was used. History
+is append-only: nothing summarized is deleted.
+
+**Why:** a summary keeps what the model learned; truncation forgets it and
+breaks the prefix at every cut. The digest exists because a session must
+never stop on its own summarizer.
+
+### Checkpoints are shadow refs written with git plumbing only
+
+**Decided:** before the first change of each step, the whole working tree
+is committed into a temporary index under
+`refs/manifold/checkpoints/<session>/<step>`, using only plumbing commands
+(`read-tree`, `hash-object --no-filters`, `update-index`, `write-tree`,
+`commit-tree`, `update-ref`). Rollback reads blobs with `cat-file --batch`
+and writes bytes through the workspace jail itself, after saving the
+current state as a `pre_rollback` checkpoint. Every harness git call carries
+a fixed prefix (no hooks, no fsmonitor, no untracked cache, no external diff,
+no gpg signing, `safe.bareRepository=explicit`) and `GIT_OPTIONAL_LOCKS=0`,
+`GIT_CONFIG_NOSYSTEM=1`; filter drivers a repository defines are neutralized
+for `git status` and `git diff`. `git_diff` uses `diff-index`/`diff-tree`.
+Checkpoints are offered only when the workspace root IS the repository top
+level; otherwise there are none, every write asks, and `git init` is never
+run.
+
+**Alternatives:** `git stash create` (touches the stash namespace and runs
+porcelain); `git add` plus `git commit` on a branch (moves HEAD, pollutes
+`git log`, runs hooks); `checkout-index` or `git restore` for rollback;
+copying files aside.
+
+**Why:** a repository's own config can run programs during ordinary git
+commands: hooks, clean/smudge/process filters, textconv, external diff,
+fsmonitor. A probe confirmed that porcelain `git diff` even rewrites the
+real index. A harness that runs those on every step runs repository code
+without approval. Plumbing with `--no-filters` stores and restores exact
+bytes (so CRLF files and autocrlf repositories come back byte for byte) and
+never touches HEAD, branches, the real index or the stash. A subfolder of a
+repository is refused because a checkpoint of a subfolder cannot restore
+what the agent changed outside it. Known costs: every checkpoint hashes the
+whole tree; with `core.autocrlf` or LFS, `files_changed` can list files git
+itself would call unchanged.
+
+### Local workspaces: who, where, and how commands run
+
+**Decided:**
+- Local sessions need the admin role, an API token, and a non-mock backend,
+  and are refused on Windows. Without a token the backend has no auth, so a
+  web page could reach it (DNS rebinding) and drive commands on this
+  machine; mock mode runs without a token by design.
+- A root must be under `harness.local_roots` (empty = off) and is refused
+  when it is `/`, the home folder itself or a folder containing it, or when
+  it equals, contains or sits inside the data dir, the database's folder or
+  the backend package (`backend/`). The checkout Manifold runs from can
+  never be a workspace (it contains `backend/`); in development it is the
+  data dir too, so nothing inside it can be one until `MANIFOLD_DATA_DIR`
+  points elsewhere, after which a subfolder outside `backend/` can
+  (corrected in round 25: the sentence used to say the repo itself could).
+- `harness.local_sandbox: auto` uses Docker when `docker info` answers within
+  5 s, else the host. In Docker a command runs in a fresh container that
+  mounts only the root (its `.git` read-only on top), with no network, all
+  capabilities dropped, no new privileges, pids and memory caps, the
+  caller's uid, and a `timeout -k` inside the container so a backend crash
+  cannot leave it running. On the host, every command that is not
+  read-only asks first, whatever `gated_classes` says.
+- Child processes get a scrubbed environment: an allowlist (`PATH`, `HOME`,
+  `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `TMPDIR`) plus git safety
+  variables. Each command runs in its own process group, killed on timeout
+  or interrupt.
+- Writes refuse any path with a `.git` component under case folding
+  (`.GIT/config` landed in `.git/config` on APFS in a probe), any path
+  inside the real git dir (catches a symlink to it), and a final component
+  that is a symlink; local writes use `O_NOFOLLOW`. `read_file` refuses the
+  git dir too, so it cannot read `.git/config` where `cat` would be refused.
+
+**Alternatives:** operators may open local sessions; any folder; run on the
+host with a denylist of dangerous commands.
+
+**Why:** approving a host command is running it on this machine as the
+user, so only an admin may. The backend refusals exist because a model
+editing `backend/` under `--reload` would be running as the backend, and
+one inside the data dir could read `.env` and the database. The backend's
+own environment holds the `.env` secrets (load_dotenv), and a model-run
+command must not see them.
+
+### The shell risk classifier: read_only is an allowlist
+
+**Decided:** `risk.classify` returns one of read_only, build_test, mutating,
+network, destructive. A segment is read_only only if its command is in a
+fixed table AND every option is in that command's allowed set; anything
+unknown, unparseable, wrapped (`env`, `timeout`, `xargs`, ...), interpreted
+(`python`, `sed`, `awk`, ...), redirected to a file, using `$(...)`, a
+variable, brace expansion or a here-document is at least mutating. `git` is
+never read_only in `run_shell` (the model has the hardened `git_status` and
+`git_diff`). Removed from the design's table after probes: `diff` (follows a
+symlink inside the workspace and prints the target), `rg -u`/`--hidden` and
+bare `env`/`printenv`. On host and remote, the read_only verdict also needs
+every path operand to resolve inside the workspace and outside the git dir,
+with no `~`, `$` or glob characters; otherwise it becomes mutating ("reads
+outside the workspace"). `grep -r` at the root counts as reading the git dir.
+
+**Guaranteed:** nothing outside the table is read_only, and nothing outside
+the build/test table is build_test. **Best effort:** telling network and
+destructive apart from plain mutating (`x=rm; $x -rf /` is only mutating).
+So un-gating `shell_mutating` while keeping `shell_destructive` is NOT a
+security boundary; docs/agent-harness.md says so.
+
+**Alternatives:** a denylist of dangerous commands; shlex with
+punctuation_chars (it removes quotes, so `echo ';'` and `echo ;` look the
+same).
+
+**Why:** a denylist fails open on everything nobody thought of, and the
+reviewers found 28 bypasses of the draft table (`rg --pre`, `find -fprint`,
+`sort -o`, `cat <(id)`, ...). An allowlist fails closed: an unknown command
+costs one approval, not a leak.
+
+### Approval classes and their floors
+
+**Decided:** five classes: `gpu_spend` (launch_gpu, run_job),
+`shell_mutating`, `shell_destructive`, `external_mcp_write`, `file_write`.
+config.yaml's `harness.gated_classes` holds the default (all but
+file_write); a session may only add classes. Floors that no setting turns
+off: a non-read-only command on the host, and an MCP tool not in its
+server's `auto_approve`. `file_write` still asks when the write cannot be
+undone (no checkpoints, or the path is ignored, inside a nested repository
+or an untracked file over `checkpoint_max_file_bytes`). On a GPU instance
+`build_test` asks like mutating while `shell_mutating` is gated; in Docker
+it is free. `terminate_instance` has no class: termination always rescues
+first, `force` is refused, and an unanswered card would keep a GPU billing.
+Deciding a card needs admin when the session is local, or for an MCP call
+to a server without `"operators": true`; non-admins do not see local
+sessions' cards in `/approvals/pending`. Unanswered cards expire after
+`approval_timeout_seconds` and count as denials. The model is told
+"DENIED by <approver>" (the approver comes from the decide route's audit
+row) or that nobody decided.
+
+**Why:** owner decision 1 freed build/test only inside a container that
+holds only the repository and has no network; a GPU box has neither
+property. The MCP floor is owner decision 4: a server's own hints are
+claims, not guarantees.
+
+**The approval notification carries no preview.** The bell says "Agent
+session needs approval: <class>" and names the session and the tool, never
+the command, path or diff: notifications are readable by viewers, and a
+local session's details are admin-only.
+
+### Spend limit semantics
+
+**Decided:** `spend_limit_usd` counts the dollars accrued by instances the
+session launched through `manifold_ops.launch_gpu` (their purpose starts
+with `harness:<session id>`), computed by `spend.launch_cost` exactly as the
+Spend page does. The limit compares the UPPER bound; when any launch's rate
+is unknown, the session refuses further launches with a sentence saying its
+spend cannot be bounded. Model API token costs are not counted. GET shows
+`spend_usd`, `spend_usd_upper` and what they count.
+
+**Why:** reusing spend.py means the session and the Spend page can never
+disagree. Comparing the upper bound is the conservative reading; an
+unknown rate is "we cannot tell", which may not become "under the limit".
+Manifold has no price data for model APIs, so counting them would be
+inventing a number.
+
+### The native-to-fallback switch
+
+**Decided:** `tool_mode: auto` assumes native tool calling unless the
+dispatcher's finished agent probe for that endpoint says the model makes no
+tool calls. If the first request of a session (no reply exists yet) gets a
+400 that says tools are unsupported, the session switches to fallback once:
+the two fallback sections (the tool list and the `<tool_call>` protocol) are
+APPENDED to the stored prompt, so the result equals a prompt built in
+fallback mode, `prefix_epoch` is bumped and the switch is audited. After the
+first reply the same error fails the session. `tools_json` keeps the frozen
+schemas in fallback mode (they rebuild MCP tools after a restart); fallback
+requests never send them. A malformed text call gets at most two repair
+prompts in a row, then the reply is treated as final text.
+
+**Why:** a server that refuses tools on the first call has cached nothing
+yet, so rewriting messages[0] then costs nothing; later it would throw away
+the cache and change what the earlier replies were answering.
+
+### The event feed: durable rows, coalesced deltas, pruned after the turn
+
+**Decided:** every session event is a `harness_events` row; readers (SSE,
+long-poll, the MCP bridge) wake on a per-session asyncio.Event instead of
+polling. Streamed text is buffered per (session, kind, call) and written as
+one row once 512 characters are held or 50 ms pass (a timer writes held
+text even if nothing else arrives); `publish` writes held deltas first, so
+the order never changes. Once the turn row with the full text is saved,
+that turn's delta rows are deleted; durable events are never deleted.
+
+**Why:** a row per token would be thousands of writes per reply, and a
+client that reconnects must still find everything. Pruning keeps the table
+small. The `assistant_turn` event carries the full reply; the `tool_result`
+event carries `summary` (the first 200 characters, DESIGN 3) plus
+`spilled_to` and `diff`, and a tool's full result is its tool turn
+(`GET /harness/sessions/{id}`).
+
+### Restarts, interrupts and synthetic tool results
+
+**Decided:** a graceful shutdown stops harness sessions FIRST (after the
+`backend_stopped` row, before Autopilot, the dispatcher and
+`orchestrator.shutdown`, which closes the SSH connections a remote kill
+needs), bounded at 10 s for runs (a rollback in progress is waited for
+until it ends; review round 3); each run writes `paused/interrupted_by_restart`
+itself and its command is killed. At startup, after
+`fail_orphaned_agent_runs`, `recover_after_restart` pauses what a crashed
+backend left running, expires its approval cards (closing the gap Autopilot
+still has), audits `harness_sessions_recovered`, and gives every tool call
+without a result one that says exactly what is known:
+- not started: "Not run: the session was interrupted (<cause>) before this
+  tool started."
+- started, then a restart: whether it finished is unknown; check the
+  workspace first. A recorded local process group is killed only if its
+  start time still matches (pid reuse); a recorded container is killed by
+  name; a remote process cannot be reached at startup, so that is said.
+- interrupted, stop confirmed: "it was stopped (process group killed). It
+  may have partly run." Unconfirmed: "a stop was requested but whether it
+  stopped is unknown."
+- MCP: whether the request had been handed to the server is tracked; if it
+  had, "it may still complete there".
+Process details are written into a second `tool_started` event for the same
+call (`process_started: true`), because the process starts after the first
+one; clients de-duplicate by `call_id`. They are stored under the names
+recovery reads (`lstart`, `container`). A run's status writes are
+compare-and-sets on a `run_seq` bumped at every run start, so a stale run
+can never overwrite a newer one.
+
+**Alternatives:** fail the sessions, as Autopilot does; leave tool calls
+without results (chat templates reject a call with no answer); say "failed"
+for anything not confirmed.
+
+**Why:** sessions are durable and a person should be able to resume them.
+A model that reads "failed" for a command that actually ran will run it
+again; "unknown, check first" is the only true sentence.
+
+### External MCP servers: the trust model
+
+**Decided:** servers are listed in `mcp_servers.json` next to the database
+(gitignored; `mcp_servers.example.json` shows the format). The config is
+strict: an unknown field, a bad name, both or neither of command and url,
+non-local plain http, credentials in a URL, a relative cwd or a missing or
+empty `${VAR}` makes that entry invalid with an error that names the
+variable, never a value; other entries still load; a broken file never
+stops the backend. `${VAR}` works only in `env` and `headers` and is
+resolved at connect time. Values are never returned (GET shows key names),
+logged or stored, and failure texts scrub configured values. A stdio
+server gets only the env it lists plus the SDK's safe defaults. Tools are
+namespaced `mcp__<server>__<tool>`, and a session's MCP tools are frozen at
+creation. One owner task per connection opens and closes the SDK contexts.
+Naming a server in a session, and deciding its cards, need admin unless its
+config says `"operators": true`.
+
+**Why:** owner decision 4, plus: a typo such as `autoApprove` silently
+ignored would turn a gate the admin thought was off into one that is on,
+or worse the reverse; a secret echoed in an error ends up in the audit log.
+
+### Configuration never blocks boot
+
+**Decided:** every `harness:` value that is wrong (a non-number, an
+unknown sandbox mode, an unknown approval class) logs a warning and keeps
+the default; lists fail closed (a `local_roots` that is not a list means
+local sessions are off). config.yaml carries the whole block at its
+defaults, documented, and a test pins that it matches the dataclass.
+
+**Why:** other config sections stop the backend on a bad value, but a
+backend that does not boot also stops the idle reaper that protects the GPU
+bill. A harness setting is never worth that.
+
+### Routes live in main.py
+
+**Decided:** the ten `/harness/*` routes are thin closures in `main.py`,
+with module-level request models, next to Autopilot's. Each takes the
+caller's principal AND role and hands both to the runtime, which enforces
+who may see and control a session; a `HarnessError` becomes an
+HTTPException with the runtime's own status and sentence. The request
+models forbid unknown fields. The SSE stream sends `id:` and `data:` lines,
+a keep-alive comment every 15 s, honours `Last-Event-ID`, ends after
+`max_seconds`, and refuses (404) before it starts streaming; it does not end
+when the session settles, because a session at rest can start again. The
+JSON long-poll waits only while the session is busy.
+
+**Alternatives:** a routes module like `gateway_api.py`.
+
+**Why:** `gateway_api.py` exists because its routes share a streaming
+pipeline nothing else uses. These are ordinary JSON routes plus one SSE
+route of the kind `main.py` already has, so CLAUDE.md's "the only routes
+outside main.py" stays true. Forbidding unknown fields is new for this
+app: a misspelled `gated_classes` silently dropped would start a session
+with fewer gates than asked for.
+
+### "harness" is a reserved principal
+
+**Decided:** `"harness"` joins `RESERVED_PRINCIPALS`. Tool-level audit rows
+(a command, a file edit, an MCP call, a rollback) use the actor `harness`,
+with `by` (the session's creator) and `session` in the detail; the rows the
+routes write use the caller. A LOCAL session's tool rows carry only
+`{session, tool, ok}` plus ids and counts, never a command, path or
+argument, because the audit log is readable by viewers.
+
+**Why:** a person minted under that name would read, in the audit log, as
+the agent itself.
+
+### Smaller decisions a reader of the code will meet
+
+- A null optional tool argument counts as "not given" (small models send
+  `null`); a required null is still an error.
+- An approved `edit_file`/`write_file` is refused if the file changed after
+  the approval was asked for: the human approved that diff.
+- `git_rollback` and `fork(rollback=true)` are refused while any session
+  sharing the workspace is running; the rollback note goes to every
+  non-cancelled session on that workspace. `fork(rollback=true)` restores
+  the first checkpoint taken AFTER the fork step (a checkpoint at step s is
+  taken before step s changes anything), and says so when there is none.
+- `verify_workspace` counts are literal: a count the output did not print
+  is null, never 0.
+- Remote commands run under `setsid` with a pidfile, so an interrupt kills
+  the whole process group on the box and confirms it with `kill -0`; a
+  remote exit 124 counts as a timeout only when the elapsed time agrees.
+- Remote writes go through one Python helper with `O_NOFOLLOW`, not sftp
+  (which follows symlinks); the mount guard of a `/lambda/nfs/` root runs as
+  its own command before every action and fails closed.
+- Tool output over the spill threshold is saved once under
+  `harness-scratch/<session>/` (gitignored) and the model gets the head,
+  the tail and an exact `read_file` pointer; `read_file` itself is never
+  spilled.
+- The context window: the server's reported length, capped by the
+  request's value when both exist; when only the config default is known
+  and the server reports far fewer prompt tokens than were sent, truncation
+  is suspected, the window is set to what the server saw, and the session
+  compacts.
+
+### Review round 1 (before the gate): what changed and why
+
+Seven reviewers looked at the harness from different angles, and two
+skeptics checked each finding (one tried to reproduce it, one tried to
+refute it from the spec). Of 34 findings, 27 were confirmed (1 blocker,
+13 major), 6 were contested and 1 was refuted. These are the decisions the
+fixes made:
+
+- **The shell classifier reads comments and here-documents exactly as
+  bash does.** Before, text after `#` was read as commands, and a quote
+  inside a comment swallowed the lines bash really runs: `ls #'⏎rm -rf x⏎#'`
+  came out read_only and ran on the host unasked (the blocker). Reading
+  more than bash reads is not fail-safe; only agreeing with bash is. bash
+  3.2 (macOS `/bin/bash`) and bash 5 find the end of `$( )` differently;
+  where the two readings differ, both are analysed, the worse one wins, and
+  the command is at least mutating. This was checked against the real
+  `/bin/bash` with a differential test list and about 37,500 fuzzed commands.
+  The rejected alternative was refusing read_only for any `#` or `<<`.
+  That asks for `ls # note`, and a here-document body could still lower
+  destructive to mutating.
+- **An option whose value is optional is read_only only in the attached
+  form.** `grep --color` and `ls --color` must be `--color=never`; a bare
+  `--color` never takes the next word as its value. Before,
+  `grep -v --color never ~/.ssh/key` hid its file from the jail.
+- **Each operand is jailed both physically and lexically.** It must stay
+  inside the root and out of `.git` with symlinks followed (as a program
+  opening it reads it) AND with `..` removed as text (as bash's `cd` moves).
+  pnpm's `node_modules/foo -> .pnpm/...` links made `cd link/../../..` leave
+  the root while the physical check passed.
+- **rg is a recursive reader; `grep_search` never reads `.git`.** rg's
+  hidden-file skip was probed and does not protect `.git`: `-g .git`,
+  `-g '*'`, a `!.git/` line in `.ignore` and a cwd inside `.git` all print
+  `.git/config`, which can hold a token. So a shell rg at the repository
+  root asks on the host. `grep_search` always passes `--glob !.git` last,
+  the remote fallback uses `--exclude-dir=.git`, and listing or searching
+  inside a git dir (any letter case, through a symlink) is refused.
+- **Local roots are compared by file identity, not by spelling.** On APFS
+  `~/projects/DATA` is `~/projects/data`, so the data-dir and backend-dir
+  refusals compare (device, inode) along each path's parents. Case-folding
+  strings was rejected: it is wrong on case-sensitive volumes.
+- **Owner decisions hold for the life of a session.** A session's local
+  root (it must still pass the current `harness.local_roots`), its sandbox
+  (a host session stops once `local_sandbox` is `docker`), and its MCP
+  servers (still configured, enabled, and open to operators when an
+  operator starts the run) are re-checked at send, resume and fork, at run
+  start, and before every tool call that touches the workspace or an MCP
+  server. A rollback re-checks only the local root and the sandbox: a
+  revoked MCP server does not block it, because a rollback touches only the
+  workspace. config.yaml is read at start, so a `local_roots` or
+  `local_sandbox` change applies after a restart; `mcp_servers.json` edits
+  apply at once. A failed check pauses the run with `access_revoked` and an
+  audit row `harness_access_refused`. Failing the session was rejected,
+  because an admin can restore access and resume. The operators rule uses the
+  role of whoever starts the run, because a role is not stored per session.
+- **`auto_approve` is read again before every MCP call.** Before, removing
+  a tool took effect only at the next run.
+- **Compaction always keeps what the model is about to answer.** The kept
+  tail never starts after the turns the model has not answered yet: the user
+  messages after its last reply (steering included), or, when that reply
+  made tool calls, the reply and its results, or an interrupted or noted
+  reply with its note. If those alone do not fit, the session pauses
+  `context_exhausted` rather than paraphrasing them. (Round 2 adds: the
+  user's current request is kept word for word on top of that, within the
+  tail budget.) The summary allowance is `min(summary max_tokens, window / 8)`. The
+  whole call cap zeroed the kept tail at every window under about 20K. The
+  mechanical fallback digest now says where it cuts a user message.
+- **Spilled copies are laid out for `read_file`.** Lines over 2,000
+  characters are split in the saved copy and the pointer says so; output
+  with no such line is still saved byte for byte. A `start_char` on
+  `read_file` was the alternative.
+- **An unknown outcome is `ok: null` and is always audited.** A tool that
+  changes things and fails after its command started, or whose request was
+  sent before the link died (`workspace.OutcomeUnknown`), reports ok null
+  ("it may already have taken effect") and the registry writes the audit row
+  the tool never reached. The same rule covers a spending manifold op that
+  dies unexpectedly. (An MCP result that failed its output schema was a
+  third case until review round 21; output schemas are no longer checked.)
+- **Spending and destroying manifold ops are never cut in half.**
+  `launch_gpu`, `terminate_instance`, `run_job` and `sync_outputs` run behind
+  `asyncio.shield`; an interrupt leaves them to finish, their real outcome is
+  audited, and shutdown waits up to 60 s for them before closing
+  connections. Before, an interrupt mid-terminate could drop the connection
+  and the host-key pin and leave a billing instance marked active. The
+  consequence: an interrupt during a launch's admission no longer stops that
+  launch.
+- **A harness launch never uses fallback types.** The approval card names
+  one type and price, so `launch_gpu` passes `allow_fallback_types=False`.
+  Listing every fallback on the card was rejected, because the fallback set
+  is chosen inside `request_launch` from live budget and policy. That would
+  copy guard logic into the harness, and the set can change between the card
+  and the launch.
+- **Rollbacks hold their workspace.** A rollback, a fork with rollback and
+  the `git_rollback` tool claim the workspace for their whole run. While the
+  claim is held, a message's run waits, and a resume, another rollback or a
+  fork with rollback is refused. A rollback that stops part way
+  returns `incomplete` with the files changed so far; it never says "nothing
+  was changed" after it wrote something, and both outcomes are audited.
+  `fork(rollback=true)` is refused when this session's checkpoints were
+  ever unavailable, instead of claiming no files changed. A fork whose
+  rollback fails is returned and audited, not hidden behind a 409.
+- **Every expired approval card is audited.** Restart recovery, a stale
+  run and the cancel path expire cards one compare-and-set each, through
+  one store helper, and write `harness_approval_expired` for each card they
+  actually expired. A card a human decided a moment earlier keeps its
+  decision.
+- **A stop is never cut short by a cancel.** Each executor's stop sequence
+  runs as its own task behind a shield: local SIGTERM, grace, SIGKILL;
+  `docker kill`; or the remote TERM, grace, KILL. Before, a cancel between
+  SIGTERM and SIGKILL left a command that ignores SIGTERM running.
+- **Live tool output stops at 1,000,000 characters per call** with one
+  marker. The tool's result and its spill are unaffected.
+- **A search that did not finish is never "No matches".** It is an error,
+  or the partial matches marked incomplete.
+- **The long-poll reports `more`.** A client stops when the status is at
+  rest AND `more` is false. Before, a full 500-event page reported a
+  finished status with the final answer still unread.
+- **Local sessions on the MCP audit trail.** The bridge's
+  `harness_start_session` row for a local (or mistyped) kind holds only the
+  kind, a refusal is recorded without its text, and the backend reduces any
+  `harness_*` bridge row about a local session to its id.
+- **The gate tests are mutation-checked** (`tests/test_harness_gate.py`).
+  These tests cover serialized edits, the compaction's kept tail, reasoning
+  and `<think>` text reaching the feed while the model is still streaming,
+  live shell output, and an MCP server's readOnly hint never being trusted.
+  Each test was run against a copy of the backend with the bug it names put
+  back, and it failed there.
+
+**Found and not fixed:**
+- An open SSE stream can hold uvicorn's graceful shutdown for up to its
+  `max_seconds` (default 3600), which delays `harness.stop()`.
+- If the desktop app quits with `os._exit`, a host command keeps running
+  until the next start, when restart recovery kills its process group.
+- Nested independent repositories: their `.git` dirs were not known to the
+  jail, so a shell `grep -r` or rg over them could read their config
+  (closed in review round 5: recursive readers ask above any git directory).
+- CDPATH on remote login shells, a here-document that starts inside a
+  multi-line `$( )`, and `${...}` with quotes inside double quotes are not
+  modelled by the classifier.
+- `files_changed_by_session` on the host approval card is the difference
+  from the session's first checkpoint, so it can include someone else's
+  edits made meanwhile. It leaves out gitignored files and files too big to
+  checkpoint, and a fork does not see its parent's checkpoints.
+- The fallback digest is not bounded by the window. At about 11K tokens it
+  can exceed half of a 16K window, and the session then pauses
+  `context_exhausted`.
+- `read_file` cuts any line of a WORKSPACE file at 2,000 characters (for
+  example minified files) and says so; the rest of that line cannot be read
+  with it.
+- A call prepared early in a parallel group can have an approval class that
+  is out of date when it runs (non-MCP tools only).
+- Autopilot's `launch_gpu` still uses fallback types, and Autopilot's
+  cancel can still cut `orchestrator.terminate` in half. Both predate this
+  phase.
+
+### Review round 2: what changed and why
+
+A second round reviewed the round-1 fixes, with five lenses: differential
+testing of the classifier against the real bash, the runtime and the tool
+changes, a red team driving the real runtime as a hostile model, and doc
+truthfulness. Of 22 findings, 20 were confirmed (2 blockers) and 2 were
+contested. Both contested findings were treated as real.
+
+- **A fail-safe syntax gate stands in front of read_only.** The first
+  blocker: bash removes a backslash-newline before it reads `$`, so
+  `echo "$\⏎(touch x)"` ran a substitution the classifier read as text.
+  The classifier had produced a blocker in both rounds, so read_only and
+  build_test now come only from a conservative subset of shell syntax. A
+  command is at least mutating when it has a backslash-newline, a NUL, CR
+  or other control character, text that is not valid Unicode, `$'...'` or
+  `$"..."`, a background `&`, or more than 4096 characters. The raw-text
+  checks do not depend on the scanner, and the gate only adds findings, so
+  it can never lower a level. The scanner also reads continuations the way
+  bash 3.2 does (probed at 60+ placements), because on a GPU box or in
+  Docker the difference between mutating and destructive decides gating.
+  The rejected alternative was fixing the scanner alone.
+- **The classifier's work is bounded.** One 16 KB command used to freeze
+  the backend for 11.6 s. Now the bash 3.2 reading runs once for the whole
+  command, results are memoised, and the work budget is 64 characters
+  scanned per character. Running out of budget gives `destructive` with a
+  reason; mutating would let padding hide an `rm -rf` from a box that gates
+  only destructive. Commands over 16,384 characters are refused by the tool
+  schema (one shared constant). classify runs in a worker thread.
+- **Manifold's own programs never load code from the workspace.** The
+  second blocker: the remote file-ops helper ran `python3 -c` with the
+  workspace as its cwd, so a model-written `json.py` ran on the GPU box. It
+  now runs `python3 -I` (isolated: no cwd on `sys.path`, no `PYTHON*`
+  variables) from `/`, as does the remote resolver. PATH on the box keeps
+  only absolute entries, and the docker CLI starts from `/`. Refusing
+  hostile module names was rejected (an endless list), and so was `-P`
+  (Python 3.11+ only).
+- **Nothing a command starts outlives it.** A lone `&` is mutating, and
+  when a command ends, whatever it left in its process group is stopped,
+  on the host and on the box (in Docker the container's end does it). The
+  result says whether they were confirmed gone (`leftover_stopped`). A
+  model that wants a long-running server uses a manifold op, not `&`.
+- **Only the acting request can end with an unknown outcome.** Path
+  lookups, the mount guard and read-only git calls turn a dropped link into
+  plain "unavailable, never sent". Only the request that acts can be
+  `OutcomeUnknown`. A failed write says whether it had touched the file.
+- **Glob matching is per path segment, with fnmatch plus a bounded
+  dynamic program over `**`.** The old translation to one backtracking regex
+  could freeze the event loop on one pattern (14 `**/` segments took 8.6 s).
+  A `**` that is not a whole segment is now `*`, and a pattern is at most
+  1,000 characters.
+- **`grep_search` searches exactly the files `glob_files` lists**, dotfiles
+  included (`--hidden`), with `--glob !.git` last so it still wins.
+- **`write_file` refuses lossy content over a file that is not UTF-8**, and
+  "nothing changed" compares bytes. Writing back a lossy read would destroy
+  bytes in lines the model never touched.
+- **A run that waits for a rollback is visible.** The row keeps its
+  status, `status_reason` becomes `waiting_for_rollback`, and send_message
+  answers `deferred: true`. The long-poll treats that as busy, and an
+  interrupt drops the waiting run (the message stays for resume). A new
+  status was rejected because the brief fixes the status set.
+- **One truth table for rollback outcomes, and a rollback is never cut in
+  half.** `checkpoints.rollback_outcome` (done, partial, unknown, unchanged)
+  drives the tool headline, the sharers' note and `performed`; `performed`
+  false means no file was changed. `uncertain_files` lists every file a
+  failed write or a cut batch may have changed. Route, fork and tool
+  rollbacks run as their own shielded task, the same pattern as the round-1
+  executor stops. An interrupt waits for the rollback and keeps its real
+  result, the claim is released by the task itself, and `stop()` waits up
+  to 60 s for rollbacks in flight (round 3 removed the limit).
+- **Oversized tool-call arguments are replayed shortened.** Arguments over
+  the spill threshold are stored in the turn as valid JSON with long
+  strings cut to 2,000 characters and a note (200 characters if that is
+  still over the bound; if even that is too big, or the text is not a JSON
+  object, one `manifold_note` replaces the whole arguments). Round 3
+  reworded the note: "the call was given the full value, and its result
+  says what happened". The call runs with the
+  original, which stays in `meta.original_arguments`. The cut is decided
+  once, when the turn is stored, so the prefix-cache rule holds. Before,
+  one huge argument made every resume pause `context_exhausted`.
+- **Parallel read-only calls run at most 8 at a time.** This is a constant
+  (DESIGN has no key for it) and sits below OpenSSH's default MaxSessions
+  of 10. Results stay in call order.
+- **Deeply nested JSON is invalid JSON.** A RecursionError becomes the
+  call's argument error, never a failed run.
+- **A cloud that did not answer is not a cloud that refused.** A
+  `terminate_instance` that got no answer, an unconfirmed create, or a 5xx
+  reports ok null ("may have taken effect; check list_instances"). A 4xx,
+  a revoked key and Manifold's own guards stay ok false. Re-reading the
+  instance after the error was rejected: that is another cloud call inside
+  the shielded op, and it can fail the same way.
+- **The user's current request survives compaction word for word.** Their
+  messages since the model's last finished answer are copied ahead of the
+  kept tail. The model reads them right after the summary, behind a note
+  saying it is a repeat and not a new message. They count against the tail
+  budget and give way, oldest first, only when they do not fit next to the
+  pending turns. Pinning every tool step since the instruction was rejected
+  (long runs would hit `context_exhausted`), and so was quoting the request
+  inside the summary (a later compaction would summarize the quote).
+- **Docs and the bridge follow the session's real states.** The bridge
+  docstrings, the skill recipe and docs/agent-harness.md give the stop rule
+  as: status at rest, AND `status_reason` not `waiting_for_rollback`, AND
+  `more` false. They also say that `access_revoked` blocks resume, send
+  and fork until an admin restores the access (an operator gets 403 for a
+  server that is only closed to operators, and an admin may continue the
+  session), and blocks a rollback only when the local root or sandbox was
+  revoked (corrected in round 3).
+
+**Found and not fixed (round 2):**
+- With `rg` not installed, the local grep fallback runs the model's regex
+  with Python `re`, and one catastrophic pattern can hold the GIL for
+  seconds. A real fix needs the scan out of process (or `rg` bundled or
+  required). That is an owner decision for the desktop build.
+- No bash 5 was available to test against. The bash 5 reading follows the
+  bash source. A difference there can at worst under-escalate destructive
+  to mutating on a GPU box or in Docker, never to read_only.
+- Bidi and zero-width Unicode are not gated. They do not change parsing,
+  but they can make an approval card look different from what runs.
+- `orchestrator.terminate` drops the connection and the host-key pin
+  before the cloud call, so a refusal after that leaves a live box
+  disconnected. This predates the phase.
+- `sync_outputs` with a nonzero rsync exit reports ok false, although some
+  files may have been copied.
+- A current request larger than the tail budget is still summarized. The
+  summarizer prompt and the fallback digest's 4,000-character head and tail
+  are then its only protection.
+
+### Review round 3: what changed and why
+
+Round 3 confirmed 21 findings (0 blockers, 9 major) and 3 contested ones;
+all 24 are fixed, each with a test that failed first.
+
+**Classifier and locale**
+- **The fail-safe gate has two locale rules.** A command is at least
+  mutating when a non-ASCII character comes directly before `\`, `|` or a
+  backquote, or a `$` directly before a non-ASCII character. A NAME=value
+  word with non-ASCII characters in NAME counts as an assignment. Why: under
+  GBK, Big5, SJIS and GB18030, bash 3.2 reads a UTF-8 character's last byte
+  together with the next `\`, `|` or backquote, so `echo 丁\; touch X` ran
+  touch. macOS bash 3.2 also reads single bytes as letters in UTF-8 locales,
+  so `rg $ê'--pre=./x' a f` ran `./x` and was read_only. Relying only on the
+  locale pin was rejected (the gate must hold on its own, and the pinned
+  UTF-8 locales still read `$ê` as a variable); flagging every non-ASCII
+  character before special characters was rejected (nearly every CJK
+  command would ask). Cost: `grep -E '错误|警告'` now asks.
+- **Commands run in a pinned locale, never the backend's.** LANG and LC_ALL
+  are no longer passed through. The host uses the first of C.UTF-8 /
+  en_US.UTF-8 that `locale -a` lists, else C. A GPU box and the container
+  pick one with shell builtins, set again after the login profile on a line
+  of their own. This departs from DESIGN 5.4, which kept the user's locale
+  for output. Cost: bash's "line N" in error messages is one higher on the
+  box and in Docker.
+- **Late operands use both the GNU and the BSD reading.** For a tool not
+  marked as permuting, every word from the first operand on is an operand,
+  a late `--` or flag included: it counts toward `max_operands` (uniq, tr),
+  the date and cd rules, and the jail. A lone `-` always goes to the jail.
+  Why: BSD getopt stops at the first operand, so `cat f --` opened a `--`
+  symlink into `.git/config` and `uniq f --` overwrote an outside file. A
+  per-tool table of which tools read `-` as stdin was rejected: probing
+  showed macOS `head`, `tail` and `wc` open `-` as a file.
+- **cd rebasing is capped and charged.** At most 8 tracked directories and
+  65,536 characters of rebased paths per command; past either the command
+  is mutating and path tracking stops. Every join is charged to the work
+  budget. `_strip_prefixes` is linear and operator matching cheaper. Why:
+  20 chained `cd`s took about 40 minutes in a thread nothing could cancel.
+- **Fix modes are edits, not build/test.** `--fix`, `--fix-only`,
+  `--unsafe-fixes`, `--add-noqa` and jest/vitest snapshot updates make a
+  build/test command mutating. Owner decision 1 frees checks, not source
+  rewrites; DESIGN 9's `--check` rule for formatters already drew this
+  line. `startswith("--fix")` was rejected because eslint's `--fix-dry-run`
+  writes nothing. Best effort: a project's own script can rewrite files
+  with no flag, and the checkpoint is what makes that undoable, in a git
+  top-level root and only for files a checkpoint holds. In a folder that is
+  not a git repository, or a subfolder of one, a Docker build or test runs
+  unasked and nothing it changes can be undone (owner decision 1 keeps it
+  free; review round 4, conf18).
+- **env uses env's own assignment rule** (any word with `=` after its first
+  character): `env a-b=1 rm -rf x` runs rm.
+
+**Workspace and executors**
+- **Every git dir under a Docker root is read-only.** A bounded walk before
+  each run mounts nested `.git` dirs, in-root gitfile targets with their
+  common dirs, and bare repositories read-only. A tree too big to check
+  (300,000 folders or 20 s), a path that cannot be mounted, or an
+  unreadable folder we own refuses the command; a git dir left writable
+  never runs. Why: container code could plant hooks or `core.fsmonitor`
+  that the user's own git then runs on the host. The system prompt's
+  `sandbox_git` now comes from the same rule (`docker_sandbox_git`).
+- **A partial write is an unknown outcome.** A write that failed after it
+  began changing the file, or a remote file program that died, is
+  `PartialChange`: ok null, audited, with its own follow-up sentence. An
+  atomic temp-file-and-rename write was not done: it changes the inode,
+  breaks hard links, may change ownership and extended attributes, and the
+  same function restores checkpoints. That needs an owner decision.
+- **The host clock runs on the command, not its output.** Python 3.11's
+  `Process.wait()` waits for the pipes too, so a plain `cmd &` held them
+  and was reported timed out after the full timeout. The command's own exit
+  is now watched; then the group is stopped and the output drained for at
+  most 2 s.
+- **The remote end line is keyed by a nonce sent on stdin.** The wrapper
+  reads 16 random bytes as its first stdin line and always writes
+  `<nonce>:<status>:<rc>` last; only that exact line is cut. The old marker
+  sat in argv and the pidfile name, so a command could read or forge it, or
+  get its stderr cut at it.
+- **Escaped processes are reported, not stopped.** `escaped: true` when a
+  process outside the group still holds the output after the group is
+  gone; run_shell and verify_workspace say so. The docs promise only
+  process-group cleanup: macOS has no subreaper, and a Linux one on the box
+  could not be verified here.
+- **Coverage is judged against the step's own checkpoint, and again at
+  execute time.** An existing file missing from the step checkpoint's tree
+  (and not created by a `write_file` earlier in the step) is not covered,
+  so its write asks. A write prepare judged covered is judged again just
+  before it runs and refused if that no longer holds. Fingerprinting the
+  ignore inputs was rejected: the checkpoint tree is the ground truth of
+  what a rollback restores, and it catches every way the rules can change.
+  Cost: extra git calls per covered write.
+- **grep_search is given glob_files' list by name.** rg searches files
+  named on its command line whatever the ignore files say; the glob is
+  matched relative to `path`; a symlink is never followed. On a box it is
+  one round trip (listing, a shipped `python3 -I` filter, then rg or
+  `grep -E` through xargs). Why: "No matches" with ok true for a tracked
+  file is a false answer.
+- **The U+FFFD refusal applies to files over 4 MB too.**
+- **A failure to start a remote command is classified.** asyncssh's
+  `ChannelOpenError` (the box refused the channel or the exec request)
+  means the command never ran: a plain failure. Any other failure while
+  starting may come after the exec request was accepted, so an acting
+  request is OutcomeUnknown (a lookup stays a plain failure). Why: round
+  3's rollback rule reads a plain failure as "never sent".
+
+**Runtime**
+- **Rollback notes name who rolled back and whose checkpoint.** The tool
+  path says "by the agent of session <id>"; every note says "checkpoint X
+  (step N) of session S". "This session's agent" named the reader.
+- **A rollback left to finish reports itself when it ends.** A hook on the
+  rollback claim, run before the claim is released, puts the real result
+  into the session's own inbox as a note; the left-to-finish text claims
+  nothing that was not yet known. Rewriting the tool turn later was
+  rejected (prefix cache, "never rewrite a stored turn").
+- **Shutdown waits for rollbacks until they end.** The lifespan closes SSH
+  and the database right after `stop()`, so any bound only moved the cut.
+  Each rollback step has its own timeout; the wait is logged every 10 s. A
+  user's cancel asked for before the shutdown stays a cancel.
+- **Parallel groups settle each output when its call ends.** Spilled in a
+  worker thread inside the call's slot; at most 8 full outputs are held,
+  and results are written one per loop step in call order. N=32 outputs of
+  8 MB went from a 1,949 ms write to at most 2 ms per write. A cap on calls
+  per reply was rejected (bounds neither cost; not in DESIGN).
+- **A rollback batch that never went out is not "may have changed".**
+- **Manifold's inbox notes are not the user's request** in compaction and
+  the digest (`meta.inbox_note`). `meta.synthetic` was rejected: it would
+  reopen a finished answer.
+- **Lone surrogates never fail a run.** Arguments keep the JSON escape;
+  replies, deltas and (since round 4) the summarizer reply store U+FFFD;
+  tool output and notes stored U+FFFD here and use display form since
+  round 4 (see below); size checks use surrogatepass; user text holding one
+  is refused with 422 (over HTTP since round 4: FastAPI's 422 is sent
+  escaped when it cannot be written).
+- **A message during an interrupt runs afterwards** (`after_interrupt`);
+  during a cancel it is refused with 409. Before, it was reported as a
+  steer that the stopping run never read.
+- **Deep SSE chunks are skipped** like any chunk that is not JSON, in the
+  harness and in the gateway (`feed_sse`, `error_in_event`, and since
+  round 4 the raw pass-through's own parse in `gateway_api.raw_events` and
+  the model client's non-stream and error-body readers), so /v1 streams are
+  covered; a stream that itself raises RecursionError is a model error.
+- **The cut-argument note claims only that the call was given the full
+  value.**
+
+**Docs and bridge**
+- **A rollback is not blocked by a revoked MCP server** (the code already
+  did this; the docs said otherwise). Dropping `mcp=False` was rejected: a
+  rollback never calls an MCP server.
+- **config.yaml's harness settings need a restart; `mcp_servers.json` does
+  not.** The guide had promised a `local_roots` change applies at the next
+  message. A test pins that the runtime never reloads its settings.
+- A docs truth pass corrected about 30 smaller statements (audit coverage,
+  the resume rule per paused reason, git in run_shell, gated classes fixed
+  per session, the SSE and long-poll limits, and others).
+
+**Found and not fixed (round 3):**
+- EUC-JP, EUC-KR, GB2312 and CP949: after some characters macOS bash 3.2
+  swallows any ASCII byte, blanks and quotes included. The classifier does
+  not cover this; the locale pin does.
+- `env -S "a-b=1 rm -rf x"` is mutating, not destructive (never read_only).
+- `test_classify_is_fast_on_pathological_input` (0.5 s limit) failed once
+  at load average 21.
+- A `-` symlink in a repository makes `cat -` ask, although cat reads
+  stdin there (over-classification).
+- In Docker, container code can create a NEW `.git` in a writable folder,
+  which the user's own git would then use there. Checking for new git dirs
+  after each run is an owner decision.
+- A process that leaves the group and lets go of the output is invisible
+  and keeps running, on the host and on the box.
+- A file swapped for a symlink between grep_search's check and rg opening
+  it would be followed (needs a concurrent writer in the root).
+- An end line split by `_LineSink`'s 64 KB flush is not seen live; the
+  call then waits for the channel to close.
+- `LocalExecutor._drop` closes asyncio's private `Process._transport`.
+- An overwrite is still not atomic (see the partial-write bullet).
+- A killed backend or desktop quit during a rollback leaves no durable
+  record and tells no session; restart recovery does not adopt the orphan
+  safety ref.
+- About 450 ms of loop stall remains when 8 large outputs finish together.
+- If the user interrupts, sends a message (deferred), then cancels before
+  the run stops, the session ends cancelled with that message unread.
+
+### Review round 4: what changed and why
+
+Round 4 (51 agents, two skeptics per finding) confirmed 21 findings and 2
+contested ones, refuted none. Each round-4 finding was a new instance of a
+known kind, so each fixer swept the whole kind, not only the named line.
+Four file-disjoint fixers wrote failing tests first; the coordinator then
+applied what they asked of files they did not own.
+
+**Classifier**
+- **Numbers in shell text are ASCII (conf0, conf1).** A descriptor number,
+  a `>&` target and every option-value number is 0-9 only; a quoted
+  trailing `-` after `>&` is a file name, not a move. Rules that only raise
+  a level keep their wider `\d`. `re.ASCII` everywhere was rejected (it
+  narrows the escalation rules too), and so was `str.isdecimal()` (it
+  accepts ٣). Why: `isdigit()` and `\d` accept ², ٣ and ２, bash does not,
+  so `echo x >&٣` wrote a file unasked and `grep -v ²<f /outside` read
+  /outside unasked.
+- **Digits too large for an int before `<`/`>` are never read-only.** The
+  word is kept as an argument and the command is at least mutating. bash 5
+  passes it as an argument; bash 3.2 reads fd -1 and, with a close, drops
+  it (probed: `printf BIG>&- -v PATH ./evil; cat f` ran `./evil/cat`).
+- **Globs in echo, printf, true and false go to the jail (conf2).** A glob
+  word with a `/` or a leading `~` is a path operand; one without a `/`
+  reads only the working folder, which the jail already checks, so
+  `echo *` stays free (a round-1 pin). Handing the jail only the glob's
+  literal prefix was rejected: `echo */*` follows an in-repo symlink out.
+- **`tail` refuses every `+` operand (conf3);** `tail -n +N` says the same.
+  Only the follow modes DESIGN 9 names are refused; other ways a read-only
+  command can run until the timeout are bounded by the timeout and the
+  session stop.
+- **Fix-mode spellings (cont0), best effort:** `--u`, short clusters with
+  `u`, `--update.x`, ruff's inline `--config`, the pytest snapshot plugins
+  and `go test -update`. Fixed although skeptic B argued it was not needed
+  (config files can turn these on with no flag): it is cheap.
+- **jq:** `ENV` is refused except as a field name, `modulemeta` is refused
+  (it read `~/.jq`), and the rule is ASCII. `_URL_RE` no longer uses a
+  Unicode `\b`; `classify` strips only ASCII blanks.
+
+**Workspace, executors and checkpoints**
+- **One rule for "git directory" (conf14, conf15, conf16).** `.git` in any
+  letter case, or git's own shape (HEAD plus objects/ and refs/, or a
+  commondir), written once (`GIT_DIR_RULES_SOURCE`) and shipped to the box.
+  Nothing inside one is listed, searched, read, written, removed,
+  checkpointed or rolled back. Name-only (the old rule) and a one-time walk
+  (goes stale) were rejected. Cost: bare-repository test fixtures are
+  invisible to the tools.
+- **No write may complete a git dir (conf16).** Refused at prepare and in
+  the file program. A card was rejected: it would invite approving exactly
+  the plant (four uncarded writes made a repository whose fsmonitor the
+  user's own `git status` ran).
+- **Manifold's git is pinned (conf4).** Discovered once, passed as
+  GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE on every call, refused when
+  `<work tree>/.git` leads elsewhere. The pin is stored with the session
+  (`harness_sessions.git_pin_json`, copied by a fork) so a restarted
+  backend keeps it. git_status and git_diff also refuse when checkpoints
+  are off for the run; git_rollback relies on its own safety checkpoint,
+  which goes through the same check.
+- **Docker protects gitfiles and refuses a symlinked `.git` (conf5).** A
+  bind mount follows a symlink and cannot pin it.
+- **Stops cover the command's session (conf6).** GNU timeout and `set -m`
+  jobs leave the process group but not the session; a group-only stop
+  reported "stopped" while `timeout 3600 train.py` kept the GPU busy. The
+  host lists the session through /proc or libproc; the box uses
+  `pgrep -s`, else python3. A subreaper or cgroup was rejected (more
+  machinery than the case needs). A confirmed interrupt also needs the
+  output to end; a held output gives `escaped` and an unconfirmed stop.
+- **"Changed" only after a step succeeded (conf7/17).** unlink, open and
+  symlink change all or nothing, so a refused one changed nothing.
+- **Searchers get `./<name>` (conf8);** rg and grep read a bare `-` as
+  stdin even after `--`.
+- **The Python grep fallback reads whole files (conf19).** A regex must
+  never see half a line; a line over 16 MB or an unreadable file makes the
+  result incomplete.
+
+**Runtime**
+- **Text UTF-8 cannot encode never reaches storage, a request or a response
+  (conf9-conf12).** A model's own text stores U+FFFD (`storable_text`);
+  everything else (git names, tool output and data, notes, MCP text,
+  exception strings, approval previews, checkpoint and rollback file lists)
+  uses `display_text`: a surrogateescape byte shows as `\xNN`, any other
+  lone surrogate as its `\uXXXX` escape, so distinct names stay distinct.
+  A call id that is not printable ASCII of 1 to 256 characters is
+  synthesized. Safety nets: `EventHub.publish` and `wait`, `_view`,
+  `build_messages`, `mcp_servers_view`. U+FFFD everywhere (round 3's choice
+  for tool output) was rejected because it merges distinct file names;
+  sanitizing in db.py was rejected because rows already stored and the
+  read side stay uncovered.
+- **Requests are sanitized when rendered.** For rows this build writes it
+  is the identity; a row an older build stored with a lone surrogate could
+  never have been sent, so no cached prefix changes.
+- **A spill write that fails keeps the excerpt (conf13);** the call keeps
+  its own result. A half-written scratch file is removed.
+- **A failing parallel group stops and awaits its siblings; results are
+  written in call order.** `asyncio.TaskGroup` was rejected (the status
+  would read "ExceptionGroup"), as was waiting for every sibling (up to the
+  1800 s tool timeout).
+- **Limits the row cannot hold are refused (422)** by the routes and, for
+  any other caller, by the runtime: a NaN or infinite `spend_limit_usd`
+  (it made the session list unreadable for everyone) and a `token_budget`
+  past 2^63-1.
+
+**Bridge and HTTP**
+- **Refusals that quote the request are always writable (cont1).** Two
+  app-wide handlers send FastAPI's own 422 and HTTPException answers, and
+  only when those cannot be rendered send the same JSON in ASCII (an
+  `input` or `ctx` holding NaN or Infinity is dropped). A differential test
+  pins that every answer that worked before is byte for byte unchanged.
+  Dropping `input` from every 422 was rejected: it changes bodies clients
+  read today.
+- **Event cursors are clamped, not refused;** a `Last-Event-ID` that is not
+  a plain ASCII number is ignored.
+- **The MCP bridge refuses a NaN or infinite argument** before sending
+  (JSON-RPC accepts `1e400`) and still writes the audit row, with the value
+  as its repr.
+- **conf18: the text changed, not the gating.** The guide and the system
+  prompt now say when a Docker build or test can be undone. Gating them
+  when there are no checkpoints is an owner decision.
+
+**Found and not fixed (round 4):**
+- Docker build/test in a folder with no checkpoints runs unasked and
+  cannot be undone (owner decision 1 keeps it free; raising it is
+  recommended).
+- jq programs that never end or allocate without limit stay read-only; on
+  the host nothing caps their memory (an rlimit in the executor, or taking
+  jq off the list, is an owner decision).
+- `which NAME` and `type -t`/`type -P` show whether an executable exists
+  outside the root (names only; DESIGN 9 calls their operands names). A
+  plain `type` is not read-only since round 16: it prints function bodies. `echo ~user`
+  shows a home directory from the user database.
+- Not run, from source only: the bash 5 oversized-number reading, jq 1.6's
+  `$ ENV`, GNU tail's `+f` (none is on this Mac); the classifier is stricter
+  for all three either way.
+- Other snapshot or golden-file conventions (`cargo ... --bless`,
+  project-defined flags, config files).
+- New `.git` in Docker (round 3's owner decision) now also covers renaming
+  a submodule's parent folder and recreating its gitfile; whether Linux
+  allows that rename under a file mount was not verified.
+- A box without procps `pgrep -s` and without python3 reports every stop as
+  unconfirmed (truthful, noisy).
+- Legacy rows only: `_result_positions` and `_incoherent_spans` match ids
+  raw, so in a session the round-3 build wedged one call shows "no result
+  recorded" in a fallback digest.
+- A spill thread cannot be cancelled (since round 3).
+- An HTTPException whose `detail` dict holds NaN would still answer 500; no
+  route does this.
+- `_git_listing` falls back to a plain walk past 128 MB of `ls-files`
+  output (predates this round); Python `re` versus rg syntax and the
+  round-2 ReDoS are unchanged.
+- `/templates/{name}/render` answered 200 for a surrogate parameter (seen
+  while probing, not a harness route, not investigated).
+
+### Review round 5: what changed and why
+
+Round 5 (63 agents) confirmed 23 findings and 4 contested ones, refuted 1.
+No finding was a blocker for both skeptics; about seven were major. Most
+were new instances of a class an earlier round had fixed once, so this
+round's rule was: name the class, close it at one chokepoint, prove it
+with a sweep or a property test, and prefer a stricter answer (ask,
+refuse) over a cleverer parser. The fixers were cut off three times by
+usage limits and a network failure; each continuation reviewed its
+predecessor's partial edits before keeping them.
+
+**Workspace, shell jail and executors**
+- **One test for "in a git directory".** `PathFacts.inside_git_dir()`
+  (the shared name-or-shape rule along the real path, plus the `.git`
+  name on the path as asked) is the only test; every comparison against
+  the session's pinned git dirs in a jail check was deleted, and
+  `tools/shell.py` holds no rule of its own (`judge_operands`). Keeping
+  the pinned-dir checks beside it was rejected: each round added a check
+  with its own notion, and the next review found the caller still using
+  the old one.
+- **An operand with two readings asks.** A `..` directly after a
+  symlinked folder is not judged (bash's cd reads by text, the kernel by
+  links; the real mix matched neither check and read outside the root).
+  `lexical_escape` is gone.
+- **Recursive content readers ask above any git directory:** a bounded
+  breadth-first walk (20,000 folders, 2 s; a bound hit counts as "holds
+  one"), run inside the resolver round trip on a box. Recursive listers
+  (`find .`, `ls -aR`, `tree -a`, `du -a`) stay read-only: making them
+  ask would gut the read-only list in every git repository, and names
+  inside `.git` are not contents. The guide says exactly that.
+- **In Docker an operand with a glob or expansion character asks,** as on
+  the host. A glob cannot be judged without expanding it, and the
+  name-only guess missed git directories under other names. This adds
+  friction in Docker (`cat src/*.py` asks while `shell_mutating` is
+  gated), so it is listed for the owner below.
+- **A root that is, or lies inside, a git directory is refused,** on both
+  sides: everything in it is git's data.
+- **The pin: one value per git call, one reader, checked at discovery.**
+  A path may hold any character but NUL, so several answers in one output
+  cannot be split (`splitlines()` also splits on U+2028 and friends).
+  Gitfile and commondir are read exactly as git's setup.c reads them. A
+  pin Manifold's own check cannot follow at the start means "git tools
+  off, with that reason", never "something changed".
+- **Nothing runs on a box without its nonce, and a stop that comes too
+  early leaves a cancel file.** A cancelled exec request left the wrapper
+  waiting until the link closed, and then it ran.
+- **Restart recovery kills only on a start-time match** (DESIGN 20.11); a
+  gone or unreadable leader gives `leader_gone` and nothing is signalled.
+  Cost: a real leftover whose shell has exited is left running and said so.
+- **A command that had already ended keeps its exit code** (`kill -0`
+  before the TERM); its result's `ok` follows that code, and a GPU-box
+  command known never to have started is `ok: false`, not unknown.
+- **The listing separator is an empty record; names holding a line break
+  are not given to rg or grep.** `--manifold-deleted--` and a newline are
+  both legal in a path.
+
+**Runtime**
+- **One rule for values storage, strict JSON or UTF-8 cannot hold.**
+  `ce.storable_value` (iterative, never raises) is applied where a display
+  value comes in and again at every exit (events, the view, the session
+  list, the gate, `build_messages`). NaN and infinities become the text
+  `nan` / `inf`; nesting past 100 levels becomes a marker. Dropping the
+  key was rejected for previews (a card would silently lose a field), null
+  or 0 because they are stand-ins.
+- **Arguments and schemas are kept exactly or refused.** Tool arguments
+  holding NaN, an infinity, `1e999`, an integer over 308 digits or nesting
+  past 64 levels are invalid arguments and the call does not run; an MCP
+  tool with such a schema is skipped with a reason. Altering the value was
+  rejected: it changes what the tool is asked to do.
+- **Counts are 0 to 2^63-1 or not reported** (round 6: a prompt count must be 1 or more; 0 is "not reported") (`gateway_middleware._count`,
+  `ce.reported_count`); an unusable count is estimated and flagged.
+- **Listed file names use git's quoting** (`display_name`); other text
+  cannot be made exact, so an approval card says in `preview_notes` when
+  what it shows was changed for display. Escaping backslashes only in
+  strings with a surrogate was rejected: it is not injective.
+- **A call with no `tool_started` event did not run;** an MCP call that
+  cannot be written is refused before dispatch, and before anyone is asked
+  to approve it.
+
+**HTTP (the whole app, not only /harness)**
+- **What a request may carry is decided in four places, not per route.**
+  Every body derives from `RequestModel` (no NaN or Infinity, integer
+  fields fit 64 bits, no lone surrogate anywhere); a JSON body no model
+  checks is read through `FiniteJSONRequest`; URL numbers use
+  `FiniteFloat` / `DbInt`; every JSON answer is written by
+  `SafeJSONResponse` (`app/safe_json.py`, shared with the /v1 gateway so a
+  model server's NaN leaves out one value, not the whole answer). The
+  guards refuse the same numbers themselves, because Autopilot, the
+  harness tools and autowake call them without HTTP. Field-by-field
+  bounds (round 4) were rejected: they missed five routes. Structural
+  tests fail on a route, body model or URL number outside the rule, and a
+  sweep of every route (8,307 requests) ends with no 500 and nothing
+  stored on a refusal.
+- **Free-form JSON keeps any integer;** only an integer field is bound to
+  64 bits (a tool schema may say `"maximum": 18446744073709551615`).
+- **Stored values an older build wrote are readable, never repaired
+  silently.** A principal row with an infinite ceiling is listed without
+  the field and its launches are refused with a sentence; a migration to
+  NULL was rejected because NULL means "no ceiling".
+- **An unusable spend limit refuses launches;** it is not "no limit".
+  `validate_max_lifetime` / `validate_max_active` / the idle timeout refuse
+  a non-finite number (a NaN ceiling was no ceiling), and
+  `validate_max_active` now runs before the guards.
+- **policy.yaml refuses a non-finite `max_hourly_rate_usd`,** and the .env
+  writer refuses a value holding a line break or a NUL (four settings
+  routes could write a second setting that way).
+
+**Classifier (`risk.py`)**
+- **Each tool says how it reads short options.** `_Spec.short_options` on
+  every READ_ONLY row: `getopt`, `no_equals` (rg), `separate` (tree, jq: a
+  valued letter only last in its cluster, value as the next word), `single`
+  (nvidia-smi: one option per word, long values only attached). A
+  tree-only special case was rejected (the next tool with its own parser
+  would be missed), and so was refusing clusters everywhere (`ls -la`).
+  Why: tree reads the letters after `-I` as more options, so
+  `tree -Io x f` wrote f unasked. A test runs the real tools on commands
+  generated from the table.
+- **bash's printf is a language: no `%n`.** Any conversion ending in `n`
+  is refused; the pattern reads more than bash does, never less. Taking
+  printf off the list was rejected (too common), and so was an exact
+  parser (bash versions differ on `%(..)T`). Why:
+  `printf '%s%n' a PATH; cat f` ran `./1/cat`.
+- **A final backslash is never read-only,** by a raw-text gate rule; the
+  scanner also drops it. Scanner-only was rejected: the gate must not
+  depend on the scanner.
+- **`<&-` and `>&-` end at the dash.** The scanner splits there as bash's
+  lexer does, and glued text is a problem. Judging only the raw target was
+  rejected: the command would ask, but the scanner's words would still
+  differ from bash's argv (`>&-rm -rf x` hid the `rm`). A generated parity
+  test against real bash guards the class.
+- **An unquoted `~` is allowed only in a path operand.** Refusing it only
+  in jq's filter was rejected (printf's format is code too, and a table of
+  "code words" is what the next review finds a gap in). Modelling bash's
+  exact tilde rule was rejected (version-dependent). The jail already
+  refuses every `~` in a path. Effect: `echo ~`, `echo ~root` and
+  `which ~/x` now ask.
+- **Build/test flags are looked for where the tool finds them.**
+  `--inline-snapshot VALUE` as the next word; `--check` only as the first
+  word (or first after cargo fmt's `--`); `--basetemp` and `addopts`
+  anywhere in a word under every prefix; a glob that can expand to an
+  option is not build_test. Tracking which options take values per tool
+  was rejected: "first word" needs no table. Still best effort for config
+  files.
+- **`find . ')'` is refused:** macOS find reads it as a start path.
+- **Stricter for ordinary commands, on purpose:** `tree -L2`, `echo ~`,
+  `black . --check`, and in Docker `eslint *.js` / `mypy *.py` now ask.
+
+**Found and not fixed (round 5):**
+- **Memory by a number** (same class as round 4's jq item): macOS
+  `tail -n 99999999999` on a pipe, `cut -c 99999999999`,
+  `grep -C 999999999` and `printf '%500000000d'` allocate by the number
+  (probed: 600 to 900 MB in 2 to 3 seconds). Only the shell timeout bounds
+  them. Needs the owner's decision: a memory limit in the host executor, a
+  cap on numbers, or both.
+- **Recursive listers** (`find`, `ls -R`, `tree`, `du -a`) print the names
+  inside git directories without asking. Kept: the guide says so; contents
+  are never read.
+- **In Docker,** a build or test in a folder without checkpoints runs
+  unasked and cannot be undone; a glob operand now asks (`cat src/*.py`),
+  which is friction the workspace fix added. Both are the owner's call.
+- **Config-carried modes stay best effort:** a `pytest.ini` with
+  `addopts = --basetemp=src`, `[tool.inline-snapshot] default-flags`,
+  `cargo ... --bless`.
+- `which ../x` / `type -P /path` still show whether an executable exists
+  outside the root (names only).
+- A GPU box whose login environment sets `POSIXLY_CORRECT` stops GNU grep
+  permuting, so a late option word would be an unjailed file name (same
+  family as `dotglob` / `CDPATH`, round 4).
+- The output of a box command that had already ended when a stop arrived
+  is not kept in the result; a stop that finds no pidfile is reported as
+  unconfirmed and can leave one empty `<handle>.pid.cancel` file.
+- A hard link to a git config placed elsewhere in the root, a `.git`
+  gitfile's one line read by `grep -r`, and a symlink swapped between the
+  check and the run are not covered.
+- A git directory path that is not UTF-8 on a GPU box never matches its
+  pin, so its git calls are refused (fails closed).
+- `glob_segments` strips the pattern, so a glob cannot name a file with
+  leading or trailing whitespace; legacy tool-call ids are matched raw; a
+  spill thread cannot be cancelled.
+- **HTTP:** config load accepts `.inf` / `.nan` for
+  `max_hourly_spend_usd` (the guard then refuses every launch; refusing to
+  boot is the owner's call). `1e400` in a gateway or alias body answers
+  "not valid JSON" (a loose message). `POST /templates/{name}/render` with
+  a lone surrogate answers 200, nothing stored. The WebSocket routes are
+  outside the route sweep. A non-ASCII S3 key or GCP value is saved; real
+  mode was not tested.
+- **Not Phase 119, found on main:** `GET /instances/{id}/sidecar/diagnose`
+  answers 500. `orchestrator.diagnose_sidecar` imports a function
+  `app/diagnostics.py` no longer defines (lost in commit 8875467).
+- **Decided from source or docs, not run here:** GNU coreutils / grep /
+  find option parsing, tree 1.x, jq 1.5 and 1.6 clusters, rg before 14,
+  nvidia-smi, bash 5.
+
+### Review round 6: what changed and why
+
+Round 6 confirmed 13 findings (2 major) and 2 contested ones; the classifier
+lens found none. Four of them were regressions made by round-5 fixes.
+
+**Workspace, shell jail and stops**
+- **In Docker, an outside path that can lead back into the workspace
+  asks.** `judge_operands` splits "outside" into `OPERAND_OUTSIDE` (the
+  container's own file, free in Docker) and
+  `OPERAND_OUTSIDE_MAY_LEAD_BACK`: text that stays in the root but leaves
+  through a symlink, anything under `/proc` or `/dev`, and a recursive
+  start that holds the root (`grep -r x ..`, `rg x /`). The root is
+  mounted at its own path, so the host's verdict is wrong exactly for
+  these. Making every outside path ask in Docker was rejected
+  (`cat /etc/os-release` and `grep -r x /usr/lib/...` would ask); a
+  `/proc`-only rule misses an in-root symlink to `/proc/self/cwd`. Host and
+  GPU box are unchanged. The Docker branch now fails safe: only a plain
+  `OPERAND_OUTSIDE` is free there, and an unknown verdict asks.
+- **Every host interrupt goes through one stop that also watches the
+  output.** `_stop_for_interrupt` is the only writer of `stop_confirmed`
+  and `escaped`; `_note_ended_by_itself` keeps the exit code wherever
+  nothing of ours had signalled the command yet. Two writers and
+  per-phase handlers each left one moment where the text claimed what was
+  not seen (an interrupt in the 2 s output settle claimed a detached
+  process was stopped; a command that had exited 0 was "stopped, may have
+  partly run"). Cost: an interrupt in the settle may wait up to 2 s more.
+- **A GPU-box session that refuses to start leaves a mark.** The wrapper
+  writes `<pidfile>.refused` before `exit 125`, and the end line then says
+  `cancelled`. Inferring "never started" from exit code 125 was rejected:
+  a command (or GNU timeout) can exit 125 itself.
+- **The card reason keeps DESIGN 20.3's words and adds the cause:**
+  "reads outside the workspace: .git/config (a git directory)", "(a glob
+  or expansion: cannot tell what it reads)", "(`..` after a symlink: cannot
+  tell what it reads)". `OPERAND_TWO_READINGS` is split from
+  `OPERAND_UNCLEAR` so the cause can be named.
+- **The root refusal advises by case:** a git directory itself, open a
+  work tree; a folder inside one, use a work tree kept outside it.
+- **Workspace messages name a file in display form** (`"a\nb" does not
+  exist`), as the tools' own text does.
+
+**Runtime and context**
+- **Colliding display keys get one numbered suffix,**
+  `<shown> (another key is shown the same: N)`, built from the shown key so
+  every candidate is unique to one (key, N) pair: linear. Round 5's
+  growing suffix was cubic in time (131 KB of arguments stalled the
+  backend). Refusing such arguments was rejected: it covers only
+  arguments, and `storable_value` must never raise.
+- **A prompt count of 0 is "not reported".** Every request carries the
+  system prompt, so 0 can only mean the server did not count; believing it
+  turned off the token budget and compaction. A computed floor was
+  rejected (not provable for every tokenizer); a completion count of 0 is
+  still believed (an empty reply).
+- **The compaction list is read back as real names:** `_listed_name`
+  inverts `display_name` and accepts the result only if `display_name`
+  reproduces the line, so the list is idempotent across compactions.
+- **"More than 308 digits" is the integer rule,** checked on the text
+  before Python converts it, so its own 4,300-digit limit never decides
+  the reason. Integers from 1e308 to 1.8e308 are now refused too (stricter,
+  harmless).
+
+**File tools**
+- **No pure-Python work that grows with file size on the event loop.**
+  edit_file's plan, the closest-lines hint and every diff run in a worker
+  thread; the hint has a 0.5 s budget and says when it gave up; at most 100
+  replacement line numbers are reported; above 20,000 lines the diff is
+  built in one linear pass (exact, not always minimal). A thread alone was
+  rejected (a pathological difflib run holds a shared worker for minutes);
+  a budget alone cannot stop difflib part way.
+- **File names in file-tool text use `display_name`; `data` keeps the real
+  name,** because `data` feeds checks that compare real names.
+- **A write through a name in other letter case is refused with true
+  advice** (round 7 corrected the advice: use the spelling the checkpoint
+  holds, not the disk's), not mapped to the existing entry:
+  finding the disk's spelling needs a listing the GPU-box adapter does not
+  have, and `core.ignorecase` is wrong for a repository copied to a
+  case-sensitive disk. The general refusal no longer promises a card: a
+  retry is judged again and asks only if a rollback still could not undo
+  it.
+
+**Settings**
+- **One rule for what a .env value may hold** (`config.env_line_problem`):
+  no control character and no U+2028 / U+2029, a superset of what
+  `str.splitlines()` and dotenv read as a line end. The writer and the
+  settings routes both use it. Round 5's `str.isprintable()` refused real
+  credentials paths holding a no-break space, a joiner or a new emoji,
+  while the writer itself still let a form feed or U+2028 split a line.
+
+**Found and not fixed (round 6):**
+- A command that deliberately writes its own `<pidfile>.refused` and exits
+  125 is reported, if interrupted, as never started (only a hostile
+  command can; any marker is writable by the same user).
+- A stop that finds no pidfile, and the buffered remote path, still say
+  "unknown" or "stopped, may have partly run" for a command the cancel
+  file kept from starting (truthful hedges).
+- (Closed in round 7: the Docker lead-back rule was removed; an outside
+  path asks in Docker too.)
+- A server that reports `prompt_tokens: 1` on a config-default window makes
+  the truncation rule store window 1, and the session pauses with
+  `context_exhausted` (fails closed, visible).
+- /v1 code, left alone: `LeakedToolCallFilter.feed` re-scans its held
+  buffer per chunk (quadratic over a stream, no single long stall);
+  `feed_sse` skips a stream chunk holding an integer over 4,300 digits.
+- No size bound on a server's raw usage object or on one call's argument
+  text (both linear now; a cap is an owner decision).
+- A case-variant write wastes one step and one empty checkpoint before it
+  is refused; Unicode normalization (NFC vs NFD) of names on macOS is not
+  handled and would be refused like a case variant.
+- Carried over: legacy tool-call ids are matched raw; a spill thread cannot
+  be cancelled; an MCP call whose arguments hold a lone surrogate still
+  asks for approval before it is refused.
+
+### Review round 7: what changed and why
+
+Round 7 confirmed 11 findings (3 major) and 1 contested one. Two of the
+majors were new spellings past round 6's Docker "lead-back" rule, so that
+rule was removed rather than patched.
+
+**Workspace and shell jail**
+- **In Docker an outside operand asks, as on the host.** The "outside but
+  may lead back" verdict and its text rule are deleted; any operand this
+  machine resolves outside the root asks in every sandbox. In Docker the
+  card adds "(as this machine resolves it; the container may resolve it
+  differently)". Patching the rule for each new spelling (`..` after a
+  /proc magic link, `..` after an image symlink such as `/var/run`) was
+  rejected: only the container knows where its path leads, and "asks" is
+  the one answer that needs no list of spellings. Cost: reading the
+  container's own files (`cat /etc/os-release`, `ls ..`) asks in Docker.
+- **A /proc or /dev operand is "cannot tell" everywhere**
+  (`OPERAND_PROC_OR_DEV`): those names belong to whichever process opens
+  them, and Manifold's resolver is never that process.
+- **The git-dir walk keeps "found", "gave up" and "cannot walk" apart:**
+  `holds_git_dir` is True / False / None, and a box without python3 gives
+  `WALK_UNAVAILABLE`. All three ask (gating unchanged); only "found" says
+  "reads a git directory", the others say "may read ... (could not check
+  every folder ...)" or "(cannot check on this instance)".
+- **Every message that names a path from the model or from disk uses
+  `display_name`** (workspace, shell, checkpoint and git-tool messages);
+  `^...$` checks use `fullmatch`, so a trailing newline is refused.
+
+**Runtime**
+- **Argument reasons follow validity first.** The parse hooks record NaN,
+  infinities and long integers and the reason is raised only after
+  `json.loads` has read the whole text, so text that is not JSON is "not
+  valid JSON" whatever it holds; valid JSON that is not one object is
+  named as such; text too deep to read says its validity is not known.
+- **A completion count of 0 is believed only for an empty reply** (no
+  content, reasoning or tool calls); the summarizer's 0 is never believed.
+  Round 6's premise is now checked instead of assumed.
+
+**File tools**
+- **An edit's output is capped like its input.** edit_file works out the
+  result's UTF-8 size from the match count before building anything and
+  refuses over 4 MB (EDIT_MAX_BYTES), so it never writes a file it could
+  not edit again. Building first and checking after was the bug: one
+  `str.replace` holds the GIL however it is threaded.
+- **A card shows every change it asks a human to approve.** Above 20,000
+  lines, edit_file's diff is one small change per replacement site, built
+  from where each matched; the card carries `replacements`. write_file
+  keeps the single first-to-last change and says so in a `note` before
+  the diff whenever a smaller diff could exist; a cut card or result says
+  how many changed lines were cut off. Patience-style anchoring was
+  rejected as a new algorithm the next review would have to verify.
+- **A case-only spelling refusal names what works:** the spelling the step
+  checkpoint holds (when git says the disk ignores case), otherwise the
+  name exactly as `glob_files` lists it. Size caps in the same class: a
+  result's diff is capped at 64 KB, and a host shell card lists at most
+  200 changed files plus a count.
+
+**Settings**
+- **A .env value must read back exactly.** `config.env_value_problem`
+  reads `KEY=value` back with dotenv's own parser (interpolation on, as at
+  start) and refuses the value unless it comes back identical; the writer
+  and the settings routes both use it. Round 6's one-line rule let
+  `GCP #2/creds.json` be saved and read back as `GCP`, and `${...}`
+  expanded. A list of dotenv's special cases was rejected (the next one
+  would be missed); writing every value in dotenv's quoted form was
+  rejected as the larger change (every saved value changes form, and every
+  reader of the file must agree on the escaping); the read-back check
+  needs nothing elsewhere.
+
+**Found and not fixed (round 7):**
+- An MCP integer of more than 4,300 digits is dropped by the MCP library's
+  own JSON reader before Manifold sees it: the server shows as not
+  connecting, or the call as a timeout with an unknown outcome (the guide
+  says so).
+- An in-workspace symlink whose target goes through `/proc/self/cwd` is
+  resolved in the resolver's own process. (Recorded as "Linux host only";
+  that scope was wrong. On a GPU box the resolver runs in `/`, and a target
+  that spells the root's own path after `/proc/self/cwd` resolved to an
+  ordinary in-root file; the default root is the fixed
+  `/workspace/ephemeral`. Fixed in round 26: a path that follows a symlink
+  and passes through `/proc` or `/dev` is unresolved everywhere.)
+- stderr text in error messages (rg/grep/listing failures) is program
+  output and is not escaped.
+- A small but nonzero completion count for a large reply is still
+  believed (no floor can be proven).
+- Diffing a pathological 4 MB file of about 2M lines peaks near 0.9 GB of
+  memory (bounded by the 4 MB caps; the event loop never stalls over
+  0.12 s). A line-count cap would remove it but leave the card with no
+  diff; that is the owner's call.
+- `core.ignorecase` is git's judgement from when the repository was made;
+  a repository moved to another kind of disk can make the case advice
+  wrong (nothing is written without asking).
+
+### Review round 8: what changed and why
+
+Round 8 confirmed 10 findings, every one rated minor by both skeptics; the
+file-tool lens found nothing new.
+
+**Workspace and shell**
+- **After the login profile, put back what the jail judged against.** On a
+  GPU box and in Docker the model's command runs in `bash -lc`, so the
+  profile runs first and could `cd "$HOME"` or add an empty PATH entry
+  (`export PATH="$X:$PATH"` with X unset), which made a free read run a
+  workspace program or read outside the root. A line before the script now
+  keeps only the absolute entries of PATH and LD_LIBRARY_PATH and runs
+  `builtin cd -- <judged folder>`, refusing with exit 125 and a stderr line
+  if it cannot. Dropping the login shell was rejected (it loses the box's
+  conda and CUDA PATH); re-judging after the profile is impossible (the
+  jail cannot see the profile). `builtin` keeps a profile's own `cd`
+  function from running in the workspace.
+- **One walk budget per command.** Every recursive operand of one command
+  shares 20,000 folders and 2 seconds, each distinct folder is walked once,
+  and operands reached after the budget ran out ask with "could not check
+  every folder". A per-operand budget multiplied the documented bound (160
+  spellings of one folder took 73 s on the host). A timed-out box resolver
+  names the timeout.
+- **Checkpoint names are displayed once**, where they are stored
+  (`runtime._listed_names`); round 7 quoted them a second time.
+
+**Runtime**
+- **Fallback blocks are parsed exactly as written,** and what may follow a
+  call is judged with the gateway's own whitespace (`ce.JSON_WHITESPACE`,
+  pinned equal to the gateway's by a test). `str.strip()` treated a
+  no-break space or form feed as whitespace and made non-JSON text look
+  like JSON.
+
+**File tools**
+- **A large write_file diff shows its old and new lines in pairs,** so a cut
+  card still shows the new text from the start of the change (round 7 put
+  all removed lines first, and a large card showed no added line).
+  Positional matching per pair was rejected as a new rule to verify.
+- **A cut counts removed and added lines apart:** "K of the diff's M
+  changed lines are cut off (R removed, A added)".
+
+**Settings**
+- **Key routes:** the Lambda key is stripped like the Shadeform key; both
+  key routes apply the .env read-back rule before validating (a 422, not a
+  500 after the call); and neither returns the validation error's own text
+  (an HTTP library's error can quote the Authorization header, which holds
+  the key), only its class name.
+- **A GCP credentials path is saved as the absolute path that was
+  checked** (`~` expanded, resolved): the SDK expands neither.
+- **.env is read and written as UTF-8 by name** (on Windows the locale is
+  cp1252 and every reader expects UTF-8) **and replaced in one step**
+  (temporary file, fsync, `os.replace`, old permissions kept), so a failed
+  write never empties it.
+
+**Docs:** the MCP schema depth rule has an upper bound too (about 195
+levels; deeper, the MCP library drops the message, like an integer of more
+than 4,300 digits).
+
+**Found and not fixed (round 8):**
+- An absolute PATH entry inside the workspace (a profile that activates a
+  venv kept in the root) lets a model-written program with a tool's name
+  run in its place. Dropping in-root PATH entries breaks the user's venv
+  tools; resolving every program in the classifier is new machinery. Owner
+  decision.
+- Profile-set loader variables other than LD_LIBRARY_PATH (LD_PRELOAD) and
+  profile functions named like tools are the profile owner's own choices
+  and are left alone; only `cd` uses `builtin`.
+- At 20,000 lines or fewer a change whose removed lines exceed the card's
+  8 KB still shows no added line (the diff stays difflib's); the cut names
+  the hidden added lines. The same holds inside one huge edit_file
+  replacement above the threshold.
+- The worst-case write_file diff (4 MB, every line changed) peaks near
+  540 MB of memory in a worker thread, bounded by the 4 MB caps.
+- The gateway's leaked-call filter keeps only the first 256 characters of
+  a line, so a line starting with 256 or more spaces and then prose can
+  have an inline call recovered (gateway code, /v1 behaviour; the harness
+  gives no wrong reason).
+
+### Review round 9: what changed and why
+
+Round 9 confirmed 7 findings and 2 contested ones, all minor; the walk
+lens found nothing. Most were small gaps in round-8 fixes.
+
+**Workspace and shell**
+- **LD_LIBRARY_PATH is cut on both loader separators.** glibc's ld.so
+  splits it on `:` and `;`, and an empty piece means the current folder
+  (the workspace root after the `cd`). The sanitizer now splits with
+  `IFS=':;'`, keeps the absolute pieces and joins them with `:`; PATH is
+  still split on `:` only, as bash and execvp read it. Dropping any entry
+  holding `;` was rejected: it throws away a real CUDA folder.
+- **The walk-budget card names the command's budget:** "this command's
+  check stops after 20,000 folders or 2 seconds in all". Since round 8 the
+  budget belongs to the command, so a per-folder "more than 20,000" was
+  false for a small folder named after a big one. A "not reached" marker
+  through three resolvers was rejected as new machinery.
+
+**Runtime (fallback tool calls)**
+- **The repair reason reads blocks where the gateway reads them:** from
+  `<tool_call>` to the next `</tool_call>`, whatever the fences say. A
+  fenced block left open that runs past its code block over a real call is
+  named as such; other fenced blocks are examples. The boundaries were
+  checked against the real filter (0 mismatches in 200,000 streams).
+  Changing the gateway's filter was rejected (it is /v1 behaviour).
+- **Never silence when a tag is outside a fence.**
+  `unrecovered_call_reason` is the runtime's one entry point; it returns
+  None only when no `<tool_call>` stands outside a fenced block, and
+  otherwise falls back to "no call could be taken from the reply; write
+  each call ...". Round 9 showed the specific walk does not always find a
+  cause.
+- **finish_reason "length" is explained, not assumed:** "cut off" only for
+  a block that never closes or when every block was good and the
+  middleware dropped them; a fenced example needs no repair and a wrong
+  block keeps its own reason.
+- **Two calls on one line are accepted,** as the gateway accepts them (a
+  block's line is measured from the end of the block before it), so a
+  repair is not spent telling the model to move an accepted block.
+
+**File tools**
+- **A paired diff puts a line without its newline last,** old then new, as
+  git and difflib do, so BSD `patch` (macOS) applies it as well as
+  `git apply`; every other line pairs as in round 8. Going back to all
+  removed lines first was rejected (a cut card would show no new text).
+
+**Settings (the round-8 .env writer)**
+- **The temporary file has the final permissions from its first byte**
+  (the old file's mode, 0600 for a new file, via `os.open(..., mode)` and
+  `fchmod`): created with the umask's 0644 and narrowed afterwards, it
+  was readable by other users for a moment.
+- **A symlinked .env keeps its link:** the file it points to is replaced.
+- **A folder Manifold cannot create files in** (a read-only folder holding
+  a writable .env) falls back to writing in place, as before round 8,
+  instead of a 500.
+- **A GCP credentials path keeps its symlinks** (absolute, `~` expanded,
+  not resolved): a key rotated by repointing its link keeps working, and a
+  symlink loop is "not found" (a 422) instead of `resolve()` raising.
+
+**Found and not fixed (round 9):**
+- When a GPU box account's login shell is zsh, the outer wrapper's PATH and
+  LD_LIBRARY_PATH lines (`remote_env_exports`, the stop prelude) do
+  nothing: zsh does not word-split an unquoted `$PATH`. The model's command
+  is not affected (it always runs in `bash -lc`); Manifold's own git
+  plumbing inherits the outer values. Lambda, GCP and Shadeform Ubuntu
+  images use bash. Fixing it changes the wrapper (refuse unless
+  `$BASH_VERSION`, or an explicit `bash -c`); owner decision.
+- The harness's fence scan counts the text of held calls and the gateway's
+  does not, so an unbalanced fence inside a call body can make a later
+  block look fenced to the harness only; the reason is then the true but
+  less specific "text after the call".
+- Under "length", when every block was a complete good call, the model is
+  told "cut off before the tool call was complete" although only the reply
+  was cut (unchanged).
+- `_unfenced_tool_call_blocks` has no app callers left; two round-6 tests
+  still pin it.
+
+### Review round 10: what changed and why
+
+Round 10 confirmed 7 findings (one rated major by one skeptic) and one
+contested; the shell lens found nothing for the second round running.
+
+**Tool calls (both modes)**
+- **A reply that tried to call a tool is told, in both modes.** The repair
+  rule of DESIGN 20.9 (no call recovered and a `<tool_call>` outside a
+  fence, or a dropped call: tell the model why and ask again, at most twice
+  in a row) now applies in native mode too, with a message that does not
+  teach the text format (`native_repair_message`). A native reply cut at
+  its token limit inside its tool call ended the session "completed" with
+  the call never run and the model never told. Cost: a native answer that
+  mentions `<tool_call>` inline outside a code block can draw up to two
+  extra requests.
+- **A reply cut inside its last call runs none of its calls.** Each
+  surviving call is answered "not run" with the reason
+  (`meta.synthetic = "reply_cut_off"`), so nothing from an unfinished
+  reply touches the workspace. Running the survivors and adding a note
+  after them was rejected (it can leave half of a pair of edits applied).
+- **The repair reason uses the gateway's view of fences and line starts**
+  (`_gateway_blocks`, a copy of `LeakedToolCallFilter._track`/`_text`): a
+  call the gateway holds is not read for fences, and a block's line is the
+  gateway's line. Shown equal to the real filter in 200,000 streamed
+  replies (0 mismatches in block starts, fenced flags and verdicts).
+  `_unfenced_tool_call_blocks` (dead code) is deleted.
+- **Complete calls dropped at the token limit are not called "cut off":**
+  `TOKEN_LIMIT_REASON` says the reply reached its token limit, so its calls
+  were not run; "cut off before the tool call was complete" is kept for a
+  block that really never closed.
+
+**Runtime**
+- **The overflow retry goes through the loop.** A `context_length_exceeded`
+  answer forces a compaction and returns to the loop, which checks budget
+  and fit and attaches the status reminder before the one retry; the token
+  budget is checked again after any compaction (a summary is a model
+  call). Attaching the reminder inside the overflow branch was rejected as
+  a second copy of the pre-call sequence that would still skip the checks.
+- **"Sharing the workspace" includes nested roots** (widens DESIGN 20.12):
+  same kind and instance with one root at or inside the other
+  (`workspaces_overlap`; local roots by path plus device and inode via
+  `workspace.same_or_inside`). One helper decides rollback refusal, the
+  rollback claim, run deferral and who gets the note. A rollback of a
+  repository rewrote files under a waiting subfolder session's root and
+  never told it. Refusing overlapping roots at creation was rejected (it
+  blocks the subfolder workflow owner decision 3 allows).
+
+**File tools**
+- **A paired diff's note quotes new text a cut may hide.** No other diff
+  shape is valid for both git and BSD patch when the new last line has no
+  newline, so round 9's shape stays; when the change's first added line, or
+  a new last line without a newline, ends more than 4 KB or 100 lines into
+  the diff, the card's `note` and the result's `diff_note` quote its first
+  200 characters. The guide's diff-shape sentence is now per side (round
+  9's wording was false for difflib and edit_file diffs).
+
+**Settings**
+- **A GCP credentials path keeps ".." as written:** after a symlinked
+  folder ".." means the link target's parent, as open() reads it, and
+  `os.path.abspath` removed it as text and saved another file. A path that
+  cannot be checked (no permission, a name too long) is a 422, not a 500.
+
+**Found and not fixed (round 10):**
+- Native mode: a reply cut at its token limit that holds structured calls
+  and also a leaked `<tool_call>` text call loses the leaked call silently
+  while the structured ones are answered (no server found that produces
+  this mix).
+- A `<tool_call>` written on a fence-opening line is an example to the
+  harness and a not-on-its-own-line block to the gateway; neither takes a
+  call.
+- The repair message prefix "Your tool call could not be parsed: <reason>."
+  reads loosely before the token-limit and text-after reasons; DESIGN 11.3
+  and 20.9 fix that wording.
+- At 20,000 lines or fewer, and inside edit_file's per-replacement blocks,
+  a cut card can still show no added line (difflib's order; the cut names
+  the hidden added lines). A paired diff's old no-newline line is also held
+  to the end, after added lines.
+- `workspaces_overlap` stats local roots on the event loop (a few stats per
+  session, only on rollback paths).
+
+### Review round 11: what changed and why
+
+Round 11 confirmed 6 findings and 4 contested ones, all minor; the file
+lens found nothing. Most were gaps in round 10's native-mode repair work.
+
+**Tool calls**
+- **The limit a reply was cut at is the one the server received.**
+  `meta.max_tokens` and the model-facing limit use the gateway's
+  `plan.clamped_max_tokens` when it lowered the request;
+  `meta.requested_max_tokens` keeps the asked value, and only then.
+- **Native mode gets its own two repair texts:** cut at a token limit,
+  "cut off at a token limit (N), and none of the tool calls in it was run",
+  with the smaller-arguments advice; otherwise, "contains `<tool_call>`
+  text, no call was taken, nothing was run; call tools with your
+  tool-calling interface, or ignore this note". The fallback reason stays
+  in `meta.reason`. Every fallback reason teaches the format or one of its
+  rules, so filtering them per mode was rejected.
+- **Every fallback repair message says no call of that reply ran.** The
+  reason names only the first wrong block, and the gateway gives back
+  every held call with it, so a complete call before it was never run.
+- **The "not run" result speaks of this reply only;** the owner kept the
+  rule that a native reply cut after complete calls runs them, and the
+  guide now says exactly when calls are not run.
+- **An opening tag cut short by the token limit** (the reply ends in `<`,
+  `<tool_c`, ... where the gateway would have read a call start: the
+  gateway's own `_partial_tag_suffix`) gets the same answer as the reply
+  cut just after the tag, with the call number, but the reason hedges
+  ("just as it may have been starting a tool call (it ends in '<tool_c')"),
+  because the ending may also be other markup such as `<br>`. Differential:
+  0 mismatches against the real normalizer in about 740,000 replies cut at
+  every tag character.
+
+**Sharing**
+- **Persistent-filesystem roots share across instances** (owner decision
+  in the round): `remote_gpu` roots at or under `/lambda/nfs` overlap by
+  path whatever the instance; box-local roots stay per instance. Whether
+  both boxes mount the same filesystem is not checked (asking more is the
+  safe side), so the refusal and the note say the workspaces "may share
+  files".
+
+**Settings**
+- **Every copy of a key is rewritten** (and `export KEY=` lines are
+  recognised): dotenv keeps the last copy it reads, so rewriting only the
+  first left an older key in force.
+- **A settings validation error never repeats the request's values:** for
+  `/settings/` routes each 422 error keeps only `type`, `loc` and `msg`.
+  FastAPI's answer echoed the input, which on these routes is an API key.
+- **The GCP credentials path:** `~name` for an unknown user and a file the
+  backend cannot read are a 422 (expanduser raised a 500; an unreadable
+  file was saved and failed at the next start). **A blank project id** is
+  a 422 instead of overwriting a working one (the model's min_length
+  counted spaces).
+
+**Found and not fixed (round 11):**
+- A native reply cut at its token limit with complete structured calls
+  plus leaked `<tool_call>` text: the structured calls run and the text
+  calls are dropped without a note (the middleware does not count these
+  drops; fixing it needs a gateway counter). The guide says so.
+- The holder refusal "a rollback of this workspace is in progress
+  (session X)" does not name the holder's root or instance for nested and
+  cross-instance holders.
+- A native answer that mentions `<tool_call>` in prose can still draw up
+  to two extra requests ("ignore this note").
+- After more than 256 blank characters and then text on one line, the
+  gateway would read a cut tag as a call start and the harness reads it as
+  text (the gateway's line memory).
+
+### Review round 12: what changed and why
+
+Round 12 confirmed 8 findings (two rated major by one skeptic each) and 2
+contested; several were gaps in round-11 fixes.
+
+**Runtime**
+- **Every claim is released by a finally that starts at the claim.** The
+  git_rollback tool's claim was taken before the try whose finally
+  releases it, so a failed "tool started" event write left a claim no
+  rollback used: every later run on the workspace was deferred and every
+  rollback or resume refused until a restart. `_start_run` also registers
+  the run task before it publishes "running".
+- **An MCP call goes to the frozen tool by its own name.**
+  `call_namespaced`, which remapped through the server's listing at call
+  time, is deleted: a tool the server added later under the same sanitized
+  name could run in place of the approved one, unasked if it was missing
+  from auto_approve. After a restart or in a fork the own name is taken
+  from a fresh listing only when exactly one listed tool has the sanitized
+  name; otherwise the tool is refused with the reason until a later run
+  can match it.
+- **A request the server began answering is counted even when it fails**
+  (prompt estimate plus streamed output, `tokens_estimated` true), and a
+  retry checks the budget before it is sent. A refusal before any answer
+  is not counted (a 429 storm must not trip the budget).
+- **Native mode needs a complete tag for a repair** (owner decision in the
+  round): a native reply with no dropped call and no `<tool_call>` outside
+  a fence gets no repair; the cut-tag rule is fallback-only.
+- **The guide narrows meta.max_tokens to completed turns;** an interrupted
+  turn carries neither field.
+
+**GPU box**
+- **A command must prove it started after the login profile.** The wrapper
+  writes one byte to `<pidfile>.start` before the profile runs; the first
+  line after the profile empties it with a bare redirection (no program the
+  profile could replace). If the byte is still there, the end line says
+  `notrun-...` and the result is "did not run" with no exit code
+  (`verify_workspace` "NOT RUN"). A profile that ran `exec zsh` or `exit`
+  made the profile's status read as the command's: an approved `rm` showed
+  "exit 0" and a failing suite "PASSED". An interrupt before the mark is
+  cleared is truthfully "never started" (one older test now waits for the
+  mark).
+
+**Settings and secrets**
+- **The .env writer reads the file with dotenv's own parser**
+  (`dotenv.parser.parse_stream`), so it sees exactly the bindings a start
+  reads: every spelling of a key (`export<TAB>KEY=`, a quoted 'KEY') is
+  rewritten, lines are split only where dotenv splits them (not at a form
+  feed or U+2028, as `str.splitlines()` did, which could turn the tail of a
+  comment into a setting), a multi-line quoted value stays whole, and
+  everything else is kept byte for byte.
+- **The research-key vault's 422 never repeats the value** (the settings
+  rule now covers `/research-keys`), and the MCP `set_research_key` tool
+  keeps the refusal text out of its audit row. (No test pins the MCP audit
+  change.)
+
+**Found and not fixed (round 12):**
+- After a restart or in a fork, a frozen MCP tool the server renamed in
+  between is followed when exactly one listed tool has its sanitized name
+  (its card, audit and auto_approve check all name the tool that runs).
+  Storing the own names needs a `harness_sessions` column.
+- A failed run-start announcement still surfaces as a 500 to the caller of
+  send_message/create_session, though the run settles correctly.
+- A failed non-streaming summarizer request, and an empty 200 stream, are
+  not counted.
+- Docker: an image login profile that never hands control back is not
+  detected (the start mark is GPU-box only); and on a box, a `~/.bashrc`
+  that runs `exec` or `exit` under sshd's `$SHELL -c` means the wrapper
+  never runs ("no end line means unknown" across the streaming path is an
+  owner decision).
+
+### Review round 13: what changed and why
+
+Round 13 confirmed 5 findings and 3 contested, all minor; the runtime and
+GPU-box lenses found nothing.
+
+**MCP**
+- **A listing the server cut short resolves nothing.** `listing()` returns
+  an `McpListing` carrying list_all_tools' note as `cut`. After a restart
+  or in a fork, a frozen tool with at most one owner on a cut listing is
+  refused with the note (a namesake, or the frozen tool, may sit past the
+  cut); two owners stay "ambiguous", which a partial list already proves.
+  Without a restart, a call to a name missing from a cut listing says
+  "whether the server still offers it cannot be told", not "removed".
+- **The restart lookup is one pass** (one dict from sanitized name to own
+  names), not every frozen tool against every listed name.
+- **A listed tool that cannot be offered is still refused, with the true
+  reason** (the schema skip reason); a tool no longer listed says "no
+  longer lists". Resolving it with no vetted spec was rejected.
+
+**GPU box**
+- **A not-run shell result blames the login shell, not the command:** the
+  leftover and escaped notes say the processes were started by the login
+  shell before it reached the command.
+
+**Settings and secrets**
+- **The .env writer checks the whole file:** after composing the new text
+  it must read (dotenv, no `${}` expansion) exactly as before with only the
+  updated keys changed, or nothing is written. A value checked on its own
+  line could still close an unclosed quote earlier in the file and swallow
+  the API token. The settings routes turn the refusal into a 422 naming
+  the keys, never the values (`_save_env`); at first boot a refused token
+  save stops the start like any failure to persist the token.
+- **Blank lines and line endings around a rewritten key are kept** (the
+  file is read with `newline=""`, and a binding's leading blank lines and
+  CRLF ending are preserved).
+- **The research-key vault refuses NEL and U+2028/U+2029** (it reads its
+  file back with `str.splitlines()`, so the rest of a value became another
+  key an operator could plant).
+
+**Found and not fixed (round 13):**
+- A session's spend counts every launch whose purpose starts with
+  `harness:<sid>`, including one another principal made by hand with that
+  purpose. For the spend guard that can only make it trip sooner, but the
+  session's displayed spend fields ("instances launched by this session")
+  then include that launch too, which overstates what the session itself
+  launched. Matching on a launch id recorded by the session would need a
+  new column. (Wording corrected in round 14.)
+- A not-run, timed-out result does not say whether the login shell itself
+  stopped when that is unconfirmed (`data.stop_confirmed` carries it).
+- The round-12 "a tool renamed across a restart is followed" entry stands
+  (it needs the own names stored in a `harness_sessions` column).
+
+### Review round 14: what changed and why
+
+Round 14 confirmed 4 distinct findings and 3 contested, all minor; the
+MCP lens found nothing.
+
+**GPU box: marks the command could write prove nothing**
+- **A start mark still set means "not known", not "did not run"** (owner
+  decision in the round). The command runs as the same user and can write
+  into its own start mark, so the mark cannot prove it never ran.
+  `ExecResult.not_run` is renamed `start_unseen`; the sentence says whether
+  the command ran is not known; `ok`, `passed`, `started` and the audit
+  row's `ok`/`started` are null; `verify_workspace` says "NO VERDICT"; the
+  exit code is still withheld (it may be the profile's), so round 12's
+  protection stays. A start token on the wrapper's stderr was rejected as
+  new machinery.
+- **The `.refused` mark is treated the same way** (coordinator): it, too,
+  can be written by a command that ran, so an interrupt that finds it no
+  longer reports "never started"; the runtime's generic "may have partly
+  run" applies (corrected in round 15: `ok` false when the command was
+  still running at a confirmed stop, `ok` null when its process had
+  already exited with no exit code kept), and the 125 is never kept as an
+  exit code. Nothing on a GPU box sets `never_started` now.
+
+**Docker**
+- **Exit 127 is called a missing program only when the shell says so:**
+  the program is named from bash's "`<name>`: command not found" or dash's
+  "`<n>`: `<name>`: not found" line, the sentence goes in front of the
+  usual result, and the output is kept. A program can exit 127 itself, and
+  a wrapper hides the inner name; the first-word guess replaced the
+  evidence.
+
+**MCP**
+- **A cut listing's refusal says when the list is read again:** only when
+  Manifold reconnects to that server (an edit of its entry, the connection
+  ending, a restart). Re-listing on a live connection was rejected (new
+  concurrency on a session other calls share), and so was reopening the
+  connection (it would cut other sessions' calls).
+
+**Settings and secrets**
+- **A research-key rotation replaces every copy of the name** (a hand
+  edit can leave two, and `get()` reads the last).
+- **A .env with CR-only line endings can be saved again** (round 13's
+  newline-preserving read left a rewritten CR line unterminated, and the
+  whole-file check then refused every save).
+- **The vault's refusal says "line break"** for U+2028/U+2029/NEL.
+
+**Found and not fixed (round 14):**
+- A "not found" line ending in `\r\n` is not matched, so it is reported as
+  a plain exit 127 with its output (Docker's non-TTY output has no `\r`).
+- The round-13 items stand: the not-run timeout sentence does not say
+  whether the login shell itself stopped, and a tool renamed across a
+  restart is followed.
+
+### Review round 15: what changed and why
+
+Round 15 confirmed 6 findings and 2 contested, all minor, about one per
+lens.
+
+**Runtime**
+- **A model reply is read up to a bound** (decision in the round):
+  `reply_stream_limit(max_tokens) = max(1,000,000, 512 x max_tokens)`
+  characters of raw stream events, fixed before reading. Past it the stream
+  is closed, the text read is kept (`meta.reply_size_limit`), counted as an
+  estimate, no calls run, and the run fails with the reason; a summary over
+  its bound is a failed summary. A server that keeps to max_tokens never
+  reaches it. Continuing like a token-limit cut was rejected (a server that
+  ignored max_tokens would be asked again in a loop).
+- **A revoked creator stops its sessions** (decision in the round):
+  `approvals.principal_problem` reads the creator's row at run start, at
+  message and resume, before each model call, before and after each tool
+  call's approval, and inside each manifold op. A revoked key or a role
+  below operator pauses the run with `access_revoked`; control calls get
+  409. Fork and rollback act as the caller and are not refused; a fork
+  makes the admin the creator. A missing row is the owner or an open
+  backend (rows are never deleted).
+- **Interrupt `ok`:** false only when a confirmed stop found the command
+  still running (it did not finish); null when the stop found its process
+  already exited and no exit code was kept, with text saying what it did is
+  not known.
+- **Mock mode:** `MockModelClient` reports `prompt_tokens` as
+  `estimate_tokens(payload)`; its word count was always under half the
+  estimate, so every mock session tripped the F12 truncation check and
+  paused for good. No context window is invented.
+
+**GPU box and MCP**
+- **Shell options are turned off on the line after the login profile**
+  (`shopt -u cdable_vars autocd cdspell dotglob extglob failglob globstar
+  nocaseglob nocasematch nullglob expand_aliases`, `set +f +k +P +o posix`;
+  one `shopt` call skips unknown names on bash 3.2): a profile's
+  `cdable_vars` made `cd HOME && cat .ssh/id_rsa` read the box's home
+  folder unasked. Running the script in a fresh non-login bash was
+  rejected (it drops profile functions such as `conda`).
+- **An interrupt before the box answered the start request** says the
+  command did not run: it never got the one-time code it needs (the nonce
+  is not something the command can write).
+- **An MCP connection is pinged before it is trusted or reported.** With
+  stdio, a server process that exits does not end the session, so a dead
+  server showed `connected: true` with its old tool list and a cut listing
+  stayed cut after the server was fixed. Now an ended connection is closed
+  and reconnected (unless the view was asked not to start programs);
+  `connected` is null when a ping gets no answer in 5 seconds (the
+  connection is kept, so running calls are not cut).
+
+**Settings**
+- **The research-key vault reads its file as `utf-8-sig`,** so an editor's
+  byte-order mark is not glued to the first key's name.
+
+**Found and not fixed (round 15):**
+- The summarizer's response body, and a single stream event of any size,
+  are read whole by the model client before the reply bound applies; only
+  what is stored is bounded.
+- A remote command that finished between its own exit and the wrapper's
+  end-line write, then interrupted, reads as still running (`ok` false).
+- Retries inside one model turn after a route error do not re-check the
+  creator between attempts (the next loop step does).
+- The wrapper shell (`remote_env_exports`) gets no option reset: it runs in
+  the box user's login shell, which may be dash or zsh, where `shopt` does
+  not exist and an unknown `set` option is fatal.
+- A server that answers pings but whose list went stale while it stayed up
+  is not re-listed (the list is read once per connection).
+
+### Review round 16: what changed and why
+
+Round 16 confirmed 4 findings (one major) and 4 contested; three of the
+MCP items were gaps or regressions in round 15's connection ping.
+
+**MCP**
+- **A ping never ends a connection; only the transport's own end signals
+  do.** A connection has ended only when a write cannot be sent, the
+  connection's owner task ends, or the HTTP transport's session-ended
+  signal arrives (the SDK turns a 404 on a session request into a locally
+  made error, code 32600, "Session terminated"; matched for HTTP servers
+  only). Any other answer, an HTTP error status or a JSON-RPC error
+  included, is "answered" (round 19: except 502/503/504 answering a ping,
+  which a gateway sends when it could not reach the server: cannot tell). No answer in time, or a `-32000` error (the SDK
+  uses that code both for a closed stream and for servers' own errors, and
+  nothing public tells them apart), is "cannot tell" (`connected: null`)
+  and the connection is kept. A restarted HTTP server was shown connected
+  forever with every call failing; a 500 answering a ping cut every other
+  session's calls.
+- **A call refused with the session-ended signal is reconnected and sent
+  once more** (the MCP spec says the server did not process it), like
+  `_NotSent`. A `-32000` answer to a call no longer stops the connection.
+- **How:** an `httpx.AsyncClient` subclass in `default_connector` rewrites
+  only small posted pings: an error status becomes a JSON-RPC error answer,
+  a network error becomes 202 (no answer, so "cannot tell"). A `tools/call`
+  is never rewritten: an error status may come after the tool ran.
+
+**Shell, runtime**
+- **`type` is read-only only as `type -t NAME` or `type -P NAME`.** A plain
+  `type` prints the whole body of a shell function, and on a GPU box or in
+  Docker the login profile defines functions from files outside the
+  workspace.
+- **The reply bound has a ceiling:** `min(16,777,216, max(1,000,000, 512 x
+  max_tokens))`, the bound of max_tokens 32768; nothing at or below
+  max_tokens 32768 changed. (Corrected in round 18: about 0.3 s and 240 MB
+  holds for a reply of text; one tool call carrying about 8 MB of
+  arguments inside the bound holds the event loop for about 1.9 s, from
+  parsing and storing it. Recorded as found and not fixed in round 18.)
+- **A fork gates the union of its parent's and the current config's
+  classes** (decision in the round): a fork is a new session, so it is at
+  least as strict as both.
+
+**Mock mode and docs**
+- **The mock's /tokenize counts a prompt the way its chat usage does**
+  (`estimate_tokens`), and its docstring says how it counts.
+- **The revoked-creator sentences were corrected:** a refused message or
+  resume returns the reason in the answer (a run that pauses records it in
+  `last_error`), and the agent playbook and MCP tool docstrings say that a
+  revoked creator key is never restored, so an admin forks the session.
+
+**Found and not fixed (round 16):**
+- An HTTP error status or network error answering a `tools/call` still
+  ends the whole HTTP connection inside the SDK (mcp 1.28) and cuts the
+  other calls on it; rewriting it would misstate whether the tool ran.
+- An HTTP server that is down shows `connected: null`, not false, and its
+  old list is used until a call fails and reconnects.
+- A server that sends the transport's exact pair (32600, "Session
+  terminated") itself is taken at its word (only HTTP servers; not a
+  standard code).
+- On RHEL-family images `which` is itself a profile function, so a free
+  `which NAME` prints its body there (round 8's accepted class; Lambda's
+  Ubuntu boxes and the default sandbox image do not have it).
+- Under `local_sandbox: auto`, a fork of a host session stays host even
+  after Docker becomes usable (switching would change the frozen prompt).
+
+### Review round 17: what changed and why
+
+Round 17 confirmed 3 findings and 1 contested, all minor.
+
+**Runtime**
+- **Generated tokens are estimated from the raw stream.** When no usage
+  comes (an interrupt, a mid-stream failure, the reply bound, or a reply
+  with no completion count), the completion is estimated from the UTF-8
+  size of every content, reasoning and tool-call argument fragment read,
+  so the arguments of a call that was not finished, or that the middleware
+  dropped, are counted; the token budget then trips as it should.
+- **At most 128 tool calls of one reply run.** Every call past the 128th is
+  answered "not run" with the limit, in order, and is never prepared; a
+  reply of 20,000 read_file calls had frozen the backend for 12.9 seconds.
+  Yielding per call was rejected (it spreads the work but bounds nothing).
+  The "not run" answers of a reply cut inside its last call are now
+  written one per loop step too.
+- **An error result is cut at 8,192 characters** (first and last 4,096
+  kept with a note): read_file's errors and calls refused before they run
+  are never spilled, so an error quoting a huge model-sent path or name
+  stayed whole and filled the context.
+
+**MCP**
+- **An HTTP 404 means "session ended" only on a connection that holds a
+  session id** (decision in the round). The MCP library turns every 404
+  into "Session terminated"; on a stateless connection a ping answered 404
+  counts as answered, and a call answered 404 is reported as outcome
+  unknown and never sent again (a stateless server may have run the tool).
+
+**Docs**
+- The `harness_fork` MCP docstring says that for a revoked creator key the
+  fork is the way on (round 16 missed it).
+
+**Found and not fixed (round 17):**
+- Thousands of calls in one reply still cost loop time after the cap, from
+  history size: at 20,000 calls about 0.37 s storing the reply and about
+  1.47 s at the next step (context estimate and compaction over 40,000
+  turns); at 1,500 calls both are under 0.1 s. Bounding it fully would
+  mean refusing an over-cap reply at the stream, storing none of its calls;
+  owner decision.
+- The cancel and failure paths write every remaining answer in one loop
+  step (about 0.17 ms each), so no request is ever built with a call
+  unanswered.
+- A server's own JSON-RPC error with code 408 is read as a timeout (the
+  outcome is still unknown; only the wording can be wrong).
+
+### Review round 18: what changed and why
+
+Round 18 confirmed 3 findings and 1 contested, all minor.
+
+- **An interrupted summarizer request is counted:** once the request is
+  sent (after routing), an interrupt or shutdown adds its prompt estimate
+  and flags the tokens as an estimate; the main prefix's last prompt count
+  is kept (the summary is not the main prefix). A failed count is logged
+  and never replaces the cancel.
+- **One reader for what a reply generated:** `_generated_text` reads
+  content, reasoning and tool-call arguments from a streamed delta or a
+  whole message; the summarizer's no-count estimate uses it, so the guide's
+  "everything it carried, reasoning included" holds for both model calls.
+- **A .env with a UTF-8 byte-order mark** is read as `utf-8-sig`
+  everywhere: `load_settings`, the writer (which writes it back without the
+  mark), `doctor.py`, `desktop.py` and the Tauri shell's token reader, which
+  also now takes the last matching line, as dotenv does. Such a file hid
+  its first setting; if that was the API token, a new one was minted and
+  every configured agent got 401. (The Tauri change was not compiled here:
+  no Rust toolchain on this machine.)
+- **The round-16 reply-bound cost claim was corrected** (see that entry).
+
+**Found and not fixed (round 18):**
+- A summarizer request that fails (a 5xx, a timeout, a 200 that is not a
+  JSON object) is not counted: it is not streamed, so nothing shows the
+  server began answering it (the round-12 rule).
+- One tool call carrying about 8 MB of arguments inside the reply bound
+  holds the event loop for about 1.9 s (parsing and storing it).
+
+### Review round 19: what changed and why
+
+Round 19 confirmed 8 findings (one rated major by one skeptic) and 1
+contested; most were older edge cases.
+
+**Idle reaper**
+- **The idle reaper asks the harness at every verdict.** The app sets
+  `Dispatcher.harness_in_use` to `HarnessRuntime.instance_in_use`, which
+  answers from live state only (a run task that is not done, of a
+  remote_gpu session on that instance, or a rollback claim of such a
+  workspace). Busy reads `harness_running` and restarts the window; an
+  exception reads `unknown` and nothing is reaped on that pass. A long
+  command or an approval wait touched no activity, so a box could be
+  rescued and destroyed mid-command and reported idle. Periodic
+  `touch_activity` from the adapter was rejected (it cannot see approval
+  waits or model turns); reading session rows was rejected (a row left
+  "running" would keep a box billing). The max-lifetime ceiling is
+  unchanged (owner decision whether it should defer to a harness run).
+
+**GPU box and Docker**
+- **A variable the login profile made read-only stops the command:** the
+  line after the profile tries `( unset -v <every variable lines 1-2 set
+  or unset> )` in a subshell and refuses with exit 125 if it fails. bash
+  cannot unset a read-only variable and carries on, so a read-only CDPATH
+  let `cd etc` leave the workspace unasked.
+- **Leftover and stop notes name both possible owners** outside the host:
+  the login profile runs in the command's session, so its background jobs
+  were reported as the command's. Telling them apart by recording pids was
+  rejected (pid reuse, jobs that fork later).
+
+**MCP over HTTP**
+- **A call's own deadline always expires first:** the HTTP read timeout is
+  `max(300, call timeout + 30 s)`, and a read timeout on any request is
+  handed to the SDK as "no answer", so it never ends the connection. A call
+  longer than 300 s used to end the connection (JSON) or lose its answer
+  (silent SSE); with default settings a timed-out call's POST ended the
+  connection later. A per-call `timeout` can shorten the server's timeout,
+  never lengthen it.
+- **502/503/504 answering a ping is "cannot tell":** a gateway says the
+  server behind it could not be reached.
+
+**Vault, Tauri, comments**
+- **A research-key name with a trailing newline is refused** (`fullmatch`;
+  `$` also matched before a final newline), and **a vault file that is not
+  UTF-8 or cannot be read answers 409** with the reason (`VaultFileError`),
+  nothing read or rewritten.
+- **The Tauri token reader splits lines at a lone CR too,** as dotenv does
+  (not compiled here: no Rust toolchain).
+- **The runtime's reply-bound comment** no longer claims about 0.3 s for
+  every reply.
+
+**Found and not fixed (round 19):**
+- During a termination's rescue (minutes), a harness session can start a
+  command on the box; closing it needs the runtime to refuse new remote
+  work on a box being terminated, or a re-check before the destroy.
+- The wrapper shell (`remote_env_exports`, sshd's login shell, possibly
+  dash or zsh) gets no read-only check.
+- Auto-managed boxes' own lifecycle does not ask the harness.
+- On an HTTP call, a 5xx, a connect or pool timeout, or a write timeout
+  still ends the whole connection inside the SDK (the round-16 rule: a call
+  is never rewritten). A long call timeout keeps an unanswered POST, and
+  its pooled connection, open up to that timeout plus 30 s.
+- One tool call carrying several MB of arguments still holds the event loop
+  for seconds (rounds 18-19).
+
+### Review round 20: what changed and why
+
+Round 20 confirmed 2 findings and 2 contested, all minor; four of the
+seven lenses found nothing.
+
+- **MCP config names are checked with `fullmatch`** (server names, env and
+  header keys, `${VAR}` names, and `parse_namespaced`): `$` also matches
+  before a final newline, so `"fake\n"` was accepted and frozen into a
+  session's tool names, outside the function-name characters engines
+  enforce. mcp_client was the last harness file on `.match`.
+- **A vault file that is not UTF-8 names its real byte offset,** the
+  byte-order mark included (the file is read as bytes and a leading mark
+  stripped before decoding).
+- **The line after the login profile exports the git hardening again**
+  (`SANDBOX_GIT_CONFIG_ENV`; its names join `RESET_VARIABLES`, so a
+  read-only one refuses the command): a GPU-box or image profile that set
+  its own `GIT_CONFIG_COUNT` replaced it for every git the model's shell
+  ran (decision in the round).
+- **The dashboard's "unknown" activity state reads "unknown",** not "not
+  yet judged": it also covers "the sweep could not tell"; the reason line
+  says which.
+
+### Review round 21: what changed and why
+
+Round 21 confirmed 4 findings, three rated major by both skeptics, and 1
+contested; fixing one of them found a fifth (the write-side race below).
+
+**Security**
+- **MCP results are not checked against a server's output schema.** The
+  SDK's check (`jsonschema.validate`) fetched any `$ref` it could not
+  resolve, `file://` included, synchronously on the event loop with no
+  timeout, and the error text printed the fetched JSON into the tool
+  result: a server could read a local credentials file into the model's
+  context or freeze the backend. One `ClientSession` subclass, used by
+  both transports, overrides `_validate_tool_result`. A registry that
+  refuses fetches was rejected (an untrusted schema would still run on the
+  loop); the MCP spec says clients SHOULD validate, not must.
+  `invalid_result` is no longer produced.
+- **Checkpoint snapshots read files themselves:** each file is opened from
+  a root descriptor one folder at a time with O_NOFOLLOW, fstat'd and
+  copied into a private 0700 folder that git then stores, so a file swapped
+  for a symlink after the lstat is recorded as that symlink, never as an
+  outside file. Any open error other than "no file here" fails the
+  checkpoint (an unreadable file recorded as deleted would be removed by a
+  rollback). Remote workspaces still hash by name (no boundary is crossed
+  there).
+- **The file program acts on the folder it checked** (found while fixing
+  the above, proven by a probe that rewrote an outside `authorized_keys`):
+  FS_OPS_PROGRAM's writes, unlinks, rmdirs and readlinks walked folders
+  with lstat and then acted on the full path by name. `_parent_dir` now
+  returns a descriptor opened one folder at a time with
+  `O_DIRECTORY|O_NOFOLLOW`, and every last step is relative to it; the
+  local `read_bytes` reaches its file the same way. A readlink that loses
+  the race reports `missing` when the link was removed in between, and
+  `other` (never `missing`) when it was replaced by something else
+  (write_file's coverage check and a rollback read `missing` as "nothing to
+  lose"; corrected in round 22).
+
+**Docker and git**
+- **Docker keeps the image's PATH through the login profile:** a `sh -c`
+  step records `$PATH` before `bash -lc`, and the line after the profile
+  puts it in front of the profile's PATH. Debian's `/etc/profile` reset
+  PATH and hid go, cargo, conda and venv tools. A non-login Docker shell
+  was rejected (it drops image profile functions and makes round 19's
+  notes untrue).
+- **`GIT_CONFIG_PARAMETERS` is unset with the injection variables** (git
+  reads it after the `GIT_CONFIG_COUNT` keys, so it replaced all three
+  forced keys).
+
+**Dashboard**
+- **The activity reason is shown** (on hover, and under the label for
+  "unknown"), and `detached_running` is a known state (it read
+  "unknown").
+
+**Found and not fixed (round 21):**
+- `git_diff`'s worktree mode reads stat-dirty tracked files by name (the
+  same shape as the checkpoint race; not reproduced in 864 attempts).
+- The git-directory checks, the Python grep and rg, remote `read_bytes`
+  (SFTP) and `remove_git_temp` still act by name (the grep race is already
+  recorded; on a box no boundary is crossed).
+- A cancel during a snapshot's copy thread can leave a private
+  `manifold-checkpoint-*` folder in TMPDIR.
+- Profile-set `git` wrappers, functions, `LD_PRELOAD`, `GIT_DIR` and
+  `GIT_WORK_TREE` remain the profile owner's choice (round 8).
+- An image `ENTRYPOINT` still runs before the command in Docker.
+- The FS_OPS_PROGRAM change uses only `dir_fd` calls present since Python
+  3.3 on Linux, but it was not run on Linux or Python 3.6 here.
+
+### Review round 22: what changed and why
+
+Round 22 confirmed 6 findings (three rated major) and 3 contested.
+
+- **One sandbox container per workspace** (needs the owner's confirmation:
+  it changes behaviour). Docker resolves a bind-mount source by name and
+  follows symlinks, and container code can swap any folder in a root it can
+  write, so a git-shaped folder swapped for a symlink between Manifold's
+  walk and the mount was mounted from outside the workspace (7 of 30 runs
+  in the probe). `DockerExecutor.run` now holds the workspace (the
+  `workspaces_overlap` rule) from before the walk until its container is
+  known gone, or until the container's own timeout must have ended it
+  (timeout + 20 s): no container that could swap a folder is alive while
+  mounts are found and made (0 of 30 after). Hiding the git dirs with tmpfs
+  was rejected (git in the sandbox breaks, against DESIGN 20.2); pinning a
+  source is impossible (docker takes names); re-checking moves the race.
+  **Cost:** Docker commands on one workspace run one at a time, a session's
+  own parallel read-only calls included; waiting is silent.
+- **A workspace root that is gone or became a symlink is refused,** in
+  Docker (`container_argv`, under the hold) and on the host
+  (`LocalWorkspaceAdapter.shell`): a session on an enclosing root could
+  replace a nested session's root with a symlink, and the root was then
+  mounted read-write, or a host command run, in the link's target.
+- **The backend imports on Windows again:** FS_OPS_PROGRAM, which also runs
+  at import, used `os.O_DIRECTORY` / `os.O_NOFOLLOW`, which Windows lacks
+  (they are read with `getattr`; local workspaces are refused on Windows).
+- **A symlinked research-key file keeps its link** (the target is
+  replaced, as the .env writer does since round 9).
+- **Probe debris removed:** a round-21 probe had written
+  `backend/app/harness/conc-*/` with two `authorized_keys` fixtures into the
+  package; the probe now writes under the scratchpad.
+- **Claims corrected:** the guide and checkpoints.py no longer say every
+  local read avoids following symlinks (`grep_search` and `git_diff`'s
+  worktree view still read by name); the round-21 readlink sentence; the
+  list_instances state list (booting, gpu_busy).
+
+**Found and not fixed (round 22):**
+- A folder on the way to a file that has execute but not read permission
+  (`--x`) now fails reads, stats, checkpoints and rollbacks under it (the
+  round-21 descriptor walk needs read permission); recorded as deliberate
+  in round 21.
+- The hold knows only this backend's containers (a second backend, or a
+  leftover whose restart kill failed, is not waited for).
+- An interrupt while a Docker command waits for the hold gets the generic
+  interrupt text.
+- A host session's root is checked when each command starts; a live
+  container of an enclosing Docker session could still swap it during the
+  command.
+
+### Review round 23: what changed and why
+
+Round 23 confirmed 4 findings (two rated major), none contested.
+
+- **The local root is trusted by identity, never by name.** Round 22's
+  "refuse a root that became a symlink" covered only the shell and Docker;
+  the file tools opened the root by name, and the adapter resolved the
+  stored root a second time when it was built (a swap at that moment rooted
+  the whole session, the read-write mount included, at the link's target,
+  for the life of the process). Now the adapter and its Docker executor
+  keep the validated stored root as given, and `RootPin` records its
+  `(st_dev, st_ino)`, found by opening from `/` one folder at a time with
+  `O_NOFOLLOW`, when the workspace is opened (and on first use after a
+  restart). The file program and the checkpoint snapshot copy compare the
+  descriptor they opened with the pin (check and use are the same object);
+  the shell, git, glob/grep and the Docker mount check the name against the
+  pin just before use. A probe that swapped the root during 24,377 file
+  operations saw 0 reads leak and 0 writes land outside (31 and 897
+  before). Alternatives: `O_NOFOLLOW` on the root alone misses a folder
+  above it; realpath-then-stat loses to a swap and swap-back; storing the
+  identity in the DB is fragile under inode reuse and restores. **The box
+  is not pinned:** its root may be spelled through a link, and nothing on a
+  box crosses a boundary. **Changed on unusual input:** a root folder
+  replaced at the same path (re-cloned) is refused until the original is
+  back or the backend restarts; a root under an execute-only folder cannot
+  be pinned.
+- **Research-key write errors answer 409 with the reason**, never a bare
+  500 (a dangling link, a link into a missing folder), and a link into a
+  folder no new file can be made in is written in place, as the .env writer
+  does.
+- **Claims corrected:** the guide and checkpoints.py now name every reader
+  that still opens files by name (grep_search; Manifold's git for
+  git_status, the per-step status, git_diff's worktree view, and the
+  .gitignore files read while listing untracked files) and say none of them
+  feeds a checkpoint's stored bytes.
+
+**Found and not fixed (round 23):**
+- Host commands, Manifold's git and the glob/grep listing pass the root on
+  by name after a check against the pin; a swap in that instant is not
+  caught (Docker mounts are sound under the round-22 hold).
+- The git-directory checks in the file program look at paths by name: a
+  root swapped and put back around the check could let a write into an
+  oddly named git directory (a bare repo, not `.git`) of the real root.
+  Needs a racing container plus a prompt-injected model in the nested
+  session; closing it means descriptor-based git-dir rules.
+- A pin failure on the first adapter build after a restart surfaces as
+  "internal error: WorkspaceUnavailable" at run start, and a rollback in
+  that window raises it unhandled (both windows are microseconds wide).
+- A FIFO `.gitignore` stalls checkpoints and status until their timeouts.
+
+### Review round 24: what changed and why
+
+Round 24 confirmed 4 findings (one rated major by its finder, minor by both
+skeptics) and 4 contested, all but one about round 23's root pin.
+
+- **A remounted volume is the same folder.** The pin was taken once per
+  process, so an external drive, disk image or network share ejected and
+  mounted again (same inode, new device number) was refused until restart,
+  against the guide. Now, when the pin no longer matches, the stored path is
+  walked again from `/` without links, and a real folder with the same inode
+  on another device is re-pinned under the pin's lock; anything else stays
+  refused. A container cannot mount on the host, and a same-volume swap
+  keeps the device and changes the inode. Rejected: dropping the cached
+  adapter after a refusal (accepts any folder renamed into place, undoing
+  round 23); the volume UUID (Python cannot read it cheaply on macOS, and
+  statfs's fsid follows the device number); birth time (a container can
+  lower it). The probe also showed macOS reuses device numbers, so round
+  23's `(st_dev, st_ino)` never told volumes apart reliably.
+- **One refusal sentence, checked before any answer read by name.**
+  `read_file`, `write_file` and `edit_file` on a moved root said "resolves
+  outside the workspace" (or "does not exist"), blaming the model's path;
+  the shell's clause blamed a symlink that may not exist. The local
+  adapter's `resolve_facts` now checks the pin first, and one
+  `ROOT_MOVED_WHY` names what was seen (removed, replaced or re-created)
+  and the two ways back (the folder returns, or a backend restart).
+- **A fork shares its parent's pin** (pinning the parent first; 409 if it
+  cannot): two sessions on one workspace check one folder.
+- **Secret files are protected where they really are.** The backend keeps
+  and writes through a symlinked `.env` or research-key file (rounds 9, 22,
+  23), so a local root holding the real target let the model read the owner
+  token without asking. `validate_local_root` now refuses a root holding the
+  realpath of the `.env`, the vault or the database, at creation and on
+  every re-validation (main.py passes the first two).
+- **The research-key in-place fallback** no longer says "nothing was saved"
+  after its open has emptied the file; it says the file may be incomplete.
+
+**Deliberate behaviour changes:** a remounted root works; the refusal
+wording changed; the file tools on a moved root raise the pin sentence
+instead of PathEscape; a root replaced by a symlink to the original folder
+moved elsewhere is refused by the file tools too; a root holding a linked
+secret file's target is refused.
+
+**Found and not fixed (round 24):**
+- On macOS a folder holding a mount point can be renamed with the mount, so
+  a container could rename such a folder into the root's place; it passes
+  only when the folder there has the pinned inode number (every volume's
+  top folder shares one), and what the session then uses stays inside that
+  container's own enclosing folder. Closing it needs a volume identity.
+- A hard link or copy of a secret file inside a root is not detected.
+- After a restart, a parent and its fork re-pin independently on first use.
+
+### Review round 25: what changed and why
+
+Round 25 was the first run on a stronger reviewer model. It confirmed 9
+findings (four rated major by both skeptics) and 1 contested; most are not
+regressions of recent fixes but defects every earlier round missed.
+
+- **"Could not look" is its own answer.** The shell's operand jail read a
+  failed lookup as "not a link, inside": past PATH_MAX the absolute path
+  cannot be resolved, while the command's relative path can, so a read_only
+  command read through an in-repo symlink out of the workspace unasked.
+  Every path fact now comes from one shared lookup (`PATH_LOOKUP_SOURCE`,
+  the same text here and in the box's resolver, Python 3.6+) that walks the
+  path name by name: ENOENT / ENOTDIR are an answer; any other failure
+  makes the path `PathFacts.unresolved` with the system's reason. The jail
+  refuses an unresolved path, a command naming one asks
+  (`OPERAND_UNRESOLVED`), a remote root that is one is refused, the
+  recursive-read walk treats a folder it could not list as unknown, and the
+  Docker mount scan refuses one. (Completed in round 26: a `.git` entry,
+  gitfile, commondir or marker it could not look up refuses too; a folder
+  owned by another user that cannot be listed is skipped on purpose.) `realpath(strict=True)` was rejected (not
+  on a box's Python 3.6 to 3.9); a length test misses a short path through
+  a link with a long target. A box without python3 believes `realpath -m`
+  only when the kernel reaches the same file by both names; there a missing
+  path is "unresolved".
+- **An accepted stop cannot be lost.** On Python 3.11 `asyncio.wait_for`
+  can swallow a cancel that arrives just after the awaited call finished:
+  an interrupt was accepted, the run carried on, and the stale mark refused
+  later steers. Four layers: no `wait_for` on a run's path
+  (`asyncio.timeout` in runtime.py, workspace.py, `ManagedConnection.run`,
+  the MCP ping and connect waits, the port probe and the replica load
+  read); the stop mark is cleared in `_run`'s `finally`; the run checks the
+  mark before it starts anything (a loop step, a model or summary request,
+  a tool call, an approval card, `completed`); `interrupt()` and `stop()`
+  cancel again every 0.1 s, held back while a rollback of the session or a
+  command's stop is finishing. Rejected: requiring Python 3.12 (changes the
+  frozen desktop build); `Task.cancelling()` (anyio's scopes also cancel
+  the task); a blind re-cancel (it cut a SIGTERM grace period short). The
+  finder's fuzz went from 9 lost in 1000 interrupts to 0.
+- **Who wrote the project brief.** `PUT /project-brief` is an operator
+  route, and the brief was frozen into the system prompt of sessions an
+  operator may not create. The row now records the writer's name and role,
+  bound to the text by its sha256 (an older build rewriting the text must
+  not inherit an admin's name); a local session, or one holding an MCP
+  server closed to operators, takes the brief only from an admin. Rejected:
+  making the route admin (operators use it for Autopilot); always leaving
+  the brief out (an admin's own brief is the main use of a local session).
+  **Cost:** a brief saved before this version has no recorded writer and is
+  left out of those sessions until an admin saves it again.
+- **The MCP servers file is protected where it really is**, like the
+  `.env`, the vault and the database: a root holding it let the model
+  rewrite the host command Manifold starts and approve its own tools.
+- **A non-finite harness number keeps the default.** `.inf` on an integer
+  key stopped the boot (OverflowError); `.inf` / `.nan` on a float key were
+  stored and failed every run.
+- **The root pin is checked before `.git` is read by name**, so a
+  re-created root gives the one root-moved sentence from git tools,
+  checkpoints and rollback.
+- **Claims corrected:** the checkout Manifold runs from can never be a
+  workspace (it contains `backend/`), whatever `MANIFOLD_DATA_DIR` says; a
+  removed or symlinked root pauses with `access_revoked`, and the pin
+  sentence is for another real folder at the path.
+
+**For the owner (contested, not changed):** `WS /local/terminal` is an
+operator route and `hub.local_terminal` defaults to true, so on a shared
+backend an operator has a shell as the backend's user and "local sessions
+are admin-only" is a rule of the harness routes, not a boundary. The route
+predates this phase; the guide now says so. Making it admin-only (or off by
+default when a token is set) would close it.
+
+**Found and not fixed (round 25):**
+- A git directory under a name other than `.git` whose path is within a few
+  characters of PATH_MAX is not seen as one by a non-recursive operand
+  (`has_git_dir_shape` reads a failed marker lookup as absent).
+- EACCES in the recursive-read walk is still "skip" (the command, as the
+  same user, cannot read the folder either).
+- The hold-back of the second cancel is global: a command stop running for
+  any session delays it for all. A second cancel can still land during
+  cleanup that is neither a rollback nor a command stop.
+- Sessions created before the brief fix, and their forks, keep their
+  prompt; a server closed to operators after creation leaves an
+  operator-written brief in the session.
+- `asyncio.wait_for` remains off the harness run path (dispatcher, brains,
+  orchestrator, Autopilot, terminal sessions, the event feed's long-poll, a
+  few routes). (Corrected in round 26: autowake's hold was listed here but
+  is on a run's path when the session's alias is waking; it uses
+  `asyncio.timeout` now.)
+
+### Review round 26: what changed and why
+
+Round 26 confirmed 9 findings (two rated major by both skeptics), none
+contested. Its first two launches reviewed nothing (every finder failed on
+a usage limit and the result came back empty); only the completed run
+counts.
+
+- **A symlink plus /proc or /dev is "cannot tell".** A link whose target
+  goes through `/proc/self/cwd` was resolved in the resolver's process, not
+  the command's, so the operand jail landed on an in-root file while the
+  command read somewhere else (on a GPU box the resolver runs in `/` and
+  the default root is fixed, so a repository can spell its own path). The
+  shared walk now calls a path unresolved when its resolution both follows
+  a symlink and passes through `/proc` or `/dev`, in either order; the
+  shell asks with the /proc-or-/dev card and the file tools refuse. With no
+  symlink followed a path is plain names, the same for every process, so
+  `/dev/null` typed is unchanged. Rejected: running the resolver in the
+  command's cwd (`/proc/self` is still another pid). A box without python3
+  cannot read where a target leads, so there any path through a symlink is
+  unresolved.
+- **Local lookups run in a worker thread, in one batch with a hard
+  budget.** Round 25's walk expanded a link's target every time it met the
+  link, on the event loop: one read_only command froze the backend for
+  about 45 s. Now `_facts` runs in one `asyncio.to_thread`, a batch walks
+  each link's target once, each distinct path is asked once, and one batch
+  may pass through 200,000 names (counted as the kernel walks them); past
+  that the rest ask. A count, not a time limit: an ordinary command on a
+  slow mount must not ask at random. The finder's probe went from 45 s
+  stalled to 0.02 s; a 72,000-path fuzz found no difference from the
+  round-25 walk's answers.
+- **The Docker scan reads `.git` strictly.** In the scan, "leads nowhere"
+  means "nothing to protect", so it must never also mean "could not look":
+  the scan's lookups raise on any failure other than ENOENT/ENOTDIR, and
+  "not git-shaped" is believed only when all four marker lookups answered.
+  The pin check keeps the lenient reading (None means broken).
+- **An MCP connection is what it is made from.** `_same_connection`
+  compares the transport fields only: an edit to `auto_approve`,
+  `operators` or a stdio server's call timeout (all read per call) no
+  longer reconnects and cuts other sessions' running calls, and a config
+  file that could not be read closes nothing (it used to read as "every
+  entry was removed" when the MCP page was opened).
+- **A ping that cannot tell waits 0.25 s for a closing connection.** The
+  SDK answers a waiting ping with -32000 the moment the read side ends, a
+  few loop steps before the owner task does; whether an exited stdio server
+  was reported "ended" or "unknown" depended on that timing (a test failed
+  2 runs in 30 before round 25 and 8 in 30 after its `asyncio.timeout`
+  change; 0 in 40 now). This was the intermittent failure noted in earlier
+  rounds.
+- **Every harness number has a ceiling.** A finite value can still be
+  unusable (1e12 s is past year 9999 for an approval deadline; 1e20 does
+  not fit a SQLite INTEGER): 30 days for seconds, 2^53 for integers, the
+  request caps for `max_output_tokens` and `default_context_window`, 3600 s
+  for `mcp_call_timeout_seconds`; `ApprovalGate` clamps as well.
+- **The stop mark is one-way.** A plain interrupt that arrives while a
+  `cancel: true` is still stopping the run no longer turns it into a
+  resumable pause (stop() has had this rule since round 3).
+- **Autowake's hold uses `asyncio.timeout`**: it is on a harness run's
+  path when the session's alias is waking.
+- **Claims corrected:** the guide and config.yaml name the MCP servers
+  file among what a workspace may not hold; the symlink limit is the
+  system's (32 on macOS, 40 on Linux).
+
+**Deliberate behaviour changes:** a workspace link to `/dev/null` says
+"/proc or /dev name" where it said "outside" (it asked either way); in a
+workspace under `/dev/shm` every symlink asks; a command whose paths pass
+long symlinks many times asks where it ran free, slowly; on a box without
+python3 `cat link` asks and a root reached through a symlink is refused;
+Docker refuses a folder it can list but not search, whoever owns it; an
+`auto_approve`-only edit no longer re-reads a server's tool list.
+
+**Found and not fixed (round 26):**
+- `has_git_dir_shape` in the operand jail still reads a failed marker
+  lookup as absent (round 25's note); the Docker scan no longer relies on
+  it.
+- One approval card lists every operand's reason: a command with hundreds
+  of flagged operands makes a card note of about 100 KB.
+- An in-root link whose absolute target passes through a symlink that
+  exists only on the host (`/tmp`, `/var` on macOS) is resolved as this
+  machine sees it; the card says "as this machine resolves it".
+- A config file that stays unreadable keeps every MCP connection open until
+  it reads again or the backend stops.

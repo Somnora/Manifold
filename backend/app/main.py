@@ -14,35 +14,48 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import json
 import logging
+import math
 import os
 import secrets
 import shlex
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
+from typing import Annotated
 
 from fastapi import (
     FastAPI,
     Form,
     HTTPException,
+    Query,
     Request,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exception_handlers import (http_exception_handler,
+                                        request_validation_exception_handler)
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
+from fastapi.routing import APIRoute
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .safe_json import SafeJSONResponse
 from .sidecar_client import SidecarError
 
 from .config import DATA_ROOT, Settings, load_settings
 from .connections import ConnectionState, MockSSHConnection
-from .db import LIVE_LAUNCH_STATUSES, Database, utcnow
-from .config import update_env_file
+from .db import (LIVE_LAUNCH_STATUSES, SQLITE_MAX_INTEGER, SQLITE_MIN_INTEGER,
+                 Database, not_finite, unstorable_json, unstorable_number, utcnow)
+from .config import env_value_problem, update_env_file
 from .lambda_api import (
     FilesystemInfo,
     InstanceTypeInfo,
@@ -73,7 +86,11 @@ from .auth import (
 from . import localmodels
 from . import volumes
 from .dispatcher import Dispatcher, ParameterError, coerce_parameters
-from .gateway_api import register_gateway_routes
+from .gateway_api import KEEPALIVE_COMMENT, SSE_HEADERS, register_gateway_routes
+from .harness import EventHub, HarnessError, HarnessRuntime, HarnessStore
+from .harness.mcp_client import McpClientManager, load_mcp_config, mcp_config_path
+from .harness.persistence import WAITING_FOR_ROLLBACK_REASON
+from .harness.tools import manifold_ops as harness_manifold_ops
 from .gateway_router import (
     PROTOCOLS as GATEWAY_PROTOCOLS,
     AliasConfigError,
@@ -89,6 +106,7 @@ from .orchestrator import (
     TerminationRefused,
     launch_options,
     launch_progress,
+    idle_timeout_within_bounds,
     max_lifetime_bounds,
     validate_max_lifetime,
 )
@@ -131,6 +149,26 @@ TERMINAL_TEARDOWNS = {"sighup": 0, "sigkill": 0}
 # before it is reported as unavailable and the others are returned. A
 # module constant so a test can shorten it.
 PLACEMENT_READ_TIMEOUT_SECONDS = 20.0
+
+# Phase 119: an agent-harness SSE stream with nothing new to send writes a
+# keep-alive comment this often, so proxies and clients do not take a quiet
+# session for a dead connection. A module constant so a test can shorten it.
+HARNESS_SSE_KEEPALIVE_SECONDS = 15.0
+
+# Phase 119: at shutdown, how long to wait for a manifold op a harness
+# session started and was then interrupted mid-way (a termination, a
+# launch admission, a sync). They are left to finish rather than cut in
+# half (harness/tools/manifold_ops.py), and they need the SSH connections
+# orchestrator.shutdown() closes. Long enough for a Lambda termination's
+# cloud call; a GCP delete still running after this is left to the
+# reconcile sweep at the next start, as any outside termination is.
+HARNESS_OPS_SHUTDOWN_WAIT_SECONDS = 60.0
+
+# Phase 119: what an MCP bridge audit row says instead of the backend's
+# refusal text when the call was about a LOCAL harness session. Refusals
+# there can name the folder, a file in it, or the configured local_roots,
+# and the audit log is readable by viewers (DESIGN 20.6).
+LOCAL_HARNESS_DETAIL_WITHHELD = "rejected (detail withheld: local session)"
 
 # Strong references to in-flight reap tasks. asyncio.create_task keeps
 # only a weak reference; without this set a pending reap could be
@@ -255,14 +293,150 @@ def _end_shell_group(pid: int, *, grace_seconds: float = 5.0,
     return task
 
 
-class DispatchRequest(BaseModel):
+# -- what a request may carry, and how every answer is written -------------------
+# One class of bug, met five review rounds in a row: a number or a piece of
+# text from a request that the database or strict JSON cannot hold was
+# stored or echoed, so the request answered 500 AFTER its side effect, and
+# a shared GET then answered 500 for everyone. It is closed in these few
+# places and nowhere per route:
+#
+#   intake  RequestModel      every request body model
+#           ManifoldRoute     every JSON body that no model checks
+#           FiniteFloat/DbInt every number in a URL
+#   output  SafeJSONResponse  every JSON answer, refusals included
+#
+# The guards themselves (ceilings, budgets, task parameters) refuse the same
+# numbers in orchestrator.py, dispatcher.py and preferences.py, because
+# Autopilot, the harness tools and autowake call them without HTTP.
+
+
+class RequestModel(BaseModel):
+    """The base of every request body. Three rules, none of them per field:
+
+    1. A float field refuses NaN and Infinity (allow_inf_nan=False), also
+       when they arrive as the strings "nan" and "inf" (pydantic turns a
+       numeric string into a float) or as 1e400 (valid JSON, read as
+       Infinity). NaN matters most: it compares False with everything, so
+       it walks through `value < minimum` and `value > maximum` checks.
+    2. An integer field (a field whose own value is a whole number)
+       must fit the 64 bits SQLite stores.
+    3. Free-form JSON (a dict or list field: task parameters, preferences,
+       chat messages, audit arguments) is kept as JSON text or passed on.
+       Any integer fits there, but a number that is not finite and a lone
+       surrogate do not, at any depth. A lone surrogate is refused in a
+       plain `str` field for the same reason (pydantic itself only refuses
+       one in a str field that has a max_length).
+
+    Rules 2 and 3 are the validator below. It runs after the fields are
+    valid, so every ordinary validation error is still FastAPI's own 422.
+
+    A new request body must derive from this class; a test walks every
+    route and fails on one that does not."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _can_be_kept(self):
+        fields = dict(self)
+        problem = unstorable_json(fields)
+        for value in fields.values():
+            if isinstance(value, int):          # rule 2: the field itself
+                problem = problem or unstorable_number(value)
+        if problem:
+            # The HTTP refusal itself, not a validation error: FastAPI's
+            # 422 would echo the offending input, which is exactly what
+            # cannot be written back. One sentence instead, the same one
+            # POST /tasks has always refused unstorable text with.
+            raise HTTPException(422, f"the request contains {problem}")
+        return self
+
+
+# Numbers in the URL. A query value arrives as text, so "nan", "inf" and a
+# 30-digit integer all parse; these types refuse them with FastAPI's own
+# 422 before a handler runs. Use them for every numeric query or path
+# parameter (the same test enforces it). The few integers that are
+# deliberately clamped instead (an event cursor past every id means
+# "nothing new") are named in that test.
+FiniteFloat = Annotated[float, Query(allow_inf_nan=False)]
+DbInt = Annotated[int, Query(ge=SQLITE_MIN_INTEGER, le=SQLITE_MAX_INTEGER)]
+OptionalDbInt = Annotated[int | None, Query(ge=SQLITE_MIN_INTEGER, le=SQLITE_MAX_INTEGER)]
+DbIntInPath = Annotated[int, PathParam(ge=SQLITE_MIN_INTEGER, le=SQLITE_MAX_INTEGER)]
+
+
+def stream_poll_seconds(requested: float) -> float:
+    """How often a task stream looks for news, whatever was asked for.
+
+    The two task streams read the database in a loop and sleep
+    `poll_interval` between reads. Zero or a negative number made that a
+    loop with no pause (a whole CPU until the client went away), and a
+    huge one a stream that never said anything. The pace of the server's
+    own loop is the server's to bound, so it is clamped, not refused."""
+    return max(0.05, min(requested, 5.0))
+
+
+class FiniteJSONRequest(Request):
+    """A request whose JSON body may not hold NaN or Infinity.
+
+    For the routes whose body is NOT a RequestModel: the ones that read
+    `await request.json()` themselves (the /v1 gateway, the alias routes)
+    and the one that takes a plain dict. Python's json reads NaN, Infinity
+    and 1e400 (as Infinity); no JSON writer can send them on to a model
+    server or write them back, so they are refused when the body is read.
+    Raising JSONDecodeError makes FastAPI answer its usual 422 for a body
+    it declared, and makes a route's own `except` answer its usual 400.
+
+    Only that: an integer of any size and any text are fine in a body
+    that is passed on (a tool's JSON schema may well say
+    "maximum": 18446744073709551615). What such a route stores, it checks
+    itself (the gateway refuses a lone surrogate with its own error)."""
+
+    async def json(self):
+        value = await super().json()
+        problem = not_finite(value)
+        if problem:
+            raise json.JSONDecodeError(f"The body holds {problem}.", "", 0)
+        return value
+
+
+class ManifoldRoute(APIRoute):
+    """The route class of the whole app (set on app.router in create_app,
+    before any route is declared, so gateway_api's routes get it too)."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+        if _body_is_a_request_model(self):
+            # The model refuses the same numbers, and names the field.
+            return handler
+
+        async def finite(request: Request):
+            return await handler(FiniteJSONRequest(
+                request.scope, request.receive, request._send))
+        return finite
+
+
+def _body_is_a_request_model(route: APIRoute) -> bool:
+    """True when every body parameter of the route is a RequestModel (or an
+    optional one)."""
+    params = route.dependant.body_params
+    if not params:
+        return False
+    for param in params:
+        annotation = param.field_info.annotation
+        choices = [a for a in getattr(annotation, "__args__", (annotation,))
+                   if a is not type(None)]
+        if not all(isinstance(c, type) and issubclass(c, RequestModel) for c in choices):
+            return False
+    return True
+
+
+class DispatchRequest(RequestModel):
     model: str
     prompt: str
     role: str = "coding"
     tools: list[dict] | None = None
 
 
-class LaunchRequest(BaseModel):
+class LaunchRequest(RequestModel):
     instance_type: str
     region: str
     filesystem: str
@@ -305,7 +479,7 @@ class LaunchRequest(BaseModel):
     bootstrap: str = Field(default="", max_length=16384)
 
 
-class ClusterLaunchRequest(BaseModel):
+class ClusterLaunchRequest(RequestModel):
     instance_type: str
     region: str
     filesystem: str
@@ -320,16 +494,16 @@ class ClusterLaunchRequest(BaseModel):
     provider: str | None = None
 
 
-class IdleTimeoutRequest(BaseModel):
+class IdleTimeoutRequest(RequestModel):
     idle_timeout_seconds: float | None = None
     provider: str = 'lambda'
 
 
-class MaxLifetimeRequest(BaseModel):
+class MaxLifetimeRequest(RequestModel):
     max_lifetime_seconds: float | None = None
 
 
-class PrincipalRequest(BaseModel):
+class PrincipalRequest(RequestModel):
     # Module level, not nested in create_app: `from __future__ import
     # annotations` turns hints into strings that FastAPI resolves against
     # module globals - a closure-local model silently degrades to a query
@@ -342,7 +516,7 @@ class PrincipalRequest(BaseModel):
     max_hourly_spend_usd: float | None = None
 
 
-class TaskRequest(BaseModel):
+class TaskRequest(RequestModel):
     template: str
     parameters: dict = Field(default_factory=dict)
     # Auto-manage (Phase 24): when true, Manifold owns the whole instance
@@ -371,7 +545,7 @@ class TaskRequest(BaseModel):
     input_artifacts: list[dict] = Field(default_factory=list)
 
 
-class ModelPlanRequest(BaseModel):
+class ModelPlanRequest(RequestModel):
     """POST /models/plan (Phase 115). Everything but model_id is optional;
     the compiler fills the rest from the workload profile."""
     model_id: str = Field(min_length=1, max_length=300)
@@ -401,7 +575,7 @@ class ModelPlanRequest(BaseModel):
     max_num_seqs: int | None = Field(default=None, ge=1, le=1024)
 
 
-class ModelDeployRequest(BaseModel):
+class ModelDeployRequest(RequestModel):
     """POST /models/deploy (Phase 115): plan (or take a plan) and serve.
 
     Exactly one of: target_instance_id (a connected box), auto_launch (a
@@ -433,12 +607,12 @@ class ModelDeployRequest(BaseModel):
     idle_timeout_seconds: float | None = None
 
 
-class CreateFilesystemRequest(BaseModel):
+class CreateFilesystemRequest(RequestModel):
     name: str
     region: str
 
 
-class CreateVolumeRequest(BaseModel):
+class CreateVolumeRequest(RequestModel):
     """A GCP data volume (Phase 112). `zone` and not `region`: a Persistent
     Disk is zonal and can only attach to an instance in its own zone."""
     name: str
@@ -446,7 +620,7 @@ class CreateVolumeRequest(BaseModel):
     size_gb: int
 
 
-class WatchRequest(BaseModel):
+class WatchRequest(RequestModel):
     instance_type: str
     region: str
     filesystem: str | None = None      # required only for auto_launch
@@ -456,14 +630,14 @@ class WatchRequest(BaseModel):
     provider: str | None = None
 
 
-class AgentAuditRequest(BaseModel):
+class AgentAuditRequest(RequestModel):
     tool: str
     args: dict = Field(default_factory=dict)
     note: str = ""                     # caller-supplied session note
     result: str = ""                   # one-line result summary
 
 
-class AutopilotRequest(BaseModel):
+class AutopilotRequest(RequestModel):
     goal: str = Field(min_length=4, max_length=4000)
     # Either a full brain ref ("instance:<id>" | "local:<ep>/<model>" |
     # "api:<name>") or the legacy instance id field below.
@@ -483,11 +657,11 @@ class AutopilotRequest(BaseModel):
     require_approval: bool | None = None
 
 
-class ApprovalDecision(BaseModel):
+class ApprovalDecision(RequestModel):
     approve: bool
 
 
-class PreferencesPatch(BaseModel):
+class PreferencesPatch(RequestModel):
     """A partial update; every section and field is optional. Unknown keys
     are ignored rather than rejected (see preferences.py)."""
     approvals: dict | None = None
@@ -511,21 +685,21 @@ class PreferencesPatch(BaseModel):
     onboarding: dict | None = None
 
 
-class NotificationsReadRequest(BaseModel):
+class NotificationsReadRequest(RequestModel):
     # Omit to mark everything read.
     ids: list[str] | None = None
 
 
-class CustomTemplateRequest(BaseModel):
+class CustomTemplateRequest(RequestModel):
     yaml: str = Field(min_length=20, max_length=65536)
 
 
-class RunCommandRequest(BaseModel):
+class RunCommandRequest(RequestModel):
     command: str = Field(min_length=1, max_length=8192)
     timeout: float = Field(default=120.0, gt=0, le=600)
 
 
-class RegisterEndpointRequest(BaseModel):
+class RegisterEndpointRequest(RequestModel):
     port: int = Field(ge=1, le=65535)
     model_id: str = Field(min_length=1, max_length=200)
     # Why this server exists - shown beside the endpoint, lands in the
@@ -533,12 +707,12 @@ class RegisterEndpointRequest(BaseModel):
     note: str = Field(default="", max_length=200)
 
 
-class SetResearchKeyRequest(BaseModel):
+class SetResearchKeyRequest(RequestModel):
     value: str = Field(min_length=1, max_length=4096)
     note: str = Field(default="", max_length=200)
 
 
-class RevealResearchKeyRequest(BaseModel):
+class RevealResearchKeyRequest(RequestModel):
     # Required at the BACKEND, unlike launch purpose (which stayed
     # backend-optional for old bridges): this endpoint is born with the
     # requirement and has no legacy callers to indulge. A secret handout
@@ -546,19 +720,19 @@ class RevealResearchKeyRequest(BaseModel):
     purpose: str = Field(min_length=1, max_length=200)
 
 
-class RunDetachedRequest(BaseModel):
+class RunDetachedRequest(RequestModel):
     command: str = Field(min_length=1, max_length=16384)
     # What this work is, in words. Lands in the activity verdict that keeps
     # the idle sweep off the box, so a good note is self-defence.
     note: str = Field(default="", max_length=200)
 
 
-class RenameRequest(BaseModel):
+class RenameRequest(RequestModel):
     # Empty restores the Lambda launch-time name.
     name: str = Field(default="", max_length=64)
 
 
-class ChatRequest(BaseModel):
+class ChatRequest(RequestModel):
     # content may be a string, or OpenAI content-parts (text + image_url)
     # for vision models — the payload is relayed verbatim either way.
     messages: list[dict] = Field(min_length=1)   # [{role, content}, ...]
@@ -573,16 +747,16 @@ class ChatRequest(BaseModel):
     port: int | None = Field(default=None, ge=1, le=65535)
 
 
-class LambdaKeyRequest(BaseModel):
+class LambdaKeyRequest(RequestModel):
     api_key: str
 
 
-class ShadeformKeyRequest(BaseModel):
+class ShadeformKeyRequest(RequestModel):
     # repr=False: a validation error or a debug print of the request must
     # not show the key.
     api_key: str = Field(repr=False)
 
-class GCPConfigRequest(BaseModel):
+class GCPConfigRequest(RequestModel):
     # Only the project id is required. ADC (`gcloud auth application-default
     # login`) is the PRIMARY auth path and involves no credentials file, so
     # zone and file are optional - the original required-with-min-length
@@ -594,25 +768,25 @@ class GCPConfigRequest(BaseModel):
     credentials_file: str = ""
 
 
-class S3KeysRequest(BaseModel):
+class S3KeysRequest(RequestModel):
     access_key_id: str = Field(min_length=4)
     secret_access_key: str = Field(min_length=8)
 
 
-class KeepAliveRequest(BaseModel):
+class KeepAliveRequest(RequestModel):
     enabled: bool
 
 
-class ProjectBriefRequest(BaseModel):
+class ProjectBriefRequest(RequestModel):
     content: str = Field(max_length=20000)
 
 
-class AgentHandshakeRequest(BaseModel):
+class AgentHandshakeRequest(RequestModel):
     session_id: str
     protocol: str = "manifold-v1"
 
 
-class DistillConfigRequest(BaseModel):
+class DistillConfigRequest(RequestModel):
     # Module level, not nested in create_app - see PrincipalRequest above for
     # why a closure-local model degrades to a query parameter and 422s.
     # What the student should learn, in plain words, e.g. "distill film-shot
@@ -628,7 +802,7 @@ class DistillConfigRequest(BaseModel):
     student_model: str = Field(default="", max_length=200)
 
 
-class ModelPullRequest(BaseModel):
+class ModelPullRequest(RequestModel):
     # Module level, not nested in create_app - see PrincipalRequest above.
     # Which running instance to pull through: the persistent filesystem is
     # only reachable over a managed SSH connection, so a pull needs one.
@@ -639,7 +813,7 @@ class ModelPullRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
 
 
-class ModelInstallRequest(BaseModel):
+class ModelInstallRequest(RequestModel):
     # A file already in the local library (GET /models/local).
     name: str = Field(min_length=1, max_length=128)
     # What it will answer to in Ollama, and in the brain picker.
@@ -649,7 +823,7 @@ class ModelInstallRequest(BaseModel):
     overwrite: bool = False
 
 
-class LoraRequest(BaseModel):
+class LoraRequest(RequestModel):
     """Load or unload a LoRA adapter on a running model server (Phase 116).
     lora_path is a path ON THE INSTANCE, inside /data/outputs/ or
     /data/models/; unload needs only the name. port picks the server when
@@ -659,12 +833,85 @@ class LoraRequest(BaseModel):
     port: int | None = None
 
 
-class AgentContextUpdateRequest(BaseModel):
+class AgentContextUpdateRequest(RequestModel):
     workspace_environment: dict | None = None
     active_gpu_connections: dict | None = None
     task_graphs: dict | None = None
     # No session_tokens: secrets belong in .env, never in a session-keyed
     # in-memory store any caller could read back (project hard rules).
+
+
+# -- agent harness (Phase 119) request bodies ------------------------------------
+# extra="forbid" on all of them, unlike the models above: these carry the
+# session's safety options (gated_classes, mcp_servers, budgets), and a
+# misspelled one that was silently dropped would start a session with
+# FEWER gates than the caller asked for. A typo is a 422 instead.
+
+
+class HarnessSessionCreate(RequestModel):
+    """POST /harness/sessions. Only `model` is required; a session with no
+    workspace can still talk, use manifold_ops and MCP tools. Every refusal
+    beyond these shapes (local roots, roles, models, MCP servers) is the
+    runtime's, with its own status and sentence."""
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, max_length=200)
+    # What gateway.plan() is asked for: a served model id, an alias, a
+    # local engine's model, or an api: brain.
+    model: str = Field(min_length=1, max_length=300)
+    workspace_kind: Literal["local", "remote_gpu", "none"] = "none"
+    workspace_root: str | None = Field(default=None, max_length=4096)
+    instance_id: str | None = Field(default=None, max_length=200)
+    # Optional first message: the run starts at once when it is given.
+    message: str | None = Field(default=None, max_length=32000)
+    max_output_tokens: int | None = Field(default=None, ge=1, le=262144)
+    context_window: int | None = Field(default=None, ge=1024, le=10_000_000)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    tool_mode: Literal["auto", "native", "fallback"] = "auto"
+    # Both caps are stored on the session row: the token budget must fit
+    # SQLite, and the spend limit must be a real number (Infinity passed
+    # ge=0 and was stored, and then no view of the session could be
+    # written as JSON).
+    token_budget: int | None = Field(default=None, ge=1, le=SQLITE_MAX_INTEGER)
+    spend_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    # Approval classes to ADD to config.yaml's harness.gated_classes; a
+    # session can never remove one.
+    gated_classes: list[str] = Field(default_factory=list, max_length=16)
+    mcp_servers: list[str] = Field(default_factory=list, max_length=32)
+    manifold_ops: bool = True
+    note: str = Field(default="", max_length=200)
+
+
+class HarnessMessageRequest(RequestModel):
+    model_config = ConfigDict(extra="forbid")
+    content: str = Field(min_length=1, max_length=32000)
+
+
+class HarnessInterruptRequest(RequestModel):
+    model_config = ConfigDict(extra="forbid")
+    # True ends the session for good (cancelled); false pauses it.
+    cancel: bool = False
+
+
+class HarnessResumeRequest(RequestModel):
+    """Both caps may only be set here, never cleared: a None leaves the
+    current value as it is."""
+    model_config = ConfigDict(extra="forbid")
+    # The same bounds as HarnessSessionCreate's.
+    token_budget: int | None = Field(default=None, ge=1, le=SQLITE_MAX_INTEGER)
+    spend_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
+class HarnessForkRequest(RequestModel):
+    model_config = ConfigDict(extra="forbid")
+    from_step: int = Field(ge=0)
+    title: str | None = Field(default=None, max_length=200)
+    rollback: bool = False
+
+
+class HarnessRollbackRequest(RequestModel):
+    model_config = ConfigDict(extra="forbid")
+    checkpoint_id: str = Field(min_length=1, max_length=64)
 
 
 def create_app(
@@ -698,7 +945,8 @@ def create_app(
     # Phase 100: the research-key vault. Its OWN file, deliberately not
     # env_file: the handout endpoint reads only this store, so Manifold's
     # own credentials are structurally unreachable through it.
-    from .research_keys import ResearchKeyStore, validate_name, validate_value
+    from .research_keys import (ResearchKeyStore, VaultFileError, validate_name,
+                                validate_value)
     research_keys = ResearchKeyStore(
         research_keys_path if research_keys_path is not None
         else DATA_ROOT / "research-keys.env")
@@ -1089,6 +1337,17 @@ def create_app(
         orphaned = db.fail_orphaned_agent_runs()
         if orphaned:
             logger.info("marked %d orphaned autopilot run(s) failed", orphaned)
+        # Phase 119: agent-harness sessions are durable, so a session the
+        # previous process left running or waiting for approval is PAUSED
+        # (interrupted_by_restart), not failed: its approval cards expire,
+        # each unfinished tool call gets a result saying what is known
+        # about it, and a person can resume it.
+        recovered = app.state.harness.recover_after_restart()
+        if recovered:
+            logger.info("paused %d agent harness session(s) left running by "
+                        "the previous backend", len(recovered))
+            db.record_audit("backend", "harness_sessions_recovered", json.dumps(
+                {"sessions": recovered, "reason": "interrupted_by_restart"}))
         dispatcher.start()
         term_sessions.start()
         # Phase 117: the autowake reconciler. After the launches above
@@ -1111,6 +1370,28 @@ def create_app(
         # os._exit path - that one writes its own row before exiting,
         # because nothing here would get the chance.
         db.record_audit("backend", "backend_stopped", "lifespan shutdown")
+        # Phase 119: harness sessions stop FIRST. Each running session is
+        # cancelled and writes paused/interrupted_by_restart itself, and its
+        # running command is killed; that needs the SSH connections and
+        # tunnels orchestrator.shutdown() closes below. Runs are waited for
+        # up to 10 s; a rollback in progress is waited for until it ends
+        # (HarnessRuntime.stop), so it is never cut in half and its record
+        # is written before the database closes. The
+        # MCP connections close after the sessions that use them. Guarded:
+        # this runs first, and a surprise here must not skip the steps
+        # below (the dispatcher, the SSH connections, the database).
+        try:
+            await app.state.harness.stop()
+            await app.state.harness_mcp.close()
+            # A manifold op an interrupted session left running (say, a
+            # termination past its rescue) finishes while the connections
+            # it needs still exist. Bounded.
+            left = await harness_manifold_ops.finish_in_flight(
+                timeout=HARNESS_OPS_SHUTDOWN_WAIT_SECONDS)
+            if left:
+                logger.warning("%d harness manifold op(s) still running at shutdown", left)
+        except Exception:
+            logger.exception("stopping the agent harness failed; continuing shutdown")
         if lag_task is not None:
             lag_task.cancel()
         await autopilot.stop()
@@ -1121,7 +1402,12 @@ def create_app(
         await lambda_client.close()
         db.close()
 
-    app = FastAPI(title="Manifold", lifespan=lifespan)
+    # SafeJSONResponse writes every answer a route returns (see the class);
+    # ManifoldRoute is set before any route is declared, so every route in
+    # the app, gateway_api's included, reads its body under the same rule.
+    app = FastAPI(title="Manifold", lifespan=lifespan,
+                  default_response_class=SafeJSONResponse)
+    app.router.route_class = ManifoldRoute
     app.state.orchestrator = orchestrator
     app.state.settings = settings
     app.state.dispatcher = dispatcher
@@ -1219,19 +1505,53 @@ def create_app(
         allow_plaintext=settings.server.allow_plaintext_lan,
     )
 
+    # Every JSON refusal of the app is written by SafeJSONResponse, which
+    # cannot fail: a refusal often quotes the request, and what a request
+    # can carry (a lone surrogate, NaN, bytes that are not UTF-8) is not
+    # always writable. A handler that built a plain JSONResponse turned
+    # such a refusal into a 500; a test reads this file and fails on one.
+    #
+    # The first two handlers send FastAPI's own answer whenever it can be
+    # written, so those bodies stay byte for byte what clients read today.
+    @app.exception_handler(RequestValidationError)
+    async def _request_invalid(request, exc: RequestValidationError):
+        if request.url.path.startswith(("/settings/", "/research-keys")):
+            # The settings routes and the research-key vault carry secrets. FastAPI's answer repeats
+            # the offending input (a misnamed field holding the key, a key
+            # sent as a list), so here each error keeps only where and
+            # what was wrong, never the value.
+            errors = [{k: v for k, v in error.items() if k in ("type", "loc", "msg")}
+                      for error in exc.errors()]
+            return SafeJSONResponse(status_code=422, content={"detail": errors})
+        try:
+            return await request_validation_exception_handler(request, exc)
+        except (ValueError, TypeError, RecursionError):
+            # The raw errors, not jsonable_encoder(exc.errors()): that is
+            # the call that just failed (it decodes a bytes `input` as
+            # UTF-8). The writer encodes each error on its own and leaves
+            # out the `input` it cannot write.
+            return SafeJSONResponse(status_code=422, content={"detail": exc.errors()})
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_refusal(request, exc: StarletteHTTPException):
+        try:
+            return await http_exception_handler(request, exc)
+        except (ValueError, TypeError, RecursionError):
+            return SafeJSONResponse(
+                status_code=exc.status_code, content={"detail": exc.detail},
+                headers=getattr(exc, "headers", None))
+
     @app.exception_handler(LaunchRejected)
     async def _launch_rejected(request, exc: LaunchRejected):
-        from fastapi.responses import JSONResponse
-        return JSONResponse(status_code=exc.status_code,
-                            content={"detail": exc.detail})
+        return SafeJSONResponse(status_code=exc.status_code,
+                                content={"detail": exc.detail})
 
     @app.exception_handler(TerminationBlocked)
     async def _termination_blocked(request, exc: TerminationBlocked):
-        from fastapi.responses import JSONResponse
         # 409 with the evidence: the rescue already ran, so this names the
         # files it could NOT save, and `rescue` says what it did save.
         # Clients show both and offer force=true. Never a silent block.
-        return JSONResponse(
+        return SafeJSONResponse(
             status_code=409,
             content={
                 "detail": str(exc),
@@ -1244,13 +1564,12 @@ def create_app(
 
     @app.exception_handler(TerminationRefused)
     async def _termination_refused(request, exc: TerminationRefused):
-        from fastapi.responses import JSONResponse
         # 409 and, crucially, the OWNER: a refusal that would not say whose
         # box it is leaves the caller exactly where it started, which is
         # how a box gets terminated on a second try instead of a question.
         # purpose is included for the same reason - "Tally extraction run"
         # ends the discussion faster than any policy text.
-        return JSONResponse(
+        return SafeJSONResponse(
             status_code=409,
             content={
                 "detail": str(exc),
@@ -1265,16 +1584,20 @@ def create_app(
 
     @app.exception_handler(LambdaAPIError)
     async def _lambda_error(request, exc: LambdaAPIError):
-        from fastapi.responses import JSONResponse
-        return JSONResponse(
+        return SafeJSONResponse(
             status_code=exc.status if exc.status >= 400 else 502,
             content={"detail": f"Lambda API: {exc.message}",
                      "code": exc.code, "suggestion": exc.suggestion},
         )
 
+    @app.exception_handler(VaultFileError)
+    async def _vault_file_error(request, exc: VaultFileError):
+        # The research-key file cannot be read (not UTF-8, unreadable). A
+        # 500 hid the reason; the file is the owner's to fix (round 19).
+        return SafeJSONResponse(status_code=409, content={"detail": str(exc)})
+
     @app.exception_handler(ProviderError)
     async def _provider_error(request, exc: ProviderError):
-        from fastapi.responses import JSONResponse
         # A cloud's refusal that no route translated itself. The commonest
         # (Phase 117): DELETE /instances on a Shadeform box that is still
         # being created, which Shadeform will not delete. The provider
@@ -1283,9 +1606,9 @@ def create_app(
         # away. Same split as the catalog routes: 503 when the cloud could
         # not be read, 502 when it answered with a refusal.
         status = 503 if isinstance(exc, ProviderUnavailable) else 502
-        return JSONResponse(status_code=status,
-                            content={"detail": str(exc)
-                                     or type(exc).__name__})
+        return SafeJSONResponse(status_code=status,
+                                content={"detail": str(exc)
+                                         or type(exc).__name__})
 
     # -- meta -------------------------------------------------------------------
 
@@ -1337,13 +1660,61 @@ def create_app(
             "boot_timeout_seconds": settings.launch.boot_timeout_seconds,
         }
 
+    def _require_header_safe_key(key: str, cloud: str) -> None:
+        """A cloud API key travels in an HTTP header, which holds printable
+        ASCII only. Any other character (an accented letter, a line break
+        from a careless paste) failed while the validation request was
+        being built, which is a 500, not an answer. Refused here, before
+        the key is used or written, and without repeating it."""
+        if not (key.isascii() and key.isprintable()):
+            raise HTTPException(
+                422, f"The {cloud} API key holds a character no API key "
+                     f"can contain (a line break, a tab or a non-ASCII "
+                     f"character). Copy the key again and paste it "
+                     f"without anything around it.")
+
+    def _require_one_line(what: str, *values: str) -> None:
+        """.env holds one KEY=value per line, and update_env_file writes a
+        value exactly as it is. A value with a line break therefore wrote
+        a second line: another key, read at the next start. Refused before
+        anything is validated or written, without repeating the value, by
+        the writer's own rule (config.env_value_problem: it must read back
+        from .env exactly), so a real path holding a no-break space, a
+        joiner or an emoji is still saved, and one holding " #" is not
+        saved as another path. The two cloud keys get this rule too, after
+        the header rule: printable ASCII can still read back differently
+        (" #", "${...}")."""
+        for value in values:
+            problem = env_value_problem("SETTING", value)
+            if problem is not None:
+                raise HTTPException(
+                    422, f"{what} cannot be saved in .env exactly as written: "
+                         f"it holds {problem}.")
+
+    def _save_env(updates: dict[str, str]) -> None:
+        """update_env_file, with a refusal as a 422 that names the keys and
+        never the values: a value is checked on its own line first
+        (_require_one_line), but the whole file must also still read the
+        same afterwards (an unclosed quote earlier in .env), which only
+        the writer can tell."""
+        try:
+            update_env_file(env_file, updates)
+        except ValueError as exc:
+            raise HTTPException(422, f"Not saved: {exc}") from exc
+
     @app.post("/settings/lambda-key")
     async def set_lambda_key(req: LambdaKeyRequest):
         """Validate a Lambda API key against the live API, persist it to
         .env, and hot-swap the running client. The key is never logged,
         audited, or returned."""
         nonlocal settings
-        candidate = lambda_client_factory(req.api_key)
+        # Stripped like the Shadeform key: a key selected by hand from a
+        # web page often brings a space, and a header value cannot end in
+        # one (the HTTP library refuses it, quoting the header).
+        api_key = req.api_key.strip()
+        _require_header_safe_key(api_key, "Lambda")
+        _require_one_line("The Lambda API key", api_key)
+        candidate = lambda_client_factory(api_key)
         try:
             types = await candidate.list_instance_types()
         except LambdaAPIError as exc:
@@ -1353,10 +1724,18 @@ def create_app(
             )
         except Exception as exc:
             await candidate.close()
-            raise HTTPException(502, f"Could not reach Lambda to validate: {exc}")
+            # The exception's own text is never returned: an HTTP library's
+            # error can quote the Authorization header, which is the key.
+            raise HTTPException(
+                502, f"Could not validate the key with Lambda "
+                     f"({type(exc).__name__}); nothing was saved.")
 
-        update_env_file(env_file, {"LAMBDA_API_KEY": req.api_key})
-        settings = replace(settings, lambda_api_key=req.api_key)
+        try:
+            _save_env({"LAMBDA_API_KEY": api_key})
+        except HTTPException:
+            await candidate.close()
+            raise
+        settings = replace(settings, lambda_api_key=api_key)
         orchestrator.settings = settings
         dispatcher.settings = settings
         if not mock and isinstance(lambda_client, SwappableLambdaClient):
@@ -1394,6 +1773,8 @@ def create_app(
         api_key = req.api_key.strip()
         if not api_key:
             raise HTTPException(422, "The Shadeform API key is empty.")
+        _require_header_safe_key(api_key, "Shadeform")
+        _require_one_line("The Shadeform API key", api_key)
         factory = shadeform_provider_factory or RealShadeformProvider
         candidate = factory(api_key)
         try:
@@ -1404,13 +1785,15 @@ def create_app(
             raise HTTPException(
                 400, f"Shadeform did not accept this key: {exc}")
         except ProviderUnreachable as exc:
+            # Not the exception's text: it can quote the request's headers.
             raise HTTPException(
-                502, f"Could not reach Shadeform to validate the key: {exc}")
+                502, f"Could not reach Shadeform to validate the key "
+                     f"({type(exc).__name__}); nothing was saved.")
         except ProviderError as exc:
             raise HTTPException(
                 400, f"Shadeform did not accept this key: {exc}")
 
-        update_env_file(env_file, {"SHADEFORM_API_KEY": api_key})
+        _save_env({"SHADEFORM_API_KEY": api_key})
         settings = replace(settings, shadeform_api_key=api_key)
         orchestrator.settings = settings
         dispatcher.settings = settings
@@ -1438,17 +1821,46 @@ def create_app(
     @app.post("/settings/gcp-config")
     async def set_gcp_config(req: GCPConfigRequest):
         creds = req.credentials_file.strip()
+        if len(req.project_id.strip()) < 4:
+            # The model's min_length counts spaces; a blank id would replace
+            # a working GCP_PROJECT_ID with nothing.
+            raise HTTPException(
+                422, "The Google Cloud project id is empty or too short.")
+        _require_one_line("A Google Cloud setting", req.project_id.strip(),
+                          req.default_zone.strip(), creds)
         if creds:
             # A credentials file is the exception (headless installs). If
             # one is named, it must exist NOW: a typo'd path would
             # otherwise surface as an inscrutable SDK error at next boot,
             # long after anyone remembers typing it.
+            # The path saved is the one checked: absolute, with ~ expanded.
+            # The SDK expands neither ~ nor a relative path against the
+            # folder this check ran in, so "~/sa.json" passed here and was
+            # not found at the next start. Symlinks are kept, not resolved:
+            # a key rotated by repointing its link keeps working, and a
+            # symlink loop is simply "not found" (resolve() raised on it).
+            # ".." is kept too: after a symlinked folder it means the link
+            # target's parent, as open() reads it (os.path.abspath removed
+            # it as text and saved another file).
+            import os as _os
             from pathlib import Path as _Path
-            if not _Path(creds).expanduser().is_file():
+            try:
+                checked = _Path(creds).expanduser()
+                if not checked.is_absolute():
+                    checked = _Path(_os.getcwd()) / checked
+                # Readable by this process too: the SDK opens it at start.
+                found = checked.is_file() and _os.access(checked, _os.R_OK)
+            except (OSError, RuntimeError):
+                # No permission, a name too long, or "~name" for a user
+                # this machine does not know (expanduser raises).
+                found = False
+            if not found:
                 raise HTTPException(
-                    422, f"credentials file not found: {creds}. Leave it "
+                    422, f"credentials file not found or not readable: {creds}. Leave it "
                          f"empty to use ADC (gcloud auth "
                          f"application-default login), the normal path.")
+            creds = str(checked)
+            _require_one_line("A Google Cloud setting", creds)
         # Only the keys actually provided are written. Writing an empty
         # GOOGLE_APPLICATION_CREDENTIALS would OVERRIDE working ADC with a
         # broken pointer - the SDK treats the variable's presence as an
@@ -1458,7 +1870,7 @@ def create_app(
             updates["GCP_DEFAULT_ZONE"] = req.default_zone.strip()
         if creds:
             updates["GOOGLE_APPLICATION_CREDENTIALS"] = creds
-        update_env_file(env_file, updates)
+        _save_env(updates)
         db.record_audit(
             current_principal(), "settings_gcp_config",
             f"GCP configuration saved to .env (project "
@@ -1471,6 +1883,7 @@ def create_app(
         """Persist S3-adapter credentials to .env. Validated against the
         first filesystem when one is visible; saved either way."""
         nonlocal settings
+        _require_one_line("An S3 key", req.access_key_id, req.secret_access_key)
         validated = False
         try:
             filesystems = await lambda_client.list_filesystems()
@@ -1492,7 +1905,7 @@ def create_app(
                     f"S3 adapter rejected these keys against filesystem "
                     f"'{filesystems[0].name}': {str(exc)[:200]}",
                 )
-        update_env_file(env_file, {
+        _save_env({
             "S3_ACCESS_KEY_ID": req.access_key_id,
             "S3_SECRET_ACCESS_KEY": req.secret_access_key,
         })
@@ -1566,7 +1979,7 @@ def create_app(
     # -- notifications --------------------------------------------------------------
 
     @app.get("/notifications")
-    async def list_notifications(unread_only: bool = False, limit: int = 50):
+    async def list_notifications(unread_only: bool = False, limit: DbInt = 50):
         return {
             "notifications": notifier.list(unread_only=unread_only, limit=limit),
             "unread": notifier.unread_count(),
@@ -2165,13 +2578,10 @@ def create_app(
         if not launch:
             raise HTTPException(404, f"No launch found for instance {instance_id}")
         
-        value = req.idle_timeout_seconds
-        if value is not None:
-            value = max(
-                settings.idle.timeout_min_seconds,
-                min(value, settings.idle.timeout_max_seconds)
-            )
-        
+        # The same bound the launch path applies, one definition in the
+        # orchestrator (a number that is not finite is refused there).
+        value = idle_timeout_within_bounds(settings, req.idle_timeout_seconds)
+
         db.update_launch(launch["id"], idle_timeout_seconds=value)
         if value is not None:
             db.record_audit(current_principal(), "idle_timeout_update", f"{instance_id} timeout set to {value}s")
@@ -2516,7 +2926,7 @@ def create_app(
         return {"endpoints": db.list_registered_endpoints(instance_id)}
 
     @app.delete("/instances/{instance_id}/endpoints/{port}")
-    async def deregister_model_endpoint(instance_id: str, port: int):
+    async def deregister_model_endpoint(instance_id: str, port: DbIntInPath):
         if not db.delete_registered_endpoint(instance_id, port):
             raise HTTPException(
                 404, f"no registered endpoint on {instance_id}:{port}")
@@ -2577,7 +2987,11 @@ def create_app(
                     # unexplained one, and this shell is not coming back.
                     await ws.close(code=WS_SHELL_GONE)
                     return
-        except (WebSocketDisconnect, KeyError, ValueError, OSError):
+        except (WebSocketDisconnect, KeyError, ValueError, OSError,
+                TypeError, AttributeError, OverflowError):
+            # The last three: a message that is not an object, or a size
+            # that is not a number (int(None), int(Infinity)). The peer
+            # sent nonsense; the socket ends the same way as a drop.
             pass
         finally:
             if not killed:
@@ -2891,7 +3305,7 @@ def create_app(
 
     @app.get("/instances/{instance_id}/model")
     async def instance_model(instance_id: str, model_id: str | None = None,
-                             port: int | None = None):
+                             port: OptionalDbInt = None):
         """Is a model being served here, which one, and is it answering yet?
 
         `serving` means a server is running (a template job or a registered
@@ -3100,13 +3514,55 @@ def create_app(
                             # middleware for every other route.
                             token_enforced=not mock)
 
+    # -- the agent harness (Phase 119) ---------------------------------------------
+    # Coding-agent sessions driven by any model the gateway above can reach
+    # (app/harness/, docs/agent-harness.md). Built here because the runtime
+    # asks this gateway for every model call; its routes are further down,
+    # next to Autopilot's. manifold_ops inside a session calls the SAME
+    # orchestrator, queue and templates the routes use (the runtime builds
+    # its ManifoldServices from them per run), so no guard is bypassed.
+    #
+    # External MCP servers come from a JSON file next to the database. It
+    # is re-read on every use (an edit needs no restart) and a bad file
+    # never stops the backend: GET /harness/mcp-servers reports the error.
+    # ${VAR} references in it resolve from this process's environment at
+    # connect time and are never returned, logged or stored.
+    mcp_servers_path = mcp_config_path(settings.db_path,
+                                       settings.harness.mcp_servers_file)
+    harness_mcp = McpClientManager(
+        lambda: load_mcp_config(mcp_servers_path, os.environ),
+        call_timeout=settings.harness.mcp_call_timeout_seconds)
+    harness_store = HarnessStore(db)
+    harness = HarnessRuntime(
+        settings=settings, db=db, store=harness_store,
+        events=EventHub(harness_store), gateway=gateway,
+        orchestrator=orchestrator, queue=queue, templates=templates,
+        dispatcher=dispatcher, notifier=notifier, mcp=harness_mcp,
+        # Spill files live beside the database: sandboxed per test, and in
+        # the data dir (gitignored) in development.
+        scratch_root=Path(settings.db_path).parent / "harness-scratch",
+        # Mock mode runs with no API token, so local workspaces are refused
+        # there (DESIGN 20.4); the runtime needs to know.
+        mock_mode=mock,
+        # A symlinked .env or vault is kept and written through (rounds 9,
+        # 22, 23), so a root holding the real file is refused (round 24).
+        # The MCP servers file too: a model that can write it picks the
+        # host command Manifold starts and approves its own tools (round 25).
+        secret_files=(env_file, research_keys.path, mcp_servers_path))
+    app.state.harness = harness
+    app.state.harness_mcp = harness_mcp
+    # The idle reaper asks the harness at every verdict whether a session is
+    # running on the box (review round 19): a long command or an approval
+    # wait touches no activity, and the box was reaped mid-command.
+    dispatcher.harness_in_use = harness.instance_in_use
+
     def _gateway_http_error(err: RouteError) -> HTTPException:
         headers = ({"Retry-After": str(int(err.retry_after))}
                    if err.retry_after is not None else None)
         return HTTPException(err.status, err.message, headers=headers)
 
     @app.get("/gateway/metrics")
-    async def gateway_metrics(limit: int = 100, protocol: str | None = None,
+    async def gateway_metrics(limit: DbInt = 100, protocol: str | None = None,
                               since: str | None = None):
         """What the /v1 gateway has served: the newest requests, totals
         per protocol and model, and each replica's last-read load. A null
@@ -3289,7 +3745,9 @@ def create_app(
                      f"(revoked names are kept for attribution history; "
                      f"pick a new name).")
         ceiling = req.max_hourly_spend_usd
-        if ceiling is not None and (ceiling != ceiling or ceiling <= 0):
+        # `not (ceiling > 0)` rather than `ceiling <= 0`: NaN fails every
+        # comparison, so it must be the ACCEPTING test that it fails.
+        if ceiling is not None and not (math.isfinite(ceiling) and ceiling > 0):
             raise HTTPException(
                 422, "max_hourly_spend_usd must be a positive number of "
                      "dollars per hour, or omitted for no ceiling.")
@@ -3414,7 +3872,7 @@ def create_app(
 
     @app.get("/instances/{instance_id}/files/download")
     async def download_file(instance_id: str, path: str,
-                            offset: int = 0, max_bytes: int | None = None):
+                            offset: DbInt = 0, max_bytes: OptionalDbInt = None):
         """Stream a file down from the instance over SFTP.
 
         `offset`/`max_bytes` serve a byte range, and X-File-Size always
@@ -3626,8 +4084,8 @@ def create_app(
         )
 
     @app.get("/instances/{instance_id}/files/recent")
-    async def instance_recent_files(instance_id: str, hours: float = 24,
-                                    limit: int = 50):
+    async def instance_recent_files(instance_id: str, hours: FiniteFloat = 24,
+                                    limit: DbInt = 50):
         """Recently changed files on the instance (ephemeral + persistent),
         relayed from the sidecar — the 'what is my job producing?' view."""
         sidecar = orchestrator.sidecar_for(instance_id)
@@ -3876,11 +4334,11 @@ def create_app(
         return {"task": queue.get(task_id)}
 
     @app.get("/run-capsules")
-    async def list_run_capsules(limit: int = 100):
+    async def list_run_capsules(limit: DbInt = 100):
         return {"capsules": db.list_run_capsules(limit)}
 
     @app.get("/run-capsules/{capsule_id}")
-    async def get_run_capsule(capsule_id: str, log_tail: int | None = None):
+    async def get_run_capsule(capsule_id: str, log_tail: OptionalDbInt = None):
         """One capsule, verified. Without log_tail the result carries every
         log line (the dashboard panel and the export want that).
 
@@ -4173,18 +4631,19 @@ def create_app(
         return task
 
     @app.get("/tasks/{task_id}/logs")
-    async def get_task_logs(task_id: str, tail: int | None = None):
+    async def get_task_logs(task_id: str, tail: OptionalDbInt = None):
         if queue.get(task_id) is None:
             raise HTTPException(404, f"task {task_id} not found")
         return {"task_id": task_id, "lines": queue.get_logs(task_id, tail)}
 
     @app.get("/tasks/{task_id}/logs/stream")
-    async def stream_task_logs(task_id: str, poll_interval: float = 0.2):
+    async def stream_task_logs(task_id: str, poll_interval: FiniteFloat = 0.2):
         """Stream task log lines as Server-Sent Events (SSE) as they arrive until completion."""
         import json
         from fastapi.responses import StreamingResponse
         if queue.get(task_id) is None:
             raise HTTPException(404, f"task {task_id} not found")
+        poll_interval = stream_poll_seconds(poll_interval)
 
         async def event_generator():
             sent_seq = -1
@@ -4215,8 +4674,8 @@ def create_app(
         return {"task_id": task_id, "events": db.get_task_events(task_id)}
 
     @app.get("/tasks/{task_id}/events/stream")
-    async def stream_task_events(task_id: str, poll_interval: float = 0.2,
-                                 max_seconds: float = 3600.0):
+    async def stream_task_events(task_id: str, poll_interval: FiniteFloat = 0.2,
+                                 max_seconds: FiniteFloat = 3600.0):
         """Stream task lifecycle events as Server-Sent Events (SSE) until the
         task settles (or max_seconds elapses).
 
@@ -4231,6 +4690,7 @@ def create_app(
         from fastapi.responses import StreamingResponse
         if queue.get(task_id) is None:
             raise HTTPException(404, f"task {task_id} not found")
+        poll_interval = stream_poll_seconds(poll_interval)
 
         async def event_generator():
             last_id = 0
@@ -4825,9 +5285,18 @@ def create_app(
 
         timeout_seconds is part of the answer, not a detail: an undecided
         approval AUTO-DENIES when it expires, so a client that does not show
-        the clock is hiding the most important thing about the card."""
+        the clock is hiding the most important thing about the card.
+
+        timeout_seconds is Autopilot's clock. An agent-harness card (run_id
+        "harness:<session>", Phase 119) carries its own `args.expires_at`,
+        and a non-admin does not see the cards of LOCAL-workspace harness
+        sessions at all: their previews describe this machine, and only an
+        admin may decide them."""
+        role = current_role()
         return {
-            "approvals": db.pending_approvals(),
+            # Shared by everyone: the runtime makes each card servable, so
+            # no single card can take the list down (review round 5).
+            "approvals": harness.pending_approvals(role=role),
             "timeout_seconds": settings.autopilot.approval_timeout_seconds,
         }
 
@@ -4835,6 +5304,19 @@ def create_app(
     @app.post("/approvals/{approval_id}")
     async def decide_approval(approval_id: str, req: ApprovalDecision):
         status = "approved" if req.approve else "denied"
+        # Phase 119 (DESIGN 20.6): approving a harness card for a LOCAL
+        # session runs that command on this machine, and approving an
+        # external MCP call sends it to a server the admin did not open to
+        # operators ("operators": true). Both need the admin role. Autopilot
+        # cards are unchanged: the route's operator role decides them.
+        card = db.get_approval(approval_id)
+        if (card is not None and harness.approval_needs_admin(card)
+                and not role_allows(current_role(), "admin")):
+            raise HTTPException(
+                403, f"{current_principal()} has role {current_role()}; deciding "
+                     f"this agent-harness approval needs admin (it is for a "
+                     f"local-workspace session, or for an MCP server that is "
+                     f"not open to operators)")
         if not db.decide_approval(approval_id, status):
             raise HTTPException(
                 409, "already decided (or expired) - the run has moved on")
@@ -4870,6 +5352,241 @@ def create_app(
             raise HTTPException(409, f"run is already {run['status']}")
         autopilot.cancel_run(run_id)
         return {"cancelling": True}
+
+    # -- the agent harness (Phase 119) ------------------------------------------------
+    # Thin closures over `harness`, the runtime built after the gateway.
+    # Every rule lives in runtime.py, which takes the caller's principal
+    # AND role: who may see a session (a LOCAL session's turns, events and
+    # approval cards are admin-only: reading them 404s for everyone else
+    # and the list leaves it out; its control routes answer 403, which
+    # does confirm the id exists; and its id, tool names and ok flags do
+    # appear in the viewer-readable audit log and the bell, never a
+    # command, path or argument - DESIGN 11.2 and 20.6), who may control
+    # one (its creator or an admin), the local-workspace, mock-mode and
+    # MCP-server refusals, budgets and approvals. A route cannot forget a
+    # check it never makes. A HarnessError is the runtime's refusal, with
+    # its own status and sentence. The tools' own audit rows use the actor
+    # "harness"; the rows written here use the caller.
+
+    def _harness_refusal(exc: HarnessError) -> HTTPException:
+        return HTTPException(exc.status, exc.message)
+
+    @app.post("/harness/sessions", status_code=201)
+    async def create_harness_session(req: HarnessSessionCreate):
+        """Start an agent session: check the workspace, ask the gateway
+        about the model, freeze the system prompt and the tool list. With
+        `message`, the first run starts at once; otherwise it is `idle`
+        until a message arrives."""
+        try:
+            return await harness.create_session(
+                req, principal=current_principal(), role=current_role())
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.get("/harness/sessions")
+    async def list_harness_sessions(limit: int = 100):
+        """Sessions, newest first, without their prompts or turns. Local
+        sessions are listed for admins only."""
+        limit = max(1, min(int(limit), 1000))
+        return {"sessions": harness.list_sessions(role=current_role(), limit=limit)}
+
+    @app.get("/harness/sessions/{session_id}")
+    async def get_harness_session(session_id: str, turns_after: int | None = None):
+        """One session: its turns (only those after step `turns_after`
+        when given), checkpoints, pending approvals, and spend, context
+        and cache figures. A figure nobody reported is null, never 0."""
+        try:
+            return harness.get(session_id, role=current_role(), turns_after=turns_after)
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.get("/harness/sessions/{session_id}/events")
+    async def harness_session_events(session_id: str, request: Request,
+                                     after: int = 0, stream: bool = True,
+                                     wait_seconds: FiniteFloat = 25.0,
+                                     max_seconds: FiniteFloat = 3600.0):
+        """The session's event feed after the cursor `after` (an event id).
+
+        stream=true: Server-Sent Events, an `id: <n>` and a `data: <json>`
+        line per event, and a keep-alive comment every 15 s while nothing
+        happens, until max_seconds pass (reconnect with after=<last id>; an
+        EventSource's Last-Event-ID header is honoured the same way).
+
+        stream=false: a JSON long-poll for clients that cannot hold a
+        stream, such as the MCP bridge: {events, next_after, more, status,
+        status_reason}. It waits up to wait_seconds for the first new event,
+        but only while something is coming: the session is running, waiting
+        for an approval, or at rest with status_reason waiting_for_rollback
+        (a message whose run starts when a rollback of its workspace ends).
+        Otherwise the answer is immediate. A page holds at most 500 events;
+        `more` is true when events after next_after already exist. `status`
+        is the session's status NOW, which can be at rest while older
+        events are still unread, so a client follows until the status is
+        at rest, the reason is not waiting_for_rollback, AND more is false.
+
+        Streamed-text events are deleted once the turn holding the full
+        text is saved, so a cursor older than a finished turn skips them;
+        that turn's assistant_turn event carries the whole reply."""
+        # Refused BEFORE any streaming starts: once a 200 and the SSE
+        # headers are sent, a 404 can no longer be said.
+        try:
+            session = harness.visible_session(session_id, role=current_role())
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+        cursor = max(0, int(after))
+        last_event_id = request.headers.get("last-event-id", "").strip()
+        # isascii() too: isdigit() is also true for characters such as
+        # "²", which int() refuses (a 500). Anything else is ignored.
+        if last_event_id.isascii() and last_event_id.isdigit():
+            # The LENGTH is judged before int(): Python refuses to convert
+            # more than 4300 digits (a ValueError, so a 500). Without its
+            # leading zeros, a number longer than SQLITE_MAX_INTEGER's 19
+            # digits is past every event id whatever its digits are.
+            digits = last_event_id.lstrip("0")
+            too_long = len(digits) > len(str(SQLITE_MAX_INTEGER))
+            cursor = max(cursor, SQLITE_MAX_INTEGER if too_long else int(digits or "0"))
+        # An event id is a SQLite row id, never above SQLITE_MAX_INTEGER,
+        # so a larger cursor means exactly "nothing new"; passed to SQLite
+        # as it is, it failed the query (a 500).
+        cursor = min(cursor, SQLITE_MAX_INTEGER)
+
+        if not stream:
+            wait = max(0.0, min(float(wait_seconds), 300.0))
+            # A run waiting for a rollback is coming too: parking for it
+            # keeps a follower from ending its loop before the run starts.
+            busy = (session["status"] in ("running", "waiting_approval")
+                    or session.get("status_reason") == WAITING_FOR_ROLLBACK_REASON)
+            events = await harness.events.wait(session_id, cursor, wait if busy else 0.0)
+            next_after = events[-1]["id"] if events else cursor
+            # No await between these two reads: the runtime writes a status
+            # and its session_status event in one step, so `status` and
+            # `more` describe the same moment.
+            now = db.get_harness_session(session_id)
+            more = bool(db.harness_events_after(session_id, next_after, limit=1))
+            return {"session_id": session_id, "events": events,
+                    "next_after": next_after, "more": more,
+                    "status": now["status"], "status_reason": now["status_reason"]}
+
+        from fastapi.responses import StreamingResponse
+        limit_seconds = max(0.0, min(float(max_seconds), 86400.0))
+
+        async def event_stream():
+            position = cursor
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + limit_seconds
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    yield (f": stream ended after max_seconds; reconnect with "
+                           f"after={position}\n\n")
+                    return
+                events = await harness.events.wait(
+                    session_id, position, min(HARNESS_SSE_KEEPALIVE_SECONDS, remaining))
+                if not events:
+                    yield KEEPALIVE_COMMENT
+                    continue
+                for event in events:
+                    position = event["id"]
+                    yield f"id: {event['id']}\ndata: {json.dumps(event)}\n\n"
+
+        return StreamingResponse(event_stream(), media_type="text/event-stream",
+                                 headers=SSE_HEADERS)
+
+    @app.post("/harness/sessions/{session_id}/messages", status_code=202)
+    async def send_harness_message(session_id: str, req: HarnessMessageRequest):
+        """A user message. While the session runs it steers: it is taken
+        at the next safe boundary (after the tool calls in flight). At rest
+        it starts a new run. A cancelled session takes nothing (409)."""
+        try:
+            result = await harness.send_message(
+                session_id, req.content, principal=current_principal(),
+                role=current_role())
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+        # The message text is NOT audited: the audit log is viewer-readable
+        # and a local session's details are admin-only (DESIGN 20.6). It
+        # is in the session's own history.
+        db.record_audit(current_principal(), "harness_session_message", json.dumps(
+            {"session": session_id, "inbox_id": result["inbox_id"],
+             "started": result["started"]}, sort_keys=True))
+        return {"session_id": session_id, **result}
+
+    @app.post("/harness/sessions/{session_id}/interrupt")
+    async def interrupt_harness_session(session_id: str,
+                                        req: HarnessInterruptRequest | None = None):
+        """Stop a running session. The reply so far is kept, a running
+        command is killed, a pending approval expires, and unfinished tool
+        calls get results saying what is known. Ends `paused`
+        (interrupted_by_user), or `cancelled` with cancel=true. A run still
+        waiting for a rollback (status_reason waiting_for_rollback) is
+        dropped before it starts; its message stays queued for resume. A
+        message sent while the interrupt is still stopping the run starts a
+        new run once it has stopped; during a cancel it is refused (409)."""
+        try:
+            return await harness.interrupt(
+                session_id, principal=current_principal(), role=current_role(),
+                cancel=bool(req is not None and req.cancel))
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.post("/harness/sessions/{session_id}/resume")
+    async def resume_harness_session(session_id: str,
+                                     req: HarnessResumeRequest | None = None):
+        """Start a new run of a paused or failed session (or one with
+        something left to answer). May set a new token_budget or
+        spend_limit_usd first, for a session paused on one of them."""
+        try:
+            return await harness.resume(
+                session_id, principal=current_principal(), role=current_role(),
+                token_budget=req.token_budget if req is not None else None,
+                spend_limit_usd=req.spend_limit_usd if req is not None else None)
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.post("/harness/sessions/{session_id}/fork", status_code=201)
+    async def fork_harness_session(session_id: str, req: HarnessForkRequest):
+        """A new idle session holding this one's history through the
+        nearest complete step at or before from_step (it shares the frozen
+        prompt, so the model's prefix cache is shared too). rollback=true
+        also puts the shared workspace back to how it was after that step,
+        saving the current state first."""
+        try:
+            return await harness.fork(
+                session_id, req.from_step, principal=current_principal(),
+                role=current_role(), title=req.title, rollback=req.rollback)
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.post("/harness/sessions/{session_id}/rollback")
+    async def rollback_harness_session(session_id: str, req: HarnessRollbackRequest):
+        """Restore the workspace to one of this session's checkpoints. The
+        current state is checkpointed first (so this is undoable), ignored
+        files are never deleted, and every session sharing the workspace is
+        told. Refused while any of them is running or waiting for approval,
+        and when the current config no longer allows the session's local
+        root or sandbox. A revoked MCP server does not refuse it: a
+        rollback touches only the workspace (runtime.rollback)."""
+        try:
+            return await harness.rollback(
+                session_id, req.checkpoint_id, principal=current_principal(),
+                role=current_role())
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.get("/harness/mcp-servers")
+    async def harness_mcp_servers(refresh: bool = False):
+        """The external MCP servers in mcp_servers.json: names, transport,
+        flags, and env/header KEY names only, never values. refresh=true
+        connects each valid, enabled server that is not connected, which
+        lists its tools (a connected server keeps the list it gave when it
+        connected); that starts the configured programs, so it is
+        audited. Every open connection is pinged first: connected is true
+        only when it answered, null when that cannot be told (no answer in
+        time, or a -32000 error), false when it had ended (refresh=true then reconnects it)."""
+        if refresh:
+            db.record_audit(current_principal(), "harness_mcp_refresh",
+                            json.dumps({"config_path": str(mcp_servers_path)}))
+        return await harness.mcp_servers_view(refresh)
 
     # -- audit (agent activity) -----------------------------------------------------
 
@@ -4958,6 +5675,29 @@ def create_app(
         db.record_audit(current_principal(), "research_key_deleted", name)
         return {"deleted": name}
 
+    def _local_harness_audit(tool: str, args: dict, result: str) -> tuple[dict, str]:
+        """(args, result) as an MCP bridge row about a local harness session
+        may record them: only workspace_kind (a start) or session_id (any
+        other harness tool on a local session), and a refusal without its
+        text, which can name the folder, a file in it, or the configured
+        local_roots. Rows about any other session pass through unchanged."""
+        if not tool.startswith("harness_") or not isinstance(args, dict):
+            return args, result
+        kind = args.get("workspace_kind", "none")
+        if tool == "harness_start_session" and kind not in ("none", "remote_gpu"):
+            # "local", or a typo of it the backend refused: either way the
+            # folder named may be private.
+            kept = {"workspace_kind": str(kind)[:20]}
+        else:
+            sid = args.get("session_id")
+            session = db.get_harness_session(sid) if isinstance(sid, str) else None
+            if session is None or session["workspace_kind"] != "local":
+                return args, result
+            kept = {"session_id": sid}
+        if result.startswith("rejected:"):
+            result = LOCAL_HARNESS_DETAIL_WITHHELD
+        return kept, result
+
     @app.post("/audit/agent", status_code=201)
     async def record_agent_call(req: AgentAuditRequest):
         """MCP tool-call audit: tool, args, session note, result. The MCP
@@ -4972,16 +5712,22 @@ def create_app(
                 and isinstance(args.get("value"), str)):
             args = {**args,
                     "value": f"<redacted, {len(args['value'])} chars>"}
+        # Phase 119, the same belt-and-suspenders for LOCAL harness
+        # sessions (DESIGN 20.6): this log is viewer-readable, and a local
+        # session's folder and files are admin-only. The bridge leaves them
+        # out itself; this covers a bridge older than that fix, and refusals
+        # on a session the bridge could not know was local.
+        args, result = _local_harness_audit(req.tool, args, req.result)
         db.record_audit(
             "mcp", req.tool,
             json_module.dumps(
-                {"args": args, "note": req.note, "result": req.result}
+                {"args": args, "note": req.note, "result": result}
             ),
         )
         return {"recorded": True}
 
     @app.get("/audit")
-    async def list_audit(actor: str | None = None, limit: int = 200):
+    async def list_audit(actor: str | None = None, limit: DbInt = 200):
         return {"entries": db.list_audit(actor=actor, limit=limit)}
 
     @app.get("/project-brief")
@@ -4991,14 +5737,18 @@ def create_app(
 
     @app.put("/project-brief")
     async def set_project_brief(req: ProjectBriefRequest):
-        db.set_project_brief(req.content.strip())
+        # The writer's name and role are stored with the brief: the agent
+        # harness puts an operator's brief only into sessions an operator
+        # may create (HarnessRuntime._project_brief; Phase 119 round 25).
+        db.set_project_brief(req.content.strip(), updated_by=current_principal(),
+                             updated_by_role=current_role())
         db.record_audit(
             current_principal(), "project_brief_updated",
             f"{len(req.content.strip())} chars")
         return db.get_project_brief()
 
     @app.get("/worklog")
-    async def get_worklog(limit: int = 20):
+    async def get_worklog(limit: DbInt = 20):
         """Recent worklog entries (markdown, oldest first): what jobs and
         autopilot runs accomplished. The same record any agent can read
         from the worklog file (or its mirror); this serves it over HTTP so
@@ -5031,7 +5781,7 @@ def create_app(
         )
 
     @app.get("/launches/{launch_id}/wait")
-    async def wait_launch(launch_id: str, timeout: float = 120.0):
+    async def wait_launch(launch_id: str, timeout: FiniteFloat = 120.0):
         """Long-poll: block until the launch settles (active/failed/terminated)
         or `timeout` seconds pass, then return the (enriched) record. Replaces
         a poll loop of get_launch_status calls while a slow instance boots. The
@@ -6199,7 +6949,7 @@ def create_app(
     # total. Revisit with a rollup table, not with a clever query.
 
     @app.get("/spend/summary")
-    async def spend_summary(tz_offset_minutes: int = 0):
+    async def spend_summary(tz_offset_minutes: DbInt = 0):
         """Today / this week / month to date / all time, the current burn
         rate, and the launches whose cost is NOT known (never counted as $0)."""
         rows, live_ids, listed_providers = spend_evidence()
@@ -6249,8 +6999,8 @@ def create_app(
         return {**summary, "storage_estimate": storage_estimate, "mock": mock}
 
     @app.get("/spend/series")
-    async def spend_series(bucket: str = "day", days: int = 30,
-                           tz_offset_minutes: int = 0):
+    async def spend_series(bucket: str = "day", days: DbInt = 30,
+                           tz_offset_minutes: DbInt = 0):
         """Spend over time, oldest first, gap-filled with zeros.
         bucket: day | week | month."""
         rows, live_ids, listed_providers = spend_evidence()
@@ -6269,8 +7019,8 @@ def create_app(
         return {"series": points, "mock": mock}
 
     @app.get("/spend/breakdown")
-    async def spend_breakdown(by: str = "instance_type", days: int = 30,
-                              tz_offset_minutes: int = 0):
+    async def spend_breakdown(by: str = "instance_type", days: DbInt = 30,
+                              tz_offset_minutes: DbInt = 0):
         """Where the money went, biggest first.
         by: instance_type | region | provider | status | created_by | purpose."""
         rows, live_ids, listed_providers = spend_evidence()
@@ -6461,7 +7211,9 @@ def create_app(
     ui_dir = (RESOURCE_ROOT / "ui" if getattr(_sys, "frozen", False)
               else RESOURCE_ROOT / "dashboard" / "out")
     if (ui_dir / "index.html").exists():
-        from starlette.exceptions import HTTPException as StarletteHTTPException
+        # StarletteHTTPException is imported at the top: importing it here
+        # too would make it a local name of create_app, unbound in the
+        # exception handler registered above.
         from starlette.staticfiles import StaticFiles
 
         class ExportedUI(StaticFiles):
