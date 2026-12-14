@@ -1,4 +1,6 @@
-"""Integration tests for the legacy-shaped, single-node GPU workspace API."""
+"""Integration tests for the cluster API: one-node workspaces, the shape
+refusals, and teardown of nodes still being created. The Phase 118
+multi-node foundations have their own file, test_clusters_multinode.py."""
 
 import asyncio
 
@@ -22,9 +24,13 @@ from tests.conftest import make_settings, mock_connect_fn
 
 @pytest.fixture
 def cluster_app(tmp_path, mock_client, mock_storage, mock_sidecar):
-    """Real app with mock infrastructure for workspace testing."""
+    """Real app with mock infrastructure for workspace testing. Multi-node
+    ships switched off (clusters.max_nodes: 1); this app allows 8, said
+    explicitly, so the limit's own refusal can be tested."""
+    from app.config import ClusterSettings
     settings = make_settings(tmp_path, guardrails=Guardrails(
-        max_concurrent_instances=4, max_hourly_spend_usd=20.0))
+        max_concurrent_instances=4, max_hourly_spend_usd=20.0),
+        clusters=ClusterSettings(max_nodes=8))
     application = create_app(
         settings,
         lambda_client=mock_client,
@@ -138,19 +144,25 @@ async def test_cluster_api_routes_and_mcp_tools(mcp_cluster_wired):
 
 
 @pytest.mark.asyncio
-async def test_api_refuses_multi_node_before_launch(mcp_cluster_wired, mock_client):
-    """The HTTP contract tells old clients the capability is absent; it
-    never silently turns their two-machine request into one machine."""
+async def test_api_refuses_more_nodes_than_max_nodes_before_launch(
+        mcp_cluster_wired, mock_client):
+    """Phase 118: multi-node is a shape the backend accepts up to
+    clusters.max_nodes (8 in this app; it ships as 1). Past it the request
+    is refused before any provider call or row, never trimmed to what
+    fits."""
     response = await mcp_server._client.post("/clusters/launch", json={
         "instance_type": "gpu_1x_a10",
         "region": "us-east-1",
         "filesystem": "manifold-data",
-        "node_count": 2,
+        "node_count": 9,
         "name": "must-not-launch",
     })
     assert response.status_code == 400
-    assert "Multi-node GPU clusters are not available" in response.json()["detail"]
+    assert "at most 8 nodes" in response.json()["detail"]
+    assert "clusters.max_nodes" in response.json()["detail"]
     assert mock_client.launch_calls == []
+    assert (await mcp_server._client.get("/clusters")).json()[
+        "clusters"] == []
 
 
 # -- guard + race coverage -----------------------------------------------------
@@ -243,9 +255,16 @@ async def test_budget_guard_counts_pending_launches(tmp_path, mock_client):
 
 
 @pytest.mark.asyncio
-async def test_multi_node_workspace_rejected_before_spend(tmp_path, mock_client):
-    """A former swarm request fails before a row or provider launch exists."""
-    orch, db = make_orchestrator(tmp_path, mock_client)
+async def test_multi_node_switched_off_is_rejected_before_spend(
+        tmp_path, mock_client):
+    """clusters.max_nodes: 1 is the switch that turns multi-node off: a
+    two-machine request fails before a row or provider launch exists,
+    with the reason code the one-machine refusal always had."""
+    from app.config import ClusterSettings
+    orch, db = make_orchestrator(
+        tmp_path, mock_client, clusters=ClusterSettings(max_nodes=1),
+        guardrails=Guardrails(max_concurrent_instances=8,
+                              max_hourly_spend_usd=50.0))
     with pytest.raises(LaunchRejected) as exc:
         await orch.launch_cluster(
             instance_type="gpu_1x_a10", region="us-east-1",
@@ -253,17 +272,27 @@ async def test_multi_node_workspace_rejected_before_spend(tmp_path, mock_client)
     assert exc.value.status_code == 400
     assert exc.value.reason_code == "multi_node_unsupported"
     assert "node_count=2" in exc.value.detail
-    assert "set node_count to 1" in exc.value.detail
+    assert "switched off" in exc.value.detail
     assert db.list_clusters() == []
+    assert db.list_launches() == []
     assert mock_client.launch_calls == []
 
 
 @pytest.mark.asyncio
-async def test_terminate_provisioning_cluster_cancels_inflight_launches(
-        tmp_path):
-    """Terminating a cluster whose nodes have no instance yet must cancel
-    their launch tasks — otherwise each task goes on to create a real
-    billed instance whose row already says terminated."""
+async def test_terminate_cancels_a_node_whose_create_is_in_flight(tmp_path):
+    """Terminating a cluster whose node is still being created must cancel
+    its launch task, or the task would go on to create a billed machine
+    whose row already says terminated.
+
+    Phase 118 (the Phase 117 rule, applied to clusters): the cancel lands
+    INSIDE the create call here, so whether the cloud started a machine is
+    unknown. The node is recorded as an unconfirmed create, not as
+    terminated, so the reconcile sweep can still find its machine, and the
+    cluster stays open until that is settled. A teardown run again after
+    the sweep has settled it as "nothing was started" closes the cluster.
+    """
+    from app.orchestrator import UNCONFIRMED_CREATE_GRACE_SECONDS
+    from datetime import datetime, timedelta, timezone
     client = StallingLambdaClient()
     orch, db = make_orchestrator(tmp_path, client, guardrails=Guardrails(
         max_concurrent_instances=8, max_hourly_spend_usd=50.0))
@@ -272,25 +301,89 @@ async def test_terminate_provisioning_cluster_cancels_inflight_launches(
         filesystem="manifold-data", node_count=1)
     cluster_id = cluster["id"]
     tasks = [orch._launch_tasks[n["instance_id"]] for n in cluster["nodes"]]
+    launch_id = cluster["nodes"][0]["instance_id"]
+    for _ in range(50):             # let the task reach its create call
+        if db.get_launch(launch_id)["create_unconfirmed_at"]:
+            break
+        await asyncio.sleep(0)
     assert all(not t.done() for t in tasks)
+    assert db.get_launch(launch_id)["create_unconfirmed_at"]
 
     res = await orch.terminate_cluster(cluster_id)
-    assert res["terminated"] is True
     assert all(t.cancelled() for t in tasks)
-    # The tasks died before their launch calls went through: nothing was
-    # ever created on the cloud, and every node row is closed.
-    assert client.instances == {}
-    for node in cluster["nodes"]:
-        assert db.get_launch(node["instance_id"])["status"] == "terminated"
+    assert res["terminated"] is False
+    [report] = res["reports"]
+    assert report["outcome"] == "create_unconfirmed"
+    assert report["terminated"] is False and report["error"]
+    launch = db.get_launch(launch_id)
+    assert launch["status"] == "failed"
+    assert launch["create_unconfirmed_at"]           # the stamp is kept
+    assert launch["create_unconfirmed_name"] == report["hostname"]
+    assert db.get_cluster(cluster_id)["status"] != "terminated"
+
+    # The reconcile sweep finds no machine by that name after the grace
+    # period and concludes nothing was started.
+    sent = (datetime.now(timezone.utc)
+            - timedelta(seconds=UNCONFIRMED_CREATE_GRACE_SECONDS + 60))
+    db.update_launch(launch_id,
+                     create_unconfirmed_at=sent.isoformat(timespec="seconds"))
+    orch._reconcile_launches({}, {"lambda"}, {})
+    assert db.get_launch(launch_id)["resolved_at"]
+
+    again = await orch.terminate_cluster(cluster_id)
+    assert again["terminated"] is True
+    assert again["reports"][0]["outcome"] == "not_running"
     assert db.get_cluster(cluster_id)["status"] == "terminated"
+    assert client.instances == {}
+
+
+@pytest.mark.asyncio
+async def test_terminate_closes_a_node_waiting_between_create_attempts(
+        tmp_path):
+    """A node backing off between capacity retries has no create in
+    flight: cancelling it starts nothing, so it is closed as terminated
+    on the spot and the cluster with it."""
+    from app.config import LaunchPolicy
+    from app.lambda_api import LambdaAPIError
+    no_capacity = LambdaAPIError(
+        code="instance-operations/launch/insufficient-capacity",
+        message="Not enough capacity", status=400)
+    client = MockLambdaClient(scripted_launch_errors=[no_capacity] * 10)
+    orch, db = make_orchestrator(
+        tmp_path, client,
+        guardrails=Guardrails(max_concurrent_instances=8,
+                              max_hourly_spend_usd=50.0),
+        launch=LaunchPolicy(max_attempts=5, backoff_base_seconds=60,
+                            backoff_max_seconds=60, boot_timeout_seconds=5,
+                            boot_poll_seconds=0))
+    cluster = await orch.launch_cluster(
+        instance_type="gpu_1x_a10", region="us-east-1",
+        filesystem="manifold-data", node_count=1)
+    launch_id = cluster["nodes"][0]["instance_id"]
+    for _ in range(20):
+        await asyncio.sleep(0)
+        if db.get_launch(launch_id)["status"] == "retrying":
+            break
+    launch = db.get_launch(launch_id)
+    assert launch["status"] == "retrying"
+    assert not launch["create_unconfirmed_at"]       # nothing in flight
+
+    res = await orch.terminate_cluster(cluster["id"])
+    assert res["terminated"] is True
+    assert res["reports"][0]["outcome"] == "terminated"
+    assert db.get_launch(launch_id)["status"] == "terminated"
+    assert db.get_cluster(cluster["id"])["status"] == "terminated"
+    assert client.instances == {}
 
 
 @pytest.mark.asyncio
 async def test_cluster_nodes_expose_real_instance_id_and_live_status(tmp_path):
     """The frontend contract: get_cluster / list_clusters enrich each node
     with the REAL cloud instance id (`lambda_instance_id`, null until the node
-    boots) and a LIVE `status` resolved from the launch row — while keeping the
-    stored `instance_id` (the launch id) as the stable node key."""
+    boots) and the launch row's LIVE status as `launch_status`, while keeping
+    the stored `instance_id` (the launch id) as the stable node key. Since
+    Phase 118 `status` is the node's own (kept current by the cluster
+    sweep) and is no longer overwritten with the launch's."""
     client = StallingLambdaClient()      # launches hang, so the rows stay put
     orch, db = make_orchestrator(        # and we drive them deterministically
         tmp_path, client,
@@ -319,7 +412,7 @@ async def test_cluster_nodes_expose_real_instance_id_and_live_status(tmp_path):
 
     booted = db.get_cluster(cluster_id)
     for node in booted["nodes"]:
-        assert node["status"] == "booting"                 # live, not frozen
+        assert node["launch_status"] == "booting"          # live, not frozen
         assert node["lambda_instance_id"] == expected[node["instance_id"]]
         assert node["instance_id"] in expected             # key unchanged
 

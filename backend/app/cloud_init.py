@@ -3,8 +3,17 @@
 The script installs Docker + NVIDIA Container Toolkit, the sidecar
 (loopback-only), and the Claude Code CLI. If and only if the launch carries
 a Tailscale auth key, it also installs and joins Tailscale with SSH enabled.
-In both modes sshd remains the only public listener: the sidecar binds to
-127.0.0.1 and Docker jobs are published to 127.0.0.1 by the dispatcher.
+The sidecar binds to 127.0.0.1 and Docker jobs are published to 127.0.0.1
+by the dispatcher. sshd is the only TCP listener on the public network;
+with Tailscale, tailscaled also binds a UDP port (41641) on every interface
+and takes the tailnet's TCP 22 and a peer API on the tailnet address (see
+DECISIONS.md, Phase 118).
+
+A node of a multi-node cluster (Phase 118) additionally gets a host
+firewall FIRST, before anything that listens is installed: from the public
+network only sshd and the mesh's UDP port get in (cluster_firewall.py).
+Single instances and one-node clusters get no such block, and their script
+is byte for byte what it was.
 
 The sidecar source is embedded verbatim into the user-data (it is a single
 file well under Lambda's 1 MB limit), so instances need no fetch-from-
@@ -16,18 +25,19 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from . import cluster_firewall
 from .config import RESOURCE_ROOT
 
 SIDECAR_PATH = RESOURCE_ROOT / "sidecar" / "manifold_sidecar.py"
 
 _TEMPLATE = """#!/bin/bash
 # Manifold cloud-init: Docker + NVIDIA toolkit, sidecar (127.0.0.1 only),
-# Claude Code CLI{tailscale_note}. sshd stays the only public listener.
+# Claude Code CLI{tailscale_note}. {listener_note}
 set -euxo pipefail
 exec > /var/log/manifold-init.log 2>&1
 
 export DEBIAN_FRONTEND=noninteractive
-
+{cluster_block}
 # --- NVIDIA driver (Phase 87) ---------------------------------------------
 # Lambda images ship the driver, so this whole block no-ops there - the
 # `command -v` guard is the provider switch, not a template flag. Stock GCE
@@ -176,10 +186,24 @@ touch /var/lib/manifold/init-done
 _TAILSCALE_BLOCK = """
 # --- Tailscale (this launch requested tailscale mode) -----------------------
 # Joins the tailnet so the orchestrator AND other machines on the tailnet
-# can SSH in. Adds no public listener; tailscaled talks outbound only.
+# can SSH in. Not outbound-only: tailscaled binds UDP 41641 on every
+# interface (IPv4 and IPv6) for direct paths between peers, --ssh claims TCP
+# 22 on the tailnet address, and it serves a peer API on that address.
 curl -fsSL https://tailscale.com/install.sh | sh
+# The auth key must never reach the init log: `set -x` traces every
+# command with its arguments into /var/log/manifold-init.log.
+set +x
 tailscale up --authkey='{authkey}' --ssh --hostname='{hostname}'
+set -x
 """
+
+# The header's claim about listeners, by what the script sets up. The
+# first is the text every script carried before Phase 118, unchanged.
+_LISTENERS_PLAIN = "sshd stays the only public listener."
+_LISTENERS_TAILSCALE = ("Public listeners: sshd, and tailscaled's UDP "
+                        "port.")
+_LISTENERS_CLUSTER = ("Cluster node: public network gets sshd and mesh "
+                      "UDP {port} only.")
 
 
 # The account the script sets up when the caller names none: the user
@@ -192,8 +216,17 @@ DEFAULT_LOGIN_USER = "ubuntu"
 _LOGIN_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 
 
+# A Tailscale auth key goes inside single quotes in a root shell script: a
+# quote or a control character there would end the string and run the
+# rest. Real keys (tskey-auth-..., tskey-client-...?ephemeral=true) are
+# plain printable ASCII.
+_AUTHKEY_RE = re.compile(r"^[A-Za-z0-9_.:?=&%+/-]+$")
+
+
 def build_user_data(*, tailscale_authkey: str = "", hostname: str = "",
-                    login_user: str = DEFAULT_LOGIN_USER) -> str:
+                    login_user: str = DEFAULT_LOGIN_USER,
+                    cluster_mesh_mode: str | None = None,
+                    cluster_mesh_port: int | None = None) -> str:
     """Render the cloud-init script; embeds the sidecar source.
 
     login_user (Phase 117) is the account Manifold's SSH connection logs in
@@ -221,16 +254,38 @@ def build_user_data(*, tailscale_authkey: str = "", hostname: str = "",
     if "MANIFOLD_SIDECAR_EOF" in sidecar_source:
         raise ValueError("sidecar source must not contain the heredoc marker")
     if tailscale_authkey:
+        if not _AUTHKEY_RE.match(tailscale_authkey):
+            # Never quoted back: it is a secret.
+            raise ValueError(
+                "TAILSCALE_AUTHKEY contains a character that cannot be "
+                "written into the boot script safely (the value is not "
+                "shown)")
         ts_block = _TAILSCALE_BLOCK.format(
             authkey=tailscale_authkey, hostname=hostname or "manifold-gpu"
         )
         note = ", Tailscale"
+        listeners = _LISTENERS_TAILSCALE
     else:
         ts_block = ""
         note = ""
+        listeners = _LISTENERS_PLAIN
+    if cluster_mesh_mode:
+        # Phase 118: a node of a cluster with more than one node. The
+        # firewall goes in first, before the driver, Docker, the sidecar or
+        # Tailscale: nothing that listens is ever up without it.
+        port = cluster_firewall.mesh_port_for(
+            cluster_mesh_mode, cluster_mesh_port
+            if cluster_mesh_port is not None else 0)
+        cluster_block = cluster_firewall.boot_block(
+            mesh_mode=cluster_mesh_mode, mesh_port=port)
+        listeners = _LISTENERS_CLUSTER.format(port=port)
+    else:
+        cluster_block = ""
     return _TEMPLATE.format(
         sidecar_source=sidecar_source,
         tailscale_block=ts_block,
         tailscale_note=note,
+        listener_note=listeners,
+        cluster_block=cluster_block,
         login_user=login_user,
     )

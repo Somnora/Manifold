@@ -747,6 +747,7 @@ source = { editable = "." }
 dependencies = [
     { name = "asyncssh" },
     { name = "boto3" },
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "google-cloud-compute" },
     { name = "httpx" },
@@ -769,6 +770,7 @@ dev = [
 requires-dist = [
     { name = "asyncssh", specifier = ">=2.17" },
     { name = "boto3", specifier = ">=1.35" },
+    { name = "cryptography", specifier = ">=49.0" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "google-cloud-compute", specifier = ">=1.19" },
     { name = "httpx", specifier = ">=0.27" },

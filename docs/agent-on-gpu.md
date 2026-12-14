@@ -105,7 +105,10 @@ Everything else behaves identically; the dashboard terminal still works.
 
 ## 6. Security posture, in one paragraph
 
-The instance's only public listener is sshd. The dashboard terminal is
+The instance's only public listener is sshd (in tailscale mode, also
+tailscaled's UDP port; on a node of a multi-node cluster, also the
+cluster mesh's UDP port, behind a host firewall: see DECISIONS.md, "the
+mesh comes up behind a host firewall"). The dashboard terminal is
 xterm.js in your browser talking to the local backend, which owns an SSH
 connection to the instance — there is no web terminal service (ttyd, gotty,
 etc.) on the box. The sidecar binds to 127.0.0.1 and is reachable only

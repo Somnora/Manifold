@@ -28,10 +28,31 @@ misuses one never loads:
                         how a {persistent} mount behaves on an instance
                         launched WITHOUT a filesystem (see VolumeMount).
     secret_env          names of backend secrets injected via a 0600
-                        env-file at dispatch. Allowlist: HF_TOKEN only.
-                        SAVING a template that declares it takes the admin
-                        role (parse_template's author_role); an operator or
-                        an Autopilot brain is refused.
+                        env-file at dispatch. Allowlist: HF_TOKEN, and
+                        RAY_AUTH_TOKEN (a fresh token the backend makes for
+                        each run, Phase 118). SAVING a template that
+                        declares it takes the admin role (parse_template's
+                        author_role); an operator or an Autopilot brain is
+                        refused.
+
+Phase 118 adds two more, for templates that run across the nodes of a
+multi-node cluster:
+
+    network: mesh       the container runs with host networking on a
+                        cluster node, behind that node's host firewall, so
+                        the distributed runtime reaches the other nodes
+                        over the private mesh. Its ports are NOT published
+                        with -p: the process binds them on 127.0.0.1
+                        itself, and they are still the task's served ports.
+                        Only when the task is a member of a cluster group
+                        on a mesh-ready cluster; anywhere else the same
+                        template runs bridged on one machine, as before.
+                        Saving one takes the admin role (like secret_env).
+    cluster             which parameters carry the facts Manifold fills in
+                        per node (rank, node count, mesh addresses, mesh
+                        interface, role). Required with network: mesh. Only
+                        rank 0 serves the template's ports; the other ranks
+                        are portless.
 """
 
 from __future__ import annotations
@@ -64,8 +85,36 @@ PORT_MAX = 65535
 # Backend secrets a template may ask for by NAME (Phase 114). Never a
 # general passthrough of .env: each name here is a deliberate decision that
 # the value may leave this machine for a GPU instance, and HF_TOKEN is the
-# only one that has a reason to (gated model downloads).
-SECRET_ENV_ALLOWLIST = ("HF_TOKEN",)
+# only one from .env that has a reason to (gated model downloads).
+# RAY_AUTH_TOKEN (Phase 118) is not read from .env at all: the dispatcher
+# makes a fresh random token for each run (one shared by every member of a
+# cluster group), and it exists nowhere but in memory and the members'
+# env-files. Ray 2.61 refuses to start a head without one.
+SECRET_ENV_ALLOWLIST = ("HF_TOKEN", "RAY_AUTH_TOKEN")
+
+# What `network` may say. "" is docker's bridge, "host" the instance's own
+# network namespace for loopback consumers, "mesh" (Phase 118) host
+# networking on a cluster node for a distributed runtime.
+NETWORK_MODES = ("", "host", "mesh")
+
+# The facts the backend fills in per node when a network: mesh template
+# runs as a cluster group, and the type the named parameter must have.
+CLUSTER_FACTS = {
+    "rank": "integer",           # this node's rank; 0 is the head
+    "node_count": "integer",     # how many nodes the group spans
+    "mesh_ip": "string",         # this node's mesh address
+    "head_mesh_ip": "string",    # rank 0's mesh address
+    "mesh_interface": "string",  # wg-manifold or tailscale0
+    "role": "string",            # "head" for rank 0, else "worker"
+}
+# A cluster-block key that names a parameter the CALLER sets, not a fact:
+# allow_rdma names a boolean that, when true, lets NCCL use an InfiniBand or
+# RoCE fabric (the dispatcher then leaves NCCL_IB_DISABLE unset). Off by
+# default: bulk traffic on a fabric does not cross the encrypted mesh.
+CLUSTER_OPTIONS = {"allow_rdma": "boolean"}
+# The value each fact has on ONE machine: what a run outside a cluster
+# group must carry (orchestrator.guard_mesh_task holds it to these).
+SINGLE_NODE_VALUES = {"rank": 0, "node_count": 1, "role": "head"}
 
 # Who may SAVE a template that declares secret_env. The allowlist above
 # limits WHICH secret can leave; this limits whose command receives it. A
@@ -168,6 +217,30 @@ class PortMapping:
 
 
 @dataclass
+class ClusterSpec:
+    """A network: mesh template's `cluster` block (Phase 118): which of its
+    parameters carry the facts the backend fills in per node. `facts` maps
+    a CLUSTER_FACTS key to a declared parameter name; `rank` is always
+    there. `allow_rdma` names a boolean parameter, or is ""."""
+    facts: dict[str, str]
+    allow_rdma: str = ""
+
+    def parameter(self, fact: str) -> str | None:
+        return self.facts.get(fact)
+
+    @property
+    def rank_parameter(self) -> str:
+        return self.facts["rank"]
+
+    def to_dict(self) -> dict:
+        out = {fact: self.facts[fact] for fact in CLUSTER_FACTS
+               if fact in self.facts}
+        if self.allow_rdma:
+            out["allow_rdma"] = self.allow_rdma
+        return out
+
+
+@dataclass
 class JobTemplate:
     name: str
     description: str
@@ -182,7 +255,10 @@ class JobTemplate:
     # namespace — needed by jobs that CALL a server another job publishes on
     # the host's loopback (e.g. llm-synthesize -> vllm-serve on 127.0.0.1).
     # Safe under the hard rule: host networking lets a container dial
-    # loopback, it does not create any new listener.
+    # loopback, it does not create any new listener. "mesh" (Phase 118) =
+    # host networking on a mesh-ready cluster node when the task is a
+    # cluster group member (the node's host firewall confines it), and the
+    # bridge everywhere else; see the module docstring.
     network: str = ""
     # "" (default) = the image's own user. "root" = force uid 0, undoing an
     # image's USER directive so NFS bind mounts stay writable (see the
@@ -207,10 +283,16 @@ class JobTemplate:
     # only (SECRET_ENV_ALLOWLIST). The VALUE never enters the template,
     # the task row, a capsule, a log, or the docker argv.
     secret_env: tuple[str, ...] = ()
+    # Phase 118: the cluster block of a network: mesh template, else None.
+    cluster: ClusterSpec | None = None
 
     @property
     def is_server(self) -> bool:
         return self.role == "server"
+
+    @property
+    def is_mesh(self) -> bool:
+        return self.network == "mesh"
 
     def to_api(self) -> dict:
         return {
@@ -249,6 +331,11 @@ class JobTemplate:
             # a persistent filesystem (every {persistent} mount has a
             # declared scratch behavior).
             "runs_without_filesystem": runs_without_filesystem(self),
+            # Phase 118, only when set: a reader can tell a template that
+            # runs across a cluster's nodes, and which parameters the
+            # backend fills in for each node.
+            **({"network": self.network} if self.network else {}),
+            **({"cluster": self.cluster.to_dict()} if self.cluster else {}),
         }
 
 
@@ -374,11 +461,25 @@ def parse_template(text: str, source: str = "<inline>", *,
     gpu = raw.get("gpu") or {}
 
     network = str(raw.get("network") or "")
-    if network not in ("", "host"):
+    if network not in NETWORK_MODES:
         raise TemplateError(
-            f"template '{name}': network must be omitted or 'host', "
-            f"got '{network}'"
+            f"template '{name}': network must be omitted, 'host' or "
+            f"'mesh', got '{network}'"
         )
+    # Phase 118: who may SAVE a mesh template. Its command runs with the
+    # host's network stack on a cluster node, beside the distributed
+    # runtime's listeners and the mesh itself; that is the admin role's to
+    # write, like a command that is handed a secret (SECRET_ENV_AUTHOR_ROLE).
+    if (network == "mesh" and author_role is not None
+            and author_role != SECRET_ENV_AUTHOR_ROLE):
+        raise TemplateError(
+            f"template '{name}': network: mesh runs this template's command "
+            f"with the host's network on a cluster node, so only an "
+            f"{SECRET_ENV_AUTHOR_ROLE} may save a template that declares it "
+            f"(this save came from: {author_role}). The bundled "
+            f"ray-cluster, vllm-cluster, sglang-cluster and "
+            f"deepspeed-cluster already run across a cluster's nodes.")
+    cluster = _parse_cluster(raw.get("cluster"), name, network, parameters)
 
     # Phase 83 (learned at the real gate): images that drop privileges
     # (LeRobot runs as uid 1001) cannot write the NFS bind mounts, which
@@ -406,6 +507,9 @@ def parse_template(text: str, source: str = "<inline>", *,
             f"template '{name}': 'ports' and 'network: host' are mutually "
             f"exclusive (host networking has no port mappings)"
         )
+    # network: mesh MAY declare ports: under host networking they are not
+    # published, they are loopback ports the process binds itself, still
+    # recorded as the served port (gateway, idle "loading", collisions).
 
     role = raw.get("role")
     if role is None:
@@ -463,7 +567,77 @@ def parse_template(text: str, source: str = "<inline>", *,
         env=env, gpu=gpu, network=network, user=user, entrypoint=entrypoint,
         warnings=warnings, role=role,
         secret_env=tuple(dict.fromkeys(secret_env)),
+        cluster=cluster,
     )
+
+
+def _parse_cluster(block, template_name: str, network: str,
+                   parameters: list[TemplateParameter]) -> ClusterSpec | None:
+    """The `cluster` block (Phase 118). Required with network: mesh and
+    refused without it: the block is how the backend knows which rank a
+    task is (only rank 0 serves the ports) and which parameters to fill in
+    per node, so a mesh template without one could not run as a group."""
+    label = f"template '{template_name}'"
+    if block is None:
+        if network == "mesh":
+            raise TemplateError(
+                f"{label}: network: mesh needs a 'cluster' block naming at "
+                f"least its rank parameter (cluster: {{rank: node_rank}})")
+        return None
+    if network != "mesh":
+        raise TemplateError(
+            f"{label}: a 'cluster' block only means something with "
+            f"network: mesh")
+    if not isinstance(block, dict):
+        raise TemplateError(f"{label}: 'cluster' must be a mapping")
+    allowed = {**CLUSTER_FACTS, **CLUSTER_OPTIONS}
+    unknown = sorted(str(k) for k in block if k not in allowed)
+    if unknown:
+        raise TemplateError(
+            f"{label}: unknown cluster key(s) {', '.join(unknown)} (known: "
+            f"{', '.join(allowed)})")
+    by_name = {p.name: p for p in parameters}
+    facts: dict[str, str] = {}
+    used: set[str] = set()
+    allow_rdma = ""
+    for key, ptype in allowed.items():
+        if key not in block:
+            continue
+        pname = block[key]
+        if not isinstance(pname, str) or pname not in by_name:
+            raise TemplateError(
+                f"{label}: cluster.{key} must name a declared parameter, "
+                f"got {pname!r}")
+        param = by_name[pname]
+        if param.type != ptype:
+            raise TemplateError(
+                f"{label}: cluster.{key} names '{pname}', which must be of "
+                f"type {ptype} (it is {param.type})")
+        if param.required:
+            # A run outside a cluster group (one machine) never sets these,
+            # so each one needs its single-machine value as a default.
+            raise TemplateError(
+                f"{label}: '{pname}' (cluster.{key}) needs a default, its "
+                f"value on a single machine")
+        if pname in used:
+            raise TemplateError(
+                f"{label}: '{pname}' is named twice in the cluster block")
+        used.add(pname)
+        if key in CLUSTER_OPTIONS:
+            allow_rdma = pname
+        else:
+            facts[key] = pname
+    if "rank" not in facts:
+        raise TemplateError(
+            f"{label}: the cluster block must name the rank parameter "
+            f"(cluster: {{rank: node_rank}})")
+    for fact, single in SINGLE_NODE_VALUES.items():
+        pname = facts.get(fact)
+        if pname is not None and by_name[pname].default != single:
+            raise TemplateError(
+                f"{label}: '{pname}' (cluster.{fact}) must default to "
+                f"{single!r}, its value on a single machine")
+    return ClusterSpec(facts=facts, allow_rdma=allow_rdma)
 
 
 def _parse_port_field(value, template_name: str,
@@ -740,11 +914,46 @@ def resolve_port(value: int | str, parameters: dict) -> int:
     return raw
 
 
+def task_rank(template: JobTemplate, parameters: dict) -> int | None:
+    """The cluster rank a task of a network: mesh template runs as (its
+    rank parameter, the declared default when the caller left it out), or
+    None for a template with no cluster block. Raises ValueError for a
+    rank that is not a whole number: never a guessed rank."""
+    if template.cluster is None:
+        return None
+    name = template.cluster.rank_parameter
+    if name in (parameters or {}):
+        value = parameters[name]
+    else:
+        value = next((p.default for p in template.parameters
+                      if p.name == name), None)
+    if isinstance(value, bool):
+        raise ValueError(f"parameter '{name}' must be a whole-number rank, "
+                         f"got {value!r}")
+    try:
+        rank = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"parameter '{name}' must be a whole-number rank, "
+                         f"got {value!r}") from None
+    if rank < 0:
+        raise ValueError(f"parameter '{name}' must be 0 or more, got {rank}")
+    return rank
+
+
 def resolve_ports(template: JobTemplate,
                   parameters: dict) -> list[tuple[int, int]]:
     """(host, container) pairs this task publishes on 127.0.0.1, with every
     placeholder resolved from the task's (coerced) parameters. Raises
-    ValueError naming the bad parameter."""
+    ValueError naming the bad parameter.
+
+    Rank-aware (Phase 118): a cluster template's ports belong to rank 0,
+    the head that serves the API. Every other rank is portless, so a
+    worker neither shows a fake endpoint that never answers (read as
+    "loading" forever, which would keep its node from idling out) nor
+    holds a port slot it never binds."""
+    rank = task_rank(template, parameters)
+    if rank is not None and rank != 0:
+        return []
     return [(resolve_port(p.host, parameters),
              resolve_port(p.container, parameters))
             for p in template.ports]
@@ -757,10 +966,12 @@ def served_port(template: JobTemplate, parameters: dict) -> int | None:
     if not template.ports:
         return None
     try:
-        return resolve_ports(
-            template, effective_parameters(template, parameters))[0][0]
+        ports = resolve_ports(
+            template, effective_parameters(template, parameters))
     except ValueError:
         return None
+    # Empty for a cluster template's worker ranks: only rank 0 serves.
+    return ports[0][0] if ports else None
 
 
 def load_templates(directory: Path) -> tuple[dict[str, JobTemplate], dict[str, str]]:
@@ -863,6 +1074,10 @@ def render_template(template: JobTemplate, parameters: dict, filesystem: str = "
         
     if template.network:
         rendered_dict["network"] = template.network
+
+    if template.cluster:
+        # Phase 118, only when set, so no existing capsule hash moves.
+        rendered_dict["cluster"] = template.cluster.to_dict()
 
     if template.user:
         rendered_dict["user"] = template.user

@@ -133,6 +133,10 @@ def template_spec_yaml(template: JobTemplate) -> str:
         raw["gpu"] = template.gpu
     if template.network:
         raw["network"] = template.network
+    if template.cluster:
+        # Phase 118: without it a frozen mesh spec would not even parse
+        # (network: mesh requires the block), so it is never dropped here.
+        raw["cluster"] = template.cluster.to_dict()
     if template.user:
         raw["user"] = template.user
     if template.entrypoint:
@@ -162,13 +166,20 @@ def build_capsule_snapshot(
     input_artifacts: list[dict],
     model_source: dict | None = None,
     target_launch_id: str | None = None,
+    group: dict | None = None,
 ) -> dict:
     """The frozen snapshot of a submission.
 
     model_source (Phase 115, deploys only): where the served model came
     from - its HuggingFace commit sha and whether the server is pinned to
     it. Added only when given, so every other capsule keeps the exact
-    shape (and hash inputs) it always had."""
+    shape (and hash inputs) it always had.
+
+    group (Phase 118, cluster group members only): the group this run is
+    one member of - its id, the cluster, this member's rank and role, and
+    every member's task and capsule id - plus the image every member runs
+    and its digest ("not captured" when it was not known at submission).
+    Added only when given, for the same reason."""
     rendered = render_template(template, parameters, filesystem)["rendered"]
     rendered_doc = yaml.safe_load(rendered) or {}
     spec = template_spec_yaml(template)
@@ -202,7 +213,32 @@ def build_capsule_snapshot(
         snapshot["environment"]["target_launch_id"] = target_launch_id
     if model_source is not None:
         snapshot["model"] = model_source
+    if group is not None:
+        snapshot["group"] = group
     return snapshot
+
+
+GROUP_DIGEST_NOT_CAPTURED = "not captured"
+
+
+def _group_lines(group: dict | None) -> list[str]:
+    if not group:
+        return []
+    lines = [
+        f"- Cluster group: `{group.get('group_id')}` on cluster "
+        f"`{group.get('cluster_id')}`, rank {group.get('rank')} of "
+        f"{group.get('size')} ({group.get('role')})",
+        "- Group members: " + ", ".join(
+            f"rank {m.get('rank')} `{m.get('task_id')}`"
+            for m in group.get("members") or []),
+    ]
+    digest = group.get("image_digest")
+    lines.append(
+        f"- Image every member runs: `{group.get('image_ref')}`"
+        + (f" (digest `{digest}`)"
+           if digest and digest != GROUP_DIGEST_NOT_CAPTURED
+           else " (digest not captured at submission)"))
+    return lines
 
 
 def manual_job_snapshot(*, template: JobTemplate, parameters: dict,
@@ -336,6 +372,7 @@ def capsule_markdown(capsule: dict) -> str:
         f"- Code revision: `{snapshot['code_revision']}`"
         if snapshot.get("code_revision") else "- Code revision: not supplied",
         *_model_lines(snapshot.get("model")),
+        *_group_lines(snapshot.get("group")),
         "",
         "## Normalized parameters",
         "",

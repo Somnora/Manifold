@@ -1681,7 +1681,16 @@ export const api = {
     request<{
       cluster_id: string;
       terminated: boolean;
-      reports: { instance_id?: string; terminated?: boolean; error?: string }[];
+      // outcome: terminated | already_terminated | not_running | blocked
+      // (unsaved files) | refused | create_unconfirmed | error. Only
+      // "blocked" is about files, so only it is helped by force.
+      reports: {
+        instance_id?: string | null;
+        node_rank?: number;
+        outcome?: string;
+        terminated?: boolean;
+        error?: string;
+      }[];
     }>(`/clusters/${clusterId}/terminate?force=${force}`, { method: "POST" }),
 };
 
@@ -1710,6 +1719,10 @@ export type Cluster = {
   head_instance_id?: string;
   head_ip?: string;
   status: string;
+  // Why the cluster has this status (one reason per node that is not
+  // well), or null when there is nothing to add. Written by the backend's
+  // cluster sweep.
+  status_detail?: string | null;
   created_at: string;
   cost_cents?: number;
   nodes?: ClusterNode[];
@@ -1721,8 +1734,9 @@ export type ClusterLaunchRequest = {
   instance_type: string;
   region: string;
   filesystem: string;
-  // New launches are one cloud instance. The instance may contain several
-  // GPUs; inter-instance networking is not implemented.
+  // The dashboard form launches one cloud instance, which may hold several
+  // GPUs. Multi-node clusters (Phase 118) are launched through the API or
+  // MCP; this form does not offer them.
   node_count: 1;
   connection_mode?: string;
   ssh_key_name?: string;

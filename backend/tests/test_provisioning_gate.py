@@ -214,9 +214,12 @@ async def test_connected_at_is_stamped_once_not_on_every_pass(tmp_path, db):
 
 async def test_an_adopted_box_has_no_row_and_is_never_gated(tmp_path, db):
     """Exempt by construction, not by a special case: the sweep's first
-    question finds no launch and stops."""
-    gate = await open_gate(tmp_path, db, Box())
+    question finds no launch and stops. (The row is pointed elsewhere
+    before the connection opens: since review round six every connect
+    stamps the row that names the box, and an adopted box has none.)"""
+    gate = Gate(tmp_path, db, Box())
     gate.db.update_launch(gate.launch_id, lambda_instance_id="i-somebody-elses")
+    await gate.connect()
 
     await gate.sweep()
 
@@ -572,6 +575,7 @@ async def test_a_box_that_never_answers_ssh_does_not_sit_in_booting(tmp_path,
     assert "never accepted an SSH connection" in settled["error"]
     assert "still be running and billing" in settled["error"]
     assert settled["connected_at"] is None
+    assert settled["ssh_unanswered_at"] is not None
     await orch.shutdown()
 
 

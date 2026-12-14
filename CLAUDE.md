@@ -35,8 +35,12 @@ npm run dev     # then open http://localhost:3000
   - `providers/` — `CloudProvider` interface and registry: `lambda_provider.py`, `gcp_provider.py`, `shadeform_provider.py` (Shadeform aggregator: one API over many clouds, scratch-only, logs in as `shadeform`; every endpoint and quirk documented in the module)
   - `connections.py` — `ConnectionManager` (mode swap point) + `ManagedConnection` (SSH supervisor) + `TunnelPool` (one pooled port forward and HTTP client per instance port; dies with its SSH session)
   - `storage.py` — `StorageClient` interface + S3-adapter and mock backends
-  - `orchestrator.py` — launch pipeline: validate → guards → retry → persist → connect; termination safety hook; sync
-  - `cloud_init.py` — user-data generation (Docker, sidecar, Claude CLI, optional Tailscale)
+  - `orchestrator.py` — launch pipeline: validate → guards → retry → persist → connect; termination safety hook; sync. Phase 118 clusters too: one admission for every node, the per-cluster reconciler (`sweep_cluster`) and mesh driver, the cluster-group guards (`cluster_group_plan`, `guard_mesh_task`, `recheck_mesh`) and the rescue-first `terminate_cluster`
+  - `cloud_init.py` — user-data generation (Docker, sidecar, Claude CLI, optional Tailscale; on a node of a multi-node cluster, the host firewall first)
+  - `cluster_mesh.py` - pure mesh decisions (Phase 118): WireGuard keys and configs, mesh addresses, probe parsers, `verify_mesh_connectivity`. No I/O
+  - `cluster_firewall.py` - pure: the host firewall (an nft ruleset) every node of a multi-node cluster gets at boot, and the check that reads it back. The amended hard rule below rests on it
+  - `mesh_stage.py` - the mesh's I/O over each node's managed SSH connection: bring-up, the ready check, the pre-start re-check
+  - `cluster_jobs.py` - cluster groups: one task per node of a mesh-ready cluster, written in one transaction (`submit_group`), behind POST /clusters/{id}/serve and /jobs
   - `sidecar_client.py` — `SidecarClient` interface: real (SSH port forward + httpx) and mock
   - `model_client.py` — `ModelClient` interface: chat, embeddings, token counting, /metrics and runtime LoRA loading for a model served on the instance, over the connection's pooled tunnels. Every chat stream in the codebase yields whole SSE events (`sse_events`)
   - `gateway_middleware.py` — pure: the canonical event layer every protocol encodes from, `<think>` splitting, syntax-only tool-call repair, the token estimator
@@ -47,7 +51,7 @@ npm run dev     # then open http://localhost:3000
   - `loras.py` — pure: the LoRA adapter name rule and the `/data/outputs` + `/data/models` path jail
   - `templates.py` — job-template registry; mount rules enforced at load
   - `task_queue.py` — `TaskQueue` interface + SQLite implementation
-  - `dispatcher.py` — per-instance parallel task dispatch (server+batch coexist; jobs can target an instance), idle auto-termination, capacity watches, GPU telemetry sampling, auto-manage lifecycle (queue-then-launch through the guarded paths)
+  - `dispatcher.py` — per-instance parallel task dispatch (server+batch coexist; jobs can target an instance), idle auto-termination, capacity watches, GPU telemetry sampling, auto-manage lifecycle (queue-then-launch through the guarded paths); cluster groups (picked whole, the mesh re-checked before they start, a member that fails stops the rest; untargeted work stays off multi-node cluster nodes)
   - `estimates.py` — pure cost/utilization functions: pre-launch estimate + post-run right-size hint (advisory only, off the launch path)
   - `hf_lookup.py` — HuggingFace metadata: `lookup_weights_gb` (model-fit) and `inspect_model` (config, quantization, GGUF files, commit sha; cached, token never kept). `hf_fixtures.py` is mock mode's zero-network stand-in
   - `model_compiler.py` — pure serving compiler (POST /models/plan): memory arithmetic, engine choice, agent parsers per family, ranked machines. No I/O; /models/deploy routes its plan through request_launch and the queue
@@ -69,8 +73,8 @@ npm run dev     # then open http://localhost:3000
 - `desktop/` — Tauri v2 shell (.dmg/.msi): spawns the frozen backend as a sidecar, navigates a native window to it (see docs/desktop-build.md)
 - `backend/tests/` — pytest; everything runs against mocks
 - `sidecar/manifold_sidecar.py` — runs ON the instance, 127.0.0.1 only; embedded into cloud-init (metrics, unpersisted/recent files, fs browse/usage/delete)
-- `templates/*.yaml` — bundled job templates (vllm-serve, sglang-serve, llamacpp-serve, whisper-batch, axolotl-finetune, lora-merge, tao-train, sdxl-generate, script-run, gpu-smoke; the distill chain: llm-synthesize, llm-judge, llm-eval; the Foundry trio: lerobot-act, smolvla-finetune, nanogpt-pretrain); user-authored templates live in `custom-templates/` under the data dir, same loader and mount jail, editable from the Jobs page or via MCP `save_template`
-- `docs/` — user-facing guides (agent-on-gpu.md, mcp-setup.md, openai-proxy.md (the /v1 gateway: Claude Code, Codex, aliases, LoRA), data-pipeline.md, distill-your-own-model.md, train-your-own-model.md, custom-templates.md, desktop-build.md, local-hub.md, team-mode.md)
+- `templates/*.yaml` — bundled job templates (vllm-serve, sglang-serve, llamacpp-serve, whisper-batch, axolotl-finetune, lora-merge, tao-train, sdxl-generate, script-run, gpu-smoke; the distill chain: llm-synthesize, llm-judge, llm-eval; the Foundry trio: lerobot-act, smolvla-finetune, nanogpt-pretrain; the cluster templates, run as a group across a multi-node cluster's nodes: vllm-cluster, sglang-cluster, ray-cluster, deepspeed-cluster); user-authored templates live in `custom-templates/` under the data dir, same loader and mount jail, editable from the Jobs page or via MCP `save_template`
+- `docs/` — user-facing guides (manifold-skill.md (the playbook MCP `get_skill` returns, cluster recipe included), agent-on-gpu.md, mcp-setup.md, openai-proxy.md (the /v1 gateway: Claude Code, Codex, aliases, LoRA), data-pipeline.md, distill-your-own-model.md, train-your-own-model.md, custom-templates.md (`network: mesh` cluster templates included), desktop-build.md, local-hub.md, team-mode.md)
 - `config.yaml` — guardrails, retry policy, SSH settings, telemetry sample interval
 - `.env` — secrets only (gitignored; template in `.env.example`)
 - `DECISIONS.md` — every non-obvious choice gets an entry (what/alternatives/why)
@@ -87,7 +91,14 @@ npm run dev     # then open http://localhost:3000
   refuses only if a file could NOT be saved. No caller reimplements that
   dance; `force=true` is the single explicit "burn it".
 - Nothing on a GPU instance listens on a non-loopback interface except sshd.
-  All instance communication rides the managed SSH connection.
+  All instance communication rides the managed SSH connection. Amended
+  (owner-approved; DECISIONS.md "2026-12-11 - Phase 118: the mesh comes up
+  behind a host firewall"): a node of a multi-node cluster admits only sshd
+  (TCP 22) and the mesh's UDP port from the public network, enforced by a
+  host firewall that is verified before the cluster is ready; behind it,
+  distributed-compute processes may listen on all interfaces. Model HTTP
+  APIs still bind 127.0.0.1. Tailscale mode's tailnet listeners are named
+  in the same entry.
 - Secrets stay in .env; never hardcode, log, or echo them.
 - Connection modes (direct-ssh/tailscale) differ ONLY in the dial target.
   No endpoint, business logic, or UI may branch on mode beyond displaying it.

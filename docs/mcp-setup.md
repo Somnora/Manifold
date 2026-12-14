@@ -207,8 +207,8 @@ A healthy machine answers in a couple of seconds:
 ```
 manifold doctor: MCP handshake self-test (deadline 15s per spawn)
   --    probing the command a client spawns: /Applications/Manifold.app/Contents/MacOS/manifold-backend --mcp
-  OK    mcp handshake: initialize 1180ms, tools/list 240ms (46 tools)
-  OK    mcp handshake, 2 clients at once: initialize 1240ms and 1310ms (46 tools each)
+  OK    mcp handshake: initialize 1180ms, tools/list 240ms (60 tools)
+  OK    mcp handshake, 2 clients at once: initialize 1240ms and 1310ms (60 tools each)
   clean: a client that spawns this command gets the tools.
 ```
 
@@ -295,6 +295,13 @@ its logs are the next place to look.
 | `set_keep_alive(instance_id, enabled)` | Switch idle auto-termination off for one box (for long CPU/IO work started outside Manifold); the max-lifetime ceiling still applies |
 | `get_spend_breakdown(by)` | Spend by `created_by`, `purpose`, type, region — "what did MY project cost" on a shared account |
 | `save_template(yaml_text)` / `delete_template(name)` | Author a custom job template (see docs/custom-templates.md) |
+| `launch_cluster(instance_type, region, filesystem, node_count=1, mesh_mode?, name?, provider?)` | Launch N identical machines as one cluster. The spend and concurrency guards admit it as ONE request: every node or none. Above one node the nodes are joined by a private mesh (`tailscale` or `wireguard`) behind a host firewall on each node. Multi-node is off until the owner raises `clusters.max_nodes` |
+| `list_clusters()` / `get_cluster_details(cluster_id)` | Clusters, their status and each node's own state (node_rank 0 is the head) |
+| `get_cluster_mesh_status(cluster_id)` | The mesh as last checked: `mesh_state` (start distributed work only at `ready`), each node's firewall and listener readings, each pair's reachability, and which UDP port to open when a cloud firewall is in the way. A field no check has established is null |
+| `serve_on_cluster(cluster_id, model_id, purpose, ...)` | Serve one model across every node of a mesh-ready cluster that runs nothing else: tensor parallel inside a node, pipeline parallel across nodes, on vLLM or SGLang. The `/v1` gateway then serves it like any model |
+| `run_on_cluster(cluster_id, template, parameters?, purpose?)` | Run `ray-cluster` or `deepspeed-cluster` (or a cluster serving template with your own parameters) as one group across the nodes; the per-node values are filled in by the backend |
+| `terminate_cluster(cluster_id, force=false, confirm_owner?)` | Rescue-first teardown of every node at once, with an outcome per node; a `blocked` node stays up with its unsaved files listed |
+| `list_run_capsules(limit?, group_id?)` / `get_run_capsule(capsule_id)` | Durable run records; `group_id` lists the members of one cluster group |
 
 Two honest limits on every number `get_spend` returns: it counts only
 launches Manifold itself started (a box created in the Lambda console, and

@@ -134,6 +134,9 @@ ENGINE_MEMORY: dict[str, EngineMemory] = {
 ENGINE_TEMPLATES = {"vllm": "vllm-serve", "sglang": "sglang-serve",
                     "llamacpp": "llamacpp-serve"}
 SERVING_TEMPLATES = frozenset(ENGINE_TEMPLATES.values())
+# Phase 118: the templates that serve one model across a cluster's nodes.
+# llama.cpp has none: it serves one machine.
+CLUSTER_TEMPLATES = {"vllm": "vllm-cluster", "sglang": "sglang-cluster"}
 
 # Model types SGLang is known to serve. vLLM is the broad default and is
 # not gated on a list; an unknown type there is caught by the readiness
@@ -426,8 +429,17 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
                           gpu_vram_gb: float | None,
                           gpu_count: int = 1, gpu_arch: str | None = None,
                           kv_dtype: str = "auto", engine: str = "vllm",
-                          free_vram_gb: float | None = None) -> dict:
+                          free_vram_gb: float | None = None,
+                          pipeline_parallel: int = 1) -> dict:
     """Will one replica of this model fit, and how much context does it get?
+
+    pipeline_parallel (Phase 118, a cluster plan) splits the model's LAYERS
+    into that many stages, each on its own tensor_parallel GPUs: the
+    replica then spans tensor_parallel x pipeline_parallel GPUs. Usable
+    memory and the per-GPU overhead count all of them; the KV cache is
+    sized as before, because each stage keeps only its own layers' cache,
+    so the stages together hold one copy (times what tensor parallelism
+    replicates).
 
     gpu_vram_gb is PER GPU; one replica spans `tensor_parallel` of the
     box's `gpu_count` GPUs. KV is sized for `max_num_seqs` sequences of
@@ -460,6 +472,8 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
     that --max-model-len); unknown = a missing input. Catalog VRAM is
     taken at face value as GB, which leaves the ~7% GB/GiB gap as margin."""
     tp = max(1, int(tensor_parallel or 1))
+    pp = max(1, int(pipeline_parallel or 1))
+    span = tp * pp
     em = ENGINE_MEMORY.get(engine, ENGINE_MEMORY["vllm"])
     per_token, kv_kind, kv_basis = kv_bytes_per_token(model, kv_dtype)
     kv_copies, copies_why = kv_copies_under_tp(model, tp, engine)
@@ -471,7 +485,7 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
     elif per_token is not None and kv_copies != 1:
         per_token *= kv_copies
         kv_basis = f"{kv_basis}, {copies_why}"
-    overhead = round(em.overhead_gb_per_gpu * tp, 2)
+    overhead = round(em.overhead_gb_per_gpu * span, 2)
     if kv_dtype in _FP8_KV and gpu_arch not in FP8_KV_ARCHES:
         notes.append(f"an fp8 KV cache needs Hopper, Ada or Blackwell; "
                      f"this GPU is {gpu_arch or 'unrecognised'}")
@@ -494,6 +508,7 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
         "gpu_vram_gb": gpu_vram_gb,
         "gpu_count": gpu_count,
         "tensor_parallel": tp,
+        **({"pipeline_parallel": pp} if pp > 1 else {}),
         "utilization": em.utilization,
         "free_vram_per_gpu_gb": None,
         "target_context": target_context,
@@ -508,8 +523,8 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
         out["basis"] = "this GPU's VRAM is not in the provider catalog"
         return out
     utilization = em.utilization
-    capacity = tp * gpu_vram_gb * utilization
-    sized = f"{tp} x {gpu_vram_gb:g} GB at {utilization:.2f}"
+    capacity = span * gpu_vram_gb * utilization
+    sized = f"{span} x {gpu_vram_gb:g} GB at {utilization:.2f}"
     if free_vram_gb is not None and free_vram_gb > gpu_vram_gb:
         # No card has more free than it has. Cutting the free figure down
         # to the card size would make a busy box look idle, so nothing is
@@ -531,8 +546,8 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
             # its KV-pool sizing on main, not yet seen on hardware), so
             # its usual 0.88 applies to the free figure, as llama.cpp's
             # 0.95 does.
-            capacity = tp * free * utilization
-            sized = f"{tp} x {free:.1f} GB free at {utilization:.2f}"
+            capacity = span * free * utilization
+            sized = f"{span} x {free:.1f} GB free at {utilization:.2f}"
         else:
             # Rounded DOWN to the two decimals the flag carries, and never
             # above the engine's own default. The same haircut an empty
@@ -540,8 +555,8 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
             # the other work growing after the sample.
             utilization = min(utilization, math.floor(round(
                 100 * utilization * free / gpu_vram_gb, 6)) / 100)
-            capacity = tp * gpu_vram_gb * utilization
-            sized = f"{tp} x {gpu_vram_gb:g} GB at {utilization:.2f}"
+            capacity = span * gpu_vram_gb * utilization
+            sized = f"{span} x {gpu_vram_gb:g} GB at {utilization:.2f}"
             if utilization < em.utilization:
                 note += (f"; vLLM must be started with "
                          f"--gpu-memory-utilization {utilization:.2f}, or "
@@ -630,6 +645,50 @@ def choose_tensor_parallel(gpu_count: int, num_attention_heads: int | None,
     return 1, "no larger size divides the head counts"   # pragma: no cover
 
 
+def cluster_parallelism(gpus_per_node: int, nodes: int,
+                        num_attention_heads: int | None,
+                        num_key_value_heads: int | None
+                        ) -> tuple[int, int, str]:
+    """(tensor_parallel, pipeline_parallel, basis) for one replica spread
+    over `nodes` machines of `gpus_per_node` GPUs each (Phase 118).
+
+    Tensor parallelism stays INSIDE a node and pipeline parallelism goes
+    ACROSS nodes, as vLLM's and SGLang's docs advise: tensor parallelism
+    exchanges activations on every layer, which a socket mesh between
+    machines (no InfiniBand, an encrypted tunnel) makes very slow, while
+    pipeline stages only pass activations at a stage boundary. Every GPU
+    of the cluster is used: TP x PP = gpus_per_node x nodes.
+
+    TP is the largest size that divides gpus_per_node AND passes the
+    engines' head rule (choose_tensor_parallel's). Normally that is the
+    whole node; when the heads do not divide it, the rest of each node
+    becomes more pipeline stages (PP = nodes x gpus_per_node / TP)."""
+    gpus_per_node = max(1, int(gpus_per_node or 1))
+    nodes = max(1, int(nodes or 1))
+    if not num_attention_heads:
+        return gpus_per_node, nodes, (
+            f"tensor parallel {gpus_per_node} (the GPUs of one node) x "
+            f"pipeline parallel {nodes} (one stage per node); the "
+            f"attention-head count is unknown, so the engines' "
+            f"divisibility rule could not be checked")
+    kv = num_key_value_heads or num_attention_heads
+    tp = 1
+    for size in range(gpus_per_node, 0, -1):
+        if gpus_per_node % size or num_attention_heads % size:
+            continue
+        if kv % size == 0 or size % kv == 0:
+            tp = size
+            break
+    pp = nodes * (gpus_per_node // tp)
+    basis = (f"tensor parallel {tp} inside each node, pipeline parallel "
+             f"{pp} across the {nodes} nodes: TP x PP = {tp * pp} GPUs")
+    if tp < gpus_per_node:
+        basis += (f" ({num_attention_heads} attention heads / {kv} KV heads "
+                  f"do not split over {gpus_per_node}; each node holds "
+                  f"{gpus_per_node // tp} pipeline stages)")
+    return tp, pp, basis
+
+
 # -- hardware options ---------------------------------------------------------------
 
 
@@ -676,6 +735,10 @@ class HardwareOption:
     regions_offered: list[str] = field(default_factory=list)
     blocked: str = ""
     storage: str = ""
+    # Phase 118: a multi-node cluster planned as ONE machine of `nodes`
+    # identical nodes; gpus and vram_per_gpu_gb are PER NODE, and
+    # price_usd_per_hour is per node too (the plan multiplies it).
+    nodes: int = 1
 
 
 @dataclass
@@ -898,24 +961,40 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
     notes: list[str] = []
     gpus = option.gpus or None
     arch = option.gpu_arch
+    nodes = max(1, int(option.nodes or 1))
+    pp = 1
     quant_block, quant_note = _quant_block(model, engine, arch)
     if quant_note:
         notes.append(quant_note)
     if engine == "llamacpp":
         tp, tp_basis = (gpus or 1), (
             "llama.cpp splits layers across every GPU on the box")
+    elif nodes > 1:
+        tp, pp, tp_basis = cluster_parallelism(
+            gpus or 1, nodes, model.get("num_attention_heads"),
+            model.get("num_key_value_heads"))
+        layers = model.get("num_hidden_layers")
+        if layers and pp > layers:
+            quant_block = "; ".join(b for b in (quant_block, (
+                f"{pp} pipeline stages but the model has only {layers} "
+                f"layers")) if b)
     else:
         tp, tp_basis = choose_tensor_parallel(
             gpus or 1, model.get("num_attention_heads"),
             model.get("num_key_value_heads"))
     dp = 1
-    if engine in ("vllm", "sglang") and gpus and gpus // tp > 1:
+    if engine in ("vllm", "sglang") and nodes == 1 and gpus \
+            and gpus // tp > 1:
         dp = gpus // tp
         notes.append(f"{gpus} GPUs, tensor_parallel={tp}: the other "
                      f"{gpus - tp} serve as {dp - 1} more data-parallel "
                      f"replica{'s' if dp > 2 else ''}")
     w = weights_gb
-    online_fp8 = _online_fp8_applies(model, request, engine, arch)
+    online_fp8 = _online_fp8_applies(model, request, engine, arch) \
+        and nodes == 1
+    if nodes > 1 and request.quant_preference == "fp8":
+        notes.append("fp8 weight quantization at load is not planned "
+                     "across nodes; the weights are sized as stored")
     if online_fp8 and w is not None:
         w = round(w * 0.55, 2)
         notes.append("fp8 weight quantization at load: ~0.55x the 16-bit "
@@ -923,7 +1002,8 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
     elif online_fp8:
         notes.append("fp8 weight quantization at load is requested; the "
                      "weight size is unknown, so its saving is not costed")
-    elif request.quant_preference == "fp8" and engine != "llamacpp":
+    elif request.quant_preference == "fp8" and engine != "llamacpp" \
+            and nodes == 1:
         notes.append(f"fp8 weight quantization not applied on "
                      f"{arch or 'an unrecognised GPU'}"
                      if arch not in FP8_KV_ARCHES else
@@ -944,9 +1024,10 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
         return compute_memory_budget(
             weights_gb=w, model=model, target_context=ctx,
             max_num_seqs=concurrency, tensor_parallel=tp,
-            gpu_vram_gb=option.vram_per_gpu_gb, gpu_count=gpus or 1,
+            gpu_vram_gb=option.vram_per_gpu_gb,
+            gpu_count=(gpus or 1) * nodes,
             gpu_arch=arch, kv_dtype=dtype, engine=engine,
-            free_vram_gb=free)
+            free_vram_gb=free, pipeline_parallel=pp)
 
     mem = budget(target, kv_dtype)
     smaller = {"auto": "fp8", "f16": "q8_0"}.get(kv_dtype)
@@ -993,6 +1074,11 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
         notes.append(option.busy_note)
     ep = bool(engine == "vllm" and recipe.prefer_expert_parallel
               and _is_moe(model) and tp * dp > 1)
+    price = option.price_usd_per_hour
+    if nodes > 1 and price is not None:
+        notes.append(f"{nodes} nodes at ${price:.2f}/hr each: "
+                     f"${price * nodes:.2f}/hr for the cluster")
+        price = round(price * nodes, 4)
     return {
         "kind": option.kind,
         "provider": option.provider,
@@ -1002,7 +1088,9 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
         "gpus": gpus,
         "vram_per_gpu_gb": option.vram_per_gpu_gb,
         "gpu_arch": arch,
-        "price_usd_per_hour": option.price_usd_per_hour,
+        # A cluster's whole hourly price (every node), so the plan's
+        # hourly_cost_usd is what the cluster costs.
+        "price_usd_per_hour": price,
         "capacity": option.capacity,
         "regions_with_capacity": list(option.regions_with_capacity),
         "regions_offered": list(option.regions_offered),
@@ -1011,6 +1099,10 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
         "tensor_parallel": tp,
         "tensor_parallel_basis": tp_basis,
         "data_parallel": dp,
+        # Phase 118: present only for a cluster (nodes > 1).
+        **({"nodes": nodes, "pipeline_parallel": pp,
+            "price_per_node_usd_per_hour": option.price_usd_per_hour}
+           if nodes > 1 else {}),
         "enable_expert_parallel": ep,
         "kv_cache_dtype": kv_dtype,
         "online_fp8": online_fp8,
@@ -1083,6 +1175,32 @@ def _parameters(engine: str, model: dict, request: PlanRequest,
             "flash_attn": "auto",
             "alias": "",
         }
+    if (fit.get("nodes") or 1) > 1:
+        # Phase 118: vllm-cluster / sglang-cluster. The per-node facts
+        # (rank, node count, mesh addresses) are not the plan's: the
+        # cluster group fills them in for each node. No LoRA, no data
+        # parallel, no extra_args: none of those is planned across nodes.
+        cluster = {
+            "model_id": serve_ref,
+            "max_context": fit["context"],
+            "port": fit["port"],
+            "tensor_parallel": fit["tensor_parallel"],
+            "pipeline_parallel": fit["pipeline_parallel"],
+            "tool_call_parser": tool,
+            "reasoning_parser": reasoning,
+            "served_model_name": "",
+            "revision": revision,
+            "allow_remote_code": bool(request.allow_remote_code),
+            "enable_prefix_caching": prefix_on,
+        }
+        if engine == "vllm":
+            return {**cluster, "tool_call_parser": tool or "hermes",
+                    "kv_cache_dtype": fit["kv_cache_dtype"],
+                    "enable_expert_parallel": fit["enable_expert_parallel"]}
+        return {**cluster,
+                "kv_cache_dtype": ("fp8_e4m3"
+                                   if fit["kv_cache_dtype"] == "fp8"
+                                   else "auto")}
     common = {
         "model_id": serve_ref,
         "max_context": fit["context"],
@@ -1156,6 +1274,23 @@ def compile_serving_plan(model: dict, request: PlanRequest,
     engine, engine_warnings = select_engine(model, request)
     warnings += engine_warnings
     template = ENGINE_TEMPLATES[engine]
+    # Phase 118: a cluster (one option of `nodes` > 1 machines) is served
+    # by the cluster templates, tensor parallel inside a node and pipeline
+    # parallel across nodes.
+    cluster_nodes = max((max(1, int(o.nodes or 1)) for o in options),
+                        default=1)
+    cluster_refusal = ""
+    if cluster_nodes > 1:
+        if engine == "llamacpp":
+            cluster_refusal = (
+                "llama.cpp serves one machine, so a GGUF model is not "
+                "served across a cluster's nodes; serve a safetensors repo "
+                "of it with vLLM or SGLang")
+        else:
+            template = CLUSTER_TEMPLATES[engine]
+        if request.enable_lora:
+            warnings.append("multi-LoRA serving is not planned across "
+                            "nodes; ignored")
     recipe, parser_confidence = match_recipe(request.model_id,
                                              model.get("model_type"))
     if engine == "llamacpp":
@@ -1204,7 +1339,9 @@ def compile_serving_plan(model: dict, request: PlanRequest,
                  and c["capacity"] != "none" and not c["blocked"]), None)
 
     requires_remote_code = recipe.needs_remote_code
-    deployable = best is not None
+    deployable = best is not None and not cluster_refusal
+    if cluster_refusal:
+        warnings.append(cluster_refusal)
     if requires_remote_code and not request.allow_remote_code:
         deployable = False
         warnings.append("this model needs --trust-remote-code: re-plan "
@@ -1236,6 +1373,17 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         if not options:
             warnings.append("no machines to plan against (no connected "
                             "instance and no readable catalog)")
+        elif cluster_nodes > 1 and all(c["verdict"] == "no"
+                                       for c in fitted):
+            # Before the named-machine case below: a cluster is always
+            # planned as the one machine it is (require_fit=False), and
+            # "plan without instance_id" is advice a cluster caller cannot
+            # take.
+            warnings.append(
+                f"this model does not fit across the cluster's "
+                f"{cluster_nodes} nodes (its candidate entry says why): a "
+                f"bigger cluster, a quantized variant or a shorter context "
+                f"is needed")
         elif all(c["verdict"] == "no" for c in fitted) and not require_fit:
             # Only the machine(s) the caller named were looked at, so
             # nothing can be said about the rest of the catalog.
@@ -1315,6 +1463,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
 
     basis_fit = best or {
         "context": target, "port": 8080, "tensor_parallel": 1,
+        "pipeline_parallel": 1, "nodes": cluster_nodes,
         "data_parallel": 1, "enable_expert_parallel": False,
         "kv_cache_dtype": "f16" if engine == "llamacpp" else "auto",
         "online_fp8": False, "memory": None,
@@ -1371,6 +1520,10 @@ def compile_serving_plan(model: dict, request: PlanRequest,
             "price_usd_per_hour", "capacity", "regions_with_capacity",
             "regions_offered", "tensor_parallel", "tensor_parallel_basis", "data_parallel",
             "enable_expert_parallel", "kv_cache_dtype", "context")}
+        if cluster_nodes > 1:
+            hardware.update({k: best.get(k) for k in (
+                "nodes", "pipeline_parallel",
+                "price_per_node_usd_per_hour")})
 
     return {
         "model_id": request.model_id,

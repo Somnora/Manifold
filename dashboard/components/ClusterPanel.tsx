@@ -30,10 +30,14 @@ export function ClusterPanel() {
   // cloud and counted it from a floor. Only the launch response says so.
   const [launchWarning, setLaunchWarning] = useState("");
   const [termBusy, setTermBusy] = useState<string | null>(null);
-  // Set when termination was REFUSED: a node's data-rescue could not save
-  // every file, so the workspace kept running. Holds the per-node reasons.
+  // Set when a teardown did not finish. filesUnsaved: a node's data-rescue
+  // could not save every file, so that node kept running (force helps only
+  // here: it skips the rescue). Otherwise a node is not known to be down
+  // for another reason (an unconfirmed create, an ownership refusal, an
+  // error), which no force changes. Holds the per-node reasons.
   const [termBlocked, setTermBlocked] = useState<{
     clusterId: string;
+    filesUnsaved: boolean;
     errors: string[];
   } | null>(null);
 
@@ -94,11 +98,13 @@ export function ClusterPanel() {
       if (res.terminated) {
         setTermBlocked(null);
       } else {
-        const errors = res.reports
-          .filter((r) => r.error)
-          .map((r) => `${r.instance_id ?? "node"}: ${r.error}`);
+        const left = res.reports.filter((r) => r.error);
+        const errors = left.map(
+          (r) => `${r.instance_id ?? `n${r.node_rank ?? "?"}`}: ${r.error}`,
+        );
         setTermBlocked({
           clusterId,
+          filesUnsaved: left.some((r) => r.outcome === "blocked"),
           errors: errors.length ? errors : ["A node could not be terminated safely."],
         });
       }
@@ -121,6 +127,12 @@ export function ClusterPanel() {
     if (!typeInfo) return null;
     return typeInfo.price_usd_per_hour * c.node_count;
   };
+
+  // A node still coming up (the backend's node status). A failed or
+  // terminated node with no machine recorded is not provisioning: a create
+  // cancelled by a teardown, for one, may never have started anything.
+  const nodeComingUp = (n: ClusterNode): boolean =>
+    n.status === "booting" || n.status === "provisioning";
 
   // The head node's REAL cloud instance id, if it has booted. This — not
   // c.head_instance_id (a launch id) — is what the dock terminal needs to
@@ -215,7 +227,7 @@ export function ClusterPanel() {
                     <div className="flex items-center gap-1.5 bg-white px-2 py-1 rounded-md border border-zinc-200">
                       <Cpu className="w-3.5 h-3.5 text-zinc-400" />
                       <span>
-                        {c.node_count === 1 ? "1 node" : `${c.node_count} historical nodes`}
+                        {c.node_count === 1 ? "1 node" : `${c.node_count} nodes`}
                         {" · "}<strong className="text-zinc-700">{c.gpu_type}</strong>
                       </span>
                     </div>
@@ -235,6 +247,11 @@ export function ClusterPanel() {
                       </div>
                     )}
                   </div>
+                  {/* The backend's own reason for the status: what is not
+                      well, or what is still to happen. */}
+                  {c.status_detail && (
+                    <p className="max-w-xl text-xs text-zinc-500">{c.status_detail}</p>
+                  )}
                 </div>
 
                 <div className="flex flex-col items-end gap-2">
@@ -261,7 +278,7 @@ export function ClusterPanel() {
                         SSH Node
                       </button>
                     )}
-                    {c.status !== "terminated" && !headRealId(c) && (
+                    {c.status === "provisioning" && !headRealId(c) && (
                       <span
                         className="flex items-center gap-1.5 rounded border border-zinc-200 px-2.5 py-1 text-xs text-zinc-400"
                         title="The workspace node is still booting; SSH will be available once it comes online"
@@ -300,13 +317,25 @@ export function ClusterPanel() {
               {termBlocked?.clusterId === c.id && (
                 <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3">
                   <p className="text-sm font-medium text-amber-900">
-                    Kept running: some files could not be saved
+                    {termBlocked.filesUnsaved
+                      ? "Kept running: some files could not be saved"
+                      : "Not finished: some nodes are not known to be down"}
                   </p>
                   <p className="mt-1 text-xs text-amber-800">
-                    Manifold tried to save each workspace node&apos;s scratch files
-                    before shutting it down and could not. It is still billing,
-                    because losing these files is permanent and an extra billing
-                    hour is not.
+                    {termBlocked.filesUnsaved ? (
+                      <>
+                        Manifold tried to save each workspace node&apos;s scratch files
+                        before shutting it down and could not. It is still billing,
+                        because losing these files is permanent and an extra billing
+                        hour is not.
+                      </>
+                    ) : (
+                      <>
+                        Manifold could not confirm that every node is down. Each line
+                        below says why and what to do next. No node was held back by
+                        unsaved files, so forcing would change nothing.
+                      </>
+                    )}
                   </p>
                   <ul className="mt-2 max-h-40 overflow-y-auto font-mono text-xs text-amber-900 space-y-0.5">
                     {termBlocked.errors.map((e) => (
@@ -319,21 +348,27 @@ export function ClusterPanel() {
                       disabled={termBusy === c.id}
                       className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50 transition-colors"
                     >
-                      {termBusy === c.id ? "Saving..." : "Try saving them again, then terminate"}
+                      {termBusy === c.id
+                        ? (termBlocked.filesUnsaved ? "Saving..." : "Stopping...")
+                        : (termBlocked.filesUnsaved
+                          ? "Try saving them again, then terminate"
+                          : "Run the teardown again")}
                     </button>
-                    <button
-                      onClick={() => handleTerminate(c.id, true)}
-                      disabled={termBusy === c.id}
-                      className="rounded border border-red-300 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 transition-colors"
-                    >
-                      Terminate anyway (lose unsaved files)
-                    </button>
+                    {termBlocked.filesUnsaved && (
+                      <button
+                        onClick={() => handleTerminate(c.id, true)}
+                        disabled={termBusy === c.id}
+                        className="rounded border border-red-300 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 transition-colors"
+                      >
+                        Terminate anyway (lose unsaved files)
+                      </button>
+                    )}
                     <button
                       onClick={() => setTermBlocked(null)}
                       disabled={termBusy === c.id}
                       className="rounded border border-zinc-300 px-3 py-1 text-xs text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 transition-colors"
                     >
-                      Keep running
+                      {termBlocked.filesUnsaved ? "Keep running" : "Dismiss"}
                     </button>
                   </div>
                 </div>
@@ -382,8 +417,10 @@ export function ClusterPanel() {
                                   Instance:{" "}
                                   {node.lambda_instance_id ? (
                                     <span className="font-mono text-zinc-600">{node.lambda_instance_id}</span>
-                                  ) : (
+                                  ) : nodeComingUp(node) ? (
                                     <span className="text-zinc-400">provisioning...</span>
+                                  ) : (
+                                    <span className="text-zinc-400">none recorded</span>
                                   )}
                                 </div>
                               </div>
@@ -391,11 +428,13 @@ export function ClusterPanel() {
                             <div className="font-mono text-[11px] bg-zinc-100 px-2 py-1 rounded border border-zinc-200">
                               {node.ip ? (
                                 <span className="text-zinc-700">{node.ip}</span>
-                              ) : (
+                              ) : nodeComingUp(node) ? (
                                 <span className="text-zinc-400 flex items-center gap-1.5">
                                   <RefreshCw className="w-3 h-3 animate-spin" />
                                   Assigning IP...
                                 </span>
+                              ) : (
+                                <span className="text-zinc-400">no IP</span>
                               )}
                             </div>
                           </div>
@@ -442,9 +481,11 @@ export function ClusterPanel() {
               <p className="text-xs text-zinc-500">Provision one guarded cloud instance.</p>
               <LambdaOnlyNote className="mt-1" />
               <p className="mb-5 mt-2 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs leading-relaxed text-sky-900">
-                Multi-GPU instance types can shard work across GPUs inside this
-                machine. Manifold does not currently connect separate machines
-                for distributed Ray, vLLM, or DeepSpeed jobs.
+                This form launches one machine; a multi-GPU type shards work
+                across that machine&apos;s GPUs. A cluster of several machines on a
+                private mesh is launched through the API or MCP (launch_cluster
+                with node_count), and stays switched off until the owner raises
+                clusters.max_nodes.
               </p>
 
               {formErr && (

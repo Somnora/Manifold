@@ -311,6 +311,7 @@ async def test_an_unhealthy_instance_is_not_treated_as_a_stop(settings, db):
 
     assert final["status"] == "failed"
     assert "unhealthy" in final["error"]
+    assert final["ssh_unanswered_at"] is not None   # no SSH was ever opened
     assert final["terminated_at"] is None
     assert final["resolved_at"] is None
     assert _cost_state(final) == "unresolved"
@@ -717,6 +718,7 @@ async def test_reads_that_answer_count_toward_the_boot_timeout(
     final = await orch.wait_for_launch(launch["id"], timeout=5)
     assert final["status"] == "failed"
     assert "did not become active within" in final["error"]
+    assert final["ssh_unanswered_at"] is not None   # no SSH was ever opened
     assert loop.time() - started < 1.5
     await orch.shutdown()
 

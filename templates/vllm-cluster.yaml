@@ -1,14 +1,35 @@
-# Serve very large models with vLLM tensor/pipeline parallelism on a single
-# multi-GPU instance (OpenAI-compatible API).
-# Loopback-safe: no host networking; the API port is bound to 127.0.0.1 on the
-# instance by the dispatcher, reachable through the backend's SSH port forward
-# (same pattern as vllm-serve).
-# Multi-node distribution (head_ip + Ray) needs inter-node comms over the
-# managed tunnel, which is not wired yet: a non-empty head_ip exits with a
-# clear error instead of silently opening the network (phase 2 work).
+# Serve one very large model with vLLM: on one multi-GPU machine, or across
+# every node of a mesh-ready multi-node cluster (Phase 118).
+#
+# Across nodes it runs only as a cluster group (POST /clusters/<id>/serve
+# plans it; POST /clusters/<id>/jobs takes your own parameters). Manifold
+# fills in node_rank, nnodes, mesh_ip and head_mesh_ip for each node from
+# the proven mesh and checks them. Node 0 runs `vllm serve` with its API on
+# 127.0.0.1 (reached only through Manifold's SSH forward; the /v1 gateway
+# serves it); every other node runs the same command with --headless.
+#
+# vLLM's own multi-node mode (--nnodes/--node-rank/--master-addr, workers
+# --headless, the multiprocessing executor), not Ray: the vllm/vllm-openai
+# image no longer contains Ray (vLLM PR #36170), Ray 2.61 would need a token
+# on every node, and Ray adds five kinds of listener on every interface
+# where this mode adds one (the torch rendezvous store on master_port). See
+# DECISIONS.md, Phase 118 stage 2b.
+#
+# The container shares the node's network, behind the node's host firewall
+# (sshd and the mesh's UDP port from the public network; the cluster's own
+# nodes on the mesh). VLLM_HOST_IP is this node's mesh address: vLLM's
+# message queues bind it, and would bind the public default route without
+# it. NCCL and Gloo are pinned to the mesh interface and NCCL_IB_DISABLE=1
+# keeps NCCL off any InfiniBand/RoCE fabric unless allow_rdma_fabric is set
+# (the dispatcher sets these for every mesh container).
+#
+# On one machine (no group) it runs bridged, its port published on
+# 127.0.0.1 only, as it always did.
 name: vllm-cluster
-description: Serve ultra-large models with vLLM tensor/pipeline parallelism on a single multi-GPU instance (OpenAI-compatible API on a loopback port). Multi-node distribution is not yet supported.
-image: vllm/vllm-openai:latest
+description: Serve a very large model with vLLM on one multi-GPU machine, or across every node of a mesh-ready multi-node cluster (tensor parallel inside each node, pipeline parallel across nodes; API on 127.0.0.1 of node 0, reached through the SSH forward and the /v1 gateway).
+# Pinned: every node must run the same vLLM, and v0.35.0 is the version
+# whose multi-node flags Phase 118 was checked against.
+image: vllm/vllm-openai:v0.35.0
 
 # Same override as vllm-serve: the image's ENTRYPOINT is `vllm serve`, which
 # would swallow `python3 -c <script>` as its own arguments. With the
@@ -20,64 +41,156 @@ entrypoint: python3
 role: server
 secret_env: [HF_TOKEN]
 
+network: mesh
+cluster:
+  rank: node_rank
+  node_count: nnodes
+  mesh_ip: mesh_ip
+  head_mesh_ip: head_mesh_ip
+  allow_rdma: allow_rdma_fabric
+
 # model_id sits in vLLM's positional slot, so the script refuses one that
 # starts with "-": vLLM would read it as a flag (--trust-remote-code) and
 # not as a model.
 command: >
-  -c 'import os, sys
+  -c 'import ipaddress, os, shlex, socket, sys
 
-  (model_id, head_ip, ray_port, port, tensor_parallel, pipeline_parallel,
-   max_context, tool_call_parser) = sys.argv[1:9]
+  args = sys.argv[1:]
 
-  if head_ip and head_ip.strip():
-      print("manifold error: multi-node vLLM distribution is not yet supported; leave head_ip empty to serve on this single node", file=sys.stderr)
+  if len(args) != 19:
+      sys.exit(f"manifold: vllm-cluster bootstrap expected 19 arguments, got {len(args)}")
+
+  (model_id, node_rank, nnodes, mesh_ip, head_mesh_ip, master_port, port,
+   tensor_parallel, pipeline_parallel, max_context, tool_call_parser,
+   reasoning_parser, enable_prefix_caching, served_model_name,
+   kv_cache_dtype, enable_expert_parallel, revision, allow_remote_code,
+   allow_rdma_fabric) = args
+
+  def refuse(message):
+      print("manifold error: " + message, file=sys.stderr)
       sys.exit(1)
+
+  def mesh_address(value, what):
+      try:
+          ip = ipaddress.ip_address(value.strip())
+      except ValueError:
+          refuse(f"{what} {value!r} is not an IP address")
+      tailnet = ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10")
+      if ip.version != 4 or ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip.is_multicast or not (ip.is_private or tailnet):
+          refuse(f"{what} {ip} is not a private mesh address; vLLM runs across nodes only on the cluster mesh")
+      return str(ip)
+
+  def on_this_node(ip):
+      probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+      try:
+          probe.bind((ip, 0))
+      except OSError:
+          refuse(f"mesh_ip {ip} is not an address of this node")
+      finally:
+          probe.close()
+
+  on = lambda value: str(value).strip().lower() in ("true", "1", "yes")
 
   if model_id.strip().startswith("-"):
-      print("manifold error: model_id is a model id or path, not a flag; it may not start with -", file=sys.stderr)
-      sys.exit(1)
+      refuse("model_id is a model id or path, not a flag; it may not start with -")
+
+  multi = int(nnodes) > 1
+
+  rank = int(node_rank)
 
   cmd = [
       "vllm", "serve", model_id,
-      "--port", port,
       "--max-model-len", max_context,
       "--tensor-parallel-size", tensor_parallel,
       "--pipeline-parallel-size", pipeline_parallel,
-      "--tool-call-parser", tool_call_parser,
       "--enable-auto-tool-choice",
+      "--tool-call-parser", tool_call_parser,
+      "--enable-prompt-tokens-details",
   ]
 
-  joined = " ".join(cmd)
+  if multi:
+      if os.environ.get("MANIFOLD_NETWORK") != "mesh":
+          refuse("vLLM across nodes runs only as a Manifold cluster group on the mesh")
+      mesh_ip = mesh_address(mesh_ip, "mesh_ip")
+      head_mesh_ip = mesh_address(head_mesh_ip, "head_mesh_ip")
+      on_this_node(mesh_ip)
+      os.environ["VLLM_HOST_IP"] = mesh_ip
+      if not on(allow_rdma_fabric):
+          os.environ["NCCL_IB_DISABLE"] = "1"
+      cmd += ["--distributed-executor-backend", "mp",
+              "--nnodes", nnodes, "--node-rank", str(rank),
+              "--master-addr", head_mesh_ip, "--master-port", master_port]
+      if rank == 0:
+          cmd += ["--host", "127.0.0.1", "--port", port]
+      else:
+          cmd += ["--headless"]
+  else:
+      if mesh_ip.strip() or head_mesh_ip.strip() or rank != 0:
+          refuse("on one machine leave node_rank, mesh_ip and head_mesh_ip at their defaults; across nodes this runs as a cluster group")
+      api_host = "0.0.0.0" if os.environ.get("MANIFOLD_NETWORK") == "bridge" else "127.0.0.1"
+      cmd += ["--host", api_host, "--port", port]
 
-  print(f"manifold: launching vllm -> {joined}", flush=True)
+  if reasoning_parser.strip():
+      cmd.extend(["--reasoning-parser", reasoning_parser.strip()])
+
+  cmd.append("--enable-prefix-caching" if on(enable_prefix_caching) else "--no-enable-prefix-caching")
+
+  if kv_cache_dtype.strip() not in ("", "auto"):
+      cmd.extend(["--kv-cache-dtype", kv_cache_dtype.strip()])
+
+  if served_model_name.strip():
+      cmd.extend(["--served-model-name", served_model_name.strip()])
+
+  if on(enable_expert_parallel):
+      cmd.append("--enable-expert-parallel")
+
+  if revision.strip():
+      cmd.extend(["--revision", revision.strip(), "--tokenizer-revision", revision.strip()])
+
+  if on(allow_remote_code):
+      cmd.append("--trust-remote-code")
+
+  print(f"manifold: launching vllm rank {rank} of {nnodes} -> {shlex.join(cmd)}", flush=True)
 
   os.execvp(cmd[0], cmd)
-  ' {{model_id}} {{head_ip}} {{ray_port}} {{port}} {{tensor_parallel}} {{pipeline_parallel}} {{max_context}} {{tool_call_parser}}
+  ' {{model_id}} {{node_rank}} {{nnodes}} {{mesh_ip}} {{head_mesh_ip}} {{master_port}} {{port}} {{tensor_parallel}} {{pipeline_parallel}} {{max_context}} {{tool_call_parser}} {{reasoning_parser}} {{enable_prefix_caching}} {{served_model_name}} {{kv_cache_dtype}} {{enable_expert_parallel}} {{revision}} {{allow_remote_code}} {{allow_rdma_fabric}}
 
 parameters:
   - name: model_id
     type: string
     description: HuggingFace model ID or local path (e.g. deepseek-ai/DeepSeek-R1, meta-llama/Llama-3.3-70B-Instruct).
-  - name: head_ip
+  - name: node_rank
+    type: integer
+    default: 0
+    description: This node's rank (0 serves the API). Filled in by Manifold for a cluster group; 0 on one machine.
+  - name: nnodes
+    type: integer
+    default: 1
+    description: Nodes the model spans. Filled in by Manifold for a cluster group; 1 on one machine.
+  - name: mesh_ip
     type: string
     default: ""
-    description: Reserved for multi-node distribution (not yet supported). Leave empty to serve on a single multi-GPU node.
-  - name: ray_port
+    description: This node's mesh address (VLLM_HOST_IP). Filled in by Manifold from the proven mesh for a cluster group; empty on one machine.
+  - name: head_mesh_ip
+    type: string
+    default: ""
+    description: Node 0's mesh address, the rendezvous (--master-addr). Filled in by Manifold for a cluster group; empty on one machine.
+  - name: master_port
     type: integer
-    default: 6379
-    description: Reserved for multi-node distribution (not yet supported). Unused while head_ip is empty.
+    default: 29501
+    description: vLLM's multi-node rendezvous port on node 0 (the torch store). Reachable only from the cluster's own nodes over the mesh.
   - name: port
     type: integer
     default: 8080
-    description: Container port for the API server (loopback-only on the host).
+    description: The API port (127.0.0.1 on node 0 across nodes; the loopback publish on one machine).
   - name: tensor_parallel
     type: integer
     default: 8
-    description: Tensor parallel degree (shard across this many GPUs on the node).
+    description: Tensor parallel degree (the GPUs of one node).
   - name: pipeline_parallel
     type: integer
     default: 1
-    description: Pipeline parallel degree. Keep tensor_parallel x pipeline_parallel within the GPUs on this node.
+    description: Pipeline parallel degree (one stage per node across a cluster). tensor_parallel x pipeline_parallel = every GPU the model spans.
   - name: max_context
     type: integer
     default: 16384
@@ -85,7 +198,39 @@ parameters:
   - name: tool_call_parser
     type: string
     default: hermes
-    description: Parser for tool calls (hermes, mistral, llama3_json).
+    description: Parser for tool calls (hermes, mistral, llama3_json, qwen3_coder, ...).
+  - name: reasoning_parser
+    type: string
+    default: ""
+    description: Split a reasoning model's thinking into reasoning_content (qwen3, deepseek_r1, glm45, openai_gptoss, ...). Empty = off.
+  - name: enable_prefix_caching
+    type: boolean
+    default: true
+    description: Reuse the KV cache of shared prompt prefixes. false passes --no-enable-prefix-caching.
+  - name: served_model_name
+    type: string
+    default: ""
+    description: Name the API reports in /v1/models (empty = the model id or path).
+  - name: kv_cache_dtype
+    type: string
+    default: auto
+    description: KV cache dtype. auto = the model dtype; fp8 halves the KV memory on Hopper/Ada/Blackwell.
+  - name: enable_expert_parallel
+    type: boolean
+    default: false
+    description: Shard a mixture-of-experts model's experts across GPUs instead of splitting each expert.
+  - name: revision
+    type: string
+    default: ""
+    description: HuggingFace commit (or branch/tag) to serve. Empty = the repo's main at download time.
+  - name: allow_remote_code
+    type: boolean
+    default: false
+    description: Pass --trust-remote-code. Refused unless policy.yaml permits it (see vllm-serve).
+  - name: allow_rdma_fabric
+    type: boolean
+    default: false
+    description: Across nodes, let NCCL use an InfiniBand/RoCE fabric if a node has one. Off by default (NCCL_IB_DISABLE=1), because that traffic does not cross the encrypted mesh.
 
 volumes:
   # Weights survive the instance on a persistent filesystem; on a
@@ -100,9 +245,10 @@ volumes:
     optional_persistent: true
 
 ports:
-  # Bound to 127.0.0.1 on the instance by the dispatcher; reach it through
-  # the backend's SSH port forward. Follows the `port` parameter, so two
-  # servers on one multi-GPU box can coexist on different ports.
+  # On one machine: published on 127.0.0.1 by the dispatcher, reached
+  # through the backend's SSH forward. Across nodes: not published (host
+  # networking), bound on 127.0.0.1 by node 0's server itself, and still
+  # its served port. Worker ranks have no port.
   - host: "{{port}}"
     container: "{{port}}"
 

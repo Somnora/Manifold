@@ -243,6 +243,50 @@ tool calling did NOT work - fix the parser, do not ship the agent.
    registered is invisible to the proxy and the idle sweep alike - the
    most expensive misread this platform has had.
 
+### Serve or train across several machines (a cluster)
+
+For a model too big for any one machine. Multi-node ships switched off:
+the backend's `clusters.max_nodes` stays 1 until the owner raises it
+after a live test, and a cluster of more nodes is refused until then.
+
+1. `launch_cluster(instance_type, region, filesystem, node_count=N)`.
+   Leave `mesh_mode` empty unless the user chose one. The whole cluster
+   passes the spend and concurrency guards as one request, and it bills
+   N times the instance price.
+2. Wait until `get_cluster_mesh_status(cluster_id)` says `mesh_state:
+   "ready"`. Until then the nodes are not proven to reach each other:
+   start nothing across them. A `degraded` mesh says why, per node and
+   per pair. With wireguard the usual cause is a cloud firewall that does
+   not admit the mesh's UDP port; the status names the port and the
+   nodes. Tell the user: they open it, Manifold never edits cloud
+   firewalls.
+3. `serve_on_cluster(cluster_id, model_id, purpose)` plans the cluster as
+   one machine (tensor parallel inside a node, pipeline parallel across
+   nodes, on vLLM or SGLang) and starts a head and one worker per other
+   node as one group. It is refused while anything else is on a node: a
+   task, a registered endpoint, a detached run, or GPU memory a telemetry
+   sample shows held. Poll `get_job_status` on the head task; the model
+   then appears on the gateway's `/v1/models` like any other.
+4. Training or Ray: `run_on_cluster(cluster_id, "deepspeed-cluster",
+   parameters)` or `"ray-cluster"`. The per-node values (rank, node
+   count, mesh addresses, interface, role) are the backend's to fill in;
+   setting one is refused.
+5. A member that fails stops its whole group. `list_run_capsules(
+   group_id=...)` lists the group's records.
+6. Work with no target never lands on a node of a multi-node cluster:
+   `run_job` (which takes no target) and `deploy_model` without
+   `target_instance_id` skip those nodes. A one-node cluster, the only
+   kind while `clusters.max_nodes` is 1, is an ordinary machine:
+   untargeted work can land on it like on any other box. So can each
+   node of a multi-node cluster launched before Phase 118: it has no
+   mesh (`mesh_mode` null), its `status_detail` says its nodes are
+   separate machines, and nothing runs across them. Aim
+   `deploy_model` at a node by id only when that is what you mean.
+7. Clean up with `terminate_cluster(cluster_id)`: rescue first, every
+   node at once, an outcome per node. A `blocked` node stays up with its
+   unsaved files listed; save them (or get the user's consent to
+   force=true) and call it again.
+
 ### Run batch work or custom code
 
 - `run_job` with `script-run` for one-off scripts, or `save_template` to

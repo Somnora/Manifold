@@ -65,6 +65,55 @@ connection:
   # direct-ssh (default) or tailscale. Overridable per launch.
   default_mode: direct-ssh
 
+clusters:
+  # Phase 118: the most machines one POST /clusters/launch may ask for.
+  # 1 switches multi-node off: every node_count above it is refused before
+  # any provider call, row or spend (reason multi_node_unsupported). The
+  # whole cluster is still judged by the guardrails above as ONE request,
+  # so with the shipped max_concurrent_instances of 1 a 2-node cluster is
+  # refused on concurrency until that limit is raised.
+  #
+  # Ships as 1: multi-node is OFF until a live test passes. To turn it on:
+  #   1. set max_nodes: 2 (and max_concurrent_instances / max_hourly_spend_usd
+  #      above high enough for two machines), restart the backend;
+  #   2. launch one 2-node cluster (POST /clusters/launch, node_count 2);
+  #   3. wait for GET /clusters/<id>/mesh to report mesh_state "ready":
+  #      every pair reachable over the mesh, the host firewall verified on
+  #      both nodes, the listener audit and fabric probe read. With
+  #      wireguard you may first have to open the UDP port it names in the
+  #      cloud's firewall; Manifold never edits cloud firewalls;
+  #   4. terminate it, then raise max_nodes (the code supports up to 8).
+  # Until step 3 has passed on a real cloud, nothing about the mesh has
+  # been seen working outside mocks.
+  max_nodes: 1
+  # How the nodes of a cluster with more than one node reach each other:
+  # tailscale or wireguard. Empty = automatic: tailscale when
+  # TAILSCALE_AUTHKEY is set in .env, otherwise wireguard. A request may
+  # name its own. A one-node cluster has no mesh and records none.
+  # Shadeform documents no networking between its instances, so a
+  # wireguard cluster there is refused; use tailscale.
+  mesh_mode: ""
+  # wireguard only: the UDP port each node's WireGuard listens on, and the
+  # only port besides SSH (TCP 22) its host firewall admits from the
+  # public network. Lambda's firewall admits only TCP 22 and ICMP by
+  # default and GCP's default network blocks inbound UDP from external
+  # addresses, so this port has to be opened there between the nodes'
+  # public IPs; the mesh check names the port and the addresses.
+  wireguard_port: 51820
+  # wireguard only: the private range each cluster takes a /24 from.
+  # Must be RFC 1918 and stay clear of GCP's 10.128.0.0/9, Tailscale's
+  # 100.64.0.0/10 and Docker's 172.17.0.0/16; each node's own routes are
+  # checked too before a block is used.
+  wireguard_supernet: "10.77.0.0/16"
+  # How long a cluster's mesh may stay 'configuring' (counted from the
+  # moment every node is up and connected) before it is reported
+  # 'degraded'. The check keeps running afterwards, so opening a firewall
+  # port later still brings it to 'ready'. Nothing is ever terminated by
+  # the mesh stage.
+  mesh_timeout_seconds: 900
+  # How often a mesh that is not proven yet is checked again.
+  mesh_retry_seconds: 30
+
 tasks:
   # How often the dispatcher looks for queued tasks and a connected instance.
   poll_seconds: 1.0

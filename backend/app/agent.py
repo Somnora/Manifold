@@ -651,6 +651,12 @@ class Autopilot:
             self.orchestrator.guard_remote_code(
                 template_name=name, parameters=coerced,
                 created_by=current_principal(), stage="autopilot")
+            # Phase 118: a network: mesh template queued on its own runs on
+            # one machine; across nodes only as a cluster group.
+            self.orchestrator.guard_mesh_task(
+                template=template, parameters=coerced,
+                target_instance_id=None, group=None, stage="autopilot",
+                created_by=current_principal())
         except LaunchRejected as exc:
             return {"error": exc.detail}
         # Every submitted job gets a run capsule (Phase 113b), whoever

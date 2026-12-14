@@ -752,8 +752,10 @@ async def set_keep_alive(
 async def sync_outputs(instance_id: str, note: str = "") -> dict:
     """rsync the instance's ephemeral scratch (/workspace/ephemeral) to
     the persistent filesystem (ephemeral-backup/), over the managed SSH
-    connection. $HOME is NOT in scope - state kept there dies with the
-    box."""
+    connection. A node of a cluster, including a one-node GPU workspace,
+    goes to its own folder, ephemeral-backup/<cluster id>/n<rank>/; the
+    reply's synced_to names the folder used. $HOME is NOT in scope -
+    state kept there dies with the box."""
     return await _call(
         "sync_outputs", "POST", f"/instances/{instance_id}/sync",
         note=note, args={"instance_id": instance_id},
@@ -1073,16 +1075,23 @@ async def get_gateway_metrics(limit: int = 50, protocol: str = "",
 
 
 @mcp.tool()
-async def list_run_capsules(limit: int = 100, note: str = "") -> dict:
+async def list_run_capsules(limit: int = 100, group_id: str = "",
+                            note: str = "") -> dict:
     """List durable execution records, including capsules whose mutable job
     history has been cleared. Each entry includes lineage, frozen
     environment intent, terminal status, runtime, and known cost.
     `integrity_verified` here covers the SUBMISSION record only; whether a
     run's result still matches its own hash is checked by get_run_capsule
-    (`result_integrity_verified`), because that check reads the whole log."""
+    (`result_integrity_verified`), because that check reads the whole log.
+
+    group_id (from serve_on_cluster or run_on_cluster) lists only the
+    members of that cluster group, one capsule per node."""
+    params: dict[str, Any] = {"limit": limit}
+    if group_id:
+        params["group_id"] = group_id
     return await _call(
         "list_run_capsules", "GET", "/run-capsules", note=note,
-        args={"limit": limit}, params={"limit": limit},
+        args=dict(params), params=params,
     )
 
 
@@ -1718,12 +1727,30 @@ async def launch_cluster(
     name: str = "",
     note: str = "",
     provider: str = "",
+    mesh_mode: str = "",
 ) -> dict:
-    """Launch one guarded GPU workspace. node_count must be 1.
+    """Launch a guarded GPU cluster: node_count identical machines.
 
-    The selected instance may itself contain several GPUs; serving and
-    training frameworks can use those GPUs inside that one machine. Manifold
-    does not currently connect separate instances into a distributed cluster.
+    node_count=1 (the default) is one GPU workspace; the machine may itself
+    hold several GPUs, which serving and training frameworks use inside it.
+    node_count above 1 launches that many machines of the same type, on the
+    same provider, in the same region, up to the backend's
+    clusters.max_nodes. The whole cluster passes the spend and concurrency
+    guards AS ONE request: either every node is admitted or none is, and a
+    refusal leaves nothing behind. A cluster of N nodes bills N times the
+    instance price.
+
+    mesh_mode ("tailscale" or "wireguard") is how the nodes of a
+    multi-node cluster will reach each other; empty lets the backend
+    choose. The backend brings the mesh up by itself once every node is
+    up, behind a host firewall on each node. IMPORTANT: until the cluster
+    reports mesh_state "ready" (get_cluster_mesh_status) its nodes are NOT
+    proven to reach each other, the cluster stays "provisioning", and
+    nothing distributed should be started across them. A "degraded" mesh
+    says why, per node and per pair; with wireguard that is often a cloud
+    firewall that does not admit the mesh's UDP port, which the status
+    names (the owner opens it; the backend never edits cloud firewalls).
+    Multi-node is off unless the backend's clusters.max_nodes allows it.
 
     `provider` is normally left empty so the account's default cloud
     decides, exactly like launch_gpu; name one ("lambda", "gcp") only when
@@ -1738,26 +1765,130 @@ async def launch_cluster(
     }
     if provider:
         body["provider"] = provider
+    if mesh_mode:
+        body["mesh_mode"] = mesh_mode
     return await _call("launch_cluster", "POST", "/clusters/launch", note=note, body=body)
 
 
 @mcp.tool()
 async def list_clusters(note: str = "") -> dict:
-    """List GPU workspaces, including historical multi-node records."""
+    """List GPU clusters and workspaces, terminated ones included."""
     return await _call("list_clusters", "GET", "/clusters", note=note)
 
 
 @mcp.tool()
 async def get_cluster_details(cluster_id: str, note: str = "") -> dict:
-    """Get the persisted nodes and live state of a GPU workspace."""
+    """Get a cluster: its status (provisioning | active | degraded |
+    failed | terminated) with status_detail saying why, its mesh fields,
+    and per node (node_rank 0 is the head) the node's own status, its
+    launch_status, its cloud instance id and its reason when not well."""
     return await _call("get_cluster_details", "GET", f"/clusters/{cluster_id}", note=note)
 
 
 @mcp.tool()
-async def terminate_cluster(cluster_id: str, force: bool = False, note: str = "") -> dict:
-    """Safely terminate every instance recorded in a GPU workspace."""
-    args = {"cluster_id": cluster_id, "force": force}
-    return await _call("terminate_cluster", "POST", f"/clusters/{cluster_id}/terminate?force={str(force).lower()}", note=note, args=args)
+async def get_cluster_mesh_status(cluster_id: str, note: str = "") -> dict:
+    """Get the private mesh between a multi-node cluster's nodes, as the
+    backend last checked it: mesh_mode, mesh_cidr, mesh_state (pending |
+    configuring | ready | degraded) with mesh_error saying why, per node
+    its mesh_ip, nccl_interface, state, host-firewall check and listener
+    audit, and per ordered pair of nodes whether it is proven reachable
+    (with the fix when a cloud firewall is in the way). Start distributed
+    work only when mesh_state is "ready". A one-node cluster has no mesh.
+    Fields nobody has checked yet are null, never a guess."""
+    return await _call("get_cluster_mesh_status", "GET",
+                       f"/clusters/{cluster_id}/mesh", note=note,
+                       args={"cluster_id": cluster_id})
+
+
+@mcp.tool()
+async def serve_on_cluster(cluster_id: str, model_id: str, purpose: str,
+                           engine_preference: str = "auto",
+                           workload: str = "agent",
+                           target_context: int = 0,
+                           served_model_name: str = "", port: int = 8080,
+                           allow_remote_code: bool = False,
+                           allow_rdma_fabric: bool = False,
+                           note: str = "") -> dict:
+    """Serve ONE model across every node of a multi-node cluster.
+
+    Only on a cluster whose mesh is proven (get_cluster_mesh_status says
+    mesh_state "ready") and that runs nothing else. The backend plans it
+    with the cluster as one machine (tensor parallel inside each node,
+    pipeline parallel across the nodes, memory counted over every GPU) on
+    vLLM or SGLang (engine_preference "auto", "vllm" or "sglang"; llama.cpp
+    cannot span machines), then queues a head (node 0) and one worker per
+    other node as ONE group: they start together, and if one fails the
+    rest are stopped. The head's API binds 127.0.0.1 on node 0 and is
+    reached only through the backend's SSH forward. Once it answers, the
+    model is listed by the gateway's /v1/models under `served_model` and
+    served on /v1/chat/completions, /v1/messages and /v1/responses.
+
+    purpose (required) says what the GPUs are for; it lands in the audit
+    log. allow_rdma_fabric lets NCCL use an InfiniBand/RoCE fabric if a
+    node has one; that traffic does not cross the encrypted mesh, so it is
+    off unless you need it. Returns the group id, every member task and
+    the plan; poll get_job_status on the head task."""
+    body: dict = {"model_id": model_id, "purpose": purpose,
+                  "engine_preference": engine_preference,
+                  "workload": workload, "port": port,
+                  "allow_remote_code": allow_remote_code,
+                  "allow_rdma_fabric": allow_rdma_fabric}
+    if target_context:
+        body["target_context"] = target_context
+    if served_model_name:
+        body["served_model_name"] = served_model_name
+    return await _call("serve_on_cluster", "POST",
+                       f"/clusters/{cluster_id}/serve", note=note,
+                       args={"cluster_id": cluster_id, **body}, body=body)
+
+
+@mcp.tool()
+async def run_on_cluster(cluster_id: str, template: str,
+                         parameters: dict | None = None, purpose: str = "",
+                         note: str = "") -> dict:
+    """Run a cluster template as ONE group across every node of a
+    multi-node cluster whose mesh is ready: ray-cluster (a Ray head and
+    workers; reach it with run_command on the head node), deepspeed-cluster
+    (torchrun training on every node), or vllm-cluster / sglang-cluster
+    with parameters you choose (serve_on_cluster plans those for you).
+
+    `parameters` are shared by every node. The per-node ones (node rank,
+    node count, this node's and the head's mesh address, the mesh
+    interface, the role) are filled in by the backend from the proven mesh;
+    setting one is refused. Members start together, and if one fails the
+    others are stopped. Only one group runs on a cluster at a time."""
+    body = {"template": template, "parameters": parameters or {},
+            "purpose": purpose}
+    return await _call("run_on_cluster", "POST",
+                       f"/clusters/{cluster_id}/jobs", note=note,
+                       args={"cluster_id": cluster_id, **body}, body=body)
+
+
+@mcp.tool()
+async def terminate_cluster(cluster_id: str, force: bool = False,
+                            confirm_owner: str = "", note: str = "") -> dict:
+    """Safely terminate every node of a cluster, all nodes at once.
+
+    With force=false each node's unsaved scratch files are rescued first.
+    A node whose files cannot be saved is LEFT RUNNING and reported with
+    outcome "blocked" and its unpersisted_files; the other nodes still go
+    down, and `terminated` is true only when every node is down. Save the
+    files (or pass force=true to accept the loss) and call this again:
+    nodes already down are reported as such and not touched again. A node
+    whose machine creation was in flight reports "create_unconfirmed"
+    until the backend has found out whether a machine was started.
+
+    Only terminate clusters you launched: another principal's cluster is
+    refused with its owner's name, and confirm_owner=<that name> overrides
+    when you are sure."""
+    args = {"cluster_id": cluster_id, "force": force,
+            "confirm_owner": confirm_owner}
+    params: dict = {"force": str(force).lower()}
+    if confirm_owner:
+        params["confirm_owner"] = confirm_owner
+    return await _call("terminate_cluster", "POST",
+                       f"/clusters/{cluster_id}/terminate", note=note,
+                       args=args, params=params)
 
 
 @mcp.tool()
