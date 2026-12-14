@@ -107,6 +107,8 @@ class ToolContext:
     rollback_blocked: Callable[[], str | None]  # 20.12: a reason when another session is busy
     after_rollback: Callable[[dict, dict], None]  # (checkpoint_row, rollback_result)
     local_detail: bool                          # False for LOCAL sessions (20.6)
+    swarm: Any | None = None                    # Phase 120: SwarmOrchestrator
+    caller_role: str | None = None              # caller role for swarm tool calls
 
 
 @dataclass
@@ -429,7 +431,10 @@ class ToolRegistry:
     @classmethod
     def for_session(cls, *, workspace_kind: str, manifold_ops: bool,
                     mcp_specs: Sequence[Any],
-                    checkpoints_available: bool) -> "ToolRegistry":
+                    checkpoints_available: bool,
+                    swarm_tools: bool = False,
+                    allowed_tools: Sequence[str] | frozenset[str] | None = None,
+                    ) -> "ToolRegistry":
         """The registry for a session.
 
         - "none": read_file (restricted to @scratch/ files), manifold_ops
@@ -437,6 +442,9 @@ class ToolRegistry:
         - "local" / "remote_gpu": the file and shell tools; the git tools
           only when checkpoints are available (the root is a repository's
           top level: from a subdirectory git shows paths outside the jail).
+        - `swarm_tools=True` (Phase 120): appends the coordinator swarm tools.
+        - `allowed_tools` (Phase 120): optional allowlist restricting built-in
+          tools to a subagent role's permitted set (e.g. read-only explorer).
         """
         if workspace_kind not in ("local", "remote_gpu", "none"):
             raise ValueError(f"unknown workspace kind {workspace_kind!r}")
@@ -450,7 +458,13 @@ class ToolRegistry:
                      and (n not in GIT_TOOLS or checkpoints_available)]
         if manifold_ops:
             names.append("manifold_ops")
+        if allowed_tools is not None:
+            permitted = set(allowed_tools)
+            names = [n for n in names if n in permitted]
         tools = [builtin[n] for n in names]
+        if swarm_tools:
+            from app.harness.tools import swarm_tools as swarm_tool_mod
+            tools += list(swarm_tool_mod.TOOLS)
         tools += sorted((mcp_tools.mcp_tool(spec) for spec in mcp_specs),
                         key=lambda t: t.name)
         return cls(tools)

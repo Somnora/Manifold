@@ -1939,11 +1939,21 @@ async def terminate_cluster(cluster_id: str, force: bool = False,
 
 
 @mcp.tool()
-async def dispatch_local_subagent(model: str, prompt: str, tools: list[dict] | None = None, note: str = "") -> dict:
-    """Dispatch a task to a local model subagent."""
-    body = {"model": model, "prompt": prompt}
+async def dispatch_local_subagent(
+    model: str,
+    prompt: str,
+    role: str = "coding",
+    tools: list[dict] | None = None,
+    lora_name: str | None = None,
+    note: str = "",
+) -> dict:
+    """Dispatch a single-turn task to a local or instance-served model subagent
+    (with optional role and multi-LoRA adapter name)."""
+    body: dict = {"model": model, "prompt": prompt, "role": role}
     if tools:
         body["tools"] = tools
+    if lora_name:
+        body["lora_name"] = lora_name
     return await _call("dispatch_local_subagent", "POST", "/subagents/dispatch", note=note, body=body)
 
 @mcp.tool()
@@ -1958,9 +1968,15 @@ async def get_swarm_status(note: str = "") -> dict:
 
 
 @mcp.tool()
-async def agent_handshake(session_id: str, protocol: str = "manifold-v1", note: str = "") -> dict:
-    """Negotiates agent handshake and returns AgentContext."""
-    body = {"session_id": session_id, "protocol": protocol}
+async def agent_handshake(
+    session_id: str,
+    protocol: str = "manifold-v1",
+    reset: bool = False,
+    note: str = "",
+) -> dict:
+    """Negotiates agent handshake and returns durable AgentContext (reattaches
+    an existing session without wiping unless reset=true)."""
+    body = {"session_id": session_id, "protocol": protocol, "reset": reset}
     return await _call("agent_handshake", "POST", "/agent/handshake", note=note, body=body)
 
 @mcp.tool()
@@ -1974,17 +1990,20 @@ async def update_agent_context(
     workspace_environment: dict | None = None,
     active_gpu_connections: dict | None = None,
     task_graphs: dict | None = None,
+    expected_version: int | None = None,
     note: str = ""
 ) -> dict:
-    """Updates context variables. There is no session_tokens field: secrets
-    stay in .env, never in the agent context."""
-    body = {}
+    """Updates context variables with optional optimistic version locking.
+    There is no session_tokens field: secrets stay in .env, never in context."""
+    body: dict = {}
     if workspace_environment is not None:
         body["workspace_environment"] = workspace_environment
     if active_gpu_connections is not None:
         body["active_gpu_connections"] = active_gpu_connections
     if task_graphs is not None:
         body["task_graphs"] = task_graphs
+    if expected_version is not None:
+        body["expected_version"] = expected_version
     return await _call("update_agent_context", "POST", f"/agent/context/{session_id}/update", note=note, body=body)
 
 
@@ -2259,6 +2278,97 @@ async def harness_list_mcp_servers(refresh: bool = False, note: str = "") -> dic
     return await _call("harness_list_mcp_servers", "GET", "/harness/mcp-servers",
                        note=note, args={"refresh": refresh},
                        params={"refresh": "true" if refresh else "false"})
+
+
+# -- Phase 120: multi-agent & multi-LoRA swarm orchestration ------------------
+
+
+@mcp.tool()
+async def spawn_harness_subagent(
+    session_id: str,
+    role: str,
+    goal: str,
+    model_ref: str | None = None,
+    lora_name: str | None = None,
+    lora_path: str | None = None,
+    workspace_mode: str | None = None,
+    max_steps: int | None = None,
+    token_budget: int | None = None,
+    spend_limit_usd: float | None = None,
+    allow_nesting: bool = False,
+    note: str = "",
+) -> dict:
+    """Spawn a specialized multi-turn subagent child session (roles: planner,
+    explorer, coder, reviewer, verifier, researcher, gpu_ops). Coding subagents
+    run in isolated git worktrees by default; enforces depth, concurrency, and
+    inherited budget guards."""
+    body: dict = {"role": role, "goal": goal, "allow_nesting": allow_nesting}
+    if model_ref:
+        body["model_ref"] = model_ref
+    if lora_name:
+        body["lora_name"] = lora_name
+    if lora_path:
+        body["lora_path"] = lora_path
+    if workspace_mode:
+        body["workspace_mode"] = workspace_mode
+    if max_steps is not None:
+        body["max_steps"] = max_steps
+    if token_budget is not None:
+        body["token_budget"] = token_budget
+    if spend_limit_usd is not None:
+        body["spend_limit_usd"] = spend_limit_usd
+    return await _call(
+        "spawn_harness_subagent", "POST",
+        f"/harness/sessions/{session_id}/subagents",
+        note=note, args={"session_id": session_id, "role": role}, body=body,
+    )
+
+
+@mcp.tool()
+async def get_harness_swarm(session_id: str, note: str = "") -> dict:
+    """Return the live recursive swarm tree for a coordinator session (roles,
+    models/LoRAs, statuses, worktree diff stats, tokens, observed tok/s, cost)."""
+    return await _call(
+        "get_harness_swarm", "GET",
+        f"/harness/sessions/{session_id}/swarm",
+        note=note, args={"session_id": session_id},
+    )
+
+
+@mcp.tool()
+async def integrate_subagent_diff(
+    subagent_id: str,
+    strategy: str = "apply_check",
+    cleanup_after: bool = False,
+    note: str = "",
+) -> dict:
+    """Safely check and apply a completed worktree subagent's diff into its
+    parent workspace (checkpoints parent first; refuses cleanly on conflict)."""
+    return await _call(
+        "integrate_subagent_diff", "POST",
+        f"/harness/subagents/{subagent_id}/integrate",
+        note=note,
+        args={"subagent_id": subagent_id, "strategy": strategy},
+        body={"strategy": strategy, "cleanup_after": cleanup_after},
+    )
+
+
+@mcp.tool()
+async def cancel_harness_subagent(
+    subagent_id: str,
+    cleanup_worktree: bool | None = None,
+    note: str = "",
+) -> dict:
+    """Cancel a running swarm subagent (cascading to nested children) and
+    optionally remove its isolated git worktree."""
+    body: dict = {}
+    if cleanup_worktree is not None:
+        body["cleanup_worktree"] = cleanup_worktree
+    return await _call(
+        "cancel_harness_subagent", "POST",
+        f"/harness/subagents/{subagent_id}/cancel",
+        note=note, args={"subagent_id": subagent_id}, body=body,
+    )
 
 
 def main() -> None:

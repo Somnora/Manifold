@@ -16200,3 +16200,72 @@ Docker refuses a folder it can list but not search, whoever owns it; an
   machine sees it; the card says "as this machine resolves it".
 - A config file that stays unreadable keeps every MCP connection open until
   it reads again or the backend stops.
+
+
+## 2026-12-14 - Phase 120: true parallel multi-agent & multi-LoRA swarm orchestration
+
+Upgrades Manifold's stubbed single-turn subagent layer and in-memory agent
+context into a durable, guarded multi-agent & multi-LoRA swarm orchestrator
+built directly on top of Phase 119's `HarnessRuntime`.
+
+**Key architectural choices:**
+
+1. **Every swarm subagent is a real `harness_sessions` row linked by `harness_subagents`.**
+   - *Alternatives:* a separate lightweight loop inside `subagent_engine.py`, or
+     in-memory asyncio worker dicts.
+   - *Why:* reusing `HarnessRuntime` means every subagent automatically inherits
+     durable SQLite turn history, restart recovery, SSE event streaming, approval
+     gates, prefix-cache immutability, path jailing, local-session `admin`
+     isolation, and audit logging with zero duplicated security surface.
+   - Existing `/subagents/dispatch`, `/subagents/models`, and `/subagents/swarm/status`
+     stay backwards-compatible, now forwarding `lora_name` and reporting real
+     `queue_depth`, `inflight_dispatches`, `active_harness_subagents`,
+     `loaded_adapters`, and truthful gateway KV/queue load (null when unmeasured).
+
+2. **Durable SQLite `agent_contexts` with principal ownership & optimistic locking.**
+   - *Alternatives:* keeping the in-memory `AgentContextManager` dict.
+   - *Why:* contexts now survive restarts, `POST /agent/handshake` reattaches an
+     existing live context for the same principal instead of silently wiping it
+     (unless `reset=true` is passed), non-admin callers cannot read or mutate
+     another principal's context (403), and concurrent workers pass
+     `expected_version` (409 on conflict) so shared task graphs never silently
+     overwrite one another. Still holds zero secrets (`session_tokens` ignored).
+
+3. **Isolated git worktrees in `<scratch_root>/worktrees/<id>` (local) and `/workspace/ephemeral/manifold-worktrees/<id>` (remote GPU).**
+   - *Alternatives:* placing `.manifold-worktrees/` inside the parent repo
+     (dirties parent `git status` and breaks clean diffs) or beside the parent
+     repo (fails when `harness.local_roots` names one exact repo directory).
+   - *Why:* placing local worktrees under `scratch_root/worktrees/<id>` keeps
+     the parent working tree 100% untouched even when `local_roots` holds a
+     single repo. `_local_root_problem` validates BOTH path confinement inside
+     `scratch_root/worktrees` AND that the parent workspace still passes
+     `validate_local_root()` under the live config, so revoking `local_roots`
+     immediately revokes all child worktrees too.
+   - `worktree_diff()` uses a temporary `GIT_INDEX_FILE` (`git read-tree` +
+     `git add -A` + `git diff --cached --binary`) so tracked edits AND newly
+     created untracked files are captured cleanly without mutating the repo's
+     real index. `integrate_diff()` always runs `git apply --check` first,
+     creates a safety shadow-ref checkpoint on the parent workspace, and refuses
+     conflicts with HTTP 409 and zero parent file modification. All git calls
+     pass `-c core.hooksPath=/dev/null`.
+
+4. **Strict role tool allowlists, heterogeneous model/LoRA routing, and hard anti-runaway guards.**
+   - Seven built-in roles (`planner`, `explorer`, `coder`, `reviewer`, `verifier`,
+     `researcher`, `gpu_ops`) enforce exact `allowed_tools` inside
+     `ToolRegistry.for_session()` and restore the frozen allowlist across
+     restarts via `_registry_for()`. Read-only roles never receive edit/shell
+     tools; `coder` with `workspace_mode="read_only"` is refused (422).
+   - `swarm.roles.<role>` in `config.yaml` (or per-spawn overrides) routes each
+     role to a distinct model or dynamically hot-loaded multi-LoRA adapter over
+     the managed SSH forward (`subagent_engine.ensure_adapter_loaded` +
+     `loras.confine_lora_path`).
+   - Hard guards refuse spawns past `swarm.max_nesting_depth` (default 2, cap 5),
+     past `swarm.max_concurrent_subagents` (default 6, cap 32), or past the
+     parent's remaining `token_budget` / `spend_limit_usd`. Cancelling a parent
+     cascades recursively to all descendants and cleans up their worktrees.
+
+5. **Phase 118+119 merge hygiene (`ClusterServeRequest` / `ClusterJobRequest`).**
+   - Upgraded Phase 118's `ClusterServeRequest` and `ClusterJobRequest` in
+     `main.py` from `BaseModel` to Phase 119's `RequestModel` so every HTTP
+     request body in the backend uniformly enforces surrogate/non-finite JSON
+     rejection.

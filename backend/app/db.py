@@ -743,6 +743,48 @@ CREATE TABLE IF NOT EXISTS harness_inbox (
 );
 CREATE INDEX IF NOT EXISTS idx_harness_inbox_session
     ON harness_inbox(session_id, consumed_at);
+
+-- Phase 120: durable shared swarm/agent session contexts (replaces the
+-- in-memory-only dict in agent_context.py). Carries optimistic version
+-- locking and principal ownership; holds NO secrets.
+CREATE TABLE IF NOT EXISTS agent_contexts (
+    session_id                   TEXT PRIMARY KEY,
+    protocol                     TEXT,
+    owner                        TEXT,
+    version                      INTEGER NOT NULL DEFAULT 1,
+    workspace_environment_json   TEXT NOT NULL DEFAULT '{}',
+    active_gpu_connections_json  TEXT NOT NULL DEFAULT '{}',
+    task_graphs_json             TEXT NOT NULL DEFAULT '{}',
+    created_at                   TEXT NOT NULL,
+    updated_at                   TEXT NOT NULL,
+    last_seen_epoch              REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_contexts_last_seen
+    ON agent_contexts(last_seen_epoch);
+
+-- Phase 120: multi-agent & multi-LoRA swarm subagents (each backed by a real
+-- harness_sessions row so turns, events, checkpoints, approvals and restart
+-- recovery work identically to top-level sessions).
+CREATE TABLE IF NOT EXISTS harness_subagents (
+    session_id         TEXT PRIMARY KEY,
+    parent_session_id  TEXT NOT NULL,
+    root_session_id    TEXT NOT NULL,
+    depth              INTEGER NOT NULL DEFAULT 1,
+    role               TEXT NOT NULL,
+    workspace_mode     TEXT NOT NULL,           -- read_only | worktree | inherit | none
+    worktree_path      TEXT,
+    base_commit        TEXT,
+    worktree_state     TEXT NOT NULL DEFAULT 'none', -- none | active | integrated | cleaned | conflict
+    lora_name          TEXT,
+    lora_path          TEXT,
+    max_steps          INTEGER,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_harness_subagents_parent
+    ON harness_subagents(parent_session_id);
+CREATE INDEX IF NOT EXISTS idx_harness_subagents_root
+    ON harness_subagents(root_session_id);
 """
 
 # Phase 119: the agent harness's fixed vocabularies. One place, so the db
@@ -4148,3 +4190,232 @@ class Database:
             (utcnow(), f"harness:{session_id}"),
         )
         return cur.rowcount
+
+    # -- agent_contexts (Phase 120: durable shared swarm context) -----------------
+
+    @staticmethod
+    def _decode_agent_context(row: dict) -> dict:
+        return {
+            "session_id": row["session_id"],
+            "protocol": row["protocol"],
+            "owner": row["owner"],
+            "version": int(row["version"]),
+            "workspace_environment": json.loads(row["workspace_environment_json"] or "{}"),
+            "active_gpu_connections": json.loads(row["active_gpu_connections_json"] or "{}"),
+            "task_graphs": json.loads(row["task_graphs_json"] or "{}"),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "last_seen_epoch": float(row["last_seen_epoch"]),
+        }
+
+    def get_agent_context(self, session_id: str) -> dict | None:
+        row = self._execute(
+            "SELECT * FROM agent_contexts WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        return self._decode_agent_context(dict(row)) if row else None
+
+    def upsert_agent_context(
+        self,
+        session_id: str,
+        *,
+        protocol: str | None = None,
+        owner: str | None = None,
+        workspace_environment: dict | None = None,
+        active_gpu_connections: dict | None = None,
+        task_graphs: dict | None = None,
+        last_seen_epoch: float,
+        version: int = 1,
+    ) -> dict:
+        now = utcnow()
+        we = json.dumps(workspace_environment or {}, sort_keys=True)
+        ag = json.dumps(active_gpu_connections or {}, sort_keys=True)
+        tg = json.dumps(task_graphs or {}, sort_keys=True)
+        self._execute(
+            """INSERT INTO agent_contexts (
+                   session_id, protocol, owner, version,
+                   workspace_environment_json, active_gpu_connections_json,
+                   task_graphs_json, created_at, updated_at, last_seen_epoch
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(session_id) DO UPDATE SET
+                   protocol = excluded.protocol,
+                   owner = excluded.owner,
+                   version = excluded.version,
+                   workspace_environment_json = excluded.workspace_environment_json,
+                   active_gpu_connections_json = excluded.active_gpu_connections_json,
+                   task_graphs_json = excluded.task_graphs_json,
+                   updated_at = excluded.updated_at,
+                   last_seen_epoch = excluded.last_seen_epoch""",
+            (session_id, protocol, owner, version, we, ag, tg, now, now,
+             float(last_seen_epoch)),
+        )
+        return self.get_agent_context(session_id)
+
+    def touch_agent_context(self, session_id: str, last_seen_epoch: float) -> None:
+        self._execute(
+            "UPDATE agent_contexts SET last_seen_epoch = ? WHERE session_id = ?",
+            (float(last_seen_epoch), session_id),
+        )
+
+    def update_agent_context_cas(
+        self,
+        session_id: str,
+        updates: dict,
+        *,
+        last_seen_epoch: float,
+        expected_version: int | None = None,
+    ) -> tuple[dict | None, bool]:
+        """Atomically merge the three non-secret sections and bump `version`.
+        Returns (updated_row, version_conflict). (None, False) when missing."""
+        now = utcnow()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM agent_contexts WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return None, False
+            current = self._decode_agent_context(dict(row))
+            if expected_version is not None and current["version"] != expected_version:
+                return current, True
+            we = dict(current["workspace_environment"])
+            ag = dict(current["active_gpu_connections"])
+            tg = dict(current["task_graphs"])
+            if isinstance(updates.get("workspace_environment"), dict):
+                we.update(updates["workspace_environment"])
+            if isinstance(updates.get("active_gpu_connections"), dict):
+                ag.update(updates["active_gpu_connections"])
+            if isinstance(updates.get("task_graphs"), dict):
+                tg.update(updates["task_graphs"])
+            new_version = current["version"] + 1
+            self._conn.execute(
+                """UPDATE agent_contexts
+                      SET version = ?,
+                          workspace_environment_json = ?,
+                          active_gpu_connections_json = ?,
+                          task_graphs_json = ?,
+                          updated_at = ?,
+                          last_seen_epoch = ?
+                    WHERE session_id = ?""",
+                (new_version,
+                 json.dumps(we, sort_keys=True),
+                 json.dumps(ag, sort_keys=True),
+                 json.dumps(tg, sort_keys=True),
+                 now, float(last_seen_epoch), session_id),
+            )
+            self._conn.commit()
+            updated = self._conn.execute(
+                "SELECT * FROM agent_contexts WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            return self._decode_agent_context(dict(updated)), False
+
+    def purge_expired_agent_contexts(self, cutoff_epoch: float) -> int:
+        cur = self._execute(
+            "DELETE FROM agent_contexts WHERE last_seen_epoch <= ?",
+            (float(cutoff_epoch),),
+        )
+        return cur.rowcount
+
+    def evict_oldest_agent_contexts(self, keep_max: int) -> int:
+        """Delete the least-recently-seen rows when the table holds >= keep_max."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT session_id FROM agent_contexts ORDER BY last_seen_epoch ASC"
+            ).fetchall()
+            excess = len(rows) - max(0, keep_max)
+            if excess <= 0:
+                return 0
+            to_drop = [r["session_id"] for r in rows[:excess]]
+            placeholders = ",".join("?" for _ in to_drop)
+            cur = self._conn.execute(
+                f"DELETE FROM agent_contexts WHERE session_id IN ({placeholders})",
+                to_drop,
+            )
+            self._conn.commit()
+            return cur.rowcount
+
+    # -- harness_subagents (Phase 120: multi-agent swarm topology) ----------------
+
+    def create_harness_subagent(self, row: dict) -> dict:
+        now = utcnow()
+        self._execute(
+            """INSERT INTO harness_subagents (
+                   session_id, parent_session_id, root_session_id, depth, role,
+                   workspace_mode, worktree_path, base_commit, worktree_state,
+                   lora_name, lora_path, max_steps, created_at, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                row["session_id"],
+                row["parent_session_id"],
+                row["root_session_id"],
+                int(row.get("depth", 1)),
+                row["role"],
+                row["workspace_mode"],
+                row.get("worktree_path"),
+                row.get("base_commit"),
+                row.get("worktree_state", "none"),
+                row.get("lora_name"),
+                row.get("lora_path"),
+                row.get("max_steps"),
+                now,
+                now,
+            ),
+        )
+        return self.get_harness_subagent(row["session_id"])
+
+    def get_harness_subagent(self, session_id: str) -> dict | None:
+        row = self._execute(
+            "SELECT * FROM harness_subagents WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_harness_subagents(
+        self,
+        *,
+        parent_session_id: str | None = None,
+        root_session_id: str | None = None,
+    ) -> list[dict]:
+        clauses: list[str] = []
+        params: list = []
+        if parent_session_id is not None:
+            clauses.append("parent_session_id = ?")
+            params.append(parent_session_id)
+        if root_session_id is not None:
+            clauses.append("root_session_id = ?")
+            params.append(root_session_id)
+        sql = "SELECT * FROM harness_subagents"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at ASC, rowid ASC"
+        return [dict(r) for r in self._execute(sql, tuple(params)).fetchall()]
+
+    def update_harness_subagent(self, session_id: str, **fields) -> dict | None:
+        allowed = {"worktree_state", "worktree_path", "base_commit",
+                   "lora_name", "lora_path", "max_steps"}
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return self.get_harness_subagent(session_id)
+        updates["updated_at"] = utcnow()
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        params = list(updates.values()) + [session_id]
+        self._execute(
+            f"UPDATE harness_subagents SET {cols} WHERE session_id = ?",
+            tuple(params),
+        )
+        return self.get_harness_subagent(session_id)
+
+    def count_active_harness_subagents(
+        self, *, root_session_id: str | None = None
+    ) -> int:
+        sql = """SELECT COUNT(*) AS n
+                   FROM harness_subagents sub
+                   JOIN harness_sessions s ON s.id = sub.session_id
+                  WHERE s.status IN ('running', 'waiting_approval')"""
+        params: list = []
+        if root_session_id is not None:
+            sql += " AND sub.root_session_id = ?"
+            params.append(root_session_id)
+        row = self._execute(sql, tuple(params)).fetchone()
+        return int(row["n"]) if row else 0

@@ -1021,6 +1021,8 @@ class HarnessRuntime:
         # C code that holds the GIL, so more threads doing it at once only
         # take the GIL from the event loop more often (conf12).
         self._spill_slot = asyncio.Semaphore(1)
+        # Phase 120: SwarmOrchestrator attached by create_app (or tests).
+        self.swarm: Any | None = None
 
     # ==================================================================================
     # lifecycle
@@ -1249,9 +1251,10 @@ class HarnessRuntime:
                 raise HarnessError(409, str(exc)) from exc
         specs = await self._list_mcp_specs(mcp_servers)
         manifold_ops = bool(_field(req, "manifold_ops", True)) and self._orchestrator is not None
+        swarm_enabled = bool(_field(req, "swarm", False)) and self.swarm is not None
         registry = ToolRegistry.for_session(
             workspace_kind=kind, manifold_ops=manifold_ops, mcp_specs=specs,
-            checkpoints_available=checkpoints_ok)
+            checkpoints_available=checkpoints_ok, swarm_tools=swarm_enabled)
         info = await self.resolve_model_info(
             model_ref, principal=principal,
             context_window=_field(req, "context_window"), tool_mode=requested_mode)
@@ -1323,6 +1326,164 @@ class HarnessRuntime:
             self._start_run(sid, role=role)
         return self._view(self._session_or_404(sid))
 
+    async def create_child_session(
+        self,
+        *,
+        session_id: str,
+        parent_session: dict,
+        title: str,
+        model: str,
+        workspace_kind: str,
+        workspace_root: str | None,
+        instance_id: str | None,
+        message: str,
+        allowed_tools: frozenset[str],
+        manifold_ops: bool,
+        mcp_servers: list[str],
+        swarm_tools: bool,
+        role_prompt_appendix: str,
+        token_budget: int | None,
+        spend_limit_usd: float | None,
+        principal: str | None,
+        role: str,
+        is_worktree: bool,
+        subagent_record: dict,
+    ) -> dict:
+        """Create a durable child subagent session for SwarmOrchestrator
+        (Phase 120). Reuses the full Phase 119 security, prefix-cache, and
+        persistence pipeline while scoping tools and prompt to the role."""
+        if self._stopping:
+            raise HarnessError(503, "the backend is shutting down")
+        if workspace_kind == "local" and role != "admin":
+            raise HarnessError(
+                403,
+                "local workspaces need the admin role: approving a command "
+                "there runs it on this machine",
+            )
+        hs = self.hs
+        gated = effective_gated(hs.gated_classes, parent_session.get("gated_classes") or [])
+        self._check_mcp_servers(mcp_servers, role)
+
+        # Open workspace adapter (worktree roots live inside scratch_root/worktrees
+        # locally, or /workspace/ephemeral/manifold-worktrees remotely).
+        if workspace_kind == "none":
+            root, inst_id, sandbox, adapter = None, None, "none", NullWorkspace()
+        elif workspace_kind == "local" and is_worktree:
+            wt_base = (self.scratch_root.resolve() / "worktrees").resolve()
+            resolved = Path(str(workspace_root)).resolve()
+            if wt_base not in resolved.parents or not resolved.is_dir():
+                raise HarnessError(
+                    409, "subagent worktree path is outside the managed worktrees directory"
+                )
+            if hs.local_sandbox == "host":
+                sandbox = "host"
+            else:
+                try:
+                    sandbox = choose_local_sandbox(
+                        hs.local_sandbox, await self._docker_probe()
+                    )
+                except RootRefused as exc:
+                    raise HarnessError(exc.status, exc.message) from exc
+            row_tmp = {
+                "id": session_id, "workspace_kind": "local",
+                "workspace_root": str(resolved), "sandbox": sandbox,
+                "instance_id": None,
+            }
+            adapter = self._make_adapter(row_tmp)
+            if isinstance(adapter, LocalWorkspaceAdapter):
+                try:
+                    adapter.root_identity()
+                except WorkspaceUnavailable as exc:
+                    raise HarnessError(409, str(exc)) from exc
+            root, inst_id = str(resolved), None
+        else:
+            root, inst_id, sandbox, adapter = await self._open_workspace(
+                session_id, workspace_kind, workspace_root, instance_id
+            )
+
+        git_pin = None
+        if workspace_kind == "none":
+            checkpoints_ok, _reason = False, "this session has no workspace"
+        else:
+            try:
+                checkpoints_ok, _reason = await checkpoint_support(adapter)
+                git_pin = dataclasses.asdict(await adapter.git_pin())
+            except WorkspaceError as exc:
+                raise HarnessError(409, str(exc)) from exc
+
+        specs = await self._list_mcp_specs(mcp_servers)
+        can_manifold = bool(manifold_ops) and self._orchestrator is not None
+        registry = ToolRegistry.for_session(
+            workspace_kind=workspace_kind,
+            manifold_ops=can_manifold,
+            mcp_specs=specs,
+            checkpoints_available=checkpoints_ok,
+            swarm_tools=swarm_tools and self.swarm is not None,
+            allowed_tools=allowed_tools,
+        )
+        info = await self.resolve_model_info(
+            model,
+            principal=principal,
+            context_window=parent_session.get("context_window"),
+            tool_mode=parent_session.get("tool_mode", "auto"),
+        )
+        schemas = ce.storable_value(registry.schemas())
+        tools_json = ce.canonical_json(schemas)
+        pinned, skipped = (
+            (await self._read_pinned(adapter)) if workspace_kind != "none" else ([], [])
+        )
+        base_prompt = prompts.build_system_prompt(
+            workspace=self._prompt_workspace(workspace_kind, root, sandbox, checkpoints_ok),
+            tool_mode=info["tool_mode"],
+            tool_names=registry.names(),
+            pinned=pinned,
+            project_brief=self._project_brief(workspace_kind, mcp_servers),
+            fallback_tools=schemas if info["tool_mode"] == "fallback" else None,
+            pinned_max_bytes=hs.pinned_max_bytes,
+            pinned_skipped=skipped,
+        )
+        if role_prompt_appendix:
+            base_prompt = base_prompt + "\n\n" + role_prompt_appendix.strip()
+        system_prompt = ce.display_text(base_prompt)
+
+        row = {
+            "id": session_id,
+            "title": title[:TITLE_MAX],
+            "created_by": principal,
+            "workspace_kind": workspace_kind,
+            "workspace_root": root,
+            "instance_id": inst_id,
+            "sandbox": sandbox,
+            "git_pin": git_pin,
+            "model_ref": model,
+            "status": "idle",
+            "system_prompt": system_prompt,
+            "tools_json": tools_json,
+            "system_prompt_hash": system_prompt_hash(system_prompt, tools_json),
+            "tool_mode": info["tool_mode"],
+            "tool_mode_reason": info["tool_mode_reason"],
+            "context_window": info["context_window"],
+            "context_window_source": info["context_window_source"],
+            "max_output_tokens": parent_session.get("max_output_tokens") or hs.max_output_tokens,
+            "temperature": parent_session.get("temperature"),
+            "gated_classes": ordered_classes(gated),
+            "mcp_servers": mcp_servers,
+            "manifold_ops": can_manifold,
+            "parent_session_id": parent_session["id"],
+            "token_budget": token_budget,
+            "spend_limit_usd": spend_limit_usd,
+        }
+        self.db.create_harness_session(row)
+        self.db.create_harness_subagent(subagent_record)
+        self._adapters[session_id] = adapter
+        self._mcp_specs[session_id] = {spec.namespaced: spec for spec in specs}
+        self._replay_reasoning[session_id] = info["attempt_kind"] in REPLAY_REASONING_KINDS
+
+        self.events.publish(session_id, "session_status", {"status": "idle", "reason": None})
+        self.db.add_harness_inbox(session_id, str(message), kind="user", created_by=principal)
+        self._start_run(session_id, role=role)
+        return self._view(self._session_or_404(session_id))
+
     def _check_mcp_servers(self, names: list[str], role: str) -> None:
         """DESIGN 20.6: naming MCP servers needs admin unless every one of
         them is configured with "operators": true."""
@@ -1374,6 +1535,16 @@ class HarnessRuntime:
             has_api_token=bool(getattr(self.settings, "api_token", "")),
             secret_files=self._secret_files)
 
+    def _is_managed_worktree_path(self, path: str | None) -> bool:
+        if not path:
+            return False
+        try:
+            wt_base = (self.scratch_root.resolve() / "worktrees").resolve()
+            resolved = Path(str(path)).resolve()
+            return wt_base in resolved.parents and str(resolved) == str(path)
+        except OSError:
+            return False
+
     def _local_root_problem(self, session: dict) -> str | None:
         """Why a LOCAL session's workspace may no longer be used under the
         CURRENT config, else None (always None for other kinds).
@@ -1386,6 +1557,22 @@ class HarnessRuntime:
         if session["workspace_kind"] != "local":
             return None
         stored = session.get("workspace_root")
+        sub = self.db.get_harness_subagent(session["id"])
+        if sub is not None and self._is_managed_worktree_path(stored):
+            # Phase 120: a local worktree (or a nested child inheriting it)
+            # lives in scratch_root/worktrees/<id>, outside harness.local_roots,
+            # so validate BOTH path confinement AND that its parent workspace
+            # is still allowed by the current local_roots policy.
+            parent = self.db.get_harness_session(sub["parent_session_id"])
+            if parent is None:
+                return "parent session for this worktree no longer exists"
+            parent_prob = self._local_root_problem(parent)
+            if parent_prob is not None:
+                return parent_prob
+            if session.get("sandbox") == "host" and self.hs.local_sandbox == "docker":
+                return ("harness.local_sandbox is now 'docker', but this session runs "
+                        "commands on the host")
+            return None
         try:
             root = self._validate_local_root(stored)
         except RootRefused as exc:
@@ -1827,11 +2014,12 @@ class HarnessRuntime:
                 "inbox_id": inbox_id}
 
     async def interrupt(self, session_id: str, *, principal: str | None, role: str,
-                        cancel: bool = False) -> dict:
+                        cancel: bool = False, _cascade: bool = True) -> dict:
         """Stop a running session: the reply so far is kept, a running
         command is killed, a pending approval expires, unfinished tool
         calls get honest results. Ends paused/interrupted_by_user, or
-        cancelled when `cancel`."""
+        cancelled when `cancel`. When `cancel` and `_cascade` are true, also
+        cancels any spawned swarm subagents (Phase 120)."""
         session = self._control_session(session_id, principal, role)
         if session_id in self._deferred_starts and session_id not in self._tasks:
             # A run waiting for a rollback to end (conf1): drop it before it
@@ -1839,6 +2027,10 @@ class HarnessRuntime:
             self._deferred_starts.pop(session_id, None)
             status = "cancelled" if cancel else "paused"
             self._settle_deferred(session_id, status, USER_INTERRUPT_CAUSE)
+            if cancel and _cascade and self.swarm is not None:
+                await self.swarm.cascade_cancel_children(
+                    session_id, principal=principal, role_level=role
+                )
             after = self._session_or_404(session_id)
             self.db.record_audit(principal or "api", "harness_session_interrupt", json.dumps(
                 {"session": session_id, "cancel": bool(cancel), "status": after["status"],
@@ -1846,6 +2038,18 @@ class HarnessRuntime:
             return {"session_id": session_id, "status": after["status"],
                     "reason": after["status_reason"]}
         if session["status"] not in BUSY_STATUSES:
+            if cancel and _cascade and self.swarm is not None:
+                children = self.db.list_harness_subagents(parent_session_id=session_id)
+                if children:
+                    await self.swarm.cascade_cancel_children(
+                        session_id, principal=principal, role_level=role
+                    )
+                    self.db.set_harness_status(session_id, "cancelled", USER_INTERRUPT_CAUSE)
+                    self.events.publish(session_id, "session_status",
+                                        {"status": "cancelled", "reason": USER_INTERRUPT_CAUSE})
+                    after = self._session_or_404(session_id)
+                    return {"session_id": session_id, "status": after["status"],
+                            "reason": after["status_reason"]}
             raise HarnessError(409, f"session {session_id} is {session['status']}, "
                                     f"not running")
         task = self._tasks.get(session_id)
@@ -1862,6 +2066,10 @@ class HarnessRuntime:
                 self._interrupts[session_id] = "cancel" if cancel else "user"
             task.cancel()
             await self._wait_cancelled({session_id: task}, INTERRUPT_WAIT_SECONDS)
+        if cancel and _cascade and self.swarm is not None:
+            await self.swarm.cascade_cancel_children(
+                session_id, principal=principal, role_level=role
+            )
         after = self._session_or_404(session_id)
         self.db.record_audit(principal or "api", "harness_session_interrupt", json.dumps(
             {"session": session_id, "cancel": bool(cancel), "status": after["status"]},
@@ -2821,7 +3029,8 @@ class HarnessRuntime:
             rollback_blocked=lambda: self._busy_sharer(self._session_or_404(sid),
                                                        include_self=False),
             after_rollback=lambda row, result: self._after_tool_rollback(sid, row, result),
-            local_detail=session["workspace_kind"] != "local")
+            local_detail=session["workspace_kind"] != "local",
+            swarm=self.swarm, caller_role=role)
         run = _Run(sid=sid, run_seq=run_seq, adapter=adapter, registry=registry, ctx=ctx,
                    checkpoints_available=ok, checkpoints_reason=reason, role=role)
         gate_kwargs = {}
@@ -2842,15 +3051,29 @@ class HarnessRuntime:
     @staticmethod
     def _registry_for(session: dict, specs: dict[str, McpToolSpec]) -> ToolRegistry:
         """The run's tool registry. It matches the FROZEN tool list (git
-        tools offered iff they were offered at creation), whatever the
-        workspace says now."""
+        tools, swarm tools, and role allowlists offered iff they were offered
+        at creation), whatever the workspace says now."""
+        from app.harness.swarm_roles import SWARM_TOOL_NAMES
+
         frozen = [t.get("function", {}).get("name")
                   for t in json.loads(session["tools_json"] or "[]")]
+        frozen_set = {n for n in frozen if isinstance(n, str)}
+        has_swarm = any(n in SWARM_TOOL_NAMES for n in frozen_set)
+        non_mcp = {n for n in frozen_set
+                   if not n.startswith("mcp__") and n not in SWARM_TOOL_NAMES}
         return ToolRegistry.for_session(
             workspace_kind=session["workspace_kind"],
             manifold_ops=bool(session["manifold_ops"]),
             mcp_specs=list(specs.values()),
-            checkpoints_available="git_status" in frozen)
+            checkpoints_available="git_status" in frozen_set,
+            swarm_tools=has_swarm,
+            allowed_tools=non_mcp if frozen_set else None)
+
+    def _max_steps_for(self, session_id: str) -> int:
+        sub = self.db.get_harness_subagent(session_id)
+        if sub is not None and sub.get("max_steps"):
+            return min(self.hs.max_steps_per_run, int(sub["max_steps"]))
+        return self.hs.max_steps_per_run
 
     def _session_chain(self, session: dict) -> list[str]:
         chain = [session["id"]]
@@ -3154,7 +3377,7 @@ class HarnessRuntime:
                 return
             if self._budget_reached(run, session):
                 return
-            if session["steps_this_run"] >= self.hs.max_steps_per_run:
+            if session["steps_this_run"] >= self._max_steps_for(sid):
                 self._pause(run, "step_limit_reached")
                 return
             window = self._window(session)
@@ -3257,7 +3480,7 @@ class HarnessRuntime:
             if spend is not None and not spend.get("launches"):
                 spend = None
         text = prompts.build_reminder(
-            step=session["steps_this_run"] + 1, max_steps=self.hs.max_steps_per_run,
+            step=session["steps_this_run"] + 1, max_steps=self._max_steps_for(run.sid),
             git_delta=git_delta, git_delta_since=since,
             tokens_used=session["tokens_used"],
             tokens_estimated=bool(session["tokens_estimated"]),

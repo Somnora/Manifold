@@ -1033,6 +1033,13 @@ BASE_BODIES = {
                                                         "spend_limit_usd": 1.0},
     ("POST", "/harness/sessions/{session_id}/fork"): {"from_step": 0, "title": "t"},
     ("POST", "/harness/sessions/{session_id}/rollback"): {"checkpoint_id": "cp_x"},
+    ("POST", "/harness/sessions/{session_id}/subagents"): {
+        "role": "explorer", "goal": "find tests", "max_steps": 5, "token_budget": 1000,
+        "spend_limit_usd": 1.0},
+    ("POST", "/harness/subagents/{subagent_id}/message"): {"message": "keep going"},
+    ("POST", "/harness/subagents/{subagent_id}/wait"): {"timeout_seconds": 1.0},
+    ("POST", "/harness/subagents/{subagent_id}/integrate"): {"strategy": "apply_check"},
+    ("POST", "/harness/subagents/{subagent_id}/cancel"): {"cleanup_worktree": True},
     ("POST", "/models/plan"): {"model_id": "Qwen/Qwen2.5-0.5B-Instruct",
                                "target_context": 4096, "max_num_seqs": 4},
     ("POST", "/models/deploy"): {
@@ -1041,6 +1048,10 @@ BASE_BODIES = {
         "max_active_seconds": 7200, "max_lifetime_seconds": 7200,
         "idle_timeout_seconds": 1800},
     ("POST", "/clusters/launch"): {**A10, "node_count": 1, "name": "c"},
+    ("POST", "/clusters/{cluster_id}/serve"): {
+        "model_id": "Qwen/Qwen2.5-0.5B-Instruct", "purpose": "serve"},
+    ("POST", "/clusters/{cluster_id}/jobs"): {
+        "template": "ray-cluster", "parameters": {}, "purpose": "ray"},
     ("POST", "/volumes"): {"name": "vol-a", "zone": "us-central1-a", "size_gb": 100},
     ("POST", "/watches"): {"instance_type": "gpu_1x_a10", "region": "us-east-1"},
     ("POST", "/autopilot/runs"): {"goal": "list the instances", "brain": "local:x/y",
