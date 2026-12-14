@@ -45,9 +45,14 @@ const STATES: Record<string, StateStyle> = {
   loading: { label: "loading", dot: "bg-sky-500", text: "text-sky-700" },
   booting: { label: "booting", dot: "bg-sky-500", text: "text-sky-700" },
   keep_alive: { label: "keep-alive", dot: "bg-sky-500", text: "text-sky-700" },
+  harness_running: { label: "agent running", dot: "bg-emerald-500", text: "text-emerald-700" },
+  detached_running: { label: "detached run", dot: "bg-emerald-500", text: "text-emerald-700" },
   idle_countdown: { label: "idle", dot: "bg-zinc-400", text: "text-zinc-500" },
   unreachable: { label: "unreachable", dot: "bg-amber-500", text: "text-amber-700" },
-  unknown: { label: "not yet judged", dot: "bg-zinc-400", text: "text-zinc-500" },
+  // "unknown" covers both "the sweep has not judged it yet" and "the sweep
+  // could not tell" (for example the harness could not be asked); the
+  // sweep's own reason is shown under it and on hover (review round 21).
+  unknown: { label: "unknown", dot: "bg-zinc-400", text: "text-zinc-500" },
 };
 
 function stateStyle(state: string | undefined): StateStyle {
@@ -138,11 +143,21 @@ export function FleetPanel({ instances }: { instances: Instance[] }) {
                   </span>
                   <span
                     className={`flex flex-shrink-0 items-center gap-1.5 text-[11px] ${style.text}`}
+                    title={inst.activity?.reason || undefined}
                   >
                     <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
                     {style.label}
                   </span>
                 </div>
+
+                {/* An "unknown" verdict says why in words: "not judged yet" and
+                    "could not tell" look the same as a label (review round 21). */}
+                {(inst.activity?.state ?? "unknown") === "unknown" &&
+                  inst.activity?.reason && (
+                    <p className="mt-0.5 truncate text-[11px] text-zinc-400">
+                      {inst.activity.reason}
+                    </p>
+                  )}
 
                 {/* Whose box, and what for. Unattributed says so rather than
                     leaving a reader to infer ownership from timing — which is

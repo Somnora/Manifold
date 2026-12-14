@@ -59,6 +59,18 @@ npm run dev     # then open http://localhost:3000
   - `autowake.py` — opt-in scale-from-zero model aliases (off unless `gateway.autowake_enabled: true`): single-flight wake anchored in the `autowake_aliases` table, launched only through the deploy path and `request_launch` (and the launch approval gate); the standard idle reaper puts it back to sleep
   - `distill.py` — pure prompt-building + allowlist validation for brain-written axolotl configs (POST /distill/config); returns for review, never saves, never trains
   - `agent.py` — Autopilot: agent loop driven by any brain; fixed action allowlist; per-action human approval gates on spend actions
+  - `harness/` - the agent harness (Phase 119, docs/agent-harness.md): durable coding-agent sessions on any model the gateway routes, in a local folder (admin only), on a GPU instance, or with no workspace. Routes are in main.py (`/harness/*`)
+    - `runtime.py` - `HarnessRuntime`: create/run/steer/interrupt/resume/fork/rollback sessions, one asyncio task per running session; enforces who may see and control a session (local = admin only); restart recovery
+    - `persistence.py` - `HarnessStore`: domain layer over db.py's harness_* tables; restart recovery with honest synthetic tool results; fork at a coherent step
+    - `events.py` - `EventHub`: the durable per-session event feed (SSE and long-poll read it), in-process wakeups, delta coalescing and pruning
+    - `context_engine.py` - pure: message building under the KV prefix-cache rule (frozen system prompt and tools, reminders only on the newest turn), token accounting, spill, compaction planning
+    - `prompts.py` - pure: the system prompt, the fallback tool-call protocol, the compaction prompt, the per-turn `<harness_status>` reminder
+    - `risk.py` - pure: shell command classifier (read_only is an allowlist of commands and options; everything unknown is at least mutating)
+    - `approvals.py` - the approval decision (classes, the host and MCP floors), previews, and `ApprovalGate` over the approvals table
+    - `workspace.py` - workspace adapters (local, remote GPU over SSH, none), the path jail, executors (host, Docker, SSH), scrubbed env, root validation, scratch files
+    - `checkpoints.py` - git shadow-ref checkpoints and exact rollback with plumbing only (no hooks, filters or porcelain); never touches HEAD, the index or the stash
+    - `mcp_client.py` - external MCP servers from `mcp_servers.json` (data dir): strict config, `${VAR}` secrets never returned, one owner task per connection, namespaced `mcp__<server>__<tool>` tools
+    - `tools/` - `ToolRegistry` and the tools: files, shell (+ verify_workspace parsers), git, manifold_ops (the same guarded orchestrator/queue paths as the routes), MCP tool adapter
   - `brains.py` — brain registry: instance-served models, local Ollama/LM Studio (auto-detected), frontier APIs (key-gated)
   - `preferences.py` — the Settings-page policies (approval gates, notification toggles, data safety). config.yaml holds the DEFAULTS; the user's choices live in SQLite and override them. Never secrets.
   - `policy.py` — the launch policy (policy.yaml): reviewable allowlists/caps per role, enforced in the orchestrator, binding everyone incl. the owner. Missing = permissive; invalid = refuses to boot.
@@ -74,7 +86,7 @@ npm run dev     # then open http://localhost:3000
 - `backend/tests/` — pytest; everything runs against mocks
 - `sidecar/manifold_sidecar.py` — runs ON the instance, 127.0.0.1 only; embedded into cloud-init (metrics, unpersisted/recent files, fs browse/usage/delete)
 - `templates/*.yaml` — bundled job templates (vllm-serve, sglang-serve, llamacpp-serve, whisper-batch, axolotl-finetune, lora-merge, tao-train, sdxl-generate, script-run, gpu-smoke; the distill chain: llm-synthesize, llm-judge, llm-eval; the Foundry trio: lerobot-act, smolvla-finetune, nanogpt-pretrain; the cluster templates, run as a group across a multi-node cluster's nodes: vllm-cluster, sglang-cluster, ray-cluster, deepspeed-cluster); user-authored templates live in `custom-templates/` under the data dir, same loader and mount jail, editable from the Jobs page or via MCP `save_template`
-- `docs/` — user-facing guides (manifold-skill.md (the playbook MCP `get_skill` returns, cluster recipe included), agent-on-gpu.md, mcp-setup.md, openai-proxy.md (the /v1 gateway: Claude Code, Codex, aliases, LoRA), data-pipeline.md, distill-your-own-model.md, train-your-own-model.md, custom-templates.md (`network: mesh` cluster templates included), desktop-build.md, local-hub.md, team-mode.md)
+- `docs/` — user-facing guides (manifold-skill.md (the playbook MCP `get_skill` returns, cluster recipe included), agent-on-gpu.md, mcp-setup.md, openai-proxy.md (the /v1 gateway: Claude Code, Codex, aliases, LoRA), data-pipeline.md, distill-your-own-model.md, train-your-own-model.md, custom-templates.md (`network: mesh` cluster templates included), desktop-build.md, local-hub.md, team-mode.md, agent-harness.md (harness sessions, local roots, sandbox, approvals, checkpoints, MCP servers))
 - `config.yaml` — guardrails, retry policy, SSH settings, telemetry sample interval
 - `.env` — secrets only (gitignored; template in `.env.example`)
 - `DECISIONS.md` — every non-obvious choice gets an entry (what/alternatives/why)

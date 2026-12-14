@@ -20,6 +20,7 @@ does; see docs/mcp-setup.md).
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from typing import Any
 
@@ -123,6 +124,30 @@ def _http() -> httpx.AsyncClient:
     return _client
 
 
+def _writable(value: Any) -> Any:
+    """A copy of `value` that strict JSON can carry: a NaN or infinite
+    float becomes its repr ("nan", "inf"). JSON-RPC lets an agent send
+    them (1e400 reads as infinity); the audit row must still be written."""
+    if isinstance(value, float) and (value != value or abs(value) == float("inf")):
+        return repr(value)
+    if isinstance(value, dict):
+        return {k: _writable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_writable(v) for v in value]
+    return value
+
+
+def _unsendable(body: Any) -> bool:
+    """True when `body` holds a number strict JSON cannot write."""
+    try:
+        json.dumps(body, allow_nan=False)
+    except ValueError:
+        return True
+    except TypeError:
+        return False          # not ours to judge here; httpx reports it
+    return False
+
+
 async def _audit(tool: str, args: dict, note: str, result: str) -> None:
     """Best-effort audit post; an unreachable backend already failed the
     real call, so audit failures must not mask the original error. Its own
@@ -130,7 +155,8 @@ async def _audit(tool: str, args: dict, note: str, result: str) -> None:
     top of the failed call's (the MCP client kills the request at ~60s)."""
     try:
         await _http().post("/audit/agent", json={
-            "tool": tool, "args": args, "note": note, "result": result[:500],
+            "tool": tool, "args": _writable(args), "note": note,
+            "result": result[:500],
         }, timeout=5.0)
     except httpx.HTTPError:
         pass
@@ -147,12 +173,19 @@ async def _call(
     params: dict | None = None,
     request_timeout: float | None = None,
     text_response: bool = False,
+    audit_refusal_text: bool = True,
 ) -> dict:
     """One guarded backend call + its audit entry. Backend rejections come
     back as {"error": <the backend's own message>} so the agent sees the
     same truth a human sees in the dashboard. Transport failures (backend
     down or restarting) additionally carry `unreachable: true`, so a caller
     can tell "the backend said no" from "the backend didn't answer".
+
+    `audit_refusal_text=False` keeps the backend's refusal sentence out of
+    the audit row (it says "rejected (HTTP <status>)" instead), for calls
+    whose refusals can name things viewers may not see: a LOCAL harness
+    session's folder and the configured local_roots (DESIGN 20.6). The
+    agent still gets the whole sentence as `error`.
 
     `request_timeout` overrides the client's default 60s ceiling for calls
     that legitimately hold the socket longer (the wait_for_launch long-poll
@@ -170,6 +203,14 @@ async def _call(
     (observed restarts: 24-41s). TIMEOUTS ARE NEVER RETRIED: a timed-out
     request may have landed, and replaying it could launch twice."""
     args = args or {}
+    if body is not None and _unsendable(body):
+        # NaN or Infinity (Phase 119 review round 4): JSON cannot carry
+        # it, so nothing is sent, and the agent is told so plainly.
+        result = {"error": f"{tool}: an argument is NaN or infinite, which "
+                           f"cannot be sent as JSON; nothing was sent. Give a "
+                           f"finite number, or leave the argument out."}
+        await _audit(tool, args, note, result["error"])
+        return result
     try:
         deadline = 40.0
         waited = 0.0
@@ -241,7 +282,9 @@ async def _call(
             result["unpersisted_files"] = payload.get("unpersisted_files", [])
         if drift:
             result["bridge_version_note"] = drift
-        await _audit(tool, args, note, f"rejected: {result['error']}")
+        audited = (f"rejected: {result['error']}" if audit_refusal_text
+                   else f"rejected (HTTP {resp.status_code})")
+        await _audit(tool, args, note, audited)
         return result
     await _audit(tool, args, note, "ok")
     if drift and isinstance(payload, dict):
@@ -570,7 +613,8 @@ async def list_instances(note: str = "") -> dict:
 
     Also `created_by` (which principal launched it), `purpose` (what they
     said it is for), and `activity` — the idle sweep's own verdict, with a
-    `state` (loading | serving | batch_running | auto_managed | keep_alive |
+    `state` (loading | booting | serving | gpu_busy | batch_running |
+    auto_managed | keep_alive | harness_running | detached_running |
     idle_countdown | unreachable | unknown), a `busy` flag, and the reason
     in words. Read those three before acting on anyone's instance but your
     own. busy=null means the sweep could not tell, which is not the same as
@@ -718,6 +762,9 @@ async def set_research_key(name: str, value: str, purpose: str = "",
         args={"name": name, "value": f"<redacted, {len(value)} chars>",
               "purpose": purpose},
         body={"value": value, "note": purpose},
+        # A refusal sentence could repeat part of the value (an older
+        # backend's 422 did), so it stays out of the audit row too.
+        audit_refusal_text=False,
     )
 
 
@@ -1939,6 +1986,279 @@ async def update_agent_context(
     if task_graphs is not None:
         body["task_graphs"] = task_graphs
     return await _call("update_agent_context", "POST", f"/agent/context/{session_id}/update", note=note, body=body)
+
+
+# -- agent harness sessions (Phase 119) --------------------------------------------
+# A harness session is a coding agent Manifold runs itself, on any model its
+# gateway can reach, working in a local folder (admin only), on a GPU
+# instance, or with no workspace. These tools start, watch and steer one;
+# every rule (who may control it, approvals, budgets, sandboxing) is the
+# backend's. Approvals the session asks for are decided with the existing
+# get_pending_approvals / decide_approval tools. harness_wait_events's
+# docstring is where the statuses are spelled out for the agent.
+
+# The long-poll's server-side wait per call: under the ~60 s an MCP client
+# allows one request, with room for the reply.
+HARNESS_WAIT_CAP_SECONDS = 50.0
+
+
+@mcp.tool()
+async def harness_start_session(model: str, workspace_kind: str = "none",
+                                workspace_root: str = "", instance_id: str = "",
+                                message: str = "", mcp_servers: list[str] | None = None,
+                                note: str = "") -> dict:
+    """Start an agent harness session: Manifold's own coding agent, driven
+    by `model` (any name the /v1 gateway routes: a served model, an alias,
+    a local engine's model, an api: brain).
+
+    workspace_kind: "none" (talk, manifold_ops and MCP tools only),
+    "remote_gpu" (needs instance_id of a CONNECTED instance; workspace_root
+    defaults to /workspace/ephemeral) or "local" (a folder on the user's
+    machine under harness.local_roots; admin role only, and refused in mock
+    mode, without an API token, or on Windows). mcp_servers names external
+    MCP servers from harness_list_mcp_servers to give the agent (admin
+    role, unless every one named has "operators": true in its config).
+
+    With `message` the first run starts at once (status running), unless
+    a rollback of the same workspace is in progress: the session then says
+    idle with status_reason waiting_for_rollback, and its run starts by
+    itself when the rollback ends. Without a message the session is idle
+    until harness_send_message. Then call harness_wait_events with the
+    returned id to follow it. The backend's refusal (409 model not
+    available, 403 role, ...) comes back verbatim as `error`."""
+    body: dict = {"model": model, "workspace_kind": workspace_kind, "note": note[:200]}
+    if workspace_root:
+        body["workspace_root"] = workspace_root
+    if instance_id:
+        body["instance_id"] = instance_id
+    if message:
+        body["message"] = message
+    if mcp_servers:
+        body["mcp_servers"] = list(mcp_servers)
+    # The message text is not audited here (it is in the session's own
+    # history); its length is. A LOCAL session's audit row carries only its
+    # kind: the audit log is viewer-readable, and the folder (and a refusal
+    # naming it or the configured local_roots) is admin-only (DESIGN 20.6;
+    # the backend's own harness_session_start row keeps the same rule). A
+    # kind that is neither of the other two (a typo of "local", refused by
+    # the backend) is treated the same way: its folder may be just as private.
+    local = workspace_kind not in ("none", "remote_gpu")
+    if local:
+        args: dict = {"workspace_kind": workspace_kind[:20]}
+    else:
+        args = {"model": model, "workspace_kind": workspace_kind,
+                "workspace_root": workspace_root[:200], "instance_id": instance_id,
+                "message_chars": len(message), "mcp_servers": list(mcp_servers or [])}
+    return await _call("harness_start_session", "POST", "/harness/sessions",
+                       note=note, args=args, body=body,
+                       audit_refusal_text=not local)
+
+
+@mcp.tool()
+async def harness_list_sessions(limit: int = 20, note: str = "") -> dict:
+    """Agent harness sessions, newest first, with status and status_reason
+    (no prompts or turns: harness_get_session has those). Local-workspace
+    sessions are listed only to admins."""
+    limit = max(1, min(int(limit), 1000))
+    return await _call("harness_list_sessions", "GET", "/harness/sessions",
+                       note=note, args={"limit": limit}, params={"limit": limit})
+
+
+@mcp.tool()
+async def harness_get_session(session_id: str, turns_after: int | None = None,
+                              note: str = "") -> dict:
+    """One harness session: status, status_reason, turns (each with
+    step_index and role), checkpoints (ids for harness_rollback), pending
+    approvals, and spend/context/cache figures (null means not known,
+    never zero). Pass turns_after=<step> to get only newer turns. To FOLLOW
+    a running session use harness_wait_events instead of calling this in a
+    loop."""
+    params = {"turns_after": turns_after} if turns_after is not None else None
+    return await _call("harness_get_session", "GET", f"/harness/sessions/{session_id}",
+                       note=note, args={"session_id": session_id,
+                                        "turns_after": turns_after}, params=params)
+
+
+@mcp.tool()
+async def harness_send_message(session_id: str, content: str, note: str = "") -> dict:
+    """Send the session a user message. If it is running, the message
+    steers it: it is read at the next safe boundary (started=false,
+    deferred=false). If it is at rest it starts a new run (started=true),
+    unless a rollback of the same workspace is in progress: then
+    started=false and deferred=true, the session keeps its status with
+    status_reason waiting_for_rollback, and the run starts by itself when
+    the rollback ends (harness_interrupt drops that run; the message stays
+    queued for harness_resume). `after_interrupt: true` (with
+    deferred=true): an interrupt is still stopping the run; the message
+    starts a new run once it has stopped. Either way, then call
+    harness_wait_events. Refused: a cancelled session or one whose cancel
+    is still in progress (409), and a session whose access was
+    revoked (409, or 403 to an operator for an admin-only MCP server; see
+    access_revoked in harness_wait_events). Only the session's creator or
+    an admin may send."""
+    return await _call("harness_send_message", "POST",
+                       f"/harness/sessions/{session_id}/messages", note=note,
+                       args={"session_id": session_id, "content_chars": len(content)},
+                       body={"content": content})
+
+
+@mcp.tool()
+async def harness_wait_events(session_id: str, after: int = 0, wait_seconds: float = 25,
+                              note: str = "") -> dict:
+    """Follow a harness session: the events after cursor `after`, waiting up
+    to wait_seconds (capped at 50, to fit MCP client timeouts) for the
+    first new one while the session is running or waiting for approval.
+    A reply holds at most 500 events; `more` is true when newer events are
+    already waiting. Call it repeatedly, passing next_after as `after`,
+    until `status` is not running or waiting_approval, `status_reason` is
+    not waiting_for_rollback, AND more is false (`status` is the session's
+    status now, so a finished session read from an old cursor says
+    completed while its last events are still unread). A session at rest
+    answers at once, except one whose status_reason is
+    waiting_for_rollback: its queued message runs when a rollback of its
+    workspace ends, so the call waits for that like for a running one.
+
+    Event kinds: session_status {status, reason}, turn_started,
+    text_delta / reasoning_delta (streamed text), assistant_turn (the whole
+    reply, with tool_calls), tool_started, tool_output_delta, tool_result
+    {ok, summary}, approval_requested (decide it with decide_approval),
+    approval_decided, checkpoint_created, compaction, rollback, error,
+    steer_queued {inbox_id, deferred} (a message was queued; deferred=true
+    when its run waits for a rollback), steer_consumed (the model read it),
+    access_revoked {message}, model_retry, tool_mode_switched,
+    checkpoint_unavailable, context_truncation_suspected.
+    Status meanings: idle = nothing asked yet (or, with status_reason
+    waiting_for_rollback, a queued message waits for a rollback); running
+    = working; waiting_approval = a tool call waits for a human
+    (get_pending_approvals / decide_approval); paused = stopped on purpose,
+    status_reason says why: interrupted_by_user, interrupted_by_restart or
+    step_limit_reached, which harness_resume continues;
+    token_budget_reached or spend_limit_reached, which needs a higher
+    token_budget or spend_limit_usd passed to harness_resume;
+    context_exhausted (what must be kept no longer fits the context
+    window): harness_resume tries again and pauses again if it still does
+    not fit, so harness_fork from an earlier step is the way on; or
+    access_revoked: the current config no longer allows the session's
+    local root, its sandbox or one of its MCP servers (last_error says
+    which), or the key that created the session was revoked. Then
+    harness_resume and harness_send_message are refused (409), and
+    harness_fork too until an admin restores that access; for a revoked
+    creator key nothing is restored, and an admin's fork (theirs) is the
+    way to continue. When the server
+    was only closed to operators (admin-only), they are refused with 403
+    to an operator, and an admin may continue the session.
+    harness_rollback is refused (409) only when the local root or sandbox
+    was revoked: a revoked MCP server does not block it, because a
+    rollback touches only the workspace. completed = final answer given,
+    send a message to continue; failed = status_reason and last_error say
+    why, harness_resume retries; cancelled = ended for good."""
+    wait = max(0.0, min(float(wait_seconds), HARNESS_WAIT_CAP_SECONDS))
+    after = max(0, int(after))
+    return await _call(
+        "harness_wait_events", "GET", f"/harness/sessions/{session_id}/events",
+        note=note, args={"session_id": session_id, "after": after, "wait_seconds": wait},
+        params={"after": after, "stream": "false", "wait_seconds": wait},
+        # The backend parks up to `wait`; headroom past that so a legitimate
+        # wait is not misread as a dead backend.
+        request_timeout=wait + 15.0)
+
+
+@mcp.tool()
+async def harness_interrupt(session_id: str, cancel: bool = False, note: str = "") -> dict:
+    """Stop a running session. The reply so far is kept, a running command
+    is killed, a pending approval expires, and unfinished tool calls get
+    results that say exactly what is known. Ends paused
+    (interrupted_by_user; harness_resume continues), or cancelled for good
+    with cancel=true. A run still waiting for a rollback (status_reason
+    waiting_for_rollback) is dropped the same way before it starts; its
+    message stays queued for harness_resume. 409 when it is not running."""
+    return await _call("harness_interrupt", "POST",
+                       f"/harness/sessions/{session_id}/interrupt", note=note,
+                       args={"session_id": session_id, "cancel": cancel},
+                       body={"cancel": cancel})
+
+
+@mcp.tool()
+async def harness_resume(session_id: str, token_budget: int | None = None,
+                         spend_limit_usd: float | None = None, note: str = "") -> dict:
+    """Start a new run of a paused or failed session. A session paused on
+    token_budget_reached or spend_limit_reached needs a higher token_budget
+    or spend_limit_usd here, or it pauses again at once. One paused on
+    context_exhausted pauses again if what must be kept still does not
+    fit (harness_fork from an earlier step instead). One paused on
+    access_revoked is refused with 409 "cannot continue: ..." until an
+    admin restores the local root, sandbox or MCP server that last_error
+    names; when the session's creator key was revoked it stays refused
+    (a revoked key is never restored) and an admin forks it instead. When that server is only closed to operators (admin-only), an
+    operator gets 403 and an admin may resume it. 409 "nothing to resume"
+    means the model already answered: send a message instead. Then call
+    harness_wait_events."""
+    body: dict = {}
+    if token_budget is not None:
+        body["token_budget"] = token_budget
+    if spend_limit_usd is not None:
+        body["spend_limit_usd"] = spend_limit_usd
+    return await _call("harness_resume", "POST", f"/harness/sessions/{session_id}/resume",
+                       note=note, args={"session_id": session_id, **body}, body=body)
+
+
+@mcp.tool()
+async def harness_fork(session_id: str, from_step: int, rollback: bool = False,
+                       note: str = "") -> dict:
+    """Copy the session's history through step `from_step` (moved back to
+    the nearest complete step: effective_step) into a NEW idle session that
+    shares the same workspace; send it a message to try another approach.
+    rollback=true also restores the workspace to how it was after that step
+    (the current state is checkpointed first, so it can be undone); refused
+    while any session sharing the workspace is running. The fork gets this
+    session's MCP servers and gates (its gated classes are the parent's
+    plus the current harness.gated_classes), so a session paused on
+    access_revoked because the config no longer allows its local root,
+    sandbox or an MCP server is refused like harness_resume (409, or 403 to
+    an operator for an admin-only MCP server). When the cause is that the
+    key that created the session was revoked, the fork is the way on: it
+    is the caller's own new session, so an admin's fork continues the
+    work."""
+    return await _call("harness_fork", "POST", f"/harness/sessions/{session_id}/fork",
+                       note=note, args={"session_id": session_id, "from_step": from_step,
+                                        "rollback": rollback},
+                       body={"from_step": from_step, "rollback": rollback})
+
+
+@mcp.tool()
+async def harness_rollback(session_id: str, checkpoint_id: str, note: str = "") -> dict:
+    """Restore the session's workspace to a checkpoint (ids are in
+    harness_get_session's `checkpoints`). The current state is saved first
+    (safety_checkpoint_id), ignored files are never deleted, and every
+    session on that workspace is told at its next turn. Refused (409) while
+    any of them is running or waiting for approval: interrupt first. For a
+    session paused on access_revoked it is refused (409) only when the
+    local root or sandbox was revoked; a revoked MCP server does not block
+    it (a rollback touches only the workspace). Read the result:
+    performed=false means no file was changed; ok=false lists in `errors`
+    the files that could not be restored, and `uncertain_files` the ones a
+    failed write or a dropped connection may have changed."""
+    return await _call("harness_rollback", "POST",
+                       f"/harness/sessions/{session_id}/rollback", note=note,
+                       args={"session_id": session_id, "checkpoint_id": checkpoint_id},
+                       body={"checkpoint_id": checkpoint_id})
+
+
+@mcp.tool()
+async def harness_list_mcp_servers(refresh: bool = False, note: str = "") -> dict:
+    """The external MCP servers a harness session may be given (admin
+    role): name, transport, valid/error, enabled, operators (true = an
+    operator may use it), auto_approve, and env/header KEY names (never
+    values). tools is null while a server is not connected (not listed,
+    which is not "no tools"); refresh=true connects each valid, enabled
+    server that is not connected and lists its tools (it starts their
+    programs); a connected server shows the list it gave when it
+    connected; every open connection is pinged first: connected is true
+    only when it answered, null when that cannot be told (no answer in
+    time, or a -32000 error), false when it had ended (refresh=true then reconnects it)."""
+    return await _call("harness_list_mcp_servers", "GET", "/harness/mcp-servers",
+                       note=note, args={"refresh": refresh},
+                       params={"refresh": "true" if refresh else "false"})
 
 
 def main() -> None:

@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import secrets as secrets_module
 import shlex
@@ -38,7 +39,7 @@ import asyncssh
 from .auth import current_principal
 from .config import Settings
 from .connections import ConnectionState, ManagedConnection
-from .db import LIVE_LAUNCH_STATUSES, Database, utcnow
+from .db import LIVE_LAUNCH_STATUSES, NOT_FINITE, Database, not_finite, utcnow
 from .image_checker import ImageChecker
 from .lambda_api import LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
@@ -349,11 +350,22 @@ def coerce_parameters(template: JobTemplate, values: dict) -> dict:
     for p in template.parameters:
         if p.name in values:
             raw = values[p.name]
+            # Whatever the declared type: callers store the RAW values (the
+            # task row, the run capsule), so a NaN given for a string
+            # parameter would be stored as the float it is. JSON cannot
+            # write it back, and the task list then failed for everyone
+            # (review round 5). Refused before anything is queued.
+            if not_finite(raw):
+                problems.append(f"parameter '{p.name}' holds {NOT_FINITE}")
+                continue
             try:
                 if p.type == "integer":
                     result[p.name] = int(raw)
                 elif p.type == "number":
                     result[p.name] = float(raw)
+                    # float() also reads the strings "nan" and "inf".
+                    if not math.isfinite(result[p.name]):
+                        raise ValueError(raw)
                 elif p.type == "boolean":
                     if isinstance(raw, bool):
                         result[p.name] = raw
@@ -370,7 +382,9 @@ def coerce_parameters(template: JobTemplate, values: dict) -> dict:
                             p.name, result[p.name], p.arg_allowlist)
                         if problem:
                             problems.append(problem)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
+                # OverflowError: int(float("inf")), or float() of an
+                # integer too large to be one.
                 problems.append(
                     f"parameter '{p.name}' must be {p.type}, got {raw!r}"
                 )
@@ -958,6 +972,14 @@ class Dispatcher:
         # default, so a user switching it OFF is not overridden next sweep.
         self._external_defaulted: set[str] = set()
         self.on_capacity_available = None   # hook for notifications (set by app)
+        # The agent harness's answer to "are you using this instance right
+        # now?" (review round 19, conf6): instance id -> the reason in words,
+        # or None. Set by the app to the harness runtime's own check, and
+        # asked at every idle verdict (see _harness_use). The idle clock
+        # alone cannot see a harness command that runs longer than the
+        # window, or a session waiting on an approval to act on the box:
+        # nothing touches activity while either lasts. None: no harness.
+        self.harness_in_use = None
         # Catalog snapshot for the auto-manage capacity pre-check, refreshed
         # at most every watches.poll_seconds so parked jobs never hammer the
         # rate-limited catalog on the fast auto-manage tick. _capacity_denied
@@ -1267,6 +1289,43 @@ class Dispatcher:
         more = f" and {len(handles) - 3} more" if len(handles) > 3 else ""
         return (f"detached command(s) confirmed running here: {names}{more} - "
                 f"work started through Manifold protects its own box")
+
+    def _harness_use(self, instance_id: str) -> tuple[bool | None, str] | None:
+        """(busy, reason) when the agent harness is using this instance, or
+        could not say whether it is; None when it said it is not (or there
+        is no harness). Asked at the moment of the verdict, from the
+        harness's own state, never from a cache.
+
+        A harness that raises gives busy None: "we cannot tell" is not
+        "idle", so the box is not reaped on that pass."""
+        ask = self.harness_in_use
+        if ask is None:
+            return None
+        try:
+            reason = ask(instance_id)
+        except Exception:   # noqa: BLE001 - one bad answer must not stop the sweep
+            logger.exception("harness_in_use(%s) failed", instance_id)
+            return (None, "the agent harness could not say whether it is using this "
+                          "instance, so it is not judged idle on this pass")
+        if reason is None:
+            return None
+        return (True, str(reason) or "the agent harness is using this instance")
+
+    def _spared_for_harness(self, instance_id: str) -> bool:
+        """True when the idle sweep must leave this instance alone because
+        the agent harness is using it (or could not say), with the reading
+        recorded. Like other evidence of work, "using" restarts the idle
+        window; "cannot tell" does not, so the box is judged as soon as the
+        harness can answer again."""
+        use = self._harness_use(instance_id)
+        if use is None:
+            return False
+        busy, reason = use
+        self._note_activity(instance_id, "harness_running" if busy else "unknown",
+                            busy, reason)
+        if busy:
+            self.touch_activity(instance_id)
+        return True
 
     def _telemetry_says_busy(self, instance_id: str,
                              window_seconds: float) -> str | None:
@@ -3432,7 +3491,8 @@ class Dispatcher:
         'running', so a ceiling that deferred to it would be permanently
         unreachable on the most expensive workload Manifold runs.
 
-        IDLE (on by default). Connected, no running BATCH task, no activity
+        IDLE (on by default). Connected, no running BATCH task, no agent
+        harness session using it (asked live, see _harness_use), no activity
         (job, terminal, or a request to a served model) for
         idle.timeout_seconds. The clock starts when the connection comes up,
         so a freshly booted instance gets a full quiet period before it is
@@ -3593,6 +3653,13 @@ class Dispatcher:
                         "concluded about what is running on it")
                     self.last_activity.pop(instance_id, None)
                     continue
+                # The agent harness (review round 19, conf6): a session
+                # running on this box (a command, or a wait for an approval
+                # to act on it) is work the idle clock cannot see. Asked
+                # before keep-alive so the reading says busy, not "kept
+                # alive, busy false"; asked again right before terminating.
+                if self._spared_for_harness(instance_id):
+                    continue
                 if self.keep_alive_enabled(instance_id):
                     self._note_activity(
                         instance_id, "keep_alive", False,
@@ -3694,6 +3761,11 @@ class Dispatcher:
                         self.db.record_audit(
                             "backend", "idle_deferred_gpu_busy",
                             f"{instance_id}: {busy}")
+                    continue
+                # Asked again with no await before the terminate call: the
+                # endpoint probe above awaits, and a harness session may
+                # have started a command on this box meanwhile.
+                if self._spared_for_harness(instance_id):
                     continue
                 self._gpu_busy_noted.pop(instance_id, None)
                 await self._reap(
@@ -4856,9 +4928,12 @@ class Dispatcher:
             if raw is None:
                 continue
             try:
-                out.append(float(raw))
-            except (TypeError, ValueError):
+                value = float(raw)
+            except (TypeError, ValueError, OverflowError):
                 continue
+            # A reading that is not a number was not measured.
+            if math.isfinite(value):
+                out.append(value)
         return out
 
     async def _sample_telemetry_once(self) -> None:

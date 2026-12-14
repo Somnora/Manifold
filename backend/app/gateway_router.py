@@ -632,7 +632,7 @@ def error_in_event(event: str) -> ModelClientError | None:
         return None
     try:
         chunk = json.loads(data)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(chunk, dict) or not chunk.get("error") \
             or chunk.get("choices"):
@@ -658,6 +658,10 @@ def _route_missing(exc: ModelClientError) -> bool:
         body = json.loads(exc.body or "")
     except ValueError:
         return True
+    except RecursionError:
+        # JSON too deep to read: the route answered with a body of its
+        # own, which a framework's bare not-found never is (round 4).
+        return False
     return not (isinstance(body, dict)
                 and ("error" in body or "success" in body))
 
@@ -911,9 +915,10 @@ class Gateway:
 
     async def _load_of(self, attempt: Attempt) -> ReplicaLoad | None:
         try:
-            text = await asyncio.wait_for(
-                attempt.client.metrics_text(attempt.port),
-                self.tunables.metrics_timeout_seconds)
+            # asyncio.timeout, not wait_for: on Python 3.11 wait_for can swallow a
+            # cancel that arrives just after the call finished (review round 25).
+            async with asyncio.timeout(self.tunables.metrics_timeout_seconds):
+                text = await attempt.client.metrics_text(attempt.port)
         except (ModelClientError, asyncio.TimeoutError):
             return None                  # unreadable: unknown, not idle
         return parse_prometheus_load(text)

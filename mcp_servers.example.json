@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "example-stdio": {
+      "command": "/path/to/your-mcp-server",
+      "args": ["--stdio"],
+      "env": {"EXAMPLE_API_TOKEN": "${EXAMPLE_API_TOKEN}"},
+      "auto_approve": ["search"],
+      "operators": false,
+      "enabled": false,
+      "call_timeout_seconds": 60
+    },
+    "example-http": {
+      "url": "https://mcp.example.invalid/mcp",
+      "headers": {"Authorization": "Bearer ${EXAMPLE_HTTP_TOKEN}"},
+      "auto_approve": [],
+      "operators": false,
+      "enabled": false
+    }
+  }
+}

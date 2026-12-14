@@ -60,18 +60,26 @@ fn data_env_path() -> Option<PathBuf> {
 // .env lives elsewhere) - the dashboard's paste gate covers that case.
 fn api_token() -> Option<String> {
     let text = std::fs::read_to_string(data_env_path()?).ok()?;
-    for line in text.lines() {
+    // A byte-order mark (an editor's "UTF-8 with BOM") is not part of the
+    // first key's name, as the backend reads it (utf-8-sig).
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    // The LAST matching line wins, as dotenv (the backend's reader) does.
+    let mut found = None;
+    // Lines end at \n, \r\n or a lone \r, as dotenv splits them (a
+    // CR-only .env would otherwise read as one line, and the "token"
+    // handed to the dashboard would be the rest of the file).
+    for line in text.split(|c| c == '\n' || c == '\r') {
         let line = line.trim();
         if line.starts_with('#') {
             continue;
         }
         if let Some((key, value)) = line.split_once('=') {
             if key.trim() == "MANIFOLD_API_TOKEN" && !value.trim().is_empty() {
-                return Some(value.trim().to_string());
+                found = Some(value.trim().to_string());
             }
         }
     }
-    None
+    found
 }
 
 fn main() {

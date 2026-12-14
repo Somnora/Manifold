@@ -170,8 +170,8 @@ async def test_mock_stream_ends_with_a_finish_chunk_and_optional_usage():
     with_usage = {**payload, "stream_options": {"include_usage": True}}
     chunks = parse([e async for e in mock.chat_stream(8000, with_usage)])
     assert chunks[-1]["choices"] == []
-    assert chunks[-1]["usage"] == {"prompt_tokens": 3, "completion_tokens": 6,
-                                   "total_tokens": 9}
+    assert chunks[-1]["usage"] == {"prompt_tokens": 8, "completion_tokens": 6,
+                                   "total_tokens": 14}
     assert chunks[-2]["choices"][0]["finish_reason"] == "stop"
 
 
@@ -183,8 +183,8 @@ async def test_mock_completion_counts_its_usage():
         {"role": "user", "content": [{"type": "text", "text": "hello there"}]}]})
     assert out["choices"][0]["message"]["content"] == \
         "Mock reply to: hello there"
-    assert out["usage"] == {"prompt_tokens": 4, "completion_tokens": 5,
-                            "total_tokens": 9}
+    assert out["usage"] == {"prompt_tokens": 14, "completion_tokens": 5,
+                            "total_tokens": 19}
 
 
 @pytest.mark.asyncio
@@ -289,7 +289,8 @@ async def test_mock_embeddings_tokenize_and_metrics():
 
     count = await mock.tokenize(8000, {"messages": [
         {"role": "user", "content": "one two three"}]})
-    assert count == {"count": 3, "source": "/tokenize"}
+    # Counted like chat usage's prompt_tokens (estimate_tokens), round 16.
+    assert count == {"count": 8, "source": "/tokenize"}
     mock.tokenize_supported = False
     with pytest.raises(ModelClientError) as exc:
         await mock.tokenize(8000, {"messages": []})

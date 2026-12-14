@@ -42,7 +42,7 @@ import uuid
 from typing import AsyncIterator, Callable
 
 from fastapi import Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 
 from .auth import role_allows, token_matches
 from .gateway_anthropic import (
@@ -77,6 +77,11 @@ from .gateway_responses import (
     to_openai as responses_to_openai,
 )
 from .gateway_router import Gateway, RequestLog, RouteError
+# Every /v1 answer is written by the writer that cannot fail: a model
+# server's reply can hold NaN or Infinity (some emit them in logprobs or
+# embeddings), which strict JSON cannot carry; that value is left out
+# rather than the whole answer becoming a 500 (Phase 119 review round 5).
+from .safe_json import SafeJSONResponse
 
 logger = logging.getLogger("manifold.gateway")
 
@@ -166,8 +171,8 @@ def _error_headers(err: RouteError, request_id: str) -> dict:
     return headers
 
 
-def openai_error(err: RouteError, request_id: str) -> JSONResponse:
-    return JSONResponse(
+def openai_error(err: RouteError, request_id: str) -> SafeJSONResponse:
+    return SafeJSONResponse(
         status_code=err.status,
         content={"error": {**(err.extra or {}), "message": err.message,
                            "type": err.kind, "code": err.code}},
@@ -191,14 +196,14 @@ def anthropic_message(err: RouteError) -> str:
     return err.message
 
 
-def anthropic_error(err: RouteError, request_id: str) -> JSONResponse:
+def anthropic_error(err: RouteError, request_id: str) -> SafeJSONResponse:
     body = anthropic_error_body(
         err.status, anthropic_message(err),
         _ANTHROPIC_KINDS.get(err.kind), request_id=request_id)
     if err.extra:
         # Same structured fields as the OpenAI envelope, inside `error`.
         body["error"] = {**err.extra, **body["error"]}
-    return JSONResponse(
+    return SafeJSONResponse(
         status_code=err.status,
         content=body,
         headers={**_error_headers(err, request_id),
@@ -613,7 +618,7 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
                     log.set_usage(message.usage)
                     log.tool_calls_count = len(message.tool_calls)
                     log.tool_repairs_count = message.repairs
-                response = JSONResponse(out, headers=note_clamp(
+                response = SafeJSONResponse(out, headers=note_clamp(
                     {"x-request-id": request_id}, plan))
                 gateway.finish_log(log, 200)
                 return response
@@ -649,9 +654,15 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
                     data = sse_data(event)
                     chunk = None
                     if data and data.strip() != "[DONE]":
+                        # A chunk that is not JSON is forwarded as it came.
+                        # RecursionError is Python's answer to JSON nested
+                        # too deeply to parse (about 1,000 levels), and it
+                        # is not a ValueError: without it here one such
+                        # chunk ended the client's stream with
+                        # internal_error (review round 4).
                         try:
                             chunk = json.loads(data)
-                        except ValueError:
+                        except (ValueError, RecursionError):
                             chunk = None
                     if isinstance(chunk, dict):
                         if chunk.get("error"):
@@ -722,7 +733,7 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
                 if isinstance(usage, dict) else None
             if isinstance(tokens, int) and not isinstance(tokens, bool):
                 log.prompt_tokens = tokens
-            response = JSONResponse(out,
+            response = SafeJSONResponse(out,
                                     headers={"x-request-id": request_id})
             gateway.finish_log(log, 200)
             return response
@@ -777,7 +788,7 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
                 log.set_usage(canonical.usage)
                 log.tool_calls_count = len(canonical.tool_calls)
                 log.tool_repairs_count = canonical.repairs
-                response = JSONResponse(message,
+                response = SafeJSONResponse(message,
                                         headers=note_clamp(headers, plan))
                 gateway.finish_log(log, 200)
                 return response
@@ -837,7 +848,7 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
             if count is None:
                 count = estimate_tokens(payload)
                 source = "estimate"
-            return JSONResponse(
+            return SafeJSONResponse(
                 {"input_tokens": count},
                 headers={"request-id": request_id,
                          "x-request-id": request_id,
@@ -910,7 +921,7 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
                 log.set_usage(canonical.usage)
                 log.tool_calls_count = len(canonical.tool_calls)
                 log.tool_repairs_count = canonical.repairs
-                out = JSONResponse(response,
+                out = SafeJSONResponse(response,
                                    headers=note_clamp(headers, plan))
                 gateway.finish_log(log, 200)
                 return out

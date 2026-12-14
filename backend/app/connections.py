@@ -533,8 +533,10 @@ class ManagedConnection:
             timeout = self._ssh.command_timeout_seconds
         try:
             if timeout:
-                result = await asyncio.wait_for(
-                    self._conn.run(command), timeout)
+                # asyncio.timeout, not wait_for: on Python 3.11 wait_for can swallow a
+                # cancel that arrives just after the call finished (review round 25).
+                async with asyncio.timeout(timeout):
+                    result = await self._conn.run(command)
             else:
                 result = await self._conn.run(command)
         except asyncio.TimeoutError:

@@ -346,6 +346,52 @@ ended and how is unknowable; `unreachable` is a state of the connection,
 not the command - retry rather than concluding it stopped. Do not
 hand-roll `nohup ... &`; that dance is exactly what this replaces.
 
+### Agent harness sessions
+
+Manifold can run a coding agent of its own, driven by any model the `/v1`
+gateway routes (a served model, a local engine, an api: brain), on a GPU
+instance's workspace or with no workspace (local folders are admin-only).
+Use it to hand a long job to an open-weight model on the user's GPU.
+
+1. `harness_start_session(model, workspace_kind="remote_gpu",
+   instance_id=..., message="...")` returns the session `id`; with a message
+   the run starts at once. Exception: while a rollback of the same
+   workspace is in progress, the session says `idle` with `status_reason`
+   `waiting_for_rollback` (and `harness_send_message` answers
+   `deferred: true`); its run starts by itself when the rollback ends.
+2. `harness_wait_events(id, after=next_after)` in a loop until `status` is
+   not `running` or `waiting_approval`, `status_reason` is not
+   `waiting_for_rollback`, AND `more` is false (one reply holds at most 500
+   events; a finished session still says `completed` while its last events
+   are unread). Each call parks up to 50 s.
+3. `waiting_approval` means a gated action (a mutating command, a launch,
+   an external MCP call) waits for a human: `get_pending_approvals` shows
+   the exact command or diff; decide with `decide_approval` only if the user
+   asked you to.
+4. `completed`: read the answer with `harness_get_session`;
+   `harness_send_message` continues the conversation. `paused`:
+   `status_reason` says why. For `access_revoked` (the config no longer
+   allows the session's local folder, sandbox or an MCP server;
+   `last_error` names it), `harness_resume`, `harness_send_message` and
+   `harness_fork` are refused until an admin restores that access: tell
+   the user (an admin may continue a session whose server is only closed
+   to operators). When the reason is that the key that created the
+   session was revoked, access is never restored: resume and messages
+   stay refused, and an admin forks the session (the fork is theirs) to
+   continue the work. `harness_rollback` is refused only for a revoked local
+   folder or sandbox. For `context_exhausted`, `harness_resume` pauses
+   again if what must be kept still does not fit: fork from an earlier
+   step instead. Otherwise `harness_resume` continues (raise
+   `token_budget` / `spend_limit_usd` if that is the reason). `failed`:
+   `last_error` says why.
+5. `harness_interrupt` stops a run (cancel=true ends it for good);
+   `harness_fork` branches from a step; `harness_rollback(checkpoint_id)`
+   restores the workspace, saving the current state first.
+
+Sessions survive a backend restart as `paused` with
+`interrupted_by_restart`; tool calls that were running say so in their
+results. Read those before resuming. Full guide: docs/agent-harness.md.
+
 ### Browse files
 
 `list_persistent_files` works whenever an instance mounting the

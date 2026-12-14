@@ -36,6 +36,7 @@ import asyncssh
 import httpx
 
 from .connections import TunnelPool, TunnelUnavailable
+from .gateway_middleware import estimate_tokens
 
 
 class ModelClientError(Exception):
@@ -75,7 +76,9 @@ def upstream_error_message(body: str | None) -> str | None:
         return None
     try:
         data = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: a body nested too deep for json (Phase 119
+        # review round 4); read like any other body that is not JSON.
         return body.strip()
     if isinstance(data, dict):
         error = data.get("error")
@@ -248,7 +251,9 @@ class ModelClient(abc.ABC):
 def _json_or_none(resp):
     try:
         return resp.json()
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: nested too deep to parse; the same "not JSON"
+        # answer, never an internal error (Phase 119 review round 4).
         return None
 
 
@@ -286,8 +291,10 @@ class RealModelClient(ModelClient):
         if opener is None:
             return False
         try:
-            _, writer = await asyncio.wait_for(
-                opener("127.0.0.1", port), PORT_PROBE_SECONDS)
+            # asyncio.timeout, not wait_for: on Python 3.11 wait_for can swallow a
+            # cancel that arrives just after the call finished (review round 25).
+            async with asyncio.timeout(PORT_PROBE_SECONDS):
+                _, writer = await opener("127.0.0.1", port)
         except (asyncssh.ChannelOpenError, ConnectionRefusedError):
             return True
         except Exception:
@@ -549,8 +556,12 @@ class MockModelClient(ModelClient):
     It behaves like a server, not like a stub: /v1/models lists what is
     "served" (and any LoRA adapter loaded since), streams end with a
     finish chunk and honour stream_options.include_usage, and usage counts
-    are counted (in words - this server's tokenizer), never a zero that
-    means "not counted".
+    are counted, never a zero that means "not counted". A prompt (chat
+    usage and /tokenize) is counted the way the harness and the gateway
+    estimate one (estimate_tokens: bytes / 3.5 plus framing, which a real
+    tokenizer is close to), so a check that compares the two compares like
+    with like (review round 15/16). Completions and embedding inputs are
+    counted in words.
 
     Default behaviour, in order:
       1. queue_error(...)  - the next request fails like an upstream error
@@ -771,9 +782,13 @@ class MockModelClient(ModelClient):
     def _usage(self, payload: dict, spec: dict) -> dict:
         if spec.get("usage") is not None:
             return spec["usage"]
-        prompt = sum(_words(_message_text(m.get("content")))
-                     for m in payload.get("messages") or []
-                     if isinstance(m, dict))
+        # Counted the way the harness and the gateway estimate a prompt
+        # (bytes / 3.5 of the messages AND the tools, plus framing per
+        # message), which a real tokenizer's count is close to. A word
+        # count left out the tools and framing, always under half the
+        # estimate, so the harness read every mock reply as a prompt the
+        # server had cut (DESIGN 20.7, F12; review round 15, conf3).
+        prompt = estimate_tokens(payload)
         completion = (_words(spec.get("content") or "")
                       + _words(spec.get("reasoning") or "")
                       + sum(_words(c["function"]["arguments"])
@@ -872,11 +887,9 @@ class MockModelClient(ModelClient):
             raise ModelClientError(
                 "this model server has no token-counting endpoint",
                 status=501)
-        count = sum(_words(_message_text(m.get("content")))
-                    for m in payload.get("messages") or []
-                    if isinstance(m, dict))
-        count += sum(_words(json.dumps(t)) for t in payload.get("tools") or [])
-        return {"count": count, "source": "/tokenize"}
+        # The same count chat usage reports for this prompt (see the class
+        # docstring), so /tokenize and usage never disagree.
+        return {"count": estimate_tokens(payload), "source": "/tokenize"}
 
     async def metrics_text(self, port: int) -> str:
         if self.metrics_error is not None:

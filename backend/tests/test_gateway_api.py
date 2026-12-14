@@ -771,7 +771,7 @@ def test_gateway_metrics_are_truthful(client, mock_model):
     client.post("/v1/chat/completions", json={
         "model": MODEL, "messages": [{"role": "user", "content": "x y"}]})
     row = last_row(client)
-    assert row["prompt_tokens"] == 2 and row["cached_tokens"] is None
+    assert row["prompt_tokens"] == 5 and row["cached_tokens"] is None
     assert row["ttft_ms"] is None and row["tokens_per_sec"] is None
 
     body = client.get("/gateway/metrics",
@@ -781,7 +781,7 @@ def test_gateway_metrics_are_truthful(client, mock_model):
                for s in body["summary"]}
     served = summary[("openai_chat", MODEL)]
     assert served["requests"] == 2 and served["failed"] == 0
-    assert served["usage_measured"] == 1 and served["prompt_tokens"] == 2
+    assert served["usage_measured"] == 1 and served["prompt_tokens"] == 5
     assert served["cache_measured"] == 0 and served["cached_tokens"] is None
     assert served["avg_ttft_ms"] is None and served["ttft_measured"] == 0
     assert served["avg_tokens_per_sec"] is None

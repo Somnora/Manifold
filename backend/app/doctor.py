@@ -66,7 +66,8 @@ def resolve_token(data_root: Path) -> tuple[str, str]:
     if token:
         return token, "environment"
     env_file = data_root / ".env"
-    token = (dotenv_values(env_file) or {}).get("MANIFOLD_API_TOKEN") or ""
+    token = (dotenv_values(env_file, encoding="utf-8-sig") or {}).get(
+        "MANIFOLD_API_TOKEN") or ""
     return token, str(env_file)
 
 

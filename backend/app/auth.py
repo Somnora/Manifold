@@ -63,8 +63,11 @@ _current_principal: contextvars.ContextVar[str] = contextvars.ContextVar(
 
 # Names no principal may take: the built-in actors that appear in the
 # audit log with meanings of their own. "owner" is the .env token's name.
+# "harness" (Phase 119) is the actor of the agent harness's tool-level
+# rows (a shell command, a file edit, an MCP call): a person minted under
+# that name would read, in the audit log, as the agent itself.
 RESERVED_PRINCIPALS = frozenset(
-    {"owner", "backend", "autopilot", "api", "anonymous"})
+    {"owner", "backend", "autopilot", "api", "anonymous", "harness"})
 
 _PRINCIPAL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
 
@@ -203,6 +206,13 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/gateway/metrics"): "viewer",
     ("GET", "/gateway/aliases"): "viewer",
     ("GET", "/gateway/autowake-aliases"): "viewer",
+    # Agent harness (Phase 119): reading a session, its turns and its
+    # event feed changes nothing. The route role is the floor only: a
+    # LOCAL-workspace session is admin-only inside the runtime and 404s
+    # for everyone else (its previews and output describe this machine).
+    ("GET", "/harness/sessions"): "viewer",
+    ("GET", "/harness/sessions/{session_id}"): "viewer",
+    ("GET", "/harness/sessions/{session_id}/events"): "viewer",
     # -- work ------------------------------------------------------------
     ("POST", "/instances"): "operator",
     ("POST", "/instances/{instance_id}/idle-timeout"): "operator",
@@ -300,7 +310,26 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     # hand, through the same guards. The master switch is config.yaml's.
     ("POST", "/gateway/autowake-aliases"): "operator",
     ("DELETE", "/gateway/autowake-aliases/{name:path}"): "operator",
+    # Agent harness (Phase 119). Starting or steering a session makes a
+    # model work and can run commands, edit files and (through approval)
+    # spend, so these are operator, like starting an Autopilot run. The
+    # runtime adds two admin floors on top (owner decision 2, DESIGN
+    # 20.6): a LOCAL workspace (approving a command there runs it on this
+    # machine) and naming an MCP server not open to operators. Controls
+    # (messages, interrupt, resume, fork, rollback) also need the session's
+    # creator or an admin, checked in the runtime.
+    ("POST", "/harness/sessions"): "operator",
+    ("POST", "/harness/sessions/{session_id}/messages"): "operator",
+    ("POST", "/harness/sessions/{session_id}/interrupt"): "operator",
+    ("POST", "/harness/sessions/{session_id}/resume"): "operator",
+    ("POST", "/harness/sessions/{session_id}/fork"): "operator",
+    ("POST", "/harness/sessions/{session_id}/rollback"): "operator",
     # -- govern ----------------------------------------------------------
+    # Phase 119: the external MCP server list names programs this backend
+    # can start and where they connect (env and header KEY names only).
+    # Configuring which outside tools an agent may reach is governing, and
+    # refresh=true starts those programs.
+    ("GET", "/harness/mcp-servers"): "admin",
     # Aliases decide where requests go, including whether a paid frontier
     # API may ever answer one (allow_paid): that is governing.
     ("PUT", "/gateway/aliases"): "admin",
@@ -427,7 +456,9 @@ def ensure_api_token(env_file: Path) -> str:
             # create the file - an existing .env's permissions are the
             # user's own business.
             os.chmod(env_file, 0o600)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
+        # ValueError: the token would not read back from .env as written
+        # (an unclosed quote earlier in the file). Not persisted either way.
         raise SystemExit(
             f"manifold: could not save the generated API token to "
             f"{env_file} ({exc}). Refusing to start unauthenticated in "

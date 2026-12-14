@@ -36,6 +36,7 @@ import contextlib
 import ipaddress
 import json
 import logging
+import math
 import uuid
 import re
 from dataclasses import dataclass, field
@@ -459,6 +460,51 @@ def max_lifetime_bounds(settings) -> tuple[float, float]:
     return float(configured), float(settings.idle.max_lifetime_max_seconds)
 
 
+def _require_finite(name: str, value) -> None:
+    """Refuse a bound that is not a finite number, BEFORE any range check.
+
+    NaN compares False with everything, so `value < minimum` and
+    `value > maximum` both let it through, and SQLite then stores it as
+    NULL, which every reader takes for "no ceiling": a caller who asked
+    for a ceiling silently got none (review round 5). Infinity fails the
+    maximum check anyway; it is refused here with the same sentence so
+    the caller is told what is wrong rather than what the maximum is.
+    bool is refused too: True is the number 1 only by accident."""
+    try:
+        finite = (isinstance(value, (int, float))
+                  and not isinstance(value, bool) and math.isfinite(value))
+    except OverflowError:          # an integer too large to be a float
+        finite = False
+    if not finite:
+        raise LaunchRejected(
+            400, f"{name} must be a finite number of seconds.")
+
+
+def _whole_cents(usd: float) -> int | None:
+    """A dollar amount as whole cents, or None when it cannot be counted
+    that way: NaN, Infinity, or a finite number so large that times 100
+    it is float infinity. round() of NaN or Infinity raises, which is how
+    a bad limit used to take the budget guard down with it."""
+    cents = usd * 100
+    return round(cents) if math.isfinite(cents) else None
+
+
+def idle_timeout_within_bounds(settings, value: float | None) -> float | None:
+    """A requested idle timeout, clamped into the configured range (None =
+    use the default). The one definition: the launch path and the
+    per-instance route both call it.
+
+    Clamping is this setting's long-standing contract (unlike the two
+    ceilings below, which reject), but a number that is not finite is
+    refused: max(minimum, min(NaN, maximum)) quietly returns the minimum,
+    and "requested nans clamped to 300s" is not something anyone asked."""
+    if value is None:
+        return None
+    _require_finite("idle_timeout_seconds", value)
+    return max(settings.idle.timeout_min_seconds,
+               min(value, settings.idle.timeout_max_seconds))
+
+
 def validate_max_lifetime(settings, value: float | None) -> float | None:
     """Check a requested ceiling, or raise LaunchRejected explaining why not.
 
@@ -469,6 +515,7 @@ def validate_max_lifetime(settings, value: float | None) -> float | None:
     """
     if value is None:
         return None
+    _require_finite("max_lifetime_seconds", value)
     minimum, maximum = max_lifetime_bounds(settings)
     if value < minimum:
         raise LaunchRejected(
@@ -502,6 +549,7 @@ def validate_max_active(settings, value: float | None) -> float | None:
     """
     if value is None:
         return None
+    _require_finite("max_active_seconds", value)
     minimum = float(settings.idle.timeout_min_seconds)
     maximum = float(settings.idle.max_lifetime_max_seconds)
     if value < minimum:
@@ -1313,10 +1361,8 @@ class Orchestrator:
             )
 
         if idle_timeout_seconds is not None:
-            clamped = max(
-                self.settings.idle.timeout_min_seconds,
-                min(idle_timeout_seconds, self.settings.idle.timeout_max_seconds)
-            )
+            clamped = idle_timeout_within_bounds(
+                self.settings, idle_timeout_seconds)
             if clamped != idle_timeout_seconds:
                 self.db.record_audit(
                     "backend", "idle_timeout_clamp",
@@ -1329,6 +1375,10 @@ class Orchestrator:
         # bad number costs nothing.
         max_lifetime_seconds = validate_max_lifetime(
             self.settings, max_lifetime_seconds)
+        # Here with its sibling, not where the launch row is written: a bad
+        # number is refused before the guards run and anything is created.
+        max_active_seconds = validate_max_active(
+            self.settings, max_active_seconds)
 
         # Filesystem is OPTIONAL (Phase 39): "" launches a scratch-only
         # instance in any region, including ones where the user has no
@@ -1751,6 +1801,7 @@ class Orchestrator:
             row = self.db.principal_by_name(created_by)
             ceiling_usd = (row or {}).get("max_hourly_spend_usd")
             if ceiling_usd:
+                ceiling_cents = self._ceiling_cents(created_by, ceiling_usd)
                 principal_spend = self.db.principal_pending_spend_cents(
                     created_by)
                 for inst in [*running, *other_live]:
@@ -1760,7 +1811,6 @@ class Orchestrator:
                 principal_spend += sum(
                     r.get("hourly_rate_cents") or 0 for r in floor_rows
                     if r.get("created_by") == created_by)
-                ceiling_cents = round(ceiling_usd * 100)
                 added_cents = added_count * unit_price_cents
                 if principal_spend + added_cents > ceiling_cents:
                     raise LaunchRejected(
@@ -1783,7 +1833,43 @@ class Orchestrator:
         budget_usd = (prefs_guard.max_hourly_spend_usd
                       if prefs_guard and prefs_guard.max_hourly_spend_usd > 0
                       else self.settings.guardrails.max_hourly_spend_usd)
-        return round(budget_usd * 100)
+        budget_cents = _whole_cents(budget_usd)
+        if budget_cents is None:
+            # NaN, Infinity (only config.yaml can say those: the Settings
+            # value is refused when it is saved), or a finite amount so
+            # large that it cannot be counted in cents (1e308). A limit
+            # like that cannot be compared with, so nothing is admitted
+            # against it: refused, not a crash in round() and not "no
+            # limit".
+            raise LaunchRejected(
+                409,
+                "Budget guard: the hourly spend limit is not a usable "
+                "dollar amount, so no launch can be checked against it. "
+                "Set a real one under Settings -> Spending guardrails (or "
+                "guardrails.max_hourly_spend_usd in config.yaml).",
+                reason_code="budget")
+        return budget_cents
+
+    @staticmethod
+    def _ceiling_cents(principal: str, ceiling_usd: float) -> int:
+        """A principal's hourly ceiling in cents, or a refusal when the
+        stored number is not a usable dollar amount. POST /principals
+        refuses NaN and Infinity, so those are rows an older build wrote
+        (it accepted 1e400, which reads as Infinity); 1e308 is finite and
+        still cannot be counted in cents. Treating such a row as "no
+        ceiling" would loosen a guard on the strength of a bad number, so
+        the launch is refused and the sentence says how to repair it."""
+        cents = _whole_cents(ceiling_usd)
+        if cents is None:
+            raise LaunchRejected(
+                409,
+                f"Principal budget guard: the hourly ceiling stored for "
+                f"'{principal}' is not a usable dollar amount, so this "
+                f"launch cannot be checked against it. Have an admin "
+                f"revoke '{principal}' and create a new principal with a "
+                f"real ceiling (Settings -> API access).",
+                reason_code="principal_budget")
+        return cents
 
     def price_over_budget(self, price_cents: int,
                           created_by: str | None = None) -> str | None:
@@ -1797,7 +1883,13 @@ class Orchestrator:
         None only means "not refused by its price alone". What is already
         running is counted by _guard_capacity when a launch is actually
         requested, and that is the only place a launch is admitted."""
-        budget_cents = self.hourly_budget_cents()
+        try:
+            budget_cents = self.hourly_budget_cents()
+        except LaunchRejected as exc:
+            # The limit itself is unusable (see hourly_budget_cents). The
+            # guard refuses every launch for that reason, so that is the
+            # advice; a planning route must not fail over it.
+            return exc.detail
         if price_cents > budget_cents:
             return (f"over the hourly spend limit on its own: "
                     f"${price_cents / 100:.2f}/hr against a limit of "
@@ -1806,7 +1898,14 @@ class Orchestrator:
         if created_by:
             row = self.db.principal_by_name(created_by)
             ceiling_usd = (row or {}).get("max_hourly_spend_usd")
-            if ceiling_usd and price_cents > round(ceiling_usd * 100):
+            ceiling_cents = _whole_cents(ceiling_usd) if ceiling_usd else None
+            if ceiling_usd and ceiling_cents is None:
+                # The guard refuses every launch against such a row (see
+                # _ceiling_cents), so the advice says so.
+                return (f"the hourly spend ceiling stored for the key "
+                        f"'{created_by}' is not a usable dollar amount, "
+                        f"so no launch by it can be admitted")
+            if ceiling_usd and price_cents > ceiling_cents:
                 return (f"over the hourly spend ceiling of the key "
                         f"'{created_by}' on its own: "
                         f"${price_cents / 100:.2f}/hr against "
@@ -4082,9 +4181,18 @@ class Orchestrator:
         # 2. This machine. Costs real transfer time over the SSH connection
         #    while the GPU bills, so it is budgeted and reported honestly.
         if prefs.to_local:
+            # min() before int(): a limit such as 1e300 GiB is float
+            # infinity in bytes, and int() of that raised in the middle
+            # of a rescue, so the instance could not be terminated. The
+            # plan only compares totals with this number, and no total
+            # reaches 2**63 bytes. NaN (only a `.nan` in config.yaml can
+            # give it) fails the `>= 0` test and counts as no budget: the
+            # files are then reported as not saved, the cautious answer.
+            budget_bytes = prefs.max_local_gib * GIB
             plan = plan_local_transfer(
                 files, scope=prefs.scope,
-                max_bytes=int(prefs.max_local_gib * GIB))
+                max_bytes=(int(min(budget_bytes, 2.0 ** 63))
+                           if budget_bytes >= 0 else 0))
             report["local_dir"] = str(
                 Path(prefs.local_dir).expanduser() / instance_id)
             for f in plan.download:

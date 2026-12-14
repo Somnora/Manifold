@@ -308,6 +308,8 @@ export type Instance = {
       | "batch_running"
       | "auto_managed"
       | "keep_alive"
+      | "harness_running"
+      | "detached_running"
       | "idle_countdown"
       | "booting"
       | "unreachable"
@@ -1426,10 +1428,10 @@ export const api = {
     }).then((r) => r.run),
 
   projectBrief: () =>
-    request<{ content: string; updated_at: string | null }>("/project-brief"),
+    request<{ content: string; updated_at: string | null; updated_by?: string | null; updated_by_role?: string | null }>("/project-brief"),
 
   setProjectBrief: (content: string) =>
-    request<{ content: string; updated_at: string | null }>("/project-brief", {
+    request<{ content: string; updated_at: string | null; updated_by?: string | null; updated_by_role?: string | null }>("/project-brief", {
       method: "PUT",
       body: JSON.stringify({ content }),
     }),

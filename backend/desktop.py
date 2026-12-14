@@ -118,7 +118,7 @@ def run_mcp() -> None:
         from dotenv import dotenv_values
 
         from app.config import DATA_ROOT
-        token = (dotenv_values(DATA_ROOT / ".env") or {}).get(
+        token = (dotenv_values(DATA_ROOT / ".env", encoding="utf-8-sig") or {}).get(
             "MANIFOLD_API_TOKEN") or ""
         if token:
             os.environ["MANIFOLD_API_TOKEN"] = token

@@ -8,12 +8,91 @@ local tool and every statement here runs in well under a millisecond.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import sqlite3
 import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Any
+
+# What this database, and the JSON every answer is written in, can hold.
+# - SQLite stores integers as signed 64 bits; a larger one fails the
+#   statement with OverflowError.
+# - SQLite stores NaN as NULL, which most columns here read as "not set"
+#   (for a ceiling: no ceiling). JSON cannot write NaN or Infinity at all.
+# - Text is stored as UTF-8, which has no encoding for a lone surrogate
+#   (half of a surrogate pair; JSON can carry one as an escape such as
+#   "\ud83d").
+# So a value from outside (a request, a tool argument, a config value) is
+# checked with one of the three functions below before it is used, stored
+# or echoed. They share one walk, so they cannot drift apart.
+SQLITE_MAX_INTEGER = 2 ** 63 - 1
+SQLITE_MIN_INTEGER = -(2 ** 63)
+
+NOT_FINITE = "a number that is not finite (NaN or Infinity)"
+NOT_64_BIT = "an integer outside the 64-bit range the database stores"
+# Worded so that "the request contains " + LONE_SURROGATE is the sentence
+# the task routes have always refused such text with
+# (run_capsules.UNSTORABLE_TEXT); a test holds the two together.
+LONE_SURROGATE = ("text that cannot be stored as UTF-8 (a lone surrogate "
+                  "character)")
+
+
+def _first_unstorable(value: Any, *, integers: bool, text: bool) -> str | None:
+    """Why `value` cannot be held, or None. Looks inside dicts (keys and
+    values), lists and tuples at any depth.
+
+    A loop over a stack rather than recursion, so a deeply nested value
+    cannot exhaust the interpreter's stack. bool is an int in Python and
+    is always fine."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                return NOT_FINITE
+        elif isinstance(item, int):
+            if integers and not SQLITE_MIN_INTEGER <= item <= SQLITE_MAX_INTEGER:
+                return NOT_64_BIT
+        elif isinstance(item, str):
+            if text:
+                try:
+                    item.encode("utf-8")
+                except UnicodeEncodeError:
+                    return LONE_SURROGATE
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return None
+
+
+def not_finite(value: Any) -> str | None:
+    """NOT_FINITE when `value` holds NaN or Infinity at any depth, else
+    None. For JSON that is only passed on (the /v1 gateway relays a body
+    to a model server): no JSON writer can send such a number, but an
+    integer of any size and any text travel fine."""
+    return _first_unstorable(value, integers=False, text=False)
+
+
+def unstorable_json(value: Any) -> str | None:
+    """Why `value` cannot be kept as JSON text, or None: a number that is
+    not finite, or text with no UTF-8 encoding, at any depth. For
+    free-form JSON that is stored as text (task parameters, preferences,
+    audit arguments). An integer of any size fits in JSON text."""
+    return _first_unstorable(value, integers=False, text=True)
+
+
+def unstorable_number(value: Any) -> str | None:
+    """Why a number bound for a database column cannot be held, or None:
+    not finite, or an integer past the 64 bits SQLite stores."""
+    return _first_unstorable(value, integers=True, text=False)
+
 
 # Launch rows in any of these states may have a REAL instance attached (or
 # about to attach). Everything else is settled history.
@@ -295,10 +374,23 @@ CREATE TABLE IF NOT EXISTS instance_names (
 -- The Autopilot project brief: ONE persistent description of what the user
 -- is working on overall, included in every run's system prompt so a goal
 -- reads as a step in the project instead of an isolated command.
+-- updated_by / updated_by_role: who wrote it, and their role when they did
+-- (Phase 119 review round 25). Any operator may write the brief, and the
+-- agent harness puts it in a session's system prompt, so a session only an
+-- admin may create takes it only from an admin. NULL = not recorded (a row
+-- from before these columns): nobody can say who wrote it.
+-- writer_content_sha256: the sha256 of the text that writer stored. The
+-- writer is believed only for exactly that text. A build from before
+-- these columns, pointed at the same database, replaces content and
+-- updated_at and leaves the rest: without this, its text would pass as
+-- written by whoever wrote the brief before it.
 CREATE TABLE IF NOT EXISTS project_brief (
-    id          INTEGER PRIMARY KEY CHECK (id = 1),
-    content     TEXT NOT NULL DEFAULT '',
-    updated_at  TEXT
+    id                    INTEGER PRIMARY KEY CHECK (id = 1),
+    content               TEXT NOT NULL DEFAULT '',
+    updated_at            TEXT,
+    updated_by            TEXT,
+    updated_by_role       TEXT,
+    writer_content_sha256 TEXT
 );
 
 -- Phase 99: hand-started model servers, adopted. A server the templates
@@ -524,7 +616,145 @@ CREATE TABLE IF NOT EXISTS autowake_aliases (
     last_refusal_at      TEXT,
     last_slept_at        TEXT
 );
+
+-- The agent harness (Phase 119, app/harness/). A session is one agent
+-- conversation over one workspace. Everything the model was sent is
+-- rebuilt from these rows, so they are append-only history: turns are
+-- never edited except to ADD meta, and a compaction writes new rows
+-- rather than rewriting old ones. NULL means "unknown" or "not reported"
+-- throughout, never zero.
+CREATE TABLE IF NOT EXISTS harness_sessions (
+    id                    TEXT PRIMARY KEY,   -- "hs_" + 12 hex
+    title                 TEXT NOT NULL,
+    created_by            TEXT,               -- principal; NULL = unknown
+    workspace_kind        TEXT NOT NULL,      -- local | remote_gpu | none
+    workspace_root        TEXT,               -- NULL for none
+    instance_id           TEXT,               -- remote_gpu only
+    sandbox               TEXT NOT NULL,      -- host | docker | remote | none
+    -- The repository Manifold's git works on, found once when the session
+    -- was created (JSON: git_dir, common_dir, work_tree, reason). A
+    -- restarted backend uses it rather than finding the repository again,
+    -- so a .git rewritten mid-session is refused, not followed. NULL = a
+    -- session with no workspace, or one created before this column.
+    git_pin_json          TEXT,
+    model_ref             TEXT NOT NULL,      -- what gateway.plan() is asked for
+    status                TEXT NOT NULL,      -- idle|running|waiting_approval|
+                                              -- paused|completed|failed|cancelled
+    status_reason         TEXT,               -- e.g. interrupted_by_restart
+    -- The cached prefix: messages[0] and the tools array, frozen at
+    -- creation byte for byte (the one sanctioned rewrite is the native ->
+    -- fallback switch before the first assistant turn).
+    system_prompt         TEXT NOT NULL,
+    tools_json            TEXT NOT NULL,      -- canonical JSON list
+    system_prompt_hash    TEXT NOT NULL,      -- sha256 of system_prompt, a newline,
+                                              -- then tools_json
+    tool_mode             TEXT NOT NULL,      -- native | fallback
+    tool_mode_reason      TEXT,
+    context_window        INTEGER,            -- NULL = unknown
+    context_window_source TEXT,               -- server | request | config_default
+                                              -- | observed_truncation
+    max_output_tokens     INTEGER NOT NULL,
+    temperature           REAL,
+    gated_classes_json    TEXT NOT NULL,      -- JSON list
+    mcp_servers_json      TEXT NOT NULL,      -- JSON list of server names
+    manifold_ops          INTEGER NOT NULL DEFAULT 1,
+    parent_session_id     TEXT,
+    forked_from_step      INTEGER,
+    token_budget          INTEGER,            -- NULL = no cap
+    tokens_used           INTEGER NOT NULL DEFAULT 0,
+    tokens_estimated      INTEGER NOT NULL DEFAULT 0, -- 1 once any counted call
+                                                      -- lacked reported usage
+    spend_limit_usd       REAL,               -- NULL = no cap
+    -- The model-reported prompt_tokens of the last call, and the
+    -- prefix_epoch that call was made in. The count describes the context
+    -- only while the epoch still matches; a compaction clears it.
+    last_prompt_tokens    INTEGER,            -- NULL = not reported
+    last_call_epoch       INTEGER,            -- NULL = no reported call
+    last_error            TEXT,
+    prefix_epoch          INTEGER NOT NULL DEFAULT 0, -- bumps on each compaction
+                                                      -- and on the fallback switch
+    steps_this_run        INTEGER NOT NULL DEFAULT 0,
+    -- Bumped by every run start (a compare-and-set). A run's last-resort
+    -- "failed" write names its own run_seq, so a run that has already
+    -- been replaced can never overwrite its successor's status.
+    run_seq               INTEGER NOT NULL DEFAULT 0,
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS harness_turns (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id        TEXT NOT NULL,
+    step_index        INTEGER NOT NULL,   -- 0,1,2,... per session, allocated
+                                          -- inside the INSERT itself
+    role              TEXT NOT NULL,      -- user | assistant | tool | compaction
+    content           TEXT,               -- what the model sees
+    reasoning_content TEXT,
+    tool_calls_json   TEXT,               -- assistant: [{id,name,arguments}]
+    tool_call_id      TEXT,               -- tool turns
+    tool_name         TEXT,               -- tool turns
+    usage_json        TEXT,               -- raw usage as sent; NULL = not reported
+    latency_ms        INTEGER,
+    cached_tokens     INTEGER,            -- NULL = not reported
+    meta_json         TEXT,               -- reminder, interrupted, synthetic, ...
+    created_at        TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_harness_turns_step
+    ON harness_turns(session_id, step_index);
+
+CREATE TABLE IF NOT EXISTS harness_checkpoints (
+    id                 TEXT PRIMARY KEY,  -- "ckpt_" + 12 hex
+    session_id         TEXT NOT NULL,
+    step_index         INTEGER NOT NULL,  -- the assistant step that triggered it
+    git_ref            TEXT NOT NULL,     -- refs/manifold/checkpoints/<sid>/<step>
+    base_commit        TEXT,              -- HEAD then; NULL = repo had no commits
+    commit_sha         TEXT NOT NULL,
+    files_changed_json TEXT,
+    kind               TEXT NOT NULL,     -- auto | pre_rollback
+    created_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_harness_ckpt_session
+    ON harness_checkpoints(session_id, step_index);
+
+-- The session's event log: the durable feed behind the SSE stream and the
+-- long-poll. Streamed text arrives as coalesced *_delta rows, which are
+-- pruned once the turn that carries the full text is saved.
+CREATE TABLE IF NOT EXISTS harness_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id  TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    data        TEXT NOT NULL             -- JSON object
+);
+CREATE INDEX IF NOT EXISTS idx_harness_events_session
+    ON harness_events(session_id, id);
+
+-- Messages waiting for the model: steering sent while a run is busy, and
+-- system notes (e.g. "workspace rolled back"). Taken once, at a safe
+-- boundary of the run loop.
+CREATE TABLE IF NOT EXISTS harness_inbox (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id  TEXT NOT NULL,
+    content     TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'user',   -- user | note
+    created_by  TEXT,
+    created_at  TEXT NOT NULL,
+    consumed_at TEXT                            -- NULL = not taken yet
+);
+CREATE INDEX IF NOT EXISTS idx_harness_inbox_session
+    ON harness_inbox(session_id, consumed_at);
 """
+
+# Phase 119: the agent harness's fixed vocabularies. One place, so the db
+# layer and app/harness/ cannot drift apart.
+HARNESS_SESSION_STATUSES = ("idle", "running", "waiting_approval", "paused",
+                            "completed", "failed", "cancelled")
+HARNESS_TURN_ROLES = ("user", "assistant", "tool", "compaction")
+HARNESS_INBOX_KINDS = ("user", "note")
+HARNESS_CHECKPOINT_KINDS = ("auto", "pre_rollback")
+# Streamed-text events. They are the only rows prune_harness_deltas may
+# delete: the full text lives on in the turn rows.
+HARNESS_DELTA_KINDS = ("reasoning_delta", "text_delta", "tool_output_delta")
 
 
 def utcnow() -> str:
@@ -553,6 +783,12 @@ def node_status_from_launch(launch_status: str | None,
     if launch_status in ("active", "failed", "terminated"):
         return launch_status
     return None
+
+
+def _brief_sha256(content: str) -> str:
+    """The fingerprint that ties the project brief's recorded writer to the
+    exact text they stored (project_brief.writer_content_sha256)."""
+    return hashlib.sha256(content.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _interval(start_iso: str | None, end_iso: str | None) -> float | None:
@@ -613,6 +849,14 @@ class Database:
         # not ask for one) means no ceiling — nothing about the idle loop
         # changes for them.
         self._ensure_column("launches", "max_lifetime_seconds", "REAL")
+        # Phase 119 review round 4: the session's pinned repository (see
+        # the harness_sessions schema). NULL = rediscover, as before.
+        self._ensure_column("harness_sessions", "git_pin_json", "TEXT")
+        # Phase 119 review round 25: who wrote the project brief (see the
+        # project_brief schema). NULL on every existing row = not recorded.
+        self._ensure_column("project_brief", "updated_by", "TEXT")
+        self._ensure_column("project_brief", "updated_by_role", "TEXT")
+        self._ensure_column("project_brief", "writer_content_sha256", "TEXT")
         # Phase 97: a second ceiling anchored at active_at (health-check
         # pass) instead of launch acceptance - the bound on the part the
         # user actually controls. Agents were sizing max_lifetime as
@@ -2434,9 +2678,20 @@ class Database:
         return cur.rowcount > 0
 
     def pending_approvals(self) -> list[dict]:
+        # run_goal is the Autopilot run's goal, or (Phase 119) the agent
+        # harness session's title for a card whose run_id is
+        # "harness:<session id>". The second join is additive: an Autopilot
+        # run id is 12 hex characters and can never equal "harness:...",
+        # so Autopilot rows come back exactly as before. Its first
+        # condition (h.id = substr(...)) only lets SQLite use the session
+        # primary key; the second is the real match.
         rows = self._execute(
-            """SELECT a.*, r.goal AS run_goal FROM approvals a
+            """SELECT a.*, COALESCE(r.goal, h.title) AS run_goal
+               FROM approvals a
                LEFT JOIN agent_runs r ON a.run_id = r.id
+               LEFT JOIN harness_sessions h
+                      ON h.id = substr(a.run_id, 9)
+                     AND a.run_id = 'harness:' || h.id
                WHERE a.status = 'pending' ORDER BY a.created_at""",
         ).fetchall()
         out = []
@@ -2927,20 +3182,40 @@ class Database:
     # -- project brief --------------------------------------------------------------
 
     def get_project_brief(self) -> dict:
+        """The brief and who wrote it. updated_by / updated_by_role are
+        None when that is not known: no brief yet, a row from before the
+        columns existed, or a text the recorded writer did not store (a
+        build that does not record the writer replaced it; see
+        writer_content_sha256 in the schema)."""
         row = self._execute(
-            "SELECT content, updated_at FROM project_brief WHERE id = 1"
+            "SELECT content, updated_at, updated_by, updated_by_role, "
+            "writer_content_sha256 FROM project_brief WHERE id = 1"
         ).fetchone()
         if row is None:
-            return {"content": "", "updated_at": None}
-        return {"content": row["content"], "updated_at": row["updated_at"]}
+            return {"content": "", "updated_at": None,
+                    "updated_by": None, "updated_by_role": None}
+        writer_known = row["writer_content_sha256"] == _brief_sha256(row["content"])
+        return {"content": row["content"], "updated_at": row["updated_at"],
+                "updated_by": row["updated_by"] if writer_known else None,
+                "updated_by_role": row["updated_by_role"] if writer_known else None}
 
-    def set_project_brief(self, content: str) -> None:
+    def set_project_brief(self, content: str, *, updated_by: str | None = None,
+                          updated_by_role: str | None = None) -> None:
+        """Replace the brief. The writer's name and role are replaced with
+        it, never kept from the previous brief: a caller that names no
+        writer stores "not recorded"."""
         self._execute(
-            """INSERT INTO project_brief (id, content, updated_at)
-               VALUES (1, ?, ?)
-               ON CONFLICT(id) DO UPDATE SET content = excluded.content,
-                                             updated_at = excluded.updated_at""",
-            (content, utcnow()),
+            """INSERT INTO project_brief
+                   (id, content, updated_at, updated_by, updated_by_role,
+                    writer_content_sha256)
+               VALUES (1, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                   content = excluded.content,
+                   updated_at = excluded.updated_at,
+                   updated_by = excluded.updated_by,
+                   updated_by_role = excluded.updated_by_role,
+                   writer_content_sha256 = excluded.writer_content_sha256""",
+            (content, utcnow(), updated_by, updated_by_role, _brief_sha256(content)),
         )
 
     # -- capacity watches -----------------------------------------------------------
@@ -3287,3 +3562,589 @@ class Database:
             node["launch_status"] = (launch or {}).get("status")
             nodes.append(node)
         return nodes
+
+    # -- agent harness (Phase 119) ---------------------------------------------------
+    #
+    # app/harness/ is the only caller. Rows come back DECODED: JSON columns
+    # are parsed and renamed without their _json suffix (tool_calls, usage,
+    # meta, files_changed, gated_classes, mcp_servers) and the 0/1 flags are
+    # bools, so no caller parses JSON itself and no caller sees two
+    # spellings of one fact. tools_json is the exception on purpose: it is
+    # the frozen tools array of the cached prefix, and decoding and
+    # re-encoding it could change its bytes.
+
+    # Session columns as a caller writes them (create_harness_session,
+    # fork_harness_session): the decoded shape get_harness_session returns,
+    # so a read row can be written back.
+    HARNESS_SESSION_FIELDS = (
+        "id", "title", "created_by", "workspace_kind", "workspace_root",
+        "instance_id", "sandbox", "git_pin", "model_ref", "status", "status_reason",
+        "system_prompt", "tools_json", "system_prompt_hash", "tool_mode",
+        "tool_mode_reason", "context_window", "context_window_source",
+        "max_output_tokens", "temperature", "gated_classes", "mcp_servers",
+        "manifold_ops", "parent_session_id", "forked_from_step",
+        "token_budget", "tokens_used", "tokens_estimated", "spend_limit_usd",
+        "last_prompt_tokens", "last_call_epoch", "last_error",
+        "prefix_epoch", "steps_this_run", "run_seq", "created_at",
+        "updated_at",
+    )
+    HARNESS_SESSION_REQUIRED = (
+        "id", "title", "workspace_kind", "sandbox", "model_ref", "status",
+        "system_prompt", "tools_json", "system_prompt_hash", "tool_mode",
+        "max_output_tokens", "gated_classes", "mcp_servers",
+    )
+    # What update_harness_session may change. Left out on purpose: the
+    # identity and the workspace (fixed at creation), the tool lists (frozen
+    # into tools_json), and status / status_reason / run_seq, which only the
+    # compare-and-set methods below write, so no caller can step around them.
+    HARNESS_SESSION_UPDATABLE = (
+        "title", "system_prompt", "tools_json", "system_prompt_hash",
+        "tool_mode", "tool_mode_reason", "context_window",
+        "context_window_source", "max_output_tokens", "temperature",
+        "token_budget", "tokens_used", "tokens_estimated", "spend_limit_usd",
+        "last_prompt_tokens", "last_call_epoch", "last_error",
+        "prefix_epoch", "steps_this_run",
+    )
+    HARNESS_CHECKPOINT_FIELDS = (
+        "id", "session_id", "step_index", "git_ref", "base_commit",
+        "commit_sha", "files_changed", "kind", "created_at",
+    )
+
+    # One INSERT allocates the step index inside the statement itself, so
+    # two writers (threads, or a run and a route) can never be handed the
+    # same number; the unique index on (session_id, step_index) backs it
+    # up. Used for every turn row, including compaction copies.
+    _INSERT_HARNESS_TURN = """
+        INSERT INTO harness_turns
+            (session_id, step_index, role, content, reasoning_content,
+             tool_calls_json, tool_call_id, tool_name, usage_json,
+             latency_ms, cached_tokens, meta_json, created_at)
+        VALUES (?,
+                (SELECT COALESCE(MAX(step_index), -1) + 1
+                   FROM harness_turns WHERE session_id = ?),
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        RETURNING *"""
+
+    @staticmethod
+    def _harness_marks(values: tuple) -> str:
+        return ", ".join("?" for _ in values)
+
+    @staticmethod
+    def _check_harness_statuses(statuses, what: str) -> tuple[str, ...]:
+        statuses = tuple(statuses)
+        if not statuses:
+            raise ValueError(f"{what} must name at least one status")
+        unknown = set(statuses) - set(HARNESS_SESSION_STATUSES)
+        if unknown:
+            raise ValueError(f"unknown harness status(es) in {what}: "
+                             f"{sorted(unknown)}")
+        return statuses
+
+    @classmethod
+    def _harness_session_insert(cls, row: dict) -> tuple[str, tuple]:
+        """The INSERT for one session row given in the decoded shape."""
+        unknown = set(row) - set(cls.HARNESS_SESSION_FIELDS)
+        if unknown:
+            raise ValueError(f"unknown harness session field(s): {sorted(unknown)}")
+        missing = [f for f in cls.HARNESS_SESSION_REQUIRED if row.get(f) is None]
+        if missing:
+            raise ValueError(f"harness session is missing: {missing}")
+        if row["status"] not in HARNESS_SESSION_STATUSES:
+            raise ValueError(f"unknown harness status {row['status']!r}")
+        values = dict(row)
+        values["gated_classes_json"] = json.dumps(list(values.pop("gated_classes")))
+        values["mcp_servers_json"] = json.dumps(list(values.pop("mcp_servers")))
+        if "git_pin" in values:
+            pin = values.pop("git_pin")
+            values["git_pin_json"] = json.dumps(pin) if pin is not None else None
+        for flag in ("manifold_ops", "tokens_estimated"):
+            if flag in values:
+                values[flag] = 1 if values[flag] else 0
+        now = utcnow()
+        for stamp in ("created_at", "updated_at"):
+            if not values.get(stamp):
+                values[stamp] = now
+        columns = tuple(values)
+        sql = (f"INSERT INTO harness_sessions ({', '.join(columns)}) "
+               f"VALUES ({cls._harness_marks(columns)})")
+        return sql, tuple(values[c] for c in columns)
+
+    @staticmethod
+    def _harness_session_row(row) -> dict:
+        out = dict(row)
+        out["gated_classes"] = json.loads(out.pop("gated_classes_json"))
+        out["mcp_servers"] = json.loads(out.pop("mcp_servers_json"))
+        pin = out.pop("git_pin_json", None)
+        out["git_pin"] = json.loads(pin) if pin else None
+        out["manifold_ops"] = bool(out["manifold_ops"])
+        out["tokens_estimated"] = bool(out["tokens_estimated"])
+        return out
+
+    @staticmethod
+    def _harness_turn_row(row) -> dict:
+        out = dict(row)
+        calls = out.pop("tool_calls_json")
+        out["tool_calls"] = json.loads(calls) if calls else None
+        usage = out.pop("usage_json")
+        out["usage"] = json.loads(usage) if usage is not None else None
+        meta = out.pop("meta_json")
+        out["meta"] = json.loads(meta) if meta else {}
+        return out
+
+    @staticmethod
+    def _harness_checkpoint_row(row) -> dict:
+        out = dict(row)
+        files = out.pop("files_changed_json")
+        out["files_changed"] = json.loads(files) if files is not None else None
+        return out
+
+    @staticmethod
+    def _harness_event_row(row) -> dict:
+        out = dict(row)
+        out["data"] = json.loads(out["data"])
+        return out
+
+    # sessions ------------------------------------------------------------------
+
+    def create_harness_session(self, row: dict) -> None:
+        sql, params = self._harness_session_insert(row)
+        self._execute(sql, params)
+
+    def get_harness_session(self, session_id: str) -> dict | None:
+        row = self._execute(
+            "SELECT * FROM harness_sessions WHERE id = ?", (session_id,)
+        ).fetchone()
+        return self._harness_session_row(row) if row else None
+
+    def list_harness_sessions(self, limit: int | None = 100, *,
+                              statuses: tuple[str, ...] | None = None
+                              ) -> list[dict]:
+        """Newest first. `limit=None` returns every row (restart recovery
+        must see all of them); `statuses` filters on status."""
+        sql = "SELECT * FROM harness_sessions"
+        params: list[Any] = []
+        if statuses is not None:
+            statuses = self._check_harness_statuses(statuses, "statuses")
+            sql += f" WHERE status IN ({self._harness_marks(statuses)})"
+            params.extend(statuses)
+        # created_at has one-second resolution; rowid breaks the tie in
+        # insertion order so the list is stable.
+        sql += " ORDER BY created_at DESC, rowid DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        rows = self._execute(sql, tuple(params)).fetchall()
+        return [self._harness_session_row(r) for r in rows]
+
+    def update_harness_session(self, session_id: str, **fields: Any) -> None:
+        unknown = set(fields) - set(self.HARNESS_SESSION_UPDATABLE)
+        if unknown:
+            raise ValueError(f"not updatable harness session field(s): "
+                             f"{sorted(unknown)}")
+        values = dict(fields)
+        if "tokens_estimated" in values:
+            values["tokens_estimated"] = 1 if values["tokens_estimated"] else 0
+        values["updated_at"] = utcnow()
+        cols = ", ".join(f"{k} = ?" for k in values)
+        self._execute(
+            f"UPDATE harness_sessions SET {cols} WHERE id = ?",
+            (*values.values(), session_id),
+        )
+
+    def set_harness_status(self, session_id: str, status: str,
+                           reason: str | None = None, *,
+                           only_if: tuple[str, ...] | None = None,
+                           run_seq: int | None = None) -> bool:
+        """Set status and status_reason. With `only_if` it is a
+        compare-and-set on the current status, and with `run_seq` also on
+        the run that is writing: False means the row had moved on (or does
+        not exist) and nothing was written."""
+        if status not in HARNESS_SESSION_STATUSES:
+            raise ValueError(f"unknown harness status {status!r}")
+        sql = ("UPDATE harness_sessions SET status = ?, status_reason = ?, "
+               "updated_at = ? WHERE id = ?")
+        params: list[Any] = [status, reason, utcnow(), session_id]
+        if only_if is not None:
+            only_if = self._check_harness_statuses(only_if, "only_if")
+            sql += f" AND status IN ({self._harness_marks(only_if)})"
+            params.extend(only_if)
+        if run_seq is not None:
+            sql += " AND run_seq = ?"
+            params.append(run_seq)
+        return self._execute(sql, tuple(params)).rowcount > 0
+
+    def start_harness_run(self, session_id: str,
+                          from_statuses: tuple[str, ...]) -> int | None:
+        """Claim the session for a new run: status -> running, run_seq + 1,
+        steps_this_run -> 0, status_reason cleared, in ONE compare-and-set.
+        Returns the new run_seq, or None when the session was not in one of
+        `from_statuses` (another run holds it, or it is gone)."""
+        from_statuses = self._check_harness_statuses(from_statuses,
+                                                     "from_statuses")
+        if {"running", "waiting_approval"} & set(from_statuses):
+            # A run may only start from rest; allowing these would let two
+            # run loops own one session.
+            raise ValueError("a run cannot start from running or waiting_approval")
+        rows = self._execute(
+            f"""UPDATE harness_sessions
+                   SET status = 'running', status_reason = NULL,
+                       run_seq = run_seq + 1, steps_this_run = 0,
+                       updated_at = ?
+                 WHERE id = ? AND status IN ({self._harness_marks(from_statuses)})
+             RETURNING run_seq""",
+            (utcnow(), session_id, *from_statuses),
+        ).fetchall()
+        return rows[0]["run_seq"] if rows else None
+
+    def fail_harness_run_if_current(self, session_id: str, run_seq: int,
+                                    reason: str) -> bool:
+        """The run loop's last-resort write (its `finally`): mark the
+        session failed, but only if THIS run still owns it and left it
+        running or waiting. A run that already wrote its own terminal
+        status, or that a newer run has replaced, is left alone."""
+        cur = self._execute(
+            """UPDATE harness_sessions
+                  SET status = 'failed', status_reason = ?, last_error = ?,
+                      updated_at = ?
+                WHERE id = ? AND run_seq = ?
+                  AND status IN ('running', 'waiting_approval')""",
+            (reason, reason, utcnow(), session_id, run_seq),
+        )
+        return cur.rowcount > 0
+
+    # turns ---------------------------------------------------------------------
+
+    def add_harness_turn(self, session_id: str, role: str, *,
+                         content: str | None = None,
+                         reasoning_content: str | None = None,
+                         tool_calls: list[dict] | None = None,
+                         tool_call_id: str | None = None,
+                         tool_name: str | None = None,
+                         usage: dict | None = None,
+                         latency_ms: int | None = None,
+                         cached_tokens: int | None = None,
+                         meta: dict | None = None) -> dict:
+        """Append one turn and return it decoded, with its step_index.
+        An empty tool_calls list is stored as NULL (one spelling of "no
+        calls"); usage None means the server reported none."""
+        if role not in HARNESS_TURN_ROLES:
+            raise ValueError(f"unknown harness turn role {role!r}")
+        rows = self._execute(
+            self._INSERT_HARNESS_TURN,
+            (session_id, session_id, role, content, reasoning_content,
+             json.dumps(tool_calls) if tool_calls else None,
+             tool_call_id, tool_name,
+             json.dumps(usage) if usage is not None else None,
+             latency_ms, cached_tokens,
+             json.dumps(meta) if meta else None, utcnow()),
+        ).fetchall()
+        return self._harness_turn_row(rows[0])
+
+    def list_harness_turns(self, session_id: str, *,
+                           after_step: int | None = None,
+                           through_step: int | None = None) -> list[dict]:
+        sql = "SELECT * FROM harness_turns WHERE session_id = ?"
+        params: list[Any] = [session_id]
+        if after_step is not None:
+            sql += " AND step_index > ?"
+            params.append(after_step)
+        if through_step is not None:
+            sql += " AND step_index <= ?"
+            params.append(through_step)
+        sql += " ORDER BY step_index"
+        rows = self._execute(sql, tuple(params)).fetchall()
+        return [self._harness_turn_row(r) for r in rows]
+
+    def update_harness_turn_meta(self, turn_id: int, meta: dict) -> None:
+        """Merge `meta` into a turn's meta. The read and the write happen
+        under one hold of the lock, so two merges cannot lose each other's
+        keys. Raises LookupError for an unknown turn."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT meta_json FROM harness_turns WHERE id = ?", (turn_id,)
+            ).fetchone()
+            if row is None:
+                raise LookupError(f"harness turn {turn_id} not found")
+            merged = json.loads(row["meta_json"]) if row["meta_json"] else {}
+            merged.update(meta)
+            self._conn.execute(
+                "UPDATE harness_turns SET meta_json = ? WHERE id = ?",
+                (json.dumps(merged), turn_id),
+            )
+            self._conn.commit()
+
+    def add_harness_compaction(self, session_id: str, content: str,
+                               meta: dict, copy_turn_ids: list[int], *,
+                               overrides: dict[int, dict] | None = None
+                               ) -> dict:
+        """Write a compaction in ONE transaction, or nothing at all:
+
+        1. a `compaction` turn holding the summary (`content`, `meta`);
+        2. a copy of each turn in `copy_turn_ids` after it, in their
+           original step order, with meta.copied_from_step = the source's
+           step_index (everything else copied as is);
+        3. prefix_epoch + 1 on the session, with last_prompt_tokens and
+           last_call_epoch cleared: the last reported prompt size described
+           the context before this compaction, not after it.
+
+        A crash part way would otherwise leave a summary with half its kept
+        tail, and the model would silently lose the newest turns.
+
+        `overrides` maps a copied turn's id to {"content": ..., "meta":
+        {...}}: the content the copy carries instead (a kept tool result
+        re-rendered in its spilled form) and meta keys merged over the
+        source's. Returns the compaction turn, decoded.
+        """
+        ids = list(copy_turn_ids)
+        if len(set(ids)) != len(ids):
+            raise ValueError("copy_turn_ids names a turn more than once")
+        overrides = overrides or {}
+        stray = set(overrides) - set(ids)
+        if stray:
+            raise ValueError(f"overrides for turns not being copied: {sorted(stray)}")
+        for turn_id, override in overrides.items():
+            extra = set(override) - {"content", "meta"}
+            if extra:
+                raise ValueError(f"override for turn {turn_id} may set only "
+                                 f"content and meta, not {sorted(extra)}")
+        now = utcnow()
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                compaction = self._conn.execute(
+                    self._INSERT_HARNESS_TURN,
+                    (session_id, session_id, "compaction", content, None,
+                     None, None, None, None, None, None,
+                     json.dumps(meta) if meta else None, now),
+                ).fetchall()[0]
+                sources = []
+                for turn_id in ids:
+                    source = self._conn.execute(
+                        "SELECT * FROM harness_turns WHERE id = ? AND session_id = ?",
+                        (turn_id, session_id),
+                    ).fetchone()
+                    if source is None:
+                        raise ValueError(f"turn {turn_id} is not a turn of "
+                                         f"session {session_id}")
+                    sources.append(source)
+                for source in sorted(sources, key=lambda r: r["step_index"]):
+                    override = overrides.get(source["id"], {})
+                    copy_meta = (json.loads(source["meta_json"])
+                                 if source["meta_json"] else {})
+                    copy_meta.update(override.get("meta") or {})
+                    copy_meta["copied_from_step"] = source["step_index"]
+                    copy_content = (override["content"] if "content" in override
+                                    else source["content"])
+                    self._conn.execute(
+                        self._INSERT_HARNESS_TURN,
+                        (session_id, session_id, source["role"], copy_content,
+                         source["reasoning_content"], source["tool_calls_json"],
+                         source["tool_call_id"], source["tool_name"],
+                         source["usage_json"], source["latency_ms"],
+                         source["cached_tokens"], json.dumps(copy_meta), now),
+                    ).fetchall()
+                bumped = self._conn.execute(
+                    """UPDATE harness_sessions
+                          SET prefix_epoch = prefix_epoch + 1,
+                              last_prompt_tokens = NULL,
+                              last_call_epoch = NULL, updated_at = ?
+                        WHERE id = ?""",
+                    (now, session_id),
+                ).rowcount
+                if bumped != 1:
+                    raise LookupError(f"harness session {session_id} not found")
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return self._harness_turn_row(compaction)
+
+    # checkpoints ---------------------------------------------------------------
+
+    def add_harness_checkpoint(self, row: dict) -> None:
+        unknown = set(row) - set(self.HARNESS_CHECKPOINT_FIELDS)
+        if unknown:
+            raise ValueError(f"unknown harness checkpoint field(s): {sorted(unknown)}")
+        missing = [f for f in ("id", "session_id", "step_index", "git_ref",
+                               "commit_sha", "kind") if row.get(f) is None]
+        if missing:
+            raise ValueError(f"harness checkpoint is missing: {missing}")
+        if row["kind"] not in HARNESS_CHECKPOINT_KINDS:
+            raise ValueError(f"unknown checkpoint kind {row['kind']!r}")
+        files = row.get("files_changed")
+        self._execute(
+            """INSERT INTO harness_checkpoints
+                   (id, session_id, step_index, git_ref, base_commit,
+                    commit_sha, files_changed_json, kind, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (row["id"], row["session_id"], row["step_index"], row["git_ref"],
+             row.get("base_commit"), row["commit_sha"],
+             json.dumps(files) if files is not None else None,
+             row["kind"], row.get("created_at") or utcnow()),
+        )
+
+    def list_harness_checkpoints(self, session_id: str) -> list[dict]:
+        rows = self._execute(
+            """SELECT * FROM harness_checkpoints WHERE session_id = ?
+               ORDER BY step_index, created_at, rowid""",
+            (session_id,),
+        ).fetchall()
+        return [self._harness_checkpoint_row(r) for r in rows]
+
+    def get_harness_checkpoint(self, checkpoint_id: str) -> dict | None:
+        row = self._execute(
+            "SELECT * FROM harness_checkpoints WHERE id = ?", (checkpoint_id,)
+        ).fetchone()
+        return self._harness_checkpoint_row(row) if row else None
+
+    # events --------------------------------------------------------------------
+
+    def add_harness_event(self, session_id: str, kind: str, data: dict) -> int:
+        rows = self._execute(
+            """INSERT INTO harness_events (session_id, at, kind, data)
+               VALUES (?, ?, ?, ?) RETURNING id""",
+            (session_id, utcnow(), kind, json.dumps(data)),
+        ).fetchall()
+        return rows[0]["id"]
+
+    def harness_events_after(self, session_id: str, after_id: int = 0,
+                             limit: int = 500) -> list[dict]:
+        rows = self._execute(
+            """SELECT * FROM harness_events WHERE session_id = ? AND id > ?
+               ORDER BY id LIMIT ?""",
+            (session_id, after_id, limit),
+        ).fetchall()
+        return [self._harness_event_row(r) for r in rows]
+
+    def harness_events_by_kind(self, session_id: str,
+                               kinds: tuple[str, ...]) -> list[dict]:
+        """Every event of these kinds for the session, oldest first (no
+        limit: restart repair must see the whole tool_started record)."""
+        kinds = tuple(kinds)
+        if not kinds:
+            return []
+        rows = self._execute(
+            f"""SELECT * FROM harness_events
+                 WHERE session_id = ? AND kind IN ({self._harness_marks(kinds)})
+                 ORDER BY id""",
+            (session_id, *kinds),
+        ).fetchall()
+        return [self._harness_event_row(r) for r in rows]
+
+    def prune_harness_deltas(self, session_id: str, through_id: int) -> int:
+        """Delete the session's streamed-text rows up to `through_id`. Only
+        HARNESS_DELTA_KINDS rows are ever deleted; every other event is
+        permanent history."""
+        cur = self._execute(
+            f"""DELETE FROM harness_events
+                 WHERE session_id = ? AND id <= ?
+                   AND kind IN ({self._harness_marks(HARNESS_DELTA_KINDS)})""",
+            (session_id, through_id, *HARNESS_DELTA_KINDS),
+        )
+        return cur.rowcount
+
+    # inbox ---------------------------------------------------------------------
+
+    def add_harness_inbox(self, session_id: str, content: str, *,
+                          kind: str = "user",
+                          created_by: str | None = None) -> int:
+        if kind not in HARNESS_INBOX_KINDS:
+            raise ValueError(f"unknown harness inbox kind {kind!r}")
+        rows = self._execute(
+            """INSERT INTO harness_inbox
+                   (session_id, content, kind, created_by, created_at)
+               VALUES (?, ?, ?, ?, ?) RETURNING id""",
+            (session_id, content, kind, created_by, utcnow()),
+        ).fetchall()
+        return rows[0]["id"]
+
+    def take_harness_inbox(self, session_id: str) -> list[dict]:
+        """Mark every unconsumed message consumed and return those rows,
+        oldest first. One UPDATE, so a message is taken exactly once even
+        when two callers race: each row goes to whichever statement
+        reaches it first."""
+        rows = self._execute(
+            """UPDATE harness_inbox SET consumed_at = ?
+                WHERE session_id = ? AND consumed_at IS NULL
+            RETURNING *""",
+            (utcnow(), session_id),
+        ).fetchall()
+        # RETURNING order is not defined by SQLite: sort into arrival order.
+        return sorted((dict(r) for r in rows), key=lambda r: r["id"])
+
+    def pending_harness_inbox(self, session_id: str) -> int:
+        row = self._execute(
+            """SELECT COUNT(*) AS n FROM harness_inbox
+                WHERE session_id = ? AND consumed_at IS NULL""",
+            (session_id,),
+        ).fetchone()
+        return row["n"]
+
+    # fork and approvals ----------------------------------------------------------
+
+    def fork_harness_session(self, src_id: str, new_row: dict,
+                             through_step: int) -> None:
+        """Create `new_row` as a fork of `src_id` in ONE transaction: the
+        new session, a copy of every turn with step_index <= through_step
+        (step_index, meta, usage, timestamps and all kept), and a copy of
+        each checkpoint row at or before that step (new ids, the same git
+        ref and commit), so the fork can roll back to them. Choosing a
+        coherent through_step is the caller's job (HarnessStore.fork)."""
+        sql, params = self._harness_session_insert(new_row)
+        new_id = new_row["id"]
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                if self._conn.execute(
+                        "SELECT 1 FROM harness_sessions WHERE id = ?",
+                        (src_id,)).fetchone() is None:
+                    raise LookupError(f"harness session {src_id} not found")
+                self._conn.execute(sql, params)
+                self._conn.execute(
+                    """INSERT INTO harness_turns
+                           (session_id, step_index, role, content,
+                            reasoning_content, tool_calls_json, tool_call_id,
+                            tool_name, usage_json, latency_ms, cached_tokens,
+                            meta_json, created_at)
+                       SELECT ?, step_index, role, content,
+                              reasoning_content, tool_calls_json, tool_call_id,
+                              tool_name, usage_json, latency_ms, cached_tokens,
+                              meta_json, created_at
+                         FROM harness_turns
+                        WHERE session_id = ? AND step_index <= ?
+                        ORDER BY step_index""",
+                    (new_id, src_id, through_step),
+                )
+                checkpoints = self._conn.execute(
+                    """SELECT * FROM harness_checkpoints
+                        WHERE session_id = ? AND step_index <= ?
+                        ORDER BY step_index, created_at, rowid""",
+                    (src_id, through_step),
+                ).fetchall()
+                for ckpt in checkpoints:
+                    self._conn.execute(
+                        """INSERT INTO harness_checkpoints
+                               (id, session_id, step_index, git_ref,
+                                base_commit, commit_sha, files_changed_json,
+                                kind, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (f"ckpt_{uuid.uuid4().hex[:12]}", new_id,
+                         ckpt["step_index"], ckpt["git_ref"],
+                         ckpt["base_commit"], ckpt["commit_sha"],
+                         ckpt["files_changed_json"], ckpt["kind"],
+                         ckpt["created_at"]),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def expire_harness_approvals(self, session_id: str) -> int:
+        """Expire the session's pending approval cards (they belong to a
+        run that can no longer act on a decision). Returns how many."""
+        cur = self._execute(
+            """UPDATE approvals SET status = 'expired', decided_at = ?
+                WHERE run_id = ? AND status = 'pending'""",
+            (utcnow(), f"harness:{session_id}"),
+        )
+        return cur.rowcount

@@ -17,7 +17,7 @@ dependencies = [
     "boto3>=1.35",
     "pyyaml>=6.0",
     "python-dotenv>=1.0",
-    "mcp>=1.2",
+    "mcp>=1.25",
     "python-multipart>=0.0.32",
 ]
 
