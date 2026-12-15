@@ -801,6 +801,76 @@ CREATE TABLE IF NOT EXISTS harness_tier_policies (
     pending_reason               TEXT,
     updated_at                   TEXT NOT NULL
 );
+
+-- Phase 123: append-only, immutable Agent Run Capsules. Inserted once when
+-- sealed; no update or delete API. Protected by SHA-256 verified on read.
+CREATE TABLE IF NOT EXISTS agent_capsules (
+    id                   TEXT PRIMARY KEY,
+    schema_version       INTEGER NOT NULL DEFAULT 1,
+    created_at           TEXT NOT NULL,
+    created_by           TEXT,
+    session_id           TEXT NOT NULL,
+    parent_capsule_id    TEXT,
+    eval_id              TEXT,
+    candidate_label      TEXT,
+    workspace_kind       TEXT NOT NULL DEFAULT 'none',
+    workspace_git_commit TEXT,
+    goal_prompt          TEXT NOT NULL,
+    model_ref            TEXT NOT NULL,
+    resolved_model       TEXT,
+    hf_commit_sha        TEXT,
+    serving_recipe_json  TEXT NOT NULL,
+    trajectory_json      TEXT NOT NULL,
+    final_git_patch      TEXT,
+    verification_command TEXT,
+    verification_passed  INTEGER,       -- 1=true, 0=false, NULL=not run
+    metrics_json         TEXT NOT NULL,
+    capsule_sha256       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_capsules_session
+    ON agent_capsules(session_id);
+CREATE INDEX IF NOT EXISTS idx_agent_capsules_eval
+    ON agent_capsules(eval_id);
+
+-- Phase 123: automated multi-model shootout / replay evaluations.
+CREATE TABLE IF NOT EXISTS harness_evals (
+    id                 TEXT PRIMARY KEY,
+    name               TEXT NOT NULL,
+    created_at         TEXT NOT NULL,
+    created_by         TEXT,
+    status             TEXT NOT NULL,   -- running|completed|failed|cancelled
+    workspace_root     TEXT NOT NULL,
+    max_steps_per_task INTEGER NOT NULL DEFAULT 12,
+    budget_usd_cap     REAL,
+    tasks_json         TEXT NOT NULL,
+    candidates_json    TEXT NOT NULL,
+    error              TEXT,
+    finished_at        TEXT
+);
+
+CREATE TABLE IF NOT EXISTS harness_eval_runs (
+    id                  TEXT PRIMARY KEY,
+    eval_id             TEXT NOT NULL,
+    task_index          INTEGER NOT NULL,
+    task_id             TEXT NOT NULL,
+    candidate_label     TEXT NOT NULL,
+    model_ref           TEXT NOT NULL,
+    lora_name           TEXT,
+    session_id          TEXT,
+    capsule_id          TEXT,
+    status              TEXT NOT NULL,  -- pending|running|completed|failed|cancelled|skipped_budget
+    verification_passed INTEGER,        -- 1=true, 0=false, NULL=not run
+    turns               INTEGER,
+    tool_calls_total    INTEGER,
+    tool_calls_valid    INTEGER,
+    wall_seconds        REAL,
+    estimated_cost_usd  REAL,
+    error               TEXT,
+    started_at          TEXT,
+    finished_at         TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_harness_eval_runs_eval
+    ON harness_eval_runs(eval_id, task_index);
 """
 
 # Phase 119: the agent harness's fixed vocabularies. One place, so the db
@@ -4517,3 +4587,233 @@ class Database:
             (session_id,),
         )
         return cur.rowcount > 0
+
+    # -- Phase 123: append-only Agent Run Capsules & shootout evals -------------
+
+    @staticmethod
+    def _agent_capsule_row(row: sqlite3.Row | None) -> dict | None:
+        if row is None:
+            return None
+        d = dict(row)
+        vp = d.get("verification_passed")
+        d["verification_passed"] = None if vp is None else bool(vp)
+        d["serving_recipe"] = json.loads(d.pop("serving_recipe_json") or "{}")
+        d["trajectory"] = json.loads(d.pop("trajectory_json") or "[]")
+        d["metrics"] = json.loads(d.pop("metrics_json") or "{}")
+        return d
+
+    def insert_agent_capsule(self, row: dict) -> dict:
+        """Append-only insert of a sealed Agent Run Capsule (never updated)."""
+        vp = row.get("verification_passed")
+        vp_sql = None if vp is None else (1 if vp else 0)
+        self._execute(
+            """INSERT INTO agent_capsules (
+                   id, schema_version, created_at, created_by, session_id,
+                   parent_capsule_id, eval_id, candidate_label, workspace_kind,
+                   workspace_git_commit, goal_prompt, model_ref, resolved_model,
+                   hf_commit_sha, serving_recipe_json, trajectory_json,
+                   final_git_patch, verification_command, verification_passed,
+                   metrics_json, capsule_sha256
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                row["id"],
+                int(row.get("schema_version", 1)),
+                row["created_at"],
+                row.get("created_by"),
+                row["session_id"],
+                row.get("parent_capsule_id"),
+                row.get("eval_id"),
+                row.get("candidate_label"),
+                row.get("workspace_kind", "none"),
+                row.get("workspace_git_commit"),
+                row["goal_prompt"],
+                row["model_ref"],
+                row.get("resolved_model"),
+                row.get("hf_commit_sha"),
+                json.dumps(row.get("serving_recipe") or {}, sort_keys=True, ensure_ascii=False),
+                json.dumps(row.get("trajectory") or [], sort_keys=True, ensure_ascii=False),
+                row.get("final_git_patch"),
+                row.get("verification_command"),
+                vp_sql,
+                json.dumps(row.get("metrics") or {}, sort_keys=True, ensure_ascii=False),
+                row["capsule_sha256"],
+            ),
+        )
+        return self.get_agent_capsule(row["id"])
+
+    def get_agent_capsule(self, capsule_id: str) -> dict | None:
+        row = self._execute(
+            "SELECT * FROM agent_capsules WHERE id = ?",
+            (capsule_id,),
+        ).fetchone()
+        return self._agent_capsule_row(row)
+
+    def list_agent_capsules(
+        self,
+        *,
+        session_id: str | None = None,
+        eval_id: str | None = None,
+        include_local: bool = True,
+        limit: int = 100,
+    ) -> list[dict]:
+        clauses: list[str] = []
+        params: list = []
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if eval_id is not None:
+            clauses.append("eval_id = ?")
+            params.append(eval_id)
+        if not include_local:
+            clauses.append("workspace_kind != 'local'")
+        sql = "SELECT * FROM agent_capsules"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
+        params.append(max(1, min(int(limit), 500)))
+        rows = self._execute(sql, tuple(params)).fetchall()
+        return [self._agent_capsule_row(r) for r in rows]
+
+    @staticmethod
+    def _eval_row(row: sqlite3.Row | None) -> dict | None:
+        if row is None:
+            return None
+        d = dict(row)
+        d["tasks"] = json.loads(d.pop("tasks_json") or "[]")
+        d["candidates"] = json.loads(d.pop("candidates_json") or "[]")
+        return d
+
+    @staticmethod
+    def _eval_run_row(row: sqlite3.Row | None) -> dict | None:
+        if row is None:
+            return None
+        d = dict(row)
+        vp = d.get("verification_passed")
+        d["verification_passed"] = None if vp is None else bool(vp)
+        return d
+
+    def create_harness_eval(self, row: dict) -> dict:
+        self._execute(
+            """INSERT INTO harness_evals (
+                   id, name, created_at, created_by, status, workspace_root,
+                   max_steps_per_task, budget_usd_cap, tasks_json,
+                   candidates_json, error, finished_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                row["id"],
+                row["name"],
+                row.get("created_at") or utcnow(),
+                row.get("created_by"),
+                row.get("status", "running"),
+                row["workspace_root"],
+                int(row.get("max_steps_per_task", 12)),
+                row.get("budget_usd_cap"),
+                json.dumps(row.get("tasks") or [], sort_keys=True, ensure_ascii=False),
+                json.dumps(row.get("candidates") or [], sort_keys=True, ensure_ascii=False),
+                row.get("error"),
+                row.get("finished_at"),
+            ),
+        )
+        return self.get_harness_eval(row["id"])
+
+    def get_harness_eval(self, eval_id: str) -> dict | None:
+        row = self._execute(
+            "SELECT * FROM harness_evals WHERE id = ?",
+            (eval_id,),
+        ).fetchone()
+        return self._eval_row(row)
+
+    def list_harness_evals(self, *, limit: int = 50) -> list[dict]:
+        rows = self._execute(
+            "SELECT * FROM harness_evals ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (max(1, min(int(limit), 200)),),
+        ).fetchall()
+        return [self._eval_row(r) for r in rows]
+
+    def update_harness_eval(self, eval_id: str, **fields) -> dict | None:
+        allowed = {"status", "error", "finished_at"}
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return self.get_harness_eval(eval_id)
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        params = list(updates.values()) + [eval_id]
+        self._execute(
+            f"UPDATE harness_evals SET {cols} WHERE id = ?",
+            tuple(params),
+        )
+        return self.get_harness_eval(eval_id)
+
+    def create_harness_eval_run(self, row: dict) -> dict:
+        vp = row.get("verification_passed")
+        vp_sql = None if vp is None else (1 if vp else 0)
+        self._execute(
+            """INSERT INTO harness_eval_runs (
+                   id, eval_id, task_index, task_id, candidate_label,
+                   model_ref, lora_name, session_id, capsule_id, status,
+                   verification_passed, turns, tool_calls_total,
+                   tool_calls_valid, wall_seconds, estimated_cost_usd,
+                   error, started_at, finished_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                row["id"],
+                row["eval_id"],
+                int(row["task_index"]),
+                row["task_id"],
+                row["candidate_label"],
+                row["model_ref"],
+                row.get("lora_name"),
+                row.get("session_id"),
+                row.get("capsule_id"),
+                row.get("status", "pending"),
+                vp_sql,
+                row.get("turns"),
+                row.get("tool_calls_total"),
+                row.get("tool_calls_valid"),
+                row.get("wall_seconds"),
+                row.get("estimated_cost_usd"),
+                row.get("error"),
+                row.get("started_at"),
+                row.get("finished_at"),
+            ),
+        )
+        return self.get_harness_eval_run(row["id"])
+
+    def get_harness_eval_run(self, run_id: str) -> dict | None:
+        row = self._execute(
+            "SELECT * FROM harness_eval_runs WHERE id = ?",
+            (run_id,),
+        ).fetchone()
+        return self._eval_run_row(row)
+
+    def list_harness_eval_runs(self, eval_id: str) -> list[dict]:
+        rows = self._execute(
+            """SELECT * FROM harness_eval_runs
+                WHERE eval_id = ?
+             ORDER BY task_index ASC, rowid ASC""",
+            (eval_id,),
+        ).fetchall()
+        return [self._eval_run_row(r) for r in rows]
+
+    def update_harness_eval_run(self, run_id: str, **fields) -> dict | None:
+        allowed = {
+            "session_id", "capsule_id", "status", "verification_passed",
+            "turns", "tool_calls_total", "tool_calls_valid", "wall_seconds",
+            "estimated_cost_usd", "error", "started_at", "finished_at",
+        }
+        updates: dict = {}
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            if k == "verification_passed":
+                updates[k] = None if v is None else (1 if v else 0)
+            else:
+                updates[k] = v
+        if not updates:
+            return self.get_harness_eval_run(run_id)
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        params = list(updates.values()) + [run_id]
+        self._execute(
+            f"UPDATE harness_eval_runs SET {cols} WHERE id = ?",
+            tuple(params),
+        )
+        return self.get_harness_eval_run(run_id)

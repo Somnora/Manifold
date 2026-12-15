@@ -69,7 +69,20 @@ PHASE_121_ROUTES = {
     ("PUT", "/harness/sessions/{session_id}/tier-policy"): "operator",
 }
 
-ALL_HARNESS_ROUTES = {**PHASE_119_ROUTES, **PHASE_120_ROUTES, **PHASE_121_ROUTES}
+PHASE_123_ROUTES = {
+    ("POST", "/harness/sessions/{session_id}/seal-capsule"): "operator",
+    ("GET", "/harness/evals"): "viewer",
+    ("POST", "/harness/evals"): "operator",
+    ("GET", "/harness/evals/{eval_id}"): "viewer",
+    ("POST", "/harness/evals/{eval_id}/cancel"): "operator",
+}
+
+ALL_HARNESS_ROUTES = {
+    **PHASE_119_ROUTES,
+    **PHASE_120_ROUTES,
+    **PHASE_121_ROUTES,
+    **PHASE_123_ROUTES,
+}
 
 HARNESS_MCP_TOOLS = {
     "harness_start_session", "harness_list_sessions", "harness_get_session",
@@ -132,6 +145,7 @@ def concrete(path: str) -> str:
     return (
         path.replace("{session_id}", "hs_000000000000")
             .replace("{subagent_id}", "hs_000000000000")
+            .replace("{eval_id}", "ev_000000000000")
     )
 
 

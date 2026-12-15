@@ -1027,6 +1027,10 @@ class HarnessRuntime:
         self._spill_slot = asyncio.Semaphore(1)
         # Phase 120: SwarmOrchestrator attached by create_app (or tests).
         self.swarm: Any | None = None
+        # Phase 123: eval worktree tracking + auto-seal opt-out for eval-owned runs.
+        self._skip_auto_seal: set[str] = set()
+        self._eval_parent_roots: dict[str, str] = {}
+        self._eval_max_steps: dict[str, int] = {}
 
     # ==================================================================================
     # lifecycle
@@ -1590,6 +1594,15 @@ class HarnessRuntime:
             parent_prob = self._local_root_problem(parent)
             if parent_prob is not None:
                 return parent_prob
+            if session.get("sandbox") == "host" and self.hs.local_sandbox == "docker":
+                return ("harness.local_sandbox is now 'docker', but this session runs "
+                        "commands on the host")
+            return None
+        if session["id"] in self._eval_parent_roots and self._is_managed_worktree_path(stored):
+            try:
+                self._validate_local_root(self._eval_parent_roots[session["id"]])
+            except RootRefused as exc:
+                return exc.message
             if session.get("sandbox") == "host" and self.hs.local_sandbox == "docker":
                 return ("harness.local_sandbox is now 'docker', but this session runs "
                         "commands on the host")
@@ -2954,6 +2967,182 @@ class HarnessRuntime:
             "policy": saved,
         }
 
+    # -- Phase 123: Agent Run Capsules & headless eval sessions -------------------
+
+    def _auto_seal_capsule(self, sid: str) -> None:
+        if sid in self._skip_auto_seal:
+            return
+        try:
+            from app.agent_capsules import seal_session_capsule
+            seal_session_capsule(self.db, sid, spend_fn=self._spend_fn)
+        except Exception:
+            logger.debug("auto-seal agent capsule skipped for %s", sid, exc_info=True)
+
+    async def seal_capsule(
+        self,
+        session_id: str,
+        *,
+        principal: str | None,
+        role: str,
+        parent_capsule_id: str | None = None,
+        verification_command: str | None = None,
+        verification_passed: bool | None = None,
+    ) -> dict:
+        from app.agent_capsules import seal_session_capsule
+        from app.harness.worktree import _run_local_git
+
+        session = self._control_session(session_id, principal, role)
+        patch: str | None = None
+        git_commit: str | None = None
+        if session.get("workspace_kind") == "local" and session.get("workspace_root"):
+            wroot = session["workspace_root"]
+            try:
+                rc_h, head_out, _ = await _run_local_git(wroot, ["rev-parse", "HEAD"])
+                if rc_h == 0 and head_out.strip():
+                    git_commit = head_out.strip()
+                rc_d, diff_out, _ = await _run_local_git(wroot, ["diff", "HEAD"])
+                if rc_d == 0 and diff_out:
+                    patch = diff_out
+            except Exception:
+                pass
+        capsule = seal_session_capsule(
+            self.db,
+            session_id,
+            created_by=principal,
+            parent_capsule_id=parent_capsule_id,
+            workspace_git_commit=git_commit,
+            final_git_patch=patch,
+            verification_command=verification_command,
+            verification_passed=verification_passed,
+            spend_fn=self._spend_fn,
+        )
+        self.db.record_audit(
+            principal or "api",
+            "agent_capsule_seal",
+            json.dumps({"capsule_id": capsule["id"], "session": session_id}, sort_keys=True),
+        )
+        return capsule
+
+    async def create_eval_worktree_session(
+        self,
+        *,
+        parent_workspace_root: str,
+        worktree_path: str,
+        title: str,
+        model: str,
+        message: str,
+        max_steps: int,
+        system_prompt_override: str | None = None,
+        principal: str | None,
+        role: str,
+    ) -> dict:
+        """Create & launch a headless evaluation session inside an isolated
+        managed git worktree (Phase 123). Scoped to safe file + git read/edit
+        tools so headless shootouts never hang waiting on host shell approvals."""
+        if self._stopping:
+            raise HarnessError(503, "the backend is shutting down")
+        if role != "admin":
+            raise HarnessError(
+                403,
+                "local workspace shootout evals require the admin role",
+            )
+        try:
+            self._validate_local_root(parent_workspace_root)
+        except RootRefused as exc:
+            raise HarnessError(exc.status, exc.message) from exc
+
+        wt_base = (self.scratch_root.resolve() / "worktrees").resolve()
+        resolved = Path(worktree_path).resolve()
+        if wt_base not in resolved.parents or not resolved.is_dir():
+            raise HarnessError(409, "eval worktree path is outside managed worktrees directory")
+
+        sid = new_session_id()
+        hs = self.hs
+        if hs.local_sandbox == "host":
+            sandbox = "host"
+        else:
+            try:
+                sandbox = choose_local_sandbox(hs.local_sandbox, await self._docker_probe())
+            except RootRefused as exc:
+                raise HarnessError(exc.status, exc.message) from exc
+
+        row_tmp = {
+            "id": sid, "workspace_kind": "local",
+            "workspace_root": str(resolved), "sandbox": sandbox,
+            "instance_id": None,
+        }
+        adapter = self._make_adapter(row_tmp)
+        if isinstance(adapter, LocalWorkspaceAdapter):
+            try:
+                adapter.root_identity()
+            except WorkspaceUnavailable as exc:
+                raise HarnessError(409, str(exc)) from exc
+
+        try:
+            checkpoints_ok, _ = await checkpoint_support(adapter)
+            git_pin = dataclasses.asdict(await adapter.git_pin())
+        except WorkspaceError as exc:
+            raise HarnessError(409, str(exc)) from exc
+
+        eval_tools = frozenset({
+            "read_file", "edit_file", "write_file",
+            "glob_files", "grep_search", "git_status", "git_diff",
+        })
+        registry = ToolRegistry.for_session(
+            workspace_kind="local",
+            manifold_ops=False,
+            mcp_specs=[],
+            checkpoints_available=checkpoints_ok,
+            allowed_tools=eval_tools,
+        )
+        info = await self.resolve_model_info(model, principal=principal, tool_mode="auto")
+        schemas = ce.storable_value(registry.schemas())
+        tools_json = ce.canonical_json(schemas)
+        pinned, skipped = await self._read_pinned(adapter)
+        sys_prompt = prompts.build_system_prompt(
+            workspace=self._prompt_workspace("local", str(resolved), sandbox, checkpoints_ok),
+            tool_mode=info["tool_mode"],
+            tool_names=registry.names(),
+            pinned=pinned,
+            project_brief=None,
+            fallback_tools=schemas if info["tool_mode"] == "fallback" else None,
+            pinned_max_bytes=hs.pinned_max_bytes,
+            pinned_skipped=skipped,
+        )
+        if system_prompt_override:
+            sys_prompt = sys_prompt + "\n\n## Evaluation Instructions\n" + system_prompt_override.strip()
+        sys_prompt = ce.display_text(sys_prompt)
+
+        row = {
+            "id": sid, "title": title[:TITLE_MAX], "created_by": principal,
+            "workspace_kind": "local", "workspace_root": str(resolved),
+            "instance_id": None, "sandbox": sandbox, "git_pin": git_pin,
+            "model_ref": model, "status": "idle",
+            "system_prompt": sys_prompt, "tools_json": tools_json,
+            "system_prompt_hash": system_prompt_hash(sys_prompt, tools_json),
+            "tool_mode": info["tool_mode"], "tool_mode_reason": info["tool_mode_reason"],
+            "context_window": info["context_window"],
+            "context_window_source": info["context_window_source"],
+            "max_output_tokens": hs.max_output_tokens,
+            "temperature": None,
+            "gated_classes": ordered_classes(effective_gated(hs.gated_classes, [])),
+            "mcp_servers": [],
+            "manifold_ops": False,
+            "token_budget": None,
+            "spend_limit_usd": None,
+        }
+        self._skip_auto_seal.add(sid)
+        self._eval_parent_roots[sid] = str(Path(parent_workspace_root).resolve())
+        self._eval_max_steps[sid] = max(1, int(max_steps))
+        self.db.create_harness_session(row)
+        self._adapters[sid] = adapter
+        self._mcp_specs[sid] = {}
+        self._replay_reasoning[sid] = info["attempt_kind"] in REPLAY_REASONING_KINDS
+        self.events.publish(sid, "session_status", {"status": "idle", "reason": None})
+        self.db.add_harness_inbox(sid, message, kind="user", created_by=principal)
+        self._start_run(sid, role=role)
+        return self._view(self._session_or_404(sid))
+
     # ==================================================================================
     # the run loop (DESIGN 11.3 + 20.13)
     # ==================================================================================
@@ -3169,6 +3358,8 @@ class HarnessRuntime:
             allowed_tools=non_mcp if frozen_set else None)
 
     def _max_steps_for(self, session_id: str) -> int:
+        if session_id in self._eval_max_steps:
+            return min(self.hs.max_steps_per_run, int(self._eval_max_steps[session_id]))
         sub = self.db.get_harness_subagent(session_id)
         if sub is not None and sub.get("max_steps"):
             return min(self.hs.max_steps_per_run, int(sub["max_steps"]))
@@ -3521,6 +3712,7 @@ class HarnessRuntime:
         # `completed` (its cancel was lost on the way: _stop_if_asked).
         self._stop_if_asked(run.sid)
         self._set_terminal(run, "completed", None)
+        self._auto_seal_capsule(run.sid)
         return True
 
     def _consume_inbox(self, sid: str) -> None:

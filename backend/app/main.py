@@ -919,6 +919,60 @@ class TierPolicyRequest(RequestModel):
     clear: bool = False
 
 
+class SealCapsuleRequest(RequestModel):
+    """POST /harness/sessions/{session_id}/seal-capsule (Phase 123)."""
+    model_config = ConfigDict(extra="forbid")
+
+    parent_capsule_id: str | None = Field(default=None, max_length=64)
+    verification_command: str | None = Field(default=None, max_length=2000)
+    verification_passed: bool | None = None
+
+
+class EvalTaskSpec(RequestModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: str | None = Field(default=None, max_length=64)
+    goal: str = Field(min_length=1, max_length=16000)
+    verification_command: str | None = Field(default=None, max_length=2000)
+    base_commit: str | None = Field(default=None, max_length=64)
+
+
+class EvalCandidateSpec(RequestModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=64)
+    model_ref: str = Field(min_length=1, max_length=300)
+    lora_name: str | None = Field(default=None, max_length=64)
+    system_prompt_override: str | None = Field(default=None, max_length=8000)
+
+
+class HarnessEvalCreateRequest(RequestModel):
+    """POST /harness/evals (Phase 123): automated multi-model shootout eval."""
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=120)
+    source_capsule_ids: list[str] = Field(default_factory=list, max_length=50)
+    tasks: list[EvalTaskSpec] = Field(default_factory=list, max_length=50)
+    candidates: list[EvalCandidateSpec] = Field(min_length=2, max_length=12)
+    workspace_root: str = Field(min_length=1, max_length=4096)
+    max_steps_per_task: int = Field(default=12, ge=1, le=100)
+    budget_usd_cap: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
+class ExportDatasetRequest(RequestModel):
+    """POST /agent-capsules/export-dataset (Phase 123)."""
+    model_config = ConfigDict(extra="forbid")
+
+    capsule_ids: list[str] = Field(min_length=1, max_length=500)
+    format: Literal["sharegpt_tools", "openai_messages", "dpo_pairs"] = "sharegpt_tools"
+    only_verified_passing: bool = True
+    include_reasoning: bool = True
+    destination: Literal["local", "remote"] = "local"
+    dataset_name: str = Field(min_length=6, max_length=128)
+    instance_id: str | None = Field(default=None, max_length=128)
+    student_base_model: str = Field(default="Qwen/Qwen2.5-7B-Instruct", max_length=200)
+
+
 class LoraRequest(RequestModel):
     """Load or unload a LoRA adapter on a running model server (Phase 116).
     lora_path is a path ON THE INSTANCE, inside /data/outputs/ or
@@ -1523,6 +1577,7 @@ def create_app(
         # this runs first, and a surprise here must not skip the steps
         # below (the dispatcher, the SSH connections, the database).
         try:
+            await app.state.eval_runner.stop()
             await app.state.harness.stop()
             await app.state.harness_mcp.close()
             # A manifold op an interrupted session left running (say, a
@@ -1573,6 +1628,7 @@ def create_app(
     # so the desktop build (DATA_ROOT outside the repo) and tests can point
     # it elsewhere without reaching into config.
     app.state.model_library = localmodels.library_dir(DATA_ROOT)
+    app.state.datasets_root = DATA_ROOT
 
     # Phase 79: tokens resolve to NAMED principals. The .env token is
     # "owner"; additional tokens are minted through /principals and land
@@ -3752,6 +3808,10 @@ def create_app(
     )
     harness.swarm = swarm
     app.state.swarm = swarm
+    # Phase 123: automated multi-model shootout / replay evaluation runner.
+    from .harness.eval_runner import EvalError, EvalRunner
+    eval_runner = EvalRunner(runtime=harness)
+    app.state.eval_runner = eval_runner
     # The idle reaper asks the harness at every verdict whether a session is
     # running on the box (review round 19): a long command or an approval
     # wait touches no activity, and the box was reaped mid-command.
@@ -6053,6 +6113,216 @@ def create_app(
                 role=current_role())
         except HarnessError as exc:
             raise _harness_refusal(exc) from exc
+
+    # -- Phase 123: Agent Run Capsules, Model Shootouts & Distillation Export --
+
+    @app.post("/harness/sessions/{session_id}/seal-capsule", status_code=201)
+    async def seal_harness_capsule_route(
+        session_id: str, req: SealCapsuleRequest | None = None
+    ):
+        """Seal an immutable, SHA-256-verified Agent Run Capsule for a harness session."""
+        body = req or SealCapsuleRequest()
+        try:
+            capsule = await harness.seal_capsule(
+                session_id,
+                principal=current_principal(),
+                role=current_role(),
+                parent_capsule_id=body.parent_capsule_id,
+                verification_command=body.verification_command,
+                verification_passed=body.verification_passed,
+            )
+            return {"capsule": capsule}
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.get("/agent-capsules")
+    async def list_agent_capsules_route(
+        session_id: str | None = None,
+        eval_id: str | None = None,
+        limit: DbInt = 100,
+    ):
+        """List immutable Agent Run Capsules with SHA-256 integrity verified on read."""
+        from . import agent_capsules
+        include_local = current_role() == "admin"
+        rows = db.list_agent_capsules(
+            session_id=session_id,
+            eval_id=eval_id,
+            include_local=include_local,
+            limit=max(1, min(int(limit), 500)),
+        )
+        return {"capsules": [agent_capsules.attach_integrity(r) for r in rows]}
+
+    @app.post("/agent-capsules/export-dataset")
+    async def export_agent_capsules_dataset_route(req: ExportDatasetRequest):
+        """Convert sealed Agent Run Capsules into a secret-redacted training
+        dataset (sharegpt_tools | openai_messages | dpo_pairs) written to
+        DATA_ROOT/datasets/ or uploaded to a mounted persistent filesystem
+        (with `mountpoint -q` enforced), plus a reviewable distillation recipe."""
+        from .harness import distill_export
+
+        role = current_role()
+        capsules: list[dict] = []
+        for cid in req.capsule_ids:
+            cap = db.get_agent_capsule(cid)
+            if cap is None:
+                raise HTTPException(404, f"agent capsule {cid} not found")
+            if cap.get("workspace_kind") == "local" and role != "admin":
+                raise HTTPException(404, f"agent capsule {cid} not found")
+            capsules.append(cap)
+
+        try:
+            dataset_name = distill_export.validate_export_filename(req.dataset_name)
+            extra = tuple(
+                s for s in (settings.api_token, settings.proxy_api_key)
+                if isinstance(s, str) and len(s) >= 8
+            )
+            rows, redactions, stats = distill_export.build_dataset_rows(
+                capsules,
+                fmt=req.format,
+                only_verified_passing=req.only_verified_passing,
+                include_reasoning=req.include_reasoning,
+                extra_secrets=extra,
+            )
+        except distill_export.DistillExportError as exc:
+            raise HTTPException(exc.status, exc.message)
+
+        if req.destination == "local":
+            try:
+                path, size_bytes = distill_export.write_local_dataset(
+                    app.state.datasets_root, dataset_name, rows
+                )
+            except distill_export.DistillExportError as exc:
+                raise HTTPException(exc.status, exc.message)
+            dest_path = str(path)
+        else:
+            if not req.instance_id:
+                raise HTTPException(
+                    422, "instance_id is required when destination is 'remote'"
+                )
+            conn = _connected(req.instance_id)
+            launch = db.find_launch_by_instance(req.instance_id)
+            fs_name = (launch or {}).get("filesystem")
+            if not fs_name:
+                raise HTTPException(
+                    409,
+                    f"instance {req.instance_id} has no persistent filesystem attached",
+                )
+            persistent_root = f"/lambda/nfs/{fs_name}"
+            try:
+                dest_path, size_bytes = await distill_export.upload_remote_dataset(
+                    conn,
+                    persistent_root=persistent_root,
+                    dataset_name=dataset_name,
+                    rows=rows,
+                )
+            except distill_export.DistillExportError as exc:
+                raise HTTPException(exc.status, exc.message)
+            except ConnectionError as exc:
+                raise HTTPException(409, str(exc))
+            except Exception as exc:
+                raise HTTPException(502, f"remote dataset upload failed: {exc}")
+
+        recipe = distill_export.build_distillation_recipe(
+            dataset_name=dataset_name,
+            fmt=req.format,
+            student_base_model=req.student_base_model,
+        )
+        db.record_audit(
+            current_principal(),
+            "agent_capsule_dataset_export",
+            json.dumps({
+                "format": req.format,
+                "destination": req.destination,
+                "dataset_name": dataset_name,
+                "exported_rows": stats["exported_rows"],
+                "redactions": redactions,
+            }, sort_keys=True),
+        )
+        return {
+            "destination": req.destination,
+            "path": dest_path,
+            "bytes": size_bytes,
+            "format": req.format,
+            "redactions": redactions,
+            "stats": stats,
+            "recipe": recipe,
+        }
+
+    @app.get("/agent-capsules/{capsule_id}")
+    async def get_agent_capsule_route(capsule_id: str):
+        """Read one immutable Agent Run Capsule with SHA-256 integrity verified."""
+        from . import agent_capsules
+        cap = db.get_agent_capsule(capsule_id)
+        if cap is None:
+            raise HTTPException(404, f"agent capsule {capsule_id} not found")
+        if cap.get("workspace_kind") == "local" and current_role() != "admin":
+            raise HTTPException(404, f"agent capsule {capsule_id} not found")
+        return {"capsule": agent_capsules.attach_integrity(cap)}
+
+    @app.get("/agent-capsules/{capsule_id}/export")
+    async def export_agent_capsule_route(
+        capsule_id: str,
+        format: Literal["json", "markdown"] = "json",
+    ):
+        """Export one immutable Agent Run Capsule as verified JSON or Markdown."""
+        from . import agent_capsules
+        cap = db.get_agent_capsule(capsule_id)
+        if cap is None:
+            raise HTTPException(404, f"agent capsule {capsule_id} not found")
+        if cap.get("workspace_kind") == "local" and current_role() != "admin":
+            raise HTTPException(404, f"agent capsule {capsule_id} not found")
+        verified = agent_capsules.attach_integrity(cap)
+        if format == "markdown":
+            return PlainTextResponse(
+                agent_capsules.export_capsule_markdown(verified),
+                media_type="text/markdown; charset=utf-8",
+            )
+        return verified
+
+    @app.get("/harness/evals")
+    async def list_harness_evals_route(limit: DbInt = 50):
+        """List model shootout evaluations and their comparative scorecards."""
+        return {
+            "evals": eval_runner.list_evals(
+                role=current_role(), limit=max(1, min(int(limit), 200))
+            )
+        }
+
+    @app.post("/harness/evals", status_code=201)
+    async def create_harness_eval_route(req: HarnessEvalCreateRequest):
+        """Launch an automated multi-model shootout across isolated git worktrees."""
+        try:
+            return await eval_runner.start_eval(
+                name=req.name,
+                workspace_root=req.workspace_root,
+                candidates=[c.model_dump() for c in req.candidates],
+                source_capsule_ids=req.source_capsule_ids,
+                tasks=[t.model_dump() for t in req.tasks],
+                max_steps_per_task=req.max_steps_per_task,
+                budget_usd_cap=req.budget_usd_cap,
+                principal=current_principal(),
+                role=current_role(),
+            )
+        except EvalError as exc:
+            raise HTTPException(exc.status, exc.message)
+
+    @app.get("/harness/evals/{eval_id}")
+    async def get_harness_eval_route(eval_id: str):
+        """Read one model shootout evaluation with runs and truthful scorecard."""
+        try:
+            return eval_runner.get_eval(eval_id, role=current_role())
+        except EvalError as exc:
+            raise HTTPException(exc.status, exc.message)
+
+    @app.post("/harness/evals/{eval_id}/cancel")
+    async def cancel_harness_eval_route(eval_id: str):
+        """Cancel an in-flight model shootout evaluation cleanly."""
+        try:
+            return await eval_runner.cancel_eval(
+                eval_id, principal=current_principal(), role=current_role()
+            )
+        except EvalError as exc:
+            raise HTTPException(exc.status, exc.message)
 
     # -- Phase 120: multi-agent & multi-LoRA swarm orchestration ------------------
 

@@ -16364,3 +16364,48 @@ injection in `WS /local/terminal` and Gateway/Harness checks in `manifold-doctor
      local workstation engines (`mlx`, `llamacpp`, `ollama`), and active harness
      sessions without failing minimal/older probes or requiring a live GPU to
      pass doctor.
+
+
+## 2026-12-15 - Phase 123: Agent Run Capsules, Model Shootouts & Distillation Export
+
+Connects Manifold's immutable capsule provenance and distillation pipeline
+directly to the Agent Harness.
+
+**Key architectural choices:**
+
+1. **Append-only `agent_capsules` table with SHA-256 verification on every read/export.**
+   - *Alternatives:* storing mutable capsule JSON on the `harness_sessions` row,
+     or trusting stored rows without re-hashing.
+   - *Why:* mirrors `run_capsules.py`'s immutability contract — inserted once
+     on seal (auto-sealed on session completion or explicitly via
+     `POST /harness/sessions/{id}/seal-capsule`), never updated or cleared by
+     operational history cleanup. Every read/export recomputes SHA-256 over
+     canonical JSON of all immutable fields (`integrity_ok: false` if tampered).
+     Unknown metrics and unexecuted verification stay strictly `null` (never
+     fabricated as `0` or `false`). Local-workspace capsules enforce admin-only
+     visibility (DESIGN 20.6).
+
+2. **Shootout evals run every `(task x candidate)` in a fresh detached git worktree.**
+   - *Alternatives:* running candidates sequentially in the parent checkout
+     with `git reset --hard`.
+   - *Why:* detached worktrees under `<scratch_root>/worktrees/<run_id>` (via
+     Phase 120's `worktree.py` extended with `base_commit`) keep the user's
+     parent working tree untouched, isolate each candidate cleanly, disable
+     untrusted repo hooks (`core.hooksPath=/dev/null`), capture exact patches
+     via `worktree_diff()`, execute `verification_command` with scrubbed env,
+     seal a linked child `agent_capsule`, and always clean up in `finally`.
+     Headless eval sessions are scoped to file/git tools so they never deadlock
+     on host shell approval gates, while local shootout submission requires the
+     `admin` role. `cost_per_solved_task` is strictly `null` when 0 tasks pass.
+
+3. **Unconditional secret redaction + `mountpoint -q` guard on distillation export.**
+   - *Why:* real coding trajectories can contain pasted Bearer tokens, API keys,
+     or `.env` values. `distill_export.py` scrubs regex secret patterns AND
+     live `.env` secret literals BEFORE writing a single byte to `.jsonl`,
+     returning the exact `redactions` count. Remote GPU uploads enforce
+     `mountpoint -q <persistent_root>` so datasets never land silently on
+     ephemeral root disk. `dpo_pairs` pairs verified-passing (`chosen`) against
+     failing (`rejected`) capsules for the same task. The returned
+     `axolotl-finetune -> lora-merge -> gguf-quantize / vllm-serve` recipe is
+     strictly advisory (`auto_enqueued: false`), preserving `distill.py`'s
+     human-in-the-loop safety rule.
