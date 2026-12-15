@@ -72,11 +72,21 @@ def which_with_fallback(name: str) -> str | None:
 @dataclass
 class BrainInfo:
     ref: str                 # "instance:i-...", "local:ollama/llama3", "api:claude"
-    kind: str                # instance | local | api
+    kind: str                # instance | local | api | cli
     label: str               # human name for the picker
     model: str               # model id sent in requests
     detail: str = ""         # where it lives / status note
     ready: bool = True
+    # Enriched truthful metadata (Phase 121): every unknown field stays None.
+    context_length: int | None = None
+    supports_tools: bool | None = None
+    supports_reasoning: bool | None = None
+    supports_vision: bool | None = None
+    quantization: str | None = None
+    engine: str | None = None
+    location: str | None = None          # cloud_gpu | local_machine | frontier_api
+    hourly_cost_usd: float | None = None
+    observed_tok_per_sec: float | None = None
 
 
 class ExternalBrainClient:
@@ -85,6 +95,9 @@ class ExternalBrainClient:
     Presents the same chat_stream/chat_completion surface as ModelClient,
     so the agent loop and chat-tools executor are brain-agnostic. `port` is
     accepted and ignored (instance clients need it; HTTP brains do not).
+
+    Holds one lazily created pooled httpx.AsyncClient with streaming-safe
+    timeouts instead of opening a fresh TCP/TLS pool on every turn.
     """
 
     def __init__(self, base_url: str, *, api_key: str = "",
@@ -94,6 +107,29 @@ class ExternalBrainClient:
         if api_key:
             self._headers["Authorization"] = f"Bearer {api_key}"
         self._timeout = timeout
+        self._client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or getattr(self._client, "is_closed", False):
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(
+                    connect=10.0,
+                    read=self._timeout,
+                    write=30.0,
+                    pool=10.0,
+                ),
+                limits=httpx.Limits(
+                    max_connections=32,
+                    max_keepalive_connections=16,
+                ),
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            client = self._client
+            self._client = None
+            await client.aclose()
 
     def _refused(self, status: int, body: str) -> ModelClientError:
         return ModelClientError(
@@ -107,12 +143,12 @@ class ExternalBrainClient:
             unreachable=never_reached(exc))
 
     async def _post_json(self, path: str, payload: dict) -> dict:
+        client = self._get_client()
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                resp = await client.post(
-                    f"{self.base_url}{path}",
-                    json=payload, headers=self._headers,
-                )
+            resp = await client.post(
+                f"{self.base_url}{path}",
+                json=payload, headers=self._headers,
+            )
         except httpx.HTTPError as exc:
             raise self._unreachable(exc)
         if resp.status_code != 200:
@@ -136,10 +172,13 @@ class ExternalBrainClient:
 
     async def model_info(self, port: int) -> dict:
         """GET <base>/models: what this server answers to."""
+        client = self._get_client()
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.get(f"{self.base_url}/models",
-                                        headers=self._headers)
+            resp = await client.get(
+                f"{self.base_url}/models",
+                headers=self._headers,
+                timeout=10.0,
+            )
         except httpx.HTTPError as exc:
             raise self._unreachable(exc)
         if resp.status_code != 200:
@@ -159,17 +198,17 @@ class ExternalBrainClient:
         """Whole SSE events, each ending in a blank line: the same contract
         as ModelClient.chat_stream."""
         payload = {**payload, "stream": True}
+        client = self._get_client()
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                async with client.stream(
-                    "POST", f"{self.base_url}/chat/completions",
-                    json=payload, headers=self._headers,
-                ) as resp:
-                    if resp.status_code != 200:
-                        body = (await resp.aread()).decode(errors="replace")
-                        raise self._refused(resp.status_code, body)
-                    async for event in sse_events(sse_lines(resp)):
-                        yield event
+            async with client.stream(
+                "POST", f"{self.base_url}/chat/completions",
+                json=payload, headers=self._headers,
+            ) as resp:
+                if resp.status_code != 200:
+                    body = (await resp.aread()).decode(errors="replace")
+                    raise self._refused(resp.status_code, body)
+                async for event in sse_events(sse_lines(resp)):
+                    yield event
         except httpx.HTTPError as exc:
             raise self._unreachable(exc)
 
@@ -286,22 +325,97 @@ class CliBrainClient:
         yield "data: [DONE]\n\n"
 
 
+def _engine_from_template(template: str | None) -> str | None:
+    if not template:
+        return None
+    low = template.lower()
+    if "vllm" in low:
+        return "vllm"
+    if "sglang" in low:
+        return "sglang"
+    if "llama" in low:
+        return "llamacpp"
+    return None
+
+
+def _positive_int(value) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        iv = int(value)
+    except (TypeError, ValueError):
+        return None
+    return iv if iv > 0 else None
+
+
 class BrainRegistry:
     """Discovers brains and resolves a ref to a chat client."""
 
     def __init__(self, settings: Settings, orchestrator, queue, templates,
-                 *, http_get=None, which=None):
+                 *, http_get=None, which=None, local_runners=None):
         self.settings = settings
         self.orchestrator = orchestrator
         self.queue = queue
         self.templates = templates
+        self.local_runners = local_runners
         # Injectable prober for tests: async (url) -> list[model_id] | None.
         self._http_get = http_get or self._probe_models
         # Injectable executable lookup for tests.
         self._which = which or which_with_fallback
         self._local_cache: tuple[float, list] | None = None
+        # Pooled ExternalBrainClient instances keyed by (base_url, api_key).
+        self._clients: dict[tuple[str, str], ExternalBrainClient] = {}
+
+    def _external_client(self, base_url: str, *,
+                         api_key: str = "") -> ExternalBrainClient:
+        key = (base_url.rstrip("/"), api_key)
+        client = self._clients.get(key)
+        if client is None:
+            client = ExternalBrainClient(base_url, api_key=api_key)
+            self._clients[key] = client
+        return client
+
+    async def aclose(self) -> None:
+        """Close all pooled HTTP brain clients on backend shutdown."""
+        clients = list(self._clients.values())
+        self._clients.clear()
+        for client in clients:
+            try:
+                await client.aclose()
+            except Exception:
+                logger.debug("closing external brain client failed",
+                             exc_info=True)
 
     # -- discovery ------------------------------------------------------------------
+
+    def _observed_speeds(self) -> dict[str, float]:
+        """Measured avg tokens/sec per resolved model from proxy_requests.
+        Models with zero measured rows are absent (never fabricated)."""
+        db = getattr(self.orchestrator, "db", None)
+        if db is None or not hasattr(db, "proxy_request_summary"):
+            return {}
+        try:
+            rows = db.proxy_request_summary()
+        except Exception:
+            return {}
+        if not isinstance(rows, list):
+            return {}
+        weighted: dict[str, tuple[float, int]] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            model = row.get("resolved_model")
+            avg = row.get("avg_tokens_per_sec")
+            count = row.get("speed_measured") or 0
+            if not model or avg is None or count <= 0:
+                continue
+            prev_sum, prev_n = weighted.get(model, (0.0, 0))
+            weighted[model] = (prev_sum + float(avg) * int(count), prev_n + int(count))
+        return {
+            m: round(total / n, 2)
+            for m, (total, n) in weighted.items()
+            if n > 0
+        }
 
     @staticmethod
     async def _probe_models(url: str) -> list[str] | None:
@@ -335,19 +449,50 @@ class BrainRegistry:
         except (httpx.HTTPError, ValueError):
             return None
 
-    async def _instance_brains(self) -> list[BrainInfo]:
+    async def _instance_brains(
+        self, *, speeds: dict[str, float] | None = None
+    ) -> list[BrainInfo]:
         """One brain per model endpoint on a connected instance - template
         servers AND registered endpoints (Phase 114). The first endpoint on
         a box keeps the plain `instance:<id>` ref every existing caller
         uses; any further ones are `instance:<id>:<port>`."""
         from . import serving
+        db = getattr(self.orchestrator, "db", None)
+        speeds = speeds if speeds is not None else self._observed_speeds()
         out = []
         firsts: set[str] = set()
         for ep in serving.list_serving_endpoints(
-                self.templates, self.orchestrator.db,
+                self.templates, db,
                 connections=self.orchestrator.connections):
             first = ep.instance_id not in firsts
             firsts.add(ep.instance_id)
+            hourly_cost_usd: float | None = None
+            context_length: int | None = None
+            quantization: str | None = None
+            if db is not None:
+                try:
+                    launch = db.find_launch_by_instance(ep.instance_id)
+                    if isinstance(launch, dict):
+                        cents = launch.get("hourly_rate_cents")
+                        if isinstance(cents, (int, float)) and not isinstance(cents, bool):
+                            hourly_cost_usd = round(float(cents) / 100.0, 4)
+                except Exception:
+                    pass
+                if not ep.registered and ep.task_id:
+                    try:
+                        task = db.get_task(ep.task_id)
+                        params = (task or {}).get("parameters") if isinstance(task, dict) else None
+                        if isinstance(params, dict):
+                            for key in ("max_model_len", "ctx_size", "max_context", "context_length"):
+                                parsed = _positive_int(params.get(key))
+                                if parsed is not None:
+                                    context_length = parsed
+                                    break
+                            q = params.get("quantization")
+                            if isinstance(q, str) and q.strip():
+                                quantization = q.strip()
+                    except Exception:
+                        pass
             out.append(BrainInfo(
                 ref=(f"instance:{ep.instance_id}" if first
                      else f"instance:{ep.instance_id}:{ep.port}"),
@@ -356,39 +501,83 @@ class BrainRegistry:
                       + (", registered" if ep.registered else "") + ")",
                 model=ep.model_id,
                 detail=f"served on {ep.instance_id}:{ep.port}",
+                context_length=context_length,
+                quantization=quantization,
+                engine=_engine_from_template(ep.template),
+                location="cloud_gpu",
+                hourly_cost_usd=hourly_cost_usd,
+                observed_tok_per_sec=speeds.get(ep.model_id),
             ))
         return out
 
-    PICKER_MODELS_PER_ENDPOINT = 8      # keep the picker sane
-
-    async def _all_local_brains(self) -> list[tuple[str, BrainInfo]]:
-        """(endpoint name, brain) for EVERY model a local engine lists."""
+    async def _all_local_brains(
+        self, *, speeds: dict[str, float] | None = None
+    ) -> list[tuple[str, BrainInfo]]:
+        """(endpoint name, brain) for EVERY model a local engine lists
+        (configured engines like Ollama / LM Studio + managed MLX / llama-server)."""
+        speeds = speeds if speeds is not None else self._observed_speeds()
         now = asyncio.get_event_loop().time()
         if self._local_cache and now - self._local_cache[0] < DETECT_CACHE_SECONDS:
-            return self._local_cache[1]
-        out: list[tuple[str, BrainInfo]] = []
-        for ep in self.settings.hub.local_endpoints:
-            models = await self._http_get(f"{ep.base_url}/models")
-            if models is None:
-                continue
-            for model in models:
-                out.append((ep.name, BrainInfo(
-                    ref=f"local:{ep.name}/{model}", kind="local",
-                    label=f"{model} ({ep.name}, this machine)",
-                    model=model, detail=ep.base_url,
-                )))
-        self._local_cache = (now, out)
+            configured = list(self._local_cache[1])
+        else:
+            configured = []
+            for ep in self.settings.hub.local_endpoints:
+                models = await self._http_get(f"{ep.base_url}/models")
+                if models is None:
+                    continue
+                for model in models:
+                    configured.append((ep.name, BrainInfo(
+                        ref=f"local:{ep.name}/{model}", kind="local",
+                        label=f"{model} ({ep.name}, this machine)",
+                        model=model, detail=ep.base_url,
+                        engine=ep.name.lower(),
+                        location="local_machine",
+                        observed_tok_per_sec=speeds.get(model),
+                    )))
+            self._local_cache = (now, configured)
+
+        out: list[tuple[str, BrainInfo]] = list(configured)
+        if self.local_runners is not None:
+            for ep in self.local_runners.running_endpoints():
+                ep_name = ep["name"]
+                base_url = ep["base_url"]
+                engine = ep["engine"]
+                ctx_len = ep.get("context_length")
+                models = await self._http_get(f"{base_url}/models")
+                if models:
+                    for model in models:
+                        out.append((ep_name, BrainInfo(
+                            ref=f"local:{ep_name}/{model}", kind="local",
+                            label=f"{model} ({engine}, managed local)",
+                            model=model, detail=base_url,
+                            ready=True,
+                            context_length=ctx_len,
+                            engine=engine,
+                            location="local_machine",
+                            observed_tok_per_sec=speeds.get(model),
+                        )))
+                else:
+                    # Runner process is alive but /v1/models has not answered
+                    # yet (still downloading or loading weights). Show it
+                    # truthfully with ready=False instead of hiding it.
+                    model = ep["model"]
+                    out.append((ep_name, BrainInfo(
+                        ref=f"local:{ep_name}/{model}", kind="local",
+                        label=f"{model} ({engine}, managed local)",
+                        model=model, detail=f"{base_url} (loading)",
+                        ready=False,
+                        context_length=ctx_len,
+                        engine=engine,
+                        location="local_machine",
+                        observed_tok_per_sec=speeds.get(model),
+                    )))
         return out
 
-    async def _local_brains(self) -> list[BrainInfo]:
-        """What the brain picker offers: the first few models per engine."""
-        shown: dict[str, int] = {}
-        out = []
-        for endpoint, brain in await self._all_local_brains():
-            shown[endpoint] = shown.get(endpoint, 0) + 1
-            if shown[endpoint] <= self.PICKER_MODELS_PER_ENDPOINT:
-                out.append(brain)
-        return out
+    async def _local_brains(
+        self, *, speeds: dict[str, float] | None = None
+    ) -> list[BrainInfo]:
+        """All models on every local engine (Phase 121 removed the 8-model cap)."""
+        return [brain for _, brain in await self._all_local_brains(speeds=speeds)]
 
     def _cli_brains(self) -> list[BrainInfo]:
         out = []
@@ -403,10 +592,15 @@ class BrainRegistry:
                 ref=f"cli:{name}", kind="cli",
                 label=f"{name} CLI (your {adapter['provider']} login)",
                 model=name, detail=path,
+                engine="cli",
+                location="frontier_api",
             ))
         return out
 
-    def _api_brains(self) -> list[BrainInfo]:
+    def _api_brains(
+        self, *, speeds: dict[str, float] | None = None
+    ) -> list[BrainInfo]:
+        speeds = speeds if speeds is not None else self._observed_speeds()
         out = []
         for brain in self.settings.hub.api_brains:
             if not os.environ.get(brain.api_key_env, ""):
@@ -416,25 +610,31 @@ class BrainRegistry:
                 label=f"{brain.model} ({brain.name} API)",
                 model=brain.model,
                 detail=f"key from {brain.api_key_env}",
+                supports_tools=True,
+                engine="api",
+                location="frontier_api",
+                observed_tok_per_sec=speeds.get(brain.model),
             ))
         return out
 
     async def local_brains(self) -> list[BrainInfo]:
-        """EVERY model the local engines are serving right now (Ollama, LM
-        Studio ...), from the same short-lived probe cache the picker
-        uses. The picker shows only the first few per engine; the /v1
-        gateway routes to any of them."""
-        return [brain for _, brain in await self._all_local_brains()]
+        """Every READY model the local engines are serving right now (Ollama,
+        LM Studio, managed MLX, managed llama-server). Feeds /v1 gateway routing."""
+        return [
+            brain for _, brain in await self._all_local_brains()
+            if brain.ready
+        ]
 
     def api_brains(self) -> list[BrainInfo]:
         """The frontier APIs whose key is configured."""
         return self._api_brains()
 
     async def list_brains(self) -> list[BrainInfo]:
-        return (await self._instance_brains()
-                + await self._local_brains()
+        speeds = self._observed_speeds()
+        return (await self._instance_brains(speeds=speeds)
+                + await self._local_brains(speeds=speeds)
                 + self._cli_brains()
-                + self._api_brains())
+                + self._api_brains(speeds=speeds))
 
     # -- resolution -----------------------------------------------------------------
 
@@ -466,7 +666,13 @@ class BrainRegistry:
                 if ep.name == name:
                     if not model:
                         raise ValueError(f"local brain ref missing model: {ref}")
-                    return (ExternalBrainClient(ep.base_url), model, 0)
+                    return (self._external_client(ep.base_url), model, 0)
+            if self.local_runners is not None:
+                for ep in self.local_runners.running_endpoints():
+                    if ep["name"] == name:
+                        if not model:
+                            raise ValueError(f"local brain ref missing model: {ref}")
+                        return (self._external_client(ep["base_url"]), model, 0)
             raise ValueError(f"unknown local endpoint '{name}'")
         if kind == "cli":
             if rest not in CLI_ADAPTERS or rest not in self.settings.hub.cli_brains:
@@ -477,16 +683,23 @@ class BrainRegistry:
                     f"the {rest} CLI is not installed (or not on PATH)")
             return (CliBrainClient(rest, path), rest, 0)
         if kind == "api":
+            provider, sep, model_override = rest.partition("/")
+            if sep:
+                if (not model_override
+                        or any(c.isspace() or ord(c) < 32 for c in model_override)):
+                    raise ValueError(
+                        f"api brain ref has invalid model override: {ref}")
             for brain in self.settings.hub.api_brains:
-                if brain.name == rest:
+                if brain.name == provider:
                     key = os.environ.get(brain.api_key_env, "")
                     if not key:
                         raise ValueError(
                             f"{brain.api_key_env} is not set - add it in "
                             f"Settings to use the {brain.name} brain")
-                    return (ExternalBrainClient(brain.base_url, api_key=key),
-                            brain.model, 0)
-            raise ValueError(f"unknown api brain '{rest}'")
+                    chosen_model = model_override if sep else brain.model
+                    return (self._external_client(brain.base_url, api_key=key),
+                            chosen_model, 0)
+            raise ValueError(f"unknown api brain '{provider}'")
         raise ValueError(
             f"bad brain ref '{ref}' "
             f"(expected instance:/local:/api:/cli: prefix)")

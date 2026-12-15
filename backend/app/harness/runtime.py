@@ -926,6 +926,10 @@ class _Reply:
     # UTF-8 bytes of everything the stream said the model generated
     # (_raw_parts), estimated as the completion when no count came.
     generated_bytes: int
+    # Phase 121: hybrid local <-> cloud-GPU tier metadata for this reply.
+    tier: str | None = None
+    escalated_model: str | None = None
+    escalation_reason: str | None = None
 
 
 # -- the runtime ----------------------------------------------------------------------
@@ -1235,6 +1239,20 @@ class HarnessRuntime:
         mcp_servers = list(dict.fromkeys(_field(req, "mcp_servers", []) or []))
         self._check_mcp_servers(mcp_servers, role)
 
+        raw_tier_policy = _field(req, "model_tier_policy")
+        tier_policy: dict | None = None
+        if raw_tier_policy is not None:
+            from app.harness.escalation import TierPolicyError, validate_tier_policy
+            policy_dict = (
+                raw_tier_policy.model_dump()
+                if hasattr(raw_tier_policy, "model_dump")
+                else raw_tier_policy
+            )
+            try:
+                tier_policy = validate_tier_policy(policy_dict, fast_model=model_ref)
+            except TierPolicyError as exc:
+                raise HarnessError(422, str(exc)) from exc
+
         sid = new_session_id()
         root, instance_id, sandbox, adapter = await self._open_workspace(
             sid, kind, _field(req, "workspace_root"), _field(req, "instance_id"))
@@ -1254,7 +1272,8 @@ class HarnessRuntime:
         swarm_enabled = bool(_field(req, "swarm", False)) and self.swarm is not None
         registry = ToolRegistry.for_session(
             workspace_kind=kind, manifold_ops=manifold_ops, mcp_specs=specs,
-            checkpoints_available=checkpoints_ok, swarm_tools=swarm_enabled)
+            checkpoints_available=checkpoints_ok, swarm_tools=swarm_enabled,
+            escalation_tool=tier_policy is not None)
         info = await self.resolve_model_info(
             model_ref, principal=principal,
             context_window=_field(req, "context_window"), tool_mode=requested_mode)
@@ -1307,6 +1326,8 @@ class HarnessRuntime:
             "spend_limit_usd": _field(req, "spend_limit_usd"),
         }
         self.db.create_harness_session(row)
+        if tier_policy is not None:
+            self.db.upsert_harness_tier_policy({"session_id": sid, **tier_policy})
         self._adapters[sid] = adapter
         self._mcp_specs[sid] = {spec.namespaced: spec for spec in specs}
         self._replay_reasoning[sid] = info["attempt_kind"] in REPLAY_REASONING_KINDS
@@ -2854,11 +2875,84 @@ class HarnessRuntime:
         out["cache"] = {
             "last_cached_tokens": newest_reply.get("cached_tokens") if newest_reply else None,
             "last_prompt_tokens": session.get("last_prompt_tokens")}
+        tier_policy = self.db.get_harness_tier_policy(sid)
+        if tier_policy is not None:
+            out["tier_policy"] = tier_policy
         # GET /harness/sessions/{id} answers in UTF-8 JSON. Everything the
         # runtime stores is storable already; a row an older build stored
         # with a lone surrogate (in a reminder, a call id, tool data) must not
         # turn the view into a 500 (review round 4, conf9 / conf10).
         return ce.storable_value(out)
+
+    # -- Phase 121: hybrid local <-> cloud-GPU tier policy controls ---------------
+
+    def get_tier_policy(self, session_id: str, *, role: str) -> dict:
+        session = self.visible_session(session_id, role=role)
+        return {
+            "session_id": session_id,
+            "fast_model": session["model_ref"],
+            "policy": self.db.get_harness_tier_policy(session_id),
+        }
+
+    def set_tier_policy(
+        self,
+        session_id: str,
+        body: dict,
+        *,
+        principal: str | None,
+        role: str,
+    ) -> dict:
+        from app.harness.escalation import (
+            TierPolicyError,
+            request_manual_escalation,
+            validate_tier_policy,
+        )
+
+        session = self._control_session(session_id, principal, role)
+        if body.get("clear"):
+            removed = self.db.delete_harness_tier_policy(session_id)
+            self.db.record_audit(
+                principal or "api",
+                "harness_tier_policy_update",
+                json.dumps({"session": session_id, "cleared": removed}, sort_keys=True),
+            )
+            return {
+                "session_id": session_id,
+                "fast_model": session["model_ref"],
+                "policy": None,
+            }
+        try:
+            validated = validate_tier_policy(body, fast_model=session["model_ref"])
+        except TierPolicyError as exc:
+            raise HarnessError(422, str(exc)) from exc
+        saved = self.db.upsert_harness_tier_policy({"session_id": session_id, **validated})
+        if body.get("escalate_next_turn"):
+            try:
+                saved = request_manual_escalation(
+                    self.db,
+                    session_id,
+                    str(body.get("reason") or "operator requested deep-model turn"),
+                )
+            except TierPolicyError as exc:
+                raise HarnessError(409, str(exc)) from exc
+        detail: dict = {
+            "session": session_id,
+            "auto_escalate_after_failures": saved["auto_escalate_after_failures"],
+            "max_escalations": saved["max_escalations"],
+            "require_approval": saved["require_approval"],
+        }
+        if session["workspace_kind"] != "local":
+            detail["deep_model"] = saved["deep_model"]
+        self.db.record_audit(
+            principal or "api",
+            "harness_tier_policy_update",
+            json.dumps(detail, sort_keys=True),
+        )
+        return {
+            "session_id": session_id,
+            "fast_model": session["model_ref"],
+            "policy": saved,
+        }
 
     # ==================================================================================
     # the run loop (DESIGN 11.3 + 20.13)
@@ -3051,22 +3145,27 @@ class HarnessRuntime:
     @staticmethod
     def _registry_for(session: dict, specs: dict[str, McpToolSpec]) -> ToolRegistry:
         """The run's tool registry. It matches the FROZEN tool list (git
-        tools, swarm tools, and role allowlists offered iff they were offered
-        at creation), whatever the workspace says now."""
+        tools, swarm tools, escalation tool, and role allowlists offered iff
+        they were offered at creation), whatever the workspace says now."""
+        from app.harness.escalation import ESCALATION_TOOL_NAME
         from app.harness.swarm_roles import SWARM_TOOL_NAMES
 
         frozen = [t.get("function", {}).get("name")
                   for t in json.loads(session["tools_json"] or "[]")]
         frozen_set = {n for n in frozen if isinstance(n, str)}
         has_swarm = any(n in SWARM_TOOL_NAMES for n in frozen_set)
+        has_escalation = ESCALATION_TOOL_NAME in frozen_set
         non_mcp = {n for n in frozen_set
-                   if not n.startswith("mcp__") and n not in SWARM_TOOL_NAMES}
+                   if not n.startswith("mcp__")
+                   and n not in SWARM_TOOL_NAMES
+                   and n != ESCALATION_TOOL_NAME}
         return ToolRegistry.for_session(
             workspace_kind=session["workspace_kind"],
             manifold_ops=bool(session["manifold_ops"]),
             mcp_specs=list(specs.values()),
             checkpoints_available="git_status" in frozen_set,
             swarm_tools=has_swarm,
+            escalation_tool=has_escalation,
             allowed_tools=non_mcp if frozen_set else None)
 
     def _max_steps_for(self, session_id: str) -> int:
@@ -3587,9 +3686,13 @@ class HarnessRuntime:
     async def _call_model(self, run: _Run, session: dict, turns: list[dict]) -> _Reply:
         """Build the request from stored rows, stream the reply, emit its
         deltas. Raises RouteError for the caller's retry rules."""
+        from app.harness.escalation import peek_turn_tier
+
         sid = run.sid
         self._stop_if_asked(sid)        # no model request after a stop
-        plan = await self.gateway.plan(session["model_ref"],
+        chosen_model, tier, esc_reason, _policy = peek_turn_tier(
+            self.db, sid, session["model_ref"])
+        plan = await self.gateway.plan(chosen_model,
                                        affinity=affinity_key({}, explicit=sid),
                                        principal=session.get("created_by"))
         attempt = plan.attempts[0] if plan.attempts else None
@@ -3600,6 +3703,8 @@ class HarnessRuntime:
         max_tokens = ce.max_tokens_for_call(session["max_output_tokens"],
                                             session.get("context_window"), tokens)
         payload = ce.request_payload(session, messages, max_tokens=max_tokens)
+        if tier == "deep":
+            payload["model"] = chosen_model
 
         def sent_limit() -> int:
             # The limit the model server received. When it refuses a request
@@ -3619,11 +3724,22 @@ class HarnessRuntime:
         else:
             options = MiddlewareOptions.for_chat_payload(payload, id_seed=seed)
         normalizer = ChatStreamNormalizer(options)
-        self.events.publish(sid, "turn_started", {
-            "step_index": step, "model_ref": session["model_ref"],
+        if tier == "deep":
+            self.events.publish(sid, "tier_escalated", {
+                "step_index": step,
+                "fast_model": session["model_ref"],
+                "deep_model": chosen_model,
+                "reason": esc_reason,
+            })
+        turn_event: dict = {
+            "step_index": step, "model_ref": chosen_model,
             "prefix_epoch": session["prefix_epoch"], "replay_reasoning": replay,
             "tool_mode": session["tool_mode"], "messages": len(messages),
-            "system_hash": ce.message_hash(messages[0])})
+            "system_hash": ce.message_hash(messages[0]),
+        }
+        if tier is not None:
+            turn_event["tier"] = tier
+        self.events.publish(sid, "turn_started", turn_event)
 
         run.partial_content, run.partial_reasoning = [], []
         run.generated_bytes = 0
@@ -3732,7 +3848,10 @@ class HarnessRuntime:
             latency_ms=int((self._clock() - started) * 1000), payload=payload, step=step,
             label=run.stream_label, replay_reasoning=replay,
             max_tokens=sent_limit(), requested_max_tokens=max_tokens,
-            generated_bytes=run.generated_bytes)
+            generated_bytes=run.generated_bytes,
+            tier=tier,
+            escalated_model=chosen_model if tier == "deep" else None,
+            escalation_reason=esc_reason)
 
     def _reply_over_limit(self, run: _Run, payload: dict, *, limit: int,
                           step: int, started: float, replay: bool, sent: int,
@@ -3806,6 +3925,27 @@ class HarnessRuntime:
             meta["requested_max_tokens"] = reply.requested_max_tokens
         if reply.label:
             meta["model"] = reply.label
+        if reply.tier is not None:
+            meta["tier"] = reply.tier
+        if reply.tier == "deep":
+            from app.harness.escalation import commit_escalation
+            meta["escalated_model"] = reply.escalated_model
+            if reply.escalation_reason:
+                meta["escalation_reason"] = reply.escalation_reason
+            updated = commit_escalation(self.db, sid)
+            esc_audit: dict = {
+                "session": sid,
+                "step_index": reply.step,
+                "escalations_used": updated["escalations_used"] if updated else None,
+            }
+            if session["workspace_kind"] != "local":
+                esc_audit["deep_model"] = reply.escalated_model
+                esc_audit["reason"] = (reply.escalation_reason or "")[:200]
+            self.db.record_audit(
+                session.get("created_by") or "harness",
+                "harness_tier_escalate",
+                json.dumps(esc_audit, sort_keys=True),
+            )
         if synthesized:
             meta["synthesized_ids"] = True
         leaked = sum(1 for c in reply.calls if c.leaked)
@@ -4815,6 +4955,24 @@ class HarnessRuntime:
             if (output.data or {}).get("diff"):
                 event["diff"] = output.data["diff"]
             self.events.publish(sid, "tool_result", event)
+            if item.call.name == "verify_workspace":
+                from app.harness.escalation import record_verify_outcome
+                armed = record_verify_outcome(self.db, sid, output.ok)
+                if armed is not None:
+                    self.events.publish(sid, "tier_escalation_armed", armed)
+                    sess = self.db.get_harness_session(sid)
+                    audit_detail: dict = {
+                        "session": sid,
+                        "trigger": armed["trigger"],
+                        "consecutive_failures": armed["consecutive_failures"],
+                    }
+                    if sess is None or sess.get("workspace_kind") != "local":
+                        audit_detail["deep_model"] = armed["deep_model"]
+                    self.db.record_audit(
+                        (sess or {}).get("created_by") or "harness",
+                        "harness_tier_escalate",
+                        json.dumps(audit_detail, sort_keys=True),
+                    )
 
     def _persist_unfinished(self, run: _Run, item: _CallState, why: str) -> None:
         """The result of a call the failing run did not finish (see the

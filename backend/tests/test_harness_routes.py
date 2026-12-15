@@ -64,7 +64,12 @@ PHASE_120_ROUTES = {
     ("POST", "/harness/subagents/{subagent_id}/cancel"): "operator",
 }
 
-ALL_HARNESS_ROUTES = {**PHASE_119_ROUTES, **PHASE_120_ROUTES}
+PHASE_121_ROUTES = {
+    ("GET", "/harness/sessions/{session_id}/tier-policy"): "viewer",
+    ("PUT", "/harness/sessions/{session_id}/tier-policy"): "operator",
+}
+
+ALL_HARNESS_ROUTES = {**PHASE_119_ROUTES, **PHASE_120_ROUTES, **PHASE_121_ROUTES}
 
 HARNESS_MCP_TOOLS = {
     "harness_start_session", "harness_list_sessions", "harness_get_session",
@@ -88,6 +93,14 @@ class As:
 
     def post(self, url: str, json=None, **kwargs):
         return self.client.post(url, json=json, headers=self.headers, **kwargs)
+
+    def put(self, url: str, json=None, **kwargs):
+        return self.client.put(url, json=json, headers=self.headers, **kwargs)
+
+    def call(self, method: str, url: str, json=None, **kwargs):
+        if method == "GET":
+            return self.get(url, **kwargs)
+        return self.client.request(method, url, json=json, headers=self.headers, **kwargs)
 
 
 def mint(owner: TestClient, name: str, role: str) -> As:
@@ -189,10 +202,10 @@ def test_a_viewer_is_refused_every_operator_and_admin_route(owner):
     for (method, path), role in ALL_HARNESS_ROUTES.items():
         url = concrete(path)
         if role == "viewer":
-            resp = viewer.get(url) if method == "GET" else viewer.post(url, json={})
+            resp = viewer.call(method, url, json={})
             assert resp.status_code in (200, 404), (method, path, resp.text)
             continue
-        resp = viewer.get(url) if method == "GET" else viewer.post(url, json={})
+        resp = viewer.call(method, url, json={})
         assert resp.status_code == 403, (method, path, resp.text)
         detail = resp.json()["detail"]
         assert "watcher" in detail and "viewer" in detail and role in detail, detail
