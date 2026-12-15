@@ -1,0 +1,1130 @@
+"""manifold-agent — thin-client interactive terminal coding harness CLI (Phase 122).
+
+HARD ARCHITECTURAL RULE (AST-enforced by tests):
+This module talks ONLY over HTTP/SSE to a running Manifold backend. It NEVER
+imports anything from `app.*` (no orchestrator, no db, no providers, no config)
+so every GPU launch, approval, path jail, spend cap, and rescue-first teardown
+passes through the backend's single guarded surface.
+
+Usage:
+  manifold-agent                                # interactive REPL in cwd
+  manifold-agent --model <id> --auto-gpu        # plan -> confirm -> deploy -> code
+  manifold-agent --remote <instance_id>         # bind workspace to remote GPU
+  manifold-agent --resume <session_id>          # resume a persisted harness session
+  manifold-agent -p "fix the bug" --json        # headless CI/scriptable one-shot
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import platform
+import sys
+from pathlib import Path
+from typing import Any, Callable, Iterator
+
+import httpx
+from dotenv import dotenv_values
+
+# -- discovery (zero app.* imports) --------------------------------------------
+
+DEFAULT_BREADCRUMB_PATH = Path.home() / ".config" / "manifold" / "manifold.json"
+REST_STATUSES = frozenset({"idle", "completed", "failed", "paused", "cancelled"})
+
+
+def discover_api_url(
+    explicit: str | None = None,
+    *,
+    breadcrumb_path: Path | None = None,
+) -> str:
+    """Resolve the running Manifold backend URL: flag -> env -> breadcrumb -> default."""
+    if explicit and explicit.strip():
+        return explicit.strip().rstrip("/")
+    env_url = os.environ.get("MANIFOLD_API_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    crumb = breadcrumb_path if breadcrumb_path is not None else DEFAULT_BREADCRUMB_PATH
+    try:
+        data = json.loads(crumb.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("api_url"), str) and data["api_url"].strip():
+            return data["api_url"].strip().rstrip("/")
+    except (OSError, ValueError):
+        pass
+    port = os.environ.get("MANIFOLD_PORT", "8000").strip() or "8000"
+    return f"http://127.0.0.1:{port}"
+
+
+def _candidate_env_files() -> list[Path]:
+    paths: list[Path] = []
+    override = os.environ.get("MANIFOLD_DATA_ROOT", "").strip()
+    if override:
+        paths.append(Path(override) / ".env")
+    sys_name = platform.system()
+    if sys_name == "Darwin":
+        paths.append(Path.home() / "Library" / "Application Support" / "Manifold" / ".env")
+    elif sys_name == "Windows":
+        appdata = os.environ.get("APPDATA", "")
+        if appdata:
+            paths.append(Path(appdata) / "Manifold" / ".env")
+    else:
+        paths.append(Path.home() / ".local" / "share" / "manifold" / ".env")
+    # Dev checkout fallback beside backend/
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    paths.append(repo_root / ".env")
+    paths.append(Path.cwd() / ".env")
+    return paths
+
+
+def discover_token(env_files: list[Path] | None = None) -> str:
+    """Resolve MANIFOLD_API_TOKEN from env or .env. Returned only for the
+    Authorization header — NEVER printed or logged."""
+    env_tok = os.environ.get("MANIFOLD_API_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    for candidate in (env_files if env_files is not None else _candidate_env_files()):
+        if not candidate.is_file():
+            continue
+        try:
+            vals = dotenv_values(candidate, encoding="utf-8-sig") or {}
+            tok = (vals.get("MANIFOLD_API_TOKEN") or "").strip()
+            if tok:
+                return tok
+        except OSError:
+            continue
+    return ""
+
+
+# -- SSE parser (pure, stdlib-only) --------------------------------------------
+
+
+def parse_sse_blocks(lines: Iterator[str]) -> Iterator[tuple[int | None, dict]]:
+    """Parse SSE text lines into `(event_id, json_payload)` pairs.
+    Skips comments (`: keep-alive`) and malformed JSON lines gracefully."""
+    cur_id: int | None = None
+    data_lines: list[str] = []
+    for raw in lines:
+        line = raw.rstrip("\r\n")
+        if not line:
+            if data_lines:
+                joined = "\n".join(data_lines)
+                try:
+                    parsed = json.loads(joined)
+                    if isinstance(parsed, dict):
+                        yield cur_id, parsed
+                except ValueError:
+                    pass
+                cur_id = None
+                data_lines = []
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("id:"):
+            val = line[3:].strip()
+            cur_id = int(val) if val.isdigit() else None
+        elif line.startswith("data:"):
+            data_lines.append(line[5:].lstrip(" "))
+    if data_lines:
+        try:
+            parsed = json.loads("\n".join(data_lines))
+            if isinstance(parsed, dict):
+                yield cur_id, parsed
+        except ValueError:
+            pass
+
+
+# -- ANSI terminal renderer (zero extra dependencies) --------------------------
+
+
+class Renderer:
+    """Crisp ANSI output with dimmed thinking, tool banners, colorized diffs,
+    and truthful status footers. Automatically plain text when redirected."""
+
+    def __init__(
+        self,
+        *,
+        output_fn: Callable[[str], None] | None = None,
+        use_color: bool | None = None,
+        json_mode: bool = False,
+    ):
+        self._out = output_fn or (lambda s: (sys.stdout.write(s), sys.stdout.flush()))
+        if use_color is None:
+            use_color = (
+                not json_mode
+                and not os.environ.get("NO_COLOR")
+                and hasattr(sys.stdout, "isatty")
+                and sys.stdout.isatty()
+            )
+        self.use_color = use_color
+        self.json_mode = json_mode
+        self._in_thinking = False
+        self._streamed_text = False
+
+    def _c(self, code: str, text: str) -> str:
+        if not self.use_color:
+            return text
+        return f"\033[{code}m{text}\033[0m"
+
+    def write(self, text: str) -> None:
+        if not self.json_mode:
+            self._out(text)
+
+    def line(self, text: str = "") -> None:
+        self.write(text + "\n")
+
+    def banner(self, title: str, detail: str = "") -> None:
+        head = self._c("1;36", f"[manifold-agent] {title}")
+        self.line(f"{head}" + (f"  {self._c('2', detail)}" if detail else ""))
+
+    def error(self, message: str) -> None:
+        self.line(self._c("1;31", f"Error: {message}"))
+
+    def warn(self, message: str) -> None:
+        self.line(self._c("33", f"Note: {message}"))
+
+    def thinking_delta(self, text: str) -> None:
+        if not text:
+            return
+        if not self._in_thinking:
+            self._in_thinking = True
+            self.write(self._c("2;3", "\n[thinking] "))
+        self.write(self._c("2;3", text))
+
+    def end_thinking(self) -> None:
+        if self._in_thinking:
+            self._in_thinking = False
+            self.write("\n")
+
+    def text_delta(self, text: str) -> None:
+        if not text:
+            return
+        self.end_thinking()
+        self._streamed_text = True
+        self.write(text)
+
+    def finish_assistant(self, content: str | None) -> None:
+        self.end_thinking()
+        if not self._streamed_text and content:
+            self.write(content)
+        if self._streamed_text or content:
+            self.write("\n")
+        self._streamed_text = False
+
+    def tool_started(self, name: str, data: dict) -> None:
+        self.end_thinking()
+        if self._streamed_text:
+            self.write("\n")
+            self._streamed_text = False
+        summary = data.get("summary") or data.get("command") or data.get("path") or ""
+        label = self._c("1;34", f"-> tool: {name}")
+        extra = f"  {self._c('2', str(summary)[:120])}" if summary else ""
+        self.line(f"{label}{extra}")
+
+    def tool_result(self, name: str, ok: bool | None, summary: str, diff: str | None = None) -> None:
+        if ok is True:
+            tag = self._c("32", "ok")
+        elif ok is False:
+            tag = self._c("31", "failed")
+        else:
+            tag = self._c("33", "unknown")
+        short = (summary or "").strip().splitlines()[0][:140] if summary else ""
+        self.line(f"   [{tag}] {name}" + (f": {short}" if short else ""))
+        if diff:
+            self.render_diff(diff)
+
+    def render_diff(self, diff_text: str) -> None:
+        lines = diff_text.splitlines()
+        shown = lines[:80]
+        for ln in shown:
+            if ln.startswith("+++") or ln.startswith("---") or ln.startswith("diff --git"):
+                self.line("   " + self._c("1", ln))
+            elif ln.startswith("@@"):
+                self.line("   " + self._c("36", ln))
+            elif ln.startswith("+"):
+                self.line("   " + self._c("32", ln))
+            elif ln.startswith("-"):
+                self.line("   " + self._c("31", ln))
+            else:
+                self.line("   " + self._c("2", ln))
+        if len(lines) > 80:
+            self.line(self._c("2", f"   ... ({len(lines) - 80} more diff lines omitted)"))
+
+    def status_footer(
+        self,
+        view: dict,
+        *,
+        tok_per_sec: float | None = None,
+        hourly_cost_usd: float | None = None,
+    ) -> None:
+        parts = [f"model: {view.get('model_ref') or '?'}"]
+        if tok_per_sec is not None:
+            parts.append(f"{tok_per_sec:.1f} tok/s")
+        cache = view.get("cache") or {}
+        last_prompt = cache.get("last_prompt_tokens")
+        last_cached = cache.get("last_cached_tokens")
+        if last_prompt and last_cached is not None and last_prompt > 0:
+            pct = round(100.0 * float(last_cached) / float(last_prompt), 1)
+            parts.append(f"cache: {pct}%")
+        ctx = view.get("context") or {}
+        if ctx.get("percent") is not None:
+            parts.append(f"ctx: {ctx['percent']}%")
+        if hourly_cost_usd is not None:
+            parts.append(f"gpu: ${hourly_cost_usd:.2f}/hr")
+        elif view.get("spend_usd") is not None:
+            parts.append(f"spend: ${float(view['spend_usd']):.3f}")
+        self.line(self._c("2", "─ " + " | ".join(parts) + " ─"))
+
+
+# -- HTTP thin client ----------------------------------------------------------
+
+
+class CliHttpError(Exception):
+    def __init__(self, status: int, detail: str):
+        self.status = status
+        self.detail = detail
+        super().__init__(f"HTTP {status}: {detail}")
+
+
+def _extract_error(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+        if isinstance(body, dict):
+            if isinstance(body.get("detail"), str):
+                return body["detail"]
+            if isinstance(body.get("error"), dict) and isinstance(body["error"].get("message"), str):
+                return body["error"]["message"]
+            if isinstance(body.get("error"), str):
+                return body["error"]
+    except ValueError:
+        pass
+    return (resp.text or f"HTTP {resp.status_code}").strip()[:300]
+
+
+class AgentCLI:
+    """Thin-client controller for `manifold-agent` (strictly HTTP/SSE)."""
+
+    def __init__(
+        self,
+        *,
+        api_url: str,
+        token: str = "",
+        client: httpx.AsyncClient | None = None,
+        input_fn: Callable[[str], str] | None = None,
+        output_fn: Callable[[str], None] | None = None,
+        use_color: bool | None = None,
+        json_mode: bool = False,
+        use_sse: bool = True,
+    ):
+        self.api_url = api_url.rstrip("/")
+        self._headers: dict[str, str] = {}
+        if token:
+            self._headers["Authorization"] = f"Bearer {token}"
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(
+            base_url=self.api_url,
+            headers=self._headers,
+            timeout=httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0),
+        )
+        self._input = input_fn or input
+        self.ui = Renderer(output_fn=output_fn, use_color=use_color, json_mode=json_mode)
+        self.json_mode = json_mode
+        self.use_sse = use_sse
+        self.session_id: str | None = None
+        self.cursor: int = 0
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    async def _req(self, method: str, path: str, *, json_body: dict | None = None,
+                   params: dict | None = None) -> dict:
+        try:
+            resp = await self._client.request(
+                method, path, json=json_body, params=params, headers=self._headers
+            )
+        except httpx.HTTPError as exc:
+            raise CliHttpError(
+                0,
+                f"cannot reach Manifold backend at {self.api_url} ({exc.__class__.__name__}: {exc}). "
+                f"Start the backend or run `manifold-doctor`.",
+            ) from exc
+        if resp.status_code >= 400:
+            raise CliHttpError(resp.status_code, _extract_error(resp))
+        try:
+            data = resp.json()
+        except ValueError:
+            data = {}
+        return data if isinstance(data, dict) else {"data": data}
+
+    # -- model selection & --auto-gpu -----------------------------------------
+
+    async def pick_default_model(self) -> str:
+        """Choose the best currently ready model from /v1/models or /brains."""
+        try:
+            v1 = await self._req("GET", "/v1/models")
+            items = v1.get("data") or []
+            if items and isinstance(items[0], dict) and items[0].get("id"):
+                return str(items[0]["id"])
+        except CliHttpError:
+            pass
+        try:
+            br = await self._req("GET", "/brains")
+            for b in br.get("brains") or []:
+                if isinstance(b, dict) and b.get("ready") and b.get("ref"):
+                    return str(b["ref"])
+        except CliHttpError:
+            pass
+        raise CliHttpError(
+            404,
+            "no ready model found on Manifold. Start a GPU server (`--model <id> --auto-gpu`), "
+            "a local runner (`POST /local-runners/start`), or pass `--model <ref>`.",
+        )
+
+    async def auto_gpu_deploy(
+        self,
+        model_id: str,
+        *,
+        assume_yes: bool = False,
+        poll_interval: float = 1.5,
+        max_wait_seconds: float = 1800.0,
+    ) -> dict:
+        """Plan via POST /models/plan -> show GPU recommendation & $/hr ->
+        confirm -> POST /models/deploy -> wait until ready."""
+        plan = await self._req("POST", "/models/plan", json_body={
+            "model_id": model_id,
+            "workload": "agent",
+        })
+        hw = plan.get("hardware") or {}
+        mem = plan.get("memory") or {}
+        rate = plan.get("hourly_cost_usd")
+        engine = plan.get("engine") or plan.get("template") or "auto"
+        self.ui.banner("GPU Serving Plan", model_id)
+        self.ui.line(f"  verdict:   {plan.get('verdict', 'unknown')}  (engine: {engine})")
+        if hw:
+            loc = hw.get("instance_type") or hw.get("instance_id") or "auto"
+            prov = hw.get("provider") or ""
+            reg = hw.get("region") or ""
+            self.ui.line(f"  hardware:  {loc}" + (f" ({prov}/{reg})" if prov or reg else ""))
+        if rate is not None:
+            self.ui.line(f"  est cost:  ${float(rate):.2f}/hr")
+        if isinstance(mem, dict) and mem.get("total_gb") is not None:
+            self.ui.line(
+                f"  VRAM math: {mem.get('total_gb')} GB required / "
+                f"{mem.get('available_gb', '?')} GB available"
+            )
+        if not plan.get("deployable", True):
+            raise CliHttpError(409, f"plan is not deployable: {plan.get('verdict')}")
+
+        if not assume_yes:
+            ans = self._input("Deploy and serve this model? [y/N]: ").strip().lower()
+            if ans not in ("y", "yes"):
+                raise CliHttpError(0, "aborted by user before GPU deployment")
+
+        use_connected = hw.get("source") == "connected" and hw.get("instance_id")
+        deploy_body: dict[str, Any] = {
+            "model_id": model_id,
+            "purpose": f"manifold-agent --auto-gpu ({model_id})",
+            "workload": "agent",
+        }
+        if use_connected:
+            deploy_body["target_instance_id"] = hw["instance_id"]
+        else:
+            deploy_body["auto_launch"] = True
+            if hw.get("provider"):
+                deploy_body["provider"] = hw["provider"]
+            if hw.get("instance_type"):
+                deploy_body["instance_type"] = hw["instance_type"]
+            if hw.get("region"):
+                deploy_body["region"] = hw["region"]
+
+        deployed = await self._req("POST", "/models/deploy", json_body=deploy_body)
+        self.ui.line("  deploy accepted; waiting for model readiness...")
+
+        deadline = asyncio.get_event_loop().time() + max_wait_seconds
+        launch_id = (deployed.get("launch") or {}).get("id")
+        task_id = (deployed.get("task") or {}).get("id")
+        while asyncio.get_event_loop().time() < deadline:
+            if launch_id:
+                try:
+                    lrow = await self._req("GET", f"/launches/{launch_id}")
+                    if lrow.get("status") in ("failed", "terminated"):
+                        raise CliHttpError(502, f"GPU launch {launch_id} ended with {lrow.get('status')}")
+                except CliHttpError as exc:
+                    if exc.status == 502:
+                        raise
+            if task_id:
+                try:
+                    trow = await self._req("GET", f"/tasks/{task_id}")
+                    if trow.get("status") == "failed":
+                        raise CliHttpError(502, f"serving task {task_id} failed: {trow.get('error')}")
+                except CliHttpError as exc:
+                    if exc.status == 502:
+                        raise
+            try:
+                v1 = await self._req("GET", "/v1/models")
+                ids = [m.get("id") for m in (v1.get("data") or []) if isinstance(m, dict)]
+                if model_id in ids or (len(ids) == 1 and ids[0]):
+                    self.ui.line(f"  ready: {model_id}")
+                    return deployed
+            except CliHttpError:
+                pass
+            await asyncio.sleep(poll_interval)
+        raise CliHttpError(504, f"timed out waiting for {model_id} to become ready")
+
+    # -- session setup & event streaming ---------------------------------------
+
+    async def open_or_resume_session(
+        self,
+        *,
+        model: str | None = None,
+        resume_id: str | None = None,
+        remote_instance_id: str | None = None,
+        workspace_root: str | None = None,
+        no_workspace: bool = False,
+        initial_message: str | None = None,
+        deep_model: str | None = None,
+        swarm: bool = False,
+    ) -> dict:
+        if resume_id:
+            view = await self._req("GET", f"/harness/sessions/{resume_id}")
+            self.session_id = view["id"]
+            # Advance cursor past existing events so we don't replay stale history.
+            ev = await self._req(
+                "GET", f"/harness/sessions/{self.session_id}/events",
+                params={"stream": "false", "after": 0, "wait_seconds": 0},
+            )
+            self.cursor = int(ev.get("next_after") or 0)
+            if view.get("status") == "paused":
+                view = await self._req("POST", f"/harness/sessions/{self.session_id}/resume", json_body={})
+            if initial_message:
+                await self._req(
+                    "POST", f"/harness/sessions/{self.session_id}/messages",
+                    json_body={"content": initial_message},
+                )
+            return view
+
+        chosen_model = model or await self.pick_default_model()
+        if no_workspace:
+            wk = "none"
+            wroot = None
+            iid = None
+        elif remote_instance_id:
+            wk = "remote_gpu"
+            wroot = workspace_root or "/workspace"
+            iid = remote_instance_id
+        else:
+            wk = "local"
+            wroot = str(Path(workspace_root or os.getcwd()).resolve())
+            iid = None
+
+        body: dict[str, Any] = {
+            "model": chosen_model,
+            "workspace_kind": wk,
+            "swarm": swarm,
+        }
+        if wroot is not None:
+            body["workspace_root"] = wroot
+        if iid is not None:
+            body["instance_id"] = iid
+        if initial_message:
+            body["message"] = initial_message
+        if deep_model:
+            body["model_tier_policy"] = {"deep_model": deep_model}
+
+        view = await self._req("POST", "/harness/sessions", json_body=body)
+        self.session_id = view["id"]
+        self.cursor = 0
+        return view
+
+    async def interrupt_session(self, *, cancel: bool = False) -> dict | None:
+        if not self.session_id:
+            return None
+        try:
+            return await self._req(
+                "POST",
+                f"/harness/sessions/{self.session_id}/interrupt",
+                json_body={"cancel": cancel},
+            )
+        except CliHttpError:
+            return None
+
+    async def handle_pending_approvals(self, *, interactive: bool) -> bool:
+        """Process any pending approval cards for this session.
+        Returns True if all cards were decided, False if left pending (headless)."""
+        if not self.session_id:
+            return True
+        pending_resp = await self._req("GET", "/approvals/pending")
+        cards = [
+            c for c in (pending_resp.get("approvals") or [])
+            if isinstance(c, dict) and c.get("run_id") == f"harness:{self.session_id}"
+        ]
+        if not cards:
+            return True
+        for card in cards:
+            cid = card["id"]
+            action = card.get("action") or "action"
+            args = card.get("args") or {}
+            summary = (
+                args.get("command")
+                or args.get("path")
+                or args.get("deep_model")
+                or json.dumps(args)[:140]
+            )
+            self.ui.warn(f"Approval required ({action}): {summary}")
+            if not interactive:
+                self.ui.line(
+                    f"  Pending approval id={cid}. Approve in the Manifold dashboard "
+                    f"or resume interactively (`manifold-agent --resume {self.session_id}`)."
+                )
+                return False
+            while True:
+                choice = self._input("[a]pprove / [d]eny / [v]iew full: ").strip().lower()
+                if choice in ("v", "view"):
+                    self.ui.line(json.dumps(card, indent=2, sort_keys=True))
+                    continue
+                if choice in ("a", "approve", "y", "yes"):
+                    await self._req("POST", f"/approvals/{cid}", json_body={"approve": True})
+                    self.ui.line(f"  approved ({cid})")
+                    break
+                if choice in ("d", "deny", "n", "no"):
+                    await self._req("POST", f"/approvals/{cid}", json_body={"approve": False})
+                    self.ui.line(f"  denied ({cid})")
+                    break
+                self.ui.line("  enter 'a', 'd', or 'v'")
+        return True
+
+    def _render_event(self, ev: dict) -> None:
+        kind = ev.get("kind") or ""
+        data = ev.get("data") or {}
+        if kind == "reasoning_delta":
+            self.ui.thinking_delta(str(data.get("text") or ""))
+        elif kind == "text_delta":
+            self.ui.text_delta(str(data.get("text") or ""))
+        elif kind == "assistant_turn":
+            self.ui.finish_assistant(data.get("content"))
+        elif kind == "tool_started":
+            self.ui.tool_started(str(data.get("name") or "tool"), data)
+        elif kind == "tool_result":
+            self.ui.tool_result(
+                str(data.get("name") or "tool"),
+                data.get("ok"),
+                str(data.get("summary") or ""),
+                diff=data.get("diff"),
+            )
+        elif kind == "tier_escalated":
+            self.ui.warn(
+                f"Escalated turn to deep model {data.get('deep_model')} "
+                f"({data.get('reason') or 'tier policy'})"
+            )
+        elif kind == "tier_escalation_armed":
+            self.ui.warn(
+                f"Auto-escalation armed for next turn -> {data.get('deep_model')} "
+                f"({data.get('reason')})"
+            )
+        elif kind == "compaction":
+            self.ui.warn("Context compacted to preserve prompt window.")
+        elif kind == "error":
+            self.ui.error(str(data.get("message") or "session error"))
+
+    async def follow_until_settled(self, *, interactive: bool) -> dict:
+        """Stream events for the current session until it settles at rest.
+        Handles inline approvals and graceful Ctrl-C interrupts."""
+        assert self.session_id is not None
+        sid = self.session_id
+        try:
+            while True:
+                if self.use_sse:
+                    await self._consume_sse_pass(sid, interactive=interactive)
+                else:
+                    settled = await self._consume_poll_pass(sid, interactive=interactive)
+                    if settled:
+                        break
+                view = await self._req("GET", f"/harness/sessions/{sid}")
+                status = view.get("status")
+                if status == "waiting_approval":
+                    decided = await self.handle_pending_approvals(interactive=interactive)
+                    if not decided:
+                        return view
+                    continue
+                if status in REST_STATUSES and not view.get("running"):
+                    return view
+                await asyncio.sleep(0.05)
+        except KeyboardInterrupt:
+            self.ui.warn("Interrupting session cleanly (Ctrl-C)...")
+            await self.interrupt_session(cancel=False)
+            return await self._req("GET", f"/harness/sessions/{sid}")
+        return await self._req("GET", f"/harness/sessions/{sid}")
+
+    async def _consume_poll_pass(self, sid: str, *, interactive: bool) -> bool:
+        page = await self._req(
+            "GET",
+            f"/harness/sessions/{sid}/events",
+            params={"stream": "false", "after": self.cursor, "wait_seconds": 1.0},
+        )
+        for ev in page.get("events") or []:
+            eid = ev.get("id")
+            if isinstance(eid, int) and eid > self.cursor:
+                self.cursor = eid
+            self._render_event(ev)
+        if isinstance(page.get("next_after"), int) and page["next_after"] > self.cursor:
+            self.cursor = page["next_after"]
+        status = page.get("status")
+        if status == "waiting_approval":
+            decided = await self.handle_pending_approvals(interactive=interactive)
+            if not decided:
+                return True
+            return False
+        if (status in REST_STATUSES
+                and page.get("status_reason") != "waiting_for_rollback"
+                and not page.get("more")):
+            return True
+        return False
+
+    async def _consume_sse_pass(self, sid: str, *, interactive: bool) -> None:
+        url = f"/harness/sessions/{sid}/events"
+        params = {"stream": "true", "after": self.cursor, "max_seconds": 60}
+        async with self._client.stream(
+            "GET", url, params=params, headers=self._headers
+        ) as resp:
+            if resp.status_code >= 400:
+                body = (await resp.aread()).decode(errors="replace")
+                raise CliHttpError(resp.status_code, body[:300])
+            cur_id: int | None = None
+            data_lines: list[str] = []
+            async for raw_line in resp.aiter_lines():
+                line = raw_line.rstrip("\r\n")
+                if not line:
+                    if data_lines:
+                        try:
+                            ev = json.loads("\n".join(data_lines))
+                        except ValueError:
+                            ev = None
+                        if isinstance(ev, dict):
+                            if cur_id is not None and cur_id > self.cursor:
+                                self.cursor = cur_id
+                            elif isinstance(ev.get("id"), int) and ev["id"] > self.cursor:
+                                self.cursor = ev["id"]
+                            self._render_event(ev)
+                            kind = ev.get("kind")
+                            status = (ev.get("data") or {}).get("status")
+                            if kind == "approval_requested" or (
+                                kind == "session_status" and status == "waiting_approval"
+                            ):
+                                return
+                            if kind == "session_status" and status in REST_STATUSES:
+                                return
+                        cur_id = None
+                        data_lines = []
+                    continue
+                if line.startswith(":"):
+                    continue
+                if line.startswith("id:"):
+                    val = line[3:].strip()
+                    cur_id = int(val) if val.isdigit() else None
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].lstrip(" "))
+
+    # -- REPL slash commands ---------------------------------------------------
+
+    async def handle_slash_command(self, raw: str) -> str:
+        """Execute one REPL slash command. Returns 'exit' to leave the REPL,
+        or 'continue' to stay in the loop."""
+        parts = raw.strip().split(None, 1)
+        cmd = parts[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+
+        if cmd in ("/exit", "/quit"):
+            return "exit"
+
+        if cmd == "/help":
+            self.ui.line(
+                "Slash commands:\n"
+                "  /model [deep_model]   list ready models, or set hybrid deep escalation model\n"
+                "  /gpu                  show live GPU instances, $/hr, and local runners\n"
+                "  /swarm [goal]         show live swarm tree, or spawn a parallel coder subagent\n"
+                "  /diff                 show files changed across session checkpoints\n"
+                "  /undo [checkpoint_id] roll workspace back to the latest (or named) git checkpoint\n"
+                "  /compact              show context usage and compaction status\n"
+                "  /cost                 show session token budget, cache %, and live GPU spend\n"
+                "  /teardown             rescue-first guarded terminate of session GPU instance\n"
+                "  /clients [name]       print copy-paste wiring for claude-code/codex/opencode/aider/cursor/curl\n"
+                "  /exit                 leave manifold-agent (session remains persisted in SQLite)"
+            )
+            return "continue"
+
+        if cmd == "/model":
+            if arg and self.session_id:
+                res = await self._req(
+                    "PUT",
+                    f"/harness/sessions/{self.session_id}/tier-policy",
+                    json_body={"deep_model": arg, "escalate_next_turn": True,
+                               "reason": "CLI /model escalation"},
+                )
+                pol = res.get("policy") or {}
+                self.ui.line(
+                    f"Armed next-turn escalation -> {pol.get('deep_model')} "
+                    f"(fast model remains {res.get('fast_model')})."
+                )
+                return "continue"
+            brains = await self._req("GET", "/brains")
+            self.ui.line("Available brains:")
+            for b in brains.get("brains") or []:
+                status = "ready" if b.get("ready") else "loading"
+                rate = f" ${b['hourly_cost_usd']:.2f}/hr" if b.get("hourly_cost_usd") is not None else ""
+                tps = f" {b['observed_tok_per_sec']:.1f} tok/s" if b.get("observed_tok_per_sec") is not None else ""
+                self.ui.line(f"  - {b.get('ref')}  [{status}{rate}{tps}]")
+            return "continue"
+
+        if cmd == "/gpu":
+            insts = await self._req("GET", "/instances")
+            items = insts.get("instances") or []
+            if items:
+                self.ui.line("Cloud GPU instances:")
+                for inst in items:
+                    iid = inst.get("id")
+                    rate = inst.get("hourly_rate_usd")
+                    rate_s = f" ${float(rate):.2f}/hr" if rate is not None else ""
+                    self.ui.line(f"  - {iid}  {inst.get('instance_type', '?')}  ({inst.get('status')}){rate_s}")
+            else:
+                self.ui.line("Cloud GPU instances: none running")
+            try:
+                lr = await self._req("GET", "/local-runners")
+                runners = lr.get("runners") or []
+                self.ui.line(f"Managed local runners: {len(runners)}")
+                for r in runners:
+                    self.ui.line(
+                        f"  - {r.get('id')}  {r.get('engine')}  {r.get('served_model')} "
+                        f"({r.get('status')}) -> {r.get('brain_ref')}"
+                    )
+            except CliHttpError:
+                pass
+            return "continue"
+
+        if cmd == "/swarm":
+            if not self.session_id:
+                self.ui.error("no active session")
+                return "continue"
+            if not arg:
+                tree = await self._req("GET", f"/harness/sessions/{self.session_id}/swarm")
+                self.ui.line(json.dumps(tree, indent=2))
+            else:
+                res = await self._req(
+                    "POST",
+                    f"/harness/sessions/{self.session_id}/subagents",
+                    json_body={"role": "coder", "goal": arg},
+                )
+                self.ui.line(
+                    f"Spawned subagent {res.get('subagent_id')} (role={res.get('role')}, "
+                    f"mode={res.get('workspace_mode')})"
+                )
+            return "continue"
+
+        if cmd == "/diff":
+            if not self.session_id:
+                self.ui.error("no active session")
+                return "continue"
+            view = await self._req("GET", f"/harness/sessions/{self.session_id}")
+            cps = view.get("checkpoints") or []
+            if not cps:
+                self.ui.line("No git checkpoints recorded yet for this session.")
+            else:
+                self.ui.line(f"Checkpoints ({len(cps)}):")
+                for cp in cps[-10:]:
+                    files = cp.get("files_changed") or []
+                    self.ui.line(
+                        f"  - {cp.get('id')} (step {cp.get('step_index')}, "
+                        f"{cp.get('kind')}): {len(files)} file(s)"
+                    )
+            return "continue"
+
+        if cmd == "/undo":
+            if not self.session_id:
+                self.ui.error("no active session")
+                return "continue"
+            cp_id = arg
+            if not cp_id:
+                view = await self._req("GET", f"/harness/sessions/{self.session_id}")
+                cps = view.get("checkpoints") or []
+                if not cps:
+                    self.ui.warn("No git checkpoint available to roll back to.")
+                    return "continue"
+                cp_id = cps[-1]["id"]
+            res = await self._req(
+                "POST",
+                f"/harness/sessions/{self.session_id}/rollback",
+                json_body={"checkpoint_id": cp_id},
+            )
+            self.ui.line(f"Rolled back workspace to checkpoint {cp_id}: {json.dumps(res)}")
+            return "continue"
+
+        if cmd == "/compact":
+            if not self.session_id:
+                self.ui.error("no active session")
+                return "continue"
+            view = await self._req("GET", f"/harness/sessions/{self.session_id}")
+            ctx = view.get("context") or {}
+            self.ui.line(
+                f"Context: {ctx.get('tokens')} / {ctx.get('window')} tokens "
+                f"({ctx.get('percent')}% used; effective window {ctx.get('effective_window')}). "
+                f"Compaction runs automatically when approaching the effective window."
+            )
+            return "continue"
+
+        if cmd == "/cost":
+            if not self.session_id:
+                self.ui.error("no active session")
+                return "continue"
+            view = await self._req("GET", f"/harness/sessions/{self.session_id}")
+            self.ui.status_footer(view)
+            self.ui.line(
+                f"Session tokens: in={view.get('total_input_tokens')} "
+                f"out={view.get('total_output_tokens')} "
+                f"budget={view.get('token_budget')} "
+                f"spend_usd={view.get('spend_usd')}"
+            )
+            try:
+                spend = await self._req("GET", "/spend")
+                self.ui.line(f"Account spend summary: {json.dumps(spend)}")
+            except CliHttpError:
+                pass
+            return "continue"
+
+        if cmd == "/teardown":
+            target_iid: str | None = arg or None
+            if not target_iid and self.session_id:
+                view = await self._req("GET", f"/harness/sessions/{self.session_id}")
+                target_iid = view.get("instance_id")
+            if not target_iid:
+                insts = await self._req("GET", "/instances")
+                active = [
+                    i for i in (insts.get("instances") or [])
+                    if isinstance(i, dict) and i.get("status") == "active"
+                ]
+                if len(active) == 1:
+                    target_iid = active[0].get("id")
+                elif len(active) > 1:
+                    self.ui.warn(
+                        "Multiple active GPU instances; specify `/teardown <instance_id>`: "
+                        + ", ".join(str(i.get("id")) for i in active)
+                    )
+                    return "continue"
+            if not target_iid:
+                self.ui.line("No active GPU instance to tear down.")
+                return "continue"
+            # Always rescue-first (force=false); backend data-safety hook enforces rescue.
+            res = await self._req(
+                "DELETE",
+                f"/instances/{target_iid}",
+                params={"force": "false"},
+            )
+            self.ui.line(f"Guarded teardown requested for {target_iid}: {json.dumps(res)}")
+            return "continue"
+
+        if cmd == "/clients":
+            client_name = arg or "claude-code"
+            model_arg = None
+            if self.session_id:
+                view = await self._req("GET", f"/harness/sessions/{self.session_id}")
+                model_arg = view.get("model_ref")
+            params = {"client": client_name}
+            if model_arg:
+                params["model"] = model_arg
+            cfg = await self._req("GET", "/gateway/client-config", params=params)
+            self.ui.line(f"[{cfg.get('client')}] ({cfg.get('protocol')})")
+            self.ui.line("  " + str(cfg.get("command") or ""))
+            if cfg.get("config_snippet"):
+                self.ui.line(f"\nConfig ({cfg.get('config_path_hint') or 'snippet'}):")
+                self.ui.line(str(cfg["config_snippet"]))
+            return "continue"
+
+        self.ui.warn(f"Unknown command {cmd!r}. Type /help for available commands.")
+        return "continue"
+
+    # -- high-level run modes --------------------------------------------------
+
+    async def run_one_shot(
+        self,
+        prompt: str,
+        *,
+        model: str | None = None,
+        resume_id: str | None = None,
+        remote_instance_id: str | None = None,
+        workspace_root: str | None = None,
+        no_workspace: bool = False,
+        deep_model: str | None = None,
+        swarm: bool = False,
+    ) -> int:
+        await self.open_or_resume_session(
+            model=model,
+            resume_id=resume_id,
+            remote_instance_id=remote_instance_id,
+            workspace_root=workspace_root,
+            no_workspace=no_workspace,
+            initial_message=prompt,
+            deep_model=deep_model,
+            swarm=swarm,
+        )
+        view = await self.follow_until_settled(interactive=False)
+        status = view.get("status")
+        assistants = [t for t in (view.get("turns") or []) if t.get("role") == "assistant"]
+        last_reply = assistants[-1].get("content") if assistants else None
+        if self.json_mode:
+            payload = {
+                "session_id": view.get("id"),
+                "status": status,
+                "status_reason": view.get("status_reason"),
+                "model": view.get("model_ref"),
+                "reply": last_reply,
+                "turns": len(view.get("turns") or []),
+                "context": view.get("context"),
+                "spend_usd": view.get("spend_usd"),
+            }
+            sys.stdout.write(json.dumps(payload, sort_keys=True) + "\n")
+            sys.stdout.flush()
+        else:
+            self.ui.status_footer(view)
+        if status == "completed":
+            return 0
+        if status == "waiting_approval":
+            return 2
+        if status in ("cancelled", "paused"):
+            return 130
+        return 1
+
+    async def run_repl(
+        self,
+        *,
+        model: str | None = None,
+        resume_id: str | None = None,
+        remote_instance_id: str | None = None,
+        workspace_root: str | None = None,
+        no_workspace: bool = False,
+        deep_model: str | None = None,
+        swarm: bool = False,
+    ) -> int:
+        view = await self.open_or_resume_session(
+            model=model,
+            resume_id=resume_id,
+            remote_instance_id=remote_instance_id,
+            workspace_root=workspace_root,
+            no_workspace=no_workspace,
+            deep_model=deep_model,
+            swarm=swarm,
+        )
+        self.ui.banner(
+            f"session {view['id']}",
+            f"model={view.get('model_ref')} workspace={view.get('workspace_kind')}",
+        )
+        self.ui.line("Type a prompt, or /help for slash commands. Ctrl-C interrupts a running turn.")
+        while True:
+            try:
+                user_line = self._input("manifold> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                self.ui.line("")
+                return 0
+            if not user_line:
+                continue
+            if user_line.startswith("/"):
+                try:
+                    action = await self.handle_slash_command(user_line)
+                except CliHttpError as exc:
+                    self.ui.error(exc.detail)
+                    continue
+                if action == "exit":
+                    return 0
+                continue
+            try:
+                await self._req(
+                    "POST",
+                    f"/harness/sessions/{self.session_id}/messages",
+                    json_body={"content": user_line},
+                )
+                settled = await self.follow_until_settled(interactive=True)
+                self.ui.status_footer(settled)
+            except CliHttpError as exc:
+                self.ui.error(exc.detail)
+
+
+# -- CLI entrypoint ------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="manifold-agent",
+        description="Interactive terminal coding agent CLI backed by Manifold's guarded harness.",
+    )
+    p.add_argument("-m", "--model", help="Model id, gateway alias, or brain ref")
+    p.add_argument(
+        "--auto-gpu", action="store_true",
+        help="Plan, confirm, deploy, and wait for a GPU serving --model before opening the session",
+    )
+    p.add_argument("-y", "--yes", action="store_true", help="Skip --auto-gpu confirmation prompt")
+    p.add_argument("--remote", metavar="INSTANCE_ID", help="Bind workspace to a remote GPU instance")
+    p.add_argument("--workspace-root", help="Workspace directory path (default: cwd for local, /workspace for remote)")
+    p.add_argument("--no-workspace", action="store_true", help="Run with no workspace (chat + manifold_ops/MCP only)")
+    p.add_argument("--resume", metavar="SESSION_ID", help="Resume an existing durable harness session")
+    p.add_argument("-p", "--prompt", help="One-shot headless prompt (exits with truthful status code)")
+    p.add_argument("--json", dest="json_mode", action="store_true", help="Emit machine-readable JSON in -p mode")
+    p.add_argument("--deep-model", help="Optional hybrid escalation deep model (Phase 121)")
+    p.add_argument("--swarm", action="store_true", help="Enable coordinator swarm subagent tools")
+    p.add_argument("--api-url", help="Override Manifold backend URL (default: env or ~/.config/manifold/manifold.json)")
+    p.add_argument("--poll", action="store_true", help="Use JSON long-poll instead of SSE event streaming")
+    return p
+
+
+async def _async_main(args: argparse.Namespace) -> int:
+    api_url = discover_api_url(args.api_url)
+    token = discover_token()
+    cli = AgentCLI(
+        api_url=api_url,
+        token=token,
+        json_mode=bool(args.json_mode),
+        use_sse=not bool(args.poll),
+    )
+    try:
+        if args.auto_gpu:
+            if not args.model:
+                cli.ui.error("--auto-gpu requires --model <model_id>")
+                return 2
+            await cli.auto_gpu_deploy(args.model, assume_yes=bool(args.yes))
+        if args.prompt is not None:
+            return await cli.run_one_shot(
+                args.prompt,
+                model=args.model,
+                resume_id=args.resume,
+                remote_instance_id=args.remote,
+                workspace_root=args.workspace_root,
+                no_workspace=bool(args.no_workspace),
+                deep_model=args.deep_model,
+                swarm=bool(args.swarm),
+            )
+        return await cli.run_repl(
+            model=args.model,
+            resume_id=args.resume,
+            remote_instance_id=args.remote,
+            workspace_root=args.workspace_root,
+            no_workspace=bool(args.no_workspace),
+            deep_model=args.deep_model,
+            swarm=bool(args.swarm),
+        )
+    except CliHttpError as exc:
+        if args.json_mode:
+            sys.stdout.write(json.dumps({"error": exc.detail, "status_code": exc.status}) + "\n")
+            sys.stdout.flush()
+        else:
+            cli.ui.error(exc.detail)
+        return 1
+    finally:
+        await cli.aclose()
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    code = asyncio.run(_async_main(args))
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()
