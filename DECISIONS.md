@@ -16322,3 +16322,45 @@ hybrid local <-> cloud-GPU escalation to the Agent Harness.
      gate), commits its budget counter only after the deep model actually answers
      (so retries never double-charge or downgrade), and returns automatically to
      `fast_model` on the next turn while preserving full conversation history.
+
+
+## 2026-12-15 - Phase 122: `manifold-agent` thin-client CLI & external client wiring
+
+Adds a native terminal coding agent CLI (`manifold-agent`) and one-command
+external client configuration (`GET /gateway/client-config`) for Claude Code,
+Codex CLI, OpenCode, Aider, Cursor, and curl, plus Anthropic-protocol env
+injection in `WS /local/terminal` and Gateway/Harness checks in `manifold-doctor`.
+
+**Key architectural choices:**
+
+1. **Strict HTTP/SSE thin-client boundary for `agent_cli.py` (AST-enforced).**
+   - *Alternatives:* importing `HarnessRuntime` or `Database` directly for an
+     embedded local CLI, or adding heavy TUI dependencies (`textual`/`rich`).
+   - *Why:* mirroring `mcp_server.py`'s AST-enforced boundary guarantees
+     `manifold-agent` can never bypass budget, concurrency, policy, path-jail,
+     approval, or rescue-first termination guards. Pure stdlib + `httpx` with
+     clean ANSI rendering (auto-disabled when redirected or under `--json` /
+     `NO_COLOR`) adds zero dependency bloat and starts instantly.
+
+2. **Claude Code local env contract (`ANTHROPIC_BASE_URL` without `/v1` + `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`).**
+   - *Why:* Anthropic's SDK appends `/v1/messages` to `ANTHROPIC_BASE_URL`, so
+     passing `http://127.0.0.1:<port>` (while OpenAI clients get `.../v1`) avoids
+     `/v1/v1/messages` 404s. Setting `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`
+     prevents background telemetry/version calls so local sessions stay 100%
+     local. Both `GET /gateway/client-config` and `WS /local/terminal` follow
+     this exact contract; `GET /gateway/client-config` NEVER emits raw secrets
+     (only `${MANIFOLD_PROXY_KEY}` / `${MANIFOLD_API_TOKEN}` placeholders or
+     `"unused"` when open on localhost).
+
+3. **Headless one-shot approvals never auto-approve.**
+   - *Why:* in `manifold-agent -p "..." --json`, if a tool triggers a pending
+     approval card, the CLI surfaces the card id, leaves it pending for human
+     review, and exits truthfully with code `2` rather than bypassing or
+     auto-approving spend/shell gates. Interactive sessions prompt inline
+     (`[a]pprove / [d]eny / [v]iew full`).
+
+4. **Informational Gateway & Harness checks in `manifold-doctor`.**
+   - *Why:* `check_gateway_and_harness()` reports ready `/v1/models`, detected
+     local workstation engines (`mlx`, `llamacpp`, `ollama`), and active harness
+     sessions without failing minimal/older probes or requiring a live GPU to
+     pass doctor.

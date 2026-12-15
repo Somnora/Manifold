@@ -205,6 +205,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/v1/messages/count_tokens"): "viewer",
     ("GET", "/gateway/metrics"): "viewer",
     ("GET", "/gateway/aliases"): "viewer",
+    ("GET", "/gateway/client-config"): "viewer",
     ("GET", "/gateway/autowake-aliases"): "viewer",
     # Agent harness (Phase 119): reading a session, its turns and its
     # event feed changes nothing. The route role is the floor only: a

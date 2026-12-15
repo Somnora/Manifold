@@ -464,6 +464,65 @@ def handshake_report(**kwargs) -> tuple[list[str], bool]:
     return lines, ok
 
 
+def check_gateway_and_harness(
+    http: httpx.Client, headers: dict[str, str]
+) -> list[str]:
+    """Informational Gateway, local-runner, and Agent Harness readiness rows
+    (Phase 122). Best-effort: older/minimal test stubs that do not serve these
+    routes simply produce no extra lines rather than failing doctor."""
+    rows: list[str] = []
+
+    # /v1 Universal Gateway (/v1/models + protocol readiness)
+    try:
+        resp = http.get("/v1/models", headers=headers)
+        if resp.status_code == 200:
+            data = resp.json().get("data") or []
+            ids = [m.get("id") for m in data if isinstance(m, dict) and m.get("id")]
+            sample = ", ".join(ids[:4]) + (" ..." if len(ids) > 4 else "")
+            rows.append(
+                f"  OK    gateway /v1 ready (/v1/chat/completions, /v1/messages, "
+                f"/v1/responses): {len(ids)} model(s) ready"
+                + (f" ({sample})" if sample else " (start a GPU or local runner)")
+            )
+    except (httpx.HTTPError, ValueError):
+        pass
+
+    # Local workstation engines (MLX, llama-server, Ollama)
+    try:
+        resp = http.get("/local-runners", headers=headers)
+        if resp.status_code == 200:
+            body = resp.json()
+            engines = body.get("engines") or {}
+            avail = [k for k, v in engines.items()
+                     if isinstance(v, dict) and v.get("available")]
+            runners = body.get("runners") or []
+            active = sum(1 for r in runners
+                         if isinstance(r, dict) and r.get("status") == "running")
+            rows.append(
+                "  --    local engines: "
+                + (", ".join(avail) if avail else "none detected")
+                + f" ({active} managed runner(s) active)"
+            )
+    except (httpx.HTTPError, ValueError):
+        pass
+
+    # Durable Agent Harness sessions
+    try:
+        resp = http.get("/harness/sessions", headers=headers)
+        if resp.status_code == 200:
+            sessions = resp.json().get("sessions") or []
+            live = sum(1 for s in sessions
+                       if isinstance(s, dict) and s.get("status") in ("running", "waiting_approval"))
+            rows.append(
+                f"  OK    agent harness ready: {len(sessions)} session(s) "
+                f"({live} active)"
+            )
+    except (httpx.HTTPError, ValueError):
+        pass
+
+    return rows
+
+
 def diagnose(
     *,
     api_url: str | None = None,
@@ -574,6 +633,8 @@ def diagnose(
                 info(f"instances: {len(instances)} known"
                      + (f" - {names}" if names else "")
                      + (" [mock fixtures]" if probe.json().get("mock") else ""))
+                auth_headers = {"Authorization": f"Bearer {token}"} if token else {}
+                lines.extend(check_gateway_and_harness(http, auth_headers))
             elif probe is not None and probe.status_code == 401:
                 if token:
                     fail(f"backend rejected the token from {source} (401). "

@@ -3315,7 +3315,8 @@ def create_app(
         # interpolated into a shell command.
         model = ws.query_params.get("model", "")[:200]
         proxy_port = os.environ.get("MANIFOLD_PORT", "8000")
-        proxy_base = f"http://127.0.0.1:{proxy_port}/v1"
+        proxy_root = f"http://127.0.0.1:{proxy_port}"
+        proxy_base = f"{proxy_root}/v1"
         pid, fd = pty.fork()
         if pid == 0:                       # child: become the user's shell
             # The child must NEVER return into this code: if exec fails (a
@@ -3325,6 +3326,9 @@ def create_app(
             # atexit, no shared-state teardown.
             try:
                 if model:
+                    gw_key = (
+                        settings.proxy_api_key or settings.api_token
+                        or "unused")
                     os.environ["OPENAI_BASE_URL"] = proxy_base
                     os.environ["OPENAI_API_BASE"] = proxy_base  # older SDKs
                     # The credential /v1 actually accepts: the dedicated
@@ -3334,9 +3338,14 @@ def create_app(
                     # key baked into every shell. When neither is set the
                     # proxy is open and the placeholder only satisfies
                     # SDKs that refuse an empty key string.
-                    os.environ["OPENAI_API_KEY"] = (
-                        settings.proxy_api_key or settings.api_token
-                        or "unused")
+                    os.environ["OPENAI_API_KEY"] = gw_key
+                    # Phase 122: Anthropic-protocol wiring so Claude Code
+                    # launched in this shell hits Manifold's /v1/messages
+                    # gateway immediately with zero cloud telemetry.
+                    os.environ["ANTHROPIC_BASE_URL"] = proxy_root
+                    os.environ["ANTHROPIC_AUTH_TOKEN"] = gw_key
+                    os.environ["ANTHROPIC_MODEL"] = model
+                    os.environ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
                     os.environ["MANIFOLD_MODEL"] = model
                 os.execvp(shell, [shell, "-l"])
             except BaseException:
@@ -3459,13 +3468,15 @@ def create_app(
             await session.feed(_replaced_shell_notice(local_cwd=os.getcwd()))
         if model:
             # Through feed(), so the banner lands in scrollback and a
-            # reattach after refresh replays it too.
+            # reattach after refresh replays it too. Never print credentials.
             await session.feed(
                 f"\r\n[manifold] this shell is wired to your served model:"
                 f"\r\n[manifold]   OPENAI_BASE_URL={proxy_base}"
+                f"\r\n[manifold]   ANTHROPIC_BASE_URL={proxy_root}"
                 f"\r\n[manifold]   MANIFOLD_MODEL={model}"
-                f"\r\n[manifold] any OpenAI-compatible CLI started here "
-                f"talks to it, e.g.: aider --model openai/$MANIFOLD_MODEL"
+                f"\r\n[manifold] ready for claude, codex, aider, opencode, or "
+                f"manifold-agent (e.g.: claude  |  codex -m $MANIFOLD_MODEL  |  "
+                f"aider --model openai/$MANIFOLD_MODEL)"
                 f"\r\n\r\n")
         db.record_audit(current_principal(), "local_terminal_open",
                         f"{shell} (model env: {model})" if model else shell)
@@ -3804,6 +3815,45 @@ def create_app(
         longer be used (its API brain was removed from config.yaml, say)
         is listed under "invalid" with the reason, and is not routed."""
         return gateway.config()
+
+    @app.get("/gateway/client-config")
+    async def get_gateway_client_config(
+        client: str = "claude-code",
+        model: str | None = None,
+    ):
+        """One-command wiring snippets for Claude Code, Codex CLI, OpenCode,
+        Aider, Cursor, or curl (Phase 122). Never returns raw secret values:
+        uses ${MANIFOLD_PROXY_KEY} / ${MANIFOLD_API_TOKEN} placeholders or
+        'unused' when open on localhost."""
+        from . import client_configs
+
+        port = os.environ.get("MANIFOLD_PORT", "8000").strip() or "8000"
+        base_url = f"http://127.0.0.1:{port}"
+        auth_mode = (
+            "proxy_key" if settings.proxy_api_key
+            else "api_token" if settings.api_token
+            else "open"
+        )
+        ready_models: list[str] = []
+        if not (model and model.strip()):
+            try:
+                listed = await gateway.list_models()
+                ready_models = [
+                    m["id"] for m in listed
+                    if isinstance(m, dict) and isinstance(m.get("id"), str)
+                ]
+            except Exception:
+                ready_models = []
+        try:
+            return client_configs.generate_client_config(
+                client,
+                base_url=base_url,
+                model=model,
+                auth_mode=auth_mode,
+                ready_models=ready_models,
+            )
+        except client_configs.ClientConfigError as exc:
+            raise HTTPException(422, str(exc))
 
     @app.put("/gateway/aliases")
     async def put_gateway_aliases(request: Request):
