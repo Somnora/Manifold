@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import {
   api,
   ApiError,
@@ -580,8 +581,17 @@ export default function JobsPage() {
         {/* The config a fine-tune reads, drafted from a plain-words spec
             (Phase 84). It sits beside the queue because the config is what
             axolotl-finetune above takes as its config_path. */}
-        <div className="mt-6">
+        <div className="mt-6 space-y-3">
           <DistillConfigPanel connected={connected} />
+          <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
+            <span>Manage local MLX / llama.cpp runners, HuggingFace pulls &amp; cloud deployments</span>
+            <Link
+              href="/models?tab=local"
+              className="shrink-0 font-medium text-teal-600 hover:underline"
+            >
+              Open Model Hub →
+            </Link>
+          </div>
           <OwnItLocallyPanel connected={connected} />
         </div>
       </section>

@@ -1,12 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { api, ApiError, LAMBDA_PROVIDER, type Cluster, type ClusterNode, type InstanceTypeInfo, type Region, type Filesystem } from "@/lib/api";
+import { useCallback, useEffect, useState } from "react";
+import {
+  api,
+  ApiError,
+  LAMBDA_PROVIDER,
+  type Cluster,
+  type ClusterMeshStatus,
+  type ClusterNode,
+  type InstanceTypeInfo,
+  type Region,
+  type Filesystem,
+} from "@/lib/api";
 import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
 import { ModalPortal } from "@/components/ModalPortal";
 import { usePolling } from "@/lib/usePolling";
 import { motion, AnimatePresence } from "framer-motion";
-import { Terminal, Server, Cpu, Database, Network, Power, RefreshCw, Layers } from "lucide-react";
+import { Terminal, Server, Cpu, Database, Network, Power, RefreshCw, Layers, Sparkles } from "lucide-react";
 import { useTerminalDock } from "@/components/TerminalDock";
 
 export function ClusterPanel() {
@@ -24,8 +34,12 @@ export function ClusterPanel() {
   const [gpuType, setGpuType] = useState("gpu_8x_h100_sxm5");
   const [region, setRegion] = useState("us-east-1");
   const [filesystem, setFilesystem] = useState("manifold-data");
+  const [nodeCount, setNodeCount] = useState(1);
+  const [meshMode, setMeshMode] = useState<"" | "wireguard" | "tailscale">("");
   const [launching, setLaunching] = useState(false);
   const [formErr, setFormErr] = useState("");
+  const [serveTarget, setServeTarget] = useState<Cluster | null>(null);
+  const [serveNotice, setServeNotice] = useState("");
   // The launch was admitted, but the spend guard could not list another
   // cloud and counted it from a floor. Only the launch response says so.
   const [launchWarning, setLaunchWarning] = useState("");
@@ -71,7 +85,8 @@ export function ClusterPanel() {
         instance_type: gpuType,
         region,
         filesystem,
-        node_count: 1,
+        node_count: nodeCount,
+        ...(nodeCount > 1 && meshMode ? { mesh_mode: meshMode } : {}),
       });
       setLaunchWarning(launched.cross_provider_warning ?? "");
       setShowLaunchModal(false);
@@ -187,6 +202,18 @@ export function ClusterPanel() {
         </div>
       )}
 
+      {serveNotice && (
+        <div className="mt-4 flex items-start justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+          <span>{serveNotice}</span>
+          <button
+            onClick={() => setServeNotice("")}
+            className="shrink-0 text-emerald-700 hover:text-emerald-900"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Workspace list. Existing multi-node rows remain visible so their
           cost and safe termination controls do not disappear. */}
       <div className="mt-4 space-y-4">
@@ -287,6 +314,16 @@ export function ClusterPanel() {
                         Node provisioning...
                       </span>
                     )}
+                    {c.status === "active" && c.node_count > 1 && (
+                      <button
+                        onClick={() => setServeTarget(c)}
+                        className="flex items-center gap-1.5 rounded border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-800 hover:bg-teal-100 transition-colors"
+                        title="Serve one model across every node of this mesh-ready cluster"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Serve Model
+                      </button>
+                    )}
                     <button
                       onClick={() => setSelectedCluster(selectedCluster?.id === c.id ? null : c)}
                       className={`flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs transition-colors ${
@@ -374,8 +411,7 @@ export function ClusterPanel() {
                 </div>
               )}
 
-              {/* Node details. Historical records may still contain workers;
-                  new workspaces always contain exactly one persisted head. */}
+              {/* Node details + live mesh inspection (Phase 118 / 124). */}
               <AnimatePresence>
                 {selectedCluster?.id === c.id && c.nodes && (
                   <motion.div
@@ -384,63 +420,11 @@ export function ClusterPanel() {
                     exit={{ height: 0, opacity: 0 }}
                     className="mt-5 border-t border-zinc-200 pt-4 overflow-hidden"
                   >
-                    <h4 className="text-[11px] font-semibold text-zinc-500 uppercase tracking-widest mb-3">Workspace nodes</h4>
-                    <div className="relative pl-4 space-y-3">
-                      {/* Vertical line connecting head to workers */}
-                      <div className="absolute left-6 top-6 bottom-6 w-px bg-gradient-to-b from-zinc-300 via-zinc-200 to-transparent" />
-
-                      {[...c.nodes].sort((a, b) => (
-                        a.role === b.role ? 0 : a.role === "head" ? -1 : 1
-                      )).map((node: ClusterNode) => (
-                        <div key={node.instance_id ?? `${c.id}-${node.node_index}`} className="relative flex items-center gap-3">
-                          {/* Horizontal connector branch */}
-                          {node.role === "worker" && (
-                            <div className="w-4 h-px bg-zinc-300 ml-2" />
-                          )}
-                          <div className={`flex-1 flex items-center justify-between rounded-lg bg-white p-3 border ${
-                            node.role === "head" ? "border-emerald-200" : "border-zinc-200"
-                          }`}>
-                            <div className="flex items-center gap-3">
-                              <div className={`p-1.5 rounded-md ${node.role === "head" ? "bg-emerald-50 text-emerald-700" : "bg-sky-50 text-sky-700"}`}>
-                                {node.role === "head" ? <Server className="w-4 h-4" /> : <Cpu className="w-4 h-4" />}
-                              </div>
-                              <div>
-                                <div className="font-mono text-zinc-900 text-xs flex items-center gap-2">
-                                  {node.role.toUpperCase()} #{node.node_index}
-                                  <span className={`text-[9px] px-1.5 py-0.5 rounded-sm ${
-                                    node.status === "active" ? "bg-emerald-100 text-emerald-800" : "bg-zinc-100 text-zinc-600"
-                                  }`}>
-                                    {node.status}
-                                  </span>
-                                </div>
-                                <div className="text-zinc-500 text-[10px] mt-0.5">
-                                  Instance:{" "}
-                                  {node.lambda_instance_id ? (
-                                    <span className="font-mono text-zinc-600">{node.lambda_instance_id}</span>
-                                  ) : nodeComingUp(node) ? (
-                                    <span className="text-zinc-400">provisioning...</span>
-                                  ) : (
-                                    <span className="text-zinc-400">none recorded</span>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                            <div className="font-mono text-[11px] bg-zinc-100 px-2 py-1 rounded border border-zinc-200">
-                              {node.ip ? (
-                                <span className="text-zinc-700">{node.ip}</span>
-                              ) : nodeComingUp(node) ? (
-                                <span className="text-zinc-400 flex items-center gap-1.5">
-                                  <RefreshCw className="w-3 h-3 animate-spin" />
-                                  Assigning IP...
-                                </span>
-                              ) : (
-                                <span className="text-zinc-400">no IP</span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                    <ClusterMeshDetail
+                      clusterId={c.id}
+                      nodes={c.nodes}
+                      nodeComingUp={nodeComingUp}
+                    />
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -551,6 +535,39 @@ export function ClusterPanel() {
                   </select>
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Nodes</label>
+                    <select
+                      value={nodeCount}
+                      onChange={(e) => setNodeCount(Number(e.target.value))}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-zinc-900 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all"
+                    >
+                      {[1, 2, 4, 8].map((n) => (
+                        <option key={n} value={n}>
+                          {n === 1 ? "1 node (single machine)" : `${n} nodes (private mesh)`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {nodeCount > 1 && (
+                    <div>
+                      <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Mesh Mode</label>
+                      <select
+                        value={meshMode}
+                        onChange={(e) =>
+                          setMeshMode(e.target.value as "" | "wireguard" | "tailscale")
+                        }
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-zinc-900 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all"
+                      >
+                        <option value="">Auto (backend default)</option>
+                        <option value="wireguard">WireGuard private mesh</option>
+                        <option value="tailscale">Tailscale overlay mesh</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+
                 <div>
                   <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Persistent Storage Volume</label>
                   <select
@@ -573,7 +590,8 @@ export function ClusterPanel() {
                         catalog answers, say so. */}
                     {types[gpuType] ? (
                       <span className="text-emerald-700 font-mono font-medium">
-                        ${types[gpuType].price_usd_per_hour.toFixed(2)}/hr
+                        ${(types[gpuType].price_usd_per_hour * nodeCount).toFixed(2)}/hr
+                        {nodeCount > 1 ? ` (${nodeCount}×$${types[gpuType].price_usd_per_hour.toFixed(2)})` : ""}
                       </span>
                     ) : (
                       <span className="font-mono text-zinc-400">
@@ -603,6 +621,343 @@ export function ClusterPanel() {
           </ModalPortal>
         )}
       </AnimatePresence>
+      {/* Serve Model on Cluster Modal (Phase 118 / 124) */}
+      {serveTarget && (
+        <ServeOnClusterModal
+          cluster={serveTarget}
+          onClose={() => setServeTarget(null)}
+          onQueued={(msg) => {
+            setServeNotice(msg);
+            setServeTarget(null);
+            refresh();
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function ClusterMeshDetail({
+  clusterId,
+  nodes,
+  nodeComingUp,
+}: {
+  clusterId: string;
+  nodes: ClusterNode[];
+  nodeComingUp: (n: ClusterNode) => boolean;
+}) {
+  const loadMesh = useCallback(() => api.clusterMesh(clusterId), [clusterId]);
+  const { data: mesh, error: meshError } = usePolling<ClusterMeshStatus>(
+    loadMesh,
+    5000,
+  );
+  const meshByRank = new Map(
+    (mesh?.nodes ?? []).map((mn) => [mn.node_rank, mn]),
+  );
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h4 className="text-[11px] font-semibold text-zinc-500 uppercase tracking-widest">
+          Workspace nodes &amp; mesh
+        </h4>
+        {mesh && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+            {mesh.mesh_mode && (
+              <span className="rounded bg-zinc-100 px-2 py-0.5 text-zinc-700">
+                mesh: {mesh.mesh_mode}
+              </span>
+            )}
+            {mesh.mesh_state && (
+              <span
+                className={`rounded px-2 py-0.5 ${
+                  mesh.mesh_state === "ready"
+                    ? "bg-emerald-100 text-emerald-800"
+                    : mesh.mesh_state === "failed"
+                      ? "bg-red-100 text-red-800"
+                      : "bg-amber-100 text-amber-800"
+                }`}
+              >
+                {mesh.mesh_state}
+              </span>
+            )}
+            {mesh.mesh_cidr && (
+              <span className="text-zinc-500">{mesh.mesh_cidr}</span>
+            )}
+            {mesh.firewall_ok !== undefined && (
+              <span
+                className={`rounded px-2 py-0.5 ${
+                  mesh.firewall_ok === true
+                    ? "bg-emerald-50 text-emerald-700"
+                    : mesh.firewall_ok === false
+                      ? "bg-red-50 text-red-700"
+                      : "bg-zinc-100 text-zinc-500"
+                }`}
+              >
+                fw: {mesh.firewall_ok === true ? "ok" : mesh.firewall_ok === false ? "failed" : "—"}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {meshError && (
+        <p className="mb-3 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">
+          Mesh status unavailable: {meshError}
+        </p>
+      )}
+      {mesh?.mesh_error && (
+        <p className="mb-3 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-800">
+          {mesh.mesh_error}
+        </p>
+      )}
+      {mesh?.detail && !mesh.mesh_mode && (
+        <p className="mb-3 text-xs text-zinc-400">{mesh.detail}</p>
+      )}
+
+      <div className="relative pl-4 space-y-3">
+        <div className="absolute left-6 top-6 bottom-6 w-px bg-gradient-to-b from-zinc-300 via-zinc-200 to-transparent" />
+        {[...nodes]
+          .sort((a, b) =>
+            a.role === b.role ? 0 : a.role === "head" ? -1 : 1,
+          )
+          .map((node: ClusterNode) => {
+            const mNode = meshByRank.get(node.node_index);
+            return (
+              <div
+                key={node.instance_id ?? `${clusterId}-${node.node_index}`}
+                className="relative flex items-center gap-3"
+              >
+                {node.role === "worker" && (
+                  <div className="w-4 h-px bg-zinc-300 ml-2" />
+                )}
+                <div
+                  className={`flex-1 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white p-3 border ${
+                    node.role === "head" ? "border-emerald-200" : "border-zinc-200"
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`p-1.5 rounded-md ${
+                        node.role === "head"
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-sky-50 text-sky-700"
+                      }`}
+                    >
+                      {node.role === "head" ? (
+                        <Server className="w-4 h-4" />
+                      ) : (
+                        <Cpu className="w-4 h-4" />
+                      )}
+                    </div>
+                    <div>
+                      <div className="font-mono text-zinc-900 text-xs flex items-center gap-2">
+                        {node.role.toUpperCase()} #{node.node_index}
+                        <span
+                          className={`text-[9px] px-1.5 py-0.5 rounded-sm ${
+                            node.status === "active"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-zinc-100 text-zinc-600"
+                          }`}
+                        >
+                          {node.status}
+                        </span>
+                        {mNode?.mesh_state && (
+                          <span className="text-[9px] px-1.5 py-0.5 rounded-sm bg-sky-50 text-sky-700">
+                            mesh:{mNode.mesh_state}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-zinc-500 text-[10px] mt-0.5">
+                        Instance:{" "}
+                        {node.lambda_instance_id ? (
+                          <span className="font-mono text-zinc-600">
+                            {node.lambda_instance_id}
+                          </span>
+                        ) : nodeComingUp(node) ? (
+                          <span className="text-zinc-400">provisioning...</span>
+                        ) : (
+                          <span className="text-zinc-400">none recorded</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 font-mono text-[11px]">
+                    {mNode?.mesh_ip && (
+                      <span
+                        className="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-sky-800"
+                        title="Private encrypted mesh IP"
+                      >
+                        mesh {mNode.mesh_ip}
+                      </span>
+                    )}
+                    <div className="bg-zinc-100 px-2 py-1 rounded border border-zinc-200">
+                      {node.ip ? (
+                        <span className="text-zinc-700">{node.ip}</span>
+                      ) : nodeComingUp(node) ? (
+                        <span className="text-zinc-400 flex items-center gap-1.5">
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                          Assigning IP...
+                        </span>
+                      ) : (
+                        <span className="text-zinc-400">no IP</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+      </div>
+    </div>
+  );
+}
+
+function ServeOnClusterModal({
+  cluster,
+  onClose,
+  onQueued,
+}: {
+  cluster: Cluster;
+  onClose: () => void;
+  onQueued: (message: string) => void;
+}) {
+  const [modelId, setModelId] = useState("Qwen/Qwen2.5-72B-Instruct");
+  const [purpose, setPurpose] = useState("Multi-node agent inference");
+  const [engine, setEngine] = useState<"auto" | "vllm" | "sglang">("auto");
+  const [targetContext, setTargetContext] = useState("65536");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const ctx = Number(targetContext);
+      const res = await api.serveOnCluster(cluster.id, {
+        model_id: modelId.trim(),
+        purpose: purpose.trim(),
+        engine_preference: engine,
+        ...(Number.isFinite(ctx) && ctx >= 1024 ? { target_context: ctx } : {}),
+      });
+      const groupId = typeof res.group_id === "string" ? res.group_id : "";
+      onQueued(
+        `Queued ${modelId.trim()} across ${cluster.node_count} nodes of ${cluster.name || cluster.id}${groupId ? ` (group ${groupId})` : ""}.`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <ModalPortal onClose={onClose} labelledBy="serve-cluster-title">
+      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+      <div className="relative z-10 my-auto max-h-[calc(100vh-2rem)] w-full max-w-lg overflow-y-auto rounded-xl border border-zinc-200 bg-white p-6 shadow-xl">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 id="serve-cluster-title" className="text-base font-semibold text-zinc-900">
+              Serve Model on Cluster
+            </h3>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              {cluster.name || cluster.id} · {cluster.node_count} nodes ({cluster.gpu_type})
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-xs text-zinc-500 hover:text-zinc-900"
+          >
+            Close
+          </button>
+        </div>
+
+        <form onSubmit={submit} className="mt-4 space-y-3 text-sm">
+          <div>
+            <label className="block text-xs font-medium text-zinc-600">
+              HuggingFace Model ID
+            </label>
+            <input
+              type="text"
+              value={modelId}
+              onChange={(e) => setModelId(e.target.value)}
+              required
+              className="mt-1 w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono text-xs"
+              placeholder="e.g. deepseek-ai/DeepSeek-R1 or Qwen/Qwen2.5-72B-Instruct"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-zinc-600">
+              Purpose
+            </label>
+            <input
+              type="text"
+              value={purpose}
+              onChange={(e) => setPurpose(e.target.value)}
+              required
+              className="mt-1 w-full rounded border border-zinc-300 px-2.5 py-1.5 text-xs"
+              placeholder="What this deployment is for"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-zinc-600">
+                Engine
+              </label>
+              <select
+                value={engine}
+                onChange={(e) =>
+                  setEngine(e.target.value as "auto" | "vllm" | "sglang")
+                }
+                className="mt-1 w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-xs"
+              >
+                <option value="auto">Auto (compiler chooses)</option>
+                <option value="vllm">vLLM (TP × PP)</option>
+                <option value="sglang">SGLang (RadixAttention)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-600">
+                Target Context
+              </label>
+              <input
+                type="number"
+                min={1024}
+                max={1048576}
+                step={1024}
+                value={targetContext}
+                onChange={(e) => setTargetContext(e.target.value)}
+                className="mt-1 w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono text-xs"
+              />
+            </div>
+          </div>
+
+          {error && (
+            <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {error}
+            </p>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded border border-zinc-300 px-3 py-1.5 text-xs text-zinc-600 hover:bg-zinc-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busy || !modelId.trim() || !purpose.trim()}
+              className="rounded bg-zinc-900 px-4 py-1.5 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+            >
+              {busy ? "Planning & queueing..." : "Serve Across Cluster"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </ModalPortal>
   );
 }

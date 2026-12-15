@@ -1,0 +1,891 @@
+"use client";
+
+import { useState } from "react";
+import {
+  api,
+  ApiError,
+  type AgentCapsule,
+  type DatasetExportResponse,
+  type HarnessEval,
+  type Instance,
+} from "@/lib/api";
+import { usePolling } from "@/lib/usePolling";
+import { ModalPortal } from "@/components/ModalPortal";
+import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { formatDate, formatMoney } from "@/lib/format";
+
+function fmtPct(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return "—";
+  return `${(v * 100).toFixed(1)}%`;
+}
+
+function fmtNum(v: number | null | undefined, suffix = "", digits = 1): string {
+  if (v == null || !Number.isFinite(v)) return "—";
+  return `${v.toFixed(digits)}${suffix}`;
+}
+
+export function ShootoutCapsulesPanel() {
+  const [subTab, setSubTab] = useState<"shootouts" | "capsules">("shootouts");
+  const {
+    data: evals,
+    error: evalsErr,
+    stale: evalsStale,
+    lastSuccess: evalsLast,
+    refresh: refreshEvals,
+  } = usePolling(() => api.harnessEvals(), 3500);
+  const {
+    data: capsules,
+    error: capsErr,
+    stale: capsStale,
+    lastSuccess: capsLast,
+    refresh: refreshCaps,
+  } = usePolling(() => api.agentCapsules({ limit: 100 }), 5000);
+  const { data: instances } = usePolling(() => api.instances(), 10000);
+
+  const [selectedCaps, setSelectedCaps] = useState<string[]>([]);
+  const [inspectCap, setInspectCap] = useState<AgentCapsule | null>(null);
+  const [showShootoutModal, setShowShootoutModal] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [actionErr, setActionErr] = useState("");
+
+  const connectedInstances: Instance[] = (instances ?? []).filter(
+    (i) => i.connection_state === "connected",
+  );
+
+  function toggleSelect(id: string) {
+    setSelectedCaps((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  }
+
+  async function cancelEval(id: string) {
+    setActionErr("");
+    try {
+      await api.cancelHarnessEval(id);
+      refreshEvals();
+    } catch (e) {
+      setActionErr(e instanceof ApiError ? e.message : String(e));
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex w-fit overflow-hidden rounded border border-zinc-300 bg-white text-xs">
+          <button
+            type="button"
+            onClick={() => setSubTab("shootouts")}
+            className={`px-3.5 py-1.5 ${
+              subTab === "shootouts"
+                ? "bg-zinc-900 text-white"
+                : "text-zinc-600 hover:bg-zinc-50"
+            }`}
+          >
+            Model Shootouts {evals ? `(${evals.length})` : "(—)"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab("capsules")}
+            className={`px-3.5 py-1.5 ${
+              subTab === "capsules"
+                ? "bg-zinc-900 text-white"
+                : "text-zinc-600 hover:bg-zinc-50"
+            }`}
+          >
+            Agent Capsules {capsules ? `(${capsules.length})` : "(—)"}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {selectedCaps.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowExportModal(true)}
+              className="rounded border border-teal-600 bg-teal-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-500"
+            >
+              Export {selectedCaps.length} to Distillation Dataset
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowShootoutModal(true)}
+            className="rounded bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800"
+          >
+            + Launch Model Shootout
+          </button>
+        </div>
+      </div>
+
+      {actionErr && (
+        <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+          {actionErr}
+        </p>
+      )}
+
+      {subTab === "shootouts" ? (
+        <div className="space-y-4">
+          <PollErrorBanner
+            error={evalsErr}
+            stale={evalsStale}
+            lastSuccess={evalsLast}
+            what="model shootouts"
+          />
+          {evals !== null && evals.length === 0 && (
+            <div className="rounded-lg border border-dashed border-zinc-200 bg-white p-8 text-center">
+              <p className="text-sm font-medium text-zinc-700">
+                No model shootouts yet
+              </p>
+              <p className="mt-1 text-xs text-zinc-500">
+                Pit any 2+ local or cloud models head-to-head in isolated git
+                worktrees and compare pass@1, tok/s, cache hit %, and $/solved.
+              </p>
+            </div>
+          )}
+
+          {(evals ?? []).map((ev: HarnessEval) => (
+            <section
+              key={ev.id}
+              className="rounded-lg border border-zinc-200 bg-white p-4"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-semibold text-zinc-900">
+                      {ev.name}
+                    </h3>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                        ev.status === "completed"
+                          ? "bg-emerald-100 text-emerald-800"
+                          : ev.status === "running"
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-zinc-100 text-zinc-700"
+                      }`}
+                    >
+                      {ev.status}
+                    </span>
+                    <span className="font-mono text-[11px] text-zinc-400">
+                      {ev.id}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
+                    repo: {ev.workspace_root} · {ev.tasks.length} task(s) ·{" "}
+                    {formatDate(ev.created_at)}
+                    {ev.budget_usd_cap != null
+                      ? ` · cap ${formatMoney(ev.budget_usd_cap)}`
+                      : ""}
+                  </p>
+                </div>
+                {ev.running && (
+                  <button
+                    type="button"
+                    onClick={() => cancelEval(ev.id)}
+                    className="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50"
+                  >
+                    Cancel Shootout
+                  </button>
+                )}
+              </div>
+
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-zinc-50 text-left uppercase tracking-wide text-zinc-500">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">Candidate</th>
+                      <th className="px-3 py-2 font-medium">Model / LoRA</th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Pass@1
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Verified
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Tool Valid
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Med Turns
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Tok/s
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Cache Hit
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        $/Solved
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-100 font-mono">
+                    {ev.scorecard.map((row) => (
+                      <tr key={row.label} className="hover:bg-zinc-50">
+                        <td className="px-3 py-2 font-sans font-medium text-zinc-900">
+                          {row.label}
+                        </td>
+                        <td className="px-3 py-2 text-zinc-600">
+                          {row.model_ref}
+                          {row.lora_name ? ` +lora:${row.lora_name}` : ""}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          {fmtPct(row.pass_rate)}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          {row.verified_count}/{row.total_tasks}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          {fmtPct(row.tool_validity_rate)}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          {fmtNum(row.median_turns, "", 1)}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          {fmtNum(row.avg_tok_per_sec, "", 1)}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          {fmtPct(row.cache_hit_ratio)}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          {row.cost_per_solved_task != null
+                            ? formatMoney(row.cost_per_solved_task)
+                            : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ))}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <PollErrorBanner
+            error={capsErr}
+            stale={capsStale}
+            lastSuccess={capsLast}
+            what="agent run capsules"
+          />
+          {capsules !== null && capsules.length === 0 && (
+            <div className="rounded-lg border border-dashed border-zinc-200 bg-white p-8 text-center">
+              <p className="text-sm font-medium text-zinc-700">
+                No sealed Agent Run Capsules yet
+              </p>
+              <p className="mt-1 text-xs text-zinc-500">
+                Completed Agent Workbench sessions and Model Shootouts
+                automatically seal immutable SHA-256 capsules here.
+              </p>
+            </div>
+          )}
+
+          {capsules && capsules.length > 0 && (
+            <div className="overflow-x-auto rounded-lg border border-zinc-200 bg-white">
+              <table className="w-full text-xs">
+                <thead className="bg-zinc-50 text-left uppercase tracking-wide text-zinc-500">
+                  <tr>
+                    <th className="px-3 py-2">Sel</th>
+                    <th className="px-3 py-2">Capsule</th>
+                    <th className="px-3 py-2">Goal</th>
+                    <th className="px-3 py-2">Model</th>
+                    <th className="px-3 py-2">Verify</th>
+                    <th className="px-3 py-2">Integrity</th>
+                    <th className="px-3 py-2 text-right">Turns</th>
+                    <th className="px-3 py-2 text-right">Cache</th>
+                    <th className="px-3 py-2 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100">
+                  {capsules.map((c) => (
+                    <tr key={c.id} className="hover:bg-zinc-50">
+                      <td className="px-3 py-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedCaps.includes(c.id)}
+                          onChange={() => toggleSelect(c.id)}
+                          aria-label={`Select capsule ${c.id}`}
+                        />
+                      </td>
+                      <td className="px-3 py-2 font-mono text-zinc-700">
+                        <div>{c.id}</div>
+                        <div className="text-[10px] text-zinc-400">
+                          {formatDate(c.created_at)}
+                        </div>
+                      </td>
+                      <td className="max-w-xs truncate px-3 py-2 text-zinc-800">
+                        {c.goal_prompt || "—"}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-zinc-600">
+                        {c.model_ref}
+                      </td>
+                      <td className="px-3 py-2">
+                        {c.verification_passed === true ? (
+                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800">
+                            PASSED
+                          </span>
+                        ) : c.verification_passed === false ? (
+                          <span className="rounded bg-red-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-red-800">
+                            FAILED
+                          </span>
+                        ) : (
+                          <span className="font-mono text-[10px] text-zinc-400">
+                            not run
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        {c.integrity_ok ? (
+                          <span className="rounded bg-teal-50 px-1.5 py-0.5 font-mono text-[10px] text-teal-800">
+                            SHA-256 OK
+                          </span>
+                        ) : (
+                          <span className="rounded bg-red-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-red-800">
+                            TAMPERED
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono">
+                        {c.metrics?.turns ?? "—"}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono">
+                        {fmtPct(c.metrics?.cache_hit_ratio)}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setInspectCap(c)}
+                          className="rounded border border-zinc-200 px-2 py-0.5 text-[11px] text-zinc-700 hover:bg-zinc-100"
+                        >
+                          Inspect
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {inspectCap && (
+        <ModalPortal
+          onClose={() => setInspectCap(null)}
+          labelledBy="inspect-capsule-title"
+        >
+          <div
+            className="fixed inset-0 bg-zinc-950/40"
+            onClick={() => setInspectCap(null)}
+          />
+          <div className="relative z-10 flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-5 py-3">
+              <div>
+                <h3
+                  id="inspect-capsule-title"
+                  className="font-mono text-sm font-semibold text-zinc-900"
+                >
+                  Capsule {inspectCap.id}
+                </h3>
+                <p className="font-mono text-[11px] text-zinc-500">
+                  sha256: {inspectCap.capsule_sha256}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectCap(null)}
+                className="rounded border border-zinc-200 bg-white px-2.5 py-1 text-xs"
+              >
+                Close
+              </button>
+            </div>
+            <div className="space-y-4 overflow-y-auto p-5 text-xs">
+              {!inspectCap.integrity_ok && (
+                <p className="rounded border border-red-300 bg-red-50 px-3 py-2 font-medium text-red-800">
+                  {inspectCap.integrity_error || "SHA-256 verification failed."}
+                </p>
+              )}
+              <div>
+                <p className="font-semibold text-zinc-700">Goal</p>
+                <p className="mt-1 whitespace-pre-wrap rounded bg-zinc-50 p-2.5 text-zinc-800">
+                  {inspectCap.goal_prompt}
+                </p>
+              </div>
+              {inspectCap.final_git_patch && (
+                <div>
+                  <p className="font-semibold text-zinc-700">Final Git Patch</p>
+                  <pre className="mt-1 max-h-60 overflow-auto rounded bg-zinc-900 p-3 font-mono text-[11px] text-zinc-100">
+                    {inspectCap.final_git_patch}
+                  </pre>
+                </div>
+              )}
+              <div>
+                <p className="font-semibold text-zinc-700">
+                  Trajectory ({inspectCap.trajectory.length} turns)
+                </p>
+                <pre className="mt-1 max-h-64 overflow-auto rounded border border-zinc-200 bg-zinc-50 p-3 font-mono text-[11px] text-zinc-700">
+                  {JSON.stringify(inspectCap.trajectory, null, 2)}
+                </pre>
+              </div>
+            </div>
+          </div>
+        </ModalPortal>
+      )}
+
+      {showShootoutModal && (
+        <NewShootoutModal
+          selectedCaps={selectedCaps}
+          onClose={() => setShowShootoutModal(false)}
+          onCreated={() => {
+            setShowShootoutModal(false);
+            setSubTab("shootouts");
+            refreshEvals();
+            refreshCaps();
+          }}
+        />
+      )}
+
+      {showExportModal && (
+        <ExportDatasetModal
+          capsuleIds={selectedCaps}
+          connectedInstances={connectedInstances}
+          onClose={() => setShowExportModal(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function NewShootoutModal({
+  selectedCaps,
+  onClose,
+  onCreated,
+}: {
+  selectedCaps: string[];
+  onClose: () => void;
+  onCreated: () => void;
+}) {
+  const [name, setName] = useState("Model Shootout");
+  const [workspaceRoot, setWorkspaceRoot] = useState("");
+  const [goal, setGoal] = useState("");
+  const [verifyCmd, setVerifyCmd] = useState("pytest -q");
+  const [candA, setCandA] = useState({ label: "candidate-a", model_ref: "" });
+  const [candB, setCandB] = useState({ label: "candidate-b", model_ref: "" });
+  const [budgetCap, setBudgetCap] = useState("2.0");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setErr("");
+    setBusy(true);
+    try {
+      await api.createHarnessEval({
+        name: name.trim(),
+        workspace_root: workspaceRoot.trim(),
+        source_capsule_ids: selectedCaps,
+        tasks: goal.trim()
+          ? [
+              {
+                goal: goal.trim(),
+                verification_command: verifyCmd.trim() || undefined,
+              },
+            ]
+          : [],
+        candidates: [
+          { label: candA.label.trim(), model_ref: candA.model_ref.trim() },
+          { label: candB.label.trim(), model_ref: candB.model_ref.trim() },
+        ],
+        budget_usd_cap: budgetCap ? Number(budgetCap) : undefined,
+      });
+      onCreated();
+    } catch (ex) {
+      setErr(ex instanceof ApiError ? ex.message : String(ex));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <ModalPortal onClose={onClose} labelledBy="new-shootout-title">
+      <div className="fixed inset-0 bg-zinc-950/40" onClick={onClose} />
+      <form
+        onSubmit={submit}
+        className="relative z-10 w-full max-w-xl space-y-3 rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl"
+      >
+        <div className="flex items-center justify-between">
+          <h3 id="new-shootout-title" className="text-sm font-semibold">
+            Launch Head-to-Head Model Shootout
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-xs text-zinc-500 hover:text-zinc-900"
+          >
+            Close
+          </button>
+        </div>
+
+        {err && (
+          <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+            {err}
+          </p>
+        )}
+
+        <div className="grid grid-cols-2 gap-3 text-xs">
+          <label className="space-y-1">
+            <span className="font-medium text-zinc-700">Shootout name</span>
+            <input
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="font-medium text-zinc-700">Budget cap (USD)</span>
+            <input
+              type="number"
+              step="0.1"
+              min="0"
+              value={budgetCap}
+              onChange={(e) => setBudgetCap(e.target.value)}
+              className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+            />
+          </label>
+        </div>
+
+        <label className="block space-y-1 text-xs">
+          <span className="font-medium text-zinc-700">
+            Local Git Repository Path (admin)
+          </span>
+          <input
+            required
+            placeholder="/path/to/git/repo"
+            value={workspaceRoot}
+            onChange={(e) => setWorkspaceRoot(e.target.value)}
+            className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+          />
+        </label>
+
+        {selectedCaps.length > 0 && (
+          <p className="rounded bg-teal-50 px-2.5 py-1.5 text-xs text-teal-800">
+            Replaying {selectedCaps.length} selected capsule(s) + any inline
+            task below.
+          </p>
+        )}
+
+        <label className="block space-y-1 text-xs">
+          <span className="font-medium text-zinc-700">
+            Inline Task Goal {selectedCaps.length > 0 ? "(optional)" : ""}
+          </span>
+          <textarea
+            rows={2}
+            required={selectedCaps.length === 0}
+            placeholder="Fix the failing parser edge case in src/parser.py"
+            value={goal}
+            onChange={(e) => setGoal(e.target.value)}
+            className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
+          />
+        </label>
+
+        <label className="block space-y-1 text-xs">
+          <span className="font-medium text-zinc-700">
+            Verification Command (runs inside each isolated worktree)
+          </span>
+          <input
+            value={verifyCmd}
+            onChange={(e) => setVerifyCmd(e.target.value)}
+            className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+          />
+        </label>
+
+        <div className="grid grid-cols-2 gap-3 text-xs">
+          <div className="space-y-1.5 rounded border border-zinc-200 bg-zinc-50 p-2.5">
+            <p className="font-semibold text-zinc-700">Candidate A</p>
+            <input
+              required
+              placeholder="Label"
+              value={candA.label}
+              onChange={(e) => setCandA({ ...candA, label: e.target.value })}
+              className="w-full rounded border border-zinc-300 bg-white px-2 py-1"
+            />
+            <input
+              required
+              placeholder="Model ref (e.g. local:ollama/qwen3)"
+              value={candA.model_ref}
+              onChange={(e) =>
+                setCandA({ ...candA, model_ref: e.target.value })
+              }
+              className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
+            />
+          </div>
+          <div className="space-y-1.5 rounded border border-zinc-200 bg-zinc-50 p-2.5">
+            <p className="font-semibold text-zinc-700">Candidate B</p>
+            <input
+              required
+              placeholder="Label"
+              value={candB.label}
+              onChange={(e) => setCandB({ ...candB, label: e.target.value })}
+              className="w-full rounded border border-zinc-300 bg-white px-2 py-1"
+            />
+            <input
+              required
+              placeholder="Model ref (e.g. Qwen/Qwen3-32B)"
+              value={candB.model_ref}
+              onChange={(e) =>
+                setCandB({ ...candB, model_ref: e.target.value })
+              }
+              className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded border border-zinc-300 px-3 py-1.5 text-xs"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={busy}
+            className="rounded bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
+          >
+            {busy ? "Launching..." : "Start Shootout"}
+          </button>
+        </div>
+      </form>
+    </ModalPortal>
+  );
+}
+
+function ExportDatasetModal({
+  capsuleIds,
+  connectedInstances,
+  onClose,
+}: {
+  capsuleIds: string[];
+  connectedInstances: Instance[];
+  onClose: () => void;
+}) {
+  const [fmt, setFmt] = useState<
+    "sharegpt_tools" | "openai_messages" | "dpo_pairs"
+  >("sharegpt_tools");
+  const [datasetName, setDatasetName] = useState("agent-trajectories.jsonl");
+  const [onlyVerified, setOnlyVerified] = useState(true);
+  const [includeReasoning, setIncludeReasoning] = useState(true);
+  const [dest, setDest] = useState<"local" | "remote">("local");
+  const [instanceId, setInstanceId] = useState(connectedInstances[0]?.id ?? "");
+  const [studentBase, setStudentBase] = useState("Qwen/Qwen2.5-7B-Instruct");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [result, setResult] = useState<DatasetExportResponse | null>(null);
+
+  async function runExport(e: React.FormEvent) {
+    e.preventDefault();
+    setErr("");
+    setBusy(true);
+    try {
+      const res = await api.exportCapsulesDataset({
+        capsule_ids: capsuleIds,
+        format: fmt,
+        only_verified_passing: onlyVerified,
+        include_reasoning: includeReasoning,
+        destination: dest,
+        dataset_name: datasetName.trim(),
+        instance_id: dest === "remote" ? instanceId : undefined,
+        student_base_model: studentBase.trim(),
+      });
+      setResult(res);
+    } catch (ex) {
+      setErr(ex instanceof ApiError ? ex.message : String(ex));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <ModalPortal onClose={onClose} labelledBy="export-dataset-title">
+      <div className="fixed inset-0 bg-zinc-950/40" onClick={onClose} />
+      <div className="relative z-10 max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl">
+        <div className="flex items-center justify-between">
+          <h3 id="export-dataset-title" className="text-sm font-semibold">
+            Export {capsuleIds.length} Capsule(s) to Distillation Dataset
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-xs text-zinc-500 hover:text-zinc-900"
+          >
+            Close
+          </button>
+        </div>
+
+        <p className="mt-1 text-xs text-zinc-500">
+          Secrets (Bearer tokens, API keys, .env values) are automatically
+          redacted before a single row is written. Advisory recipe only — never
+          auto-trains.
+        </p>
+
+        {err && (
+          <p className="mt-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+            {err}
+          </p>
+        )}
+
+        {!result ? (
+          <form onSubmit={runExport} className="mt-3 space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1">
+                <span className="font-medium text-zinc-700">Format</span>
+                <select
+                  value={fmt}
+                  onChange={(e) =>
+                    setFmt(
+                      e.target.value as
+                        | "sharegpt_tools"
+                        | "openai_messages"
+                        | "dpo_pairs",
+                    )
+                  }
+                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
+                >
+                  <option value="sharegpt_tools">ShareGPT Tools (SFT)</option>
+                  <option value="openai_messages">OpenAI Messages (SFT)</option>
+                  <option value="dpo_pairs">
+                    DPO Pairs (chosen vs rejected)
+                  </option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium text-zinc-700">Filename</span>
+                <input
+                  required
+                  value={datasetName}
+                  onChange={(e) => setDatasetName(e.target.value)}
+                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1">
+                <span className="font-medium text-zinc-700">Destination</span>
+                <select
+                  value={dest}
+                  onChange={(e) =>
+                    setDest(e.target.value as "local" | "remote")
+                  }
+                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
+                >
+                  <option value="local">Local (DATA_ROOT/datasets/)</option>
+                  <option
+                    value="remote"
+                    disabled={connectedInstances.length === 0}
+                  >
+                    Remote GPU Persistent FS (mountpoint -q)
+                  </option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium text-zinc-700">
+                  Student Base Model
+                </span>
+                <input
+                  value={studentBase}
+                  onChange={(e) => setStudentBase(e.target.value)}
+                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+                />
+              </label>
+            </div>
+
+            {dest === "remote" && (
+              <label className="block space-y-1">
+                <span className="font-medium text-zinc-700">
+                  Connected GPU Instance
+                </span>
+                <select
+                  value={instanceId}
+                  onChange={(e) => setInstanceId(e.target.value)}
+                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+                >
+                  {connectedInstances.map((i) => (
+                    <option key={i.id} value={i.id}>
+                      {i.name || i.id} ({i.instance_type})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <div className="flex items-center gap-5 pt-1">
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={onlyVerified}
+                  onChange={(e) => setOnlyVerified(e.target.checked)}
+                />
+                <span>Only verified passing</span>
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={includeReasoning}
+                  onChange={(e) => setIncludeReasoning(e.target.checked)}
+                />
+                <span>Include reasoning traces</span>
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded border border-zinc-300 px-3 py-1.5"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded bg-teal-600 px-3.5 py-1.5 font-medium text-white hover:bg-teal-500 disabled:opacity-50"
+              >
+                {busy ? "Exporting..." : "Export Dataset"}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="mt-4 space-y-3 text-xs">
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-900">
+              <p className="font-semibold">
+                Exported {result.stats.exported_rows} row(s) ({result.bytes}{" "}
+                bytes) — {result.redactions} secret redaction(s) applied
+              </p>
+              <p className="mt-1 font-mono text-[11px]">{result.path}</p>
+            </div>
+            <div>
+              <p className="font-semibold text-zinc-700">
+                Advisory Distillation Pipeline ({result.recipe.stages.length}{" "}
+                stages — review before enqueuing)
+              </p>
+              {result.recipe.stages[0]?.axolotl_config_yaml && (
+                <pre className="mt-1.5 max-h-52 overflow-auto rounded bg-zinc-900 p-3 font-mono text-[11px] text-zinc-100">
+                  {result.recipe.stages[0].axolotl_config_yaml}
+                </pre>
+              )}
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded bg-zinc-900 px-3.5 py-1.5 text-white"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </ModalPortal>
+  );
+}

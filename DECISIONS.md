@@ -16409,3 +16409,42 @@ directly to the Agent Harness.
      `axolotl-finetune -> lora-merge -> gguf-quantize / vllm-serve` recipe is
      strictly advisory (`auto_enqueued: false`), preserving `distill.py`'s
      human-in-the-loop safety rule.
+
+
+## 2026-12-15 - Phase 124: The Manifold Harness Workbench UI
+
+Unifies every Phase 114–123 capability into the Next.js static-export dashboard
+(`dashboard/`, served same-origin by FastAPI and packaged inside the Tauri
+desktop app) while preserving the strict thin-client boundary.
+
+**Key architectural choices:**
+
+1. **Global portal-mounted approval banner in `app/layout.tsx` (`GlobalApprovalBanner.tsx`).**
+   - *Alternatives:* leaving approval cards solely on `/autopilot` or inside
+     `/workbench`.
+   - *Why:* gated GPU launches, host shell commands, file writes, MCP writes,
+     and hybrid escalations auto-deny if unanswered. Polling `/approvals/pending`
+     via `usePolling` in the top navigation bar (and opening a `ModalPortal`
+     drawer on `<body>` with preview/diff + 1-click Approve/Deny) guarantees
+     pending requests are visible and actionable from every page without ever
+     being clipped by card `overflow-hidden` or `backdrop-filter` containers.
+
+2. **Two dedicated destinations (`/models` Model Hub and `/workbench` 3-Pane Agent Workbench) plus focused upgrades to existing views.**
+   - *Why:* keeps the existing Fleet (`/`), Jobs (`/jobs`), Storage (`/storage`),
+     Autopilot (`/autopilot`), Activity (`/history`), and Settings (`/settings`)
+     pages clean and backwards-compatible while giving models/engines/runners/
+     deploy-wizard/client-configs a unified home at `/models` and interactive
+     multi-turn coding/research sessions (live SSE with `AbortController`
+     cleanup, tool/diff cards, checkpoints/rollback, recursive Swarm Topology,
+     hybrid escalation, Shootouts & Capsules) a full 3-pane cockpit at
+     `/workbench`.
+
+3. **Zero client-side business logic, zero raw `setInterval`, static-export query handling, and headless Chromium E2E verification.**
+   - *Why:* all VRAM sizing, candidate ranking, pricing, spend totals, and
+     redaction/capsule hashing come exclusively from backend responses; missing
+     metrics render `—` rather than invented zeros. All periodic reads use
+     `usePolling` (in-flight guarded, pauses when hidden), URL query params are
+     read client-side inside `useEffect` (never un-wrapped `useSearchParams`),
+     and `dashboard/e2e/harness-workbench.mjs` + `dashboard/e2e/modal-portal.mjs`
+     verify the real static export served same-origin by a `MANIFOLD_MOCK=1`
+     backend in headless Chromium (zero live spend).

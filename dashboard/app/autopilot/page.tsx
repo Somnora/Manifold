@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import {
   api,
   ApiError,
@@ -135,9 +136,17 @@ export default function AutopilotPage() {
   return (
     <div className="space-y-6">
       <section className="rounded-lg border border-zinc-200 bg-white p-4">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-          Start a run
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+            Start a run
+          </h2>
+          <Link
+            href="/workbench"
+            className="rounded border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-100"
+          >
+            Open in Workbench →
+          </Link>
+        </div>
         {brainList == null ? (
           /* Before /brains has answered - or when it cannot - "No brain
              available" plus the setup tutorial is a manufactured claim.

@@ -5,6 +5,7 @@ import { Nav } from "@/components/Nav";
 import { BurnChip } from "@/components/BurnChip";
 import { McpChip } from "@/components/McpChip";
 import { NotificationBell } from "@/components/NotificationBell";
+import { GlobalApprovalBanner } from "@/components/GlobalApprovalBanner";
 import { DemoCursor } from "@/components/DemoCursor";
 import { TokenGate } from "@/components/TokenGate";
 import {
@@ -51,6 +52,7 @@ export default function RootLayout({
               </span>
               <Nav />
               <div className="ml-auto flex items-center gap-2">
+                <GlobalApprovalBanner />
                 <McpChip />
                 <BurnChip />
                 <DemoCursor />

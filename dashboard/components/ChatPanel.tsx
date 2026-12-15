@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { api } from "@/lib/api";
 import { API_BASE } from "@/lib/backend";
 import { authHeaders } from "@/lib/token";
@@ -217,11 +218,14 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
   if (!model?.serving) {
     return (
       <div className="mt-3 rounded border border-zinc-100 bg-zinc-50 p-4 text-sm text-zinc-500">
-        No model is being served here yet. Queue a{" "}
-        <span className="font-mono text-xs">vllm-serve</span> job on the Jobs
-        page with the HuggingFace model you want; once it is ready, the chat
-        opens automatically. (First run downloads the weights to persistent
-        storage — subsequent serves start much faster.)
+        No model is being served here yet. Deploy any model from the{" "}
+        <Link href="/models" className="font-medium text-teal-600 hover:underline">
+          Model Hub
+        </Link>{" "}
+        or queue a <span className="font-mono text-xs">vllm-serve</span> job on
+        the Jobs page; once it is ready, the chat opens automatically. (First
+        run downloads the weights to persistent storage — subsequent serves
+        start much faster.)
       </div>
     );
   }
@@ -262,6 +266,15 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
           this instance
         </span>
         <span className="flex items-center gap-3">
+          {model.model_id && (
+            <Link
+              href={`/workbench?model=${encodeURIComponent(model.model_id)}`}
+              className="rounded border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-700 hover:bg-teal-100"
+              title="Open an interactive agent harness session using this model"
+            >
+              Open in Workbench →
+            </Link>
+          )}
           <label
             className="flex cursor-pointer items-center gap-1 text-xs text-zinc-500"
             title="Let the model browse/read this instance's filesystems and queue jobs (guarded backend loop). Off = pure streaming chat."
