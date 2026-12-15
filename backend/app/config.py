@@ -703,6 +703,101 @@ def harness_settings_from_dict(section) -> HarnessSettings:
     )
 
 
+# -- Swarm settings (Phase 120: multi-agent & multi-LoRA orchestration) --------
+
+SWARM_MAX_NESTING_CAP = 5
+SWARM_MAX_CONCURRENT_CAP = 32
+SWARM_WORKSPACE_MODES = ("read_only", "worktree", "inherit", "none")
+
+
+@dataclass(frozen=True)
+class SwarmRoleConfig:
+    """Optional per-role model / LoRA / workspace routing override from
+    config.yaml's `swarm.roles.<role>` block."""
+    model_ref: str = ""
+    lora_name: str = ""
+    lora_path: str = ""
+    workspace_mode: str = ""      # empty = use the built-in role default
+    max_steps: int | None = None
+
+
+@dataclass(frozen=True)
+class SwarmSettings:
+    """Tunables & anti-runaway guards for multi-agent swarms (Phase 120).
+
+    Like HarnessSettings, malformed values in config.yaml log and fall back
+    to safe defaults so a typo never blocks backend boot or the idle reaper.
+    """
+    enabled: bool = True
+    max_nesting_depth: int = 2
+    max_concurrent_subagents: int = 6
+    default_max_steps: int = 15
+    worktree_cleanup_on_cancel: bool = True
+    roles: dict[str, SwarmRoleConfig] = field(default_factory=dict)
+
+
+def swarm_settings_from_dict(section: dict | None) -> SwarmSettings:
+    d = SwarmSettings()
+    if not isinstance(section, dict):
+        return d
+    enabled = section.get("enabled", d.enabled)
+    if not isinstance(enabled, bool):
+        logger.warning("config swarm.enabled: %r is not a bool; using %r",
+                       enabled, d.enabled)
+        enabled = d.enabled
+    cleanup = section.get("worktree_cleanup_on_cancel",
+                          d.worktree_cleanup_on_cancel)
+    if not isinstance(cleanup, bool):
+        logger.warning("config swarm.worktree_cleanup_on_cancel: %r is not a "
+                       "bool; using %r", cleanup, d.worktree_cleanup_on_cancel)
+        cleanup = d.worktree_cleanup_on_cancel
+    raw_roles = section.get("roles")
+    roles: dict[str, SwarmRoleConfig] = {}
+    if isinstance(raw_roles, dict):
+        for role_name, entry in raw_roles.items():
+            if not isinstance(role_name, str) or not isinstance(entry, dict):
+                continue
+            key = role_name.strip().lower()
+            if not key:
+                continue
+            ws_mode = str(entry.get("workspace_mode") or "").strip()
+            if ws_mode and ws_mode not in SWARM_WORKSPACE_MODES:
+                logger.warning("config swarm.roles.%s.workspace_mode: unknown "
+                               "%r; ignoring", key, ws_mode)
+                ws_mode = ""
+            ms = entry.get("max_steps")
+            parsed_ms: int | None = None
+            if ms is not None:
+                parsed_ms = _harness_number(
+                    entry, "max_steps", d.default_max_steps,
+                    cast=int, minimum=1, maximum=100,
+                )
+            roles[key] = SwarmRoleConfig(
+                model_ref=str(entry.get("model_ref") or "").strip(),
+                lora_name=str(entry.get("lora_name") or "").strip(),
+                lora_path=str(entry.get("lora_path") or "").strip(),
+                workspace_mode=ws_mode,
+                max_steps=parsed_ms,
+            )
+    return SwarmSettings(
+        enabled=enabled,
+        max_nesting_depth=_harness_number(
+            section, "max_nesting_depth", d.max_nesting_depth,
+            cast=int, minimum=1, maximum=SWARM_MAX_NESTING_CAP,
+        ),
+        max_concurrent_subagents=_harness_number(
+            section, "max_concurrent_subagents", d.max_concurrent_subagents,
+            cast=int, minimum=1, maximum=SWARM_MAX_CONCURRENT_CAP,
+        ),
+        default_max_steps=_harness_number(
+            section, "default_max_steps", d.default_max_steps,
+            cast=int, minimum=1, maximum=100,
+        ),
+        worktree_cleanup_on_cancel=cleanup,
+        roles=roles,
+    )
+
+
 @dataclass(frozen=True)
 class Settings:
     # Secrets (from .env). Empty string means "not configured".
@@ -749,6 +844,7 @@ class Settings:
     clusters: ClusterSettings = field(default_factory=ClusterSettings)
     gcp: GCPSettings = field(default_factory=GCPSettings)
     harness: HarnessSettings = field(default_factory=HarnessSettings)
+    swarm: SwarmSettings = field(default_factory=SwarmSettings)
     preferences: "Preferences" = field(default_factory=lambda: Preferences())
     default_connection_mode: str = "direct-ssh"
     db_path: str = str(DATA_ROOT / "manifold.db")
@@ -1204,6 +1300,7 @@ def load_settings(
         # Null-safe on purpose: an empty `harness:` block loads as None.
         # Every key is read, one line each, in harness_settings_from_dict.
         harness=harness_settings_from_dict(raw.get("harness") or {}),
+        swarm=swarm_settings_from_dict(raw.get("swarm") or {}),
         default_connection_mode=str(conn.get("default_mode", "direct-ssh")),
         db_path=db_path,
     )

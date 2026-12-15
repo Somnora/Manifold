@@ -55,6 +55,17 @@ PHASE_119_ROUTES = {
     ("GET", "/harness/mcp-servers"): "admin",
 }
 
+PHASE_120_ROUTES = {
+    ("GET", "/harness/sessions/{session_id}/swarm"): "viewer",
+    ("POST", "/harness/subagents/{subagent_id}/wait"): "viewer",
+    ("POST", "/harness/sessions/{session_id}/subagents"): "operator",
+    ("POST", "/harness/subagents/{subagent_id}/message"): "operator",
+    ("POST", "/harness/subagents/{subagent_id}/integrate"): "operator",
+    ("POST", "/harness/subagents/{subagent_id}/cancel"): "operator",
+}
+
+ALL_HARNESS_ROUTES = {**PHASE_119_ROUTES, **PHASE_120_ROUTES}
+
 HARNESS_MCP_TOOLS = {
     "harness_start_session", "harness_list_sessions", "harness_get_session",
     "harness_send_message", "harness_wait_events", "harness_interrupt",
@@ -105,7 +116,10 @@ def settled(client, sid: str, statuses=("completed",), timeout: float = 15.0) ->
 
 
 def concrete(path: str) -> str:
-    return path.replace("{session_id}", "hs_000000000000")
+    return (
+        path.replace("{session_id}", "hs_000000000000")
+            .replace("{subagent_id}", "hs_000000000000")
+    )
 
 
 def sse_blocks(text: str) -> list[str]:
@@ -156,13 +170,13 @@ def local_folder(tmp_path, name: str = "proj"):
 
 
 def test_phase_119_routes_are_pinned_and_are_the_apps_harness_routes(owner):
-    for route, role in PHASE_119_ROUTES.items():
+    for route, role in ALL_HARNESS_ROUTES.items():
         assert ROUTE_ROLES.get(route) == role, route
-    assert {k for k in ROUTE_ROLES if k[1].startswith("/harness")} == set(PHASE_119_ROUTES)
+    assert {k for k in ROUTE_ROLES if k[1].startswith("/harness")} == set(ALL_HARNESS_ROUTES)
     served = {(method, route.path) for route in owner.app.routes
               if getattr(route, "path", "").startswith("/harness")
               for method in (route.methods or ()) if method != "HEAD"}
-    assert served == set(PHASE_119_ROUTES)
+    assert served == set(ALL_HARNESS_ROUTES)
 
 
 def test_harness_is_a_reserved_principal_name(owner):
@@ -172,10 +186,10 @@ def test_harness_is_a_reserved_principal_name(owner):
 
 def test_a_viewer_is_refused_every_operator_and_admin_route(owner):
     viewer = mint(owner, "watcher", "viewer")
-    for (method, path), role in PHASE_119_ROUTES.items():
+    for (method, path), role in ALL_HARNESS_ROUTES.items():
         url = concrete(path)
         if role == "viewer":
-            resp = viewer.get(url)
+            resp = viewer.get(url) if method == "GET" else viewer.post(url, json={})
             assert resp.status_code in (200, 404), (method, path, resp.text)
             continue
         resp = viewer.get(url) if method == "GET" else viewer.post(url, json={})

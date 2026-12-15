@@ -87,7 +87,7 @@ from . import localmodels
 from . import volumes
 from .dispatcher import Dispatcher, ParameterError, coerce_parameters
 from .gateway_api import KEEPALIVE_COMMENT, SSE_HEADERS, register_gateway_routes
-from .harness import EventHub, HarnessError, HarnessRuntime, HarnessStore
+from .harness import EventHub, HarnessError, HarnessRuntime, HarnessStore, SwarmOrchestrator
 from .harness.mcp_client import McpClientManager, load_mcp_config, mcp_config_path
 from .harness.persistence import WAITING_FOR_ROLLBACK_REASON
 from .harness.tools import manifold_ops as harness_manifold_ops
@@ -435,6 +435,7 @@ class DispatchRequest(RequestModel):
     prompt: str
     role: str = "coding"
     tools: list[dict] | None = None
+    lora_name: str | None = None
 
 
 class LaunchRequest(RequestModel):
@@ -503,7 +504,7 @@ class ClusterLaunchRequest(RequestModel):
     mesh_mode: str | None = None
 
 
-class ClusterServeRequest(BaseModel):
+class ClusterServeRequest(RequestModel):
     """POST /clusters/{cluster_id}/serve (Phase 118): serve one model across
     every node of a mesh-ready cluster. The plan comes from the serving
     compiler with the cluster as its one machine: tensor parallel within a
@@ -531,7 +532,7 @@ class ClusterServeRequest(BaseModel):
     allow_rdma_fabric: bool = False
 
 
-class ClusterJobRequest(BaseModel):
+class ClusterJobRequest(RequestModel):
     """POST /clusters/{cluster_id}/jobs (Phase 118): run any network: mesh
     template (ray-cluster, deepspeed-cluster, ...) as one group across a
     mesh-ready cluster's nodes. `parameters` are shared by every node; the
@@ -831,6 +832,7 @@ class ProjectBriefRequest(RequestModel):
 class AgentHandshakeRequest(RequestModel):
     session_id: str
     protocol: str = "manifold-v1"
+    reset: bool = False
 
 
 class DistillConfigRequest(RequestModel):
@@ -884,8 +886,9 @@ class AgentContextUpdateRequest(RequestModel):
     workspace_environment: dict | None = None
     active_gpu_connections: dict | None = None
     task_graphs: dict | None = None
+    expected_version: int | None = Field(default=None, ge=1, le=SQLITE_MAX_INTEGER)
     # No session_tokens: secrets belong in .env, never in a session-keyed
-    # in-memory store any caller could read back (project hard rules).
+    # store any caller could read back (project hard rules).
 
 
 # -- agent harness (Phase 119) request bodies ------------------------------------
@@ -926,6 +929,8 @@ class HarnessSessionCreate(RequestModel):
     gated_classes: list[str] = Field(default_factory=list, max_length=16)
     mcp_servers: list[str] = Field(default_factory=list, max_length=32)
     manifold_ops: bool = True
+    # Phase 120: offer coordinator swarm tools (spawn/message/wait/cancel/integrate).
+    swarm: bool = False
     note: str = Field(default="", max_length=200)
 
 
@@ -959,6 +964,41 @@ class HarnessForkRequest(RequestModel):
 class HarnessRollbackRequest(RequestModel):
     model_config = ConfigDict(extra="forbid")
     checkpoint_id: str = Field(min_length=1, max_length=64)
+
+
+class SwarmSpawnRequest(RequestModel):
+    model_config = ConfigDict(extra="forbid")
+    role: str = Field(min_length=1, max_length=64)
+    goal: str = Field(min_length=1, max_length=32000)
+    model_ref: str | None = Field(default=None, max_length=300)
+    lora_name: str | None = Field(default=None, max_length=64)
+    lora_path: str | None = Field(default=None, max_length=1024)
+    workspace_mode: Literal["read_only", "worktree", "inherit", "none"] | None = None
+    max_steps: int | None = Field(default=None, ge=1, le=100)
+    token_budget: int | None = Field(default=None, ge=1, le=SQLITE_MAX_INTEGER)
+    spend_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    allow_nesting: bool = False
+
+
+class SwarmMessageRequest(RequestModel):
+    model_config = ConfigDict(extra="forbid")
+    message: str = Field(min_length=1, max_length=32000)
+
+
+class SwarmWaitRequest(RequestModel):
+    model_config = ConfigDict(extra="forbid")
+    timeout_seconds: float = Field(default=120.0, ge=0.1, le=300.0, allow_inf_nan=False)
+
+
+class SwarmIntegrateRequest(RequestModel):
+    model_config = ConfigDict(extra="forbid")
+    strategy: Literal["apply_check", "cherry_pick"] = "apply_check"
+    cleanup_after: bool = False
+
+
+class SwarmCancelRequest(RequestModel):
+    model_config = ConfigDict(extra="forbid")
+    cleanup_worktree: bool | None = None
 
 
 def create_app(
@@ -2044,19 +2084,41 @@ def create_app(
     async def clear_notifications():
         return {"cleared": notifier.clear()}
 
-    # -- agent context -------------------------------------------------------------
+    # -- agent context (Phase 120: SQLite-backed, principal-scoped, CAS) ----------
 
-    from .agent_context import agent_contexts
+    from .agent_context import (
+        AgentContextManager,
+        ContextAccessDenied,
+        ContextVersionConflict,
+    )
+
+    context_mgr = AgentContextManager(db=db)
+    app.state.agent_contexts = context_mgr
 
     @app.post("/agent/handshake")
     async def agent_handshake(req: AgentHandshakeRequest):
-        context = agent_contexts.create_context(req.session_id)
-        # Handle protocol if needed
-        return {"status": "ok", "context": context.to_dict()}
+        try:
+            context, resumed = context_mgr.handshake(
+                req.session_id,
+                protocol=req.protocol,
+                principal=current_principal(),
+                role=current_role(),
+                reset=req.reset,
+            )
+        except ContextAccessDenied as exc:
+            raise HTTPException(403, str(exc)) from exc
+        return {"status": "ok", "resumed": resumed, "context": context.to_dict()}
 
     @app.get("/agent/context/{session_id}")
     async def get_agent_context_route(session_id: str):
-        context = agent_contexts.get_context(session_id)
+        try:
+            context = context_mgr.get_context(
+                session_id,
+                principal=current_principal(),
+                role=current_role(),
+            )
+        except ContextAccessDenied as exc:
+            raise HTTPException(403, str(exc)) from exc
         if not context:
             raise HTTPException(404, "Context not found")
         return context.to_dict()
@@ -2064,7 +2126,19 @@ def create_app(
     @app.post("/agent/context/{session_id}/update")
     async def update_agent_context_route(session_id: str, req: AgentContextUpdateRequest):
         updates = req.model_dump(exclude_none=True)
-        context = agent_contexts.update_context(session_id, updates)
+        expected = updates.pop("expected_version", None)
+        try:
+            context = context_mgr.update_context(
+                session_id,
+                updates,
+                principal=current_principal(),
+                role=current_role(),
+                expected_version=expected,
+            )
+        except ContextAccessDenied as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except ContextVersionConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
         if not context:
             raise HTTPException(404, "Context not found")
         return {"status": "ok", "context": context.to_dict()}
@@ -3602,6 +3676,12 @@ def create_app(
         secret_files=(env_file, research_keys.path, mcp_servers_path))
     app.state.harness = harness
     app.state.harness_mcp = harness_mcp
+    # Phase 120: true parallel multi-agent & multi-LoRA swarm orchestrator.
+    swarm = SwarmOrchestrator(
+        runtime=harness, db=db, settings=settings, subagent_engine=engine,
+    )
+    harness.swarm = swarm
+    app.state.swarm = swarm
     # The idle reaper asks the harness at every verdict whether a session is
     # running on the box (review round 19): a long command or an approval
     # wait touches no activity, and the box was reaped mid-command.
@@ -4810,6 +4890,9 @@ def create_app(
         # serving the model -> 503; the model was reached but errored (bad
         # status, transport, or a failed SSH forward) -> 502.
         try:
+            if req.lora_name:
+                return await engine.dispatch(req.model, payload,
+                                             lora_name=req.lora_name)
             return await engine.dispatch(req.model, payload)
         except NoHealthyEndpoint as exc:
             raise HTTPException(503, str(exc))
@@ -4824,10 +4907,35 @@ def create_app(
     async def get_swarm_status():
         snapshot = await engine.status()
         active = snapshot["healthy"]
+        active_harness = db.count_active_harness_subagents()
+        gw_load: list[dict] = []
+        try:
+            for ep in await gateway.endpoints():
+                load = getattr(ep, "load", None)
+                gw_load.append({
+                    "endpoint": ep.key(),
+                    "model_id": ep.model_id,
+                    "served_ids": list(ep.served_ids()),
+                    "kv_cache_usage_pct": (
+                        load.kv_cache_usage_pct if load is not None else None
+                    ),
+                    "running_requests": (
+                        load.running if load is not None else None
+                    ),
+                    "waiting_requests": (
+                        load.waiting if load is not None else None
+                    ),
+                })
+        except Exception:
+            gw_load = []
         return {
-            "health": "ok" if active > 0 else "degraded",
+            "health": "ok" if (active > 0 or active_harness > 0) else "degraded",
             "queue_depth": engine.queue.qsize(),
             "active_subagents": active,
+            "inflight_dispatches": engine.inflight_count,
+            "active_harness_subagents": active_harness,
+            "loaded_adapters": engine.loaded_adapters_by_endpoint(),
+            "gateway_load": gw_load,
         }
 
 
@@ -5660,6 +5768,114 @@ def create_app(
             return await harness.rollback(
                 session_id, req.checkpoint_id, principal=current_principal(),
                 role=current_role())
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    # -- Phase 120: multi-agent & multi-LoRA swarm orchestration ------------------
+
+    @app.post("/harness/sessions/{session_id}/subagents", status_code=201)
+    async def spawn_harness_subagent_route(session_id: str, req: SwarmSpawnRequest):
+        """Spawn a specialized multi-turn child subagent session with role
+        tool isolation, optional git worktree isolation, heterogeneous model
+        or dynamic LoRA routing, and inherited depth/concurrency/budget caps."""
+        try:
+            return await swarm.spawn_subagent(
+                session_id,
+                role=req.role,
+                goal=req.goal,
+                model_ref=req.model_ref,
+                lora_name=req.lora_name,
+                lora_path=req.lora_path,
+                workspace_mode=req.workspace_mode,
+                max_steps=req.max_steps,
+                token_budget=req.token_budget,
+                spend_limit_usd=req.spend_limit_usd,
+                allow_nesting=req.allow_nesting,
+                principal=current_principal(),
+                role_level=current_role(),
+            )
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.get("/harness/sessions/{session_id}/swarm")
+    async def get_harness_swarm_route(session_id: str):
+        """Full live recursive tree of a coordinator session and all its
+        spawned subagents (roles, models/LoRAs, statuses, worktree diff stats,
+        tokens, truthful observed tok/s, and costs)."""
+        try:
+            return await swarm.swarm_tree(session_id, role_level=current_role())
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.post("/harness/subagents/{subagent_id}/message", status_code=202)
+    async def message_harness_subagent_route(subagent_id: str, req: SwarmMessageRequest):
+        """Send follow-up guidance or steer a spawned subagent."""
+        try:
+            return await swarm.message_subagent(
+                subagent_id,
+                req.message,
+                principal=current_principal(),
+                role_level=current_role(),
+            )
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.post("/harness/subagents/{subagent_id}/wait")
+    async def wait_harness_subagent_route(
+        subagent_id: str, req: SwarmWaitRequest | None = None
+    ):
+        """Wait reactively for a spawned subagent to finish and return its
+        structured outcome (summary, diff stat, verification result, usage)."""
+        sub = db.get_harness_subagent(subagent_id)
+        if sub is None:
+            raise HTTPException(404, f"subagent {subagent_id} not found")
+        timeout = req.timeout_seconds if req is not None else 120.0
+        try:
+            return await swarm.wait_subagents(
+                sub["parent_session_id"],
+                [subagent_id],
+                timeout_seconds=timeout,
+                principal=current_principal(),
+                role_level=current_role(),
+            )
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.post("/harness/subagents/{subagent_id}/integrate")
+    async def integrate_subagent_diff_route(
+        subagent_id: str, req: SwarmIntegrateRequest | None = None
+    ):
+        """Check and apply a completed worktree subagent's diff into its
+        parent workspace (checkpoints parent first; refuses cleanly on
+        conflict with HTTP 409 and zero parent file modification)."""
+        body = req or SwarmIntegrateRequest()
+        try:
+            result = await swarm.integrate_subagent_diff(
+                subagent_id,
+                strategy=body.strategy,
+                cleanup_after=body.cleanup_after,
+                principal=current_principal(),
+                role_level=current_role(),
+            )
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+        if not result.get("applied"):
+            return SafeJSONResponse(status_code=409, content=result)
+        return result
+
+    @app.post("/harness/subagents/{subagent_id}/cancel")
+    async def cancel_harness_subagent_route(
+        subagent_id: str, req: SwarmCancelRequest | None = None
+    ):
+        """Cancel a subagent (cascading to nested children) and optionally
+        clean up its git worktree."""
+        try:
+            return await swarm.cancel_subagent(
+                subagent_id,
+                cleanup_worktree=(req.cleanup_worktree if req is not None else None),
+                principal=current_principal(),
+                role_level=current_role(),
+            )
         except HarnessError as exc:
             raise _harness_refusal(exc) from exc
 

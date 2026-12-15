@@ -70,7 +70,8 @@ npm run dev     # then open http://localhost:3000
     - `workspace.py` - workspace adapters (local, remote GPU over SSH, none), the path jail, executors (host, Docker, SSH), scrubbed env, root validation, scratch files
     - `checkpoints.py` - git shadow-ref checkpoints and exact rollback with plumbing only (no hooks, filters or porcelain); never touches HEAD, the index or the stash
     - `mcp_client.py` - external MCP servers from `mcp_servers.json` (data dir): strict config, `${VAR}` secrets never returned, one owner task per connection, namespaced `mcp__<server>__<tool>` tools
-    - `tools/` - `ToolRegistry` and the tools: files, shell (+ verify_workspace parsers), git, manifold_ops (the same guarded orchestrator/queue paths as the routes), MCP tool adapter
+    - `swarm.py` / `swarm_roles.py` / `worktree.py` - Phase 120 multi-agent & multi-LoRA swarm orchestrator: parallel multi-turn subagents with role tool allowlists, isolated git worktrees, checkpointed diff integration, heterogeneous model/LoRA routing, nesting/concurrency/budget caps, and cascade cancel
+    - `tools/` - `ToolRegistry` and the tools: files, shell (+ verify_workspace parsers), git, manifold_ops (the same guarded orchestrator/queue paths as the routes), swarm coordinator tools (`swarm_tools.py`), MCP tool adapter
   - `brains.py` — brain registry: instance-served models, local Ollama/LM Studio (auto-detected), frontier APIs (key-gated)
   - `preferences.py` — the Settings-page policies (approval gates, notification toggles, data safety). config.yaml holds the DEFAULTS; the user's choices live in SQLite and override them. Never secrets.
   - `policy.py` — the launch policy (policy.yaml): reviewable allowlists/caps per role, enforced in the orchestrator, binding everyone incl. the owner. Missing = permissive; invalid = refuses to boot.

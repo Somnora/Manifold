@@ -545,3 +545,22 @@ harness:
   checkpoint_max_file_bytes: 52428800
   # The most bytes one read_file call returns.
   read_max_bytes: 24576
+
+swarm:
+  # Multi-agent & multi-LoRA swarm orchestration (Phase 120).
+  # Hard anti-runaway bounds on subagent spawning.
+  enabled: true
+  max_nesting_depth: 2           # max parent -> child -> grandchild depth (1..5)
+  max_concurrent_subagents: 6    # max active running/waiting subagents (1..32)
+  default_max_steps: 15          # default turn cap per subagent
+  worktree_cleanup_on_cancel: true
+  # Optional heterogeneous model / multi-LoRA routing per role
+  # (planner, explorer, coder, reviewer, verifier, researcher, gpu_ops).
+  # Leave empty to inherit the parent session's model.
+  roles: {}
+  #   explorer:
+  #     model_ref: "local:ollama/qwen3:8b"
+  #   coder:
+  #     model_ref: "Qwen/Qwen3-32B"
+  #     lora_name: "coder"
+  #     lora_path: "/data/outputs/coder-lora"

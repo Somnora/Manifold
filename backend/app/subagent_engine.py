@@ -58,11 +58,22 @@ class LocalSubagentEngine:
     def __init__(self):
         # Registry of model name -> list of endpoints serving it.
         self.endpoints: Dict[str, List[SubagentEndpoint]] = {}
-        self.queue = asyncio.Queue()
+        self.queue: asyncio.Queue = asyncio.Queue()
+        self._inflight: int = 0
         self.adapters: Dict[str, str] = {}          # model -> lora_name
         self.adapter_paths: Dict[str, str] = {}     # lora_name -> path
         # (endpoint key, lora_name) pairs known to be loaded on that server.
         self.loaded_adapters = set()
+
+    @property
+    def inflight_count(self) -> int:
+        return self._inflight
+
+    def loaded_adapters_by_endpoint(self) -> Dict[str, List[str]]:
+        grouped: Dict[str, List[str]] = {}
+        for ep_key, name in sorted(self.loaded_adapters):
+            grouped.setdefault(ep_key, []).append(name)
+        return grouped
 
     # -- registry ------------------------------------------------------------
 
@@ -348,19 +359,32 @@ class LocalSubagentEngine:
 
     async def dispatch(self, model: str, payload: dict,
                        lora_name: Optional[str] = None) -> dict:
-        endpoint = await self.get_healthy_endpoint(model)
-        if endpoint is None:
-            raise NoHealthyEndpoint(f"No healthy endpoint for {model}")
-        adapter = lora_name or self.adapters.get(model)
-        if adapter:
-            # First, so the endpoint's engine is known before the adapter
-            # is named in the request (SGLang wants "<base>:<adapter>").
-            await self.ensure_adapter_loaded(endpoint, adapter)
-        body, adapter = self._effective_payload(model, payload, lora_name,
-                                                endpoint.engine)
-        if endpoint.is_local:
-            return await self._dispatch_local(endpoint, body)
-        return await self._dispatch_over_connection(endpoint, body)
+        token = object()
+        self.queue.put_nowait(token)
+        try:
+            endpoint = await self.get_healthy_endpoint(model)
+            if endpoint is None:
+                raise NoHealthyEndpoint(f"No healthy endpoint for {model}")
+            adapter = lora_name or self.adapters.get(model)
+            if adapter:
+                # First, so the endpoint's engine is known before the adapter
+                # is named in the request (SGLang wants "<base>:<adapter>").
+                await self.ensure_adapter_loaded(endpoint, adapter)
+            body, adapter = self._effective_payload(model, payload, lora_name,
+                                                    endpoint.engine)
+        finally:
+            try:
+                self.queue.get_nowait()
+                self.queue.task_done()
+            except asyncio.QueueEmpty:
+                pass
+        self._inflight += 1
+        try:
+            if endpoint.is_local:
+                return await self._dispatch_local(endpoint, body)
+            return await self._dispatch_over_connection(endpoint, body)
+        finally:
+            self._inflight = max(0, self._inflight - 1)
 
     async def _dispatch_local(self, endpoint: SubagentEndpoint,
                               body: dict) -> dict:
@@ -395,27 +419,40 @@ class LocalSubagentEngine:
 
     async def dispatch_stream(self, model: str, payload: dict,
                               lora_name: Optional[str] = None) -> AsyncIterator[str]:
-        endpoint = await self.get_healthy_endpoint(model)
-        if endpoint is None:
-            raise NoHealthyEndpoint(f"No healthy endpoint for {model}")
-        adapter = lora_name or self.adapters.get(model)
-        if adapter:
-            # First, so the endpoint's engine is known before the adapter
-            # is named in the request (SGLang wants "<base>:<adapter>").
-            await self.ensure_adapter_loaded(endpoint, adapter)
-        body, adapter = self._effective_payload(model, payload, lora_name,
-                                                endpoint.engine)
-        if endpoint.is_local:
-            async for event in self._stream_local(endpoint, body):
-                yield event
-            return
-        from .model_client import ModelClientError, RealModelClient
+        token = object()
+        self.queue.put_nowait(token)
         try:
-            async for line in RealModelClient(endpoint.connection).chat_stream(
-                    endpoint.remote_port, body):
-                yield line
-        except ModelClientError as exc:
-            raise SubagentDispatchError(str(exc)) from exc
+            endpoint = await self.get_healthy_endpoint(model)
+            if endpoint is None:
+                raise NoHealthyEndpoint(f"No healthy endpoint for {model}")
+            adapter = lora_name or self.adapters.get(model)
+            if adapter:
+                # First, so the endpoint's engine is known before the adapter
+                # is named in the request (SGLang wants "<base>:<adapter>").
+                await self.ensure_adapter_loaded(endpoint, adapter)
+            body, adapter = self._effective_payload(model, payload, lora_name,
+                                                    endpoint.engine)
+        finally:
+            try:
+                self.queue.get_nowait()
+                self.queue.task_done()
+            except asyncio.QueueEmpty:
+                pass
+        self._inflight += 1
+        try:
+            if endpoint.is_local:
+                async for event in self._stream_local(endpoint, body):
+                    yield event
+                return
+            from .model_client import ModelClientError, RealModelClient
+            try:
+                async for line in RealModelClient(endpoint.connection).chat_stream(
+                        endpoint.remote_port, body):
+                    yield line
+            except ModelClientError as exc:
+                raise SubagentDispatchError(str(exc)) from exc
+        finally:
+            self._inflight = max(0, self._inflight - 1)
 
     async def _stream_local(self, endpoint: SubagentEndpoint,
                             body: dict) -> AsyncIterator[str]:

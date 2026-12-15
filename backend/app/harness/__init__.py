@@ -13,5 +13,9 @@ run loops), HarnessStore (the domain layer over the database), EventHub
 from app.harness.events import EventHub
 from app.harness.persistence import HarnessStore
 from app.harness.runtime import HarnessError, HarnessRuntime
+from app.harness.swarm import SwarmOrchestrator
 
-__all__ = ["EventHub", "HarnessError", "HarnessRuntime", "HarnessStore"]
+__all__ = [
+    "EventHub", "HarnessError", "HarnessRuntime", "HarnessStore",
+    "SwarmOrchestrator",
+]

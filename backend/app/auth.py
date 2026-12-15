@@ -213,6 +213,10 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/harness/sessions"): "viewer",
     ("GET", "/harness/sessions/{session_id}"): "viewer",
     ("GET", "/harness/sessions/{session_id}/events"): "viewer",
+    # Phase 120: reading a swarm tree or waiting for a subagent changes nothing
+    # (local sessions remain admin-only inside the runtime).
+    ("GET", "/harness/sessions/{session_id}/swarm"): "viewer",
+    ("POST", "/harness/subagents/{subagent_id}/wait"): "viewer",
     # -- work ------------------------------------------------------------
     ("POST", "/instances"): "operator",
     ("POST", "/instances/{instance_id}/idle-timeout"): "operator",
@@ -324,6 +328,11 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/harness/sessions/{session_id}/resume"): "operator",
     ("POST", "/harness/sessions/{session_id}/fork"): "operator",
     ("POST", "/harness/sessions/{session_id}/rollback"): "operator",
+    # Phase 120: spawning, steering, integrating, or cancelling swarm subagents.
+    ("POST", "/harness/sessions/{session_id}/subagents"): "operator",
+    ("POST", "/harness/subagents/{subagent_id}/message"): "operator",
+    ("POST", "/harness/subagents/{subagent_id}/integrate"): "operator",
+    ("POST", "/harness/subagents/{subagent_id}/cancel"): "operator",
     # -- govern ----------------------------------------------------------
     # Phase 119: the external MCP server list names programs this backend
     # can start and where they connect (env and header KEY names only).
