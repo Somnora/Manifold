@@ -1,0 +1,274 @@
+"use client";
+
+import { useState } from "react";
+import { api, ApiError, type Approval } from "@/lib/api";
+import { usePolling } from "@/lib/usePolling";
+import { ModalPortal } from "@/components/ModalPortal";
+import { PollErrorBanner } from "@/components/PollErrorBanner";
+
+// Global Pending-Approvals chip + portal-mounted drawer (Phase 124).
+// Mounted in app/layout.tsx so GPU launches, shell commands, file writes,
+// MCP writes, and hybrid escalations are visible and decidable from ANY page
+// instead of silently auto-denying when the user is away from /autopilot.
+export function GlobalApprovalBanner() {
+  const { data, error, stale, lastSuccess, refresh } = usePolling(
+    () => api.pendingApprovals(),
+    2500,
+  );
+  const [open, setOpen] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [decideError, setDecideError] = useState("");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const pending = data?.approvals ?? [];
+  const timeoutSeconds = data?.timeout_seconds ?? 600;
+  const loaded = data !== null;
+  const hasPending = loaded && pending.length > 0;
+
+  async function decide(id: string, approve: boolean) {
+    setDecideError("");
+    setBusyId(id);
+    try {
+      await api.decideGlobalApproval(id, approve);
+    } catch (e) {
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+        /* already decided or expired; refresh below clears it */
+      } else {
+        setDecideError(
+          `${approve ? "Approve" : "Deny"} did not reach the backend (${
+            e instanceof Error ? e.message : String(e)
+          }). The action is STILL PENDING — retry before auto-deny.`,
+        );
+      }
+    } finally {
+      setBusyId(null);
+      refresh();
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        data-testid="global-approvals-chip"
+        title="Pending approvals across Agent Workbench and Autopilot"
+        className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+          hasPending
+            ? "border-amber-400 bg-amber-100 text-amber-900 hover:bg-amber-200"
+            : error && !loaded
+              ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+              : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+        }`}
+      >
+        <span
+          className={`h-2 w-2 rounded-full ${
+            hasPending
+              ? "animate-pulse bg-amber-500"
+              : error && !loaded
+                ? "bg-red-400"
+                : "bg-emerald-500"
+          }`}
+        />
+        <span>Approvals</span>
+        <span className="font-mono text-[11px]">
+          {loaded ? pending.length : "—"}
+        </span>
+      </button>
+
+      {open && (
+        <ModalPortal
+          onClose={() => setOpen(false)}
+          labelledBy="global-approvals-title"
+        >
+          <div
+            className="fixed inset-0 bg-zinc-950/40 backdrop-blur-[1px]"
+            onClick={() => setOpen(false)}
+          />
+          <div className="relative z-10 flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-5 py-3.5">
+              <div>
+                <h2
+                  id="global-approvals-title"
+                  className="text-sm font-semibold text-zinc-900"
+                >
+                  Pending Approvals {loaded ? `(${pending.length})` : "(—)"}
+                </h2>
+                <p className="text-xs text-zinc-500">
+                  Unanswered requests auto-deny when their countdown expires.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={refresh}
+                  className="rounded border border-zinc-200 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-100"
+                >
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="rounded border border-zinc-200 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-100"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-3 overflow-y-auto p-5">
+              <PollErrorBanner
+                error={error}
+                stale={stale}
+                lastSuccess={lastSuccess}
+                what="pending approvals queue"
+              />
+
+              {decideError && (
+                <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
+                  {decideError}
+                </p>
+              )}
+
+              {loaded && pending.length === 0 && (
+                <div className="rounded-lg border border-dashed border-zinc-200 bg-zinc-50 px-4 py-8 text-center">
+                  <p className="text-sm font-medium text-zinc-700">
+                    No pending approvals
+                  </p>
+                  <p className="mt-1 text-xs text-zinc-500">
+                    Gated GPU launches, host shell commands, file writes, and
+                    external MCP actions will appear here immediately.
+                  </p>
+                </div>
+              )}
+
+              {pending.map((card: Approval) => {
+                const isHarness = (card.run_id || "").startsWith("harness:");
+                const args = card.args || {};
+                const cmd =
+                  typeof args.command === "string" ? args.command : null;
+                const path = typeof args.path === "string" ? args.path : null;
+                const diff = typeof args.diff === "string" ? args.diff : null;
+                const expanded = expandedId === card.id;
+                const busy = busyId === card.id;
+
+                return (
+                  <div
+                    key={card.id}
+                    className="rounded-lg border border-amber-300 bg-amber-50/50 p-4"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded bg-amber-200 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-950">
+                            {card.action}
+                          </span>
+                          <span className="rounded bg-zinc-200 px-1.5 py-0.5 font-mono text-[10px] text-zinc-700">
+                            {isHarness ? "Agent Harness" : "Autopilot"}
+                          </span>
+                          <span className="font-mono text-[11px] text-zinc-500">
+                            {card.run_id}
+                          </span>
+                        </div>
+                        {cmd && (
+                          <pre className="mt-1.5 overflow-x-auto rounded bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100">
+                            $ {cmd}
+                          </pre>
+                        )}
+                        {path && (
+                          <p className="font-mono text-xs text-zinc-700">
+                            path: {path}
+                          </p>
+                        )}
+                        {card.run_goal && (
+                          <p className="text-xs text-zinc-600">
+                            goal: {card.run_goal}
+                          </p>
+                        )}
+                        <ApprovalCountdown
+                          createdAt={card.created_at}
+                          timeout={timeoutSeconds}
+                          nowMs={lastSuccess ? lastSuccess.getTime() : null}
+                        />
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedId(expanded ? null : card.id)
+                          }
+                          className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-50"
+                        >
+                          {expanded ? "Hide preview" : "Preview"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || stale}
+                          onClick={() => decide(card.id, true)}
+                          className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                        >
+                          {busy ? "..." : "Approve"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || stale}
+                          onClick={() => decide(card.id, false)}
+                          className="rounded border border-red-300 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                        >
+                          Deny
+                        </button>
+                      </div>
+                    </div>
+
+                    {expanded && (
+                      <div className="mt-3 space-y-2 border-t border-amber-200 pt-2.5">
+                        {diff && (
+                          <pre className="max-h-48 overflow-auto rounded bg-zinc-900 p-2.5 font-mono text-[11px] text-zinc-100">
+                            {diff}
+                          </pre>
+                        )}
+                        <pre className="max-h-48 overflow-auto rounded border border-zinc-200 bg-white p-2.5 font-mono text-[11px] text-zinc-700">
+                          {JSON.stringify(args, null, 2)}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </ModalPortal>
+      )}
+    </>
+  );
+}
+
+function ApprovalCountdown({
+  createdAt,
+  timeout,
+  nowMs,
+}: {
+  createdAt: string;
+  timeout: number;
+  nowMs: number | null;
+}) {
+  const ts = new Date(createdAt).getTime();
+  if (!Number.isFinite(ts) || nowMs === null) {
+    return <p className="font-mono text-[11px] text-zinc-400">countdown: —</p>;
+  }
+  const elapsed = (nowMs - ts) / 1000;
+  const left = Math.max(0, timeout - elapsed);
+  const minutes = Math.floor(left / 60);
+  const seconds = Math.floor(left % 60);
+  const urgent = left < 120;
+  return (
+    <p
+      className={`font-mono text-[11px] ${
+        urgent ? "font-semibold text-red-600" : "text-zinc-500"
+      }`}
+    >
+      auto-denies in {minutes}m {String(seconds).padStart(2, "0")}s
+    </p>
+  );
+}

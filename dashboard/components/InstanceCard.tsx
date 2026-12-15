@@ -1,17 +1,22 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   ApiError,
+  type DetachedCommandRow,
+  type DetachedCommandStatus,
   type Instance,
   type RescueReport,
   type UnpersistedFile,
 } from "@/lib/api";
-import { StatusBadge } from "@/components/Badge";
+import { Badge, StatusBadge } from "@/components/Badge";
+import { ModalPortal } from "@/components/ModalPortal";
+import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { TelemetryChart } from "@/components/TelemetryChart";
 import { useTerminalDock } from "@/components/TerminalDock";
-import { formatBytes, formatMoney } from "@/lib/format";
+import { formatBytes, formatDate, formatMoney } from "@/lib/format";
+import { usePolling } from "@/lib/usePolling";
 import { motion } from "framer-motion";
 import { Terminal, MessageSquare, FolderOpen, Globe, Power, Edit2, Play, Pause, Save, X, Settings2, CheckCircle2 } from "lucide-react";
 
@@ -75,6 +80,7 @@ export function InstanceCard({
   } | null>(null);
   const [attachingIde, setAttachingIde] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [detachedOpen, setDetachedOpen] = useState(false);
 
   // Latch "has been connected". The SSH supervisor can briefly flip to
   // reconnecting when the box is saturated (e.g. downloading a 15GB model),
@@ -566,36 +572,46 @@ export function InstanceCard({
 
       {everConnected && (
         <div className="mt-3 rounded border border-zinc-200 bg-zinc-50 p-3">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-zinc-700">IDE & SSH</span>
-            {!ideInfo ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-medium text-zinc-700">IDE, SSH &amp; Background Runs</span>
+            <div className="flex items-center gap-2">
               <button
-                onClick={async () => {
-                  setAttachingIde(true);
-                  try {
-                    const info = await api.attachIDE(instance.id);
-                    setIdeInfo(info);
-                  } catch (err) {
-                    setError(err instanceof ApiError ? err.message : String(err));
-                  } finally {
-                    setAttachingIde(false);
-                  }
-                }}
-                disabled={attachingIde}
-                className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+                type="button"
+                onClick={() => setDetachedOpen(true)}
+                className="rounded border border-zinc-300 bg-white px-3 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100"
+                title="Inspect detached background commands and log tails on this instance"
               >
-                {attachingIde ? "Configuring..." : "Configure Attach"}
+                Detached Runs
               </button>
-            ) : (
-              <div className="flex items-center gap-2">
-                <a href={ideInfo.vscode_url} className="rounded border border-zinc-300 bg-white px-3 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50">
-                  Open in VS Code
-                </a>
-                <a href={ideInfo.cursor_url} className="rounded border border-zinc-300 bg-white px-3 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50">
-                  Open in Cursor
-                </a>
-              </div>
-            )}
+              {!ideInfo ? (
+                <button
+                  onClick={async () => {
+                    setAttachingIde(true);
+                    try {
+                      const info = await api.attachIDE(instance.id);
+                      setIdeInfo(info);
+                    } catch (err) {
+                      setError(err instanceof ApiError ? err.message : String(err));
+                    } finally {
+                      setAttachingIde(false);
+                    }
+                  }}
+                  disabled={attachingIde}
+                  className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+                >
+                  {attachingIde ? "Configuring..." : "Configure Attach"}
+                </button>
+              ) : (
+                <>
+                  <a href={ideInfo.vscode_url} className="rounded border border-zinc-300 bg-white px-3 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50">
+                    Open in VS Code
+                  </a>
+                  <a href={ideInfo.cursor_url} className="rounded border border-zinc-300 bg-white px-3 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50">
+                    Open in Cursor
+                  </a>
+                </>
+              )}
+            </div>
           </div>
           {ideInfo && (
             <div className="mt-2 flex items-center gap-2 rounded bg-white p-2 text-xs font-mono text-zinc-600 border border-zinc-200">
@@ -697,6 +713,14 @@ export function InstanceCard({
         </div>
       )}
 
+      {detachedOpen && (
+        <DetachedCommandsModal
+          instanceId={instance.id}
+          instanceLabel={instance.name || instance.id}
+          onClose={() => setDetachedOpen(false)}
+        />
+      )}
+
       {notice && <p className="mt-2 text-xs text-emerald-700">{notice}</p>}
       {instance.connection_error && (
         <p className="mt-2 text-xs text-amber-700">
@@ -705,5 +729,196 @@ export function InstanceCard({
       )}
       {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
     </motion.div>
+  );
+}
+
+function DetachedCommandsModal({
+  instanceId,
+  instanceLabel,
+  onClose,
+}: {
+  instanceId: string;
+  instanceLabel: string;
+  onClose: () => void;
+}) {
+  const loadList = useCallback(() => api.detachedCommands(instanceId), [instanceId]);
+  const {
+    data: rows,
+    error,
+    stale,
+    lastSuccess,
+    refresh,
+  } = usePolling<DetachedCommandRow[]>(loadList, 4000);
+  const [selectedHandle, setSelectedHandle] = useState<string | null>(null);
+
+  return (
+    <ModalPortal onClose={onClose} labelledBy="detached-commands-title">
+      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+      <div className="relative z-10 my-auto max-h-[calc(100vh-2rem)] w-full max-w-3xl overflow-y-auto rounded-xl border border-zinc-200 bg-white p-6 shadow-xl">
+        <div className="flex items-start justify-between gap-3 border-b border-zinc-200 pb-3">
+          <div>
+            <h3 id="detached-commands-title" className="text-base font-semibold text-zinc-900">
+              Detached Background Commands
+            </h3>
+            <p className="text-xs text-zinc-500">
+              Instance <span className="font-mono">{instanceLabel}</span> · Survives SSH disconnects; logs live at{" "}
+              <span className="font-mono">~/.manifold/detached/</span>
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={refresh}
+              className="rounded border border-zinc-300 px-2.5 py-1 text-xs text-zinc-600 hover:bg-zinc-50"
+            >
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded border border-zinc-300 px-2.5 py-1 text-xs text-zinc-600 hover:bg-zinc-50"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 space-y-4">
+          <PollErrorBanner
+            error={error}
+            stale={stale}
+            lastSuccess={lastSuccess}
+            what="detached commands"
+          />
+
+          {rows === null ? (
+            <p className="text-xs text-zinc-400">Loading detached commands...</p>
+          ) : rows.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-xs text-zinc-500">
+              No detached commands recorded on this instance.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {rows.map((row) => {
+                const active = selectedHandle === row.handle;
+                const settled = row.exited_at != null;
+                return (
+                  <div
+                    key={row.handle}
+                    className={`rounded-lg border p-3 ${
+                      active ? "border-teal-300 bg-teal-50/40" : "border-zinc-200 bg-zinc-50/50"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-xs font-medium text-zinc-900">
+                          {row.handle}
+                        </span>
+                        {settled ? (
+                          <Badge
+                            label={
+                              row.exit_code === 0
+                                ? "exit 0"
+                                : row.exit_code != null
+                                  ? `exit ${row.exit_code}`
+                                  : "vanished"
+                            }
+                            tone={row.exit_code === 0 ? "green" : "amber"}
+                          />
+                        ) : (
+                          <Badge label="active / unprobed" tone="zinc" />
+                        )}
+                        {row.note && (
+                          <span className="truncate text-xs text-zinc-600">{row.note}</span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px] text-zinc-500">
+                        <span>{formatDate(row.started_at)}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedHandle(active ? null : row.handle)
+                          }
+                          className="rounded border border-zinc-300 bg-white px-2 py-0.5 text-xs text-zinc-700 hover:bg-zinc-100"
+                        >
+                          {active ? "Hide tail" : "Probe & tail"}
+                        </button>
+                      </div>
+                    </div>
+                    <p className="mt-1.5 truncate font-mono text-[11px] text-zinc-600" title={row.command}>
+                      $ {row.command}
+                    </p>
+                    {active && (
+                      <DetachedCommandTail
+                        instanceId={instanceId}
+                        handle={row.handle}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </ModalPortal>
+  );
+}
+
+function DetachedCommandTail({
+  instanceId,
+  handle,
+}: {
+  instanceId: string;
+  handle: string;
+}) {
+  const loadStatus = useCallback(
+    () => api.detachedCommandStatus(instanceId, handle),
+    [instanceId, handle],
+  );
+  const { data, error } = usePolling<DetachedCommandStatus>(loadStatus, 3000);
+
+  if (error) {
+    return (
+      <p className="mt-2 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
+        Probe failed: {error}
+      </p>
+    );
+  }
+  if (!data) {
+    return <p className="mt-2 text-xs text-zinc-400">Probing live status &amp; log tail...</p>;
+  }
+  return (
+    <div className="mt-2 space-y-1.5 border-t border-zinc-200 pt-2">
+      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+        <Badge
+          label={data.state}
+          tone={
+            data.state === "running"
+              ? "green"
+              : data.state === "exited" && data.exit_code === 0
+                ? "green"
+                : data.state === "unreachable"
+                  ? "amber"
+                  : "zinc"
+          }
+        />
+        {data.exit_code !== null && (
+          <span className="font-mono text-zinc-600">exit_code={data.exit_code}</span>
+        )}
+        {data.created_by && (
+          <span className="text-zinc-400">by {data.created_by}</span>
+        )}
+      </div>
+      {data.log_tail != null ? (
+        <pre className="max-h-60 overflow-auto rounded bg-zinc-950 p-2.5 font-mono text-[11px] leading-relaxed text-zinc-100 whitespace-pre-wrap break-words">
+          {data.log_tail || "(log is empty)"}
+        </pre>
+      ) : (
+        <p className="text-xs text-zinc-500">
+          Log tail unavailable ({data.state === "unreachable" ? "instance unreachable" : "no log returned"}).
+        </p>
+      )}
+    </div>
   );
 }

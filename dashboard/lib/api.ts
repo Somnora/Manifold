@@ -792,6 +792,16 @@ export type Brain = {
   model: string;
   detail: string;
   ready: boolean;
+  // Phase 121: enriched truthful nullable metadata (null when unknown).
+  context_length?: number | null;
+  supports_tools?: boolean | null;
+  supports_reasoning?: boolean | null;
+  supports_vision?: boolean | null;
+  quantization?: string | null;
+  engine?: string | null;
+  location?: string | null;
+  hourly_cost_usd?: number | null;
+  observed_tok_per_sec?: number | null;
 };
 
 // Phase 84: a draft training config, written by a brain from a plain-words
@@ -1278,6 +1288,7 @@ export const api = {
       lambda_configured: boolean;
       s3_configured: boolean;
       gcp_configured: boolean;
+      shadeform_configured?: boolean;
       tailscale_available: boolean;
       // Presence only: IS a token enforced, never the token itself.
       auth_required: boolean;
@@ -1308,6 +1319,12 @@ export const api = {
   setLambdaKey: (apiKey: string) =>
     request<{ valid: boolean; instance_types_visible: number; applied_live: boolean }>(
       "/settings/lambda-key",
+      { method: "POST", body: JSON.stringify({ api_key: apiKey }) },
+    ),
+
+  setShadeformKey: (apiKey: string) =>
+    request<{ valid: boolean; instances_visible?: number; applied_live: boolean }>(
+      "/settings/shadeform-key",
       { method: "POST", body: JSON.stringify({ api_key: apiKey }) },
     ),
 
@@ -1380,6 +1397,9 @@ export const api = {
     name: string;
     ollama_name?: string;
     overwrite?: boolean;
+    num_ctx?: number | null;
+    temperature?: number | null;
+    system_prompt?: string | null;
   }) =>
     request<{ name: string; ollama_name: string; brain_ref: string }>(
       "/models/install",
@@ -1694,6 +1714,391 @@ export const api = {
         error?: string;
       }[];
     }>(`/clusters/${clusterId}/terminate?force=${force}`, { method: "POST" }),
+
+  // -- Phase 114-123: Global approvals, Gateway, Model Hub, Harness, Swarm,
+  //    Local Runners, Agent Capsules, Shootout Evals, Detached, Worklog ------
+
+  pendingApprovals: () =>
+    request<{ approvals: Approval[]; timeout_seconds?: number }>(
+      "/approvals/pending",
+    ),
+
+  decideGlobalApproval: (id: string, approve: boolean) =>
+    request<{ approval: Approval }>(`/approvals/${id}`, {
+      method: "POST",
+      body: JSON.stringify({ approve }),
+    }),
+
+  v1Models: () =>
+    request<{ object: string; data: V1ModelEntry[] }>("/v1/models"),
+
+  gatewayMetrics: (limit = 100) =>
+    request<GatewayMetrics>(`/gateway/metrics?limit=${limit}`),
+
+  gatewayAliases: () => request<GatewayAliasesConfig>("/gateway/aliases"),
+
+  saveGatewayAliases: (body: {
+    aliases: Record<string, { targets: string[]; allow_paid?: boolean }>;
+    include_local_engines?: boolean;
+  }) =>
+    request<GatewayAliasesConfig>("/gateway/aliases", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+
+  autowakeAliases: () =>
+    request<{ aliases: AutowakeAlias[]; enabled?: boolean }>(
+      "/gateway/autowake-aliases",
+    ),
+
+  createAutowakeAlias: (body: Record<string, unknown>) =>
+    request<{ alias: AutowakeAlias }>("/gateway/autowake-aliases", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  deleteAutowakeAlias: (name: string) =>
+    request<{ deleted: string }>(
+      `/gateway/autowake-aliases/${encodeURIComponent(name)}`,
+      { method: "DELETE" },
+    ),
+
+  clientConfig: (client: ExternalClientName, model?: string) =>
+    request<ExternalClientConfig>(
+      `/gateway/client-config?client=${encodeURIComponent(client)}` +
+        (model ? `&model=${encodeURIComponent(model)}` : ""),
+    ),
+
+  planModel: (body: ModelPlanRequest) =>
+    request<ModelPlanResponse>("/models/plan", {
+      method: "POST",
+      body: JSON.stringify(body),
+      timeoutMs: 60_000,
+    }),
+
+  deployModel: (body: ModelDeployRequest) =>
+    request<Record<string, unknown>>("/models/deploy", {
+      method: "POST",
+      body: JSON.stringify(body),
+      timeoutMs: 60_000,
+    }),
+
+  instanceEndpoints: (instanceId: string) =>
+    request<{ endpoints: RegisteredEndpoint[] }>(
+      `/instances/${instanceId}/endpoints`,
+    ),
+
+  registerEndpoint: (
+    instanceId: string,
+    body: { port: number; model_id: string; note?: string },
+  ) =>
+    request<{ endpoint: RegisteredEndpoint }>(
+      `/instances/${instanceId}/endpoints`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+
+  deleteEndpoint: (instanceId: string, port: number) =>
+    request<{ deleted: boolean }>(
+      `/instances/${instanceId}/endpoints/${port}`,
+      { method: "DELETE" },
+    ),
+
+  loadLora: (
+    instanceId: string,
+    body: { lora_name: string; lora_path: string; port?: number },
+  ) =>
+    request<Record<string, unknown>>(`/instances/${instanceId}/loras/load`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  unloadLora: (
+    instanceId: string,
+    body: { lora_name: string; port?: number },
+  ) =>
+    request<Record<string, unknown>>(`/instances/${instanceId}/loras/unload`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  localRunners: () => request<LocalRunnersResponse>("/local-runners"),
+
+  startLocalRunner: (body: {
+    engine: "mlx" | "llamacpp";
+    model: string;
+    port?: number;
+    ctx_size?: number;
+    n_gpu_layers?: number;
+    parallel?: number;
+    cache_type_k?: string;
+    cache_type_v?: string;
+    flash_attn?: boolean;
+  }) =>
+    request<{ runner: ManagedLocalRunner }>("/local-runners/start", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  stopLocalRunner: (runnerId: string) =>
+    request<{ runner: ManagedLocalRunner }>(`/local-runners/${runnerId}/stop`, {
+      method: "POST",
+    }),
+
+  modelPulls: () =>
+    request<{ pulls: ModelPullJob[] }>("/models/pulls").then((r) => r.pulls),
+
+  pullModelResumable: (body: {
+    instance_id?: string;
+    name?: string;
+    hf_repo?: string;
+    hf_filename?: string;
+    expected_sha256?: string;
+    background?: boolean;
+  }) =>
+    request<Record<string, unknown>>("/models/pull", {
+      method: "POST",
+      body: JSON.stringify(body),
+      timeoutMs: body.background ? 30_000 : 4 * 60 * 60_000,
+    }),
+
+  cancelModelPull: (pullId: string, discardPartial = false) =>
+    request<{ pull: ModelPullJob }>(`/models/pulls/${pullId}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ discard_partial: discardPartial }),
+    }),
+
+  deleteLocalModel: (name: string) =>
+    request<{ deleted: string; freed_bytes: number }>(
+      `/models/local/${encodeURIComponent(name)}`,
+      { method: "DELETE" },
+    ),
+
+  harnessSessions: () =>
+    request<{ sessions: HarnessSessionSummary[] }>("/harness/sessions").then(
+      (r) => r.sessions,
+    ),
+
+  harnessSession: (sessionId: string) =>
+    request<HarnessSessionView>(`/harness/sessions/${sessionId}`),
+
+  createHarnessSession: (body: HarnessSessionCreateBody) =>
+    request<HarnessSessionView>("/harness/sessions", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  sendHarnessMessage: (sessionId: string, content: string) =>
+    request<{ session_id: string; inbox_id: number; started: boolean }>(
+      `/harness/sessions/${sessionId}/messages`,
+      { method: "POST", body: JSON.stringify({ content }) },
+    ),
+
+  interruptHarnessSession: (sessionId: string, cancel = false) =>
+    request<HarnessSessionView>(`/harness/sessions/${sessionId}/interrupt`, {
+      method: "POST",
+      body: JSON.stringify({ cancel }),
+    }),
+
+  resumeHarnessSession: (
+    sessionId: string,
+    body?: { token_budget?: number; spend_limit_usd?: number },
+  ) =>
+    request<HarnessSessionView>(`/harness/sessions/${sessionId}/resume`, {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    }),
+
+  forkHarnessSession: (
+    sessionId: string,
+    body: { from_step: number; title?: string; rollback?: boolean },
+  ) =>
+    request<HarnessSessionView>(`/harness/sessions/${sessionId}/fork`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  rollbackHarnessSession: (sessionId: string, checkpointId: string) =>
+    request<Record<string, unknown>>(
+      `/harness/sessions/${sessionId}/rollback`,
+      { method: "POST", body: JSON.stringify({ checkpoint_id: checkpointId }) },
+    ),
+
+  harnessEventsUrl: (sessionId: string, after = 0) =>
+    `${API_BASE}/harness/sessions/${encodeURIComponent(sessionId)}/events?stream=true&after=${after}`,
+
+  harnessMcpServers: (refresh = false) =>
+    request<{
+      config_path?: string | null;
+      config_error?: string | null;
+      servers: HarnessMcpServer[];
+    }>(`/harness/mcp-servers?refresh=${refresh}`),
+
+  harnessSwarm: (sessionId: string) =>
+    request<SwarmTreeResponse>(`/harness/sessions/${sessionId}/swarm`),
+
+  spawnHarnessSubagent: (
+    sessionId: string,
+    body: {
+      role: string;
+      goal: string;
+      model_ref?: string;
+      lora_name?: string;
+      workspace_mode?: string;
+      max_steps?: number;
+    },
+  ) =>
+    request<Record<string, unknown>>(
+      `/harness/sessions/${sessionId}/subagents`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+
+  integrateSubagentDiff: (
+    subagentId: string,
+    strategy = "apply_check",
+    cleanupAfter = false,
+  ) =>
+    request<{
+      applied: boolean;
+      files_changed?: { status: string; path: string }[];
+      checkpoint_id?: string | null;
+      conflicts?: string[];
+      detail?: string;
+    }>(`/harness/subagents/${subagentId}/integrate`, {
+      method: "POST",
+      body: JSON.stringify({ strategy, cleanup_after: cleanupAfter }),
+    }),
+
+  cancelHarnessSubagent: (subagentId: string, cleanupWorktree = true) =>
+    request<Record<string, unknown>>(
+      `/harness/subagents/${subagentId}/cancel`,
+      { method: "POST", body: JSON.stringify({ cleanup_worktree: cleanupWorktree }) },
+    ),
+
+  getTierPolicy: (sessionId: string) =>
+    request<{
+      session_id: string;
+      fast_model: string;
+      policy: HarnessTierPolicy | null;
+    }>(`/harness/sessions/${sessionId}/tier-policy`),
+
+  setTierPolicy: (
+    sessionId: string,
+    body: {
+      deep_model?: string | null;
+      auto_escalate_after_failures?: number;
+      max_escalations?: number;
+      require_approval?: boolean;
+      escalate_next_turn?: boolean;
+      reason?: string;
+      clear?: boolean;
+    },
+  ) =>
+    request<{
+      session_id: string;
+      fast_model: string;
+      policy: HarnessTierPolicy | null;
+    }>(`/harness/sessions/${sessionId}/tier-policy`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+
+  sealAgentCapsule: (
+    sessionId: string,
+    body?: {
+      verification_command?: string;
+      verification_passed?: boolean;
+    },
+  ) =>
+    request<{ capsule: AgentCapsule }>(
+      `/harness/sessions/${sessionId}/seal-capsule`,
+      { method: "POST", body: JSON.stringify(body ?? {}) },
+    ).then((r) => r.capsule),
+
+  agentCapsules: (params?: { session_id?: string; eval_id?: string; limit?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.session_id) q.set("session_id", params.session_id);
+    if (params?.eval_id) q.set("eval_id", params.eval_id);
+    if (params?.limit) q.set("limit", String(params.limit));
+    const qs = q.toString();
+    return request<{ capsules: AgentCapsule[] }>(
+      `/agent-capsules${qs ? `?${qs}` : ""}`,
+    ).then((r) => r.capsules);
+  },
+
+  agentCapsule: (capsuleId: string) =>
+    request<{ capsule: AgentCapsule }>(`/agent-capsules/${capsuleId}`).then(
+      (r) => r.capsule,
+    ),
+
+  exportCapsulesDataset: (body: {
+    capsule_ids: string[];
+    format: "sharegpt_tools" | "openai_messages" | "dpo_pairs";
+    only_verified_passing?: boolean;
+    include_reasoning?: boolean;
+    destination: "local" | "remote";
+    dataset_name: string;
+    instance_id?: string;
+    student_base_model?: string;
+  }) =>
+    request<DatasetExportResponse>("/agent-capsules/export-dataset", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  harnessEvals: (limit = 50) =>
+    request<{ evals: HarnessEval[] }>(`/harness/evals?limit=${limit}`).then(
+      (r) => r.evals,
+    ),
+
+  harnessEval: (evalId: string) =>
+    request<HarnessEval>(`/harness/evals/${evalId}`),
+
+  createHarnessEval: (body: {
+    name: string;
+    workspace_root: string;
+    source_capsule_ids?: string[];
+    tasks?: { task_id?: string; goal: string; verification_command?: string; base_commit?: string }[];
+    candidates: { label: string; model_ref: string; lora_name?: string; system_prompt_override?: string }[];
+    max_steps_per_task?: number;
+    budget_usd_cap?: number;
+  }) =>
+    request<HarnessEval>("/harness/evals", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  cancelHarnessEval: (evalId: string) =>
+    request<HarnessEval>(`/harness/evals/${evalId}/cancel`, { method: "POST" }),
+
+  detachedCommands: (instanceId: string) =>
+    request<{ detached: DetachedCommandRow[] }>(
+      `/instances/${instanceId}/detached`,
+    ).then((r) => r.detached),
+
+  detachedCommandStatus: (instanceId: string, handle: string) =>
+    request<DetachedCommandStatus>(
+      `/instances/${instanceId}/detached/${encodeURIComponent(handle)}`,
+    ),
+
+  worklog: (limit = 40) =>
+    request<{ entries: string[]; path: string }>(`/worklog?limit=${limit}`),
+
+  clusterMesh: (clusterId: string) =>
+    request<ClusterMeshStatus>(`/clusters/${clusterId}/mesh`),
+
+  serveOnCluster: (
+    clusterId: string,
+    body: {
+      model_id: string;
+      purpose: string;
+      engine_preference?: "auto" | "vllm" | "sglang";
+      target_context?: number;
+    },
+  ) =>
+    request<Record<string, unknown>>(`/clusters/${clusterId}/serve`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 };
 
 export type ClusterNode = {
@@ -1736,15 +2141,11 @@ export type ClusterLaunchRequest = {
   instance_type: string;
   region: string;
   filesystem: string;
-  // The dashboard form launches one cloud instance, which may hold several
-  // GPUs. Multi-node clusters (Phase 118) are launched through the API or
-  // MCP; this form does not offer them.
-  node_count: 1;
+  node_count: number;
+  mesh_mode?: string;
   connection_mode?: string;
   ssh_key_name?: string;
   name?: string;
-  // Required: see LAMBDA_PROVIDER. Left out, the workspace launches on the
-  // account default, whatever cloud the form's types and price came from.
   provider: string;
 };
 
@@ -1761,4 +2162,511 @@ export type ResearchKey = {
   updated_at: string | null;
   last_used_at: string | null;
   last_used_by: string | null;
+};
+
+// -- Phase 114-123 typed contracts -------------------------------------------
+
+export type V1ModelEntry = {
+  id: string;
+  object: string;
+  owned_by: string;
+  parent?: string;
+  created?: number;
+};
+
+export type GatewaySummaryRow = {
+  protocol: string;
+  resolved_model: string | null;
+  requests: number;
+  failed: number;
+  prompt_tokens: number | null;
+  cached_tokens: number | null;
+  completion_tokens: number | null;
+  avg_ttft_ms: number | null;
+  ttft_measured: number;
+  avg_tokens_per_sec: number | null;
+  speed_measured: number;
+  tool_calls: number | null;
+  tool_repairs: number | null;
+};
+
+export type GatewayReplicaSnapshot = {
+  load: {
+    running?: number | null;
+    waiting?: number | null;
+    kv_cache_pct?: number | null;
+  } | null;
+  age_seconds?: number | null;
+};
+
+export type GatewayMetrics = {
+  requests: Record<string, unknown>[];
+  summary: GatewaySummaryRow[];
+  replicas: Record<string, GatewayReplicaSnapshot>;
+};
+
+export type GatewayAliasesConfig = {
+  aliases: Record<string, { targets: string[]; allow_paid: boolean }>;
+  include_local_engines: boolean;
+  invalid?: Record<string, string>;
+};
+
+export type AutowakeAlias = {
+  name: string;
+  model_id: string;
+  provider: string;
+  instance_type: string;
+  region: string;
+  state: string;
+  last_error?: string | null;
+  idle_timeout_seconds?: number | null;
+};
+
+export type ExternalClientName =
+  | "claude-code"
+  | "codex"
+  | "opencode"
+  | "aider"
+  | "cursor"
+  | "curl";
+
+export type ExternalClientConfig = {
+  client: ExternalClientName;
+  protocol: string;
+  base_url: string;
+  openai_base_url: string;
+  anthropic_base_url: string;
+  model: string;
+  model_resolved: boolean;
+  auth_mode: "proxy_key" | "api_token" | "open";
+  env: Record<string, string>;
+  command: string;
+  config_path_hint: string | null;
+  config_snippet: string | null;
+  extra_commands: Record<string, string>;
+  notes: string[];
+  supported_clients: ExternalClientName[];
+};
+
+export type ModelPlanRequest = {
+  model_id: string;
+  workload?: "agent" | "chat" | "swarm";
+  target_context?: number;
+  engine_preference?: "auto" | "vllm" | "sglang" | "llamacpp";
+  provider?: string;
+  persistent?: boolean;
+  enable_lora?: boolean;
+};
+
+export type ModelPlanCandidate = {
+  source?: string;
+  kind?: string;
+  provider?: string;
+  instance_type?: string;
+  instance_id?: string;
+  region?: string;
+  gpus?: number | null;
+  vram_total_gb?: number | null;
+  price_usd_per_hour?: number | null;
+  fits?: boolean;
+  verdict?: string;
+  blocked_reason?: string | null;
+  storage?: string | null;
+  memory?: Record<string, unknown> | null;
+};
+
+export type ModelPlanResponse = {
+  model_id?: string;
+  engine?: string;
+  template?: string;
+  parameters?: Record<string, unknown>;
+  hardware?: ModelPlanCandidate | null;
+  memory?: Record<string, unknown> | null;
+  verdict?: string;
+  deployable?: boolean;
+  hourly_cost_usd?: number | null;
+  target_context?: number | null;
+  prefix_caching?: string;
+  warnings?: string[];
+  candidates?: ModelPlanCandidate[];
+  unavailable_providers?: string[];
+};
+
+export type ModelDeployRequest = {
+  model_id?: string;
+  plan?: Record<string, unknown>;
+  purpose: string;
+  workload?: "agent" | "chat" | "swarm";
+  target_context?: number;
+  engine_preference?: "auto" | "vllm" | "sglang" | "llamacpp";
+  enable_lora?: boolean;
+  target_instance_id?: string;
+  auto_launch?: boolean;
+  provider?: string;
+  instance_type?: string;
+  region?: string;
+  filesystem?: string;
+};
+
+export type RegisteredEndpoint = {
+  instance_id: string;
+  port: number;
+  model_id: string;
+  note?: string;
+  created_at?: string;
+};
+
+export type ManagedLocalRunner = {
+  id: string;
+  engine: "mlx" | "llamacpp";
+  model: string;
+  served_model: string;
+  endpoint_name: string;
+  host: string;
+  port: number;
+  base_url: string;
+  brain_ref: string;
+  context_length: number | null;
+  status: "running" | "stopped" | "failed";
+  pid: number | null;
+  exit_code: number | null;
+  started_at: string;
+  stopped_at: string | null;
+  log_tail: string[];
+};
+
+export type LocalRunnersResponse = {
+  engines: Record<
+    string,
+    { available: boolean; apple_silicon?: boolean; command: string[] | null; note?: string }
+  >;
+  runners: ManagedLocalRunner[];
+};
+
+export type ModelPullJob = {
+  pull_id: string;
+  name: string;
+  source: "sftp" | "huggingface";
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  bytes_done: number;
+  total_bytes: number | null;
+  resumed_from_bytes: number;
+  speed_mbps: number | null;
+  sha256: string | null;
+  path: string | null;
+  suggested_ollama_name: string;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+};
+
+export type HarnessTierPolicy = {
+  session_id: string;
+  fast_model: string;
+  deep_model: string;
+  auto_escalate_after_failures: number;
+  max_escalations: number;
+  require_approval: boolean;
+  escalations_used: number;
+  consecutive_failures: number;
+  next_turn_escalated: boolean;
+  pending_reason: string | null;
+  updated_at: string;
+};
+
+export type HarnessTurn = {
+  id?: number;
+  step_index: number;
+  role: "user" | "assistant" | "tool" | "compaction";
+  content: string | null;
+  reasoning_content?: string | null;
+  tool_calls?: { id: string; name: string; arguments: string }[] | null;
+  tool_call_id?: string | null;
+  tool_name?: string | null;
+  usage?: Record<string, unknown> | null;
+  cached_tokens?: number | null;
+  latency_ms?: number | null;
+  meta?: Record<string, unknown> | null;
+  created_at?: string;
+};
+
+export type HarnessCheckpoint = {
+  id: string;
+  step_index: number;
+  kind: string;
+  files_changed?: { status: string; path: string }[];
+  created_at?: string;
+};
+
+export type HarnessSessionSummary = {
+  id: string;
+  title: string;
+  created_by: string | null;
+  parent_session_id?: string | null;
+  forked_from_step?: number | null;
+  workspace_kind: "local" | "remote_gpu" | "none";
+  workspace_root: string | null;
+  instance_id: string | null;
+  model_ref: string;
+  status: string;
+  status_reason?: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type HarnessSessionView = HarnessSessionSummary & {
+  sandbox: string;
+  tool_mode: string;
+  tool_names: string[];
+  turns: HarnessTurn[];
+  checkpoints: HarnessCheckpoint[];
+  pending_approvals: Approval[];
+  running: boolean;
+  spend_usd?: number | null;
+  spend_usd_upper?: number | null;
+  token_budget?: number | null;
+  spend_limit_usd?: number | null;
+  total_input_tokens?: number | null;
+  total_output_tokens?: number | null;
+  context?: {
+    tokens: number | null;
+    exact: boolean;
+    window: number | null;
+    window_source: string | null;
+    effective_window: number | null;
+    percent: number | null;
+  };
+  cache?: {
+    last_cached_tokens: number | null;
+    last_prompt_tokens: number | null;
+  };
+  tier_policy?: HarnessTierPolicy | null;
+};
+
+export type HarnessSessionCreateBody = {
+  title?: string;
+  model: string;
+  workspace_kind?: "local" | "remote_gpu" | "none";
+  workspace_root?: string;
+  instance_id?: string;
+  message?: string;
+  gated_classes?: string[];
+  token_budget?: number;
+  spend_limit_usd?: number;
+  swarm?: boolean;
+  model_tier_policy?: {
+    deep_model: string;
+    auto_escalate_after_failures?: number;
+    max_escalations?: number;
+    require_approval?: boolean;
+  };
+};
+
+export type HarnessMcpServer = {
+  name: string;
+  transport: string;
+  enabled?: boolean;
+  valid?: boolean;
+  allow_operators?: boolean;
+  connected?: boolean | null;
+  connect_error?: string | null;
+  tools?: { name: string }[] | null;
+  error?: string | null;
+};
+
+export type SwarmNode = {
+  session_id: string;
+  parent_session_id?: string | null;
+  role: string;
+  title?: string;
+  model_ref: string;
+  lora_name?: string | null;
+  status: string;
+  workspace_mode?: string;
+  worktree_state?: string;
+  worktree_path?: string | null;
+  diff_stat?: string | null;
+  files_changed_count?: number | null;
+  turns?: number | null;
+  total_input_tokens?: number | null;
+  total_output_tokens?: number | null;
+  observed_tok_per_sec?: number | null;
+  spend_usd?: number | null;
+  children?: SwarmNode[];
+};
+
+export type SwarmTreeResponse = {
+  root_session_id: string;
+  active_subagents?: number;
+  tree: SwarmNode;
+};
+
+export type AgentCapsule = {
+  id: string;
+  schema_version: number;
+  created_at: string;
+  created_by: string | null;
+  session_id: string;
+  parent_capsule_id: string | null;
+  eval_id: string | null;
+  candidate_label: string | null;
+  workspace_kind: string;
+  workspace_git_commit: string | null;
+  goal_prompt: string;
+  model_ref: string;
+  resolved_model: string | null;
+  hf_commit_sha: string | null;
+  serving_recipe: Record<string, unknown>;
+  trajectory: Record<string, unknown>[];
+  final_git_patch: string | null;
+  verification_command: string | null;
+  verification_passed: boolean | null;
+  metrics: {
+    turns?: number | null;
+    prompt_tokens?: number | null;
+    cached_tokens?: number | null;
+    completion_tokens?: number | null;
+    cache_hit_ratio?: number | null;
+    avg_ttft_ms?: number | null;
+    avg_tok_per_sec?: number | null;
+    tool_calls_total?: number | null;
+    tool_calls_failed?: number | null;
+    tool_call_error_rate?: number | null;
+    wall_seconds?: number | null;
+    estimated_cost_usd?: number | null;
+  };
+  capsule_sha256: string;
+  integrity_ok: boolean;
+  integrity_error?: string;
+};
+
+export type EvalScorecardRow = {
+  label: string;
+  model_ref: string;
+  lora_name: string | null;
+  total_tasks: number;
+  completed_tasks: number;
+  verified_count: number;
+  failed_count: number;
+  unverified_count: number;
+  pass_rate: number | null;
+  tool_validity_rate: number | null;
+  median_turns: number | null;
+  avg_ttft_ms: number | null;
+  avg_tok_per_sec: number | null;
+  cache_hit_ratio: number | null;
+  total_cost_usd: number | null;
+  cost_per_solved_task: number | null;
+};
+
+export type EvalRunRow = {
+  id: string;
+  eval_id: string;
+  task_index: number;
+  task_id: string;
+  candidate_label: string;
+  model_ref: string;
+  lora_name: string | null;
+  session_id: string | null;
+  capsule_id: string | null;
+  status: string;
+  verification_passed: boolean | null;
+  turns: number | null;
+  wall_seconds: number | null;
+  estimated_cost_usd: number | null;
+  error: string | null;
+};
+
+export type HarnessEval = {
+  id: string;
+  name: string;
+  created_at: string;
+  created_by: string | null;
+  status: string;
+  running?: boolean;
+  workspace_root: string;
+  max_steps_per_task: number;
+  budget_usd_cap: number | null;
+  tasks: { task_id: string; goal: string; verification_command?: string | null }[];
+  candidates: { label: string; model_ref: string; lora_name?: string | null }[];
+  runs: EvalRunRow[];
+  scorecard: EvalScorecardRow[];
+  error?: string | null;
+  finished_at?: string | null;
+};
+
+export type DatasetExportResponse = {
+  destination: "local" | "remote";
+  path: string;
+  bytes: number;
+  format: string;
+  redactions: number;
+  stats: {
+    input_capsules: number;
+    exported_rows: number;
+    skipped_capsules: number;
+    redactions: number;
+  };
+  recipe: {
+    auto_enqueued: boolean;
+    note: string;
+    student_base_model: string;
+    stages: {
+      stage: number;
+      template: string;
+      suggested_config_path?: string;
+      axolotl_config_yaml?: string;
+      parameters: Record<string, unknown>;
+      note?: string;
+    }[];
+  };
+};
+
+export type DetachedCommandRow = {
+  handle: string;
+  instance_id: string;
+  command: string;
+  note?: string;
+  created_by?: string;
+  started_at: string;
+  exited_at?: string | null;
+  exit_code?: number | null;
+};
+
+export type DetachedCommandStatus = {
+  handle: string;
+  instance_id: string;
+  state: "running" | "exited" | "vanished" | "unreachable" | "unknown";
+  exit_code: number | null;
+  started_at: string;
+  command: string;
+  note?: string;
+  created_by?: string;
+  log_tail: string | null;
+};
+
+export type ClusterMeshStatus = {
+  cluster_id: string;
+  status?: string | null;
+  node_count?: number | null;
+  mesh_mode?: string | null;
+  mesh_interface?: string | null;
+  mesh_cidr?: string | null;
+  mesh_port?: number | null;
+  mesh_state?: string | null;
+  mesh_error?: string | null;
+  detail?: string | null;
+  firewall_ok?: boolean | null;
+  listeners_read?: boolean | null;
+  nodes?: {
+    node_rank?: number;
+    role?: string;
+    instance_id?: string | null;
+    public_ip?: string | null;
+    mesh_ip?: string | null;
+    status?: string | null;
+    mesh_state?: string | null;
+    mesh_error?: string | null;
+    firewall?: { state?: string; detail?: string } | null;
+  }[];
 };

@@ -59,6 +59,13 @@ export default function SettingsPage() {
               badLabel="missing"
             />
             <StatusItem
+              label="Shadeform"
+              ok={Boolean(status.shadeform_configured)}
+              okLabel="configured"
+              badLabel="not set"
+              badTone="zinc"
+            />
+            <StatusItem
               label="S3 storage keys"
               ok={status.s3_configured}
               okLabel="configured"
@@ -100,6 +107,7 @@ export default function SettingsPage() {
           column then the right, which suits settings. */}
       <div className="space-y-6">
         <LambdaKeyForm onSaved={refresh} />
+        <ShadeformKeyForm onSaved={refresh} />
         <S3KeysForm onSaved={refresh} />
         <ResearchKeysPanel />
         <PrincipalsPanel />
@@ -135,6 +143,8 @@ export default function SettingsPage() {
           gcpConfigured={status?.gcp_configured}
         />
         <ConnectAgentPanel envPath={status?.env_path} />
+        <GatewayAliasesCard />
+        <ExternalMcpServersCard />
         <PolicyCard />
         <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-600">
         <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
@@ -238,6 +248,470 @@ function LambdaKeyForm({ onSaved }: { onSaved: () => void }) {
       </form>
       {notice && <p className="mt-2 text-xs text-emerald-700">{notice}</p>}
       {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
+    </section>
+  );
+}
+
+function ShadeformKeyForm({ onSaved }: { onSaved: () => void }) {
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api.setShadeformKey(key.trim());
+      setNotice(
+        "Shadeform API key validated" +
+          (result.applied_live
+            ? " and applied live."
+            : " and saved to .env for real mode."),
+      );
+      setKey("");
+      onSaved();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="rounded-lg border border-zinc-200 bg-white p-4">
+      <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+        Shadeform API key
+      </h2>
+      <p className="mt-1 text-xs text-zinc-500">
+        Multi-cloud GPU marketplace (H100/B200/A100 across partners). Validated
+        with one read-only call and written to <span className="font-mono">.env</span>.
+      </p>
+      <form onSubmit={submit} className="mt-3 flex gap-2">
+        <input
+          type="password"
+          className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
+          placeholder="paste your Shadeform API key"
+          value={key}
+          onChange={(e) => setKey(e.target.value)}
+          autoComplete="off"
+          required
+          minLength={8}
+        />
+        <button
+          type="submit"
+          disabled={busy || key.trim().length < 8}
+          className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+        >
+          {busy ? "Validating..." : "Validate & save"}
+        </button>
+      </form>
+      {notice && <p className="mt-2 text-xs text-emerald-700">{notice}</p>}
+      {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
+    </section>
+  );
+}
+
+function GatewayAliasesCard() {
+  const {
+    data: cfg,
+    error: cfgErr,
+    refresh: refreshAliases,
+  } = usePolling(() => api.gatewayAliases(), 5000);
+  const {
+    data: awake,
+    error: awakeErr,
+    refresh: refreshAwake,
+  } = usePolling(() => api.autowakeAliases(), 5000);
+
+  const [aliasName, setAliasName] = useState("");
+  const [targetsRaw, setTargetsRaw] = useState("");
+  const [allowPaid, setAllowPaid] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+
+  async function addAlias(e: React.FormEvent) {
+    e.preventDefault();
+    if (!cfg) return;
+    const name = aliasName.trim();
+    const targets = targetsRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!name || targets.length === 0) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await api.saveGatewayAliases({
+        aliases: {
+          ...cfg.aliases,
+          [name]: { targets, allow_paid: allowPaid },
+        },
+        include_local_engines: cfg.include_local_engines,
+      });
+      setAliasName("");
+      setTargetsRaw("");
+      setAllowPaid(false);
+      setNotice(`Saved alias "${name}".`);
+      refreshAliases();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeAlias(name: string) {
+    if (!cfg) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = { ...cfg.aliases };
+      delete next[name];
+      await api.saveGatewayAliases({
+        aliases: next,
+        include_local_engines: cfg.include_local_engines,
+      });
+      setNotice(`Removed alias "${name}".`);
+      refreshAliases();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleLocalEngines(nextVal: boolean) {
+    if (!cfg) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.saveGatewayAliases({
+        aliases: cfg.aliases,
+        include_local_engines: nextVal,
+      });
+      refreshAliases();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeAutowake(name: string) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await api.deleteAutowakeAlias(name);
+      setNotice(`Deleted auto-wake alias "${name}".`);
+      refreshAwake();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const aliasEntries = Object.entries(cfg?.aliases ?? {});
+  const invalidEntries = Object.entries(cfg?.invalid ?? {});
+
+  return (
+    <section className="rounded-lg border border-zinc-200 bg-white p-4">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+          Gateway Aliases &amp; Auto-Wake
+        </h2>
+        {cfg && (
+          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-600">
+            <input
+              type="checkbox"
+              checked={cfg.include_local_engines}
+              disabled={busy}
+              onChange={(e) => void toggleLocalEngines(e.target.checked)}
+            />
+            Expose local engines on /v1
+          </label>
+        )}
+      </div>
+      <p className="mt-1 text-xs text-zinc-500">
+        Route friendly names (e.g. <span className="font-mono">coder</span>,{" "}
+        <span className="font-mono">fast</span>) across GPU replicas, local
+        runners, or explicitly permitted frontier APIs.
+      </p>
+
+      {(cfgErr || awakeErr) && (
+        <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">
+          {cfgErr || awakeErr}
+        </p>
+      )}
+
+      {cfg === null ? (
+        <p className="mt-3 text-xs text-zinc-400">Loading gateway aliases...</p>
+      ) : (
+        <div className="mt-3 space-y-2">
+          {aliasEntries.length === 0 ? (
+            <p className="text-xs text-zinc-400">No gateway aliases configured yet.</p>
+          ) : (
+            aliasEntries.map(([name, entry]) => (
+              <div
+                key={name}
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-zinc-200 bg-zinc-50 px-2.5 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <span className="font-mono font-medium text-zinc-900">{name}</span>
+                  <span className="mx-1.5 text-zinc-400">→</span>
+                  <span className="font-mono text-zinc-600">
+                    {entry.targets.join(", ")}
+                  </span>
+                  {entry.allow_paid && (
+                    <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                      paid allowed
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void removeAlias(name)}
+                  className="text-xs text-red-600 hover:underline disabled:opacity-50"
+                >
+                  Remove
+                </button>
+              </div>
+            ))
+          )}
+
+          {invalidEntries.map(([name, reason]) => (
+            <p key={name} className="text-xs text-amber-700">
+              Invalid alias <span className="font-mono">{name}</span>: {reason}
+            </p>
+          ))}
+        </div>
+      )}
+
+      <form onSubmit={addAlias} className="mt-3 space-y-2 border-t border-zinc-100 pt-3">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <input
+            type="text"
+            value={aliasName}
+            onChange={(e) => setAliasName(e.target.value)}
+            placeholder="alias (e.g. coder)"
+            className="rounded border border-zinc-300 px-2.5 py-1.5 font-mono text-xs"
+          />
+          <input
+            type="text"
+            value={targetsRaw}
+            onChange={(e) => setTargetsRaw(e.target.value)}
+            placeholder="targets (comma-separated)"
+            className="sm:col-span-2 rounded border border-zinc-300 px-2.5 py-1.5 font-mono text-xs"
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-600">
+            <input
+              type="checkbox"
+              checked={allowPaid}
+              onChange={(e) => setAllowPaid(e.target.checked)}
+            />
+            Allow paid frontier API fallback
+          </label>
+          <button
+            type="submit"
+            disabled={busy || !aliasName.trim() || !targetsRaw.trim()}
+            className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+          >
+            Save alias
+          </button>
+        </div>
+      </form>
+
+      {awake && (
+        <div className="mt-4 border-t border-zinc-200 pt-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+              Auto-Wake GPU Aliases
+            </h3>
+            <Badge
+              label={awake.enabled ? "enabled" : "disabled in config.yaml"}
+              tone={awake.enabled ? "green" : "zinc"}
+            />
+          </div>
+          {awake.aliases.length === 0 ? (
+            <p className="mt-1.5 text-xs text-zinc-400">
+              No auto-wake aliases defined.
+            </p>
+          ) : (
+            <div className="mt-2 space-y-1.5">
+              {awake.aliases.map((a) => (
+                <div
+                  key={a.name}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-zinc-200 bg-zinc-50 px-2.5 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-mono font-medium text-zinc-900">
+                      {a.name}
+                    </span>
+                    <span className="mx-1.5 text-zinc-400">→</span>
+                    <span className="font-mono text-zinc-600">{a.model_id}</span>
+                    <span className="ml-2 text-zinc-400">
+                      ({a.provider}/{a.instance_type} · {a.region})
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge
+                      label={a.state}
+                      tone={
+                        a.state === "awake"
+                          ? "green"
+                          : a.state === "waking"
+                            ? "amber"
+                            : "zinc"
+                      }
+                    />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void removeAutowake(a.name)}
+                      className="text-xs text-red-600 hover:underline disabled:opacity-50"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {notice && <p className="mt-2 text-xs text-emerald-700">{notice}</p>}
+      {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
+    </section>
+  );
+}
+
+function ExternalMcpServersCard() {
+  const { data, error, refresh } = usePolling(
+    () => api.harnessMcpServers(false),
+    15000,
+  );
+  const [probing, setProbing] = useState(false);
+  const [probeResult, setProbeResult] = useState<{
+    config_path?: string | null;
+    config_error?: string | null;
+    servers: Awaited<ReturnType<typeof api.harnessMcpServers>>["servers"];
+  } | null>(null);
+  const [probeErr, setProbeErr] = useState("");
+
+  const view = probeResult ?? data;
+
+  async function probeAll() {
+    setProbing(true);
+    setProbeErr("");
+    try {
+      const res = await api.harnessMcpServers(true);
+      setProbeResult(res);
+      refresh();
+    } catch (err) {
+      setProbeErr(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setProbing(false);
+    }
+  }
+
+  return (
+    <section className="rounded-lg border border-zinc-200 bg-white p-4">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+          External MCP Servers
+        </h2>
+        <button
+          type="button"
+          onClick={() => void probeAll()}
+          disabled={probing}
+          className="rounded border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+        >
+          {probing ? "Probing..." : "Connect & refresh"}
+        </button>
+      </div>
+      <p className="mt-1 text-xs text-zinc-500">
+        Configured in{" "}
+        <span className="font-mono">
+          {view?.config_path || "mcp_servers.json"}
+        </span>
+        . Key names only — secret values are never exposed.
+      </p>
+
+      {(error || probeErr) && (
+        <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">
+          {probeErr || error}
+        </p>
+      )}
+      {view?.config_error && (
+        <p className="mt-2 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
+          Config error: {view.config_error}
+        </p>
+      )}
+
+      {view === null ? (
+        <p className="mt-3 text-xs text-zinc-400">Checking MCP servers...</p>
+      ) : view.servers.length === 0 ? (
+        <p className="mt-3 text-xs text-zinc-400">
+          No external MCP servers configured.
+        </p>
+      ) : (
+        <div className="mt-3 space-y-2">
+          {view.servers.map((srv) => (
+            <div
+              key={srv.name}
+              className="rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-medium text-zinc-900">
+                    {srv.name}
+                  </span>
+                  <span className="rounded bg-zinc-200/70 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600">
+                    {srv.transport}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[11px] text-zinc-500">
+                    tools: {srv.tools != null ? srv.tools.length : "—"}
+                  </span>
+                  <Badge
+                    label={
+                      srv.connected === true
+                        ? "connected"
+                        : srv.connected === false
+                          ? "disconnected"
+                          : "unknown"
+                    }
+                    tone={
+                      srv.connected === true
+                        ? "green"
+                        : srv.connected === false
+                          ? "zinc"
+                          : "amber"
+                    }
+                  />
+                </div>
+              </div>
+              {(srv.connect_error || srv.error) && (
+                <p className="mt-1 text-[11px] text-red-700">
+                  {srv.connect_error || srv.error}
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

@@ -13,10 +13,14 @@ import { usePathname } from "next/navigation";
 const groups = [
   [
     { href: "/", label: "Instances" },
+    { href: "/models", label: "Models" },
     { href: "/jobs", label: "Jobs" },
     { href: "/storage", label: "Storage" },
   ],
-  [{ href: "/autopilot", label: "Autopilot" }],
+  [
+    { href: "/workbench", label: "Workbench" },
+    { href: "/autopilot", label: "Autopilot" },
+  ],
   [
     { href: "/history", label: "Activity" },
     { href: "/settings", label: "Settings" },

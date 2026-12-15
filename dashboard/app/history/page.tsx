@@ -5,24 +5,25 @@ import { api, type Launch, type Utilization } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { StatusBadge } from "@/components/Badge";
 import { AuditLog } from "@/components/AuditLog";
+import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { SpendSummaryPanel } from "@/components/SpendSummary";
 import { formatDate, formatDuration, formatMoney } from "@/lib/format";
 
-// Activity: everything that happened, in two ledgers. "Spend" is the
+// Activity: everything that happened, in three ledgers. "Spend" is the
 // backend's spend summary over the launch history; "Audit" is the full
-// action trail (agents, MCP, backend safety actions). One place to answer
-// both "what did this cost me" and "who did what" - they used to be two nav
-// destinations, which made each feel thinner than it is.
-type Tab = "spend" | "audit";
+// action trail (agents, MCP, backend safety actions); "Worklog" is the
+// persistent markdown record of completed jobs and agent runs.
+type Tab = "spend" | "audit" | "worklog";
 
 export default function ActivityPage() {
   const [tab, setTab] = useState<Tab>("spend");
 
-  // Deep link: /history?tab=audit (used by the old /agents URL's redirect).
+  // Deep links: /history?tab=audit or /history?tab=worklog.
   // Read on the client only - the static export prerenders without a query.
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("tab") === "audit") {
-      setTab("audit");
+    const q = new URLSearchParams(window.location.search).get("tab");
+    if (q === "audit" || q === "worklog") {
+      queueMicrotask(() => setTab(q));
     }
   }, []);
 
@@ -33,6 +34,7 @@ export default function ActivityPage() {
           [
             ["spend", "Spend"],
             ["audit", "Audit trail"],
+            ["worklog", "Worklog"],
           ] as [Tab, string][]
         ).map(([key, label]) => (
           <button
@@ -49,7 +51,71 @@ export default function ActivityPage() {
         ))}
       </div>
 
-      {tab === "spend" ? <SpendLedger /> : <AuditLog />}
+      {tab === "spend" ? (
+        <SpendLedger />
+      ) : tab === "audit" ? (
+        <AuditLog />
+      ) : (
+        <WorklogLedger />
+      )}
+    </div>
+  );
+}
+
+function WorklogLedger() {
+  const { data, error, stale, lastSuccess, refresh } = usePolling(
+    () => api.worklog(40),
+    5000,
+  );
+
+  return (
+    <div className="space-y-3">
+      <PollErrorBanner
+        error={error}
+        stale={stale}
+        lastSuccess={lastSuccess}
+        what="worklog"
+      />
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-xs text-zinc-500">
+        <span>
+          Persistent worklog{" "}
+          {data?.path ? (
+            <span className="font-mono text-zinc-700">{data.path}</span>
+          ) : null}
+        </span>
+        <button
+          type="button"
+          onClick={refresh}
+          className="rounded border border-zinc-300 px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-50"
+        >
+          Refresh
+        </button>
+      </div>
+
+      <div
+        className={`space-y-2.5 ${stale ? "pointer-events-none opacity-40" : ""}`}
+      >
+        {data === null ? (
+          <p className="text-xs text-zinc-400">Loading worklog entries...</p>
+        ) : data.entries.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-zinc-300 bg-white p-6 text-center text-sm text-zinc-500">
+            No worklog entries yet. Completed jobs and agent runs append summary
+            notes here automatically.
+          </p>
+        ) : (
+          [...data.entries].reverse().map((entry, idx) => (
+            <article
+              key={`${idx}-${entry.slice(0, 32)}`}
+              className="rounded-lg border border-zinc-200 bg-white p-4"
+            >
+              <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-zinc-800">
+                {entry}
+              </pre>
+            </article>
+          ))
+        )}
+      </div>
     </div>
   );
 }
