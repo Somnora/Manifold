@@ -189,43 +189,47 @@ async def create_worktree(
     subagent_id: str,
     scratch_root: Path,
     connection: Any = None,
+    base_commit: str | None = None,
 ) -> WorktreeInfo:
-    """Create a detached git worktree from parent_root's HEAD."""
+    """Create a detached git worktree from parent_root's HEAD (or explicit base_commit)."""
     _validate_id(subagent_id)
+    ref_target = (base_commit or "HEAD").strip()
     if workspace_kind == "local":
-        rc, head, err = await _run_local_git(parent_root, ["rev-parse", "HEAD"])
+        rc, head, err = await _run_local_git(
+            parent_root, ["rev-parse", "--verify", f"{ref_target}^{{commit}}"]
+        )
         if rc != 0 or not head.strip():
             raise WorktreeError(
-                f"parent workspace is not a git repository with a HEAD commit "
-                f"({err.strip() or 'rev-parse failed'})"
+                f"parent workspace is not a git repository or commit {ref_target!r} "
+                f"does not exist ({err.strip() or 'rev-parse failed'})"
             )
-        base_commit = head.strip()
+        resolved_commit = head.strip()
         target = local_worktree_dir(scratch_root, subagent_id)
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
             raise WorktreeError(f"worktree directory already exists: {target}")
         rc, _, err = await _run_local_git(
             parent_root,
-            ["worktree", "add", "--detach", str(target), base_commit],
+            ["worktree", "add", "--detach", str(target), resolved_commit],
         )
         if rc != 0:
             raise WorktreeError(f"git worktree add failed: {err.strip()}")
         return WorktreeInfo(
-            path=str(target.resolve()), base_commit=base_commit, kind="local"
+            path=str(target.resolve()), base_commit=resolved_commit, kind="local"
         )
 
     if workspace_kind == "remote_gpu":
         if connection is None:
             raise WorktreeError("remote GPU instance is not connected")
         rc, head, err = await _run_remote_git(
-            connection, parent_root, ["rev-parse", "HEAD"]
+            connection, parent_root, ["rev-parse", "--verify", f"{ref_target}^{{commit}}"]
         )
         if rc != 0 or not head.strip():
             raise WorktreeError(
-                f"remote workspace is not a git repository with a HEAD commit "
-                f"({err.strip() or 'rev-parse failed'})"
+                f"remote workspace is not a git repository or commit {ref_target!r} "
+                f"does not exist ({err.strip() or 'rev-parse failed'})"
             )
-        base_commit = head.strip()
+        resolved_commit = head.strip()
         target_str = remote_worktree_dir(subagent_id)
         mk = await connection.run(
             f"mkdir -p {shlex.quote(REMOTE_WORKTREE_BASE)}", timeout=30.0
@@ -237,7 +241,7 @@ async def create_worktree(
         rc, _, err = await _run_remote_git(
             connection,
             parent_root,
-            ["worktree", "add", "--detach", target_str, base_commit],
+            ["worktree", "add", "--detach", target_str, resolved_commit],
         )
         if rc != 0:
             raise WorktreeError(f"remote git worktree add failed: {err.strip()}")

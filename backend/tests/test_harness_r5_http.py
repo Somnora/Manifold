@@ -1044,6 +1044,23 @@ BASE_BODIES = {
     ("PUT", "/harness/sessions/{session_id}/tier-policy"): {
         "deep_model": "cloud-70b", "auto_escalate_after_failures": 2,
         "max_escalations": 5, "require_approval": False},
+    ("POST", "/harness/sessions/{session_id}/seal-capsule"): {
+        "verification_command": "pytest -q", "verification_passed": True},
+    ("POST", "/harness/evals"): {
+        "name": "sweep",
+        "workspace_root": "/tmp/nope",
+        "tasks": [{"goal": "fix bug", "verification_command": "true"}],
+        "candidates": [
+            {"label": "a", "model_ref": "m1"},
+            {"label": "b", "model_ref": "m2"},
+        ],
+        "max_steps_per_task": 4,
+        "budget_usd_cap": 1.0},
+    ("POST", "/agent-capsules/export-dataset"): {
+        "capsule_ids": ["ac_000000000000"],
+        "format": "sharegpt_tools",
+        "dataset_name": "sweep.jsonl",
+        "destination": "local"},
     ("POST", "/local-runners/start"): {
         "engine": "llamacpp", "model": "org/repo:Q4_K_M", "ctx_size": 32768,
         "n_gpu_layers": 999, "parallel": 2},

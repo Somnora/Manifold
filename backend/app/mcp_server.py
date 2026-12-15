@@ -2474,6 +2474,121 @@ async def set_harness_tier_policy(
     )
 
 
+# -- Phase 123: Agent Run Capsules, Model Shootouts & Distillation Export -----
+
+
+@mcp.tool()
+async def list_agent_capsules(
+    session_id: str | None = None,
+    eval_id: str | None = None,
+    limit: int = 50,
+    note: str = "",
+) -> dict:
+    """List immutable, SHA-256-verified Agent Run Capsules."""
+    params: dict = {"limit": limit}
+    if session_id:
+        params["session_id"] = session_id
+    if eval_id:
+        params["eval_id"] = eval_id
+    return await _call(
+        "list_agent_capsules", "GET", "/agent-capsules",
+        note=note, args=params, params=params,
+    )
+
+
+@mcp.tool()
+async def seal_agent_capsule(
+    session_id: str,
+    parent_capsule_id: str | None = None,
+    verification_command: str | None = None,
+    verification_passed: bool | None = None,
+    note: str = "",
+) -> dict:
+    """Seal an immutable, SHA-256-hashed Agent Run Capsule from a harness session."""
+    body: dict = {}
+    if parent_capsule_id is not None:
+        body["parent_capsule_id"] = parent_capsule_id
+    if verification_command is not None:
+        body["verification_command"] = verification_command
+    if verification_passed is not None:
+        body["verification_passed"] = verification_passed
+    return await _call(
+        "seal_agent_capsule", "POST",
+        f"/harness/sessions/{session_id}/seal-capsule",
+        note=note, args={"session_id": session_id}, body=body,
+    )
+
+
+@mcp.tool()
+async def run_model_shootout(
+    name: str,
+    workspace_root: str,
+    candidates: list[dict],
+    source_capsule_ids: list[str] | None = None,
+    tasks: list[dict] | None = None,
+    max_steps_per_task: int = 12,
+    budget_usd_cap: float | None = None,
+    note: str = "",
+) -> dict:
+    """Launch an automated multi-model shootout across isolated git worktrees
+    and seal a child Agent Run Capsule for every (task x candidate) run."""
+    body: dict = {
+        "name": name,
+        "workspace_root": workspace_root,
+        "candidates": candidates,
+        "source_capsule_ids": list(source_capsule_ids or []),
+        "tasks": list(tasks or []),
+        "max_steps_per_task": max_steps_per_task,
+    }
+    if budget_usd_cap is not None:
+        body["budget_usd_cap"] = budget_usd_cap
+    return await _call(
+        "run_model_shootout", "POST", "/harness/evals",
+        note=note, args={"name": name, "candidates": len(candidates)}, body=body,
+    )
+
+
+@mcp.tool()
+async def get_model_shootout(eval_id: str, note: str = "") -> dict:
+    """Read a model shootout's runs and 100% truthful comparative scorecard."""
+    return await _call(
+        "get_model_shootout", "GET", f"/harness/evals/{eval_id}",
+        note=note, args={"eval_id": eval_id},
+    )
+
+
+@mcp.tool()
+async def export_capsules_to_dataset(
+    capsule_ids: list[str],
+    dataset_name: str,
+    format: str = "sharegpt_tools",
+    only_verified_passing: bool = True,
+    include_reasoning: bool = True,
+    destination: str = "local",
+    instance_id: str | None = None,
+    student_base_model: str = "Qwen/Qwen2.5-7B-Instruct",
+    note: str = "",
+) -> dict:
+    """Export sealed Agent Run Capsules into a secret-redacted training dataset
+    (sharegpt_tools, openai_messages, or dpo_pairs) with a reviewable
+    axolotl-finetune -> lora-merge -> gguf-quantize / multi-LoRA recipe."""
+    body: dict = {
+        "capsule_ids": capsule_ids,
+        "dataset_name": dataset_name,
+        "format": format,
+        "only_verified_passing": only_verified_passing,
+        "include_reasoning": include_reasoning,
+        "destination": destination,
+        "student_base_model": student_base_model,
+    }
+    if instance_id is not None:
+        body["instance_id"] = instance_id
+    return await _call(
+        "export_capsules_to_dataset", "POST", "/agent-capsules/export-dataset",
+        note=note, args={"dataset_name": dataset_name, "format": format}, body=body,
+    )
+
+
 def main() -> None:
     mcp.run()   # stdio transport
 

@@ -219,6 +219,12 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/harness/sessions/{session_id}/swarm"): "viewer",
     ("GET", "/harness/sessions/{session_id}/tier-policy"): "viewer",
     ("POST", "/harness/subagents/{subagent_id}/wait"): "viewer",
+    # Phase 123: immutable Agent Run Capsules & shootout eval reads.
+    ("GET", "/agent-capsules"): "viewer",
+    ("GET", "/agent-capsules/{capsule_id}"): "viewer",
+    ("GET", "/agent-capsules/{capsule_id}/export"): "viewer",
+    ("GET", "/harness/evals"): "viewer",
+    ("GET", "/harness/evals/{eval_id}"): "viewer",
     # -- work ------------------------------------------------------------
     ("POST", "/instances"): "operator",
     ("POST", "/instances/{instance_id}/idle-timeout"): "operator",
@@ -343,6 +349,11 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/harness/subagents/{subagent_id}/cancel"): "operator",
     # Phase 121: configure/arm hybrid local <-> cloud-GPU escalation on a session.
     ("PUT", "/harness/sessions/{session_id}/tier-policy"): "operator",
+    # Phase 123: seal agent capsules, run model shootouts, export training sets.
+    ("POST", "/harness/sessions/{session_id}/seal-capsule"): "operator",
+    ("POST", "/harness/evals"): "operator",
+    ("POST", "/harness/evals/{eval_id}/cancel"): "operator",
+    ("POST", "/agent-capsules/export-dataset"): "operator",
     # -- govern ----------------------------------------------------------
     # Phase 119: the external MCP server list names programs this backend
     # can start and where they connect (env and header KEY names only).
