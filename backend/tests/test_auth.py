@@ -118,11 +118,20 @@ def test_exempt_list_is_exact_not_prefix():
     assert not is_exempt_path("/settings/lambda-key")
     assert is_exempt_path("/storage")
     assert not is_exempt_path("/storage/files")
+    assert is_exempt_path("/models")
+    assert not is_exempt_path("/models/plan")
+    assert not is_exempt_path("/models/deploy")
+    assert not is_exempt_path("/models/local")
+    assert not is_exempt_path("/models/pulls")
+    assert is_exempt_path("/workbench")
+    assert not is_exempt_path("/harness/sessions")
     assert is_exempt_path("/")
     assert not is_exempt_path("/instances")
     assert is_exempt_path("/_next/static/chunks/app.js")
     # Next's client-navigation payloads, narrowly: page parents only.
     assert is_exempt_path("/jobs/__next.jobs.txt")
+    assert is_exempt_path("/models/__next.models.__PAGE__.txt")
+    assert is_exempt_path("/workbench/__next.workbench.__PAGE__.txt")
     assert is_exempt_path("/__next._tree.txt")
     assert not is_exempt_path("/instances/__next.sneaky.txt")
 
@@ -133,7 +142,7 @@ def test_exempt_paths_open_without_token(auth_client):
     # whether the exported dashboard is present, which is not this test's
     # business - the middleware letting them through is).
     for path in ("/", "/agents", "/autopilot", "/history", "/hub", "/jobs",
-                 "/settings", "/storage", "/icon.svg",
+                 "/models", "/settings", "/storage", "/workbench", "/icon.svg",
                  "/_next/static/anything.js"):
         assert auth_client.get(path).status_code != 401, path
 
@@ -143,6 +152,10 @@ def test_secret_writing_routes_under_page_paths_still_401(auth_client):
                             json={"api_key": "x" * 12}).status_code == 401
     assert auth_client.get(
         "/storage/files?filesystem=manifold-data").status_code == 401
+    assert auth_client.post("/models/plan",
+                            json={"model_id": "Qwen/Qwen2.5-7B-Instruct"}).status_code == 401
+    assert auth_client.get("/models/local").status_code == 401
+    assert auth_client.get("/models/pulls").status_code == 401
 
 
 # -- CORS interplay ------------------------------------------------------------------

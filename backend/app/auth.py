@@ -522,8 +522,10 @@ PAGE_PATHS = (
     "/history",
     "/hub",
     "/jobs",
+    "/models",
     "/settings",
     "/storage",
+    "/workbench",
 )
 
 
