@@ -331,11 +331,17 @@ def validate_gateway_config(raw, *, api_names: Sequence[str] = ()) -> dict:
                         f"alias {name!r}: target {target} is a paid "
                         f"frontier API. Set allow_paid: true on this "
                         f"alias to opt in; it is never used otherwise.")
-                if target[4:] not in api_names:
+                provider, sep, model_override = target[4:].partition("/")
+                if provider not in api_names:
                     raise AliasConfigError(
                         f"alias {name!r}: no frontier API named "
-                        f"{target[4:]!r} is configured (hub.api_brains: "
+                        f"{provider!r} is configured (hub.api_brains: "
                         f"{', '.join(api_names) or 'none'})")
+                if sep and (not model_override
+                            or any(c.isspace() or ord(c) < 32
+                                   for c in model_override)):
+                    raise AliasConfigError(
+                        f"alias {name!r}: invalid model override in {target!r}")
             if target.startswith("local:") and "/" not in target[6:]:
                 raise AliasConfigError(
                     f"alias {name!r}: a local target looks like "
@@ -379,7 +385,7 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
                 if not alias.get("allow_paid"):
                     skipped.append(f"{target} (paid API; this alias does "
                                    f"not set allow_paid)")
-                elif target not in api_refs:
+                elif target.split("/", 1)[0] not in api_refs:
                     skipped.append(f"{target} (no API key configured)")
                 else:
                     plan.append(Resolution("api", requested, "alias",

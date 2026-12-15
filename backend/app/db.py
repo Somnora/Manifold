@@ -785,6 +785,22 @@ CREATE INDEX IF NOT EXISTS idx_harness_subagents_parent
     ON harness_subagents(parent_session_id);
 CREATE INDEX IF NOT EXISTS idx_harness_subagents_root
     ON harness_subagents(root_session_id);
+
+-- Phase 121: explicit hybrid local <-> cloud-GPU escalation policy per session.
+-- A session escalates ONLY when a policy row exists here; never silently.
+CREATE TABLE IF NOT EXISTS harness_tier_policies (
+    session_id                   TEXT PRIMARY KEY,
+    fast_model                   TEXT NOT NULL,
+    deep_model                   TEXT NOT NULL,
+    auto_escalate_after_failures INTEGER NOT NULL DEFAULT 2,
+    max_escalations              INTEGER NOT NULL DEFAULT 5,
+    require_approval             INTEGER NOT NULL DEFAULT 0,
+    escalations_used             INTEGER NOT NULL DEFAULT 0,
+    consecutive_failures         INTEGER NOT NULL DEFAULT 0,
+    next_turn_escalated          INTEGER NOT NULL DEFAULT 0,
+    pending_reason               TEXT,
+    updated_at                   TEXT NOT NULL
+);
 """
 
 # Phase 119: the agent harness's fixed vocabularies. One place, so the db
@@ -4419,3 +4435,85 @@ class Database:
             params.append(root_session_id)
         row = self._execute(sql, tuple(params)).fetchone()
         return int(row["n"]) if row else 0
+
+    # -- Phase 121: hybrid local <-> cloud-GPU tier escalation policies ----------
+
+    @staticmethod
+    def _tier_policy_row(row: sqlite3.Row | None) -> dict | None:
+        if row is None:
+            return None
+        d = dict(row)
+        d["require_approval"] = bool(d["require_approval"])
+        d["next_turn_escalated"] = bool(d["next_turn_escalated"])
+        return d
+
+    def get_harness_tier_policy(self, session_id: str) -> dict | None:
+        row = self._execute(
+            "SELECT * FROM harness_tier_policies WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        return self._tier_policy_row(row)
+
+    def upsert_harness_tier_policy(self, row: dict) -> dict:
+        now = utcnow()
+        self._execute(
+            """INSERT INTO harness_tier_policies (
+                   session_id, fast_model, deep_model,
+                   auto_escalate_after_failures, max_escalations,
+                   require_approval, escalations_used, consecutive_failures,
+                   next_turn_escalated, pending_reason, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(session_id) DO UPDATE SET
+                   fast_model = excluded.fast_model,
+                   deep_model = excluded.deep_model,
+                   auto_escalate_after_failures = excluded.auto_escalate_after_failures,
+                   max_escalations = excluded.max_escalations,
+                   require_approval = excluded.require_approval,
+                   updated_at = excluded.updated_at""",
+            (
+                row["session_id"],
+                row["fast_model"],
+                row["deep_model"],
+                int(row.get("auto_escalate_after_failures", 2)),
+                int(row.get("max_escalations", 5)),
+                1 if row.get("require_approval") else 0,
+                int(row.get("escalations_used", 0)),
+                int(row.get("consecutive_failures", 0)),
+                1 if row.get("next_turn_escalated") else 0,
+                row.get("pending_reason"),
+                now,
+            ),
+        )
+        return self.get_harness_tier_policy(row["session_id"])
+
+    def update_harness_tier_policy(self, session_id: str, **fields) -> dict | None:
+        allowed = {
+            "fast_model", "deep_model", "auto_escalate_after_failures",
+            "max_escalations", "require_approval", "escalations_used",
+            "consecutive_failures", "next_turn_escalated", "pending_reason",
+        }
+        updates: dict = {}
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            if k in ("require_approval", "next_turn_escalated"):
+                updates[k] = 1 if v else 0
+            else:
+                updates[k] = v
+        if not updates:
+            return self.get_harness_tier_policy(session_id)
+        updates["updated_at"] = utcnow()
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        params = list(updates.values()) + [session_id]
+        self._execute(
+            f"UPDATE harness_tier_policies SET {cols} WHERE session_id = ?",
+            tuple(params),
+        )
+        return self.get_harness_tier_policy(session_id)
+
+    def delete_harness_tier_policy(self, session_id: str) -> bool:
+        cur = self._execute(
+            "DELETE FROM harness_tier_policies WHERE session_id = ?",
+            (session_id,),
+        )
+        return cur.rowcount > 0

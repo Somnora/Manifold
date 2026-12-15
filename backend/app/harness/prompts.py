@@ -280,6 +280,11 @@ def _rules_section(tool_names: set[str]) -> str:
         rules.append("manifold_ops reaches Manifold itself: GPU instances, "
                      "jobs, models and spend. Launching a GPU or running a "
                      "job costs money and waits for approval.")
+    if "escalate_turn" in tool_names:
+        rules.append("If you are genuinely stuck on a hard problem or repeated "
+                     "verification failures, call escalate_turn with a clear "
+                     "reason to run the next turn on the configured deep model; "
+                     "following turns return automatically to this fast model.")
     rules.append("Keep tool output small: read the part of a file you need, "
                  "and narrow your searches.")
     rules.append("If an action is DENIED, or expires without a decision, it "

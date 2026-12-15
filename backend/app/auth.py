@@ -216,6 +216,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     # Phase 120: reading a swarm tree or waiting for a subagent changes nothing
     # (local sessions remain admin-only inside the runtime).
     ("GET", "/harness/sessions/{session_id}/swarm"): "viewer",
+    ("GET", "/harness/sessions/{session_id}/tier-policy"): "viewer",
     ("POST", "/harness/subagents/{subagent_id}/wait"): "viewer",
     # -- work ------------------------------------------------------------
     ("POST", "/instances"): "operator",
@@ -271,8 +272,14 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     # bytes over a billed connection and installing runs a subprocess on
     # the user's machine, so both are operator.
     ("GET", "/models/local"): "viewer",
+    ("GET", "/models/pulls"): "viewer",
+    ("GET", "/local-runners"): "viewer",
     ("POST", "/models/pull"): "operator",
+    ("POST", "/models/pulls/{pull_id}/cancel"): "operator",
+    ("DELETE", "/models/local/{name}"): "operator",
     ("POST", "/models/install"): "operator",
+    ("POST", "/local-runners/start"): "operator",
+    ("POST", "/local-runners/{runner_id}/stop"): "operator",
     ("POST", "/watches"): "operator",
     ("DELETE", "/watches/{watch_id}"): "operator",
     ("POST", "/autopilot/runs"): "operator",
@@ -333,6 +340,8 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/harness/subagents/{subagent_id}/message"): "operator",
     ("POST", "/harness/subagents/{subagent_id}/integrate"): "operator",
     ("POST", "/harness/subagents/{subagent_id}/cancel"): "operator",
+    # Phase 121: configure/arm hybrid local <-> cloud-GPU escalation on a session.
+    ("PUT", "/harness/sessions/{session_id}/tier-policy"): "operator",
     # -- govern ----------------------------------------------------------
     # Phase 119: the external MCP server list names programs this backend
     # can start and where they connect (env and header KEY names only).

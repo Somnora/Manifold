@@ -853,13 +853,25 @@ class DistillConfigRequest(RequestModel):
 
 class ModelPullRequest(RequestModel):
     # Module level, not nested in create_app - see PrincipalRequest above.
-    # Which running instance to pull through: the persistent filesystem is
-    # only reachable over a managed SSH connection, so a pull needs one.
-    instance_id: str = Field(min_length=1, max_length=128)
-    # The .gguf's bare filename under <filesystem>/models (gguf-quantize's
-    # output_name plus .gguf). A filename, never a path: the remote path and
-    # the local destination are both built by the backend.
-    name: str = Field(min_length=1, max_length=128)
+    # Source 1 (SFTP): pull a .gguf from a connected GPU instance's persistent
+    # filesystem (<filesystem>/models/<name>).
+    instance_id: str | None = Field(default=None, min_length=1, max_length=128)
+    # Source 2 (HuggingFace Hub, Phase 121): direct resumable HTTP Range pull.
+    hf_repo: str | None = Field(default=None, min_length=3, max_length=200)
+    hf_filename: str | None = Field(default=None, min_length=5, max_length=256)
+    # The .gguf's bare filename under DATA_ROOT/models. Required for SFTP;
+    # optional for HuggingFace (defaults to basename of hf_filename).
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    # Optional expected SHA-256 hex digest verified while streaming.
+    expected_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    # False (default) waits for completion (HTTP 200); True runs in background
+    # and returns HTTP 202 with a pull_id pollable at GET /models/pulls.
+    background: bool = False
+
+
+class PullCancelRequest(RequestModel):
+    model_config = ConfigDict(extra="forbid")
+    discard_partial: bool = False
 
 
 class ModelInstallRequest(RequestModel):
@@ -870,6 +882,41 @@ class ModelInstallRequest(RequestModel):
     # Ollama's `create` overwrites an existing name without asking; this
     # makes that the caller's explicit decision rather than a side effect.
     overwrite: bool = False
+    # Phase 121: optional Ollama Modelfile tuning (e.g. num_ctx=32768 for
+    # agentic coding sessions). Omitted (None) preserves the plain `FROM` file.
+    num_ctx: int | None = Field(default=None, ge=512, le=1_048_576)
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0, allow_inf_nan=False)
+    system_prompt: str | None = Field(default=None, max_length=16000)
+
+
+class LocalRunnerStartRequest(RequestModel):
+    """POST /local-runners/start (Phase 121): launch a strictly loopback-only
+    managed local inference server (Apple Silicon MLX or llama-server)."""
+    model_config = ConfigDict(extra="forbid")
+
+    engine: Literal["mlx", "llamacpp"]
+    model: str = Field(min_length=1, max_length=200)
+    port: int | None = Field(default=None, ge=1024, le=65535)
+    ctx_size: int = Field(default=32768, ge=512, le=1_048_576)
+    max_tokens: int | None = Field(default=None, ge=64, le=262144)
+    n_gpu_layers: int = Field(default=999, ge=0, le=9999)
+    parallel: int = Field(default=2, ge=1, le=64)
+    cache_type_k: str = Field(default="q8_0", max_length=16)
+    cache_type_v: str = Field(default="q8_0", max_length=16)
+    flash_attn: bool = True
+
+
+class TierPolicyRequest(RequestModel):
+    """Explicit hybrid local <-> cloud-GPU escalation policy (Phase 121)."""
+    model_config = ConfigDict(extra="forbid")
+
+    deep_model: str | None = Field(default=None, max_length=300)
+    auto_escalate_after_failures: int = Field(default=2, ge=0, le=20)
+    max_escalations: int = Field(default=5, ge=1, le=50)
+    require_approval: bool = False
+    escalate_next_turn: bool = False
+    reason: str | None = Field(default=None, max_length=500)
+    clear: bool = False
 
 
 class LoraRequest(RequestModel):
@@ -931,6 +978,8 @@ class HarnessSessionCreate(RequestModel):
     manifold_ops: bool = True
     # Phase 120: offer coordinator swarm tools (spawn/message/wait/cancel/integrate).
     swarm: bool = False
+    # Phase 121: explicit hybrid local <-> cloud-GPU escalation policy.
+    model_tier_policy: TierPolicyRequest | None = None
     note: str = Field(default="", max_length=200)
 
 
@@ -1355,7 +1404,13 @@ def create_app(
                           notifier=notifier, worklog=worklog,
                           template_saver=save_autopilot_template_text)
     from .brains import BrainRegistry
-    brains = BrainRegistry(settings, orchestrator, queue, templates)
+    from .local_runners import LocalRunnerError, LocalRunnerManager
+    local_runners = LocalRunnerManager(library_dir_fn=lambda: _library())
+    pull_manager = localmodels.PullManager()
+    brains = BrainRegistry(
+        settings, orchestrator, queue, templates,
+        local_runners=local_runners,
+    )
     # Shells outlive their WebSocket (a refresh reattaches instead of
     # re-setting up whatever was running); see terminal_sessions.py.
     def _report_reaped_shell(session, detached_seconds: float) -> None:
@@ -1485,6 +1540,8 @@ def create_app(
         await app.state.autowake.stop()
         await dispatcher.stop()
         await term_sessions.stop()
+        await local_runners.stop_all()
+        await brains.aclose()
         await orchestrator.shutdown()
         await lambda_client.close()
         db.close()
@@ -1501,6 +1558,8 @@ def create_app(
     app.state.terminal_sessions = term_sessions
     app.state.queue = queue
     app.state.brains = brains
+    app.state.local_runners = local_runners
+    app.state.pull_manager = pull_manager
     app.state.research_keys = research_keys
     app.state.autopilot = autopilot
 
@@ -5144,86 +5203,255 @@ def create_app(
 
     @app.post("/models/pull")
     async def pull_model(req: ModelPullRequest):
-        """Bring a quantized model home over the managed SSH connection.
+        """Bring a quantized GGUF model home into DATA_ROOT/models (Phase 85 + 121).
 
-        Not the browser download route: the backend has to be able to find
-        this file again in order to install it, and a file the browser
-        routed into ~/Downloads is one Manifold can only talk about. It
-        lands in DATA_ROOT/models, beside manifold.db.
+        Supports two mutually exclusive sources, both resumable via `.partial`
+        files and streaming SHA-256 verification:
+        - `instance_id` + `name`: resumable SFTP pull from a connected GPU
+          instance's persistent filesystem (`<filesystem>/models/<name>`).
+        - `hf_repo` + `hf_filename`: direct resumable HTTP Range pull from
+          HuggingFace Hub (uses `HF_TOKEN` from `.env` if set; never logged).
 
-        Pull BEFORE you terminate. The filesystem is reached through a
-        running instance, so a filesystem with no instance attached is
-        unreachable - that is a property of how storage is mounted, not a
-        limitation this route could work around.
+        Default `background=False` waits and returns HTTP 200. Pass
+        `background=True` for HTTP 202 and poll `GET /models/pulls`.
         """
+        has_sftp = bool(req.instance_id)
+        has_hf = bool(req.hf_repo or req.hf_filename)
+        if has_sftp and has_hf:
+            raise HTTPException(
+                422, "specify either instance_id (SFTP pull) or hf_repo + hf_filename (HuggingFace), not both")
+        if not has_sftp and not has_hf:
+            raise HTTPException(
+                422, "specify instance_id + name (SFTP pull) or hf_repo + hf_filename (HuggingFace pull)")
+
         try:
-            name = localmodels.validate_gguf_name(req.name)
+            expected_sha = localmodels.validate_sha256(req.expected_sha256)
+        except localmodels.LocalModelError as exc:
+            raise HTTPException(422, str(exc))
+
+        if has_sftp:
+            if not req.name:
+                raise HTTPException(422, "name is required for an instance SFTP pull")
+            try:
+                name = localmodels.validate_gguf_name(req.name)
+                final = localmodels.destination(_library(), name)
+            except localmodels.LocalModelError as exc:
+                raise HTTPException(422, str(exc))
+            _library()
+
+            conn = _connected(req.instance_id)
+            remote = _resolve_remote_path(req.instance_id, f"models/{name}")
+            try:
+                total = await conn.sftp_size(remote)
+            except FileNotFoundError:
+                raise HTTPException(
+                    404,
+                    f"{remote} is not on the instance. gguf-quantize writes "
+                    f"<output_name>.gguf into <filesystem>/models; check the job "
+                    f"finished and the name matches.")
+            except ConnectionError as exc:
+                raise HTTPException(409, str(exc))
+            except Exception as exc:
+                raise HTTPException(502, f"pull failed: {exc}")
+
+            if req.background:
+                job = localmodels.PullJob(
+                    pull_id=localmodels.new_pull_id(),
+                    name=name,
+                    source="sftp",
+                    total_bytes=total,
+                )
+                principal = current_principal()
+                async def _bg_sftp():
+                    res = await pull_manager.pull_sftp(
+                        name=name, final=final, conn=conn, remote_path=remote,
+                        total=total, instance_id=req.instance_id,
+                        touch_activity=dispatcher.touch_activity,
+                        expected_sha256=expected_sha, job=job,
+                    )
+                    db.record_audit(
+                        principal, "model_pull",
+                        f"{req.instance_id}:{remote} -> {final} ({res['bytes_done']} bytes)",
+                    )
+                started = pull_manager.start_background(job, _bg_sftp())
+                db.record_audit(principal, "model_pull_started",
+                                f"sftp {req.instance_id}:{remote} ({started['pull_id']})")
+                return SafeJSONResponse(status_code=202, content={"pull": started})
+
+            try:
+                res = await pull_manager.pull_sftp(
+                    name=name, final=final, conn=conn, remote_path=remote,
+                    total=total, instance_id=req.instance_id,
+                    touch_activity=dispatcher.touch_activity,
+                    expected_sha256=expected_sha,
+                )
+            except ConnectionError as exc:
+                raise HTTPException(409, str(exc))
+            except localmodels.LocalModelError as exc:
+                raise HTTPException(502, str(exc))
+            except Exception as exc:
+                raise HTTPException(502, f"pull failed: {exc}")
+
+            db.record_audit(current_principal(), "model_pull",
+                            f"{req.instance_id}:{remote} -> {final} "
+                            f"({res['bytes_done']} bytes)")
+            return {
+                "name": name,
+                "path": str(final),
+                "bytes": res["bytes_done"],
+                "sha256": res["sha256"],
+                "resumed_from_bytes": res["resumed_from_bytes"],
+                "pull_id": res["pull_id"],
+                "suggested_ollama_name": localmodels.default_ollama_name(name),
+            }
+
+        # Source 2: HuggingFace Hub direct resumable pull.
+        if not req.hf_repo or not req.hf_filename:
+            raise HTTPException(
+                422, "both hf_repo and hf_filename are required for a HuggingFace pull")
+        try:
+            hf_repo = localmodels.validate_hf_repo(req.hf_repo)
+            hf_filename = localmodels.validate_hf_filename(req.hf_filename)
+            raw_name = req.name or Path(hf_filename).name
+            name = localmodels.validate_gguf_name(raw_name)
             final = localmodels.destination(_library(), name)
         except localmodels.LocalModelError as exc:
             raise HTTPException(422, str(exc))
         _library()
+        hf_token = os.environ.get("HF_TOKEN", "")
 
-        conn = _connected(req.instance_id)
-        remote = _resolve_remote_path(req.instance_id, f"models/{name}")
+        if req.background:
+            job = localmodels.PullJob(
+                pull_id=localmodels.new_pull_id(),
+                name=name,
+                source="huggingface",
+            )
+            principal = current_principal()
+            async def _bg_hf():
+                res = await pull_manager.pull_huggingface(
+                    name=name, final=final, hf_repo=hf_repo,
+                    hf_filename=hf_filename, hf_token=hf_token,
+                    expected_sha256=expected_sha, job=job,
+                )
+                db.record_audit(
+                    principal, "model_pull",
+                    f"hf:{hf_repo}/{hf_filename} -> {final} ({res['bytes_done']} bytes)",
+                )
+            started = pull_manager.start_background(job, _bg_hf())
+            db.record_audit(principal, "model_pull_started",
+                            f"hf:{hf_repo}/{hf_filename} ({started['pull_id']})")
+            return SafeJSONResponse(status_code=202, content={"pull": started})
+
         try:
-            total = await conn.sftp_size(remote)
-        except FileNotFoundError:
-            raise HTTPException(
-                404,
-                f"{remote} is not on the instance. gguf-quantize writes "
-                f"<output_name>.gguf into <filesystem>/models; check the job "
-                f"finished and the name matches.")
-        except ConnectionError as exc:
-            raise HTTPException(409, str(exc))
+            res = await pull_manager.pull_huggingface(
+                name=name, final=final, hf_repo=hf_repo,
+                hf_filename=hf_filename, hf_token=hf_token,
+                expected_sha256=expected_sha,
+            )
+        except localmodels.LocalModelError as exc:
+            raise HTTPException(502, str(exc))
         except Exception as exc:
-            raise HTTPException(502, f"pull failed: {exc}")
+            raise HTTPException(502, f"HuggingFace pull failed: {exc}")
 
-        # Written to .partial and renamed only once the last byte lands, so
-        # an interrupted transfer never leaves a plausible-looking model in
-        # the library for the installer to pick up.
-        partial = localmodels.partial_path(final)
-        written = 0
-        # A long pull IS activity, and saying so is what keeps the instance
-        # alive to finish it. Without this the idle timer (30 min by
-        # default) fires MID-TRANSFER: the box is terminated out from under
-        # the download, the partial is deleted, and the user has paid for a
-        # boot and lost the model. At the measured 0.6-0.7 MB/s that put a
-        # hard ceiling near 1.2 GB - a 7B student could never be pulled at
-        # all, and the failure looked like a network problem rather than a
-        # self-inflicted teardown. Found by the 2026-08-14 audit.
-        #
-        # Throttled by BYTES, not chunks, so the cost stays flat however the
-        # chunk size is tuned later.
-        touch_every = 32 * 1024 * 1024
-        next_touch = touch_every
-        try:
-            with open(partial, "wb") as handle:
-                async for chunk in conn.sftp_read(remote):
-                    handle.write(chunk)
-                    written += len(chunk)
-                    if written >= next_touch:
-                        dispatcher.touch_activity(req.instance_id)
-                        next_touch = written + touch_every
-        except ConnectionError as exc:
-            partial.unlink(missing_ok=True)
-            raise HTTPException(409, str(exc))
-        except Exception as exc:
-            partial.unlink(missing_ok=True)
-            raise HTTPException(502, f"pull failed after {written} bytes: {exc}")
-        if written != total:
-            partial.unlink(missing_ok=True)
-            raise HTTPException(
-                502,
-                f"pull is short: {written} of {total} bytes arrived. Nothing "
-                f"was added to the library; try again.")
-        partial.replace(final)
-
-        dispatcher.touch_activity(req.instance_id)
         db.record_audit(current_principal(), "model_pull",
-                        f"{req.instance_id}:{remote} -> {final} "
-                        f"({written} bytes)")
-        return {"name": name, "path": str(final), "bytes": written,
-                "suggested_ollama_name": localmodels.default_ollama_name(name)}
+                        f"hf:{hf_repo}/{hf_filename} -> {final} "
+                        f"({res['bytes_done']} bytes)")
+        return {
+            "name": name,
+            "path": str(final),
+            "bytes": res["bytes_done"],
+            "sha256": res["sha256"],
+            "resumed_from_bytes": res["resumed_from_bytes"],
+            "pull_id": res["pull_id"],
+            "suggested_ollama_name": localmodels.default_ollama_name(name),
+        }
+
+    @app.get("/models/pulls")
+    async def list_model_pulls():
+        """Active and recent model pull jobs with byte progress and speed."""
+        return {"pulls": pull_manager.list_pulls()}
+
+    @app.post("/models/pulls/{pull_id}/cancel")
+    async def cancel_model_pull(pull_id: str, req: PullCancelRequest | None = None):
+        """Cancel an in-flight background pull (keeps .partial for resume unless
+        discard_partial=true)."""
+        body = req or PullCancelRequest()
+        try:
+            res = await pull_manager.cancel_pull(
+                pull_id, discard_partial=body.discard_partial, library=_library()
+            )
+        except localmodels.LocalModelError as exc:
+            raise HTTPException(404, str(exc))
+        db.record_audit(current_principal(), "model_pull_cancel",
+                        f"{pull_id} (discard_partial={body.discard_partial})")
+        return {"pull": res}
+
+    @app.delete("/models/local/{name}")
+    async def delete_local_model(name: str):
+        """Delete a local GGUF (and any .partial) from DATA_ROOT/models to
+        reclaim workstation disk space. Refuses while actively pulling."""
+        try:
+            valid = localmodels.validate_gguf_name(name)
+        except localmodels.LocalModelError as exc:
+            raise HTTPException(422, str(exc))
+        if pull_manager.is_pulling_name(valid):
+            raise HTTPException(
+                409, f"'{valid}' is currently being pulled; cancel the pull first")
+        try:
+            res = pull_manager.delete_local_model(_library(), valid)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc))
+        except localmodels.LocalModelError as exc:
+            raise HTTPException(422, str(exc))
+        db.record_audit(current_principal(), "model_delete_local",
+                        f"{res['deleted']} ({res['freed_bytes']} bytes freed)")
+        return res
+
+    @app.get("/local-runners")
+    async def list_local_runners():
+        """Detect available local workstation engines (MLX, llama-server,
+        Ollama) and list all managed loopback runners."""
+        return {
+            "engines": local_runners.detect(),
+            "runners": local_runners.list_runners(),
+        }
+
+    @app.post("/local-runners/start", status_code=201)
+    async def start_local_runner(req: LocalRunnerStartRequest):
+        """Start a managed Apple Silicon MLX or llama-server process bound
+        strictly to 127.0.0.1 and register it into BrainRegistry + /v1."""
+        try:
+            runner = await local_runners.start_runner(
+                engine=req.engine,
+                model=req.model,
+                port=req.port,
+                ctx_size=req.ctx_size,
+                max_tokens=req.max_tokens,
+                n_gpu_layers=req.n_gpu_layers,
+                parallel=req.parallel,
+                cache_type_k=req.cache_type_k,
+                cache_type_v=req.cache_type_v,
+                flash_attn=req.flash_attn,
+            )
+        except LocalRunnerError as exc:
+            raise HTTPException(exc.status, exc.message)
+        brains._local_cache = None
+        db.record_audit(
+            current_principal(), "local_runner_start",
+            f"{runner['id']} {runner['engine']} {runner['served_model']} on 127.0.0.1:{runner['port']}",
+        )
+        return {"runner": runner}
+
+    @app.post("/local-runners/{runner_id}/stop")
+    async def stop_local_runner(runner_id: str):
+        """Gracefully stop a managed local runner (SIGTERM -> SIGKILL -> reap)."""
+        try:
+            runner = await local_runners.stop_runner(runner_id)
+        except LocalRunnerError as exc:
+            raise HTTPException(exc.status, exc.message)
+        brains._local_cache = None
+        db.record_audit(current_principal(), "local_runner_stop", f"{runner_id}")
+        return {"runner": runner}
 
     @app.post("/models/install")
     async def install_model(req: ModelInstallRequest):
@@ -5266,7 +5494,12 @@ def create_app(
 
         modelfile = _library() / f"{ollama_name}.Modelfile"
         try:
-            modelfile.write_text(localmodels.modelfile_text(source))
+            modelfile.write_text(localmodels.modelfile_text(
+                source,
+                num_ctx=req.num_ctx,
+                temperature=req.temperature,
+                system_prompt=req.system_prompt,
+            ))
         except localmodels.LocalModelError as exc:
             raise HTTPException(422, str(exc))
 
@@ -5804,6 +6037,29 @@ def create_app(
         tokens, truthful observed tok/s, and costs)."""
         try:
             return await swarm.swarm_tree(session_id, role_level=current_role())
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.get("/harness/sessions/{session_id}/tier-policy")
+    async def get_harness_tier_policy_route(session_id: str):
+        """Read a session's explicit hybrid local <-> cloud-GPU escalation
+        policy and escalation usage counters (Phase 121)."""
+        try:
+            return harness.get_tier_policy(session_id, role=current_role())
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.put("/harness/sessions/{session_id}/tier-policy")
+    async def set_harness_tier_policy_route(session_id: str, req: TierPolicyRequest):
+        """Configure, clear, or arm next-turn deep-model escalation on a
+        harness session (Phase 121)."""
+        try:
+            return harness.set_tier_policy(
+                session_id,
+                req.model_dump(),
+                principal=current_principal(),
+                role=current_role(),
+            )
         except HarnessError as exc:
             raise _harness_refusal(exc) from exc
 

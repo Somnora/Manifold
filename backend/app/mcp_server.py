@@ -2371,6 +2371,109 @@ async def cancel_harness_subagent(
     )
 
 
+# -- Phase 121: local workstation engines & hybrid tier escalation ------------
+
+
+@mcp.tool()
+async def list_local_runners(note: str = "") -> dict:
+    """Detect available local workstation engines (Apple Silicon MLX,
+    llama-server, Ollama) and list all managed loopback runners."""
+    return await _call("list_local_runners", "GET", "/local-runners", note=note)
+
+
+@mcp.tool()
+async def start_local_runner(
+    engine: str,
+    model: str,
+    port: int | None = None,
+    ctx_size: int = 32768,
+    max_tokens: int | None = None,
+    n_gpu_layers: int = 999,
+    parallel: int = 2,
+    cache_type_k: str = "q8_0",
+    cache_type_v: str = "q8_0",
+    flash_attn: bool = True,
+    note: str = "",
+) -> dict:
+    """Start a managed local MLX or llama-server runner strictly on 127.0.0.1
+    and expose it automatically through BrainRegistry and the /v1 Gateway."""
+    body: dict = {
+        "engine": engine,
+        "model": model,
+        "ctx_size": ctx_size,
+        "n_gpu_layers": n_gpu_layers,
+        "parallel": parallel,
+        "cache_type_k": cache_type_k,
+        "cache_type_v": cache_type_v,
+        "flash_attn": flash_attn,
+    }
+    if port is not None:
+        body["port"] = port
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
+    return await _call(
+        "start_local_runner", "POST", "/local-runners/start",
+        note=note, args={"engine": engine, "model": model}, body=body,
+    )
+
+
+@mcp.tool()
+async def stop_local_runner(runner_id: str, note: str = "") -> dict:
+    """Gracefully stop a managed local MLX or llama-server runner."""
+    return await _call(
+        "stop_local_runner", "POST", f"/local-runners/{runner_id}/stop",
+        note=note, args={"runner_id": runner_id},
+    )
+
+
+@mcp.tool()
+async def list_model_pulls(note: str = "") -> dict:
+    """List active and recent resumable local model pulls (SFTP and HuggingFace Hub)."""
+    return await _call("list_model_pulls", "GET", "/models/pulls", note=note)
+
+
+@mcp.tool()
+async def delete_local_model(name: str, note: str = "") -> dict:
+    """Delete a local .gguf model (and any .partial) from the workstation
+    model library to reclaim disk space."""
+    return await _call(
+        "delete_local_model", "DELETE", f"/models/local/{name}",
+        note=note, args={"name": name},
+    )
+
+
+@mcp.tool()
+async def set_harness_tier_policy(
+    session_id: str,
+    deep_model: str | None = None,
+    auto_escalate_after_failures: int = 2,
+    max_escalations: int = 5,
+    require_approval: bool = False,
+    escalate_next_turn: bool = False,
+    reason: str | None = None,
+    clear: bool = False,
+    note: str = "",
+) -> dict:
+    """Configure, clear, or arm explicit hybrid local <-> cloud-GPU escalation
+    for a harness session."""
+    body: dict = {
+        "auto_escalate_after_failures": auto_escalate_after_failures,
+        "max_escalations": max_escalations,
+        "require_approval": require_approval,
+        "escalate_next_turn": escalate_next_turn,
+        "clear": clear,
+    }
+    if deep_model is not None:
+        body["deep_model"] = deep_model
+    if reason is not None:
+        body["reason"] = reason
+    return await _call(
+        "set_harness_tier_policy", "PUT",
+        f"/harness/sessions/{session_id}/tier-policy",
+        note=note, args={"session_id": session_id}, body=body,
+    )
+
+
 def main() -> None:
     mcp.run()   # stdio transport
 

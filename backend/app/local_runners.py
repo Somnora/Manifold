@@ -1,0 +1,529 @@
+"""Managed local workstation inference runners: Apple Silicon MLX & llama-server (Phase 121).
+
+Runs open-weight models directly on the user's own Mac / Linux workstation,
+strictly bound to 127.0.0.1 (never exposed off-loopback), supervised by the
+Manifold backend and automatically registered into BrainRegistry + the /v1
+Universal Gateway.
+
+Supported managed engines:
+- `mlx`: Apple Silicon `mlx_lm.server` (`mlx-lm` Python package or CLI binary)
+- `llamacpp`: `llama-server` from llama.cpp (serving a GGUF in DATA_ROOT/models
+  or a HuggingFace `-hf org/repo:quant` spec with `--jinja`, flash-attn, and
+  configurable `--ctx-size` / KV cache quantization)
+
+Security & lifecycle invariants:
+- ALWAYS binds `--host 127.0.0.1` (hardcoded; never caller-configurable).
+- Local GGUF paths are confined strictly inside `library_dir` (`DATA_ROOT/models`)
+  via `localmodels.destination()`; arbitrary filesystem paths are refused.
+- HF repo specs / MLX model ids are validated against a strict allowlist regex
+  (no shell strings; every subprocess runs via `create_subprocess_exec` argv).
+- Clean shutdown (`stop_all()` on FastAPI lifespan exit): SIGTERM -> grace ->
+  SIGKILL -> `await proc.wait()` so zero orphan servers survive backend exit.
+- Subprocess spawning and binary detection are injectable so tests run 100%
+  without MLX, llama.cpp, or real models installed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import platform
+import re
+import socket
+import sys
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from . import localmodels
+from .brains import which_with_fallback
+
+logger = logging.getLogger("manifold.local_runners")
+
+SUPPORTED_ENGINES = ("mlx", "llamacpp")
+PORT_RANGE_START = 18100
+PORT_RANGE_END = 18999
+LOG_TAIL_LINES = 200
+STOP_GRACE_SECONDS = 5.0
+
+# Model identifiers accepted for MLX repos or llama-server `-hf` specs.
+# Rejects leading dashes (option injection), spaces, quotes, and traversal.
+_MODEL_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{1,199}$")
+_CACHE_TYPES = ("f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1")
+
+
+class LocalRunnerError(Exception):
+    """Actionable refusal or lifecycle failure for a local runner."""
+
+    def __init__(self, status: int, message: str):
+        self.status = status
+        self.message = message
+        super().__init__(message)
+
+
+def _utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def is_apple_silicon() -> bool:
+    return platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64")
+
+
+def detect_mlx_command(
+    *,
+    which: Callable[[str], str | None] = which_with_fallback,
+    apple_silicon: bool | None = None,
+    module_probe: Callable[[], bool] | None = None,
+) -> list[str] | None:
+    """Return the argv prefix to launch `mlx_lm.server`, or None if unavailable."""
+    is_as = is_apple_silicon() if apple_silicon is None else apple_silicon
+    if not is_as:
+        return None
+    cli = which("mlx_lm.server")
+    if cli:
+        return [cli]
+    if module_probe is not None:
+        return [sys.executable, "-m", "mlx_lm.server"] if module_probe() else None
+    try:
+        import importlib.util
+        if importlib.util.find_spec("mlx_lm") is not None:
+            return [sys.executable, "-m", "mlx_lm.server"]
+    except Exception:
+        pass
+    return None
+
+
+def detect_llamacpp_command(
+    *, which: Callable[[str], str | None] = which_with_fallback
+) -> list[str] | None:
+    """Return `[path/to/llama-server]`, or None if not installed."""
+    cli = which("llama-server")
+    return [cli] if cli else None
+
+
+def validate_model_spec(model: str) -> str:
+    val = (model or "").strip()
+    if not val or ".." in val or not _MODEL_REF_RE.match(val):
+        raise LocalRunnerError(
+            422,
+            f"invalid model identifier {model!r}: expected a HuggingFace repo "
+            f"id (e.g. mlx-community/Qwen3-8B-4bit) or a bare .gguf filename "
+            f"in the local model library",
+        )
+    return val
+
+
+def build_mlx_argv(
+    cmd_prefix: list[str],
+    *,
+    model: str,
+    port: int,
+    max_tokens: int | None = None,
+) -> list[str]:
+    """Build strictly loopback-only argv for `mlx_lm.server`."""
+    validate_model_spec(model)
+    if not (1024 <= int(port) <= 65535):
+        raise LocalRunnerError(422, f"port must be between 1024 and 65535, got {port}")
+    argv = [
+        *cmd_prefix,
+        "--model", model,
+        "--host", "127.0.0.1",
+        "--port", str(int(port)),
+    ]
+    if max_tokens is not None:
+        if not (64 <= int(max_tokens) <= 262144):
+            raise LocalRunnerError(422, "max_tokens must be between 64 and 262144")
+        argv.extend(["--max-tokens", str(int(max_tokens))])
+    return argv
+
+
+def build_llamacpp_argv(
+    cmd_prefix: list[str],
+    *,
+    model: str,
+    library_dir: Path,
+    port: int,
+    ctx_size: int = 32768,
+    n_gpu_layers: int = 999,
+    parallel: int = 2,
+    cache_type_k: str = "q8_0",
+    cache_type_v: str = "q8_0",
+    flash_attn: bool = True,
+) -> tuple[list[str], str]:
+    """Build strictly loopback-only argv for `llama-server`.
+
+    Returns `(argv, display_model_name)`.
+    - A bare `.gguf` filename resolves strictly inside `library_dir` via
+      `localmodels.destination()` (refuses traversal or missing file).
+    - A HuggingFace spec (`org/repo` or `org/repo:Q4_K_M`) passes `-hf <spec>`.
+    """
+    if not (1024 <= int(port) <= 65535):
+        raise LocalRunnerError(422, f"port must be between 1024 and 65535, got {port}")
+    if not (512 <= int(ctx_size) <= 1_048_576):
+        raise LocalRunnerError(422, "ctx_size must be between 512 and 1048576")
+    if not (0 <= int(n_gpu_layers) <= 9999):
+        raise LocalRunnerError(422, "n_gpu_layers must be between 0 and 9999")
+    if not (1 <= int(parallel) <= 64):
+        raise LocalRunnerError(422, "parallel must be between 1 and 64")
+    if cache_type_k not in _CACHE_TYPES or cache_type_v not in _CACHE_TYPES:
+        raise LocalRunnerError(
+            422, f"KV cache type must be one of: {', '.join(_CACHE_TYPES)}"
+        )
+
+    raw = (model or "").strip()
+    if raw.endswith(localmodels.GGUF_SUFFIX) and "/" not in raw:
+        try:
+            path = localmodels.destination(library_dir, raw)
+        except localmodels.LocalModelError as exc:
+            raise LocalRunnerError(422, str(exc)) from exc
+        if not path.is_file():
+            raise LocalRunnerError(
+                404,
+                f"{raw} is not in the local library ({library_dir}). Pull it first.",
+            )
+        model_args = ["-m", str(path), "--alias", raw]
+        served_name = raw
+    else:
+        spec = validate_model_spec(raw)
+        if "/" not in spec:
+            raise LocalRunnerError(
+                422,
+                f"llama-server model must be a .gguf filename in the local "
+                f"library or a HuggingFace repo spec (org/repo[:quant]), got {raw!r}",
+            )
+        model_args = ["-hf", spec]
+        served_name = spec
+
+    argv = [
+        *cmd_prefix,
+        *model_args,
+        "--host", "127.0.0.1",
+        "--port", str(int(port)),
+        "--ctx-size", str(int(ctx_size)),
+        "--jinja",
+        "-ngl", str(int(n_gpu_layers)),
+        "--parallel", str(int(parallel)),
+        "--cache-type-k", cache_type_k,
+        "--cache-type-v", cache_type_v,
+    ]
+    if flash_attn:
+        argv.extend(["--flash-attn", "on"])
+    return argv, served_name
+
+
+def _pick_free_port(used: set[int]) -> int:
+    for port in range(PORT_RANGE_START, PORT_RANGE_END + 1):
+        if port in used:
+            continue
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    raise LocalRunnerError(503, "no free loopback port available for local runner")
+
+
+@dataclass
+class ManagedRunner:
+    id: str
+    engine: str                     # "mlx" | "llamacpp"
+    model: str
+    served_model: str
+    port: int
+    argv: list[str]
+    context_length: int | None
+    started_at: str
+    status: str = "running"         # "running" | "stopped" | "failed"
+    exit_code: int | None = None
+    stopped_at: str | None = None
+    proc: Any = field(default=None, repr=False)
+    logs: deque[str] = field(default_factory=lambda: deque(maxlen=LOG_TAIL_LINES), repr=False)
+    _reader_task: asyncio.Task | None = field(default=None, repr=False)
+
+    @property
+    def endpoint_name(self) -> str:
+        return f"{self.engine}-{self.id}"
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/v1"
+
+    @property
+    def brain_ref(self) -> str:
+        return f"local:{self.endpoint_name}/{self.served_model}"
+
+    def to_dict(self) -> dict:
+        pid = getattr(self.proc, "pid", None) if self.status == "running" else None
+        return {
+            "id": self.id,
+            "engine": self.engine,
+            "model": self.model,
+            "served_model": self.served_model,
+            "endpoint_name": self.endpoint_name,
+            "host": "127.0.0.1",
+            "port": self.port,
+            "base_url": self.base_url,
+            "brain_ref": self.brain_ref,
+            "context_length": self.context_length,
+            "status": self.status,
+            "pid": pid,
+            "exit_code": self.exit_code,
+            "started_at": self.started_at,
+            "stopped_at": self.stopped_at,
+            "log_tail": list(self.logs)[-40:],
+        }
+
+
+class LocalRunnerManager:
+    """Supervises managed local MLX and llama-server subprocesses on 127.0.0.1."""
+
+    def __init__(
+        self,
+        *,
+        library_dir_fn: Callable[[], Path],
+        which: Callable[[str], str | None] = which_with_fallback,
+        spawn_fn: Callable[..., Any] | None = None,
+        apple_silicon: bool | None = None,
+        mlx_module_probe: Callable[[], bool] | None = None,
+    ):
+        self._library_dir_fn = library_dir_fn
+        self._which = which
+        self._spawn = spawn_fn or self._default_spawn
+        self._apple_silicon = apple_silicon
+        self._mlx_module_probe = mlx_module_probe
+        self._runners: dict[str, ManagedRunner] = {}
+
+    @staticmethod
+    async def _default_spawn(argv: list[str]) -> Any:
+        return await asyncio.create_subprocess_exec(
+            *argv,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+
+    def detect(self) -> dict[str, dict]:
+        """Truthful availability check of local workstation inference engines."""
+        mlx_cmd = detect_mlx_command(
+            which=self._which,
+            apple_silicon=self._apple_silicon,
+            module_probe=self._mlx_module_probe,
+        )
+        llama_cmd = detect_llamacpp_command(which=self._which)
+        ollama_bin = self._which("ollama")
+        return {
+            "mlx": {
+                "available": mlx_cmd is not None,
+                "apple_silicon": (
+                    is_apple_silicon()
+                    if self._apple_silicon is None
+                    else self._apple_silicon
+                ),
+                "command": mlx_cmd,
+                "note": (
+                    "Apple Silicon MLX server ready"
+                    if mlx_cmd is not None
+                    else "Requires Apple Silicon macOS with `mlx-lm` installed"
+                ),
+            },
+            "llamacpp": {
+                "available": llama_cmd is not None,
+                "command": llama_cmd,
+                "note": (
+                    "llama-server ready"
+                    if llama_cmd is not None
+                    else "Install llama.cpp (`brew install llama.cpp`) to enable llama-server"
+                ),
+            },
+            "ollama": {
+                "available": bool(ollama_bin),
+                "command": [ollama_bin] if ollama_bin else None,
+            },
+        }
+
+    def list_runners(self) -> list[dict]:
+        return [r.to_dict() for r in self._runners.values()]
+
+    def running_endpoints(self) -> list[dict]:
+        """Active loopback endpoints for BrainRegistry + Gateway discovery."""
+        out: list[dict] = []
+        for r in self._runners.values():
+            if r.status != "running":
+                continue
+            out.append({
+                "name": r.endpoint_name,
+                "base_url": r.base_url,
+                "engine": r.engine,
+                "model": r.served_model,
+                "context_length": r.context_length,
+            })
+        return out
+
+    async def start_runner(
+        self,
+        *,
+        engine: str,
+        model: str,
+        port: int | None = None,
+        ctx_size: int = 32768,
+        max_tokens: int | None = None,
+        n_gpu_layers: int = 999,
+        parallel: int = 2,
+        cache_type_k: str = "q8_0",
+        cache_type_v: str = "q8_0",
+        flash_attn: bool = True,
+    ) -> dict:
+        eng = (engine or "").strip().lower()
+        if eng not in SUPPORTED_ENGINES:
+            raise LocalRunnerError(
+                422,
+                f"engine must be one of: {', '.join(SUPPORTED_ENGINES)}; got {engine!r}",
+            )
+
+        used_ports = {
+            r.port for r in self._runners.values() if r.status == "running"
+        }
+        if port is not None:
+            if not (1024 <= int(port) <= 65535):
+                raise LocalRunnerError(422, "port must be between 1024 and 65535")
+            if int(port) in used_ports:
+                raise LocalRunnerError(
+                    409, f"loopback port {port} is already in use by another local runner"
+                )
+            chosen_port = int(port)
+        else:
+            chosen_port = _pick_free_port(used_ports)
+
+        if eng == "mlx":
+            cmd_prefix = detect_mlx_command(
+                which=self._which,
+                apple_silicon=self._apple_silicon,
+                module_probe=self._mlx_module_probe,
+            )
+            if cmd_prefix is None:
+                raise LocalRunnerError(
+                    409,
+                    "MLX server is not available on this machine (requires Apple "
+                    "Silicon macOS and `pip install mlx-lm`)",
+                )
+            argv = build_mlx_argv(
+                cmd_prefix, model=model, port=chosen_port, max_tokens=max_tokens
+            )
+            served_name = model.strip()
+            ctx_len: int | None = None
+        else:
+            cmd_prefix = detect_llamacpp_command(which=self._which)
+            if cmd_prefix is None:
+                raise LocalRunnerError(
+                    409,
+                    "llama-server is not installed on PATH (install with `brew install llama.cpp`)",
+                )
+            argv, served_name = build_llamacpp_argv(
+                cmd_prefix,
+                model=model,
+                library_dir=self._library_dir_fn(),
+                port=chosen_port,
+                ctx_size=ctx_size,
+                n_gpu_layers=n_gpu_layers,
+                parallel=parallel,
+                cache_type_k=cache_type_k,
+                cache_type_v=cache_type_v,
+                flash_attn=flash_attn,
+            )
+            ctx_len = int(ctx_size)
+
+        # Defense-in-depth: guarantee loopback host flag is present in argv.
+        if "--host" not in argv or argv[argv.index("--host") + 1] != "127.0.0.1":
+            raise LocalRunnerError(500, "refusing to launch non-loopback local runner")
+
+        try:
+            proc = await self._spawn(argv)
+        except OSError as exc:
+            raise LocalRunnerError(502, f"failed to launch {eng} runner: {exc}") from exc
+
+        rid = f"lr_{uuid.uuid4().hex[:8]}"
+        runner = ManagedRunner(
+            id=rid,
+            engine=eng,
+            model=model.strip(),
+            served_model=served_name,
+            port=chosen_port,
+            argv=argv,
+            context_length=ctx_len,
+            started_at=_utcnow(),
+            proc=proc,
+        )
+        runner._reader_task = asyncio.create_task(self._watch_runner(runner))
+        self._runners[rid] = runner
+        logger.info("Started local %s runner %s on 127.0.0.1:%d (%s)",
+                    eng, rid, chosen_port, served_name)
+        return runner.to_dict()
+
+    async def _watch_runner(self, runner: ManagedRunner) -> None:
+        proc = runner.proc
+        try:
+            stdout = getattr(proc, "stdout", None)
+            if stdout is not None:
+                while True:
+                    line = await stdout.readline()
+                    if not line:
+                        break
+                    text = (
+                        line.decode("utf-8", errors="replace").rstrip("\r\n")
+                        if isinstance(line, (bytes, bytearray))
+                        else str(line).rstrip("\r\n")
+                    )
+                    runner.logs.append(text)
+            rc = await proc.wait()
+            runner.exit_code = int(rc) if rc is not None else 0
+            if runner.status == "running":
+                runner.status = "stopped" if runner.exit_code == 0 else "failed"
+                runner.stopped_at = _utcnow()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("local runner %s watcher failed: %s", runner.id, exc)
+            if runner.status == "running":
+                runner.status = "failed"
+                runner.stopped_at = _utcnow()
+
+    async def stop_runner(self, runner_id: str) -> dict:
+        runner = self._runners.get(runner_id)
+        if runner is None:
+            raise LocalRunnerError(404, f"local runner {runner_id} not found")
+        await self._terminate_proc(runner)
+        return runner.to_dict()
+
+    async def _terminate_proc(self, runner: ManagedRunner) -> None:
+        proc = runner.proc
+        if proc is not None and getattr(proc, "returncode", None) is None:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=STOP_GRACE_SECONDS)
+            except asyncio.TimeoutError:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
+        if runner._reader_task is not None and not runner._reader_task.done():
+            runner._reader_task.cancel()
+            try:
+                await runner._reader_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        runner.exit_code = getattr(proc, "returncode", runner.exit_code)
+        runner.status = "stopped"
+        runner.stopped_at = runner.stopped_at or _utcnow()
+
+    async def stop_all(self) -> None:
+        for runner in list(self._runners.values()):
+            if runner.status == "running":
+                await self._terminate_proc(runner)

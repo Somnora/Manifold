@@ -16269,3 +16269,56 @@ built directly on top of Phase 119's `HarnessRuntime`.
      `main.py` from `BaseModel` to Phase 119's `RequestModel` so every HTTP
      request body in the backend uniformly enforces surrogate/non-finite JSON
      rejection.
+
+
+## 2026-12-14 - Phase 121: first-class local workstation engines & hybrid escalation
+
+Promotes local Apple Silicon MLX, `llama-server` (llama.cpp), and Ollama into
+first-class local engines alongside cloud GPUs, and adds explicit single-turn
+hybrid local <-> cloud-GPU escalation to the Agent Harness.
+
+**Key architectural choices:**
+
+1. **Managed local runners (`local_runners.py`) bind strictly to `127.0.0.1` and reuse `BrainRegistry` + Gateway.**
+   - *Alternatives:* a separate proxy path for local runners, or letting callers
+     specify a bind host or arbitrary filesystem GGUF path.
+   - *Why:* hardcoding `--host 127.0.0.1` mirrors Manifold's loopback-only
+     serving invariant on the workstation; confining `.gguf` filenames to
+     `DATA_ROOT/models` via `localmodels.destination()` blocks path traversal;
+     registering `LocalRunnerManager.running_endpoints()` inside `BrainRegistry`
+     automatically exposes MLX and `llama-server` on `/brains`, `/v1/models`,
+     `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, Autopilot, and the
+     Agent Harness with zero duplicated routing code. FastAPI lifespan shutdown
+     runs `stop_all()` (`SIGTERM -> 5s -> SIGKILL -> proc.wait()`) so no orphan
+     model servers survive backend exit.
+
+2. **Resumable pulls keep `.partial` on transient drops, discard on SHA-256 mismatch, and keep Ollama default `FROM` backwards-compatible.**
+   - *Alternatives:* always deleting `.partial` on error (lost gigabytes on a
+     flaky SSH/HTTP link), or defaulting `POST /models/install` `num_ctx` to
+     `32768` unconditionally.
+   - *Why:* preserving `.partial` lets both SFTP (`conn.sftp_read(..., offset=offset)`)
+     and HuggingFace Hub (`Range: bytes=<offset>-`) resume seamlessly after a
+     drop, while SHA-256 verification discards corrupt partials before atomic
+     rename. Keeping `ModelInstallRequest.num_ctx: int | None = None` preserves
+     byte-identical `FROM "<path>"\n` Modelfiles for callers that omit tuning
+     while supporting explicit `num_ctx=32768`, `temperature`, and `system_prompt`
+     for agentic sessions.
+
+3. **Pooled `ExternalBrainClient`, truthful nullable `BrainInfo`, dynamic `api:<provider>/<model>`, and uncapped local discovery.**
+   - *Why:* reusing one lazily created `httpx.AsyncClient` per `(base_url, api_key)`
+     avoids opening a fresh TCP/TLS pool on every agent turn. Dropping the
+     `PICKER_MODELS_PER_ENDPOINT = 8` cap ensures users with >8 local models see
+     all of them. Every enriched `BrainInfo` field (`context_length`,
+     `hourly_cost_usd`, `observed_tok_per_sec`, capability flags) defaults to
+     `None` and is populated only from real DB/runner/task evidence.
+
+4. **Explicit, budgeted, single-turn hybrid escalation (`harness/escalation.py`).**
+   - *Alternatives:* automatic heuristic escalation on every session, or
+     permanently switching `session.model_ref` once escalated.
+   - *Why:* silent cloud spend violates Manifold's core contract. A session
+     escalates ONLY when an explicit `harness_tier_policies` row exists (via
+     `model_tier_policy` at creation or `PUT /harness/sessions/{id}/tier-policy`),
+     is capped by `max_escalations`, supports `require_approval` (`gpu_spend`
+     gate), commits its budget counter only after the deep model actually answers
+     (so retries never double-charge or downgrade), and returns automatically to
+     `fast_model` on the next turn while preserving full conversation history.

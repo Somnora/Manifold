@@ -433,6 +433,7 @@ class ToolRegistry:
                     mcp_specs: Sequence[Any],
                     checkpoints_available: bool,
                     swarm_tools: bool = False,
+                    escalation_tool: bool = False,
                     allowed_tools: Sequence[str] | frozenset[str] | None = None,
                     ) -> "ToolRegistry":
         """The registry for a session.
@@ -443,6 +444,8 @@ class ToolRegistry:
           only when checkpoints are available (the root is a repository's
           top level: from a subdirectory git shows paths outside the jail).
         - `swarm_tools=True` (Phase 120): appends the coordinator swarm tools.
+        - `escalation_tool=True` (Phase 121): appends `escalate_turn` for
+          sessions with an explicit hybrid tier policy.
         - `allowed_tools` (Phase 120): optional allowlist restricting built-in
           tools to a subagent role's permitted set (e.g. read-only explorer).
         """
@@ -465,6 +468,9 @@ class ToolRegistry:
         if swarm_tools:
             from app.harness.tools import swarm_tools as swarm_tool_mod
             tools += list(swarm_tool_mod.TOOLS)
+        if escalation_tool:
+            from app.harness.tools import escalation_tools
+            tools.append(escalation_tools.TOOL)
         tools += sorted((mcp_tools.mcp_tool(spec) for spec in mcp_specs),
                         key=lambda t: t.name)
         return cls(tools)

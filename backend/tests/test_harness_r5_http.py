@@ -978,7 +978,8 @@ LOG_TABLES = {"audit_log", "task_logs", "task_events", "notifications",
               "telemetry_samples", "proxy_requests", "harness_events",
               "run_capsule_results", "run_capsule_result_summaries", "agent_steps"}
 # Tables whose rows are rewritten in place: their whole content is state.
-IN_PLACE_TABLES = {"preferences", "project_brief", "instance_names"}
+IN_PLACE_TABLES = {"preferences", "project_brief", "instance_names",
+                   "harness_tier_policies"}
 
 AUTOWAKE = {"name": "manifold/coder", "model_id": "Qwen/Qwen3-8B", "provider": "lambda",
             "instance_type": "gpu_1x_a10", "region": "us-west-1",
@@ -1040,6 +1041,15 @@ BASE_BODIES = {
     ("POST", "/harness/subagents/{subagent_id}/wait"): {"timeout_seconds": 1.0},
     ("POST", "/harness/subagents/{subagent_id}/integrate"): {"strategy": "apply_check"},
     ("POST", "/harness/subagents/{subagent_id}/cancel"): {"cleanup_worktree": True},
+    ("PUT", "/harness/sessions/{session_id}/tier-policy"): {
+        "deep_model": "cloud-70b", "auto_escalate_after_failures": 2,
+        "max_escalations": 5, "require_approval": False},
+    ("POST", "/local-runners/start"): {
+        "engine": "llamacpp", "model": "org/repo:Q4_K_M", "ctx_size": 32768,
+        "n_gpu_layers": 999, "parallel": 2},
+    ("POST", "/models/pull"): {"instance_id": "i-x", "name": "student.gguf"},
+    ("POST", "/models/pulls/{pull_id}/cancel"): {"discard_partial": False},
+    ("POST", "/models/install"): {"name": "student.gguf", "num_ctx": 32768},
     ("POST", "/models/plan"): {"model_id": "Qwen/Qwen2.5-0.5B-Instruct",
                                "target_context": 4096, "max_num_seqs": 4},
     ("POST", "/models/deploy"): {
