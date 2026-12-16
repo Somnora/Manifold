@@ -148,7 +148,7 @@ def build_llamacpp_argv(
     port: int,
     ctx_size: int = 32768,
     n_gpu_layers: int = 999,
-    parallel: int = 2,
+    parallel: int = 1,
     cache_type_k: str = "q8_0",
     cache_type_v: str = "q8_0",
     flash_attn: bool = True,
@@ -372,7 +372,7 @@ class LocalRunnerManager:
         ctx_size: int = 32768,
         max_tokens: int | None = None,
         n_gpu_layers: int = 999,
-        parallel: int = 2,
+        parallel: int = 1,
         cache_type_k: str = "q8_0",
         cache_type_v: str = "q8_0",
         flash_attn: bool = True,
@@ -434,7 +434,9 @@ class LocalRunnerManager:
                 cache_type_v=cache_type_v,
                 flash_attn=flash_attn,
             )
-            ctx_len = int(ctx_size)
+            # llama-server divides --ctx-size across --parallel slots, so the
+            # truthful per-request context window is ctx_size // parallel.
+            ctx_len = max(1, int(ctx_size) // max(1, int(parallel)))
 
         # Defense-in-depth: guarantee loopback host flag is present in argv.
         if "--host" not in argv or argv[argv.index("--host") + 1] != "127.0.0.1":

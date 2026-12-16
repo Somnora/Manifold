@@ -867,7 +867,33 @@ class Gateway:
     async def _local_refs(self) -> list[str]:
         if self._brains is None:
             return []
-        return [b.ref for b in await self._brains.local_brains()]
+        return [b.ref for b in await self._brains.local_brains()
+                if getattr(b, "ready", True)]
+
+    async def _managed_local_refs(self) -> list[str]:
+        """Ready refs for local runners explicitly started by Manifold.
+
+        Unmanaged third-party engines (Ollama, LM Studio) remain opt-in via
+        `include_local_engines`, whereas a runner the user started through
+        POST /local-runners/start is Manifold-owned and immediately routable
+        on /v1/models once ready.
+        """
+        if self._brains is None:
+            return []
+        mgr = getattr(self._brains, "local_runners", None)
+        if mgr is None:
+            return []
+        managed_eps = {ep["name"] for ep in mgr.running_endpoints()}
+        if not managed_eps:
+            return []
+        refs: list[str] = []
+        for b in await self._brains.local_brains():
+            if not getattr(b, "ready", True) or not b.ref.startswith("local:"):
+                continue
+            ep_part = b.ref[len("local:"):].split("/", 1)[0]
+            if ep_part in managed_eps:
+                refs.append(b.ref)
+        return refs
 
     def _api_refs(self) -> list[str]:
         if self._brains is None:
@@ -903,8 +929,10 @@ class Gateway:
                 add(served_id, owner, **extra,
                     **({"parent": parent} if parent else {}))
         ready = [ep for ep in endpoints if ep.ready]
+        managed_local_refs = await self._managed_local_refs()
         local_refs = await self._local_refs() \
-            if (config["aliases"] or config["include_local_engines"]) else []
+            if (config["aliases"] or config["include_local_engines"]) \
+            else managed_local_refs
         for name in config["aliases"]:
             try:
                 resolve(name, ready, config, local_refs=local_refs,
@@ -914,6 +942,9 @@ class Gateway:
             add(name, "manifold:alias")
         if config["include_local_engines"]:
             for ref in local_refs:
+                add(ref, "manifold:local")
+        else:
+            for ref in managed_local_refs:
                 add(ref, "manifold:local")
         return data
 

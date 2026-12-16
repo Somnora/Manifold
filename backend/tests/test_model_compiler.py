@@ -283,12 +283,22 @@ def test_max_safe_context_is_floored_and_capped_by_the_model():
 
 def test_fp8_kv_only_on_hopper_ada_blackwell():
     m = meta("Qwen/Qwen3-8B")
+    # Plenty of VRAM on an 80 GB H100 -> keep lossless native KV cache.
     req = PlanRequest(model_id="Qwen/Qwen3-8B")
-    on_h100 = compile_serving_plan(m, req, [option()])
-    assert on_h100["parameters"]["kv_cache_dtype"] == "fp8"
-    a100 = option("gpu_1x_a100_sxm4", vram=40.0, arch="ampere", price=1.99)
-    on_a100 = compile_serving_plan(m, req, [a100])
-    assert on_a100["parameters"]["kv_cache_dtype"] == "auto"
+    on_h100_roomy = compile_serving_plan(m, req, [option()])
+    assert on_h100_roomy["parameters"]["kv_cache_dtype"] == "auto"
+    # Tight card (24 GB Ada L4 at 32K) or explicit quant_preference="fp8"
+    # on Hopper/Ada/Blackwell steps down to fp8 KV cache.
+    l4 = option("g2-standard-4", vram=24.0, arch="ada", price=0.71)
+    on_l4_tight = compile_serving_plan(m, req, [l4])
+    assert on_l4_tight["parameters"]["kv_cache_dtype"] == "fp8"
+    req_fp8 = PlanRequest(model_id="Qwen/Qwen3-8B", quant_preference="fp8")
+    on_h100_fp8 = compile_serving_plan(m, req_fp8, [option()])
+    assert on_h100_fp8["parameters"]["kv_cache_dtype"] == "fp8"
+    # Ampere never gets fp8 KV cache, even when tight or requested.
+    a10 = option("gpu_1x_a10", vram=24.0, arch="ampere", price=0.75)
+    on_a10 = compile_serving_plan(m, req_fp8, [a10])
+    assert on_a10["parameters"]["kv_cache_dtype"] == "auto"
     assert gpu_arch("1x A10 (24 GB PCIe)") == "ampere"
     assert gpu_arch("NVIDIA L4") == "ada"
     assert gpu_arch("8x B200 (180 GB SXM6)") == "blackwell"
@@ -697,3 +707,49 @@ def test_llamacpp_refuses_what_it_cannot_serve_safely(templates, tmp_path,
     proc, _ = run_llamacpp(templates["llamacpp-serve"], params, tmp_path)
     assert proc.returncode == 64
     assert needle in proc.stderr
+
+
+def test_turing_and_volta_compile_dtype_half_for_vllm_and_sglang():
+    """Field hardening: GPUs with compute capability < 8.0 (RTX 6000, T4, V100)
+    have no hardware bfloat16; vLLM and SGLang must receive --dtype half."""
+    model = {
+        "model_id": "Qwen/Qwen2.5-Coder-7B-Instruct",
+        "params_b": 7.62,
+        "weights_gb": 15.23,
+        "weights_basis": "exact",
+        "architectures": ["Qwen2ForCausalLM"],
+        "model_type": "qwen2",
+        "max_position_embeddings": 32768,
+        "num_hidden_layers": 28,
+        "num_attention_heads": 28,
+        "num_key_value_heads": 4,
+        "head_dim": 128,
+        "config_available": True,
+    }
+    turing = HardwareOption(
+        kind="launch", provider="lambda", instance_type="gpu_1x_rtx6000",
+        gpus=1, vram_per_gpu_gb=24.0, gpu_arch="turing",
+        price_usd_per_hour=0.69, capacity="available",
+    )
+    ampere = HardwareOption(
+        kind="launch", provider="lambda", instance_type="gpu_1x_a6000",
+        gpus=1, vram_per_gpu_gb=48.0, gpu_arch="ampere",
+        price_usd_per_hour=1.09, capacity="available",
+    )
+    plan_vllm = compile_serving_plan(
+        model, PlanRequest(model_id=model["model_id"], engine_preference="vllm"),
+        [turing],
+    )
+    assert "--dtype half" in plan_vllm["parameters"]["extra_args"]
+
+    plan_sglang = compile_serving_plan(
+        model, PlanRequest(model_id=model["model_id"], engine_preference="sglang"),
+        [turing],
+    )
+    assert "--dtype half" in plan_sglang["parameters"]["extra_args"]
+
+    plan_ampere = compile_serving_plan(
+        model, PlanRequest(model_id=model["model_id"], engine_preference="vllm"),
+        [ampere],
+    )
+    assert "--dtype half" not in plan_ampere["parameters"]["extra_args"]

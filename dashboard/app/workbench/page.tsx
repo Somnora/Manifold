@@ -1027,6 +1027,10 @@ function SwarmNodeCard({
           {node.observed_tok_per_sec != null
             ? ` · ${node.observed_tok_per_sec} tok/s`
             : ""}
+          {node.tokens_used != null ? ` · ${node.tokens_used} tok` : ""}
+          {(node.estimated_cost_usd ?? node.spend_usd) != null
+            ? ` · ${formatMoney((node.estimated_cost_usd ?? node.spend_usd)!)}`
+            : ""}
         </p>
         {depth > 0 && (
           <div className="mt-1.5 flex gap-1.5">
@@ -1224,6 +1228,10 @@ function NewSessionModal({
               onChange={(e) => setWorkspaceRoot(e.target.value)}
               className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
             />
+            <span className="block text-[11px] text-zinc-500">
+              Must be inside <span className="font-mono">harness.local_roots</span> in{" "}
+              <span className="font-mono">config.yaml</span> (admin only).
+            </span>
           </label>
         )}
 

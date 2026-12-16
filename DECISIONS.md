@@ -16448,3 +16448,46 @@ desktop app) while preserving the strict thin-client boundary.
      and `dashboard/e2e/harness-workbench.mjs` + `dashboard/e2e/modal-portal.mjs`
      verify the real static export served same-origin by a `MANIFOLD_MOCK=1`
      backend in headless Chromium (zero live spend).
+
+
+## 2026-12-16 - Live Field-Hardening Pass (Apple Silicon Metal + Lambda H100 PCIe)
+
+First real-hardware end-to-end validation of Phases 114–124 (live Apple Silicon
+`llama-server` serving `Qwen2.5-Coder-3B-Instruct-GGUF` + live Lambda
+`gpu_1x_h100_pcie` serving `Qwen2.5-Coder-7B-Instruct` with real Claude Code
+CLI, `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `manifold-agent`,
+remote GPU harness, hybrid Apple-Silicon → H100 escalation, capsules,
+distillation export, and rescue-first teardown).
+
+**Fixes driven by real hardware:**
+
+1. **Lossless KV cache (`auto`) when VRAM has headroom; step down to `fp8` only when tight or requested (`model_compiler.py`).**
+   - *Observed live on H100:* compiling `--kv-cache-dtype fp8` unconditionally for
+     `target >= 32768` on Hopper degraded long-context (~16K) generation quality
+     on `Qwen2.5-Coder-7B-Instruct` (token repetition/truncation in Claude Code
+     and harness turns) even while 50+ GB of HBM3 sat unused.
+   - *Decided:* start at `auto` unless `quant_preference="fp8"`, and let the
+     existing tight/overflow step-down switch to `fp8` on Hopper/Ada/Blackwell
+     when native precision does not comfortably fit.
+
+2. **Turing & Volta GPUs (`gpu_1x_rtx6000`, T4, V100) emit `--dtype half` (`model_compiler.py`).**
+   - *Why:* modern HF checkpoints declare `torch_dtype: bfloat16`, which crashes
+     vLLM/SGLang on compute capability < 8.0 unless `--dtype half` is supplied.
+
+3. **Manifold-managed local runners auto-routed on `/v1/models` + accurate llama.cpp per-slot context (`gateway_router.py`, `local_runners.py`, `brains.py`, `harness/runtime.py`).**
+   - *Why:* runners explicitly started via `POST /local-runners/start` are
+     Manifold-owned endpoints and should appear immediately on `/v1/models`
+     without requiring `include_local_engines` (which remains opt-in for
+     unmanaged Ollama/LM Studio). Defaulting `parallel=1` and reporting
+     `ctx_size // parallel` + reading `meta.n_ctx` in `HarnessRuntime._server_window`
+     keeps Context % gauges and compaction thresholds truthful. Lookup of
+     `observed_tok_per_sec` now keys on `brain.ref` as well as bare model name.
+
+4. **Echoed `<harness_status>` stripping + Dashboard API contract fixes (`runtime.py`, `prompts.py`, `dashboard/lib/api.ts`, `models/page.tsx`, `workbench/page.tsx`, `ShootoutCapsulesPanel.tsx`).**
+   - *Why:* small local models echoed `<harness_status>` into replies and
+     exported distillation JSONL; stripping leading echoed blocks fixes both.
+     Fixed `DeployModelWizard` candidate region/filesystem pickers and
+     `regions_with_capacity`/`blocked` mapping, unwrapped `forkHarnessSession`
+     (`{ session }`) and `agentCapsule` (bare object), exposed `SwarmNode`
+     `estimated_cost_usd`/`tokens_used`, and auto-ensured `.jsonl` on dataset
+     export.

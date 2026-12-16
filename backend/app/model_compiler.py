@@ -1010,9 +1010,13 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
                      "the model is already quantized; fp8 not re-applied")
     if engine == "llamacpp":
         kv_dtype = "f16"
-    elif arch in FP8_KV_ARCHES and target >= 32768:
+    elif (arch in FP8_KV_ARCHES and request.quant_preference == "fp8"):
         kv_dtype = "fp8"
     else:
+        # Prefer lossless native KV precision when VRAM has headroom; the
+        # step-down below automatically switches to fp8 on Hopper/Ada/Blackwell
+        # when native KV is tight or would not fit (uncalibrated fp8 KV cache
+        # degraded long-context generation quality on live H100 testing).
         kv_dtype = "auto"
     free = option.free_vram_gb if option.busy else None
     # Busy, and nothing measured how busy: the arithmetic below runs as if
@@ -1215,6 +1219,11 @@ def _parameters(engine: str, model: dict, request: PlanRequest,
     }
     if engine == "vllm":
         extra = ["--quantization fp8"] if fit["online_fp8"] else []
+        if fit.get("gpu_arch") in ("turing", "volta") and not fit["online_fp8"]:
+            # Compute capability < 8.0 (RTX 6000, T4, V100) has no hardware
+            # bfloat16; modern HF configs default to torch_dtype=bfloat16 and
+            # vLLM refuses to boot unless --dtype half is passed.
+            extra.append("--dtype half")
         if fit["gpu_memory_utilization"] is not None:
             # A busy box: vLLM's default 0.90 of the WHOLE card is more
             # than is free, and it refuses to start. On the template's
@@ -1231,6 +1240,8 @@ def _parameters(engine: str, model: dict, request: PlanRequest,
             "extra_args": " ".join(extra),
         }
     extra = ["--quantization fp8"] if fit["online_fp8"] else []
+    if fit.get("gpu_arch") in ("turing", "volta") and not fit["online_fp8"]:
+        extra.append("--dtype half")
     if fit["data_parallel"] > 1:
         extra.append(f"--dp-size {fit['data_parallel']}")
     if not prefix_on:

@@ -686,13 +686,17 @@ function ExportDatasetModal({
     setErr("");
     setBusy(true);
     try {
+      const rawName = datasetName.trim() || "agent-trajectories.jsonl";
+      const normalizedName = rawName.endsWith(".jsonl")
+        ? rawName
+        : `${rawName}.jsonl`;
       const res = await api.exportCapsulesDataset({
         capsule_ids: capsuleIds,
         format: fmt,
         only_verified_passing: onlyVerified,
         include_reasoning: includeReasoning,
         destination: dest,
-        dataset_name: datasetName.trim(),
+        dataset_name: normalizedName,
         instance_id: dest === "remote" ? instanceId : undefined,
         student_base_model: studentBase.trim(),
       });

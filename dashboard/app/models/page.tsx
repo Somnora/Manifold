@@ -8,6 +8,7 @@ import {
   type Brain,
   type ExternalClientConfig,
   type ExternalClientName,
+  type Filesystem,
   type GatewaySummaryRow,
   type Instance,
   type ModelPlanCandidate,
@@ -563,6 +564,17 @@ export default function ModelsHubPage() {
   );
 }
 
+function candidateRegions(c: ModelPlanCandidate | null | undefined): string[] {
+  if (!c) return [];
+  if (c.regions_with_capacity && c.regions_with_capacity.length > 0) {
+    return c.regions_with_capacity;
+  }
+  if (c.regions_offered && c.regions_offered.length > 0) {
+    return c.regions_offered;
+  }
+  return c.region ? [c.region] : [];
+}
+
 function DeployModelWizard({
   presets,
   onClose,
@@ -578,32 +590,70 @@ function DeployModelWizard({
   const [enginePref, setEnginePref] = useState<
     "auto" | "vllm" | "sglang" | "llamacpp"
   >("auto");
+  const [providerFilter, setProviderFilter] = useState<
+    "all" | "lambda" | "gcp" | "shadeform"
+  >("all");
   const [enableLora, setEnableLora] = useState(false);
   const [purpose, setPurpose] = useState("Interactive coding agent serving");
   const [plan, setPlan] = useState<ModelPlanResponse | null>(null);
   const [selectedCand, setSelectedCand] = useState<ModelPlanCandidate | null>(
     null,
   );
+  const [pickedRegion, setPickedRegion] = useState("");
+  const [pickedFs, setPickedFs] = useState("");
+  const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
   const [planning, setPlanning] = useState(false);
   const [deploying, setDeploying] = useState(false);
   const [err, setErr] = useState("");
+
+  useEffect(() => {
+    api.filesystems().then(setFilesystems).catch(() => {});
+  }, []);
+
+  function pickCandidate(c: ModelPlanCandidate | null) {
+    setSelectedCand(c);
+    const regions = candidateRegions(c);
+    const nextRegion = regions[0] ?? "";
+    setPickedRegion(nextRegion);
+    if (c?.provider === "lambda") {
+      const colocated = filesystems.find((fs) => fs.region === nextRegion);
+      setPickedFs(colocated?.name ?? "");
+    } else {
+      setPickedFs("");
+    }
+  }
 
   async function compilePlan() {
     setErr("");
     setPlanning(true);
     setPlan(null);
     setSelectedCand(null);
+    setPickedRegion("");
+    setPickedFs("");
     try {
       const res = await api.planModel({
         model_id: modelId.trim(),
         workload,
         target_context: targetCtx,
         engine_preference: enginePref,
-        provider: "all",
+        provider: providerFilter,
         enable_lora: enableLora,
       });
       setPlan(res);
-      setSelectedCand(res.hardware ?? res.candidates?.[0] ?? null);
+      const list = res.candidates ?? [];
+      const matched =
+        (res.hardware
+          ? list.find(
+              (c) =>
+                c.provider === res.hardware?.provider &&
+                c.instance_type === res.hardware?.instance_type &&
+                c.instance_id === res.hardware?.instance_id,
+            )
+          : undefined) ??
+        list[0] ??
+        res.hardware ??
+        null;
+      pickCandidate(matched);
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : String(e));
     } finally {
@@ -620,6 +670,8 @@ function DeployModelWizard({
       const isConnected =
         (hw?.source === "connected" || hw?.kind === "existing") &&
         hw?.instance_id;
+      const resolvedRegion =
+        pickedRegion || candidateRegions(hw)[0] || undefined;
       await api.deployModel({
         model_id: modelId.trim(),
         purpose: purpose.trim() || "Model Hub deploy",
@@ -633,7 +685,10 @@ function DeployModelWizard({
               auto_launch: true,
               provider: hw?.provider,
               instance_type: hw?.instance_type,
-              region: hw?.region,
+              ...(resolvedRegion ? { region: resolvedRegion } : {}),
+              ...(hw?.provider === "lambda" && pickedFs
+                ? { filesystem: pickedFs }
+                : {}),
             }),
       });
       onDeployed();
@@ -703,7 +758,7 @@ function DeployModelWizard({
             )}
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <label className="space-y-1">
               <span className="font-medium text-zinc-700">Workload</span>
               <select
@@ -745,6 +800,23 @@ function DeployModelWizard({
                 <option value="vllm">vLLM</option>
                 <option value="sglang">SGLang</option>
                 <option value="llamacpp">llama.cpp</option>
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="font-medium text-zinc-700">Cloud</span>
+              <select
+                value={providerFilter}
+                onChange={(e) =>
+                  setProviderFilter(
+                    e.target.value as "all" | "lambda" | "gcp" | "shadeform",
+                  )
+                }
+                className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
+              >
+                <option value="all">All configured clouds</option>
+                <option value="lambda">Lambda Cloud</option>
+                <option value="gcp">Google Cloud</option>
+                <option value="shadeform">Shadeform</option>
               </select>
             </label>
           </div>
@@ -818,10 +890,21 @@ function DeployModelWizard({
                     <tbody className="divide-y divide-zinc-100 font-mono">
                       {plan.candidates.slice(0, 8).map((c, idx) => {
                         const active = selectedCand === c;
+                        const capRegions = c.regions_with_capacity ?? [];
+                        const offRegions = c.regions_offered ?? [];
+                        const regionLabel =
+                          capRegions.length > 0
+                            ? capRegions.slice(0, 2).join(", ") +
+                              (capRegions.length > 2
+                                ? ` +${capRegions.length - 2}`
+                                : "")
+                            : offRegions.length > 0
+                              ? `${offRegions[0]}${offRegions.length > 1 ? ` (+${offRegions.length - 1})` : ""}`
+                              : c.region || "—";
                         return (
                           <tr
                             key={idx}
-                            onClick={() => setSelectedCand(c)}
+                            onClick={() => pickCandidate(c)}
                             className={`cursor-pointer ${
                               active ? "bg-teal-50" : "hover:bg-zinc-50"
                             }`}
@@ -830,21 +913,24 @@ function DeployModelWizard({
                               <input
                                 type="radio"
                                 checked={active}
-                                onChange={() => setSelectedCand(c)}
+                                onChange={() => pickCandidate(c)}
                               />
                             </td>
                             <td className="px-2.5 py-1.5">
                               {c.provider || "connected"}:{" "}
                               {c.instance_type || c.instance_id || "—"}
                             </td>
-                            <td className="px-2.5 py-1.5">{c.region || "—"}</td>
+                            <td className="px-2.5 py-1.5">{regionLabel}</td>
                             <td className="px-2.5 py-1.5 text-right">
                               {c.price_usd_per_hour != null
                                 ? formatMoney(c.price_usd_per_hour)
                                 : "—"}
                             </td>
                             <td className="px-2.5 py-1.5">
-                              {c.blocked_reason || c.verdict || (c.fits ? "fits" : "—")}
+                              {c.blocked ||
+                                c.blocked_reason ||
+                                c.verdict ||
+                                (c.fits ? "fits" : "—")}
                             </td>
                           </tr>
                         );
@@ -853,6 +939,63 @@ function DeployModelWizard({
                   </table>
                 </div>
               )}
+
+              {selectedCand &&
+                selectedCand.kind !== "existing" &&
+                selectedCand.source !== "connected" && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {candidateRegions(selectedCand).length > 0 && (
+                      <label className="space-y-1">
+                        <span className="font-medium text-zinc-700">
+                          Target Region / Zone
+                        </span>
+                        <select
+                          value={pickedRegion}
+                          onChange={(e) => {
+                            const reg = e.target.value;
+                            setPickedRegion(reg);
+                            if (selectedCand.provider === "lambda") {
+                              const match = filesystems.find(
+                                (fs) => fs.region === reg,
+                              );
+                              setPickedFs(match?.name ?? "");
+                            }
+                          }}
+                          className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
+                        >
+                          {candidateRegions(selectedCand).map((r) => (
+                            <option key={r} value={r}>
+                              {r}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    {selectedCand.provider === "lambda" && (
+                      <label className="space-y-1">
+                        <span className="font-medium text-zinc-700">
+                          Lambda Persistent Filesystem (optional)
+                        </span>
+                        <select
+                          value={pickedFs}
+                          onChange={(e) => setPickedFs(e.target.value)}
+                          className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
+                        >
+                          <option value="">None (scratch disk)</option>
+                          {filesystems
+                            .filter(
+                              (fs) => !pickedRegion || fs.region === pickedRegion,
+                            )
+                            .map((fs) => (
+                              <option key={fs.name} value={fs.name}>
+                                {fs.name} ({fs.region})
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                )}
 
               <div className="flex flex-wrap items-end gap-3 pt-1">
                 <label className="flex-1 space-y-1">
@@ -1066,6 +1209,7 @@ function StartLocalRunnerModal({
         engine,
         model: model.trim(),
         ctx_size: ctxSize,
+        parallel: 1,
       });
       onStarted();
     } catch (ex) {

@@ -526,13 +526,14 @@ class BrainRegistry:
                 if models is None:
                     continue
                 for model in models:
+                    ref = f"local:{ep.name}/{model}"
                     configured.append((ep.name, BrainInfo(
-                        ref=f"local:{ep.name}/{model}", kind="local",
+                        ref=ref, kind="local",
                         label=f"{model} ({ep.name}, this machine)",
                         model=model, detail=ep.base_url,
                         engine=ep.name.lower(),
                         location="local_machine",
-                        observed_tok_per_sec=speeds.get(model),
+                        observed_tok_per_sec=speeds.get(ref) or speeds.get(model),
                     )))
             self._local_cache = (now, configured)
 
@@ -546,30 +547,32 @@ class BrainRegistry:
                 models = await self._http_get(f"{base_url}/models")
                 if models:
                     for model in models:
+                        ref = f"local:{ep_name}/{model}"
                         out.append((ep_name, BrainInfo(
-                            ref=f"local:{ep_name}/{model}", kind="local",
+                            ref=ref, kind="local",
                             label=f"{model} ({engine}, managed local)",
                             model=model, detail=base_url,
                             ready=True,
                             context_length=ctx_len,
                             engine=engine,
                             location="local_machine",
-                            observed_tok_per_sec=speeds.get(model),
+                            observed_tok_per_sec=speeds.get(ref) or speeds.get(model),
                         )))
                 else:
                     # Runner process is alive but /v1/models has not answered
                     # yet (still downloading or loading weights). Show it
                     # truthfully with ready=False instead of hiding it.
                     model = ep["model"]
+                    ref = f"local:{ep_name}/{model}"
                     out.append((ep_name, BrainInfo(
-                        ref=f"local:{ep_name}/{model}", kind="local",
+                        ref=ref, kind="local",
                         label=f"{model} ({engine}, managed local)",
                         model=model, detail=f"{base_url} (loading)",
                         ready=False,
                         context_length=ctx_len,
                         engine=engine,
                         location="local_machine",
-                        observed_tok_per_sec=speeds.get(model),
+                        observed_tok_per_sec=speeds.get(ref) or speeds.get(model),
                     )))
         return out
 

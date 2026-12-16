@@ -73,6 +73,7 @@ import json
 import logging
 import math
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -1966,8 +1967,14 @@ class HarnessRuntime:
         for entry in data:
             if not isinstance(entry, dict) or entry.get("id") != attempt.upstream_model:
                 continue
-            for key in ("max_model_len", "context_length", "max_context_length"):
+            for key in ("max_model_len", "context_length", "max_context_length", "n_ctx"):
                 value = _int_or_none(entry.get(key))
+                if value is not None:
+                    return value
+            meta = entry.get("meta")
+            if isinstance(meta, dict):
+                # llama-server reports per-slot active context in meta.n_ctx.
+                value = _int_or_none(meta.get("n_ctx"))
                 if value is not None:
                     return value
         return None
@@ -4159,8 +4166,13 @@ class HarnessRuntime:
                 stored["arguments"] = shorter
         if originals:
             meta["original_arguments"] = originals
+        cleaned_content = re.sub(
+            r"^\s*<harness_status>[\s\S]*?</harness_status>\s*",
+            "",
+            reply.content or "",
+        )
         turn = self.db.add_harness_turn(
-            sid, "assistant", content=ce.storable_text(reply.content) or None,
+            sid, "assistant", content=ce.storable_text(cleaned_content) or None,
             reasoning_content=ce.storable_text(reply.reasoning) or None,
             tool_calls=calls or None, usage=raw_usage,
             latency_ms=reply.latency_ms,

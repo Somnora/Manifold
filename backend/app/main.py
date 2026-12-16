@@ -900,7 +900,7 @@ class LocalRunnerStartRequest(RequestModel):
     ctx_size: int = Field(default=32768, ge=512, le=1_048_576)
     max_tokens: int | None = Field(default=None, ge=64, le=262144)
     n_gpu_layers: int = Field(default=999, ge=0, le=9999)
-    parallel: int = Field(default=2, ge=1, le=64)
+    parallel: int = Field(default=1, ge=1, le=64)
     cache_type_k: str = Field(default="q8_0", max_length=16)
     cache_type_v: str = Field(default="q8_0", max_length=16)
     flash_attn: bool = True

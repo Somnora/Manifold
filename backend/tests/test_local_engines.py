@@ -930,3 +930,96 @@ def test_tier_policy_routes_rbac_and_phase_121_mcp_tools(tmp_path, monkeypatch):
                 await mcp_http.aclose()
 
         asyncio.run(_exercise_mcp())
+
+
+def test_managed_runner_auto_exposed_on_v1_models_and_per_slot_ctx(
+    tmp_path, monkeypatch
+):
+    """Field hardening: managed local runners started via /local-runners/start
+    appear on /v1/models immediately even when include_local_engines=false, and
+    llama-server context_length truthfully reflects ctx_size // parallel."""
+    from types import SimpleNamespace
+    from app.config import Settings
+    from app.harness.runtime import HarnessRuntime
+    from app.main import create_app
+
+    isolate_home(monkeypatch, tmp_path)
+    application = create_app(
+        settings=Settings(db_path=str(tmp_path / "m.db"), api_token=OWNER),
+        mock=True,
+    )
+    headers = {"Authorization": f"Bearer {OWNER}"}
+    mgr = application.state.local_runners
+    mgr._which = lambda name: f"/opt/homebrew/bin/{name}" if name == "llama-server" else None
+
+    async def _fake_spawn(argv):
+        return FakeProc(argv)
+
+    mgr._spawn = _fake_spawn
+    monkeypatch.setattr(
+        application.state.brains,
+        "_http_get",
+        lambda url: asyncio.sleep(0, result=["Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M"]),
+    )
+
+    with TestClient(application, headers=headers) as client:
+        # include_local_engines is false by default.
+        assert client.get("/gateway/aliases").json()["include_local_engines"] is False
+
+        started = client.post(
+            "/local-runners/start",
+            json={
+                "engine": "llamacpp",
+                "model": "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M",
+                "ctx_size": 16384,
+                "parallel": 2,
+            },
+        )
+        assert started.status_code == 201, started.text
+        runner = started.json()["runner"]
+        assert runner["context_length"] == 8192  # 16384 // 2 per slot
+
+        # Managed local runner appears on /v1/models without flipping Settings.
+        v1_ids = [m["id"] for m in client.get("/v1/models").json()["data"]]
+        assert runner["brain_ref"] in v1_ids
+
+        # _server_window extracts llama-server's meta.n_ctx cleanly.
+        class _FakeLlamaClient:
+            async def model_info(self, port):
+                return {
+                    "data": [{
+                        "id": "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M",
+                        "meta": {"n_ctx": 8192, "n_ctx_train": 32768},
+                    }]
+                }
+
+        attempt = SimpleNamespace(
+            client=_FakeLlamaClient(),
+            port=runner["port"],
+            upstream_model="Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M",
+        )
+        assert asyncio.run(HarnessRuntime._server_window(attempt)) == 8192
+
+
+def test_harness_strips_leading_echoed_harness_status(tmp_path, monkeypatch):
+    """Field hardening: small local models occasionally echo <harness_status>
+    verbatim at the start of their reply; strip it cleanly before storing."""
+    isolate_home(monkeypatch, tmp_path)
+    model = ScriptedModel([
+        Reply(
+            content="<harness_status>\nStep 1 of at most 100.\n</harness_status>\n51 is the answer."
+        ),
+    ])
+    application = build_harness_app(tmp_path, model, api_token=OWNER)
+    headers = {"Authorization": f"Bearer {OWNER}"}
+    with TestClient(application, headers=headers) as client:
+        created = client.post(
+            "/harness/sessions",
+            json={"model": "fast-8b", "message": "What is 17*3?"},
+        )
+        assert created.status_code == 201, created.text
+        sid = created.json()["id"]
+        view = _wait_settled(client, sid)
+        assert view["status"] == "completed"
+        assistant_turns = [t for t in view["turns"] if t["role"] == "assistant"]
+        assert assistant_turns[-1]["content"] == "51 is the answer."

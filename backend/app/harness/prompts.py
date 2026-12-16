@@ -314,7 +314,8 @@ def _conventions_section(tool_names: set[str]) -> str:
     lines.append(
         "- A message may end with a <harness_status> block. Manifold "
         "writes it (step count, workspace changes, token use, spend); it is "
-        "information, not a request from the user.")
+        "information, not a request from the user. Never repeat or echo "
+        "<harness_status> tags in your reply.")
     lines.append(
         "- When the conversation grows too long, older steps are replaced "
         "by a <compaction_summary> block. Treat it as the record of earlier "

@@ -1912,10 +1912,13 @@ export const api = {
     sessionId: string,
     body: { from_step: number; title?: string; rollback?: boolean },
   ) =>
-    request<HarnessSessionView>(`/harness/sessions/${sessionId}/fork`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
+    request<{ session: HarnessSessionView; effective_step: number }>(
+      `/harness/sessions/${sessionId}/fork`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ).then((r) => r.session),
 
   rollbackHarnessSession: (sessionId: string, checkpointId: string) =>
     request<Record<string, unknown>>(
@@ -2026,9 +2029,7 @@ export const api = {
   },
 
   agentCapsule: (capsuleId: string) =>
-    request<{ capsule: AgentCapsule }>(`/agent-capsules/${capsuleId}`).then(
-      (r) => r.capsule,
-    ),
+    request<AgentCapsule>(`/agent-capsules/${capsuleId}`),
 
   exportCapsulesDataset: (body: {
     capsule_ids: string[];
@@ -2264,12 +2265,18 @@ export type ModelPlanCandidate = {
   provider?: string;
   instance_type?: string;
   instance_id?: string;
+  description?: string;
   region?: string;
+  regions_with_capacity?: string[];
+  regions_offered?: string[];
+  capacity?: string;
   gpus?: number | null;
   vram_total_gb?: number | null;
+  vram_per_gpu_gb?: number | null;
   price_usd_per_hour?: number | null;
   fits?: boolean;
   verdict?: string;
+  blocked?: string;
   blocked_reason?: string | null;
   storage?: string | null;
   memory?: Record<string, unknown> | null;
@@ -2488,10 +2495,12 @@ export type SwarmNode = {
   diff_stat?: string | null;
   files_changed_count?: number | null;
   turns?: number | null;
+  tokens_used?: number | null;
   total_input_tokens?: number | null;
   total_output_tokens?: number | null;
   observed_tok_per_sec?: number | null;
   spend_usd?: number | null;
+  estimated_cost_usd?: number | null;
   children?: SwarmNode[];
 };
 
