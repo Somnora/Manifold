@@ -17,6 +17,11 @@ scope? does the bridge complete a real MCP handshake?) and exits nonzero
 when an agent would be blocked. Add `--handshake` to run only the
 handshake self-test, `--no-handshake` to skip it. See app/doctor.py.
 
+`manifold-backend --agent [args...]` runs the `manifold-agent` interactive
+terminal coding harness CLI against the running backend (auto-loading the
+app's token from DATA_ROOT/.env when unset), so installed desktop users can
+run the terminal agent without a Python/uv checkout. See app/agent_cli.py.
+
 MANIFOLD_MOCK=1 works here exactly as in development - the packaged app can
 be demoed with zero credentials and zero spend.
 """
@@ -126,7 +131,30 @@ def run_mcp() -> None:
     mcp_server.main()
 
 
+def run_agent(argv: list[str] | None = None) -> None:
+    """Run the thin-client `manifold-agent` terminal harness CLI.
+
+    Interactive REPL / headless `-p` shares stdin/stdout with the user, so the
+    desktop parent watchdog does not run. Points at this app's loopback port
+    and loads MANIFOLD_API_TOKEN from DATA_ROOT/.env when not already set.
+    """
+    os.environ.setdefault("MANIFOLD_API_URL", f"http://{HOST}:{PORT}")
+    if not os.environ.get("MANIFOLD_API_TOKEN"):
+        from dotenv import dotenv_values
+
+        from app.config import DATA_ROOT
+        token = (dotenv_values(DATA_ROOT / ".env", encoding="utf-8-sig") or {}).get(
+            "MANIFOLD_API_TOKEN") or ""
+        if token:
+            os.environ["MANIFOLD_API_TOKEN"] = token
+    from app import agent_cli
+    agent_cli.main(argv)
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["--agent"]:
+        run_agent(sys.argv[2:])
+        return
     if "--mcp" in sys.argv[1:]:
         run_mcp()
         return

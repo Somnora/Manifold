@@ -27,8 +27,9 @@ jobs:
     # install hung twice on 2026-08-18, and the second hang held a release
     # commit's run open for exactly 6h00m before the platform cancelled it.
     # These limits are ~3x the observed worst case, so they only ever fire
-    # on a wedge - and then within minutes, not hours.
-    timeout-minutes: 15
+    # on a wedge - and then within minutes, not hours. Raised to 35m after
+    # Phases 114-124 expanded the backend suite past 5,000 tests.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -132,6 +133,31 @@ jobs:
             sleep 1
           done
           BASE=http://127.0.0.1:3111 node e2e/modal-portal.mjs
+
+      - name: Check Phase 124 Harness Workbench UI (Model Hub, Workbench, Global Approvals)
+        run: |
+          cd backend
+          uv sync --dev
+          export MANIFOLD_DATA_DIR="$(mktemp -d)"
+          MANIFOLD_MOCK=1 MANIFOLD_NO_BREADCRUMB=1 MANIFOLD_PORT=8123 \
+            uv run uvicorn app.main:create_default_app --factory --host 127.0.0.1 --port 8123 \
+            > /tmp/manifold-workbench.log 2>&1 &
+          backend=$!
+          up=""
+          for i in $(seq 1 60); do
+            kill -0 "$backend" 2>/dev/null || break
+            curl -sf -o /dev/null http://127.0.0.1:8123/health && { up=1; break; }
+            sleep 1
+          done
+          if [ -z "$up" ]; then
+            echo "workbench backend never came up; its log:" >&2
+            tail -30 /tmp/manifold-workbench.log >&2
+            exit 1
+          fi
+          cd ../dashboard
+          BASE=http://127.0.0.1:8123 node e2e/harness-workbench.mjs
+          kill "$backend" 2>/dev/null || true
+          wait "$backend" 2>/dev/null || true
 
       # The job pipeline needs a backend with tasks in it, so it runs
       # against mock mode on the port the export expects (3000). Seeded

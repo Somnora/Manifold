@@ -64,6 +64,9 @@ jobs:
           test -n "$mount" || { echo "failed to mount $dmg" >&2; exit 1; }
           rc=0
           "$mount"/*.app/Contents/MacOS/manifold-backend --doctor --handshake || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            "$mount"/*.app/Contents/MacOS/manifold-backend --agent --help >/dev/null || rc=$?
+          fi
           hdiutil detach "$mount" || true
           exit "$rc"
 

@@ -117,6 +117,30 @@ def test_bridge_parent_watch_exits_on_reparent():
     assert exited.wait(timeout=2.0), "watch thread never called exit"
 
 
+def test_agent_flag_routes_to_agent_cli_with_forwarded_args(monkeypatch):
+    from app import agent_cli
+
+    seen = []
+    monkeypatch.setattr(agent_cli, "main", lambda argv=None: seen.append(argv))
+    monkeypatch.setattr("uvicorn.run", lambda *a, **k: seen.append("uvicorn"))
+    monkeypatch.delenv("MANIFOLD_API_URL", raising=False)
+    monkeypatch.setenv("MANIFOLD_API_TOKEN", "test-token-not-real")
+    monkeypatch.setenv("MANIFOLD_PARENT_WATCHDOG", "1")
+    watchdog = []
+    monkeypatch.setattr(desktop, "_watch_parent", lambda: watchdog.append(True))
+    monkeypatch.setattr(
+        desktop.sys,
+        "argv",
+        ["manifold-backend", "--agent", "--no-workspace", "-p", "--mcp", "--json"],
+    )
+
+    desktop.main()
+    import os
+    assert seen == [["--no-workspace", "-p", "--mcp", "--json"]]
+    assert watchdog == []
+    assert os.environ["MANIFOLD_API_URL"] == f"http://{desktop.HOST}:{desktop.PORT}"
+
+
 def test_bridge_parent_watch_stays_quiet_while_parent_lives():
     import time
 

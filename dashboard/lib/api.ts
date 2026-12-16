@@ -18,62 +18,98 @@ export class ApiError extends Error {
 // turns a silent hang into an honest error that names the real culprit.
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+// Coalesce concurrent identical default GETs (for example BurnChip in the
+// layout header and JobsPage both polling /instances) so duplicate polls never
+// consume an extra HTTP/1.1 socket toward the browser's ~6-connection limit.
+// Cleared on every non-GET request so a post-mutation refresh() always issues
+// a fresh fetch; each caller parses its own JSON copy to avoid shared mutation.
+const inFlightGets = new Map<string, Promise<string>>();
+
+function parseJsonBody<T>(raw: string): T {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return {} as T;
+  }
+}
+
 async function request<T>(
   path: string,
   init?: RequestInit & { timeoutMs?: number },
 ): Promise<T> {
-  const timeoutMs = init?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  let resp: Response;
-  try {
-    resp = await fetch(`${API_BASE}${path}`, {
-      ...init,
-      signal: ctrl.signal,
-      headers: {
-        "content-type": "application/json",
-        ...authHeaders(),
-        ...init?.headers,
-      },
-    });
-  } catch {
-    if (ctrl.signal.aborted) {
-      // The backend accepted the connection but did not answer in time:
-      // usually the instance/sidecar side of the call, not the backend.
+  const method = (init?.method ?? "GET").toUpperCase();
+  if (method !== "GET") {
+    inFlightGets.clear();
+  }
+  const canCoalesce = method === "GET" && init === undefined;
+
+  async function doFetchText(): Promise<string> {
+    const timeoutMs = init?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    let resp: Response;
+    try {
+      resp = await fetch(`${API_BASE}${path}`, {
+        ...init,
+        signal: ctrl.signal,
+        headers: {
+          "content-type": "application/json",
+          ...authHeaders(),
+          ...init?.headers,
+        },
+      });
+    } catch {
+      if (ctrl.signal.aborted) {
+        // The backend accepted the connection but did not answer in time:
+        // usually the instance/sidecar side of the call, not the backend.
+        throw new ApiError(
+          0,
+          `No answer after ${Math.round(timeoutMs / 1000)}s (${path}). ` +
+            "The backend is likely up but the instance or its sidecar is " +
+            "slow or unreachable.",
+        );
+      }
+      // Name the address it actually tried, not a hardcoded ":8000": with
+      // NEXT_PUBLIC_API_URL set, or served same-origin by the desktop app,
+      // this message pointed at a port nothing was using.
       throw new ApiError(
         0,
-        `No answer after ${Math.round(timeoutMs / 1000)}s (${path}). ` +
-          "The backend is likely up but the instance or its sidecar is " +
-          "slow or unreachable.",
+        `Backend unreachable at ${API_BASE || window.location.origin}. ` +
+          "Is the Manifold app running?",
       );
+    } finally {
+      clearTimeout(timer);
     }
-    // Name the address it actually tried, not a hardcoded ":8000": with
-    // NEXT_PUBLIC_API_URL set, or served same-origin by the desktop app,
-    // this message pointed at a port nothing was using.
-    throw new ApiError(
-      0,
-      `Backend unreachable at ${API_BASE || window.location.origin}. ` +
-        "Is the Manifold app running?",
-    );
-  } finally {
-    clearTimeout(timer);
+    const raw = await resp.text().catch(() => "");
+    if (!resp.ok) {
+      // 401 means the backend enforces its API token and this browser does
+      // not hold it (or holds a stale one): raise the TokenGate.
+      if (resp.status === 401) notifyUnauthorized();
+      // FastAPI answers a request-model violation with detail as an ARRAY of
+      // {loc, msg, type} objects, and handing that straight to ApiError put a
+      // stringified array on screen ("[object Object]" territory) instead of a
+      // sentence. Every route that takes a body can produce this shape, so it
+      // is flattened here rather than at one call site. Found by the Phase 84
+      // verifier on 2026-08-14.
+      const body = parseJsonBody<Record<string, unknown>>(raw);
+      const err = new ApiError(resp.status, detailToMessage(body.detail, resp.status));
+      err.body = body;
+      throw err;
+    }
+    return raw;
   }
-  const body = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    // 401 means the backend enforces its API token and this browser does
-    // not hold it (or holds a stale one): raise the TokenGate.
-    if (resp.status === 401) notifyUnauthorized();
-    // FastAPI answers a request-model violation with detail as an ARRAY of
-    // {loc, msg, type} objects, and handing that straight to ApiError put a
-    // stringified array on screen ("[object Object]" territory) instead of a
-    // sentence. Every route that takes a body can produce this shape, so it
-    // is flattened here rather than at one call site. Found by the Phase 84
-    // verifier on 2026-08-14.
-    const err = new ApiError(resp.status, detailToMessage(body.detail, resp.status));
-    err.body = body;
-    throw err;
+
+  if (canCoalesce) {
+    let pending = inFlightGets.get(path);
+    if (!pending) {
+      pending = doFetchText().finally(() => {
+        if (inFlightGets.get(path) === pending) inFlightGets.delete(path);
+      });
+      inFlightGets.set(path, pending);
+    }
+    return parseJsonBody<T>(await pending);
   }
-  return body as T;
+  return parseJsonBody<T>(await doFetchText());
 }
 
 export async function downloadRunCapsule(

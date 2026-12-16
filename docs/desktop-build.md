@@ -114,12 +114,22 @@ The bundles are **unsigned** until accounts exist:
   anyway). Fix = an Authenticode certificate wired into the same step.
 - An Intel-mac build is a second matrix row (macos-13) if anyone needs it.
 
-## Known limits (v1)
+## Bundled CLI subcommands
+
+The frozen `manifold-backend` binary ships three CLI modes alongside the default
+server (no Python checkout or `uv` required):
+
+- `manifold-backend --mcp` — runs the MCP stdio bridge against the running app
+  (auto-loading `MANIFOLD_API_TOKEN` from `DATA_ROOT/.env`).
+- `manifold-backend --doctor [--handshake]` — runs the outside-in wiring
+  checklist and real MCP handshake self-test.
+- `manifold-backend --agent [args...]` — runs the interactive `manifold-agent`
+  terminal coding harness CLI against the running app.
+
+## Known limits
 
 - No auto-update yet; Tauri's updater plugin is the follow-up once builds
   are signed (updates must be signed to be safe).
 - If :8000 is already taken by something that is not Manifold, the app
   window will show that instead; `MANIFOLD_PORT` + a rebuild changes the
   port. A dynamic-port handshake is a v2 nicety.
-- The MCP server (`uv run manifold-mcp`) remains a dev-checkout feature;
-  packaging it as a subcommand of the binary is a follow-up.
