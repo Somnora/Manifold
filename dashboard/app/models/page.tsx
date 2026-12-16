@@ -566,12 +566,10 @@ export default function ModelsHubPage() {
 
 function candidateRegions(c: ModelPlanCandidate | null | undefined): string[] {
   if (!c) return [];
-  if (c.regions_with_capacity && c.regions_with_capacity.length > 0) {
-    return c.regions_with_capacity;
-  }
-  if (c.regions_offered && c.regions_offered.length > 0) {
-    return c.regions_offered;
-  }
+  const cap = c.regions_with_capacity ?? [];
+  if (cap.length > 0) return cap;
+  const offered = c.regions_offered ?? [];
+  if (offered.length > 0) return offered;
   return c.region ? [c.region] : [];
 }
 

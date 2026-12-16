@@ -26,10 +26,10 @@ jobs:
     # wedged step runs until GitHub's 6-hour kill: the modal job's browser
     # install hung twice on 2026-08-18, and the second hang held a release
     # commit's run open for exactly 6h00m before the platform cancelled it.
-    # These limits are ~3x the observed worst case, so they only ever fire
-    # on a wedge - and then within minutes, not hours. Raised to 35m after
-    # Phases 114-124 expanded the backend suite past 5,000 tests.
-    timeout-minutes: 35
+    # These limits are ~2.5x the observed runtime, so they only ever fire
+    # on a wedge - and then within an hour, not 6h. Raised to 60m after
+    # Phases 114-124 expanded the backend suite past 9,000 tests (~24m local).
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
