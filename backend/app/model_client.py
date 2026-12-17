@@ -254,7 +254,10 @@ def _json_or_none(resp):
     from app.safe_json import safe_json_loads
 
     try:
-        return safe_json_loads(resp.text)
+        raw = getattr(resp, "text", None)
+        if isinstance(raw, str):
+            return safe_json_loads(raw)
+        return resp.json()
     except (ValueError, RecursionError):
         # RecursionError: nested too deep to parse; the same "not JSON"
         # answer, never an internal error (Phase 119 review round 4).

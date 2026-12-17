@@ -94,6 +94,9 @@ def test_the_capsule_list_never_opens_a_result_record(tmp_path):
     result SUMMARY and never the table that holds result_json."""
     with deploy_client(tmp_path) as client:
         iid = connected(client)
+        # Stop the background dispatcher before settled_task drives the queue
+        # directly, so the dispatcher never races to finish the task mid-log.
+        client.portal.call(client.app.state.dispatcher.stop)
         task = settled_task(client, log_lines=50, on_instance=iid)
         with second_connection(client) as db:
             with Statements(db) as statements:

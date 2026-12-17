@@ -516,11 +516,12 @@ def _bash_major() -> int:
 
 @pytest.mark.skipif(not HAS_BASH, reason="needs /bin/bash")
 def test_bash_really_drops_a_final_backslash(tmp_path):
-    # bash 3.2 (macOS) drops a trailing `\` attached to a word; bash 4+/5+
-    # (Linux) preserves it literally. Both drop a standalone trailing `\`.
+    # bash 3.2 (macOS) drops a trailing `\` at EOF (attached or standalone);
+    # bash 4+/5+ (Linux) preserves a trailing `\` literally.
     expected_attached = b"[a][..]" if _bash_major() < 4 else b"[a][.." + BS.encode() + b"]"
+    expected_alone = b"[a]" if _bash_major() < 4 else b"[a][" + BS.encode() + b"]"
     assert _bash("printf '[%s]' a .." + BS, tmp_path).stdout == expected_attached
-    assert _bash("printf '[%s]' a " + BS, tmp_path).stdout == b"[a]"
+    assert _bash("printf '[%s]' a " + BS, tmp_path).stdout == expected_alone
     assert _bash("printf '[%s]' a .." + BS * 2, tmp_path).stdout == b"[a][.." + BS.encode() + b"]"
 
 
