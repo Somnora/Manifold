@@ -73,6 +73,14 @@ await page.keyboard.press("Escape");
 await approvalTitle.waitFor({ state: "detached", timeout: 5000 });
 ok(true, "GlobalApprovalBanner drawer closes on Escape");
 
+// 1b. Command palette (⌘K) opens portalled to <body> and closes on Escape
+await page.getByRole("button", { name: /Open command palette/i }).click();
+const paletteTitle = page.locator("#command-palette-title");
+await paletteTitle.waitFor({ state: "visible", timeout: 10000 });
+await page.keyboard.press("Escape");
+await paletteTitle.waitFor({ state: "detached", timeout: 5000 });
+ok(true, "Command palette opens portalled and closes on Escape");
+
 // 2. Model Hub (/models): Deploy Any Model + Connect Any Agent + Tabs
 await page.goto(`${BASE}/models`, { waitUntil: "networkidle" });
 await page.getByRole("heading", { name: /Model Hub/i }).waitFor({ timeout: 15000 });
@@ -149,12 +157,15 @@ await page.waitForFunction(
 );
 ok(true, "/history Worklog tab loads live worklog state");
 
-// 5. Settings (/settings) Shadeform, Gateway Aliases, External MCP Servers
+// 5. Settings (/settings) Shadeform, Gateway Aliases, External MCP Servers + filter bar
 await page.goto(`${BASE}/settings`, { waitUntil: "networkidle" });
 await page.getByRole("heading", { name: /Shadeform API key/i }).waitFor({ timeout: 15000 });
 await page.getByRole("heading", { name: /Gateway Aliases/i }).waitFor({ timeout: 15000 });
 await page.getByRole("heading", { name: /External MCP Servers/i }).waitFor({ timeout: 15000 });
-ok(true, "/settings renders Shadeform, Gateway Aliases & Auto-Wake, and External MCP Servers");
+await page.getByRole("button", { name: "Models & Gateway" }).click();
+await page.getByRole("heading", { name: /Gateway Aliases/i }).waitFor({ timeout: 5000 });
+await page.getByRole("button", { name: "All settings" }).click();
+ok(true, "/settings renders Shadeform, Gateway Aliases & Auto-Wake, External MCP Servers, and category filter");
 
 ok(
   pageErrors.length === 0,

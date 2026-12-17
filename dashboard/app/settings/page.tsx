@@ -1,15 +1,29 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { api, ApiError } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { Badge } from "@/components/Badge";
 import { ConnectAgentPanel } from "@/components/ConnectAgentPanel";
+import {
+  readDemoCursorEnabled,
+  setDemoCursorEnabled,
+} from "@/components/DemoCursor";
 import { DefaultProviderPanel } from "@/components/DefaultProviderPanel";
 import { PolicyCard } from "@/components/PolicyCard";
 import { PolicySettings } from "@/components/PolicySettings";
 import { PrincipalsPanel } from "@/components/PrincipalsPanel";
 import { ResearchKeysPanel } from "@/components/ResearchKeysPanel";
+
+type SettingsSection = "all" | "cloud" | "models" | "agents" | "guardrails";
+
+const SETTINGS_TABS: { id: SettingsSection; label: string }[] = [
+  { id: "all", label: "All settings" },
+  { id: "cloud", label: "Cloud & Storage" },
+  { id: "models", label: "Models & Gateway" },
+  { id: "agents", label: "Agent & MCP" },
+  { id: "guardrails", label: "Guardrails & Team" },
+];
 
 // First-run setup. Secrets are pasted here once, validated against Lambda,
 // and written to .env on the machine running the backend. They are never
@@ -19,6 +33,9 @@ export default function SettingsPage() {
     () => api.settingsStatus(),
     5000,
   );
+  const [section, setSection] = useState<SettingsSection>("all");
+  const show = (s: Exclude<SettingsSection, "all">) =>
+    section === "all" || section === s;
 
   return (
     /* The full centered container, in two columns at lg. This page lived in
@@ -101,73 +118,150 @@ export default function SettingsPage() {
         </section>
       )}
 
+      {/* Category filter bar: defaults to "All settings" so deep links
+          (/settings#connect-agent), browser Cmd+F, and first-time scanning all
+          work immediately, while letting users focus on one topic in one click. */}
+      <div className="flex flex-wrap items-center gap-1.5 lg:col-span-2">
+        {SETTINGS_TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setSection(t.id)}
+            className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+              section === t.id
+                ? "border-zinc-900 bg-zinc-900 text-white"
+                : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-900"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
       {/* Two PACKED column stacks, not grid auto-placement: placement
           pairs cards by row, so a short card beside a tall one left a hole
           beneath it. Each stack flows tightly; reading order is the left
           column then the right, which suits settings. */}
       <div className="space-y-6">
-        <LambdaKeyForm onSaved={refresh} />
-        <ShadeformKeyForm onSaved={refresh} />
-        <S3KeysForm onSaved={refresh} />
-        <ResearchKeysPanel />
-        <PrincipalsPanel />
-        <PolicySettings />
-        <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-600">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-          Credits and billing
-        </h2>
-        <p className="mt-2 text-xs">
-          Lambda does not expose credits or invoices through its API, so
-          Manifold cannot show your remaining balance here. The Activity
-          page tracks what Manifold itself spends; for the account-level
-          view (credit balance, invoices, payment methods) use{" "}
-          <a
-            href="https://cloud.lambda.ai/settings/billing"
-            target="_blank"
-            rel="noreferrer"
-            className="text-teal-600 hover:underline"
-          >
-            Lambda&apos;s billing page
-          </a>
-          .
-        </p>
-      </section>
+        {show("cloud") && <LambdaKeyForm onSaved={refresh} />}
+        {show("cloud") && <ShadeformKeyForm onSaved={refresh} />}
+        {show("cloud") && <S3KeysForm onSaved={refresh} />}
+        {show("models") && <ResearchKeysPanel />}
+        {show("guardrails") && <PrincipalsPanel />}
+        {show("guardrails") && <PolicySettings />}
+        {show("agents") && <InterfacePreferencesCard />}
+        {show("cloud") && (
+          <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-600">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+              Credits and billing
+            </h2>
+            <p className="mt-2 text-xs">
+              Lambda does not expose credits or invoices through its API, so
+              Manifold cannot show your remaining balance here. The Activity
+              page tracks what Manifold itself spends; for the account-level
+              view (credit balance, invoices, payment methods) use{" "}
+              <a
+                href="https://cloud.lambda.ai/settings/billing"
+                target="_blank"
+                rel="noreferrer"
+                className="text-teal-700 hover:underline"
+              >
+                Lambda&apos;s billing page
+              </a>
+              .
+            </p>
+          </section>
+        )}
       </div>
 
       <div className="space-y-6">
-        <GcpConfigForm onSaved={refresh} />
+        {show("cloud") && <GcpConfigForm onSaved={refresh} />}
         {/* Right under the two clouds' credential forms: the choice of
             which one a launch defaults to only makes sense beside them. */}
-        <DefaultProviderPanel
-          lambdaConfigured={status?.lambda_configured}
-          gcpConfigured={status?.gcp_configured}
-        />
-        <ConnectAgentPanel envPath={status?.env_path} />
-        <GatewayAliasesCard />
-        <ExternalMcpServersCard />
-        <PolicyCard />
-        <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-600">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-          Where do these come from?
-        </h2>
-        <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs">
-          <li>
-            Create a Lambda account at cloud.lambda.ai, then generate an API
-            key under <span className="font-mono">API keys</span>.
-          </li>
-          <li>
-            Generate storage keys under{" "}
-            <span className="font-mono">S3 Adapter Keys</span> (needed for
-            the Storage page).
-          </li>
-          <li>
-            Register an SSH key in the Lambda console. Persistent
-            filesystems can be created right on the Storage page here.
-          </li>
-        </ol>
-      </section>
+        {show("cloud") && (
+          <DefaultProviderPanel
+            lambdaConfigured={status?.lambda_configured}
+            gcpConfigured={status?.gcp_configured}
+          />
+        )}
+        {show("agents") && <ConnectAgentPanel envPath={status?.env_path} />}
+        {show("models") && <GatewayAliasesCard />}
+        {show("agents") && <ExternalMcpServersCard />}
+        {show("guardrails") && <PolicyCard />}
+        {show("cloud") && (
+          <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-600">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+              Where do these come from?
+            </h2>
+            <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs">
+              <li>
+                Create a Lambda account at cloud.lambda.ai, then generate an API
+                key under <span className="font-mono">API keys</span>.
+              </li>
+              <li>
+                Generate storage keys under{" "}
+                <span className="font-mono">S3 Adapter Keys</span> (needed for
+                the Storage page).
+              </li>
+              <li>
+                Register an SSH key in the Lambda console. Persistent
+                filesystems can be created right on the Storage page here.
+              </li>
+            </ol>
+          </section>
+        )}
       </div>
     </div>
+  );
+}
+
+function subscribeDemoPref(cb: () => void) {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("manifold-demo-cursor-pref", cb);
+  window.addEventListener("storage", cb);
+  return () => {
+    window.removeEventListener("manifold-demo-cursor-pref", cb);
+    window.removeEventListener("storage", cb);
+  };
+}
+
+function InterfacePreferencesCard() {
+  const showDemoCursor = useSyncExternalStore(
+    subscribeDemoPref,
+    readDemoCursorEnabled,
+    () => false,
+  );
+  return (
+    <section className="rounded-lg border border-zinc-200 bg-white p-4">
+      <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+        Interface & Shortcuts
+      </h2>
+      <div className="mt-3 space-y-3 text-xs text-zinc-600">
+        <label className="flex cursor-pointer items-center justify-between gap-3">
+          <div>
+            <p className="font-medium text-zinc-800">
+              Show demo recording cursor in header
+            </p>
+            <p className="text-[11px] text-zinc-500">
+              Adds the pointer highlight &amp; tour overlay toggle to the top
+              bar for screen recordings.
+            </p>
+          </div>
+          <input
+            type="checkbox"
+            checked={showDemoCursor}
+            onChange={(e) => setDemoCursorEnabled(e.target.checked)}
+            className="h-4 w-4 rounded border-zinc-300"
+          />
+        </label>
+        <div className="flex items-center justify-between border-t border-zinc-100 pt-2.5 text-[11px] text-zinc-500">
+          <span>Quick command palette (jump to any page or action)</span>
+          <kbd className="rounded border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-700">
+            ⌘K / Ctrl+K
+          </kbd>
+        </div>
+      </div>
+    </section>
   );
 }
 

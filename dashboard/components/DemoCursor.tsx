@@ -58,8 +58,45 @@ function tourTargets(): HTMLElement[] {
   return [...nav.slice(0, 6), ...page.slice(0, 8)];
 }
 
+const DEMO_CURSOR_STORAGE_KEY = "manifold-show-demo-cursor";
+const DEMO_CURSOR_EVENT = "manifold-demo-cursor-pref";
+
+export function readDemoCursorEnabled(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(DEMO_CURSOR_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setDemoCursorEnabled(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(DEMO_CURSOR_STORAGE_KEY, enabled ? "1" : "0");
+    window.dispatchEvent(new Event(DEMO_CURSOR_EVENT));
+  } catch {
+    /* private mode / unavailable storage */
+  }
+}
+
+function subscribeDemoCursorPref(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(DEMO_CURSOR_EVENT, onStoreChange);
+  window.addEventListener("storage", onStoreChange);
+  return () => {
+    window.removeEventListener(DEMO_CURSOR_EVENT, onStoreChange);
+    window.removeEventListener("storage", onStoreChange);
+  };
+}
+
 export function DemoCursor() {
   const hydrated = useHydrated();
+  const enabled = useSyncExternalStore(
+    subscribeDemoCursorPref,
+    readDemoCursorEnabled,
+    () => false,
+  );
   const [mode, setMode] = useState<CursorMode>("off");
   const cursorRef = useRef<HTMLDivElement>(null);
   const ringsRef = useRef<HTMLDivElement>(null);
@@ -201,11 +238,13 @@ export function DemoCursor() {
     </div>
   );
 
+  if (!enabled) return null;
+
   return (
     <>
       <div
         data-demo-cursor-control
-        className="flex items-center overflow-hidden rounded border border-zinc-300 bg-zinc-100/70 text-zinc-500"
+        className="flex h-8 items-center overflow-hidden rounded border border-zinc-300 bg-zinc-100/70 text-zinc-500"
       >
         <button
           type="button"

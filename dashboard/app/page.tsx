@@ -57,11 +57,16 @@ export default function InstancesPage() {
       .then((p) => setOnboardingDone(p.preferences.onboarding.completed))
       .catch(() => setOnboardingDone(true)); // unreachable backend: stay quiet
   }, []);
+  const anyCloudConfigured = Boolean(
+    setup?.lambda_configured ||
+      setup?.gcp_configured ||
+      setup?.shadeform_configured,
+  );
   const firstRun =
     onboardingDone === false &&
     setup !== null &&
     !setup.mock &&
-    !setup.lambda_configured &&
+    !anyCloudConfigured &&
     launches.length === 0;
 
   // Gates for the pure-view panels: only render them when they have something
@@ -94,14 +99,18 @@ export default function InstancesPage() {
           onFinished={() => setOnboardingDone(true)}
         />
       )}
-      {setup && !setup.mock && !setup.lambda_configured && (
+      {setup && !setup.mock && !anyCloudConfigured && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          <span className="font-medium">Almost there:</span> no Lambda API
-          key is configured, so the launch form has nothing to show.{" "}
+          <span className="font-medium">No cloud provider key yet:</span> add a
+          Lambda, Google Cloud, or Shadeform credential in{" "}
           <Link href="/settings" className="font-medium underline">
-            Add your key in Settings
+            Settings
           </Link>{" "}
-          — it takes one paste.
+          to launch cloud GPUs — or open{" "}
+          <Link href="/models?action=runner" className="font-medium underline">
+            Model Hub
+          </Link>{" "}
+          to serve local MLX / llama.cpp models on this machine at $0/hr.
         </div>
       )}
       {setup?.mock && (

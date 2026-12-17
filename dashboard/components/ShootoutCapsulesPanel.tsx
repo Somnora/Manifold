@@ -411,7 +411,7 @@ export function ShootoutCapsulesPanel() {
               {inspectCap.final_git_patch && (
                 <div>
                   <p className="font-semibold text-zinc-700">Final Git Patch</p>
-                  <pre className="mt-1 max-h-60 overflow-auto rounded bg-zinc-900 p-3 font-mono text-[11px] text-zinc-100">
+                  <pre className="mt-1 max-h-60 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-800">
                     {inspectCap.final_git_patch}
                   </pre>
                 </div>
@@ -873,7 +873,7 @@ function ExportDatasetModal({
                 stages — review before enqueuing)
               </p>
               {result.recipe.stages[0]?.axolotl_config_yaml && (
-                <pre className="mt-1.5 max-h-52 overflow-auto rounded bg-zinc-900 p-3 font-mono text-[11px] text-zinc-100">
+                <pre className="mt-1.5 max-h-52 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-800">
                   {result.recipe.stages[0].axolotl_config_yaml}
                 </pre>
               )}

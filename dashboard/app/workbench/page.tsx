@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
   api,
   ApiError,
+  type Approval,
   type Brain,
   type HarnessSessionSummary,
   type HarnessSessionView,
@@ -16,21 +18,25 @@ import { usePolling } from "@/lib/usePolling";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
+import {
+  ApprovalCountdown,
+  useApprovals,
+} from "@/components/GlobalApprovalBanner";
 import { formatMoney } from "@/lib/format";
 
 type WorkbenchTab = "cockpit" | "evals";
 
 function renderDiffLines(diff: string) {
   return diff.split("\n").map((line, i) => {
-    let cls = "text-zinc-300";
+    let cls = "text-zinc-600";
     if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff --git")) {
-      cls = "font-semibold text-zinc-100";
+      cls = "font-semibold text-zinc-900";
     } else if (line.startsWith("@@")) {
-      cls = "text-cyan-300";
+      cls = "text-sky-700";
     } else if (line.startsWith("+")) {
-      cls = "bg-emerald-950/60 text-emerald-300";
+      cls = "bg-emerald-50 text-emerald-800";
     } else if (line.startsWith("-")) {
-      cls = "bg-red-950/60 text-red-300";
+      cls = "bg-red-50 text-red-800";
     }
     return (
       <div key={i} className={`whitespace-pre px-2 ${cls}`}>
@@ -40,7 +46,64 @@ function renderDiffLines(diff: string) {
   });
 }
 
-// Lightweight fenced-code renderer (zero heavy markdown deps; safe text only).
+function FencedCodeBlock({ lang, code }: { lang: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function copyCode() {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      /* clipboard unavailable */
+    }
+  }
+
+  return (
+    <div className="overflow-hidden rounded-md border border-zinc-200 bg-zinc-950">
+      <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-100 px-3 py-1 font-mono text-[10px] text-zinc-500">
+        <span>{lang || "code"}</span>
+        <button
+          type="button"
+          onClick={copyCode}
+          className="rounded border border-zinc-300 bg-white px-1.5 py-0.5 text-[10px] text-zinc-700 hover:bg-zinc-200"
+        >
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-zinc-800">
+        {code}
+      </pre>
+    </div>
+  );
+}
+
+// Lightweight inline formatting: **bold** and `inline code` (pure text nodes, zero HTML injection).
+function renderInlineTokens(text: string) {
+  const tokens = text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g);
+  return tokens.map((tok, idx) => {
+    if (tok.startsWith("`") && tok.endsWith("`") && tok.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="rounded border border-zinc-200 bg-zinc-100 px-1 py-0.5 font-mono text-[12px] text-teal-800"
+        >
+          {tok.slice(1, -1)}
+        </code>
+      );
+    }
+    if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-zinc-900">
+          {tok.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <span key={idx}>{tok}</span>;
+  });
+}
+
+// Lightweight fenced-code + inline-markdown renderer (zero heavy markdown deps; safe text only).
 function RichMessageText({ text }: { text: string }) {
   const parts = text.split(/(```[\s\S]*?```)/g);
   return (
@@ -51,25 +114,12 @@ function RichMessageText({ text }: { text: string }) {
           const nl = inner.indexOf("\n");
           const lang = nl > 0 ? inner.slice(0, nl).trim() : "";
           const code = nl >= 0 ? inner.slice(nl + 1) : inner;
-          return (
-            <div
-              key={i}
-              className="overflow-hidden rounded-md border border-zinc-800 bg-zinc-950"
-            >
-              {lang && (
-                <div className="border-b border-zinc-800 bg-zinc-900 px-3 py-1 font-mono text-[10px] text-zinc-400">
-                  {lang}
-                </div>
-              )}
-              <pre className="overflow-x-auto p-3 font-mono text-xs text-zinc-100">
-                {code}
-              </pre>
-            </div>
-          );
+          return <FencedCodeBlock key={i} lang={lang} code={code} />;
         }
+        if (!part) return null;
         return (
           <p key={i} className="whitespace-pre-wrap break-words">
-            {part}
+            {renderInlineTokens(part)}
           </p>
         );
       })}
@@ -97,17 +147,33 @@ export default function WorkbenchPage() {
   const [sseConnected, setSseConnected] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [expandedThink, setExpandedThink] = useState<Record<number, boolean>>({});
+  const [stickToBottom, setStickToBottom] = useState(true);
+  const streamContainerRef = useRef<HTMLDivElement | null>(null);
   const streamEndRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const {
+    pending: allPendingApprovals,
+    timeoutSeconds: approvalTimeoutSeconds,
+    stale: approvalsStale,
+    lastSuccess: approvalsLastSuccess,
+    busyId: approvalBusyId,
+    decideError: approvalDecideError,
+    decide: decideApproval,
+    setOpen: setGlobalApprovalsOpen,
+  } = useApprovals();
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const t = params.get("tab");
     const m = params.get("model");
     const sid = params.get("session");
+    const act = params.get("action");
     queueMicrotask(() => {
       if (t === "evals") setPageTab("evals");
       if (m) {
         setPrefillModel(m);
+        setShowNewModal(true);
+      } else if (act === "new") {
         setShowNewModal(true);
       }
       if (sid) setSelectedId(sid);
@@ -231,24 +297,53 @@ export default function WorkbenchPage() {
   }, [activeId, refreshSession, refreshSessions, refreshSwarm]);
 
   useEffect(() => {
-    streamEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [session?.turns?.length, liveText]);
+    if (stickToBottom) {
+      streamEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [session?.turns?.length, liveText, stickToBottom]);
 
-  async function sendMessage(e: React.FormEvent) {
-    e.preventDefault();
-    if (!activeId || !composer.trim()) return;
+  function onStreamScroll() {
+    const el = streamContainerRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setStickToBottom(distance < 80);
+  }
+
+  function resizeComposer(el: HTMLTextAreaElement | null) {
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }
+
+  async function submitComposer() {
+    if (!activeId || !composer.trim() || sending) return;
     setSending(true);
     setActionErr("");
     setActionMsg("");
     try {
       await api.sendHarnessMessage(activeId, composer.trim());
       setComposer("");
+      if (composerRef.current) composerRef.current.style.height = "auto";
+      setStickToBottom(true);
       refreshSession();
       refreshSessions();
     } catch (ex) {
       setActionErr(ex instanceof ApiError ? ex.message : String(ex));
     } finally {
       setSending(false);
+    }
+  }
+
+  async function sendMessage(e: React.FormEvent) {
+    e.preventDefault();
+    await submitComposer();
+  }
+
+  function onComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void submitComposer();
     }
   }
 
@@ -580,7 +675,11 @@ export default function WorkbenchPage() {
                     </div>
                   </div>
 
-                  <div className="flex-1 space-y-3 overflow-y-auto p-4">
+                  <div
+                    ref={streamContainerRef}
+                    onScroll={onStreamScroll}
+                    className="relative flex-1 space-y-3 overflow-y-auto p-4"
+                  >
                     {(session.turns ?? []).map((t: HarnessTurn, idx: number) => {
                       if (t.role === "user") {
                         return (
@@ -658,7 +757,7 @@ export default function WorkbenchPage() {
                             {isOpen && (
                               <div className="space-y-2 border-t border-zinc-200 p-3">
                                 {diff && (
-                                  <div className="max-h-64 overflow-auto rounded bg-zinc-950 py-1 font-mono text-[11px]">
+                                  <div className="max-h-64 overflow-auto rounded border border-zinc-200 bg-zinc-950 py-1 font-mono text-[11px]">
                                     {renderDiffLines(diff)}
                                   </div>
                                 )}
@@ -758,18 +857,18 @@ export default function WorkbenchPage() {
 
                     {/* Live SSE streaming buffer */}
                     {(liveThinking || liveText || liveToolOutput) && (
-                      <div className="space-y-2 rounded-lg border border-teal-300 bg-teal-50/40 p-3.5">
-                        <p className="font-mono text-[10px] font-semibold uppercase text-teal-700">
+                      <div className="space-y-2 rounded-lg border border-teal-300 bg-teal-50/70 p-3.5">
+                        <p className="font-mono text-[10px] font-semibold uppercase text-teal-800">
                           Streaming live...
                         </p>
                         {liveThinking && (
-                          <pre className="whitespace-pre-wrap rounded bg-zinc-100 p-2 font-mono text-[11px] text-zinc-500">
+                          <pre className="whitespace-pre-wrap rounded border border-zinc-200 bg-zinc-100 p-2 font-mono text-[11px] text-zinc-600">
                             {liveThinking}
                           </pre>
                         )}
                         {liveText && <RichMessageText text={liveText} />}
                         {liveToolOutput && (
-                          <pre className="max-h-36 overflow-auto rounded bg-zinc-900 p-2 font-mono text-[11px] text-zinc-200">
+                          <pre className="max-h-36 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-2 font-mono text-[11px] text-zinc-800">
                             {liveToolOutput}
                           </pre>
                         )}
@@ -778,27 +877,150 @@ export default function WorkbenchPage() {
                     <div ref={streamEndRef} />
                   </div>
 
+                  {!stickToBottom && (
+                    <div className="flex justify-center border-t border-zinc-100 bg-zinc-50/80 py-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStickToBottom(true);
+                          streamEndRef.current?.scrollIntoView({
+                            behavior: "smooth",
+                          });
+                        }}
+                        className="rounded-full border border-zinc-300 bg-white px-2.5 py-0.5 font-mono text-[10px] text-zinc-700 hover:bg-zinc-100"
+                      >
+                        Jump to latest ↓
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Inline approval prompt for THIS active session (shared with GlobalApprovalBanner, zero extra polls) */}
+                  {(() => {
+                    const sessionRunId = `harness:${session.id}`;
+                    const mine = allPendingApprovals.filter(
+                      (a: Approval) => a.run_id === sessionRunId,
+                    );
+                    const others = allPendingApprovals.length - mine.length;
+                    if (mine.length === 0 && others === 0) return null;
+                    return (
+                      <div className="space-y-2 border-t border-amber-300 bg-amber-50/80 px-3.5 py-2.5 text-xs">
+                        {approvalDecideError && (
+                          <p className="rounded border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] text-red-800">
+                            {approvalDecideError}
+                          </p>
+                        )}
+                        {mine.map((card: Approval) => {
+                          const args = card.args || {};
+                          const cmd =
+                            typeof args.command === "string"
+                              ? args.command
+                              : null;
+                          const path =
+                            typeof args.path === "string" ? args.path : null;
+                          const busy = approvalBusyId === card.id;
+                          return (
+                            <div
+                              key={card.id}
+                              className="flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="rounded bg-amber-200 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900">
+                                    Approval needed: {card.action}
+                                  </span>
+                                  <ApprovalCountdown
+                                    createdAt={card.created_at}
+                                    timeout={approvalTimeoutSeconds}
+                                    nowMs={
+                                      approvalsLastSuccess
+                                        ? approvalsLastSuccess.getTime()
+                                        : null
+                                    }
+                                  />
+                                </div>
+                                {cmd && (
+                                  <pre className="overflow-x-auto rounded border border-zinc-200 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-800">
+                                    $ {cmd}
+                                  </pre>
+                                )}
+                                {path && (
+                                  <p className="truncate font-mono text-[11px] text-zinc-700">
+                                    path: {path}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={busy || approvalsStale}
+                                  onClick={() => decideApproval(card.id, true)}
+                                  className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                                >
+                                  {busy ? "..." : "Approve"}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy || approvalsStale}
+                                  onClick={() => decideApproval(card.id, false)}
+                                  className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                                >
+                                  Deny
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {mine.length === 0 && others > 0 && (
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-amber-900">
+                            <span>
+                              {others} pending approval{others === 1 ? "" : "s"}{" "}
+                              in another run or session.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setGlobalApprovalsOpen(true)}
+                              className="rounded border border-amber-300 bg-amber-100 px-2 py-0.5 font-medium text-amber-900 hover:bg-amber-200"
+                            >
+                              Review queue
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   <form
                     onSubmit={sendMessage}
-                    className="flex items-center gap-2 border-t border-zinc-200 bg-zinc-50 p-3"
+                    className="space-y-1.5 border-t border-zinc-200 bg-zinc-50 p-3"
                   >
-                    <input
-                      value={composer}
-                      onChange={(e) => setComposer(e.target.value)}
-                      placeholder={
-                        session.running
-                          ? "Steer the active agent (queued for next turn)..."
-                          : "Send a coding task or follow-up..."
-                      }
-                      className="flex-1 rounded border border-zinc-300 bg-white px-3 py-2 text-sm focus:border-zinc-900 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={sending || !composer.trim()}
-                      className="rounded bg-zinc-900 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
-                    >
-                      {sending ? "..." : session.running ? "Steer" : "Send"}
-                    </button>
+                    <div className="flex items-end gap-2">
+                      <textarea
+                        ref={composerRef}
+                        rows={1}
+                        value={composer}
+                        onChange={(e) => {
+                          setComposer(e.target.value);
+                          resizeComposer(e.target);
+                        }}
+                        onKeyDown={onComposerKeyDown}
+                        placeholder={
+                          session.running
+                            ? "Steer the active agent (queued for next turn)..."
+                            : "Send a coding task, paste a stack trace, or ask a follow-up..."
+                        }
+                        className="max-h-40 min-h-[38px] flex-1 resize-none rounded border border-zinc-300 bg-white px-3 py-2 text-sm leading-snug text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={sending || !composer.trim()}
+                        className="h-[38px] shrink-0 rounded bg-zinc-900 px-4 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
+                      >
+                        {sending ? "..." : session.running ? "Steer" : "Send"}
+                      </button>
+                    </div>
+                    <p className="font-mono text-[10px] text-zinc-400">
+                      Enter to {session.running ? "steer" : "send"} · Shift+Enter for newline
+                    </p>
                   </form>
                 </>
               )}
@@ -1069,6 +1291,22 @@ function SwarmNodeCard({
   );
 }
 
+const LAST_SESSION_KEY = "manifold-workbench-last-session";
+
+function readLastSessionPref(): {
+  model?: string;
+  workspaceKind?: "none" | "local" | "remote_gpu";
+  workspaceRoot?: string;
+} {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(LAST_SESSION_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
 function NewSessionModal({
   brains,
   instances,
@@ -1082,14 +1320,15 @@ function NewSessionModal({
   onClose: () => void;
   onCreated: (session: HarnessSessionView) => void;
 }) {
-  const defaultModel =
-    initialModel || brains[0]?.ref || brains[0]?.model || "scripted";
+  const saved = readLastSessionPref();
+  const firstBrain = brains[0]?.kind === "local" ? brains[0]?.ref : brains[0]?.model;
+  const defaultModel = initialModel || firstBrain || saved.model || "";
   const [title, setTitle] = useState("");
   const [model, setModel] = useState(defaultModel);
   const [workspaceKind, setWorkspaceKind] = useState<
     "none" | "local" | "remote_gpu"
-  >("none");
-  const [workspaceRoot, setWorkspaceRoot] = useState("");
+  >(saved.workspaceKind || "none");
+  const [workspaceRoot, setWorkspaceRoot] = useState(saved.workspaceRoot || "");
   const [instanceId, setInstanceId] = useState(instances[0]?.id ?? "");
   const [message, setMessage] = useState("");
   const [spendCap, setSpendCap] = useState("");
@@ -1119,6 +1358,18 @@ function NewSessionModal({
           ? { deep_model: deepModel.trim() }
           : undefined,
       });
+      try {
+        window.localStorage.setItem(
+          LAST_SESSION_KEY,
+          JSON.stringify({
+            model: model.trim(),
+            workspaceKind,
+            workspaceRoot: workspaceRoot.trim(),
+          }),
+        );
+      } catch {
+        /* ignore storage failures */
+      }
       onCreated(created);
     } catch (ex) {
       setErr(ex instanceof ApiError ? ex.message : String(ex));
@@ -1129,7 +1380,7 @@ function NewSessionModal({
 
   return (
     <ModalPortal onClose={onClose} labelledBy="new-session-title">
-      <div className="fixed inset-0 bg-zinc-950/40" onClick={onClose} />
+      <div className="fixed inset-0 bg-zinc-950/60 backdrop-blur-[1px]" onClick={onClose} />
       <form
         onSubmit={submit}
         className="relative z-10 w-full max-w-xl space-y-3 rounded-xl border border-zinc-200 bg-white p-5 text-xs shadow-2xl"
@@ -1153,6 +1404,44 @@ function NewSessionModal({
           </p>
         )}
 
+        {brains.length > 0 ? (
+          <div className="space-y-1">
+            <span className="font-medium text-zinc-500">Quick-pick live model</span>
+            <div className="flex flex-wrap gap-1.5">
+              {brains.slice(0, 6).map((b) => {
+                const value = b.kind === "local" ? b.ref : b.model;
+                const active = model === value;
+                return (
+                  <button
+                    key={b.ref}
+                    type="button"
+                    onClick={() => setModel(value)}
+                    className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition-colors ${
+                      active
+                        ? "border-teal-300 bg-teal-100 text-teal-900"
+                        : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100"
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">
+            No live model is serving yet.{" "}
+            <Link href="/models?action=runner" onClick={onClose} className="font-medium underline">
+              Start a local MLX / llama.cpp runner ($0/hr)
+            </Link>{" "}
+            or{" "}
+            <Link href="/models?action=deploy" onClick={onClose} className="font-medium underline">
+              Deploy a GPU model
+            </Link>
+            , or type a gateway alias below.
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-3">
           <label className="space-y-1">
             <span className="font-medium text-zinc-700">
@@ -1163,7 +1452,8 @@ function NewSessionModal({
               list="workbench-brains"
               value={model}
               onChange={(e) => setModel(e.target.value)}
-              className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+              placeholder="e.g. coder, local:llamacpp/..., or HF model id"
+              className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
             />
             <datalist id="workbench-brains">
               {brains.map((b) => (

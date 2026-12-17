@@ -5,7 +5,11 @@ import { Nav } from "@/components/Nav";
 import { BurnChip } from "@/components/BurnChip";
 import { McpChip } from "@/components/McpChip";
 import { NotificationBell } from "@/components/NotificationBell";
-import { GlobalApprovalBanner } from "@/components/GlobalApprovalBanner";
+import {
+  ApprovalsProvider,
+  GlobalApprovalBanner,
+} from "@/components/GlobalApprovalBanner";
+import { CommandPaletteButton } from "@/components/CommandPalette";
 import { DemoCursor } from "@/components/DemoCursor";
 import { TokenGate } from "@/components/TokenGate";
 import {
@@ -44,24 +48,27 @@ export default function RootLayout({
         {/* The dock provider wraps everything so any page (instance cards
             included) can dock a shell, and sessions survive navigation. */}
         <TerminalDockProvider>
-          <header className="sticky top-0 z-40 border-b border-zinc-200 bg-zinc-50/80 backdrop-blur">
-            <div className="mx-auto flex max-w-6xl items-center gap-8 px-6 py-3">
-              <span className="flex items-baseline gap-0.5 font-mono text-sm font-semibold tracking-tight">
-                manifold
-                <span className="cursor-blink text-teal-400">▌</span>
-              </span>
-              <Nav />
-              <div className="ml-auto flex items-center gap-2">
-                <GlobalApprovalBanner />
-                <McpChip />
-                <BurnChip />
-                <DemoCursor />
-                <TerminalDockToggle />
-                <NotificationBell />
+          <ApprovalsProvider>
+            <header className="sticky top-0 z-40 border-b border-zinc-200 bg-zinc-50/85 backdrop-blur">
+              <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-5 gap-y-2 px-5 py-2.5">
+                <span className="flex shrink-0 items-baseline gap-0.5 font-mono text-sm font-semibold tracking-tight">
+                  manifold
+                  <span className="cursor-blink text-teal-400">▌</span>
+                </span>
+                <Nav />
+                <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                  <CommandPaletteButton />
+                  <GlobalApprovalBanner />
+                  <McpChip />
+                  <BurnChip />
+                  <DemoCursor />
+                  <TerminalDockToggle />
+                  <NotificationBell />
+                </div>
               </div>
-            </div>
-          </header>
-          <main className="mx-auto max-w-6xl px-6 py-8">{children}</main>
+            </header>
+            <main className="mx-auto max-w-7xl px-5 py-7">{children}</main>
+          </ApprovalsProvider>
         </TerminalDockProvider>
       </body>
     </html>

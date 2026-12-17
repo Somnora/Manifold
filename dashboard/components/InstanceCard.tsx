@@ -911,7 +911,7 @@ function DetachedCommandTail({
         )}
       </div>
       {data.log_tail != null ? (
-        <pre className="max-h-60 overflow-auto rounded bg-zinc-950 p-2.5 font-mono text-[11px] leading-relaxed text-zinc-100 whitespace-pre-wrap break-words">
+        <pre className="max-h-60 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-2.5 font-mono text-[11px] leading-relaxed text-zinc-800 whitespace-pre-wrap break-words">
           {data.log_tail || "(log is empty)"}
         </pre>
       ) : (

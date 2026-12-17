@@ -1,16 +1,46 @@
 "use client";
 
-import { useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useState,
+  type ReactNode,
+} from "react";
 import { api, ApiError, type Approval } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 
-// Global Pending-Approvals chip + portal-mounted drawer (Phase 124).
-// Mounted in app/layout.tsx so GPU launches, shell commands, file writes,
-// MCP writes, and hybrid escalations are visible and decidable from ANY page
-// instead of silently auto-denying when the user is away from /autopilot.
-export function GlobalApprovalBanner() {
+type ApprovalsState = {
+  pending: Approval[];
+  timeoutSeconds: number;
+  loaded: boolean;
+  error: string;
+  stale: boolean;
+  lastSuccess: Date | null;
+  busyId: string | null;
+  decideError: string;
+  open: boolean;
+  setOpen: (v: boolean) => void;
+  refresh: () => void;
+  decide: (id: string, approve: boolean) => Promise<void>;
+};
+
+const ApprovalsContext = createContext<ApprovalsState | null>(null);
+
+export function useApprovals(): ApprovalsState {
+  const ctx = useContext(ApprovalsContext);
+  if (!ctx) {
+    throw new Error("useApprovals must be used inside ApprovalsProvider");
+  }
+  return ctx;
+}
+
+// Single shared polling source for pending approvals (mounted once in
+// app/layout.tsx) so BOTH the header chip and Workbench inline session
+// approvals stay live without adding an extra polling connection.
+export function ApprovalsProvider({ children }: { children: ReactNode }) {
   const { data, error, stale, lastSuccess, refresh } = usePolling(
     () => api.pendingApprovals(),
     2500,
@@ -18,33 +48,79 @@ export function GlobalApprovalBanner() {
   const [open, setOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [decideError, setDecideError] = useState("");
-  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const pending = data?.approvals ?? [];
   const timeoutSeconds = data?.timeout_seconds ?? 600;
   const loaded = data !== null;
-  const hasPending = loaded && pending.length > 0;
 
-  async function decide(id: string, approve: boolean) {
-    setDecideError("");
-    setBusyId(id);
-    try {
-      await api.decideGlobalApproval(id, approve);
-    } catch (e) {
-      if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
-        /* already decided or expired; refresh below clears it */
-      } else {
-        setDecideError(
-          `${approve ? "Approve" : "Deny"} did not reach the backend (${
-            e instanceof Error ? e.message : String(e)
-          }). The action is STILL PENDING — retry before auto-deny.`,
-        );
+  const decide = useCallback(
+    async (id: string, approve: boolean) => {
+      setDecideError("");
+      setBusyId(id);
+      try {
+        await api.decideGlobalApproval(id, approve);
+      } catch (e) {
+        if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+          /* already decided or expired; refresh below clears it */
+        } else {
+          setDecideError(
+            `${approve ? "Approve" : "Deny"} did not reach the backend (${
+              e instanceof Error ? e.message : String(e)
+            }). The action is STILL PENDING — retry before auto-deny.`,
+          );
+        }
+      } finally {
+        setBusyId(null);
+        refresh();
       }
-    } finally {
-      setBusyId(null);
-      refresh();
-    }
-  }
+    },
+    [refresh],
+  );
+
+  return (
+    <ApprovalsContext.Provider
+      value={{
+        pending,
+        timeoutSeconds,
+        loaded,
+        error,
+        stale,
+        lastSuccess,
+        busyId,
+        decideError,
+        open,
+        setOpen,
+        refresh,
+        decide,
+      }}
+    >
+      {children}
+    </ApprovalsContext.Provider>
+  );
+}
+
+// Global Pending-Approvals chip + portal-mounted drawer (Phase 124).
+// Mounted in app/layout.tsx so GPU launches, shell commands, file writes,
+// MCP writes, and hybrid escalations are visible and decidable from ANY page
+// instead of silently auto-denying when the user is away from /autopilot.
+export function GlobalApprovalBanner() {
+  const {
+    pending,
+    timeoutSeconds,
+    loaded,
+    error,
+    stale,
+    lastSuccess,
+    busyId,
+    decideError,
+    open,
+    setOpen,
+    refresh,
+    decide,
+  } = useApprovals();
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const hasPending = loaded && pending.length > 0;
 
   return (
     <>
@@ -52,17 +128,21 @@ export function GlobalApprovalBanner() {
         type="button"
         onClick={() => setOpen(true)}
         data-testid="global-approvals-chip"
-        title="Pending approvals across Agent Workbench and Autopilot"
-        className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+        title={
           hasPending
-            ? "border-amber-400 bg-amber-100 text-amber-900 hover:bg-amber-200"
+            ? `${pending.length} pending approval${pending.length === 1 ? "" : "s"} waiting for your decision`
+            : "Pending approvals across Agent Workbench and Autopilot"
+        }
+        className={`flex h-8 items-center gap-1.5 rounded border px-2.5 text-xs font-medium transition-colors ${
+          hasPending
+            ? "border-amber-300 bg-amber-100 text-amber-900 hover:bg-amber-200"
             : error && !loaded
               ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
-              : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+              : "border-zinc-200 bg-white text-zinc-500 hover:border-zinc-300 hover:text-zinc-800"
         }`}
       >
         <span
-          className={`h-2 w-2 rounded-full ${
+          className={`h-1.5 w-1.5 rounded-full ${
             hasPending
               ? "animate-pulse bg-amber-500"
               : error && !loaded
@@ -70,7 +150,7 @@ export function GlobalApprovalBanner() {
                 : "bg-emerald-500"
           }`}
         />
-        <span>Approvals</span>
+        <span className={hasPending ? "" : "hidden xl:inline"}>Approvals</span>
         <span className="font-mono text-[11px]">
           {loaded ? pending.length : "—"}
         </span>
@@ -82,7 +162,7 @@ export function GlobalApprovalBanner() {
           labelledBy="global-approvals-title"
         >
           <div
-            className="fixed inset-0 bg-zinc-950/40 backdrop-blur-[1px]"
+            className="fixed inset-0 bg-zinc-950/60 backdrop-blur-[1px]"
             onClick={() => setOpen(false)}
           />
           <div className="relative z-10 flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl">
@@ -155,12 +235,12 @@ export function GlobalApprovalBanner() {
                 return (
                   <div
                     key={card.id}
-                    className="rounded-lg border border-amber-300 bg-amber-50/50 p-4"
+                    className="rounded-lg border border-amber-300 bg-amber-50/70 p-4"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded bg-amber-200 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-950">
+                          <span className="rounded bg-amber-200 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-900">
                             {card.action}
                           </span>
                           <span className="rounded bg-zinc-200 px-1.5 py-0.5 font-mono text-[10px] text-zinc-700">
@@ -171,7 +251,7 @@ export function GlobalApprovalBanner() {
                           </span>
                         </div>
                         {cmd && (
-                          <pre className="mt-1.5 overflow-x-auto rounded bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100">
+                          <pre className="mt-1.5 overflow-x-auto rounded border border-zinc-200 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-800">
                             $ {cmd}
                           </pre>
                         )}
@@ -198,7 +278,7 @@ export function GlobalApprovalBanner() {
                           onClick={() =>
                             setExpandedId(expanded ? null : card.id)
                           }
-                          className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-50"
+                          className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-100"
                         >
                           {expanded ? "Hide preview" : "Preview"}
                         </button>
@@ -224,11 +304,11 @@ export function GlobalApprovalBanner() {
                     {expanded && (
                       <div className="mt-3 space-y-2 border-t border-amber-200 pt-2.5">
                         {diff && (
-                          <pre className="max-h-48 overflow-auto rounded bg-zinc-900 p-2.5 font-mono text-[11px] text-zinc-100">
+                          <pre className="max-h-48 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-2.5 font-mono text-[11px] text-zinc-800">
                             {diff}
                           </pre>
                         )}
-                        <pre className="max-h-48 overflow-auto rounded border border-zinc-200 bg-white p-2.5 font-mono text-[11px] text-zinc-700">
+                        <pre className="max-h-48 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-2.5 font-mono text-[11px] text-zinc-700">
                           {JSON.stringify(args, null, 2)}
                         </pre>
                       </div>
@@ -244,7 +324,7 @@ export function GlobalApprovalBanner() {
   );
 }
 
-function ApprovalCountdown({
+export function ApprovalCountdown({
   createdAt,
   timeout,
   nowMs,
@@ -265,7 +345,7 @@ function ApprovalCountdown({
   return (
     <p
       className={`font-mono text-[11px] ${
-        urgent ? "font-semibold text-red-600" : "text-zinc-500"
+        urgent ? "font-semibold text-red-700" : "text-zinc-500"
       }`}
     >
       auto-denies in {minutes}m {String(seconds).padStart(2, "0")}s

@@ -36,13 +36,24 @@ const CLIENT_TABS: { id: ExternalClientName; label: string }[] = [
 
 export default function ModelsHubPage() {
   const [tab, setTab] = useState<HubTab>("models");
+  const [showDeploy, setShowDeploy] = useState(false);
+  const [connectModel, setConnectModel] = useState<string | null>(null);
+  const [loraInstanceId, setLoraInstanceId] = useState<string | null>(null);
+  const [showRunnerModal, setShowRunnerModal] = useState(false);
   const { openModelShell } = useTerminalDock();
 
   useEffect(() => {
-    const q = new URLSearchParams(window.location.search).get("tab");
-    if (q === "evals" || q === "local" || q === "models") {
-      queueMicrotask(() => setTab(q));
-    }
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get("tab");
+    const action = params.get("action");
+    queueMicrotask(() => {
+      if (q === "evals" || q === "local" || q === "models") {
+        setTab(q);
+      }
+      if (action === "deploy") setShowDeploy(true);
+      else if (action === "connect") setConnectModel("");
+      else if (action === "runner") setShowRunnerModal(true);
+    });
   }, []);
 
   const {
@@ -67,10 +78,6 @@ export default function ModelsHubPage() {
   );
   const { data: presets } = usePolling(() => api.modelPresets(), 60_000);
 
-  const [showDeploy, setShowDeploy] = useState(false);
-  const [connectModel, setConnectModel] = useState<string | null>(null);
-  const [loraInstanceId, setLoraInstanceId] = useState<string | null>(null);
-  const [showRunnerModal, setShowRunnerModal] = useState(false);
   const [hfRepo, setHfRepo] = useState("");
   const [hfFile, setHfFile] = useState("");
   const [hfBusy, setHfBusy] = useState(false);
@@ -1155,7 +1162,7 @@ function ConnectAgentModal({
                   {copied ? "Copied!" : "Copy"}
                 </button>
               </div>
-              <pre className="overflow-x-auto rounded bg-zinc-900 p-3 font-mono text-[11px] text-zinc-100">
+              <pre className="overflow-x-auto rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-800">
                 {commandText}
               </pre>
             </div>
@@ -1184,6 +1191,38 @@ function ConnectAgentModal({
     </ModalPortal>
   );
 }
+
+const LOCAL_RUNNER_PRESETS: {
+  label: string;
+  engine: "mlx" | "llamacpp";
+  model: string;
+  ctx: number;
+}[] = [
+  {
+    label: "Qwen2.5-Coder 3B GGUF (~2 GB)",
+    engine: "llamacpp",
+    model: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M",
+    ctx: 32768,
+  },
+  {
+    label: "Qwen2.5-Coder 7B GGUF (~4.7 GB)",
+    engine: "llamacpp",
+    model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M",
+    ctx: 32768,
+  },
+  {
+    label: "Qwen3 8B MLX 4-bit",
+    engine: "mlx",
+    model: "mlx-community/Qwen3-8B-4bit",
+    ctx: 32768,
+  },
+  {
+    label: "Qwen2.5-Coder 7B MLX 4-bit",
+    engine: "mlx",
+    model: "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit",
+    ctx: 32768,
+  },
+];
 
 function StartLocalRunnerModal({
   onClose,
@@ -1219,19 +1258,54 @@ function StartLocalRunnerModal({
 
   return (
     <ModalPortal onClose={onClose} labelledBy="start-runner-title">
-      <div className="fixed inset-0 bg-zinc-950/40" onClick={onClose} />
+      <div className="fixed inset-0 bg-zinc-950/60 backdrop-blur-[1px]" onClick={onClose} />
       <form
         onSubmit={submit}
-        className="relative z-10 w-full max-w-md space-y-3 rounded-xl border border-zinc-200 bg-white p-5 text-xs shadow-2xl"
+        className="relative z-10 w-full max-w-lg space-y-3 rounded-xl border border-zinc-200 bg-white p-5 text-xs shadow-2xl"
       >
-        <h3 id="start-runner-title" className="text-sm font-semibold">
-          Start Managed Local Runner (127.0.0.1)
-        </h3>
+        <div className="flex items-center justify-between">
+          <h3 id="start-runner-title" className="text-sm font-semibold">
+            Start Managed Local Runner (127.0.0.1)
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-zinc-500 hover:text-zinc-900"
+          >
+            Close
+          </button>
+        </div>
         {err && (
           <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-red-800">
             {err}
           </p>
         )}
+        <div className="space-y-1">
+          <span className="font-medium text-zinc-500">Quick-start presets ($0/hr local)</span>
+          <div className="flex flex-wrap gap-1.5">
+            {LOCAL_RUNNER_PRESETS.map((p) => {
+              const active = engine === p.engine && model === p.model;
+              return (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => {
+                    setEngine(p.engine);
+                    setModel(p.model);
+                    setCtxSize(p.ctx);
+                  }}
+                  className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition-colors ${
+                    active
+                      ? "border-teal-300 bg-teal-100 text-teal-900"
+                      : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <label className="block space-y-1">
           <span className="font-medium text-zinc-700">Engine</span>
           <select

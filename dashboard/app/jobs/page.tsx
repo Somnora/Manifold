@@ -820,7 +820,7 @@ function CapsulePanel({
 
         <details className="mt-4 rounded border border-zinc-200 p-3 text-xs">
           <summary className="cursor-pointer font-medium text-zinc-700">Frozen rendered template</summary>
-          <pre className="mt-3 overflow-x-auto whitespace-pre-wrap rounded bg-zinc-950 p-3 text-zinc-100">
+          <pre className="mt-3 overflow-x-auto whitespace-pre-wrap rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-zinc-800">
             {capsule.snapshot.template.rendered_yaml}
           </pre>
         </details>
@@ -829,7 +829,7 @@ function CapsulePanel({
             <summary className="cursor-pointer font-medium text-zinc-700">
               Immutable logs ({result.logs.length})
             </summary>
-            <pre className="mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap rounded bg-zinc-950 p-3 text-zinc-100">
+            <pre className="mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-zinc-800">
               {result.logs.map((l) => l.line).join("\n")}
             </pre>
           </details>

@@ -80,6 +80,15 @@
   --color-indigo-300: #413c82;
   --color-indigo-800: #a5b4fc;
   --color-indigo-900: #c7d2fe;
+
+  /* teal (brand accent glass tints) */
+  --color-teal-50: #0a2220;
+  --color-teal-100: #113532;
+  --color-teal-200: #1a4f4a;
+  --color-teal-300: #256e67;
+  --color-teal-700: #2dd4bf;
+  --color-teal-800: #5eead4;
+  --color-teal-900: #99f6e4;
 }
 
 :root {
