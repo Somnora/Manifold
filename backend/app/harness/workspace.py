@@ -2196,13 +2196,16 @@ class DockerExecutor(Executor):
             argv += ["-e", f"{key}={value}"]
         # `sh -c` records the image's PATH (its ENV PATH) before the login
         # bash runs the image's profile, which may replace it (review round
-        # 21); without_injection puts it back. `sh`, not bash: a
-        # non-interactive bash would source the image's BASH_ENV here and
-        # then again in the login bash. `exec` keeps one process under
-        # timeout.
+        # 21); without_injection puts it back. Sanitize PATH before `exec`
+        # too so the image's /etc/profile (which runs before without_injection
+        # on Linux) can never execute a planted binary in cwd. `sh`, not bash:
+        # a non-interactive bash would source the image's BASH_ENV here and
+        # then again in the login bash. `exec` keeps one process under timeout.
         argv += [self.image, "timeout", "-k", str(SANDBOX_KILL_AFTER_SECONDS),
                  _fmt_seconds(timeout),
-                 "sh", "-c", f'export {IMAGE_PATH_VAR}="$PATH"; exec "$@"', "manifold-hx",
+                 "sh", "-c",
+                 f'export {IMAGE_PATH_VAR}="$PATH"; {SANITIZE_REMOTE_PATH}; exec "$@"',
+                 "manifold-hx",
                  "bash", "-lc", without_injection(script, cwd=cwd, image_path=True)]
         return argv
 

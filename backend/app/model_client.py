@@ -74,8 +74,10 @@ def upstream_error_message(body: str | None) -> str | None:
     text it is."""
     if not body or not body.strip():
         return None
+    from app.safe_json import safe_json_loads
+
     try:
-        data = json.loads(body)
+        data = safe_json_loads(body)
     except (ValueError, RecursionError):
         # RecursionError: a body nested too deep for json (Phase 119
         # review round 4); read like any other body that is not JSON.
@@ -249,8 +251,10 @@ class ModelClient(abc.ABC):
 
 
 def _json_or_none(resp):
+    from app.safe_json import safe_json_loads
+
     try:
-        return resp.json()
+        return safe_json_loads(resp.text)
     except (ValueError, RecursionError):
         # RecursionError: nested too deep to parse; the same "not JSON"
         # answer, never an internal error (Phase 119 review round 4).

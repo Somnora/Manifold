@@ -77,7 +77,11 @@ class UdsServer:
         await asyncio.gather(*self._handlers, return_exceptions=True)
         # Let asyncio finalize the client's closed stream generators.
         await asyncio.sleep(0.05)
-        os.unlink(self.path)
+        # Python 3.14+ unlinks the Unix socket automatically on Server.close().
+        try:
+            os.unlink(self.path)
+        except FileNotFoundError:
+            pass
         os.rmdir(self._dir)
 
     def transport(self) -> httpx.AsyncHTTPTransport:

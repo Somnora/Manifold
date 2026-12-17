@@ -636,8 +636,9 @@ def error_in_event(event: str) -> ModelClientError | None:
     data = sse_data(event)
     if not data:
         return None
+    from app.safe_json import safe_json_loads
     try:
-        chunk = json.loads(data)
+        chunk = safe_json_loads(data)
     except (ValueError, RecursionError):
         return None
     if not isinstance(chunk, dict) or not chunk.get("error") \
@@ -660,8 +661,8 @@ def _route_missing(exc: ModelClientError) -> bool:
     if exc.status not in (404, 405):
         return False
     try:
-        import json
-        body = json.loads(exc.body or "")
+        from app.safe_json import safe_json_loads
+        body = safe_json_loads(exc.body or "")
     except ValueError:
         return True
     except RecursionError:

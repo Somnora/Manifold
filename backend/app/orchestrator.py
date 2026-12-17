@@ -3162,14 +3162,36 @@ class Orchestrator:
             # cluster_mesh never quotes a key in an error.
             return {-1: [f"the WireGuard configs could not be rendered: "
                          f"{exc}"]}
-        results = await asyncio.gather(*(
-            mesh_stage.configure_wireguard_node(
-                m["conn"],
-                staged=mesh_stage.staged_path(cluster_id, m["rank"]),
-                config=configs[m["rank"]],
-                member_ips=list(mesh_ips.values()),
-                pending=self._staged_set(m["instance_id"]))
-            for m in members))
+        node_tasks = [
+            asyncio.create_task(
+                mesh_stage.configure_wireguard_node(
+                    m["conn"],
+                    staged=mesh_stage.staged_path(cluster_id, m["rank"]),
+                    config=configs[m["rank"]],
+                    member_ips=list(mesh_ips.values()),
+                    pending=self._staged_set(m["instance_id"]),
+                )
+            )
+            for m in members
+        ]
+        try:
+            results = await asyncio.gather(*node_tasks)
+        except BaseException:
+            for t in node_tasks:
+                t.cancel()
+            # Keep waiting (shielded) until every node finishes its staged-key
+            # removal even if shutdown cancels this outer task repeatedly
+            # (Python 3.14's gather aborts out of the wait on repeat cancels).
+            pending_cleanup = [t for t in node_tasks if not t.done()]
+            while pending_cleanup:
+                try:
+                    await asyncio.shield(
+                        asyncio.gather(*pending_cleanup, return_exceptions=True)
+                    )
+                except asyncio.CancelledError:
+                    pass
+                pending_cleanup = [t for t in node_tasks if not t.done()]
+            raise
         del configs
         for m, why in zip(members, results):
             if why:

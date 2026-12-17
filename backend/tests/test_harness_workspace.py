@@ -227,7 +227,10 @@ async def test_grep(layout, adapter_for):
     (root / "sub" / "code.py").write_text("def alpha():\n    return 'needle'\n# needle again\n")
     adapter = adapter_for(root)
     matches, truncated, engine = await adapter.grep("needle")
-    assert engine in ("rg", "grep")
+    if isinstance(adapter, LocalWorkspaceAdapter) and not adapter._rg_bin:
+        assert engine == "python"
+    else:
+        assert engine in ("rg", "grep")
     assert sorted(matches) == [("sub/code.py", 2, "    return 'needle'"),
                                ("sub/code.py", 3, "# needle again")]
     assert truncated is False
@@ -494,7 +497,8 @@ def test_docker_argv_isolates_the_container(tmp_path):
     # bash runs the profile, and line 2 puts it back in front first; the
     # unset also covers GIT_CONFIG_PARAMETERS.
     assert argv[image + 1:] == ["timeout", "-k", "5", "30",
-                                 "sh", "-c", 'export _hx_image_path="$PATH"; exec "$@"',
+                                 "sh", "-c",
+                                 f'export _hx_image_path="$PATH"; {ws.SANITIZE_REMOTE_PATH}; exec "$@"',
                                  "manifold-hx", "bash", "-lc",
                                  ws.RESET_SHELL_OPTIONS + "; "
                                  "unset RIPGREP_CONFIG_PATH GREP_OPTIONS BASH_ENV ENV "

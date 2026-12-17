@@ -56,6 +56,63 @@ class SafeJSONResponse(JSONResponse):
                               allow_nan=False, separators=(",", ":")).encode("ascii")
 
 
+# Maximum container nesting depth accepted before handing untrusted JSON text
+# to json.loads(). Python <=3.13 stops near 1,000 levels with RecursionError;
+# Python 3.14 uses an iterative _json stack, so without an explicit depth cap
+# deeply nested payloads would parse past every caller's RecursionError guard.
+JSON_MAX_READ_DEPTH = 1000
+
+
+def json_exceeds_depth(text: str, max_depth: int = JSON_MAX_READ_DEPTH) -> bool:
+    """True when `text` nests JSON containers (`[` / `{`) deeper than
+    `max_depth` outside string literals."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "[" or ch == "{":
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif ch == "]" or ch == "}":
+            if depth > 0:
+                depth -= 1
+    return False
+
+
+def safe_json_loads(text: str | bytes | bytearray, *,
+                    max_depth: int = JSON_MAX_READ_DEPTH, **kwargs):
+    """json.loads with a deterministic nesting ceiling across Python 3.11-3.14+.
+
+    Syntax errors occurring before depth crosses `max_depth` still raise
+    JSONDecodeError; container nesting past `max_depth` always raises
+    RecursionError so every caller's too-deep handling works identically on
+    Python 3.14 (whose _json parser no longer uses C stack recursion)."""
+    text_s = (text.decode("utf-8", "replace")
+              if isinstance(text, (bytes, bytearray)) else text)
+    try:
+        value = json.loads(text, **kwargs)
+    except json.JSONDecodeError as exc:
+        if exc.pos > max_depth and json_exceeds_depth(text_s[:exc.pos], max_depth):
+            raise RecursionError(
+                f"JSON nesting exceeds {max_depth} levels"
+            ) from exc
+        raise
+    if len(text_s) > max_depth * 2 and json_exceeds_depth(text_s, max_depth):
+        raise RecursionError(f"JSON nesting exceeds {max_depth} levels")
+    return value
+
+
 _UNWRITABLE = object()
 # json.dumps gives up (RecursionError) near 1,000 levels. Nothing this app
 # answers with is nested 100 deep; a deeper value is left out like any

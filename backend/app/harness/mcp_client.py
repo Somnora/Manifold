@@ -335,8 +335,10 @@ def load_mcp_config(source: str | os.PathLike, environ: Mapping[str, str]) -> Mc
             unreadable_number = True
             return None             # never used: the file is refused below
 
+    from app.safe_json import safe_json_loads
+
     try:
-        data = json.loads(text, object_pairs_hook=_object_pairs, parse_int=integer)
+        data = safe_json_loads(text, object_pairs_hook=_object_pairs, parse_int=integer)
     except json.JSONDecodeError as exc:
         # exc.msg/lineno/colno describe the position only; the document
         # itself (which may hold literal values) is not echoed.

@@ -660,8 +660,9 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
                         # is not a ValueError: without it here one such
                         # chunk ended the client's stream with
                         # internal_error (review round 4).
+                        from app.safe_json import safe_json_loads
                         try:
-                            chunk = json.loads(data)
+                            chunk = safe_json_loads(data)
                         except (ValueError, RecursionError):
                             chunk = None
                     if isinstance(chunk, dict):

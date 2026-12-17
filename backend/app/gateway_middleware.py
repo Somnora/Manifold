@@ -254,8 +254,10 @@ def _loads(text: str):
     -Infinity, and reads a number such as 1e999 as infinity; no JSON
     consumer downstream can read those back. Raises ValueError for anything
     that is not JSON, and for JSON holding such a number."""
+    from app.safe_json import safe_json_loads
+
     try:
-        return json.loads(text, parse_constant=_not_json, parse_float=_finite_float)
+        return safe_json_loads(text, parse_constant=_not_json, parse_float=_finite_float)
     except RecursionError as exc:
         raise ValueError("nested too deeply") from exc
 
@@ -734,8 +736,10 @@ class ChatStreamNormalizer:
         if data.strip() == "[DONE]":
             self.done = True
             return []
+        from app.safe_json import safe_json_loads
+
         try:
-            chunk = json.loads(data)
+            chunk = safe_json_loads(data)
         except (ValueError, RecursionError):
             # RecursionError: nested too deeply to parse; skipped like any
             # other chunk that is not JSON (review round 3, conf9).

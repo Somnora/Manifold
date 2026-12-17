@@ -183,11 +183,24 @@ def test_digits_too_large_for_an_int_are_never_read_only(word, op):
     assert at_least(result.level, "mutating"), result
 
 
+def _bash_major() -> int:
+    if not HAS_BASH:
+        return 0
+    out = subprocess.run([BASH, "-c", 'printf "%s" "${BASH_VERSINFO[0]}"'],
+                         capture_output=True, text=True, timeout=5).stdout.strip()
+    return int(out) if out.isdigit() else 0
+
+
 @pytest.mark.skipif(not HAS_BASH, reason="needs /bin/bash")
 def test_bash_32_drops_a_too_large_number_before_a_close(tmp_path):
-    # Not vacuous: the word vanishes and the command still runs.
+    # Not vacuous: on bash 3.2 (macOS) the word vanishes and the command still
+    # runs; bash 4+/5+ rejects the out-of-range fd (which is why the classifier
+    # treats it conservatively across both versions).
     proc = _bash("printf '[%s]' a 2147483648>&- b", tmp_path)
-    assert proc.stdout.decode() == "[a][b]"
+    if _bash_major() < 4:
+        assert proc.stdout.decode() == "[a][b]"
+    else:
+        assert proc.returncode != 0 or proc.stdout.decode() == "[a][2147483648][b]"
 
 
 @pytest.mark.parametrize("command", ["cat 2<notes.txt", "cat 0002<notes.txt",

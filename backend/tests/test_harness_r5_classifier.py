@@ -506,9 +506,20 @@ def test_an_even_number_of_final_backslashes_is_a_literal_one():
     assert result.path_operands == ["f" + BS]
 
 
+def _bash_major() -> int:
+    if not HAS_BASH:
+        return 0
+    out = subprocess.run([BASH, "-c", 'printf "%s" "${BASH_VERSINFO[0]}"'],
+                         capture_output=True, text=True, timeout=5).stdout.strip()
+    return int(out) if out.isdigit() else 0
+
+
 @pytest.mark.skipif(not HAS_BASH, reason="needs /bin/bash")
 def test_bash_really_drops_a_final_backslash(tmp_path):
-    assert _bash("printf '[%s]' a .." + BS, tmp_path).stdout == b"[a][..]"
+    # bash 3.2 (macOS) drops a trailing `\` attached to a word; bash 4+/5+
+    # (Linux) preserves it literally. Both drop a standalone trailing `\`.
+    expected_attached = b"[a][..]" if _bash_major() < 4 else b"[a][.." + BS.encode() + b"]"
+    assert _bash("printf '[%s]' a .." + BS, tmp_path).stdout == expected_attached
     assert _bash("printf '[%s]' a " + BS, tmp_path).stdout == b"[a]"
     assert _bash("printf '[%s]' a .." + BS * 2, tmp_path).stdout == b"[a][.." + BS.encode() + b"]"
 

@@ -320,10 +320,16 @@ async def test_operand_check_refuses_the_lexical_escape(host):
 
 
 async def test_host_rg_with_cwd_in_the_git_dir_asks(host):
-    for cwd in (".git", ".GIT"):
-        prepared = await shell(host, "rg -n ghp_", cwd=cwd)
-        assert_asks(prepared, cwd)
-        assert any("git directory" in r for r in prepared.risk.reasons), prepared.risk
+    prepared = await shell(host, "rg -n ghp_", cwd=".git")
+    assert_asks(prepared, ".git")
+    assert any("git directory" in r for r in prepared.risk.reasons), prepared.risk
+    upper = await shell(host, "rg -n ghp_", cwd=".GIT")
+    if _case_insensitive(host.root / ".git"):
+        assert_asks(upper, ".GIT")
+        assert any("git directory" in r for r in upper.risk.reasons), upper.risk
+    else:
+        # On a case-sensitive volume (Linux ext4) .GIT is not .git and does not exist.
+        assert upper.error and "not a directory" in upper.error, upper
     # The same holds for a plain read in the git dir as the cwd.
     assert_asks(await shell(host, "ls", cwd=".git"))
 

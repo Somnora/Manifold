@@ -544,8 +544,10 @@ def _loads(text: str):
 
     Not for a tool call's arguments: those go through ce.loads_arguments,
     which also refuses NaN, infinities and values no later step can hold."""
+    from app.safe_json import safe_json_loads
+
     try:
-        return json.loads(text)
+        return safe_json_loads(text)
     except RecursionError as exc:
         raise ValueError("the JSON is nested too deeply") from exc
 

@@ -671,9 +671,11 @@ def loads_arguments(text: str):
             return None
         return int(text)
 
+    from app.safe_json import safe_json_loads
+
     try:
-        value = json.loads(text, parse_constant=constant, parse_float=number,
-                           parse_int=integer)
+        value = safe_json_loads(text, parse_constant=constant, parse_float=number,
+                                parse_int=integer)
     except RecursionError as exc:
         # The decoder stopped part way, about a thousand levels down, so
         # whether the rest is valid JSON is not known. The reason says
