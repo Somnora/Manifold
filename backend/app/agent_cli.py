@@ -21,6 +21,7 @@ import asyncio
 import json
 import os
 import platform
+import re
 import sys
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -57,10 +58,14 @@ def discover_api_url(
 
 
 def _candidate_env_files() -> list[Path]:
-    paths: list[Path] = []
-    override = os.environ.get("MANIFOLD_DATA_ROOT", "").strip()
+    # MANIFOLD_DATA_DIR is the variable the backend reads for its data
+    # folder (config.py). When it is set it says where the .env is, so no
+    # other folder is searched: a token found in some other installation's
+    # .env belongs to a different backend.
+    override = os.environ.get("MANIFOLD_DATA_DIR", "").strip()
     if override:
-        paths.append(Path(override) / ".env")
+        return [Path(override).expanduser() / ".env"]
+    paths: list[Path] = []
     sys_name = platform.system()
     if sys_name == "Darwin":
         paths.append(Path.home() / "Library" / "Application Support" / "Manifold" / ".env")
@@ -134,6 +139,167 @@ def parse_sse_blocks(lines: Iterator[str]) -> Iterator[tuple[int | None, dict]]:
             pass
 
 
+# -- what to print (pure) ------------------------------------------------------
+
+# The same pattern the backend strips from the front of a saved reply
+# (harness/runtime.py): a small model sometimes echoes the status block.
+_STATUS_ECHO = re.compile(r"^\s*<harness_status>[\s\S]*?</harness_status>\s*")
+
+# The argument that says most about a tool call, in the order to look.
+_HEADLINE_ARGUMENTS = ("command", "path", "pattern", "goal", "op", "checkpoint_id",
+                       "subagent_id", "reason")
+COMMAND_SHOWN_CHARS = 2000
+
+
+def unshown_reply_text(shown: str, content: str | None) -> str:
+    """What to print after `shown` so that all of `content` is on screen.
+
+    `shown` is the text deltas printed so far; `content` is the saved reply
+    that the assistant_turn event carries. The backend deletes a turn's
+    delta rows as soon as the turn is saved (events.py, end_turn), so a
+    reader that is a moment behind never receives the last deltas. The
+    saved reply is the whole answer, and the deltas are only a preview of
+    it. When the two cannot be lined up, the whole reply is printed on a
+    new line: text shown twice is better than text never shown."""
+    if not content:
+        return ""
+    if not shown:
+        return content
+    for seen in (shown, _STATUS_ECHO.sub("", shown)):
+        if content.startswith(seen):
+            return content[len(seen):]
+    return "\n" + content
+
+
+def _one_line(text: str, limit: int) -> str:
+    flat = " ".join(str(text).split())
+    return flat if len(flat) <= limit else flat[: limit - 3] + "..."
+
+
+def summarize_arguments(arguments: Any) -> str:
+    """One line that says what a tool call does: its command, its path, or
+    (when it has neither) its arguments as JSON. tool_started carries them
+    under `arguments`, as an object or, when they did not parse, as text."""
+    if isinstance(arguments, str):
+        return _one_line(arguments, 120)
+    if not isinstance(arguments, dict) or not arguments:
+        return ""
+    for key in _HEADLINE_ARGUMENTS:
+        value = arguments.get(key)
+        if isinstance(value, str) and value.strip():
+            return _one_line(value, 120)
+    return _one_line(json.dumps(arguments, ensure_ascii=False, sort_keys=True), 120)
+
+
+def describe_approval(card: dict) -> tuple[str, list[str], str | None]:
+    """(headline, detail lines, diff) of a pending approval card.
+
+    A harness card keeps what will run under args.preview (the *_preview
+    functions in harness/approvals.py): a command and where it runs, a path
+    and its diff, a GPU and its price, an MCP tool and its arguments. An
+    Autopilot card keeps its arguments in args itself. Every field the card
+    carries is shown; nothing is invented for a field it lacks."""
+    args = card.get("args") if isinstance(card.get("args"), dict) else {}
+    preview = args.get("preview") if isinstance(args.get("preview"), dict) else None
+    body = preview if preview is not None else args
+    used: set[str] = {"diff"}
+    headline = ""
+    command = body.get("command")
+    if isinstance(command, str) and command.strip():
+        headline = "$ " + command[:COMMAND_SHOWN_CHARS]
+        if len(command) > COMMAND_SHOWN_CHARS:
+            headline += (f"\n... ({len(command) - COMMAND_SHOWN_CHARS} more characters; "
+                         f"view the full card before deciding)")
+        used.add("command")
+    elif isinstance(body.get("server"), str) and isinstance(body.get("tool"), str):
+        headline = f"MCP {body['server']} / {body['tool']}"
+        used.update(("server", "tool"))
+    else:
+        for key in ("path", "op", "deep_model", "checkpoint_id"):
+            value = body.get(key)
+            if isinstance(value, str) and value.strip():
+                headline = f"{key}: {value}"
+                used.add(key)
+                break
+    details: list[str] = []
+    for key, value in body.items():
+        if key in used or value is None:
+            continue
+        if isinstance(value, (dict, list)):
+            value = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        details.append(f"{key}: {_one_line(value, 300)}")
+    if preview is not None:
+        notes = args.get("preview_notes")
+        if notes:
+            details.append("preview_notes: " + _one_line(
+                notes if isinstance(notes, str) else json.dumps(notes, ensure_ascii=False), 300))
+        if args.get("expires_at"):
+            # Undecided, the card is denied at this time: part of the decision.
+            details.append(f"auto-denies at: {args['expires_at']}")
+    if not headline:
+        headline = _one_line(json.dumps(body, ensure_ascii=False, sort_keys=True), 200)
+        details = [d for d in details if d.startswith(("preview_notes:", "auto-denies at:"))]
+    diff = body.get("diff") if isinstance(body.get("diff"), str) else None
+    return headline, details, diff
+
+
+def describe_context(ctx: dict) -> str:
+    """The session view's `context`, in words. The window is None when the
+    model server did not report one; the harness then works to an assumed
+    window (effective_window), which is said as an assumption, and no
+    percentage is made up from it."""
+    tokens = ctx.get("tokens")
+    if tokens is None:
+        return "Context: not measured yet."
+    count = f"{tokens}" if ctx.get("exact") else f"about {tokens}"
+    window = ctx.get("window")
+    if window:
+        percent = ctx.get("percent")
+        used = f" ({percent}% used)" if percent is not None else ""
+        return f"Context: {count} of {window} tokens{used}."
+    assumed = ctx.get("effective_window")
+    if assumed:
+        return (f"Context: {count} tokens. The model server did not report its "
+                f"window; Manifold assumes {assumed} tokens.")
+    return f"Context: {count} tokens. The model's window is not known."
+
+
+def describe_tokens(view: dict) -> str:
+    """The session's token count against its budget. tokens_used is the one
+    total the backend keeps (prompt plus completion of every model call);
+    it does not keep input and output apart."""
+    used = view.get("tokens_used")
+    if used is None:
+        text = "Session tokens: not reported"
+    else:
+        text = f"Session tokens: {used}"
+        if view.get("tokens_estimated"):
+            text += " (partly estimated: a model call reported no usage)"
+    budget = view.get("token_budget")
+    text += f"; budget {budget}" if budget is not None else "; no token budget"
+    if view.get("spend_usd") is not None:
+        text += f"; GPU spend ${float(view['spend_usd']):.3f}"
+    return text + "."
+
+
+def describe_account_spend(summary: dict) -> str:
+    """GET /spend/summary in one line. An amount the answer does not carry
+    is left out, never shown as $0."""
+    parts: list[str] = []
+    for key, label in (("today_usd", "today"), ("month_to_date_usd", "month to date"),
+                       ("live_burn_usd_per_hour", "running now")):
+        value = summary.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            parts.append(f"{label} ${float(value):.2f}" + ("/hr" if key.endswith("per_hour") else ""))
+    if not parts:
+        return "Account GPU spend: not reported."
+    text = "Account GPU spend: " + ", ".join(parts) + "."
+    unknown = summary.get("rate_unknown_count")
+    if isinstance(unknown, int) and unknown > 0:
+        text += f" {unknown} launch(es) with no known rate are not in these amounts."
+    return text
+
+
 # -- ANSI terminal renderer (zero extra dependencies) --------------------------
 
 
@@ -159,7 +325,10 @@ class Renderer:
         self.use_color = use_color
         self.json_mode = json_mode
         self._in_thinking = False
-        self._streamed_text = False
+        # The text deltas printed for the reply now streaming.
+        self._shown: list[str] = []
+        # Calls whose "-> tool" line is printed and whose result is not.
+        self._announced: set[str] = set()
 
     def _c(self, code: str, text: str) -> str:
         if not self.use_color:
@@ -183,6 +352,9 @@ class Renderer:
     def warn(self, message: str) -> None:
         self.line(self._c("33", f"Note: {message}"))
 
+    def dim(self, text: str) -> None:
+        self.line(self._c("2", text))
+
     def thinking_delta(self, text: str) -> None:
         if not text:
             return
@@ -200,28 +372,43 @@ class Renderer:
         if not text:
             return
         self.end_thinking()
-        self._streamed_text = True
+        self._shown.append(text)
         self.write(text)
 
     def finish_assistant(self, content: str | None) -> None:
+        """The reply is saved. Print the part of it the deltas did not show
+        (unshown_reply_text says why there is one)."""
         self.end_thinking()
-        if not self._streamed_text and content:
-            self.write(content)
-        if self._streamed_text or content:
+        shown = "".join(self._shown)
+        self._shown = []
+        rest = unshown_reply_text(shown, content)
+        if rest:
+            self.write(rest)
+        if shown or rest:
             self.write("\n")
-        self._streamed_text = False
 
     def tool_started(self, name: str, data: dict) -> None:
+        # A call that starts a process is announced twice: once when it
+        # starts, once more with the process id. One line per call.
+        call_id = data.get("call_id")
+        if isinstance(call_id, str) and call_id:
+            if call_id in self._announced:
+                return
+            self._announced.add(call_id)
         self.end_thinking()
-        if self._streamed_text:
+        if self._shown:
+            # A reply cut off before its turn was saved: end its line.
             self.write("\n")
-            self._streamed_text = False
-        summary = data.get("summary") or data.get("command") or data.get("path") or ""
+            self._shown = []
+        summary = summarize_arguments(data.get("arguments"))
         label = self._c("1;34", f"-> tool: {name}")
-        extra = f"  {self._c('2', str(summary)[:120])}" if summary else ""
+        extra = f"  {self._c('2', summary)}" if summary else ""
         self.line(f"{label}{extra}")
 
-    def tool_result(self, name: str, ok: bool | None, summary: str, diff: str | None = None) -> None:
+    def tool_result(self, name: str, ok: bool | None, summary: str, diff: str | None = None,
+                    call_id: str | None = None) -> None:
+        if call_id:
+            self._announced.discard(call_id)
         if ok is True:
             tag = self._c("32", "ok")
         elif ok is False:
@@ -269,6 +456,9 @@ class Renderer:
         ctx = view.get("context") or {}
         if ctx.get("percent") is not None:
             parts.append(f"ctx: {ctx['percent']}%")
+        elif ctx.get("tokens") is not None:
+            # No window reported by the model server: the count, no percent.
+            parts.append(f"ctx: {ctx['tokens']} tok")
         if hourly_cost_usd is not None:
             parts.append(f"gpu: ${hourly_cost_usd:.2f}/hr")
         elif view.get("spend_usd") is not None:
@@ -360,26 +550,52 @@ class AgentCLI:
     # -- model selection & --auto-gpu -----------------------------------------
 
     async def pick_default_model(self) -> str:
-        """Choose the best currently ready model from /v1/models or /brains."""
-        try:
-            v1 = await self._req("GET", "/v1/models")
-            items = v1.get("data") or []
-            if items and isinstance(items[0], dict) and items[0].get("id"):
-                return str(items[0]["id"])
-        except CliHttpError:
-            pass
-        try:
-            br = await self._req("GET", "/brains")
-            for b in br.get("brains") or []:
-                if isinstance(b, dict) and b.get("ready") and b.get("ref"):
-                    return str(b["ref"])
-        except CliHttpError:
-            pass
+        """The first ready model: /v1/models, then /brains (which also has
+        the local engines the gateway does not list unless asked to).
+
+        A backend that cannot be reached, or that refuses the token, is
+        reported as that. "No ready model" would send the reader off to
+        start a model server when what is missing is Manifold or its token."""
+        failures: list[CliHttpError] = []
+        for path in ("/v1/models", "/brains"):
+            try:
+                body = await self._req("GET", path)
+            except CliHttpError as exc:
+                if exc.status in (0, 401, 403):
+                    raise
+                failures.append(exc)
+                continue
+            chosen = self._first_listed(body) if path == "/v1/models" else self._first_ready_brain(body)
+            if chosen:
+                return chosen
+        if len(failures) == 2:
+            raise failures[0]          # neither list could be read: say why
         raise CliHttpError(
             404,
-            "no ready model found on Manifold. Start a GPU server (`--model <id> --auto-gpu`), "
-            "a local runner (`POST /local-runners/start`), or pass `--model <ref>`.",
+            "No model is ready. Start a local model (Ollama, LM Studio, or a local runner "
+            "from the dashboard's Models page), serve one on a GPU "
+            "(`--model <id> --auto-gpu`), or name one with `--model <ref>`.",
         )
+
+    @staticmethod
+    def _first_listed(body: dict) -> str | None:
+        for item in body.get("data") or []:
+            if isinstance(item, dict) and item.get("id"):
+                return str(item["id"])
+        return None
+
+    @staticmethod
+    def _first_ready_brain(body: dict) -> str | None:
+        for brain in body.get("brains") or []:
+            if not (isinstance(brain, dict) and brain.get("ready") and brain.get("ref")):
+                continue
+            ref = str(brain["ref"])
+            # A CLI brain cannot run a harness session, and a paid frontier
+            # API is never chosen for the user: both need `--model`.
+            if ref.startswith(("cli:", "api:")):
+                continue
+            return ref
+        return None
 
     async def auto_gpu_deploy(
         self,
@@ -564,14 +780,16 @@ class AgentCLI:
         for card in cards:
             cid = card["id"]
             action = card.get("action") or "action"
-            args = card.get("args") or {}
-            summary = (
-                args.get("command")
-                or args.get("path")
-                or args.get("deep_model")
-                or json.dumps(args)[:140]
-            )
-            self.ui.warn(f"Approval required ({action}): {summary}")
+            args = card.get("args") if isinstance(card.get("args"), dict) else {}
+            tool = args.get("tool")
+            headline, details, diff = describe_approval(card)
+            self.ui.warn(f"Approval required ({action})" + (f" for {tool}" if tool else "") + ":")
+            for text in headline.splitlines():
+                self.ui.line(f"    {text}")
+            for text in details:
+                self.ui.dim(f"    {text}")
+            if diff:
+                self.ui.render_diff(diff)
             if not interactive:
                 self.ui.line(
                     f"  Pending approval id={cid}. Approve in the Manifold dashboard "
@@ -611,6 +829,7 @@ class AgentCLI:
                 data.get("ok"),
                 str(data.get("summary") or ""),
                 diff=data.get("diff"),
+                call_id=data.get("call_id") if isinstance(data.get("call_id"), str) else None,
             )
         elif kind == "tier_escalated":
             self.ui.warn(
@@ -863,11 +1082,9 @@ class AgentCLI:
                 self.ui.error("no active session")
                 return "continue"
             view = await self._req("GET", f"/harness/sessions/{self.session_id}")
-            ctx = view.get("context") or {}
             self.ui.line(
-                f"Context: {ctx.get('tokens')} / {ctx.get('window')} tokens "
-                f"({ctx.get('percent')}% used; effective window {ctx.get('effective_window')}). "
-                f"Compaction runs automatically when approaching the effective window."
+                describe_context(view.get("context") or {})
+                + " Older turns are summarized automatically as the window fills."
             )
             return "continue"
 
@@ -877,17 +1094,14 @@ class AgentCLI:
                 return "continue"
             view = await self._req("GET", f"/harness/sessions/{self.session_id}")
             self.ui.status_footer(view)
-            self.ui.line(
-                f"Session tokens: in={view.get('total_input_tokens')} "
-                f"out={view.get('total_output_tokens')} "
-                f"budget={view.get('token_budget')} "
-                f"spend_usd={view.get('spend_usd')}"
-            )
+            self.ui.line(describe_tokens(view))
             try:
-                spend = await self._req("GET", "/spend")
-                self.ui.line(f"Account spend summary: {json.dumps(spend)}")
-            except CliHttpError:
-                pass
+                spend = await self._req("GET", "/spend/summary")
+            except CliHttpError as exc:
+                # Not being able to read it is said, not passed over.
+                self.ui.warn(f"Account GPU spend could not be read: {exc.detail}")
+                return "continue"
+            self.ui.line(describe_account_spend(spend))
             return "continue"
 
         if cmd == "/teardown":
@@ -1017,6 +1231,18 @@ class AgentCLI:
             f"model={view.get('model_ref')} workspace={view.get('workspace_kind')}",
         )
         self.ui.line("Type a prompt, or /help for slash commands. Ctrl-C interrupts a running turn.")
+        if view.get("status") in ("running", "waiting_approval") or view.get("running"):
+            # Resumed in the middle of a turn, usually one a headless run
+            # left waiting for approval (its message says to resume here).
+            # Show the card now: at the prompt, the next line typed would be
+            # sent to the model as a message while the approval ran out.
+            try:
+                if view.get("status") == "waiting_approval":
+                    await self.handle_pending_approvals(interactive=True)
+                settled = await self.follow_until_settled(interactive=True)
+                self.ui.status_footer(settled)
+            except CliHttpError as exc:
+                self.ui.error(exc.detail)
         while True:
             try:
                 user_line = self._input("manifold> ").strip()

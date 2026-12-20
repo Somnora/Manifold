@@ -16491,3 +16491,107 @@ distillation export, and rescue-first teardown).
      (`{ session }`) and `agentCapsule` (bare object), exposed `SwarmNode`
      `estimated_cost_usd`/`tokens_used`, and auto-ensured `.jsonl` on dataset
      export.
+
+## 2026-11-24 — Phase 113: an Intel Mac gets its own dmg
+
+**What.** The desktop workflow builds a second macOS dmg on the
+`macos-15-intel` runner (`Manifold_<ver>_x64.dmg`), and the Apple Silicon row
+moves from `macos-14` (GitHub announced its retirement on 2026-10-01) to `macos-15`. The
+release job now names each installer it requires (`*_aarch64.dmg`,
+`*_x64.dmg`, `*.msi`) instead of counting files.
+
+**Alternatives.** (1) A universal binary: Tauri can lipo the Rust shell, but
+the PyInstaller onedir backend freezes for the host arch only, so "universal"
+would mean freezing twice and merging ~100MB of `_internal/` per-file - a
+fragile build for one user. (2) Cross-building x64 on the arm64 runner under
+Rosetta: possible, but the dmg handshake test would then run translated, not
+native, and prove less. (3) A runner-label count of 3: passes with two arm64
+dmgs and no Intel one, which is the exact failure this phase exists to catch.
+
+**Why.** Separate native builds are the same pipeline twice, each proven by
+the same mount-and-handshake step on its own arch. Shelf life: GitHub
+supports x86_64 macOS images until about Aug 2027; after that this row needs
+a self-hosted Intel runner or a local build.
+
+## 2026-12-20 - v0.3.1: the harness front ends read the fields the backend sends
+
+**What.** v0.3.0 was tagged and never released: the desktop workflow's
+`macos-14` runner had been retired, the macOS build died in one second and
+the release job was skipped. Phase 113 (the entry above, written on
+2026-11-24 and merged only now) already moved the build to `macos-15` and
+added the Intel dmg, so merging it is the release fix. The rest of this
+entry is what a live run of the harness found before the retag: an isolated
+real-mode backend, a scripted local model on 127.0.0.1:11434, `manifold-agent`
+and the Workbench driven against it. Every item passed the existing tests.
+
+1. **`manifold-agent` printed the first few words of each reply.** The
+   event hub deletes a turn's delta rows as soon as the turn is saved
+   (`events.py`, `end_turn`), so a reader that is a moment behind never
+   receives the last deltas. The CLI printed the saved reply only when it
+   had streamed nothing. Now it prints whatever part of the saved reply the
+   deltas did not show (`unshown_reply_text`).
+2. **The approval prompt showed a cut JSON blob, and tool lines showed no
+   arguments.** A harness card keeps what will run under `args.preview`, and
+   `tool_started` carries the call under `arguments`. The CLI, the Workbench
+   bar and the global approvals drawer all looked for `args.command`. They
+   now read the preview (`describe_approval` in the CLI,
+   `dashboard/lib/approvalCard.ts` for both dashboard surfaces) and show the
+   command, where it runs, the sandbox, the risk and the diff.
+3. **"No ready model" for a backend that was down or a token that was
+   refused.** `pick_default_model` swallowed every error. It now raises a
+   connection failure, a 401 and a 403 as they are.
+4. **The CLI read `MANIFOLD_DATA_ROOT`; the backend reads
+   `MANIFOLD_DATA_DIR`.** One name now.
+5. **`/cost` and the Workbench read `total_input_tokens` and
+   `total_output_tokens`, which the backend has never sent.** Both show
+   `tokens_used`. `/cost` also asked `GET /spend`, which is not a route; it
+   asks `/spend/summary`.
+6. **A resumed session that was waiting for approval went straight to the
+   prompt.** The headless run's own message says to resume interactively.
+   The REPL now shows the pending card first.
+7. **A local model looked like no model.** With Ollama answering and
+   nothing on a GPU, a request for any other name was told to "start a
+   vllm-serve job", and the doctor said "0 model(s) ready". The refusal now
+   names the local refs that answer, and the doctor lists them.
+
+**Alternatives.**
+
+- *Keep delta rows until every reader has caught up* instead of item 1.
+  The hub does not know its readers (SSE, long-poll, MCP, a client that
+  never comes back), and the design already says the turn row is the whole
+  text and the deltas are a preview. The client reconciles, as the
+  Workbench does.
+- *List local engines on `/v1/models` by default* instead of item 7. That
+  listing is opt-in (`include_local_engines`, docs/openai-proxy.md) and the
+  lenient "only model there is" rule is for instance-served models. Both
+  are standing decisions, and neither changes here: only the words of the
+  refusal and of the doctor row do. The local refs are read on the refusal
+  path alone, so a request that routes never waits on a local engine.
+- *Show tokens in and out.* The session keeps one total (prompt plus
+  completion of every call, `tokens_used`, with `tokens_estimated` when a
+  call reported no usage). Splitting it in the client would mean summing
+  turn usage that compaction and estimates make incomplete. One truthful
+  total beats two invented ones.
+- *Show a context percentage of the assumed window.* When the model server
+  reports no window the view sends `percent: null` on purpose. The CLI and
+  the Workbench show the token count and say that the window is assumed;
+  they do not compute a percentage the backend declined to give.
+- *Search every known folder for the token even when `MANIFOLD_DATA_DIR`
+  is set.* The variable says where this backend's `.env` is. A token found
+  in another installation's `.env` belongs to a different backend, and
+  sending it to this one is at best a 401. Set, it is the only folder read.
+
+**Why these and no more.** Each is a client reading a field the backend
+does not send, or passing over a refusal the backend worded well. None
+changes a guard, a route's contract or a default. Also decided: the
+default model is never a `cli:` brain (the harness cannot run on one) or an
+`api:` one (a paid API is never chosen for the user), in the CLI and in the
+Workbench's quick-pick. A harness card counts down to its own
+`args.expires_at`; the harness and Autopilot timeouts are separate
+settings, and the drawer used Autopilot's for both.
+
+**Not done here.** A session-scoped "always allow this exact command", a
+guard for a model repeating one failing call, and a way to see or set
+`harness.local_roots` without editing `config.yaml`. All three change the
+approval or admin model and wait for the owner. The Workbench E2E still
+does not run a session.

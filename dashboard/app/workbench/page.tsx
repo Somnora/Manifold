@@ -20,9 +20,11 @@ import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
 import {
   ApprovalCountdown,
+  ApprovalDetails,
   useApprovals,
 } from "@/components/GlobalApprovalBanner";
 import { formatMoney } from "@/lib/format";
+import { describeApproval, harnessModelChoices } from "@/lib/approvalCard";
 
 type WorkbenchTab = "cockpit" | "evals";
 
@@ -910,13 +912,8 @@ export default function WorkbenchPage() {
                           </p>
                         )}
                         {mine.map((card: Approval) => {
-                          const args = card.args || {};
-                          const cmd =
-                            typeof args.command === "string"
-                              ? args.command
-                              : null;
-                          const path =
-                            typeof args.path === "string" ? args.path : null;
+                          const view = describeApproval(card);
+                          const { command: cmd, path } = view;
                           const busy = approvalBusyId === card.id;
                           return (
                             <div
@@ -927,10 +924,12 @@ export default function WorkbenchPage() {
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="rounded bg-amber-200 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900">
                                     Approval needed: {card.action}
+                                    {view.tool ? ` (${view.tool})` : ""}
                                   </span>
                                   <ApprovalCountdown
                                     createdAt={card.created_at}
                                     timeout={approvalTimeoutSeconds}
+                                    expiresAt={view.expiresAt}
                                     nowMs={
                                       approvalsLastSuccess
                                         ? approvalsLastSuccess.getTime()
@@ -948,6 +947,12 @@ export default function WorkbenchPage() {
                                     path: {path}
                                   </p>
                                 )}
+                                {view.diff && (
+                                  <pre className="max-h-40 overflow-auto rounded border border-zinc-200 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-800">
+                                    {view.diff}
+                                  </pre>
+                                )}
+                                <ApprovalDetails details={view.details} />
                               </div>
                               <div className="flex shrink-0 items-center gap-1.5">
                                 <button
@@ -1039,12 +1044,24 @@ export default function WorkbenchPage() {
                     <dl className="mt-2 space-y-1.5 font-mono text-[11px]">
                       <div className="flex justify-between">
                         <dt className="text-zinc-500">Context</dt>
-                        <dd>
+                        <dd data-testid="workbench-context">
                           {session.context?.percent != null
                             ? `${session.context.percent}%`
-                            : "—"}
+                            : session.context?.tokens != null
+                              ? `${session.context.exact ? "" : "~"}${session.context.tokens.toLocaleString()} tok`
+                              : "—"}
                         </dd>
                       </div>
+                      {session.context?.percent == null &&
+                        session.context?.tokens != null &&
+                        session.context.effective_window != null && (
+                          // No percent: the model server did not report its
+                          // window, and one is not made up from an assumption.
+                          <p className="text-[10px] text-zinc-400">
+                            Window not reported by the model server; Manifold
+                            assumes {session.context.effective_window.toLocaleString()}.
+                          </p>
+                        )}
                       {session.context?.percent != null && (
                         <div className="h-1.5 w-full overflow-hidden rounded bg-zinc-100">
                           <div
@@ -1068,10 +1085,18 @@ export default function WorkbenchPage() {
                         </dd>
                       </div>
                       <div className="flex justify-between">
-                        <dt className="text-zinc-500">Tokens In / Out</dt>
-                        <dd>
-                          {session.total_input_tokens ?? "—"} /{" "}
-                          {session.total_output_tokens ?? "—"}
+                        <dt className="text-zinc-500">Tokens Used</dt>
+                        <dd
+                          data-testid="workbench-tokens-used"
+                          title={
+                            session.tokens_estimated
+                              ? "Partly estimated: a model call reported no usage."
+                              : undefined
+                          }
+                        >
+                          {session.tokens_used != null
+                            ? `${session.tokens_estimated ? "~" : ""}${session.tokens_used.toLocaleString()}`
+                            : "—"}
                         </dd>
                       </div>
                     </dl>
@@ -1321,7 +1346,10 @@ function NewSessionModal({
   onCreated: (session: HarnessSessionView) => void;
 }) {
   const saved = readLastSessionPref();
-  const firstBrain = brains[0]?.kind === "local" ? brains[0]?.ref : brains[0]?.model;
+  // Only brains a harness session can run on (not CLI brains, not paid APIs).
+  const choices = harnessModelChoices(brains);
+  const firstBrain =
+    choices[0]?.kind === "local" ? choices[0]?.ref : choices[0]?.model;
   const defaultModel = initialModel || firstBrain || saved.model || "";
   const [title, setTitle] = useState("");
   const [model, setModel] = useState(defaultModel);
@@ -1404,11 +1432,11 @@ function NewSessionModal({
           </p>
         )}
 
-        {brains.length > 0 ? (
+        {choices.length > 0 ? (
           <div className="space-y-1">
             <span className="font-medium text-zinc-500">Quick-pick live model</span>
             <div className="flex flex-wrap gap-1.5">
-              {brains.slice(0, 6).map((b) => {
+              {choices.slice(0, 6).map((b) => {
                 const value = b.kind === "local" ? b.ref : b.model;
                 const active = model === value;
                 return (
@@ -1456,7 +1484,7 @@ function NewSessionModal({
               className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
             />
             <datalist id="workbench-brains">
-              {brains.map((b) => (
+              {choices.map((b) => (
                 <option key={b.ref} value={b.kind === "local" ? b.ref : b.model}>
                   {b.label}
                 </option>
@@ -1555,7 +1583,7 @@ function NewSessionModal({
 
         <label className="block space-y-1">
           <span className="font-medium text-zinc-700">
-            Hybrid Deep Escalation Model (optional, Phase 121)
+            Hybrid Deep Escalation Model (optional)
           </span>
           <input
             placeholder="e.g. Qwen/Qwen3-72B or api:claude"

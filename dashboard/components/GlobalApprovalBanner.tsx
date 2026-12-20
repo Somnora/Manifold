@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { api, ApiError, type Approval } from "@/lib/api";
+import { describeApproval } from "@/lib/approvalCard";
 import { usePolling } from "@/lib/usePolling";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -225,10 +226,8 @@ export function GlobalApprovalBanner() {
               {pending.map((card: Approval) => {
                 const isHarness = (card.run_id || "").startsWith("harness:");
                 const args = card.args || {};
-                const cmd =
-                  typeof args.command === "string" ? args.command : null;
-                const path = typeof args.path === "string" ? args.path : null;
-                const diff = typeof args.diff === "string" ? args.diff : null;
+                const view = describeApproval(card);
+                const { command: cmd, path, diff } = view;
                 const expanded = expandedId === card.id;
                 const busy = busyId === card.id;
 
@@ -260,6 +259,7 @@ export function GlobalApprovalBanner() {
                             path: {path}
                           </p>
                         )}
+                        <ApprovalDetails details={view.details} />
                         {card.run_goal && (
                           <p className="text-xs text-zinc-600">
                             goal: {card.run_goal}
@@ -268,6 +268,7 @@ export function GlobalApprovalBanner() {
                         <ApprovalCountdown
                           createdAt={card.created_at}
                           timeout={timeoutSeconds}
+                          expiresAt={view.expiresAt}
                           nowMs={lastSuccess ? lastSuccess.getTime() : null}
                         />
                       </div>
@@ -324,21 +325,48 @@ export function GlobalApprovalBanner() {
   );
 }
 
+// The fields of a card that are neither its command, its path nor its diff
+// (where it runs, the sandbox, the risk, a price, MCP arguments), one per line.
+export function ApprovalDetails({
+  details,
+}: {
+  details: { label: string; value: string }[];
+}) {
+  if (details.length === 0) return null;
+  return (
+    <dl className="space-y-0.5 font-mono text-[11px] text-zinc-600">
+      {details.map((d) => (
+        <div key={d.label} className="flex gap-1.5">
+          <dt className="shrink-0 text-zinc-400">{d.label}:</dt>
+          <dd className="min-w-0 break-words">{d.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+// expiresAt is a harness card's own deadline (args.expires_at). The harness
+// and Autopilot timeouts are separate settings, so a harness card counted
+// down on Autopilot's clock can show the wrong time. Without expiresAt the
+// deadline is createdAt + timeout, as before.
 export function ApprovalCountdown({
   createdAt,
   timeout,
   nowMs,
+  expiresAt = null,
 }: {
   createdAt: string;
   timeout: number;
   nowMs: number | null;
+  expiresAt?: string | null;
 }) {
-  const ts = new Date(createdAt).getTime();
-  if (!Number.isFinite(ts) || nowMs === null) {
+  const deadline = expiresAt
+    ? new Date(expiresAt).getTime()
+    : new Date(createdAt).getTime() + timeout * 1000;
+  if (!Number.isFinite(deadline) || nowMs === null) {
     return <p className="font-mono text-[11px] text-zinc-400">countdown: —</p>;
   }
-  const elapsed = (nowMs - ts) / 1000;
-  const left = Math.max(0, timeout - elapsed);
+  const left = Math.max(0, (deadline - nowMs) / 1000);
   const minutes = Math.floor(left / 60);
   const seconds = Math.floor(left % 60);
   const urgent = left < 120;
