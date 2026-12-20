@@ -454,6 +454,28 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
              f"{', '.join(names)}.", "model_not_found")
 
 
+LOCAL_REFS_NAMED = 5
+
+
+def no_model_served_message(requested: str, local_refs: Sequence[str]) -> str:
+    """The "no model is being served" refusal when a local engine IS
+    answering on this machine.
+
+    A local model is reached by its local: ref (rule 4), and is not what the
+    lenient rule 5 falls back to, so a request for any other name is still
+    refused. The plain message sent the reader to start a vllm-serve job
+    on a GPU while the model they wanted was running beside them. This one
+    names the refs that would work."""
+    named = ", ".join(local_refs[:LOCAL_REFS_NAMED])
+    more = len(local_refs) - LOCAL_REFS_NAMED
+    if more > 0:
+        named += f" and {more} more"
+    return (f"No model named '{requested}' is being served, and no GPU "
+            f"instance is serving one. Local models answering on this "
+            f"machine: {named}. Ask for one by that exact name, or start a "
+            f"vllm-serve job on a connected instance.")
+
+
 # ---------------------------------------------------------------------------
 # telemetry
 # ---------------------------------------------------------------------------
@@ -1108,10 +1130,22 @@ class Gateway:
                 t.startswith("local:")
                 for t in (config["aliases"].get(requested) or {}).get(
                     "targets", ()))
-            resolutions = resolve(
-                requested, endpoints, config,
-                local_refs=await self._local_refs() if needs_local else (),
-                api_refs=self._api_refs())
+            try:
+                resolutions = resolve(
+                    requested, endpoints, config,
+                    local_refs=await self._local_refs() if needs_local else (),
+                    api_refs=self._api_refs())
+            except RouteError as exc:
+                if exc.code != "no_model_served":
+                    raise
+                # Read only now, on the refusal: asking the local engines
+                # what they serve on every request would slow each one.
+                answering = await self._local_refs()
+                if not answering:
+                    raise
+                raise RouteError(
+                    exc.status, no_model_served_message(requested, answering),
+                    exc.code, exc.kind) from None
         attempts: list[Attempt] = []
         balance: Balance | None = None
         first_error: RouteError | None = None

@@ -2469,8 +2469,11 @@ export type HarnessSessionView = HarnessSessionSummary & {
   spend_usd_upper?: number | null;
   token_budget?: number | null;
   spend_limit_usd?: number | null;
-  total_input_tokens?: number | null;
-  total_output_tokens?: number | null;
+  // The one token total the backend keeps: prompt plus completion of every
+  // model call. It does not keep input and output apart.
+  tokens_used?: number | null;
+  // Truthy once any call's count was estimated (the server reported no usage).
+  tokens_estimated?: boolean | number | null;
   context?: {
     tokens: number | null;
     exact: boolean;
@@ -2532,8 +2535,6 @@ export type SwarmNode = {
   files_changed_count?: number | null;
   turns?: number | null;
   tokens_used?: number | null;
-  total_input_tokens?: number | null;
-  total_output_tokens?: number | null;
   observed_tok_per_sec?: number | null;
   spend_usd?: number | null;
   estimated_cost_usd?: number | null;

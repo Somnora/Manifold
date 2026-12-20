@@ -464,6 +464,42 @@ def handshake_report(**kwargs) -> tuple[list[str], bool]:
     return lines, ok
 
 
+def unlisted_local_rows(
+    http: httpx.Client, headers: dict[str, str], *, listed: list[str]
+) -> list[str]:
+    """Local models that are answering but are not on /v1/models.
+
+    The gateway lists an Ollama or LM Studio model only when
+    `include_local_engines` is on, yet routes to it by its local: ref
+    either way. Without this row the report read "0 model(s) ready" beside
+    a model an agent could use. When /brains cannot be read, nothing is
+    said about local models: unknown is not "none"."""
+    try:
+        resp = http.get("/brains", headers=headers)
+        if resp.status_code != 200:
+            return []
+        brains = resp.json().get("brains") or []
+    except (httpx.HTTPError, ValueError):
+        return []
+    local = [
+        b["ref"] for b in brains
+        if isinstance(b, dict) and isinstance(b.get("ref"), str)
+        and b["ref"].startswith("local:") and b.get("ready") is True
+        and b["ref"] not in listed
+    ]
+    if not local:
+        if listed:
+            return []
+        return ["  --    no model is being served: start a local model, or serve one on a GPU"]
+    sample = ", ".join(local[:4]) + (" ..." if len(local) > 4 else "")
+    return [
+        f"  --    {len(local)} local model(s) answering but not listed on "
+        f"/v1/models: {sample}",
+        "        usable by that exact name; to list them, turn on "
+        "\"Expose local engines on /v1\" (Settings, Gateway Aliases)",
+    ]
+
+
 def check_gateway_and_harness(
     http: httpx.Client, headers: dict[str, str]
 ) -> list[str]:
@@ -481,9 +517,10 @@ def check_gateway_and_harness(
             sample = ", ".join(ids[:4]) + (" ..." if len(ids) > 4 else "")
             rows.append(
                 f"  OK    gateway /v1 ready (/v1/chat/completions, /v1/messages, "
-                f"/v1/responses): {len(ids)} model(s) ready"
-                + (f" ({sample})" if sample else " (start a GPU or local runner)")
+                f"/v1/responses): {len(ids)} model(s) listed"
+                + (f" ({sample})" if sample else "")
             )
+            rows.extend(unlisted_local_rows(http, headers, listed=ids))
     except (httpx.HTTPError, ValueError):
         pass
 

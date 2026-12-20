@@ -146,7 +146,10 @@ from `config.yaml`), that alias is listed under `invalid` in
 with a `503` until it is fixed. The other aliases keep working.
 
 Set `"include_local_engines": true` to list running local models in
-`GET /v1/models`. They are routable by `local:` ref either way.
+`GET /v1/models`. They are routable by `local:` ref either way. When no
+GPU instance serves anything and a request names something else, the
+refusal lists the local refs that are answering, and `manifold-doctor`
+lists them too.
 
 ### Autowake: a model that starts its own GPU
 
