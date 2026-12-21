@@ -1759,11 +1759,23 @@ export const api = {
       "/approvals/pending",
     ),
 
-  decideGlobalApproval: (id: string, approve: boolean) =>
-    request<{ approval: Approval }>(`/approvals/${id}`, {
-      method: "POST",
-      body: JSON.stringify({ approve }),
-    }),
+  // allowForSession (Phase 126): approve, and stop asking for this exact
+  // command in this session. Only for a card the backend marked
+  // (`args.session_allow`); it refuses the rest with a 422.
+  decideGlobalApproval: (
+    id: string,
+    approve: boolean,
+    allowForSession = false,
+  ) =>
+    request<{ approval: Approval; command_allow?: HarnessCommandAllow }>(
+      `/approvals/${id}`,
+      {
+        method: "POST",
+        body: JSON.stringify(
+          allowForSession ? { approve, allow_for_session: true } : { approve },
+        ),
+      },
+    ),
 
   v1Models: () =>
     request<{ object: string; data: V1ModelEntry[] }>("/v1/models"),
@@ -1960,6 +1972,16 @@ export const api = {
     request<Record<string, unknown>>(
       `/harness/sessions/${sessionId}/rollback`,
       { method: "POST", body: JSON.stringify({ checkpoint_id: checkpointId }) },
+    ),
+
+  revokeHarnessCommandAllow: (sessionId: string, allowId: string) =>
+    request<{
+      session_id: string;
+      revoked: string;
+      command_allows: HarnessCommandAllow[];
+    }>(
+      `/harness/sessions/${encodeURIComponent(sessionId)}/command-allows/${encodeURIComponent(allowId)}`,
+      { method: "DELETE" },
     ),
 
   harnessEventsUrl: (sessionId: string, after = 0) =>
@@ -2457,6 +2479,19 @@ export type HarnessSessionSummary = {
   updated_at: string;
 };
 
+// A command a person allowed for the rest of one session (Phase 126). It is
+// compared exactly: this text, this folder, this sandbox.
+export type HarnessCommandAllow = {
+  id: string;
+  session_id: string;
+  command: string;
+  cwd: string;
+  sandbox: string;
+  approval_id: string;
+  granted_by: string;
+  granted_at: string;
+};
+
 export type HarnessSessionView = HarnessSessionSummary & {
   sandbox: string;
   tool_mode: string;
@@ -2464,6 +2499,9 @@ export type HarnessSessionView = HarnessSessionSummary & {
   turns: HarnessTurn[];
   checkpoints: HarnessCheckpoint[];
   pending_approvals: Approval[];
+  // Commands that run without asking in this session now. Absent from a
+  // backend older than Phase 126.
+  command_allows?: HarnessCommandAllow[];
   running: boolean;
   spend_usd?: number | null;
   spend_usd_upper?: number | null;

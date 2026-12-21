@@ -264,6 +264,26 @@ def describe_context(ctx: dict) -> str:
     return f"Context: {count} tokens. The model's window is not known."
 
 
+def describe_allows(view: dict) -> list[str]:
+    """One line per command this session may run without asking (the
+    session view's `command_allows`), or one line saying there are none.
+    Each line starts with the number `/allows revoke <number>` takes."""
+    allows = view.get("command_allows")
+    if not isinstance(allows, list):
+        return ["The backend did not report this session's allowed commands."]
+    if not allows:
+        return ["No command is allowed for this session."]
+    lines = ["Commands that run without asking in this session:"]
+    for number, allow in enumerate(allows, start=1):
+        if not isinstance(allow, dict):
+            continue
+        by = f", allowed by {allow['granted_by']}" if allow.get("granted_by") else ""
+        lines.append(f"  {number}. $ {allow.get('command')}")
+        lines.append(f"       in {allow.get('cwd')} ({allow.get('sandbox')}{by})")
+    lines.append("Take one back with /allows revoke <number>.")
+    return lines
+
+
 def describe_tokens(view: dict) -> str:
     """The session's token count against its budget. tokens_used is the one
     total the backend keeps (prompt plus completion of every model call);
@@ -796,11 +816,30 @@ class AgentCLI:
                     f"or resume interactively (`manifold-agent --resume {self.session_id}`)."
                 )
                 return False
+            # Phase 126: the backend says on the card whether this command
+            # may be allowed for the rest of the session. No field, no offer.
+            can_allow = args.get("session_allow") is True
+            if can_allow:
+                self.ui.dim("    [s] approves it and stops asking for this exact command in "
+                            "this folder for the rest of the session. It then runs whatever "
+                            "the files say at that moment, including files the agent changed.")
+            prompt = ("[a]pprove once / [s] approve for this session / [d]eny / [v]iew full: "
+                      if can_allow else "[a]pprove / [d]eny / [v]iew full: ")
             while True:
-                choice = self._input("[a]pprove / [d]eny / [v]iew full: ").strip().lower()
+                choice = self._input(prompt).strip().lower()
                 if choice in ("v", "view"):
                     self.ui.line(json.dumps(card, indent=2, sort_keys=True))
                     continue
+                if choice in ("s", "session"):
+                    if not can_allow:
+                        self.ui.line("  this command cannot be allowed for the session; "
+                                     "enter 'a', 'd', or 'v'")
+                        continue
+                    await self._req("POST", f"/approvals/{cid}",
+                                    json_body={"approve": True, "allow_for_session": True})
+                    self.ui.line(f"  approved, and allowed for this session ({cid}). "
+                                 "/allows lists and revokes.")
+                    break
                 if choice in ("a", "approve", "y", "yes"):
                     await self._req("POST", f"/approvals/{cid}", json_body={"approve": True})
                     self.ui.line(f"  approved ({cid})")
@@ -809,7 +848,8 @@ class AgentCLI:
                     await self._req("POST", f"/approvals/{cid}", json_body={"approve": False})
                     self.ui.line(f"  denied ({cid})")
                     break
-                self.ui.line("  enter 'a', 'd', or 'v'")
+                self.ui.line("  enter 'a', 's', 'd', or 'v'" if can_allow
+                             else "  enter 'a', 'd', or 'v'")
         return True
 
     def _render_event(self, ev: dict) -> None:
@@ -831,6 +871,11 @@ class AgentCLI:
                 diff=data.get("diff"),
                 call_id=data.get("call_id") if isinstance(data.get("call_id"), str) else None,
             )
+        elif kind == "approval_skipped":
+            # Phase 126: a command ran with no card. Never silently.
+            if data.get("reason") == "session_allow":
+                self.ui.dim(f"  not asked: allowed for this session by "
+                            f"{data.get('granted_by')} (/allows to review)")
         elif kind == "tier_escalated":
             self.ui.warn(
                 f"Escalated turn to deep model {data.get('deep_model')} "
@@ -966,6 +1011,7 @@ class AgentCLI:
                 "  /undo [checkpoint_id] roll workspace back to the latest (or named) git checkpoint\n"
                 "  /compact              show context usage and compaction status\n"
                 "  /cost                 show session token budget, cache %, and live GPU spend\n"
+                "  /allows [revoke N]    list the commands allowed for this session, or take one back\n"
                 "  /teardown             rescue-first guarded terminate of session GPU instance\n"
                 "  /clients [name]       print copy-paste wiring for claude-code/codex/opencode/aider/cursor/curl\n"
                 "  /exit                 leave manifold-agent (session remains persisted in SQLite)"
@@ -1102,6 +1148,28 @@ class AgentCLI:
                 self.ui.warn(f"Account GPU spend could not be read: {exc.detail}")
                 return "continue"
             self.ui.line(describe_account_spend(spend))
+            return "continue"
+
+        if cmd == "/allows":
+            if not self.session_id:
+                self.ui.error("no active session")
+                return "continue"
+            view = await self._req("GET", f"/harness/sessions/{self.session_id}")
+            words = arg.split()
+            if not words:
+                for text in describe_allows(view):
+                    self.ui.line(text)
+                return "continue"
+            allows = view.get("command_allows") or []
+            number = words[1] if len(words) == 2 and words[0] == "revoke" else ""
+            if not number.isdigit() or not 1 <= int(number) <= len(allows):
+                self.ui.error("usage: /allows, or /allows revoke <number from /allows>")
+                return "continue"
+            chosen = allows[int(number) - 1]
+            await self._req(
+                "DELETE",
+                f"/harness/sessions/{self.session_id}/command-allows/{chosen['id']}")
+            self.ui.line(f"  revoked: $ {chosen.get('command')} asks again from its next run")
             return "continue"
 
         if cmd == "/teardown":

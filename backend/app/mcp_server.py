@@ -1757,7 +1757,9 @@ async def get_pending_approvals(note: str = "") -> dict:
 
 @mcp.tool()
 async def decide_approval(approval_id: str, approve: bool, note: str = "") -> dict:
-    """Approve or reject a pending approval request."""
+    """Approve or reject a pending approval request. Decides this one call
+    only: allowing a command for a whole harness session is for a person,
+    in the Workbench or manifold-agent."""
     body = {"approve": approve}
     return await _call(
         "decide_approval", "POST", f"/approvals/{approval_id}",
@@ -2141,7 +2143,9 @@ async def harness_wait_events(session_id: str, after: int = 0, wait_seconds: flo
     text_delta / reasoning_delta (streamed text), assistant_turn (the whole
     reply, with tool_calls), tool_started, tool_output_delta, tool_result
     {ok, summary}, approval_requested (decide it with decide_approval),
-    approval_decided, checkpoint_created, compaction, rollback, error,
+    approval_decided, approval_skipped (a command a person allowed for the
+    session ran without a card), command_allow_granted,
+    command_allow_revoked, checkpoint_created, compaction, rollback, error,
     steer_queued {inbox_id, deferred} (a message was queued; deferred=true
     when its run waits for a rollback), steer_consumed (the model read it),
     access_revoked {message}, model_retry, tool_mode_switched,

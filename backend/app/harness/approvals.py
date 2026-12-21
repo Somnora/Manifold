@@ -22,6 +22,9 @@ What this module must never do:
 - let configuration remove a floor. A non-read-only command on the host
   sandbox (owner decision 1) and an MCP tool its server does not
   auto-approve (owner decision 4) always ask, whatever gated_classes says.
+  The one thing that stops a shell command asking again is not
+  configuration: the person who approved its card chose "allow for this
+  session" for that exact command (Phase 126, session_allow_offered).
 - leave a card pending after the gate stops waiting for it. A pending card
   nobody is waiting on lies to the human looking at it.
 - put a command, path, diff or argument into the notification or the audit
@@ -219,6 +222,73 @@ def ordered_classes(gated: Iterable[str]) -> list[str]:
     gated_classes_json is the same for the same set."""
     gated = set(gated)
     return [c for c in APPROVAL_CLASSES if c in gated]
+
+
+# -- allow for this session (Phase 126) ---------------------------------------
+# A person approving a shell card may also say "and do not ask me again for
+# this exact command in this session". The rule is these three pure
+# functions; the rows live in harness_command_allows (db.py), the runtime
+# writes one when a card is approved that way and reads them before a shell
+# call would ask. DECISIONS.md "2026-12-21 - Phase 126".
+
+# The shell risk levels an allow may cover. A command classified `network` or
+# `destructive` is left out on purpose: it asks every time, in every sandbox,
+# whatever was approved before. (The classifier is best effort there, as it
+# is for gated_classes: `x=rm; $x -rf /` is only seen as mutating. What the
+# person allows is the exact text the card showed them.)
+#
+# An allow fixes the command's TEXT, not what it does: `pytest -q` runs what
+# the project's files say, and the agent edits those files. Every surface
+# that offers it says so beside the choice.
+SESSION_ALLOW_RISKS: tuple[str, ...] = ("build_test", "mutating")
+
+
+def session_allow_key(preview: Mapping | None) -> tuple[str, str, str] | None:
+    """(command, cwd, sandbox) of a shell preview: the three facts an allow
+    is compared on. None when the preview does not state all three as
+    non-empty text."""
+    if not isinstance(preview, Mapping):
+        return None
+    command, cwd, sandbox = (preview.get("command"), preview.get("cwd"),
+                             preview.get("sandbox"))
+    for part in (command, cwd, sandbox):
+        if not isinstance(part, str) or not part:
+            return None
+    return command, cwd, sandbox
+
+
+def session_allow_offered(tool: str, approval_class: str | None,
+                          preview: Mapping | None) -> bool:
+    """Whether the card for this call may offer "allow for this session".
+
+    Only a shell call (run_shell, verify_workspace) of class shell_mutating
+    whose risk is build_test or mutating and whose preview names the
+    command, folder and sandbox. Everything else is decided one call at a
+    time, always: a destructive or network command, a file write, GPU
+    spend, an MCP tool, a rollback."""
+    if tool not in SHELL_TOOLS or approval_class != "shell_mutating":
+        return False
+    if session_allow_key(preview) is None:
+        return False
+    return preview.get("risk") in SESSION_ALLOW_RISKS
+
+
+def matching_session_allow(allows: Iterable[Mapping], tool: str,
+                           approval_class: str | None,
+                           preview: Mapping | None) -> Mapping | None:
+    """The allow that covers this call, or None (the call asks).
+
+    The command is compared as text, exactly: no pattern, no prefix, no
+    tidying of spaces. A call that could not be OFFERED an allow is never
+    covered by one, so no row lets through a command classified network or
+    destructive."""
+    if not session_allow_offered(tool, approval_class, preview):
+        return None
+    key = session_allow_key(preview)
+    for allow in allows:
+        if (allow.get("command"), allow.get("cwd"), allow.get("sandbox")) == key:
+            return allow
+    return None
 
 
 # -- preview payloads (what the human sees on the card) ----------------------
@@ -885,6 +955,21 @@ def principal_problem(db, name: str | None) -> str | None:
     return None
 
 
+def may_still_decide(db, name: str, needed: str) -> bool:
+    """Whether the person who allowed a command for a session could still
+    approve it now: their key is not revoked and its role reaches `needed`
+    (Phase 126).
+
+    A standing permission is worth what the key behind it is worth. It is
+    asked at every use, like principal_problem, and reads the row the same
+    way: no row is the owner or an open backend's "api", a NULL role reads
+    as operator, an unknown role fails closed."""
+    row = db.principal_by_name(name)
+    if row is None:
+        return True
+    return not row.get("revoked_at") and role_allows(row.get("role") or "operator", needed)
+
+
 # -- the gate ----------------------------------------------------------------
 
 def _utc_now() -> datetime:
@@ -985,6 +1070,15 @@ class ApprovalGate:
             # Stored so the decide route can tell whose MCP server this is
             # (DESIGN 20.6: some servers are admin-only to approve).
             args["server"] = server
+        # Phase 126: say on the card that it may be approved "for this
+        # session". Not when the preview had to be changed to be shown
+        # (preview_notes): the allow is compared on the command's exact
+        # text, and the person would be allowing text they did not see.
+        # Absent, never false, when it is not offered.
+        session_allow = (not preview_notes
+                         and session_allow_offered(tool, approval_class, preview))
+        if session_allow:
+            args["session_allow"] = True
         approval_id = self._db.create_approval(
             f"harness:{session_id}", step_index, approval_class, args)
         detail = {"session": session_id, "approval_id": approval_id,
@@ -1005,6 +1099,8 @@ class ApprovalGate:
                          "expires_at": expires_at}
             if preview_notes:
                 requested["preview_notes"] = preview_notes
+            if session_allow:
+                requested["session_allow"] = True
             self._publish(session_id, "approval_requested", requested)
             announced = True
             self._set_status(session_id, "waiting_approval")

@@ -349,6 +349,9 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/harness/subagents/{subagent_id}/cancel"): "operator",
     # Phase 121: configure/arm hybrid local <-> cloud-GPU escalation on a session.
     ("PUT", "/harness/sessions/{session_id}/tier-policy"): "operator",
+    # Phase 126: take back one "allow for this session". The runtime narrows
+    # it further: the session's creator or an admin, admin only when local.
+    ("DELETE", "/harness/sessions/{session_id}/command-allows/{allow_id}"): "operator",
     # Phase 123: seal agent capsules, run model shootouts, export training sets.
     ("POST", "/harness/sessions/{session_id}/seal-capsule"): "operator",
     ("POST", "/harness/evals"): "operator",

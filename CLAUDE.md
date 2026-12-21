@@ -66,7 +66,7 @@ npm run dev     # then open http://localhost:3000
     - `context_engine.py` - pure: message building under the KV prefix-cache rule (frozen system prompt and tools, reminders only on the newest turn), token accounting, spill, compaction planning
     - `prompts.py` - pure: the system prompt, the fallback tool-call protocol, the compaction prompt, the per-turn `<harness_status>` reminder
     - `risk.py` - pure: shell command classifier (read_only is an allowlist of commands and options; everything unknown is at least mutating)
-    - `approvals.py` - the approval decision (classes, the host and MCP floors), previews, and `ApprovalGate` over the approvals table
+    - `approvals.py` - the approval decision (classes, the host and MCP floors), the "allow this exact command for the session" rule (Phase 126), previews, and `ApprovalGate` over the approvals table
     - `workspace.py` - workspace adapters (local, remote GPU over SSH, none), the path jail, executors (host, Docker, SSH), scrubbed env, root validation, scratch files
     - `checkpoints.py` - git shadow-ref checkpoints and exact rollback with plumbing only (no hooks, filters or porcelain); never touches HEAD, the index or the stash
     - `mcp_client.py` - external MCP servers from `mcp_servers.json` (data dir): strict config, `${VAR}` secrets never returned, one owner task per connection, namespaced `mcp__<server>__<tool>` tools

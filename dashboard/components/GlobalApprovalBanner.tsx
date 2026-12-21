@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { api, ApiError, type Approval } from "@/lib/api";
-import { describeApproval } from "@/lib/approvalCard";
+import { describeApproval, SESSION_ALLOW_HINT } from "@/lib/approvalCard";
 import { usePolling } from "@/lib/usePolling";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -25,7 +25,11 @@ type ApprovalsState = {
   open: boolean;
   setOpen: (v: boolean) => void;
   refresh: () => void;
-  decide: (id: string, approve: boolean) => Promise<void>;
+  decide: (
+    id: string,
+    approve: boolean,
+    allowForSession?: boolean,
+  ) => Promise<void>;
 };
 
 const ApprovalsContext = createContext<ApprovalsState | null>(null);
@@ -55,14 +59,19 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
   const loaded = data !== null;
 
   const decide = useCallback(
-    async (id: string, approve: boolean) => {
+    async (id: string, approve: boolean, allowForSession = false) => {
       setDecideError("");
       setBusyId(id);
       try {
-        await api.decideGlobalApproval(id, approve);
+        await api.decideGlobalApproval(id, approve, allowForSession);
       } catch (e) {
-        if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+        if (e instanceof ApiError && e.status === 409) {
           /* already decided or expired; refresh below clears it */
+        } else if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+          // Refused before it was decided (the caller's role, or a card
+          // that cannot be allowed for the session). The card stays
+          // pending, and the backend's sentence says why.
+          setDecideError(`${e.message} (the action is STILL PENDING)`);
         } else {
           setDecideError(
             `${approve ? "Approve" : "Deny"} did not reach the backend (${
@@ -260,6 +269,11 @@ export function GlobalApprovalBanner() {
                           </p>
                         )}
                         <ApprovalDetails details={view.details} />
+                        {view.sessionAllow && (
+                          <p className="text-[11px] text-zinc-600">
+                            {SESSION_ALLOW_HINT}
+                          </p>
+                        )}
                         {card.run_goal && (
                           <p className="text-xs text-zinc-600">
                             goal: {card.run_goal}
@@ -291,6 +305,17 @@ export function GlobalApprovalBanner() {
                         >
                           {busy ? "..." : "Approve"}
                         </button>
+                        {view.sessionAllow && (
+                          <button
+                            type="button"
+                            disabled={busy || stale}
+                            data-testid="approval-allow-session"
+                            onClick={() => decide(card.id, true, true)}
+                            className="rounded border border-emerald-400 bg-white px-3 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
+                          >
+                            Allow for session
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={busy || stale}

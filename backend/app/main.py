@@ -707,6 +707,11 @@ class AutopilotRequest(RequestModel):
 
 class ApprovalDecision(RequestModel):
     approve: bool
+    # Phase 126, agent-harness shell cards only: approve, and let this exact
+    # command run without asking again for the rest of the session. Refused
+    # (422) with approve false, and for a card that does not offer it
+    # (`args.session_allow`).
+    allow_for_session: bool = False
 
 
 class PreferencesPatch(RequestModel):
@@ -5858,12 +5863,28 @@ def create_app(
                      f"this agent-harness approval needs admin (it is for a "
                      f"local-workspace session, or for an MCP server that is "
                      f"not open to operators)")
+        if req.allow_for_session:
+            # Phase 126. Checked before the card is decided, so a refusal
+            # leaves it pending. The rule is the runtime's, not the route's.
+            if not req.approve:
+                raise HTTPException(
+                    422, "allow_for_session goes with approve: true; a denial "
+                         "cannot allow anything")
+            try:
+                harness.check_session_allow(
+                    card, principal=current_principal(), role=current_role())
+            except HarnessError as exc:
+                raise _harness_refusal(exc) from exc
         if not db.decide_approval(approval_id, status):
             raise HTTPException(
                 409, "already decided (or expired) - the run has moved on")
         db.record_audit(current_principal(), f"approval_{status}",
                         f"approval {approval_id}")
-        return {"approval": db.get_approval(approval_id)}
+        out = {"approval": db.get_approval(approval_id)}
+        if req.allow_for_session:
+            out["command_allow"] = harness.grant_session_allow(
+                card, principal=current_principal())
+        return out
 
     @app.get("/autopilot/runs")
     async def list_autopilot_runs():
@@ -6380,6 +6401,18 @@ def create_app(
                 principal=current_principal(),
                 role=current_role(),
             )
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.delete("/harness/sessions/{session_id}/command-allows/{allow_id}")
+    async def revoke_harness_command_allow(session_id: str, allow_id: str):
+        """Take back one "allow for this session" (Phase 126): the command
+        asks again from its next call. The session's creator or an admin;
+        admin only for a local session. The allows are listed in the
+        session view (`command_allows`)."""
+        try:
+            return harness.revoke_command_allow(
+                session_id, allow_id, principal=current_principal(), role=current_role())
         except HarnessError as exc:
             raise _harness_refusal(exc) from exc
 

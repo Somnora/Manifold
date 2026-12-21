@@ -24,7 +24,11 @@ import {
   useApprovals,
 } from "@/components/GlobalApprovalBanner";
 import { formatMoney } from "@/lib/format";
-import { describeApproval, harnessModelChoices } from "@/lib/approvalCard";
+import {
+  describeApproval,
+  harnessModelChoices,
+  SESSION_ALLOW_HINT,
+} from "@/lib/approvalCard";
 
 type WorkbenchTab = "cockpit" | "evals";
 
@@ -278,6 +282,13 @@ export default function WorkbenchPage() {
                 refreshSession();
                 refreshSessions();
                 refreshSwarm();
+              } else if (
+                kind === "command_allow_granted" ||
+                kind === "command_allow_revoked"
+              ) {
+                // Not with the kinds above: a command may be running, and
+                // its live output must stay on screen.
+                refreshSession();
               }
             } catch {
               /* ignore keep-alive or partial chunk */
@@ -386,6 +397,20 @@ export default function WorkbenchPage() {
       refreshSessions();
     } catch (ex) {
       setActionErr(ex instanceof ApiError ? ex.message : String(ex));
+    }
+  }
+
+  async function revokeAllow(allowId: string) {
+    if (!activeId) return;
+    setActionErr("");
+    setActionMsg("");
+    try {
+      await api.revokeHarnessCommandAllow(activeId, allowId);
+      setActionMsg("Revoked. That command asks again from its next run.");
+    } catch (ex) {
+      setActionErr(ex instanceof ApiError ? ex.message : String(ex));
+    } finally {
+      refreshSession();
     }
   }
 
@@ -751,6 +776,14 @@ export default function WorkbenchPage() {
                                     unknown
                                   </span>
                                 )}
+                                {t.meta?.approval === "session_allow" && (
+                                  <span
+                                    data-testid="workbench-not-asked"
+                                    className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] text-sky-800"
+                                  >
+                                    not asked: allowed for session
+                                  </span>
+                                )}
                               </div>
                               <span className="text-[10px] text-zinc-400">
                                 {isOpen ? "Hide" : "Expand"}
@@ -953,6 +986,11 @@ export default function WorkbenchPage() {
                                   </pre>
                                 )}
                                 <ApprovalDetails details={view.details} />
+                                {view.sessionAllow && (
+                                  <p className="text-[11px] text-zinc-600">
+                                    {SESSION_ALLOW_HINT}
+                                  </p>
+                                )}
                               </div>
                               <div className="flex shrink-0 items-center gap-1.5">
                                 <button
@@ -963,6 +1001,19 @@ export default function WorkbenchPage() {
                                 >
                                   {busy ? "..." : "Approve"}
                                 </button>
+                                {view.sessionAllow && (
+                                  <button
+                                    type="button"
+                                    disabled={busy || approvalsStale}
+                                    data-testid="workbench-allow-session"
+                                    onClick={() =>
+                                      decideApproval(card.id, true, true)
+                                    }
+                                    className="rounded border border-emerald-400 bg-white px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
+                                  >
+                                    Allow for session
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   disabled={busy || approvalsStale}
@@ -1180,6 +1231,44 @@ export default function WorkbenchPage() {
                     </div>
                   )}
                 </div>
+
+                {session && (session.command_allows?.length ?? 0) > 0 && (
+                  <div
+                    className="border-t border-zinc-100 pt-3"
+                    data-testid="workbench-command-allows"
+                  >
+                    <h2 className="font-semibold uppercase tracking-wide text-zinc-500">
+                      Runs Without Asking ({session.command_allows?.length})
+                    </h2>
+                    <div className="mt-2 space-y-1.5">
+                      {session.command_allows?.map((allow) => (
+                        <div
+                          key={allow.id}
+                          className="flex items-start justify-between gap-2 rounded border border-zinc-200 bg-zinc-50 px-2 py-1.5 font-mono text-[10px]"
+                        >
+                          <div className="min-w-0">
+                            <div className="break-all font-semibold text-zinc-800">
+                              $ {allow.command}
+                            </div>
+                            <div className="break-all text-zinc-400">
+                              {allow.cwd}
+                            </div>
+                            <div className="text-zinc-400">
+                              {allow.sandbox} · allowed by {allow.granted_by}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => revokeAllow(allow.id)}
+                            className="shrink-0 rounded border border-zinc-300 bg-white px-1.5 py-0.5 text-zinc-700 hover:bg-zinc-100"
+                          >
+                            Revoke
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="border-t border-zinc-100 pt-3">
                   <h2 className="font-semibold uppercase tracking-wide text-zinc-500">

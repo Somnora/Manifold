@@ -802,6 +802,24 @@ CREATE TABLE IF NOT EXISTS harness_tier_policies (
     updated_at                   TEXT NOT NULL
 );
 
+-- Phase 126: commands a human allowed for the rest of ONE session
+-- ("Approve and allow for this session"). A row is the exact command, the
+-- folder it runs in and the sandbox, as the approved card showed them. A
+-- shell call that matches a row runs without a new card; deleting the row
+-- revokes it. Never copied to a fork: a fork is a new session and asks again.
+CREATE TABLE IF NOT EXISTS harness_command_allows (
+    id          TEXT PRIMARY KEY,   -- "allow_" + 12 hex
+    session_id  TEXT NOT NULL,
+    command     TEXT NOT NULL,      -- compared exactly, never as a pattern
+    cwd         TEXT NOT NULL,      -- the resolved folder the command runs in
+    sandbox     TEXT NOT NULL,      -- host | docker | remote
+    approval_id TEXT NOT NULL,      -- the card whose approval granted it
+    granted_by  TEXT NOT NULL,      -- the principal who approved it
+    granted_at  TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_harness_command_allows_key
+    ON harness_command_allows(session_id, command, cwd, sandbox);
+
 -- Phase 123: append-only, immutable Agent Run Capsules. Inserted once when
 -- sealed; no update or delete API. Protected by SHA-256 verified on read.
 CREATE TABLE IF NOT EXISTS agent_capsules (
@@ -4276,6 +4294,53 @@ class Database:
             (utcnow(), f"harness:{session_id}"),
         )
         return cur.rowcount
+
+    # command allows (Phase 126) ------------------------------------------------
+
+    def add_harness_command_allow(self, session_id: str, *, command: str, cwd: str,
+                                  sandbox: str, approval_id: str,
+                                  granted_by: str) -> dict:
+        """Record that this exact command may run in this session without
+        asking again. Returns the row. There is one row per command, folder
+        and sandbox: allowing the same one again keeps its id and records
+        the new approval, person and time. (It asks again although a row
+        exists when the key that granted it was revoked; the newer grant
+        must then count, not the dead one.)"""
+        self._execute(
+            """INSERT INTO harness_command_allows
+                   (id, session_id, command, cwd, sandbox, approval_id,
+                    granted_by, granted_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT (session_id, command, cwd, sandbox) DO UPDATE SET
+                   approval_id = excluded.approval_id,
+                   granted_by = excluded.granted_by,
+                   granted_at = excluded.granted_at""",
+            ("allow_" + uuid.uuid4().hex[:12], session_id, command, cwd, sandbox,
+             approval_id, granted_by, utcnow()),
+        )
+        row = self._execute(
+            """SELECT * FROM harness_command_allows
+               WHERE session_id = ? AND command = ? AND cwd = ? AND sandbox = ?""",
+            (session_id, command, cwd, sandbox),
+        ).fetchone()
+        return dict(row)
+
+    def list_harness_command_allows(self, session_id: str) -> list[dict]:
+        """The session's allowed commands, oldest first."""
+        rows = self._execute(
+            """SELECT * FROM harness_command_allows WHERE session_id = ?
+               ORDER BY granted_at, rowid""",
+            (session_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_harness_command_allow(self, session_id: str, allow_id: str) -> bool:
+        """Revoke one allow. False when the session has no such row."""
+        cur = self._execute(
+            "DELETE FROM harness_command_allows WHERE session_id = ? AND id = ?",
+            (session_id, allow_id),
+        )
+        return cur.rowcount > 0
 
     # -- agent_contexts (Phase 120: durable shared swarm context) -----------------
 

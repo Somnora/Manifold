@@ -22,10 +22,11 @@ checkpoint a git workspace before changing it, and write every command,
 file change, Manifold operation, MCP call, approval and rollback to the
 audit log (file reads and searches are not audited).
 
-There is no dashboard page for sessions yet. You drive them over HTTP or
-from an agent through the MCP bridge ("From an agent", below). Approvals
-they ask for appear in the existing Approvals list. See "What is not done"
-at the end before relying on it.
+You drive sessions from the dashboard's Workbench page, from the terminal
+with `manifold-agent`, over HTTP, or from an agent through the MCP bridge
+("From an agent", below). Approvals they ask for appear in the Workbench
+and in the Approvals drawer on every page. See "What is not done" at the
+end before relying on it.
 
 ## Starting a session
 
@@ -134,13 +135,14 @@ keeps the prompt it was created with.
 | route | what it does |
 |---|---|
 | `GET /harness/sessions` | the list, newest first |
-| `GET /harness/sessions/{id}` | turns, checkpoints, pending approvals, and spend, context and cache figures. A figure nobody reported is `null`, never 0 |
+| `GET /harness/sessions/{id}` | turns, checkpoints, pending approvals, the commands allowed for the session (`command_allows`, "Allowing a command for the session" below), and spend, context and cache figures. A figure nobody reported is `null`, never 0 |
 | `GET /harness/sessions/{id}/events` | the event feed (below) |
 | `POST /harness/sessions/{id}/messages` | `{"content": ...}`. While it runs, the message steers it at the next safe point; at rest it starts a new run. Answers `{queued, started, deferred, inbox_id}`. `deferred: true` means the message waits and its run starts later: a rollback of the workspace holds it (the session keeps its status with `status_reason` `waiting_for_rollback`, and the run starts when the rollback ends), or an interrupt is still stopping the session's run (`after_interrupt: true`; a new run starts once it has stopped). While a `cancel: true` interrupt is still stopping the run, a message gets 409. Text holding a lone UTF-16 surrogate (an unpaired escape such as `\ud83d`) gets 422, because it cannot be stored |
 | `POST /harness/sessions/{id}/interrupt` | `{"cancel": false}`. Stops the run: the reply so far is kept, a running command is killed, a pending approval expires. Ends `paused`, or `cancelled` with `cancel: true` (a plain interrupt sent while a `cancel: true` is still stopping the run does not undo the cancel). Once the stop is accepted the run starts nothing new (no model request, tool call or approval card). While the call waits (up to 30 s) the run is cancelled again every 0.1 s until it has ended, except while a rollback or a command's stop is finishing. Works while the session is running, waiting for an approval, or holding a message whose run waits for a rollback; 409 in any other state |
 | `POST /harness/sessions/{id}/resume` | `{"token_budget"?, "spend_limit_usd"?}`. Continues a paused or failed session, optionally with a new token budget or spend limit |
 | `POST /harness/sessions/{id}/fork` | `{"from_step": N, "title"?, "rollback": false}`. A new idle session with the history up to step N (moved back to the nearest complete step), sharing the same workspace and MCP servers. `"rollback": true` also puts the workspace back to how it was after that step (below). Its gated classes are the parent's plus the current `harness.gated_classes`; its sandbox is the parent's |
 | `POST /harness/sessions/{id}/rollback` | `{"checkpoint_id": ...}`. Restores the workspace (below) |
+| `DELETE /harness/sessions/{id}/command-allows/{allow_id}` | takes back one command allowed for the session: it asks again from its next run. Works while the session runs; a command already started is not stopped |
 
 The event feed is Server-Sent Events by default: each event is an
 `id: <n>` line and a `data: <json>` line, with a keep-alive comment every
@@ -173,14 +175,15 @@ the content of its tool turn in `GET /harness/sessions/{id}`
 Who can do what:
 
 - Anyone with the viewer role can read a session that is not `local`.
-- Sending messages, interrupting, resuming, forking and rolling back need
-  the operator role AND being the session's creator, or the admin role.
+- Sending messages, interrupting, resuming, forking, rolling back, and
+  allowing a command for the session or taking that back need the operator
+  role AND being the session's creator, or the admin role.
 - A `local` session's contents are admin-only: its turns, events, approval
   cards and previews, and every command, path, argument and diff. To anyone
   else, reading it (`GET`, the event feed, SSE) answers 404, the session
   list leaves it out, and its cards are hidden from Approvals. Its control
-  routes (messages, interrupt, resume, fork, rollback) answer 403 to a
-  non-admin, which does confirm that the id exists.
+  routes (messages, interrupt, resume, fork, rollback, command-allows)
+  answer 403 to a non-admin, which does confirm that the id exists.
   This is a rule of the harness routes, not a wall around this machine:
   while `hub.local_terminal` is `true` (the default), an operator can open
   the Hub page's local terminal, a shell on the backend machine as the
@@ -247,6 +250,55 @@ Two gates hold whatever `gated_classes` says:
   plainly read-only, and
 - an external MCP tool its server's `auto_approve` does not list.
 
+The first has one exception, and it is a person's choice, not a setting: a
+command you allowed for the session, next.
+
+### Allowing a command for the session
+
+An agent that edits and tests runs the same test command over and over, and
+without Docker each run asks. On such a card you can choose **Allow for
+session** instead of Approve. It approves the command and stops asking for
+it: the same text, in the same folder and sandbox, in this session. A
+different flag, an extra space or another folder asks again.
+
+**Know what you are allowing.** The command's text is fixed; what it does is
+not. `pytest -q`, `npm test` or `make` runs whatever the project's files say
+at that moment, and the agent edits those files. Once `pytest -q` is
+allowed, the agent can change a test and run it with your user's rights,
+and no card will show you that first. Without Docker nothing contains it.
+Allow a command only in a session whose edits you would let run, and use
+Approve when you want to look each time.
+
+- **Offered** only for a shell command (`run_shell`, `verify_workspace`)
+  classified `build_test` or `mutating`. Never for one classified `network`
+  or `destructive` (best effort, see "Limits, and who may decide"), a file
+  write, GPU spend, an MCP tool or a rollback: those are decided one at a
+  time. Never when the card had to change how the command is shown
+  (`preview_notes`).
+- **Who.** The session's creator or an admin. For a `local` session, an
+  admin only. On other sessions any operator can still approve a card once,
+  as before.
+- **How long.** As long as the session exists, backend restarts included,
+  until you revoke it. A fork and a subagent are sessions of their own and
+  start with none. An allow stops counting when the key of the person who
+  gave it is revoked.
+- **Seen.** The Workbench lists the session's allowed commands under "Runs
+  Without Asking" with a Revoke button, and marks each result that ran this
+  way. `manifold-agent` offers `[s]` on the card, prints a line for each
+  run it did not ask about, and lists and revokes with `/allows`.
+- **Recorded.** Granting, revoking and every run that skipped a card are in
+  the audit log (`harness_command_allow_granted`, `_revoked`, `_used`),
+  with the session and the allow's id but never the command: the log is
+  readable by viewers. The session's own events (`command_allow_granted`,
+  `command_allow_revoked`, `approval_skipped`) carry the details.
+
+Over HTTP: a card that can be allowed carries `"session_allow": true` in its
+`args`; decide it with `POST /approvals/{id}` and `{"approve": true,
+"allow_for_session": true}`. For any other card that answers 422 and the
+card stays pending.
+
+### File writes
+
 `file_write` is off by default because every write is checkpointed first and
 can be undone. A write that cannot be undone still asks: when the workspace
 is not a git repository (or not its top level), or the file is git-ignored,
@@ -270,6 +322,8 @@ plain failure. A `write_file` or `edit_file` that fails after it began
 changing the file (a full disk, the program on a GPU box dying) reports an
 unknown outcome (`ok: null`) and is still audited: the old content may be
 gone.
+
+### Limits, and who may decide
 
 Turning `shell_mutating` off while keeping `shell_destructive` is not a
 security boundary. The classifier guarantees only that nothing outside its
@@ -607,8 +661,10 @@ exit 127. Manifold's own git and file operations still run on this machine.
 
 The model's own git commands in `run_shell` are never treated as
 read-only, because a repository's config can make git run programs: on
-this machine without Docker they always ask, and in Docker or on a GPU
-instance they ask while `shell_mutating` is gated (the default). The model
+this machine without Docker they ask whatever `gated_classes` says, and in
+Docker or on a GPU instance they ask while `shell_mutating` is gated (the
+default). One you allowed for the session runs whatever the repository's
+config and hooks say by then. The model
 has `git_status` and `git_diff` tools instead, which run git in a hardened
 way: no hooks, no filters, no external diff programs, no fsmonitor, and
 nothing that rewrites the real index.
@@ -1066,8 +1122,6 @@ without its text, which can name the folder.
 
 ## What is not done
 
-- There is no dashboard page for sessions. Cards appear in Approvals with
-  the session title; how their previews render there has not been checked.
 - Nothing has run against a real model, real Docker, a real GPU instance
   or a real MCP server process yet. Everything above is tested against a
   scripted model, a fake Docker, a local stand-in for SSH and in-memory MCP
