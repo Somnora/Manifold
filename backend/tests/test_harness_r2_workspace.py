@@ -49,6 +49,7 @@ from app.harness.workspace import (
 )
 from tests.harness_support import (
     LocalBashConnection,
+    install_executable,
     isolate_home,
     make_git_repo,
     make_tool_context,
@@ -79,7 +80,11 @@ def remote_adapter(root: Path, tmp_path: Path, *, env_extra: dict | None = None,
     # "box" sets below tests Manifold's own Python, not these stand-ins.
     for name in ("setsid", "timeout", "realpath"):
         script = shlex.quote(str(conn.bin / f"{name}.py"))
-        (conn.bin / name).write_text(
+        # Renamed into place, not rewritten: several tests call this again
+        # on the same tmp_path while the last adapter's command may still be
+        # starting the old copy (see install_executable).
+        install_executable(
+            conn.bin / name,
             f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I {script} "$@"\n')
     base_env = conn.env
 

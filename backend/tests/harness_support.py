@@ -204,6 +204,23 @@ class _LocalProcess:
             pass
 
 
+def install_executable(path: Path, text: str) -> None:
+    """Put an executable script at `path`, replacing any copy already there.
+
+    It is written beside the path and renamed over it, never opened in
+    place. A test that builds a second connection on the same folder
+    replaces these stand-ins while a command of the first may still be
+    starting one, and Linux refuses to open a file for writing while it is
+    being exec'd (ETXTBSY, "Text file busy"). That failed
+    test_lookups_never_raise_outcome_unknown on CI once (2026-12-20) and
+    never on macOS, which has no such rule. A rename leaves the old file
+    alone, so a process that is starting it finishes with the old copy."""
+    new = path.with_name(f".{path.name}.new")
+    new.write_text(text)
+    new.chmod(0o755)
+    os.replace(new, path)
+
+
 class LocalBashConnection:
     """A ManagedConnection look-alike whose remote side is local bash.
 
@@ -224,12 +241,10 @@ class LocalBashConnection:
                              ("realpath", _REALPATH_SHIM)):
             script = self.bin / f"{name}.py"
             script.write_text(source)
-            wrapper = self.bin / name
-            wrapper.write_text(f"#!/bin/sh\nexec {python} {shlex.quote(str(script))} \"$@\"\n")
-            wrapper.chmod(0o755)
-        py = self.bin / "python3"
-        py.write_text(f"#!/bin/sh\nexec {python} \"$@\"\n")
-        py.chmod(0o755)
+            install_executable(
+                self.bin / name,
+                f"#!/bin/sh\nexec {python} {shlex.quote(str(script))} \"$@\"\n")
+        install_executable(self.bin / "python3", f"#!/bin/sh\nexec {python} \"$@\"\n")
 
     def env(self) -> dict[str, str]:
         path = os.pathsep.join([str(self.bin), "/opt/homebrew/bin", "/usr/local/bin",
