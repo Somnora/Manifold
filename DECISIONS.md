@@ -13639,7 +13639,9 @@ workspace, behind Manifold's approval gates and audit log. Autopilot
 
 Owner decisions (2026-12-11), binding on everything below:
 1. Local shell: sandbox in Docker when it is usable; without Docker, every
-   command that is not plainly read-only asks first.
+   command that is not plainly read-only asks first. (Amended 2026-12-21,
+   Phase 126: a person may allow one exact command for the rest of a
+   session.)
 2. Local workspaces need the admin role.
 3. Local roots are an allowlist in config.yaml; empty means off; `/`, the
    home folder itself and the data dir are always refused.
@@ -16595,3 +16597,78 @@ guard for a model repeating one failing call, and a way to see or set
 `harness.local_roots` without editing `config.yaml`. All three change the
 approval or admin model and wait for the owner. The Workbench E2E still
 does not run a session.
+
+## 2026-12-21 - Phase 126: allow one exact command for the rest of a session
+
+**Decided (owner, 2026-12-21).** Amends owner decision 1 of Phase 119
+("without Docker, every command that is not plainly read-only asks first").
+The person approving a shell card may choose "Allow for session" instead of
+"Approve": the same command text, in the same folder and sandbox, then runs
+in that session without a new card until someone revokes it. Everything else
+about the floor stands. No setting turns it off, no default changes, and
+`gated_classes` still cannot express an exception.
+
+**The cost, plainly.** An allow fixes the command's text, not what it does.
+`pytest -q` runs whatever the project's files say, and the agent edits those
+files. On this machine without Docker, an allowed test command is therefore
+a way to run any code with the owner's rights and no card. A host card lists
+the files the session changed so that a person can look before each run, and
+an allow gives that look up. This is what the feature is, not a gap in it: an
+edit and test loop IS "the files changed, run it again", so asking again
+after an edit would remove it. The sentence is printed beside the choice in
+the Workbench, the drawer and the CLI, not left to the guide.
+
+**How it is kept narrow, and why.**
+
+- *Exact text.* No pattern, prefix or tidying of spaces. `pytest *` would
+  let the model choose the arguments, and arguments load code
+  (`-p plugin`, `--rootdir`).
+- *`build_test` and `mutating` only.* A command classified `network` or
+  `destructive`, a file write, GPU spend, an MCP call and a rollback are
+  decided one at a time, always. The match re-checks this, so a row alone
+  can never widen it.
+- *Not when the card changed the text to show it* (`preview_notes`). The
+  comparison is on the exact text, and the person would be allowing text
+  they did not read.
+- *Granting needs control of the session* (its creator or an admin; admin
+  only for a local one), the same as revoking. Any operator may still
+  approve another operator's card once. Without this an operator could give
+  a standing permission in a session they cannot revoke it in.
+- *It lapses with the key that gave it.* Read at every use, as
+  `principal_problem` does for the session's creator. A lapsed allow is not
+  listed either, because the list says what runs without asking.
+- *Never carried over.* A fork and a subagent are sessions of their own.
+- *Never silent.* Each run that skipped a card publishes `approval_skipped`,
+  writes an audit row, is marked `session_allow` on its tool turn, and shows
+  in the Workbench and the CLI. The audit rows name the allow's id and never
+  the command: viewers read the log, and a local session's commands are
+  admin-only.
+- *After everything a card came after.* The access check, the classifier,
+  the operand jail and the step's checkpoint all still run first. Only the
+  question is skipped.
+
+**Alternatives.**
+
+- *A list of allowed commands in config.yaml.* It would outlive the session
+  and the person's attention, and it is configuration removing a floor.
+- *Free every `build_test` command on the host.* The model picks the
+  command, so this frees arbitrary code without anyone having seen it once.
+- *Allow until a file changes.* See above: it asks after every edit.
+- *Keep allows in memory.* A restart would then change what asks without a
+  word. A row can be listed, revoked and audited.
+- *Let the MCP `decide_approval` tool grant one.* Left out on purpose: the
+  bridge is how agents reach Manifold, and a standing permission is a
+  person's to give. (The HTTP route cannot tell a person from a program
+  holding their token, and does not pretend to.)
+
+Where Docker is usable it is still the better answer: build and test
+commands run free there, in a container that sees only the workspace and has
+no network, and this feature is not needed.
+
+**Also changed.** The approvals drawer and the Workbench treated every 4xx
+answer to a decision as "already decided" and said nothing. Only 409 means
+that. A refusal (a role, a card that cannot be allowed) now shows the
+backend's sentence and says the action is still pending.
+
+**Not done here.** The Autopilot page's older approvals panel has no "Allow
+for session" button; approving a harness card there approves it once.

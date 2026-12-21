@@ -21,7 +21,19 @@ export type ApprovalCardView = {
   details: { label: string; value: string }[];
   // The card's own deadline (harness cards). null = use the list's timeout.
   expiresAt: string | null;
+  // The backend marked this card as one that may be approved "for this
+  // session" (args.session_allow, Phase 126). The backend decides which
+  // commands qualify; a surface only shows the button when this is true.
+  sessionAllow: boolean;
 };
+
+// What "Allow for session" does, in the words both surfaces show beside the
+// button. Printed on the card, not in a tooltip: the second sentence is the
+// thing a person has to know before they choose it.
+export const SESSION_ALLOW_HINT =
+  "Allow for session also stops asking for this exact command in this " +
+  "folder until you revoke it. It then runs whatever the files say at that " +
+  "moment, including files the agent changed.";
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -68,6 +80,7 @@ export function describeApproval(card: Approval): ApprovalCardView {
     diff,
     details,
     expiresAt: preview ? text(args.expires_at) : null,
+    sessionAllow: preview !== null && args.session_allow === true,
   };
 }
 

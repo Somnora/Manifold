@@ -109,8 +109,11 @@ from app.harness.approvals import (
     denied_text,
     effective_gated,
     expired_text,
+    matching_session_allow,
+    may_still_decide,
     ordered_classes,
     principal_problem,
+    session_allow_key,
 )
 from app.harness.checkpoints import (
     RollbackProgress,
@@ -832,7 +835,7 @@ class _CallState:
     done: bool = False              # output is final
     persisted: bool = False         # its tool turn is written
     output: ToolOutput | None = None
-    approval: str | None = None     # approved | denied | expired
+    approval: str | None = None     # approved | denied | expired | session_allow
     process: Any = None             # workspace.ProcessInfo, when one started
     latency_ms: int | None = None
     # Set by _settle_output: output.text is already the form the model sees
@@ -1182,6 +1185,92 @@ class HarnessRuntime:
                    if self._mcp is not None and server else None)
             return not (cfg is not None and cfg.operators)
         return False
+
+    # -- allow for this session (Phase 126) ---------------------------------------------
+    # A person approving a shell card may add "and do not ask again for this
+    # exact command in this session". approvals.py holds the rule (which
+    # cards may offer it, what counts as the same command); here the allow
+    # is written when such an approval is given, shown in the session view,
+    # used in _run_sequential, and revoked.
+
+    def check_session_allow(self, approval: dict | None, *, principal: str | None,
+                            role: str) -> None:
+        """Refuse (HarnessError) to approve this card "for this session".
+
+        For POST /approvals/{id} with allow_for_session. Asked BEFORE the
+        card is decided, so a refusal leaves it pending and the person can
+        still approve it once. A card that does not exist is the route's
+        409, not a refusal made here.
+
+        Approving one card is open to any operator (but for a local
+        session's). A standing permission is more: it is control of the
+        session, so it needs who may control it, the same people who may
+        revoke it (_control_session)."""
+        if approval is None:
+            return
+        session = self._harness_session_of(approval)
+        if session is None:
+            raise HarnessError(
+                422, "allow_for_session is only for an agent-harness shell command, and "
+                     "this approval is not one. Send approve without allow_for_session.")
+        args = approval.get("args") or {}
+        if args.get("session_allow") is not True or session_allow_key(args.get("preview")) is None:
+            raise HarnessError(
+                422, "this approval cannot be allowed for the session. Only a shell "
+                     "command classified build_test or mutating can, and only when the "
+                     "card shows it exactly. Send approve without allow_for_session to "
+                     "approve it once.")
+        self._control_session(session["id"], principal, role)
+
+    def grant_session_allow(self, approval: dict, *, principal: str | None) -> dict:
+        """Record the allow of a card that was just approved "for this
+        session": the row, one audit row, one session event. Returns the row.
+
+        Only for a card check_session_allow let through. The decide route
+        calls it right after the card's status changed, with no await in
+        between, so the run cannot reach its next call before the row is
+        there. The audit row names no command (viewers read the audit log);
+        the event does, and a local session's events are admin-only."""
+        sid = self._harness_session_of(approval)["id"]
+        command, cwd, sandbox = session_allow_key(approval["args"]["preview"])
+        who = principal or "api"
+        allow = self.db.add_harness_command_allow(
+            sid, command=command, cwd=cwd, sandbox=sandbox,
+            approval_id=approval["id"], granted_by=who)
+        self.db.record_audit(who, "harness_command_allow_granted", json.dumps(
+            {"session": sid, "approval_id": approval["id"], "allow_id": allow["id"]},
+            sort_keys=True))
+        self.events.publish(sid, "command_allow_granted", dict(allow))
+        return allow
+
+    def revoke_command_allow(self, session_id: str, allow_id: str, *,
+                             principal: str | None, role: str) -> dict:
+        """Take one allow back: the command asks again from its next call.
+        Works while the session is running (that is when it matters); a
+        command already started is not stopped by it."""
+        session = self._control_session(session_id, principal, role)
+        _refuse_lone_surrogates(allow_id=allow_id)      # sqlite cannot look it up
+        if not self.db.delete_harness_command_allow(session_id, allow_id):
+            raise HarnessError(404, f"allow {allow_id} not found in session {session_id}")
+        self.db.record_audit(principal or "api", "harness_command_allow_revoked", json.dumps(
+            {"session": session_id, "allow_id": allow_id}, sort_keys=True))
+        self.events.publish(session_id, "command_allow_revoked", {"allow_id": allow_id})
+        return {"session_id": session_id, "revoked": allow_id,
+                "command_allows": self._live_command_allows(session)}
+
+    def _live_command_allows(self, session: dict) -> list[dict]:
+        """The session's allowed commands that count now, oldest first. One
+        whose key was since revoked, or could no longer approve this
+        session's cards, is left out: that command asks again."""
+        needed = "admin" if session["workspace_kind"] == "local" else "operator"
+        return [row for row in self.db.list_harness_command_allows(session["id"])
+                if may_still_decide(self.db, row["granted_by"], needed)]
+
+    def _session_allow_for(self, run: _Run, item: _CallState) -> dict | None:
+        """The allow that lets this call run without a card, or None."""
+        return matching_session_allow(
+            self._live_command_allows(run.ctx.session), item.call.name,
+            item.prepared.approval_class, item.prepared.preview)
 
     def _harness_session_of(self, approval: dict) -> dict | None:
         run_id = approval.get("run_id") or ""
@@ -2879,6 +2968,8 @@ class HarnessRuntime:
         out["checkpoints"] = self.db.list_harness_checkpoints(sid)
         out["pending_approvals"] = [a for a in self.db.pending_approvals()
                                     if a["run_id"] == f"harness:{sid}"]
+        # Phase 126: the commands that run without asking in this session.
+        out["command_allows"] = self._live_command_allows(session)
         out["running"] = sid in self._tasks
         spend = self._spend(sid)
         if spend is not None:
@@ -4726,7 +4817,21 @@ class HarnessRuntime:
                 item.output = error_output(prepared.error, spillable=False)
                 item.done = True
                 return
-        if prepared.approval_class:
+        allow = self._session_allow_for(run, item) if prepared.approval_class else None
+        if allow is not None:
+            # Phase 126: a person already approved this exact command "for
+            # this session", so no card. Said out loud both ways: an event
+            # for whoever is watching the session, an audit row (no command
+            # in it) for whoever reads the log later.
+            self._stop_if_asked(run.sid)
+            item.approval = "session_allow"
+            self.events.publish(run.sid, "approval_skipped", {
+                "call_id": item.call.call_id, "approval_class": prepared.approval_class,
+                "reason": "session_allow", "allow_id": allow["id"],
+                "granted_by": allow["granted_by"], "granted_at": allow["granted_at"]})
+            run.ctx.audit("harness_command_allow_used", {
+                "session": run.sid, "allow_id": allow["id"], "tool": item.call.name})
+        elif prepared.approval_class:
             self._stop_if_asked(run.sid)     # no approval card after a stop
             # The preview quotes the call's arguments (a command, a path),
             # which can hold a lone surrogate. The gate makes it storable
