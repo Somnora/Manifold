@@ -158,6 +158,7 @@ export default function WorkbenchPage() {
   const [stickToBottom, setStickToBottom] = useState(true);
   const streamContainerRef = useRef<HTMLDivElement | null>(null);
   const streamEndRef = useRef<HTMLDivElement | null>(null);
+  const lastScrollTop = useRef(0);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const {
     pending: allPendingApprovals,
@@ -317,11 +318,32 @@ export default function WorkbenchPage() {
     }
   }, [session?.turns?.length, liveText, stickToBottom]);
 
+  // An approval card or a stop message takes its height from the
+  // conversation, which would leave the newest turns hidden below it, just
+  // when a person needs them to decide.
+  const streamShown = Boolean(session);
+  useEffect(() => {
+    const el = streamContainerRef.current;
+    if (!el || !stickToBottom) return;
+    const watcher = new ResizeObserver(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+    watcher.observe(el);
+    return () => watcher.disconnect();
+  }, [streamShown, stickToBottom]);
+
+  // Follow the newest turn until the person scrolls UP. Distance alone
+  // cannot tell: the smooth scroll above passes through positions far from
+  // the end, and that used to switch following off whenever a turn arrived
+  // while it was still moving.
   function onStreamScroll() {
     const el = streamContainerRef.current;
     if (!el) return;
+    const movedUp = el.scrollTop < lastScrollTop.current;
+    lastScrollTop.current = el.scrollTop;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setStickToBottom(distance < 80);
+    if (distance < 80) setStickToBottom(true);
+    else if (movedUp) setStickToBottom(false);
   }
 
   function resizeComposer(el: HTMLTextAreaElement | null) {
@@ -725,6 +747,7 @@ export default function WorkbenchPage() {
 
                   <div
                     ref={streamContainerRef}
+                    data-testid="session-stream"
                     onScroll={onStreamScroll}
                     className="relative flex-1 space-y-3 overflow-y-auto p-4"
                   >
