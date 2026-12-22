@@ -67,6 +67,7 @@ npm run dev     # then open http://localhost:3000
     - `persistence.py` - `HarnessStore`: domain layer over db.py's harness_* tables; restart recovery with honest synthetic tool results; fork at a coherent step
     - `events.py` - `EventHub`: the durable per-session event feed (SSE and long-poll read it), in-process wakeups, delta coalescing and pruning
     - `loop_guard.py` - pure: counts how often one call failed with nothing changed in between; the runtime hints from the third and pauses at `max_repeated_failures` (Phase 127)
+    - `stray_calls.py` - pure: finds tool calls a model wrote as plain text, in the forms open models use; the runtime tells the model that nothing ran, then runs a call it sends again (Phase 130)
     - `local_folders.py` - the folders local sessions may open: config.yaml's `harness.local_roots` plus the ones an admin allowed from the app (kept in the database, admin-only, added only from this machine; Phase 127)
     - `context_engine.py` - pure: message building under the KV prefix-cache rule (frozen system prompt and tools, reminders only on the newest turn), token accounting, spill, compaction planning
     - `prompts.py` - pure: the system prompt, the fallback tool-call protocol, the compaction prompt, the per-turn `<harness_status>` reminder

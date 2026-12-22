@@ -167,14 +167,18 @@ def test_conf2_a_fenced_block_that_swallows_no_call_is_just_text():
 # == conf3: finish_reason "length" ==========================================================
 
 
-async def test_conf3_a_fenced_example_cut_at_the_token_limit_is_a_text_answer(
+async def test_conf3_a_fenced_example_cut_at_the_token_limit_is_not_called_cut_off(
         tmp_path, repo, runtimes):
     content = ("The format is:\n```\n" + GOOD + "\n```\nand then the model keeps "
                "explaining at great length until the token limit hits mid-sente")
     row, reasons, model, _, _ = await _repairs(
         tmp_path, repo, runtimes, Reply(content=content, finish="length"))
     assert reasons == []
-    assert len(model.payloads) == 1
+    # Since Phase 130 the model is asked whether it meant the call, as for
+    # any reply holding one as text. It is not told the call was cut off.
+    assert len(model.payloads) == 2
+    asked = model.payloads[1]["messages"][-1]["content"]
+    assert "there is other text after it" in asked and "cut off" not in asked
     assert row["status"] == "completed"
 
 

@@ -36,6 +36,16 @@ const PAUSED: Record<string, Omit<SessionStop, "tone">> = {
     detail: null,
     next: "Send a message saying what to try instead, or Resume to let it try again.",
   },
+  tool_call_not_run: {
+    title: "Paused: it kept writing tool calls that cannot be run",
+    detail: null,
+    next: "Resume lets it try again. If this happens often, use a model that is better at calling tools.",
+  },
+  no_answer: {
+    title: "Paused: it stopped without an answer",
+    detail: null,
+    next: "Send a message to go on.",
+  },
   token_budget_reached: {
     title: "Paused: it used up its token budget",
     detail: null,
@@ -62,7 +72,12 @@ const PAUSED: Record<string, Omit<SessionStop, "tone">> = {
 
 // Reasons whose sentence is in last_error. It is not cleared by a later
 // run, so under any other reason it would describe an older stop.
-const EXPLAINED = new Set(["repeated_failure", "access_revoked"]);
+const EXPLAINED = new Set([
+  "repeated_failure",
+  "tool_call_not_run",
+  "no_answer",
+  "access_revoked",
+]);
 
 export function describeStop(session: HarnessSessionView): SessionStop | null {
   if (session.running) return null;

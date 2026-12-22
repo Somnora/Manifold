@@ -768,7 +768,14 @@ def build_runtime(tmp_path: Path, model=None, *, gateway=None, db=None, **overri
                           gateway=gateway or FakeGateway(model), **kwargs)
 
 
-async def wait_until(predicate: Callable[[], object], timeout: float = 10.0,
+# How long a test waits for something that normally takes well under a second.
+# It should run out only when the thing never happens, not on a computer so
+# busy that everything stalls (limits of 20 and 60 seconds did, on
+# 2026-12-22). A long limit costs a passing test nothing.
+PATIENCE_SECONDS = 120.0
+
+
+async def wait_until(predicate: Callable[[], object], timeout: float = PATIENCE_SECONDS,
                      interval: float = 0.01):
     """Poll `predicate` until it returns something truthy (returned)."""
     loop = asyncio.get_running_loop()
@@ -782,7 +789,7 @@ async def wait_until(predicate: Callable[[], object], timeout: float = 10.0,
         await asyncio.sleep(interval)
 
 
-async def wait_run_end(runtime, session_id: str, timeout: float = 20.0) -> dict:
+async def wait_run_end(runtime, session_id: str, timeout: float = PATIENCE_SECONDS) -> dict:
     """Wait until the session has no live run; returns the session row."""
     await wait_until(lambda: not runtime.is_running(session_id), timeout=timeout)
     return runtime.db.get_harness_session(session_id)

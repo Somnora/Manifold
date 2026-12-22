@@ -2177,7 +2177,10 @@ async def harness_wait_events(session_id: str, after: int = 0, wait_seconds: flo
     step_limit_reached, which harness_resume continues; repeated_failure
     (one call kept failing with nothing changed in between, last_error
     names the tool), where a message saying what to try instead does more
-    than harness_resume;
+    than harness_resume; tool_call_not_run (the model kept writing tool
+    calls in a form that cannot be run) or no_answer (its replies were
+    empty), which harness_resume lets it try again, though a model that is
+    better at calling tools does more;
     token_budget_reached or spend_limit_reached, which needs a higher
     token_budget or spend_limit_usd passed to harness_resume;
     context_exhausted (what must be kept no longer fits the context

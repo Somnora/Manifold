@@ -116,6 +116,13 @@ keeps the prompt it was created with.
   nothing changed in between; `last_error` names the tool. Say what to try
   instead, or `resume` to give it a new set of tries. See "A model that
   repeats itself" below.
+- `tool_call_not_run`: three replies in a row tried to call a tool, and no
+  call could be run from any of them; `last_error` says what was wrong with
+  the last one. `resume` lets the model try again. See "Tool calls written
+  as text" below.
+- `no_answer`: three replies in a row held neither an answer nor a tool
+  call. When the model's thinking used up its output limit, `last_error`
+  says so; a session with a higher `max_output_tokens` helps then.
 - `token_budget_reached` or `spend_limit_reached`: `resume` with a higher
   `token_budget` or `spend_limit_usd`, or it pauses again at once.
 - `context_exhausted` (what must be kept no longer fits the context window,
@@ -161,6 +168,29 @@ What does not count, because it is ordinary work:
 
 Reading files in between does not start the count over, since nothing
 changed. A call you denied, or left until it expired, does count.
+
+### Tool calls written as text
+
+Some open models write a tool call into their answer instead of making it:
+`write_file {"path": "a.py", ...}`, or the call as JSON in a code block. The
+same text can also be an example, so Manifold does not run it on sight:
+
+1. The first time, nothing runs, and the model is told so. The Workbench
+   shows that note.
+2. A call it sends again after that runs, with the same checks and
+   approvals as any other call. From then on in that session, a reply that
+   ends with such a call is taken as the call.
+3. A call with other text after it, or whose JSON is broken, never runs. The
+   model is told what is wrong with it, at most twice in a row. Then the
+   session pauses with `tool_call_not_run`.
+
+An answer that quotes a call the session already made is left alone. An
+empty reply is treated the same way: the model is asked to go on, at most
+twice in a row, and then the session pauses with `no_answer`.
+
+Small models do this most. With Qwen2.5-Coder 1.5B every call arrived as
+text, in native and in fallback mode; the smaller the model, the more it
+helps to pick one that is good at calling tools.
 
 ## Following and steering a session
 
@@ -945,7 +975,8 @@ undone. The harness never runs `git init` for you.
 - In either tool mode, when the gateway takes no tool call from a reply that
   has a `<tool_call>` outside a fenced code block (or, in fallback mode, cut at its token
   limit, ends partway through writing such a tag), the model is always told
-  why, then asked again (at most twice in a row). The message also says
+  why, then asked again (at most twice in a row; the third such reply
+  pauses the session with `tool_call_not_run`). The message also says
   that none of that reply's tool calls was run, so a complete call before
   the one that was wrong is never taken to have run. A block runs from
   `<tool_call>` to the next `</tool_call>`, as the gateway reads it, so a
@@ -962,7 +993,8 @@ undone. The harness never runs `git init` for you.
   right after a call) is told it was cut off just as it may have been
   starting a tool call, quoting the ending, since it may also be other
   markup such as `<br>`. A `<` after other text on its line, or inside a
-  code block, is just text. A fenced example needs no repair, and a
+  code block, is just text. A block inside a code fence is not judged by
+  these rules (see "Tool calls written as text" above), and a
   wrong block (an unknown tool, for example) is named for what is wrong
   with it. Two calls on one line are accepted, as the gateway accepts them.
   A code fence inside a call's own body (a ```json block in a
@@ -1210,11 +1242,14 @@ without its text, which can name the folder.
 
 ## What is not done
 
-- No real model's tool calls, no real GPU instance's shell and no real MCP
-  server process have been tested yet. Those parts are tested against a
-  scripted model, a local stand-in for SSH and in-memory MCP servers. The
-  Docker sandbox is tested against a real Docker on Linux, but not against
-  Docker Desktop on a Mac.
+- Tool calls have been tried with two small real models on a Mac
+  (Qwen2.5-Coder 1.5B, which writes its calls as text, and Qwen3 1.7B, which
+  makes them natively, both on llama.cpp), not with the larger models a GPU
+  instance serves, and not with vLLM or SGLang.
+- No real GPU instance's shell and no real MCP server process have been
+  tested yet. Those parts are tested against a local stand-in for SSH and
+  in-memory MCP servers. The Docker sandbox is tested against a real Docker
+  on Linux, but not against Docker Desktop on a Mac.
 - Local workspaces are not supported on Windows.
 - Model API token costs are not counted toward `spend_limit_usd`.
 - Checkpoints hash the whole working tree each time; they have not been

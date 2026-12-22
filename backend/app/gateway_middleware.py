@@ -347,6 +347,11 @@ def repair_arguments(raw) -> tuple[dict | None, str, bool]:
         candidates.append(fenced)
         candidates.append(strip_trailing_commas(fenced))
     candidates.append(strip_trailing_commas(raw))
+    body = raw.strip()
+    if body.startswith("{") and body.endswith("}") and body[1:].lstrip().startswith("{"):
+        # {{"name": ...}}: never valid JSON. Qwen2.5-Coder's chat template
+        # shows calls with doubled braces, and the model copies them.
+        candidates.append(body[1:-1])
     try:
         decoded = _loads(raw)
     except ValueError:

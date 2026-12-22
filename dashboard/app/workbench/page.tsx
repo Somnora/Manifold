@@ -759,14 +759,21 @@ export default function WorkbenchPage() {
                   >
                     {(session.turns ?? []).map((t: HarnessTurn, idx: number) => {
                       if (t.role === "user") {
+                        // Manifold writes to the model in the user's place
+                        // when a reply could not be used. Those are not the
+                        // user's words.
+                        const note = !!t.meta?.synthetic;
                         return (
                           <div
                             key={`${t.step_index}-${idx}`}
-                            className="ml-8 rounded-lg border border-zinc-200 bg-zinc-50 p-3"
+                            className={`ml-8 rounded-lg border border-zinc-200 bg-zinc-50 p-3 ${
+                              note ? "border-dashed" : ""
+                            }`}
                           >
                             <div className="mb-1 flex items-center justify-between text-[10px] text-zinc-400">
                               <span className="font-mono uppercase">
-                                user · step {t.step_index}
+                                {note ? "note from Manifold to the model" : "user"} · step{" "}
+                                {t.step_index}
                               </span>
                               <button
                                 type="button"

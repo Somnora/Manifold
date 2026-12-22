@@ -489,6 +489,7 @@ class EvalRunner:
                             None
                             if run_status == "completed"
                             else f"session ended with status {sess_after.get('status')}"
+                            f" ({sess_after.get('status_reason') or 'no reason given'})"
                         ),
                         finished_at=_utcnow(),
                     )

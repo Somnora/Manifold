@@ -292,6 +292,9 @@ STOP_TEXT = {
     "step_limit_reached": "Paused: it reached the most model calls one run may make. "
                           "Send a message to go on.",
     "repeated_failure": "Paused: {error} Say what to try instead.",
+    "tool_call_not_run": "Paused: {error} Send a message to let it try again, or use a "
+                         "model that is better at calling tools.",
+    "no_answer": "Paused: {error} Send a message to go on.",
     "token_budget_reached": "Paused: it used up its token budget. Going on needs a higher "
                             "token_budget, set when resuming over the API.",
     "spend_limit_reached": "Paused: it reached its spend limit. Going on needs a higher "

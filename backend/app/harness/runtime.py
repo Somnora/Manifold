@@ -98,6 +98,7 @@ from app.gateway_middleware import (
     sse_data,
     synth_call_id,
 )
+from app.gateway_middleware import ToolCall as ModelToolCall
 from app.gateway_router import RouteError, route_error_from_upstream
 from app.harness import context_engine as ce
 from app.harness import prompts
@@ -150,6 +151,12 @@ from app.harness.persistence import (
     new_checkpoint_id,
     new_session_id,
     system_prompt_hash,
+)
+from app.harness.stray_calls import (
+    TEXT_AFTER,
+    TEXT_BETWEEN,
+    StrayCalls,
+    find_stray_calls,
 )
 from app.harness.tools import (
     ManifoldServices,
@@ -212,8 +219,11 @@ MAX_RETRY_WAIT_SECONDS = 30.0
 # The compaction trigger when the server answered context_length_exceeded.
 OVERFLOW_CAUSE = "context_length_exceeded"
 # Consecutive repair requests (a reply that tried to call a tool and has no
-# call left, in either tool mode) before the reply is final text.
+# call that ran, in either tool mode) before the run pauses.
 MAX_FALLBACK_REPAIRS = 2
+# On an assistant turn: how many of its calls the model had written as plain
+# text (stray_calls.py). It also marks a session whose model does that.
+TEXT_CALLS_KEY = "text_calls"
 # The summarizer's own output cap (DESIGN 20.7).
 SUMMARY_MAX_TOKENS = 8192
 # How long model_info may take at session creation (DESIGN 11.6).
@@ -4328,6 +4338,10 @@ class HarnessRuntime:
     async def _after_reply(self, run: _Run, reply: _Reply) -> str:
         sid = run.sid
         session = self._session_or_404(sid)
+        # Some models begin by copying the status block of the newest turn.
+        reply.content = re.sub(
+            r"^\s*<harness_status>[\s\S]*?</harness_status>\s*", "", reply.content or "")
+        stray, text_calls = self._take_text_calls(run, reply)
         calls, synthesized = self._stored_calls(sid, reply)
         finish = reply.finish
         usage = finish.usage if finish is not None else None
@@ -4373,7 +4387,9 @@ class HarnessRuntime:
         if synthesized:
             meta["synthesized_ids"] = True
         leaked = sum(1 for c in reply.calls if c.leaked)
-        if leaked:
+        if text_calls:
+            meta[TEXT_CALLS_KEY] = text_calls
+        elif leaked:
             meta["leaked_calls"] = leaked
         if reply.repairs:
             meta["repairs"] = reply.repairs
@@ -4391,13 +4407,8 @@ class HarnessRuntime:
                 stored["arguments"] = shorter
         if originals:
             meta["original_arguments"] = originals
-        cleaned_content = re.sub(
-            r"^\s*<harness_status>[\s\S]*?</harness_status>\s*",
-            "",
-            reply.content or "",
-        )
         turn = self.db.add_harness_turn(
-            sid, "assistant", content=ce.storable_text(cleaned_content) or None,
+            sid, "assistant", content=ce.storable_text(reply.content) or None,
             reasoning_content=ce.storable_text(reply.reasoning) or None,
             tool_calls=calls or None, usage=raw_usage,
             latency_ms=reply.latency_ms,
@@ -4426,28 +4437,7 @@ class HarnessRuntime:
             await self._answer_cut_reply(run, turn, reply)
             return "continue"
         if not calls:
-            # The same rule in both modes (DESIGN 20.9): a reply that tried
-            # to call a tool and has no call left is told why and asked
-            # again, at most MAX_FALLBACK_REPAIRS times in a row; then it is
-            # final text. Native mode used to skip this, so a call cut at
-            # the token limit ended the session "completed" (conf3).
-            reason = self._repair_reason(run, reply,
-                                         native=session["tool_mode"] == "native")
-            if reason is not None and run.repairs_in_row < MAX_FALLBACK_REPAIRS:
-                run.repairs_in_row += 1
-                if session["tool_mode"] == "fallback":
-                    message, marker = prompts.fallback_repair_message(reason), "fallback_repair"
-                else:
-                    # Native mode is not taught the text format: it is told
-                    # only what happened; the reason stays in meta (conf5).
-                    message = prompts.native_repair_message(
-                        cut_off=_cut_at_token_limit(reply), max_tokens=reply.max_tokens)
-                    marker = "native_repair"
-                self.db.add_harness_turn(sid, "user", content=message,
-                                         meta={"synthetic": marker, "reason": reason})
-                return "continue"
-            run.repairs_in_row = 0
-            return "final"
+            return self._answer_without_calls(run, session, reply, stray)
         run.repairs_in_row = 0
         await self._execute_batch(run, turn)
         if run.revoked is not None:
@@ -4456,6 +4446,96 @@ class HarnessRuntime:
             self._pause_for_access(run.sid, run.run_seq, run.revoked)
             return "stop"
         return "continue"
+
+    def _answer_without_calls(self, run: _Run, session: dict, reply: _Reply,
+                              stray: StrayCalls | None) -> str:
+        """What follows a reply Manifold took no call from. Usually it is the
+        final answer. When it tried to call a tool (DESIGN 20.9; the same in
+        both tool modes) or held nothing at all, the model is told so and
+        asked again, at most MAX_FALLBACK_REPAIRS times in a row. Then the
+        run pauses: it used to end "completed", with the work not done."""
+        native = session["tool_mode"] == "native"
+        cut_off = _cut_at_token_limit(reply)
+        reason = self._repair_reason(run, reply, native=native)
+        empty = False
+        if reason is not None:
+            if native:
+                # Native mode is not taught the text format: it is told only
+                # what happened; the reason stays in meta (conf5).
+                marker = "native_repair"
+                message = prompts.native_repair_message(cut_off=cut_off,
+                                                        max_tokens=reply.max_tokens)
+            else:
+                marker, message = "fallback_repair", prompts.fallback_repair_message(reason)
+        elif stray is not None and not self._already_made(run, stray):
+            marker = "text_call"
+            reason = stray.problem or "a tool call written as text"
+            if cut_off and stray.problem not in (TEXT_AFTER, TEXT_BETWEEN):
+                message = prompts.native_repair_message(cut_off=True, max_tokens=reply.max_tokens)
+            else:
+                message = prompts.text_call_message(stray.tools, stray.problem, native=native)
+        elif not reply.content.strip():
+            # Neither an answer nor a call: a small model that stopped at
+            # once, or one whose thinking took the whole output limit.
+            marker, empty = "empty_reply", True
+            reason = (f"it reached its limit of {reply.max_tokens} output tokens first"
+                      if cut_off else "it was empty")
+            message = prompts.empty_reply_message(cut_off=cut_off, max_tokens=reply.max_tokens)
+        else:
+            run.repairs_in_row = 0
+            return "final"
+        if run.repairs_in_row >= MAX_FALLBACK_REPAIRS:
+            what = ("held no answer and no tool call" if empty
+                    else "seem to hold a tool call, and none of them could be run")
+            self.db.update_harness_session(run.sid, last_error=ce.storable_text(
+                f"The model's last {run.repairs_in_row + 1} replies {what}. "
+                f"The last one: {reason}.")[:2000])
+            if empty:
+                self._pause(run, "no_answer")
+            else:
+                self._pause(run, "tool_call_not_run")
+            return "stop"
+        run.repairs_in_row += 1
+        self.db.add_harness_turn(run.sid, "user", content=ce.storable_text(message),
+                                 meta={"synthetic": marker, "reason": ce.storable_text(reason)})
+        return "continue"
+
+    def _already_made(self, run: _Run, stray: StrayCalls) -> bool:
+        """Whether every call written in the reply was made earlier in this
+        session. Then the reply is telling what was done, not asking for it."""
+        made = []
+        for turn in self.db.list_harness_turns(run.sid):
+            for call in turn.get("tool_calls") or []:
+                try:
+                    made.append((call["name"], json.loads(call["arguments"])))
+                except ValueError:
+                    pass                     # not JSON: the call was never made
+        return len(stray.calls) == len(stray.tools) and all(c in made for c in stray.calls)
+
+    def _take_text_calls(self, run: _Run, reply: _Reply) -> tuple[StrayCalls | None, int]:
+        """The calls this reply holds as plain text (stray_calls.py): (what
+        was found and does not run, how many were taken as calls).
+
+        The same text can be an example, so the first such reply runs
+        nothing and the model is told so. A call it sends again after that
+        is meant, and runs like any other call: the same checks, the same
+        approvals. A model that writes its calls this way once keeps doing
+        so, so in that session a reply ending in one is a call from then on."""
+        if reply.calls or reply.dropped_calls:
+            return None, 0
+        stray = find_stray_calls(reply.content, run.registry.declared())
+        if stray is None or stray.problem or _cut_at_token_limit(reply):
+            return stray, 0
+        if not run.repairs_in_row and not any(
+                turn["meta"].get(TEXT_CALLS_KEY) for turn in self.db.list_harness_turns(run.sid)):
+            return stray, 0
+        reply.content = stray.before
+        reply.calls = [
+            ModelToolCall(index=i, id=synth_call_id(f"{run.sid}:{reply.step}", i, name),
+                          name=name, arguments=json.dumps(arguments, ensure_ascii=False),
+                          parsed=arguments, repaired=True, leaked=True)
+            for i, (name, arguments) in enumerate(stray.calls)]
+        return None, len(reply.calls)
 
     def _stored_calls(self, sid: str, reply: _Reply) -> tuple[list[dict], bool]:
         """The calls as stored ({id, name, arguments}, the model's own

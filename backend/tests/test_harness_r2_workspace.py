@@ -986,7 +986,7 @@ async def test_a_remote_session_never_runs_a_json_py_the_model_wrote(tmp_path):
             {"model": "scripted", "workspace_kind": "remote_gpu", "instance_id": "i-remote",
              "workspace_root": str(root)}, principal="op1", role="operator")
         await runtime.send_message(view["id"], "go", principal="op1", role="operator")
-        row = await wait_run_end(runtime, view["id"], timeout=60)
+        row = await wait_run_end(runtime, view["id"])
         assert row["status"] == "completed", (row["status_reason"], row["last_error"])
         tools = [t for t in runtime.db.list_harness_turns(view["id"]) if t["role"] == "tool"]
         assert [t["meta"].get("ok") for t in tools] == [True, True]

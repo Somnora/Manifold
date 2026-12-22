@@ -126,15 +126,16 @@ async def test_conf3_native_a_cut_reply_runs_none_of_its_calls(tmp_path, repo, r
 
 
 async def test_conf3_native_repairs_are_bounded_like_fallback(tmp_path, repo, runtimes):
-    """Two repair turns in a row at most; the third cut reply is final, as in
-    fallback mode (DECISIONS: "at most two repair prompts in a row")."""
+    """Two repair turns in a row at most, as in fallback mode (DECISIONS:
+    "at most two repair prompts in a row"). The third cut reply ends the run
+    paused: "completed" said the file was written (Phase 130)."""
     model = ScriptedModel([
         Reply(content=f"try {n}", tool_calls=[call("write_file", CUT_ARGS)], finish="length")
         for n in range(3)])
     runtime = runtimes(tmp_path, model)
     sid = await start(runtime, "write the file", **local(repo))
     row = await wait_run_end(runtime, sid)
-    assert row["status"] == "completed"
+    assert (row["status"], row["status_reason"]) == ("paused", "tool_call_not_run")
     assert len(model.payloads) == 3
     assert len(repair_turns(runtime, sid)) == 2
 

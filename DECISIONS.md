@@ -16884,3 +16884,62 @@ image* with Python, Node and git: worth doing, but it has to be built,
 published and kept patched, so it is left as a separate decision for the
 owner. *Allowing the network in the container*: that is what keeps a command
 nobody read from sending the folder somewhere.
+
+## 2026-12-22 - Phase 130: a tool call written as text is not a final answer
+
+**What happened.** The one real coding session so far (Qwen2.5-Coder 7B on a
+GPU, 2026-12-16) was asked to create a file. It answered
+`write_file {"path": "hello.py", ...}` as plain text. Manifold runs a call
+from the server's tool calling or a closing `<tool_call>` block, and this was
+neither, so it was taken for the final answer: "completed", and no file. The
+1.5B model of the same family, run on this Mac, did it in five of six tries,
+in both tool modes and in three more forms (the sixth made no call at all).
+
+### Ask once, then take the model at its word
+
+**What.** `harness/stray_calls.py` finds calls written as text. The first
+time, nothing runs and the model is told. A call it then sends again runs,
+and so do later ones in that session that end a reply.
+
+**Why not run it at once.** The same text is how a model shows an example or
+quotes a file, and `write_file` in a folder with checkpoints needs no
+approval. Earlier reviews settled that an example must never run by surprise;
+that still holds.
+
+**Why not only ask for the right form.** The small model cannot produce it.
+Told to use its tool-calling interface, or shown the `<tool_call>` form, it
+wrote every one of its next 16 calls as plain text again. Once it has been
+told that nothing ran and sends the call anyway, what it wants is clear, and
+the form no longer matters.
+
+**What it does not change.** A call taken from text goes through the same
+checks and the same approvals as any other. It is stored as a structured
+call, so the model's next request shows it the form that works.
+
+**Left alone:** a call the session already made. The real model quoted its own
+edit in its closing summary, was asked about it, and replaced a good answer
+with nonsense.
+
+### "completed" needs an answer
+
+**What.** After two such requests in a row the run pauses with
+`tool_call_not_run`. An empty reply gets the same treatment and pauses with
+`no_answer`. Both used to end "completed" (Phase 119: "then the reply is
+treated as final text").
+
+**Why.** A person, a parent session or a shootout reads "completed" as done.
+An empty reply is common in two cases: a small model that stops right after a
+tool result, and a thinking model whose thoughts used the whole output limit.
+
+### Doubled braces are syntax
+
+**What.** The gateway reads `{{"name": ...}}` as `{"name": ...}`.
+
+**Why.** The chat template shipped with Qwen2.5-Coder shows the call format
+that way, and the models copy it. It can never be valid JSON, so there is only
+one way to read it. `/v1` clients get the same repair.
+
+**Alternatives.** *Turning recognized text into calls in the gateway*, for
+every client: the gateway cannot ask the model anything, so it would have to
+guess. *Teaching native mode the text format*: rejected before (it breaks
+models whose own format works), and it would not have helped this one.

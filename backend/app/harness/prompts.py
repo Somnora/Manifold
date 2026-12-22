@@ -171,6 +171,32 @@ def native_repair_message(*, cut_off: bool, max_tokens: int) -> str:
             "this note.")
 
 
+def text_call_message(tools: list[str], problem: str | None, *, native: bool) -> str:
+    """The user turn added when a reply holds a tool call as plain text, in
+    a form Manifold does not run (harness/stray_calls.py). It may have been
+    an example, so both ways on are named. A call sent again after this
+    runs in whatever form it comes, so the form is asked for, not demanded.
+    problem: what else is wrong with it, or None."""
+    names = list(dict.fromkeys(tools))
+    calls = f"a call to {names[0]}" if len(tools) == 1 else f"calls to {', '.join(names[:5])}"
+    how = ("make the call again with your tool-calling interface" if native
+           else "send it again as a <tool_call>{...}</tool_call> block")
+    return (f"Nothing in your last reply was run. It holds {calls} written as text"
+            f"{f', and {problem}' if problem else ''}. If you want it to run, {how}, "
+            "with nothing after it. If it was only an example, answer again without it.")
+
+
+def empty_reply_message(*, cut_off: bool, max_tokens: int) -> str:
+    """The user turn added when a reply holds no answer and no tool call.
+    cut_off: it reached its token limit first, so all of it was thinking."""
+    if cut_off:
+        return (f"Your last reply reached its limit of {max_tokens} output tokens before you "
+                "wrote an answer or made a tool call. Think more briefly this time, then make "
+                "the next tool call or give your answer.")
+    return ("Your last reply was empty. If the task is not finished, make the next tool call. "
+            "If it is, say what you did.")
+
+
 # ---------------------------------------------------------------------------
 # the system prompt
 # ---------------------------------------------------------------------------

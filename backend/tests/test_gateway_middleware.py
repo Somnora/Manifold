@@ -145,6 +145,8 @@ def test_valid_arguments_are_returned_byte_for_byte():
     '{"city": "Paris" , }',
     '```json\n{"city": "Paris",}\n```',
     '"{\\"city\\": \\"Paris\\"}"',
+    '{{"city": "Paris"}}',          # Qwen2.5-Coder's chat template shows calls so
+    '{\n  {"city": "Paris"}\n}',
 ])
 def test_syntactic_repairs(raw):
     parsed, text, repaired = repair_arguments(raw)
@@ -169,6 +171,7 @@ def test_no_arguments_is_the_empty_object(raw):
     '{"city": "Par',                # truncated: never completed
     '{city: "Paris"}',              # unquoted key
     'Sure! {"city": "Paris"}',      # prose around it
+    '{{"city": "Paris"}, {"city": "Rome"}}',        # which one?
     '["Paris"]',                    # not an object
     '"just a string"',
     "42",
@@ -216,6 +219,7 @@ def test_parse_leaked_call_accepts_a_complete_declared_call():
     '{"name": "get_weather", "parameters": {"city": "Paris"}}',
     '{"name": "get_weather", "arguments": "{\\"city\\": \\"Paris\\"}"}',
     '```json\n{"name": "get_weather", "arguments": {"city": "Paris",}}\n```',
+    '{{"name": "get_weather", "arguments": {"city": "Paris"}}}',
 ])
 def test_parse_leaked_call_tolerates_the_same_syntax_quirks(inner):
     assert parse_leaked_call(inner, DECLARED) == (

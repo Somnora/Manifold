@@ -618,7 +618,10 @@ async def test_fallback_repairs_stop_after_two_in_a_row(tmp_path, repo, runtimes
                            Reply(content=broken)])
     runtime = runtimes(tmp_path, model)
     sid = await start(runtime, "go", tool_mode="fallback", **local(repo))
-    assert (await wait_run_end(runtime, sid))["status"] == "completed"
+    row = await wait_run_end(runtime, sid)
+    # Not "completed": the model wanted to act and nothing ran (Phase 130).
+    assert (row["status"], row["status_reason"]) == ("paused", "tool_call_not_run")
+    assert row["last_error"].startswith("The model's last 3 replies seem to hold a tool call")
     turns = turns_of(runtime, sid)
     repairs = [t for t in turns if t["meta"].get("synthetic") == "fallback_repair"]
     assert len(repairs) == 2

@@ -369,8 +369,9 @@ ways. The gateway corrects only what it can correct without guessing:
   that part moved to the protocol's reasoning field (`reasoning_content`,
   a `thinking` block, or a reasoning item).
 - **Tool-call syntax.** Arguments wrapped in a markdown code fence, with a
-  trailing comma, or double-encoded as a string are parsed into the JSON
-  they plainly are.
+  trailing comma, in doubled braces (`{{...}}`, which Qwen2.5-Coder's own
+  chat template shows), or double-encoded as a string are parsed into the
+  JSON they plainly are.
 - **Leaked tool calls.** A `<tool_call>{...}</tool_call>` left in the text
   becomes a real tool call only when it is complete, names a tool the
   request declared, carries every field that tool's schema requires,

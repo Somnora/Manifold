@@ -1,0 +1,318 @@
+"""Tool calls a model writes as plain text (Phase 130).
+
+A real session (Qwen2.5-Coder 7B, 2026-12-16) answered "write_file {...}" as
+text. Manifold took that for the final answer: the session ended "completed"
+and no file was written. A model run locally (Qwen2.5-Coder 1.5B) did the
+same in both tool modes, in three more forms. Now the model is told that
+nothing ran, a call it sends again runs, and a run that gets nowhere pauses
+with the reason.
+"""
+
+import json
+import random
+import time
+
+import pytest
+
+from app.harness.stray_calls import TEXT_AFTER, TEXT_BETWEEN, find_stray_calls
+from tests.harness_support import Reply, ScriptedModel, call, wait_run_end, wait_until
+from tests.test_harness_r10_core import (  # noqa: F401 - fixtures and helpers
+    ADMIN,
+    local,
+    repair_turns,
+    repo,
+    runtimes,
+    start,
+    tool_turns,
+    turns,
+)
+
+# == the recognizer ===============================================================
+
+TEXT = {"type": "string"}
+
+
+def params(required, **properties):
+    return {"type": "object", "properties": properties, "required": required}
+
+
+DECLARED = {
+    "write_file": params(["path", "content"], path=TEXT, content=TEXT),
+    "read_file": params(["path"], path=TEXT, start_line={"type": "integer"}),
+    "git_status": params([]),
+}
+READ = ("read_file", {"path": "a.py"})
+STATUS = ("git_status", {})
+READ_JSON = '{"name": "read_file", "arguments": {"path": "a.py"}}'
+STATUS_JSON = '{"name": "git_status", "arguments": {}}'
+
+
+def write(content):
+    return "write_file", {"path": "a.py", "content": content}
+
+
+GREET = "def greet(name):\n    return f'Hello, {name}!'"
+SEEN_7B = 'write_file {\n  "path": "a.py",\n  "content": ' + json.dumps(GREET) + "\n}"
+SEEN_DOUBLED = '{{"name": "write_file", "arguments": {"content": "x", "path": "a.py"}}}'
+SEEN_FENCED = ('```json\n{\n  "arguments": {\n    "content": "x",\n    "path": "a.py"\n  },\n'
+               '  "name": "write_file"\n}\n```')
+
+
+@pytest.mark.parametrize("text, calls", [
+    # written by real models in Manifold sessions
+    (SEEN_7B, [write(GREET)]),
+    (SEEN_DOUBLED, [write("x")]),
+    (SEEN_FENCED, [write("x")]),
+    (READ_JSON, [READ]),
+    # the formats other open models are trained on
+    (f"<tools>\n{READ_JSON}\n</tools>", [READ]),
+    ('<|python_tag|>{"name": "read_file", "parameters": {"path": "a.py"}}<|eom_id|>', [READ]),
+    ('<function=read_file>{"path": "a.py"}</function>', [READ]),
+    ("<tool_call>\n<function=read_file>\n<parameter=path>\na.py\n</parameter>\n"
+     "<parameter=start_line>\n3\n</parameter>\n</function>\n</tool_call>",
+     [("read_file", {"path": "a.py", "start_line": 3})]),
+    (f"[TOOL_CALLS] [{READ_JSON}]", [READ]),
+    ('[TOOL_CALLS]read_file[ARGS]{"path": "a.py"}', [READ]),
+    ('read_file(path="a.py")', [READ]),
+    ('```tool_code\nwrite_file(path="a.py", content="""a\nb)\n""")\n```', [write("a\nb)\n")]),
+    ('Thought: look first\nAction: read_file\nAction Input: {"path": "a.py"}', [READ]),
+    # around the call
+    (f"I will read it.\n\n```json\n{READ_JSON}\n```", [READ]),
+    ('**read_file**\n```json\n{"path": "a.py"}\n```', [READ]),
+    ('read_file {"arguments": {"path": "a.py"}}', [READ]),
+    ('{"tool_calls": [{"type": "function", "function": {"name": "read_file", '
+     '"arguments": "{\\"path\\": \\"a.py\\"}"}}]}', [READ]),
+    # several
+    (f"[{READ_JSON}, {STATUS_JSON}]", [READ, STATUS]),
+    (f"{READ_JSON}\n{STATUS_JSON}", [READ, STATUS]),
+    (f"```json\n{READ_JSON}\n```\n\n```json\n{STATUS_JSON}\n```", [READ, STATUS]),
+    # not quite JSON, and still only one way to read it
+    ('write_file {"path": "a.py", "content": "one\ntwo"}', [write("one\ntwo")]),
+    ('{"name": "read_file", "arguments": {"path": "a.py",},}', [READ]),
+    # a call all the same: the tool layer says what is wrong with it
+    ('{"name": "write_file", "arguments": {"path": "a.py"}}', [("write_file", {"path": "a.py"})]),
+    ('{"name": "write_file", "arguments": {"file": "a.py"}}', [("write_file", {"file": "a.py"})]),
+    ('{"name": "create_file", "arguments": {"path": "a.py"}}',
+     [("create_file", {"path": "a.py"})]),
+])
+def test_calls_written_as_text_are_read(text, calls):
+    found = find_stray_calls(text, DECLARED)
+    assert found is not None and found.problem is None, found
+    assert found.calls == calls
+    assert found.tools == [name for name, _ in calls]
+
+
+def test_the_text_before_the_call_is_kept_without_its_fence():
+    found = find_stray_calls(f"I will read it.\n\n```json\n{READ_JSON}\n```", DECLARED)
+    assert found.before == "I will read it."
+
+
+@pytest.mark.parametrize("text, problem", [
+    (f"{READ_JSON}\n\nThe file defines add.", TEXT_AFTER),
+    (f"{READ_JSON}\nThen:\n{STATUS_JSON}", TEXT_BETWEEN),
+    ('{"name": "write_file", "arguments": {"path": "a.py", "content": "print("hi")"}}',
+     "its JSON is not valid (Expecting ',' delimiter after"),
+    ('{"arguments": {"path": "a.py", "content": "print("hi")"}, "name": "write_file"}',
+     "its JSON is not valid (Expecting ',' delimiter after"),
+    ('write_file {"path": "a.py", "content": "one', "its JSON is not valid (Unterminated string"),
+    ('write_file(path="a.py", content="print("hi")")', "its arguments could not be read"),
+])
+def test_calls_that_cannot_run_as_written_say_why(text, problem):
+    assert find_stray_calls(text, DECLARED).problem.startswith(problem)
+
+
+@pytest.mark.parametrize("text", [
+    "", None, "All tests pass now.",
+    "I used read_file to look at a.py and write_file to fix it.",
+    "read_file showed the bug.\nwrite_file: done.",
+    'You could call read_file {"path": "a.py"} here.',
+    "def read_file(path):\n    return open(path).read()",
+    'data = read_file(path="a.py")', "read_file(path)", "read_file(path=path)",
+    "read_file.cache_clear()",
+    '```json\n{"name": "my-app", "version": "1.0", "read_file": 1}\n```',
+    '[{"name": "read_file"}, {"name": "write_file"}]',
+    # a tool's declaration, quoted
+    '{"name": "git_status", "description": "x", "parameters": {"type": "object", "properties": {}}}',
+    '{"name": "read_file", "parameters": {"type": "object", "properties": {"path": {}}}}',
+    "{ name: read_file }",
+])
+def test_other_text_is_not_a_call(text):
+    assert find_stray_calls(text, DECLARED) is None
+
+
+def test_an_mcp_tool_schema_can_be_anything():
+    for schema in ({}, {"properties": None}, {"properties": {"path": True}},
+                   {"properties": {"path": {"type": ["string", "null"]}}}):
+        text = "<function=read_file><parameter=path>12</parameter></function>"
+        assert find_stray_calls(text, {"read_file": schema}).calls == [("read_file", {"path": "12"})]
+
+
+@pytest.mark.parametrize("text", [
+    "{\n" * 20_000 + "}", '{"a":\n' * 20_000, 'read_file {"x": \n' * 5_000 + "}",
+    '{"name": "read_file", \n' * 5_000 + "}", '{"arguments": {\n' * 5_000 + "}",
+    "read_file(path=" + "(" * 20_000, "read_file(path=p)\n" * 5_000,
+    "read_file" + "`" * 50_000, STATUS_JSON + "`" * 50_000 + "x",
+    "read_file\n" + " " * 50_000 + "x", STATUS_JSON + " \n" * 30_000 + "x",
+    "<function=read_file>" + "<parameter=path>" * 5_000, "read_file " + "{{" * 20_000,
+    "read_file\n" + "[" * 50_000,
+])
+def test_hostile_text_costs_little(text):
+    """Each takes a few hundredths of a second; an open repeat in a pattern
+    once took minutes. The limit leaves room for a busy computer."""
+    started = time.monotonic()
+    find_stray_calls(text, DECLARED)
+    assert time.monotonic() - started < 10
+
+
+def test_mangled_calls_never_raise():
+    rng = random.Random(130)
+    pieces = [SEEN_7B, SEEN_DOUBLED, SEEN_FENCED, READ_JSON, STATUS_JSON, 'read_file(path="a.py")',
+              "<function=read_file>", "<parameter=path>", "</parameter>", "</function>",
+              "\ud800", "\0", "\u2028", "```", '"', "\\", "{", "}", "[", "]", "(", ")", "\n", " "]
+    for _ in range(4_000):
+        text = "".join(rng.choices(pieces, k=rng.randint(1, 8)))
+        cut = sorted(rng.choices(range(len(text) + 1), k=2))
+        find_stray_calls(text[:cut[0]] + text[cut[1]:], DECLARED)
+
+
+# == in a session =================================================================
+
+HELLO = 'write_file {"path": "hello.py", "content": ' + json.dumps(GREET) + "}"
+WRITE_JSON = ('```json\n{"name": "write_file", "arguments": {"path": "made.txt", "content": "b"}}'
+              "\n```")
+
+
+async def run(tmp_path, repo, runtimes, replies, **fields):  # noqa: F811
+    model = ScriptedModel(replies)
+    runtime = runtimes(tmp_path, model)
+    sid = await start(runtime, "create hello.py", **local(repo), **fields)
+    return runtime, sid, model, await wait_run_end(runtime, sid)
+
+
+@pytest.mark.parametrize("mode", ["native", "fallback"])
+async def test_a_call_sent_again_runs(tmp_path, repo, runtimes, mode):  # noqa: F811
+    runtime, sid, model, row = await run(
+        tmp_path, repo, runtimes,
+        [Reply(content=HELLO), Reply(content="Creating it.\n\n" + HELLO), Reply(content="Created.")],
+        tool_mode=mode)
+    assert row["status"] == "completed", (row["status_reason"], row["last_error"])
+    assert (repo / "hello.py").read_text() == GREET
+    # The first reply ran nothing, and the model was told.
+    (note,) = repair_turns(runtime, sid)
+    assert note["meta"]["synthetic"] == "text_call"
+    assert note["content"].startswith("Nothing in your last reply was run. It holds a call to "
+                                      "write_file written as text.")
+    assert ("<tool_call>" in note["content"]) == (mode == "fallback")
+    # The second is stored as the call it was, with the text before it.
+    taken = next(t for t in turns(runtime, sid) if t["tool_calls"])
+    assert taken["content"] == "Creating it." and taken["meta"]["text_calls"] == 1
+    # From then on the model reads its call in the form that works.
+    (sent,) = [m for m in model.payloads[-1]["messages"]
+               if m["role"] == "assistant" and "Creating it." in (m["content"] or "")]
+    if mode == "native":
+        assert sent["tool_calls"][0]["function"]["name"] == "write_file"
+    else:
+        assert "<tool_call>{" in sent["content"]
+
+
+async def test_an_example_is_never_run(tmp_path, repo, runtimes):  # noqa: F811
+    runtime, sid, model, row = await run(tmp_path, repo, runtimes, [
+        Reply(content="You would write:\n" + WRITE_JSON), Reply(content="It was only an example.")])
+    assert row["status"] == "completed"
+    assert not (repo / "made.txt").exists() and tool_turns(runtime, sid) == []
+
+
+async def test_later_calls_of_that_session_run_at_once(tmp_path, repo, runtimes):  # noqa: F811
+    runtime, sid, model, _ = await run(tmp_path, repo, runtimes, [
+        Reply(content=HELLO), Reply(content=HELLO), Reply(content=WRITE_JSON), Reply(content="Done."),
+        Reply(content='write_file {"path": "c.txt", "content": "c"}'), Reply(content="Done.")])
+    assert (repo / "made.txt").read_text() == "b"
+    await runtime.send_message(sid, "one more", **ADMIN)
+    row = await wait_run_end(runtime, sid)
+    assert row["status"] == "completed" and (repo / "c.txt").read_text() == "c"
+    assert len(repair_turns(runtime, sid)) == 1
+
+
+async def test_text_after_a_call_keeps_it_from_running(tmp_path, repo, runtimes):  # noqa: F811
+    claims = HELLO + "\n\nI created hello.py."
+    runtime, sid, model, row = await run(tmp_path, repo, runtimes, [Reply(content=claims)] * 3)
+    assert not (repo / "hello.py").exists()
+    assert "there is other text after it" in repair_turns(runtime, sid)[0]["content"]
+    # Asked twice, then stopped: "completed" would say the work was done.
+    assert len(model.payloads) == 3
+    assert (row["status"], row["status_reason"]) == ("paused", "tool_call_not_run")
+    assert row["last_error"] == (
+        "The model's last 3 replies seem to hold a tool call, and none of them could be run. "
+        "The last one: there is other text after it.")
+
+
+async def test_a_call_that_is_not_json_is_told_where_it_breaks(tmp_path, repo, runtimes):  # noqa: F811
+    broken = 'write_file {"path": "a.py", "content": "print("hi")"}'
+    runtime, sid, _, _ = await run(tmp_path, repo, runtimes,
+                                   [Reply(content=broken), Reply(content="I cannot.")])
+    assert "its JSON is not valid (Expecting ',' delimiter" in repair_turns(runtime, sid)[0]["content"]
+
+
+async def test_a_call_cut_at_the_token_limit_never_runs(tmp_path, repo, runtimes):  # noqa: F811
+    runtime, sid, _, _ = await run(tmp_path, repo, runtimes, [
+        Reply(content=HELLO[:60], finish="length"), Reply(content=HELLO, finish="length"),
+        Reply(content="I cannot.")])
+    assert not (repo / "hello.py").exists()
+    for note in repair_turns(runtime, sid):
+        assert note["content"].startswith("Your reply was cut off at a token limit")
+
+
+async def test_approvals_apply_to_a_call_taken_from_text(tmp_path, repo, runtimes):  # noqa: F811
+    text = 'run_shell {"command": "touch made.txt"}'
+    model = ScriptedModel([Reply(content=text), Reply(content=text), Reply(content="Denied.")])
+    runtime = runtimes(tmp_path, model)
+    sid = await start(runtime, "make it", **local(repo))
+    await wait_until(lambda: runtime.db.pending_approvals())
+    (card,) = runtime.db.pending_approvals()
+    runtime.db.decide_approval(card["id"], "denied")
+    row = await wait_run_end(runtime, sid)
+    assert row["status"] == "completed" and not (repo / "made.txt").exists()
+    assert tool_turns(runtime, sid)[0]["content"].startswith("DENIED")
+
+
+async def test_a_report_of_calls_already_made_is_an_answer(tmp_path, repo, runtimes):  # noqa: F811
+    """A real closing summary quoted the edit it had made; asking about it
+    turned the answer into nonsense."""
+    runtime, sid, model, row = await run(tmp_path, repo, runtimes, [
+        Reply(tool_calls=[call("write_file", {"path": "made.txt", "content": "b"})]),
+        Reply(content=f"I wrote the file:\n{WRITE_JSON}\nNothing else changed.")])
+    assert row["status"] == "completed"
+    assert repair_turns(runtime, sid) == [] and len(model.payloads) == 2
+
+
+async def test_a_tool_that_does_not_exist_is_answered(tmp_path, repo, runtimes):  # noqa: F811
+    text = '{"name": "create_file", "arguments": {"path": "a.py"}}'
+    runtime, sid, _, _ = await run(tmp_path, repo, runtimes, [
+        Reply(content=text), Reply(content=text), Reply(content="I see.")])
+    assert "unknown tool" in tool_turns(runtime, sid)[0]["content"]
+
+
+# == a reply that holds nothing ===================================================
+
+
+async def test_an_empty_reply_is_not_an_answer(tmp_path, repo, runtimes):  # noqa: F811
+    runtime, sid, model, row = await run(tmp_path, repo, runtimes, [
+        Reply(tool_calls=[call("write_file", {"path": "made.txt", "content": "b"})]),
+        Reply(content=""), Reply(content="I wrote made.txt.")])
+    assert row["status"] == "completed"
+    (note,) = repair_turns(runtime, sid)
+    assert note["meta"]["synthetic"] == "empty_reply"
+    assert note["content"].startswith("Your last reply was empty.")
+    assert turns(runtime, sid)[-1]["content"] == "I wrote made.txt."
+
+
+async def test_thinking_that_takes_the_whole_limit_pauses(tmp_path, repo, runtimes):  # noqa: F811
+    thinking = Reply(reasoning="Let me think about this", content="", finish="length")
+    runtime, sid, model, row = await run(tmp_path, repo, runtimes, [thinking] * 3,
+                                         max_output_tokens=512)
+    assert "reached its limit of 512 output tokens" in repair_turns(runtime, sid)[0]["content"]
+    assert len(model.payloads) == 3
+    assert (row["status"], row["status_reason"]) == ("paused", "no_answer")
+    assert row["last_error"] == (
+        "The model's last 3 replies held no answer and no tool call. "
+        "The last one: it reached its limit of 512 output tokens first.")
