@@ -70,9 +70,11 @@ import posixpath
 import re
 import secrets
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -1781,6 +1783,11 @@ def choose_local_sandbox(local_sandbox: str, probe: DockerProbe | None) -> str:
 # found`. A name holds no space or colon.
 _NOT_FOUND = re.compile(r"^(?:[^\n]*: )?([^\s:]+): command not found$"
                         r"|^[^\n]*: \d+: ([^\s:]+): not found$", re.M)
+# Docker's own line when the image lacks the very first program it is told
+# to start, which is always `timeout` (DockerExecutor.container_argv).
+_DOCKER_NOT_FOUND = re.compile(r'exec: "([^"\s]+)": executable file not found')
+# What an image must have before Manifold can run anything in it.
+SANDBOX_NEEDS = ("timeout", "sh", "bash")
 
 
 def docker_missing_command_text(image: str, stderr: str) -> str | None:
@@ -1793,14 +1800,28 @@ def docker_missing_command_text(image: str, stderr: str) -> str | None:
     the command is often not the program that was missing (a script, `npm
     test`). Review round 14: such commands were told the first word was
     missing, and their output was dropped. The caller puts this in front
-    of the usual result, never in its place."""
+    of the usual result, never in its place.
+
+    It is written for the model, which cannot change the image: it says
+    what the model can do, and what to ask the user for (Phase 129)."""
     found = _NOT_FOUND.findall(stderr or "")
-    if not found:
-        return None
-    bash_name, dash_name = found[-1]
-    name = bash_name or dash_name
-    return (f"Error: '{display_name(name)}' is not available in sandbox image {image}; "
-            f"set harness.sandbox_image")
+    if found:
+        bash_name, dash_name = found[-1]
+        name = bash_name or dash_name
+    else:
+        by_docker = _DOCKER_NOT_FOUND.search(stderr or "")
+        if by_docker is None:
+            return None
+        name = by_docker.group(1)
+    start = f"Error: '{display_name(name)}' is not available in sandbox image {image}"
+    if name in SANDBOX_NEEDS:
+        return (f"{start}, and Manifold needs it to run any command there. Ask the "
+                f"user to start a new session with an image that has "
+                f"{', '.join(SANDBOX_NEEDS[:-1])} and {SANDBOX_NEEDS[-1]}, or with "
+                f"commands running directly on this computer.")
+    return (f"{start}, and nothing can be downloaded there (no network). Work with "
+            f"what the image has, or ask the user to start a new session with another "
+            f"image, or with commands running directly on this computer.")
 
 
 # Bounds on the walk that finds every git directory under a docker root
@@ -2042,6 +2063,34 @@ SANDBOX_WAIT_POLL_SECONDS = 0.05
 # as opposed to the container's exit code: its container may still run.
 DOCKER_RUN_FAILED_EXIT = 125
 
+# How long one download of the sandbox image may take. It has a limit of
+# its own, because it is not the command: images can be several GB.
+IMAGE_PULL_TIMEOUT_SECONDS = 1800.0
+
+
+# `docker kill` on a container that was made but is not running any more. The
+# container's id is part of the match: "Docker Desktop is not running" says
+# nothing about the container.
+_CONTAINER_NOT_RUNNING = re.compile(r"container [0-9a-z_.-]+ is not running")
+
+
+def _file_has_content(path: str) -> bool:
+    try:
+        return os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
+def _docker_says(result: ExecResult) -> str:
+    """The docker CLI's reason for a failure, on one line. Its last
+    "Run 'docker run --help'" hint and blank lines are left out."""
+    lines = [line.strip() for line in (result.stderr or "").splitlines()]
+    lines = [line for line in lines
+             if line and not line.startswith(("Run 'docker", "See 'docker"))]
+    said = lines[-1] if lines else f"docker exited {result.exit_code}"
+    said = said.removeprefix("docker: ").rstrip(".")
+    return display_name(said[:400])
+
 
 class _HeldRoot:
     """A root whose sandbox container may be alive: until `until` on the
@@ -2127,7 +2176,13 @@ class DockerExecutor(Executor):
     a read-write mount cannot forbid a name (an owner decision).
 
     The command also runs under `timeout` INSIDE the container, so a
-    crashed backend cannot leave a container running forever.
+    crashed backend cannot leave a container running forever. `timeout` is
+    given as the entrypoint, so an image's own ENTRYPOINT is never used: an
+    image built to start an app would otherwise start that app instead.
+
+    A missing image is downloaded before the first command, outside its
+    time limit and its output (_prepare_image); `docker run` itself never
+    downloads one.
 
     Manifold's own git and file I/O never run here; they stay on the host
     (the adapter uses its host executor for them).
@@ -2150,9 +2205,11 @@ class DockerExecutor(Executor):
         self._gid = os.getgid() if gid is None else gid
         self._memory = memory
         self._pids_limit = pids_limit
+        self._image_ready = False      # docker was seen to have the image
 
     def container_argv(self, script: str, *, cwd: str, timeout: float,
-                       name: str, env: dict[str, str] | None = None) -> list[str]:
+                       name: str, env: dict[str, str] | None = None,
+                       cidfile: str | None = None) -> list[str]:
         """The exact `docker run` argv. Not pure: it walks the root for the
         git directories to mount read-only (git_dirs_to_protect), so run()
         calls it in a worker thread, while it holds the root
@@ -2178,6 +2235,7 @@ class DockerExecutor(Executor):
                     f"was run")
         argv = [
             self._docker, "run", "--rm", "-i", "--name", name,
+            "--pull", "never",
             "--network", "none",
             "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges",
@@ -2194,6 +2252,8 @@ class DockerExecutor(Executor):
             if not _ENV_NAME.fullmatch(key):
                 raise ValueError(f"not an environment variable name: {key!r}")
             argv += ["-e", f"{key}={value}"]
+        if cidfile is not None:
+            argv += ["--cidfile", cidfile]
         # `sh -c` records the image's PATH (its ENV PATH) before the login
         # bash runs the image's profile, which may replace it (review round
         # 21); without_injection puts it back. Sanitize PATH before `exec`
@@ -2201,19 +2261,51 @@ class DockerExecutor(Executor):
         # on Linux) can never execute a planted binary in cwd. `sh`, not bash:
         # a non-interactive bash would source the image's BASH_ENV here and
         # then again in the login bash. `exec` keeps one process under timeout.
-        argv += [self.image, "timeout", "-k", str(SANDBOX_KILL_AFTER_SECONDS),
-                 _fmt_seconds(timeout),
+        argv += ["--entrypoint", "timeout", self.image,
+                 "-k", str(SANDBOX_KILL_AFTER_SECONDS), _fmt_seconds(timeout),
                  "sh", "-c",
                  f'export {IMAGE_PATH_VAR}="$PATH"; {SANITIZE_REMOTE_PATH}; exec "$@"',
                  "manifold-hx",
                  "bash", "-lc", without_injection(script, cwd=cwd, image_path=True)]
         return argv
 
+    async def _prepare_image(self, on_output) -> None:
+        """Make sure docker has the image: download it when it does not.
+
+        `docker run` would do that by itself, but inside the command's time
+        limit and with the progress in the command's output: a first
+        command on a slow connection then "timed out" without ever having
+        started, and the model read layer names as test output."""
+        if self._image_ready:
+            return
+        found = await self._host.run(
+            [self._docker, "image", "inspect", "--format", "{{.Id}}", self.image],
+            cwd="/", timeout=30.0, max_output_bytes=65536)
+        if not found.ok:
+            _call_quietly(on_output,
+                          f"Downloading the sandbox image {self.image}. This is "
+                          f"needed once and can take a few minutes.\n")
+            pulled = await self._host.run([self._docker, "pull", self.image], cwd="/",
+                                          timeout=IMAGE_PULL_TIMEOUT_SECONDS,
+                                          max_output_bytes=65536)
+            if not pulled.ok:
+                why = (f"the download took longer than "
+                       f"{IMAGE_PULL_TIMEOUT_SECONDS / 60:g} minutes"
+                       if pulled.timed_out else _docker_says(pulled))
+                raise WorkspaceUnavailable(
+                    f"Docker could not get the sandbox image {self.image}: {why}; "
+                    f"nothing was run")
+            _call_quietly(on_output, "The sandbox image is ready.\n")
+        self._image_ready = True
+
     async def run(self, argv_or_script, *, cwd, timeout, env=None, stdin=None,
                   on_output=None, on_start=None,
                   max_output_bytes=DEFAULT_MAX_OUTPUT_BYTES) -> ExecResult:
         script = (argv_or_script if isinstance(argv_or_script, str)
                   else shlex.join(argv_or_script))
+        # Before the root is held: a download touches nothing in it, so
+        # other sessions' commands there need not wait for it.
+        await self._prepare_image(on_output)
         name = f"manifold-hx-{secrets.token_hex(4)}"
         # One container at a time per workspace (_SandboxRoots): wait, before
         # the walk, until no container that could swap a folder in this root
@@ -2223,11 +2315,17 @@ class DockerExecutor(Executor):
         # When it is not, the root stays held until the container's own
         # in-container timeout must have ended it.
         gone = False
+        # docker writes the container's id here once it has made one, and
+        # removes the file when it could not: how a failure of docker's own
+        # is told apart from one that may have left a container running.
+        id_folder = tempfile.mkdtemp(prefix="manifold-hx-")
+        cidfile = os.path.join(id_folder, "id")
         try:
             try:
                 # In a thread: finding the git dirs walks the whole root.
                 argv = await asyncio.to_thread(self.container_argv, script, cwd=cwd,
-                                               timeout=timeout, name=name, env=env)
+                                               timeout=timeout, name=name, env=env,
+                                               cidfile=cidfile)
             except BaseException:
                 gone = True                # refused or cancelled: nothing started
                 raise
@@ -2266,6 +2364,18 @@ class DockerExecutor(Executor):
                 # container. One that did may have left its container running.
                 gone = not recorded
                 raise
+            code = result.exit_code
+            if ((result.timed_out or code == DOCKER_RUN_FAILED_EXIT)
+                    and not _file_has_content(cidfile)):
+                # docker never made the container (no daemon, the image gone
+                # meanwhile, a mount it refused), so the command never ran,
+                # and 125 is docker's exit code, not the command's.
+                gone = True
+                self._image_ready = False       # look again next time
+                why = (f"it did not answer within {_fmt_seconds(timeout)} seconds"
+                       if result.timed_out else _docker_says(result))
+                raise WorkspaceUnavailable(
+                    f"Docker did not start the sandbox container: {why}; nothing was run")
             if result.timed_out:
                 # The client outlived the in-container timeout by the whole
                 # grace period: the daemon or the client is stuck.
@@ -2277,18 +2387,21 @@ class DockerExecutor(Executor):
             # docker run in the foreground ends when its container has
             # exited, with the container's exit code; except for a failure of
             # its own (125), or when the CLI was killed by a signal (a
-            # negative code): the container may then still be running.
-            code = result.exit_code
+            # negative code): the container may then still be running, with
+            # nobody watching what it does, so it is stopped.
             gone = code is not None and code >= 0 and code != DOCKER_RUN_FAILED_EXIT
+            if not gone:
+                gone = await asyncio.shield(_stop_task(self._kill(name))) is True
             result.timed_out = _looks_like_timeout(code, result.duration_ms, timeout)
             return result
         finally:
+            shutil.rmtree(id_folder, ignore_errors=True)
             _SANDBOX_ROOTS.leave(held, 0.0 if gone else (
                 timeout + SANDBOX_KILL_AFTER_SECONDS + DOCKER_CLIENT_GRACE_SECONDS))
 
     async def _kill(self, name: str) -> bool:
         """`docker kill`; True when the container is confirmed gone (killed
-        now, or already removed by --rm)."""
+        now, already removed by --rm, or never started)."""
         try:
             result = await self._host.run([self._docker, "kill", name],
                                           cwd="/", timeout=15.0,
@@ -2298,7 +2411,9 @@ class DockerExecutor(Executor):
             return False
         if result.exit_code == 0:
             return True
-        return "no such container" in result.stderr.lower()
+        said = result.stderr.lower()
+        return ("no such container" in said
+                or _CONTAINER_NOT_RUNNING.search(said) is not None)
 
     async def read_bytes(self, path: str, max_bytes: int) -> tuple[bytes, int]:
         return await self._host.read_bytes(path, max_bytes)

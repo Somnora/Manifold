@@ -42,6 +42,27 @@ jobs:
         # exit code is what gates the job.
         run: uv run pytest -q
 
+  docker:
+    # The agent harness runs a local session's commands in Docker wherever
+    # Docker is installed. The backend job cannot test that: its Docker is a
+    # stand-in, and Docker mode shipped without one command ever having run
+    # in it. GitHub's Linux machines have a real Docker, so this job runs
+    # the sandbox for real. It downloads a few small public images.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install
+        working-directory: backend
+        run: uv sync --dev
+      - name: The sandbox against a real Docker
+        working-directory: backend
+        # With this set, a Docker that does not work fails the job; the
+        # tests skip themselves only when it is not set.
+        env: { MANIFOLD_TEST_DOCKER: "1" }
+        run: uv run pytest -q tests/test_harness_docker_real.py
+
   dashboard:
     runs-on: ubuntu-latest
     timeout-minutes: 10

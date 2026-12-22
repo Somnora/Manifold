@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 
 import pytest
 
@@ -46,11 +47,14 @@ class FakeCli(LocalExecutor):
     """Plays the docker CLI under a DockerExecutor. `docker run` reports its
     start and then waits for `finish` (set it to let the "container" exit)
     and returns `result`; `docker kill` answers `kill_result`. With
-    `fail_to_start`, the CLI cannot be started at all (no process)."""
+    `fail_to_start`, the CLI cannot be started at all (no process). Without
+    `made_a_container`, docker refused before it made one."""
 
     def __init__(self, *, result: ExecResult | None = None,
-                 kill_result: ExecResult | None = None, fail_to_start: bool = False):
+                 kill_result: ExecResult | None = None, fail_to_start: bool = False,
+                 made_a_container: bool = True):
         super().__init__()
+        self.made_a_container = made_a_container
         self.finish = asyncio.Event()
         self.started = asyncio.Event()
         self.result = result or ExecResult(exit_code=0, stdout="", stderr="")
@@ -60,6 +64,8 @@ class FakeCli(LocalExecutor):
 
     async def run(self, argv, *, cwd, timeout, env=None, stdin=None, on_output=None,
                   on_start=None, max_output_bytes=ws.DEFAULT_MAX_OUTPUT_BYTES):
+        if argv[1:3] == ["image", "inspect"]:
+            return ExecResult(exit_code=0, stdout="sha256:1\n", stderr="")
         self.calls.append(list(argv))
         if argv[1:2] == ["kill"]:
             return self.kill_result
@@ -69,6 +75,8 @@ class FakeCli(LocalExecutor):
             on_start(ProcessInfo(kind="local", pid=4321, pgid=4321, start_time="t"))
         self.started.set()
         await self.finish.wait()
+        if self.made_a_container:
+            Path(argv[argv.index("--cidfile") + 1]).write_text("4c01db0b339c")
         return self.result
 
 
@@ -197,15 +205,20 @@ async def test_a_docker_run_failure_keeps_the_root_like_an_unconfirmed_stop(
         tmp_path, monkeypatch):
     # Exit 125 is docker run's own failure (the daemon or the attach), after
     # which the container may still be running; a negative code means the
-    # CLI was killed by a signal. Neither proves the container gone.
+    # CLI was killed by a signal. Neither proves the container gone, so it
+    # is told to stop (Phase 129), and the root stays held when that could
+    # not be confirmed.
     monkeypatch.setattr(ws, "SANDBOX_KILL_AFTER_SECONDS", 0)
     monkeypatch.setattr(ws, "DOCKER_CLIENT_GRACE_SECONDS", 0.0)
     for code in (125, -9):
         root = tmp_path / f"repo{code}"
         root.mkdir()
-        cli = FakeCli(result=ExecResult(exit_code=code, stdout="", stderr=""))
+        cli = FakeCli(result=ExecResult(exit_code=code, stdout="", stderr=""),
+                      kill_result=ExecResult(exit_code=1, stdout="",
+                                             stderr="Cannot connect to the Docker daemon"))
         cli.finish.set()
         await _executor(root, cli).run("true", cwd=str(root), timeout=1.5)
+        assert [argv[1] for argv in cli.calls] == ["run", "kill"]
         nxt = FakeCli()
         nxt.finish.set()
         second = asyncio.create_task(_executor(root, nxt).run("ls", cwd=str(root),

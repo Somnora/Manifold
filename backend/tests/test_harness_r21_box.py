@@ -77,7 +77,7 @@ def _program(folder, name, text):
 def _container(tmp_path, command, *, profile, image_path, extra_env=None,
                image="golang:1.22"):
     """Run what the container would run for `command`: the argv after
-    `<image> timeout -k 5 <seconds>`, under local bash, with the image's
+    `<image> -k 5 <seconds>` (`timeout` is the entrypoint), under local bash, with the image's
     ENV PATH `image_path` and a HOME whose .bash_profile is `profile`."""
     root = tmp_path / "repo"
     if not root.exists():
@@ -89,9 +89,9 @@ def _container(tmp_path, command, *, profile, image_path, extra_env=None,
     argv = ws.DockerExecutor(image, str(root)).container_argv(
         command, cwd=str(root), timeout=30, name="manifold-hx-test")
     at = argv.index(image)
-    assert argv[at + 1:at + 5] == ["timeout", "-k", "5", "30"], argv[at:]
+    assert argv[at - 2:at + 4] == ["--entrypoint", "timeout", image, "-k", "5", "30"], argv
     env = {"PATH": image_path, "HOME": str(home), **(extra_env or {})}
-    done = subprocess.run(argv[at + 5:], cwd=root, env=env, capture_output=True,
+    done = subprocess.run(argv[at + 4:], cwd=root, env=env, capture_output=True,
                           timeout=30)
     return root, done.returncode, done.stdout.decode(), done.stderr.decode()
 

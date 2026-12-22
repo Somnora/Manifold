@@ -97,8 +97,7 @@ async def test_conf1_a_script_whose_inner_program_is_missing_names_that_program(
     assert "nosuchprog-xyz: command not found" in docker.executor.result.stderr
     _, out = await run_tool(docker.ctx, "run_shell", {"command": "./t.sh"})
     first, rest = out.text.split("\n", 1)
-    assert first == (f"Error: 'nosuchprog-xyz' {MISSING} {IMAGE}; "
-                     "set harness.sandbox_image"), out.text
+    assert first.startswith(f"Error: 'nosuchprog-xyz' {MISSING} {IMAGE}, and "), out.text
     # The output is kept after the sentence, not dropped.
     assert rest.startswith("exit 127\nstart\n[stderr]\n"), out.text
     assert "nosuchprog-xyz: command not found" in rest
@@ -113,8 +112,8 @@ async def test_conf1_a_script_whose_inner_program_is_missing_names_that_program(
 async def test_conf1_a_shell_not_found_line_names_its_program(docker, stderr, name):
     docker.executor.result = ExecResult(127, "", stderr)
     _, out = await run_tool(docker.ctx, "run_shell", {"command": "npm test"})
-    assert out.text.split("\n", 1)[0] == (
-        f"Error: '{name}' {MISSING} {IMAGE}; set harness.sandbox_image"), out.text
+    assert out.text.split("\n", 1)[0].startswith(
+        f"Error: '{name}' {MISSING} {IMAGE}, and "), out.text
     assert out.text.split("\n", 1)[1].startswith("exit 127\n[stderr]\n"), out.text
 
 

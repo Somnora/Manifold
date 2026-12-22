@@ -460,6 +460,8 @@ class RecordingHost(LocalExecutor):
 
     async def run(self, argv, *, cwd, timeout, env=None, stdin=None, on_output=None,
                   on_start=None, max_output_bytes=ws.DEFAULT_MAX_OUTPUT_BYTES):
+        if argv[1:3] == ["image", "inspect"]:
+            return ExecResult(exit_code=0, stdout="sha256:1\n", stderr="")
         self.calls.append(list(argv))
         if argv[1:2] == ["kill"]:
             return ExecResult(exit_code=0, stdout=argv[2] + "\n", stderr="")
@@ -496,7 +498,11 @@ def test_docker_argv_isolates_the_container(tmp_path):
     # command. Round 21: `sh -c` records the image's PATH before the login
     # bash runs the profile, and line 2 puts it back in front first; the
     # unset also covers GIT_CONFIG_PARAMETERS.
-    assert argv[image + 1:] == ["timeout", "-k", "5", "30",
+    # Phase 129: `timeout` is the entrypoint, so the image's own is not
+    # used, and `docker run` never downloads an image by itself.
+    assert argv[image - 2:image] == ["--entrypoint", "timeout"]
+    assert argv[argv.index("--pull") + 1] == "never"
+    assert argv[image + 1:] == ["-k", "5", "30",
                                  "sh", "-c",
                                  f'export _hx_image_path="$PATH"; {ws.SANITIZE_REMOTE_PATH}; exec "$@"',
                                  "manifold-hx", "bash", "-lc",
@@ -562,8 +568,18 @@ async def test_docker_timeouts_are_truthful_and_cancel_kills_the_container(tmp_p
 def test_docker_missing_command_text():
     assert ws.docker_missing_command_text(
         "python:3.12-slim", "bash: line 1: pytest: command not found\n") == (
-        "Error: 'pytest' is not available in sandbox image python:3.12-slim; "
-        "set harness.sandbox_image")
+        "Error: 'pytest' is not available in sandbox image python:3.12-slim, and "
+        "nothing can be downloaded there (no network). Work with what the image has, or "
+        "ask the user to start a new session with another image, or with commands "
+        "running directly on this computer.")
+    # Docker's own line, when the image lacks the first program it is told
+    # to start: without these three nothing can run there at all.
+    assert ws.docker_missing_command_text("alpine", (
+        'docker: Error response from daemon: failed to create task for container: exec: '
+        '"timeout": executable file not found in $PATH: unknown\n')) == (
+        "Error: 'timeout' is not available in sandbox image alpine, and Manifold needs it "
+        "to run any command there. Ask the user to start a new session with an image that "
+        "has timeout, sh and bash, or with commands running directly on this computer.")
     # Round 14: without the shell's own "not found" line nothing is named
     # (it used to name the command's first word).
     assert ws.docker_missing_command_text("img", "") is None

@@ -708,11 +708,15 @@ class SlowKillHost(LocalExecutor):
 
     async def run(self, argv, *, cwd, timeout, env=None, stdin=None, on_output=None,
                   on_start=None, max_output_bytes=ws.DEFAULT_MAX_OUTPUT_BYTES):
+        if argv[1:3] == ["image", "inspect"]:
+            return ExecResult(exit_code=0, stdout="sha256:1\n", stderr="")
         if argv[1:2] == ["kill"]:
             self.killing.set()
             await self.release.wait()
             self.killed.append(argv[2])
             return ExecResult(exit_code=0, stdout=argv[2] + "\n", stderr="")
+        # docker made the container (it wrote its id) and then hung.
+        Path(argv[argv.index("--cidfile") + 1]).write_text("4c01db0b339c")
         return ExecResult(exit_code=None, stdout="", stderr="", timed_out=True)
 
 

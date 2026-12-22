@@ -54,6 +54,12 @@ WELL_KNOWN_BIN_DIRS = (
     "~/.npm-global/bin",      # npm with a user prefix
     "~/.bun/bin",             # bun global installs
     "~/bin",
+    # Docker, when it was installed for one user or without the links in
+    # /usr/local/bin. Its login helper (docker-credential-desktop) sits in
+    # the same folder, and a download fails when docker cannot find that.
+    "~/.docker/bin",
+    "~/.orbstack/bin",
+    "/Applications/Docker.app/Contents/Resources/bin",
 )
 
 

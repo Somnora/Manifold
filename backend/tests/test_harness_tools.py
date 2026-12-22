@@ -797,9 +797,10 @@ async def test_docker_exit_127_names_the_missing_program(docker):
     assert out.ok is False
     # Round 14: the sentence comes first and the usual result is kept
     # after it (it used to replace the result entirely).
-    assert out.text == ("Error: 'uv' is not available in sandbox image python:3.12-slim; "
-                        "set harness.sandbox_image\n"
-                        "exit 127\n[stderr]\nbash: line 1: uv: command not found")
+    first, rest = out.text.split("\n", 1)
+    assert first.startswith("Error: 'uv' is not available in sandbox image "
+                            "python:3.12-slim, and nothing can be downloaded there")
+    assert rest == "exit 127\n[stderr]\nbash: line 1: uv: command not found"
     assert docker.executor.calls[0]["command"] == "uv run pytest"
 
 

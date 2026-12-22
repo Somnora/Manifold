@@ -380,8 +380,10 @@ async def test_docker_cli_runs_from_outside_the_workspace(tmp_path):
                                host=RecordingHost())
     await docker.run("echo hi", cwd=str(root.resolve()), timeout=5)
     await docker._kill("manifold-hx-0")
-    assert [cwd for _, cwd in calls] == ["/", "/"]
-    argv = calls[0][0]
+    # The first call asks docker whether it has the image (Phase 129).
+    assert [argv[1] for argv, _ in calls] == ["image", "run", "kill"]
+    assert [cwd for _, cwd in calls] == ["/", "/", "/"]
+    argv = calls[1][0]
     assert argv[argv.index("-w") + 1] == str(root.resolve())
 
 
