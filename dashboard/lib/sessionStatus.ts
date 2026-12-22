@@ -1,0 +1,93 @@
+// Why a harness session stopped, and what a person can do about it.
+//
+// The backend records a reason (status_reason) and, for the ones that need
+// explaining, a sentence (last_error). The Workbench used to show only the
+// status, so a run that stopped on a limit read "paused" and nothing else.
+// The reasons are listed in docs/agent-harness.md, "Statuses".
+import type { HarnessSessionView } from "./api";
+
+export type SessionStop = {
+  tone: "amber" | "red";
+  title: string;
+  // What happened, when there is more to say than the title.
+  detail: string | null;
+  // The way on.
+  next: string;
+};
+
+const PAUSED: Record<string, Omit<SessionStop, "tone">> = {
+  interrupted_by_user: {
+    title: "Interrupted",
+    detail: null,
+    next: "Resume continues from here, or send a message.",
+  },
+  interrupted_by_restart: {
+    title: "Interrupted: the backend stopped while this was running",
+    detail: null,
+    next: "Resume continues from here, or send a message.",
+  },
+  step_limit_reached: {
+    title: "Paused: it reached the most model calls one run may make",
+    detail: null,
+    next: "Resume gives it another run.",
+  },
+  repeated_failure: {
+    title: "Paused: it kept repeating a call that fails",
+    detail: null,
+    next: "Send a message saying what to try instead, or Resume to let it try again.",
+  },
+  token_budget_reached: {
+    title: "Paused: it used up its token budget",
+    detail: null,
+    next: "Going on needs a higher token_budget, set when resuming over the API.",
+  },
+  spend_limit_reached: {
+    title: "Paused: it reached its spend limit",
+    detail: null,
+    next: "Going on needs a higher spend_limit_usd, set when resuming over the API.",
+  },
+  context_exhausted: {
+    title: "Paused: the conversation no longer fits the model's context",
+    detail: null,
+    next: "Fork from an earlier step to go on.",
+  },
+  access_revoked: {
+    title: "Paused: this session may no longer use something it needs",
+    detail: null,
+    next:
+      "An admin has to restore that access before it can go on, or fork the " +
+      "session when the key that created it was revoked.",
+  },
+};
+
+// Reasons whose sentence is in last_error. It is not cleared by a later
+// run, so under any other reason it would describe an older stop.
+const EXPLAINED = new Set(["repeated_failure", "access_revoked"]);
+
+export function describeStop(session: HarnessSessionView): SessionStop | null {
+  if (session.running) return null;
+  const reason = session.status_reason ?? "";
+  if (session.status === "failed") {
+    return {
+      tone: "red",
+      title: "Failed",
+      detail: session.last_error || reason || null,
+      next: "Resume tries again.",
+    };
+  }
+  if (session.status !== "paused") return null;
+  const known = PAUSED[reason];
+  if (!known) {
+    return {
+      tone: "amber",
+      title: reason ? `Paused: ${reason}` : "Paused",
+      detail: null,
+      next: "Resume continues from here, or send a message.",
+    };
+  }
+  return {
+    ...known,
+    tone: "amber",
+    detail: EXPLAINED.has(reason) ? (session.last_error ?? null) : null,
+  };
+}

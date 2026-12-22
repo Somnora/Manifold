@@ -363,6 +363,12 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     # Configuring which outside tools an agent may reach is governing, and
     # refresh=true starts those programs.
     ("GET", "/harness/mcp-servers"): "admin",
+    # Phase 127: which folders on this machine agents may work in. The
+    # paths describe the owner's file system, so reading the list is admin
+    # too. Adding one also has to come from this machine (from_this_machine).
+    ("GET", "/harness/local-folders"): "admin",
+    ("POST", "/harness/local-folders"): "admin",
+    ("DELETE", "/harness/local-folders/{folder_id}"): "admin",
     # Aliases decide where requests go, including whether a paid frontier
     # API may ever answer one (allow_paid): that is governing.
     ("PUT", "/gateway/aliases"): "admin",
@@ -707,6 +713,30 @@ def _is_nonloopback_ip(host: str) -> bool:
         return not ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False    # hostname, not an address: a test client (see above)
+
+
+def from_this_machine(scope) -> bool:
+    """Whether a request came from the computer the backend runs on: both
+    ends of its connection are loopback addresses.
+
+    For the few actions an admin key alone must not be enough for. In team
+    mode an admin may be anywhere; letting agents into a folder on this
+    computer is for someone who is at it.
+
+    A proxy on this machine (`tailscale serve`, nginx) also connects over
+    loopback, but uvicorn then takes the caller's address from the
+    X-Forwarded-For header the proxy sets, so its callers still count as
+    elsewhere. An ssh tunnel does look like this machine: whoever has one
+    has a shell here already. An address that is missing or is not an IP
+    address is not this machine: in doubt, no."""
+    import ipaddress
+    for end in (scope.get("server"), scope.get("client")):
+        try:
+            if not end or not ipaddress.ip_address(end[0]).is_loopback:
+                return False
+        except ValueError:
+            return False
+    return True
 
 
 class TokenAuthMiddleware:

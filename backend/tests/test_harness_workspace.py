@@ -845,7 +845,8 @@ def test_local_roots_refused(roots, name, expect):
 def test_local_roots_refused_wholesale(roots, tmp_path):
     target = str(roots["projects"] / "app")
     kw = roots["kw"]
-    with pytest.raises(RootRefused, match="Local workspaces are off: list folders under "
+    with pytest.raises(RootRefused, match="Local workspaces are off: allow a folder in "
+                                          "Settings, or list folders under "
                                           "harness.local_roots in config.yaml"):
         ws.validate_local_root(target, **{**kw, "local_roots": []})
     for flag, words in (("is_windows", "Windows"), ("mock_mode", "mock mode"),

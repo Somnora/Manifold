@@ -15,6 +15,7 @@ import {
 } from "@/lib/api";
 import { authHeaders } from "@/lib/token";
 import { usePolling } from "@/lib/usePolling";
+import { LocalFolderField } from "@/components/LocalFolders";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
@@ -29,6 +30,7 @@ import {
   harnessModelChoices,
   SESSION_ALLOW_HINT,
 } from "@/lib/approvalCard";
+import { describeStop } from "@/lib/sessionStatus";
 
 type WorkbenchTab = "cockpit" | "evals";
 
@@ -156,6 +158,7 @@ export default function WorkbenchPage() {
   const [stickToBottom, setStickToBottom] = useState(true);
   const streamContainerRef = useRef<HTMLDivElement | null>(null);
   const streamEndRef = useRef<HTMLDivElement | null>(null);
+  const lastScrollTop = useRef(0);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const {
     pending: allPendingApprovals,
@@ -315,11 +318,32 @@ export default function WorkbenchPage() {
     }
   }, [session?.turns?.length, liveText, stickToBottom]);
 
+  // An approval card or a stop message takes its height from the
+  // conversation, which would leave the newest turns hidden below it, just
+  // when a person needs them to decide.
+  const streamShown = Boolean(session);
+  useEffect(() => {
+    const el = streamContainerRef.current;
+    if (!el || !stickToBottom) return;
+    const watcher = new ResizeObserver(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+    watcher.observe(el);
+    return () => watcher.disconnect();
+  }, [streamShown, stickToBottom]);
+
+  // Follow the newest turn until the person scrolls UP. Distance alone
+  // cannot tell: the smooth scroll above passes through positions far from
+  // the end, and that used to switch following off whenever a turn arrived
+  // while it was still moving.
   function onStreamScroll() {
     const el = streamContainerRef.current;
     if (!el) return;
+    const movedUp = el.scrollTop < lastScrollTop.current;
+    lastScrollTop.current = el.scrollTop;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setStickToBottom(distance < 80);
+    if (distance < 80) setStickToBottom(true);
+    else if (movedUp) setStickToBottom(false);
   }
 
   function resizeComposer(el: HTMLTextAreaElement | null) {
@@ -460,6 +484,8 @@ export default function WorkbenchPage() {
             1000,
         ) / 10
       : null;
+
+  const stop = session ? describeStop(session) : null;
 
   return (
     <div className="space-y-4">
@@ -702,8 +728,26 @@ export default function WorkbenchPage() {
                     </div>
                   </div>
 
+                  {stop && (
+                    <div
+                      data-testid="session-stop"
+                      className={`border-b px-4 py-2 text-xs ${
+                        stop.tone === "red"
+                          ? "border-red-200 bg-red-50 text-red-900"
+                          : "border-amber-200 bg-amber-50 text-amber-900"
+                      }`}
+                    >
+                      <p className="font-medium">{stop.title}</p>
+                      {stop.detail && (
+                        <p className="mt-0.5 break-words">{stop.detail}</p>
+                      )}
+                      <p className="mt-0.5 opacity-80">{stop.next}</p>
+                    </div>
+                  )}
+
                   <div
                     ref={streamContainerRef}
+                    data-testid="session-stream"
                     onScroll={onStreamScroll}
                     className="relative flex-1 space-y-3 overflow-y-auto p-4"
                   >
@@ -1626,20 +1670,7 @@ function NewSessionModal({
         </div>
 
         {workspaceKind === "local" && (
-          <label className="block space-y-1">
-            <span className="font-medium text-zinc-700">Local Repo Path</span>
-            <input
-              required
-              placeholder="/path/to/repo"
-              value={workspaceRoot}
-              onChange={(e) => setWorkspaceRoot(e.target.value)}
-              className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
-            />
-            <span className="block text-[11px] text-zinc-500">
-              Must be inside <span className="font-mono">harness.local_roots</span> in{" "}
-              <span className="font-mono">config.yaml</span> (admin only).
-            </span>
-          </label>
+          <LocalFolderField value={workspaceRoot} onChange={setWorkspaceRoot} />
         )}
 
         {workspaceKind === "remote_gpu" && (

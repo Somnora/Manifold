@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import json
 
+from app.harness.loop_guard import HINT_AFTER, Repeat
+
 # ---------------------------------------------------------------------------
 # fixed texts
 # ---------------------------------------------------------------------------
@@ -453,13 +455,18 @@ def build_reminder(*, step: int, max_steps: int | None = None,
                    context_exact: bool = False,
                    spend_usd: float | None = None,
                    spend_usd_upper: float | None = None,
-                   spend_limit_usd: float | None = None) -> str:
+                   spend_limit_usd: float | None = None,
+                   repeat: Repeat | None = None,
+                   max_repeated_failures: int = 0) -> str:
     """The reminder text stored on the newest turn (context_engine wraps
     it in <harness_status>). Every figure is the caller's value; one that
     is None is left out rather than shown as zero.
 
     git_delta: the git status lines since `git_delta_since`; None when not
     known (no git, or the status failed), [] when nothing changed.
+    repeat: the failing call the newest reply sent again (loop_guard.py),
+    mentioned from HINT_AFTER failures on; max_repeated_failures: when the
+    run pauses for it (0: never).
     """
     lines: list[str] = []
     step_line = f"Step {step}"
@@ -497,4 +504,17 @@ def build_reminder(*, step: int, max_steps: int | None = None,
         if spend_limit_usd is not None:
             text += f"; limit {_usd(spend_limit_usd)}"
         lines.append(text + ".")
+    if repeat is not None and repeat.failures >= HINT_AFTER:
+        lines.append(_repeat_hint(repeat, max_repeated_failures))
     return "\n".join(lines)
+
+
+def _repeat_hint(repeat: Repeat, pause_after: int) -> str:
+    text = (f"You have sent the same {repeat.tool} call {repeat.failures} times and it "
+            f"failed every time, with nothing changed in between. Do not send it again "
+            f"as it is: read the error, then change the arguments or try another way. "
+            f"If you are waiting for something to start, put the wait in the command "
+            f"(`sleep 20 && ...`). If you cannot get past it, say what is blocking you.")
+    if pause_after:
+        text += f" The run pauses at {pause_after} such failures."
+    return text

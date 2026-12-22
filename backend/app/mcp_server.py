@@ -184,7 +184,7 @@ async def _call(
     `audit_refusal_text=False` keeps the backend's refusal sentence out of
     the audit row (it says "rejected (HTTP <status>)" instead), for calls
     whose refusals can name things viewers may not see: a LOCAL harness
-    session's folder and the configured local_roots (DESIGN 20.6). The
+    session's folder and the allowed folders (DESIGN 20.6). The
     agent still gets the whole sentence as `error`.
 
     `request_timeout` overrides the client's default 60s ceiling for calls
@@ -2035,8 +2035,10 @@ async def harness_start_session(model: str, workspace_kind: str = "none",
     workspace_kind: "none" (talk, manifold_ops and MCP tools only),
     "remote_gpu" (needs instance_id of a CONNECTED instance; workspace_root
     defaults to /workspace/ephemeral) or "local" (a folder on the user's
-    machine under harness.local_roots; admin role only, and refused in mock
-    mode, without an API token, or on Windows). mcp_servers names external
+    machine that the user allowed, in Manifold's Settings or under
+    harness.local_roots in config.yaml: only they can allow one, there is no
+    tool for it; admin role only, and refused in mock mode, without an API
+    token, or on Windows). mcp_servers names external
     MCP servers from harness_list_mcp_servers to give the agent (admin
     role, unless every one named has "operators": true in its config).
 
@@ -2059,7 +2061,7 @@ async def harness_start_session(model: str, workspace_kind: str = "none",
     # The message text is not audited here (it is in the session's own
     # history); its length is. A LOCAL session's audit row carries only its
     # kind: the audit log is viewer-readable, and the folder (and a refusal
-    # naming it or the configured local_roots) is admin-only (DESIGN 20.6;
+    # naming it or the allowed folders) is admin-only (DESIGN 20.6;
     # the backend's own harness_session_start row keeps the same rule). A
     # kind that is neither of the other two (a typo of "local", refused by
     # the backend) is treated the same way: its folder may be just as private.
@@ -2155,15 +2157,19 @@ async def harness_wait_events(session_id: str, after: int = 0, wait_seconds: flo
     = working; waiting_approval = a tool call waits for a human
     (get_pending_approvals / decide_approval); paused = stopped on purpose,
     status_reason says why: interrupted_by_user, interrupted_by_restart or
-    step_limit_reached, which harness_resume continues;
+    step_limit_reached, which harness_resume continues; repeated_failure
+    (one call kept failing with nothing changed in between, last_error
+    names the tool), where a message saying what to try instead does more
+    than harness_resume;
     token_budget_reached or spend_limit_reached, which needs a higher
     token_budget or spend_limit_usd passed to harness_resume;
     context_exhausted (what must be kept no longer fits the context
     window): harness_resume tries again and pauses again if it still does
     not fit, so harness_fork from an earlier step is the way on; or
-    access_revoked: the current config no longer allows the session's
-    local root, its sandbox or one of its MCP servers (last_error says
-    which), or the key that created the session was revoked. Then
+    access_revoked: the session's folder is no longer allowed, or the
+    current config no longer allows its sandbox or one of its MCP servers
+    (last_error says which), or the key that created the session was
+    revoked. Then
     harness_resume and harness_send_message are refused (409), and
     harness_fork too until an admin restores that access; for a revoked
     creator key nothing is restored, and an admin's fork (theirs) is the
@@ -2210,7 +2216,7 @@ async def harness_resume(session_id: str, token_budget: int | None = None,
     context_exhausted pauses again if what must be kept still does not
     fit (harness_fork from an earlier step instead). One paused on
     access_revoked is refused with 409 "cannot continue: ..." until an
-    admin restores the local root, sandbox or MCP server that last_error
+    admin restores the folder, sandbox or MCP server that last_error
     names; when the session's creator key was revoked it stays refused
     (a revoked key is never restored) and an admin forks it instead. When that server is only closed to operators (admin-only), an
     operator gets 403 and an admin may resume it. 409 "nothing to resume"

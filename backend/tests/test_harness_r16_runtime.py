@@ -160,16 +160,29 @@ class BigWindowFlood(FloodModel):
                                             "max_model_len": 1_000_000}]}
 
 
+# The longest the event loop may be held by one big reply, in seconds of CPU
+# time. A reply at the ceiling takes 0.3 to 0.9 on a laptop, idle and busy;
+# without the ceiling a flood takes 2.3 there, and more on a CI runner.
+MAX_GAP = 2.0
+
+
 async def _flood_gap(tmp_path, runtimes, model):  # noqa: F811
+    """Run one reply of `model` and measure the longest gap between two
+    turns of a ticker on the event loop.
+
+    The gap is the CPU time this process used, not the time that passed. On
+    a busy machine much of a gap is waiting for a turn on the CPU, which
+    says nothing about the code: measured by the clock, the same reply took
+    0.3 s alone and 1.7 s with four test runs side by side."""
     runtime = runtimes(tmp_path, model)
     gaps: list[float] = []
     stop = False
 
     async def ticker():
-        last = time.monotonic()
+        last = time.process_time()
         while not stop:
             await asyncio.sleep(0.02)
-            now = time.monotonic()
+            now = time.process_time()
             gaps.append(now - last)
             last = now
 
@@ -194,7 +207,7 @@ async def test_cont1_a_flood_at_the_highest_max_tokens_is_cut_at_the_ceiling(tmp
     # Before the fix: 134,000,000 characters kept and a 2.5 s gap.
     assert len(turn["content"]) <= ceiling
     assert model.sent <= ceiling // 100_000 + 2
-    assert gap < 1.0, gap
+    assert gap < MAX_GAP, gap
 
 
 async def test_cont1_a_reply_that_finishes_under_the_ceiling_is_kept_whole(tmp_path, runtimes):  # noqa: F811
@@ -206,7 +219,7 @@ async def test_cont1_a_reply_that_finishes_under_the_ceiling_is_kept_whole(tmp_p
     (turn,) = assistant_turns(runtime, sid)
     assert len(turn["content"]) == 150 * 100_000
     assert "reply_size_limit" not in turn["meta"]
-    assert gap < 1.0, gap
+    assert gap < MAX_GAP, gap
 
 
 # == contested[2]: a fork gates at least what its parent and the current config gate =============

@@ -47,7 +47,7 @@ The other fields, all optional:
 |---|---|
 | `title` | a name for the session (default: the first non-empty line of `message`, else `Agent session on <model>`) |
 | `workspace_kind` | `none` (default), `remote_gpu` or `local` |
-| `workspace_root` | the folder. Local: a folder under `harness.local_roots` (below). Remote: under `/workspace/ephemeral` (the default) or `/lambda/nfs/`, and a persistent filesystem there must be mounted |
+| `workspace_root` | the folder. Local: a folder you allowed, or one under it ("Local workspaces" below). Remote: under `/workspace/ephemeral` (the default) or `/lambda/nfs/`, and a persistent filesystem there must be mounted |
 | `instance_id` | required for `remote_gpu`; the instance must be connected |
 | `message` | the first message; the run starts at once when it is given (while a rollback of the same workspace is in progress, when that ends) |
 | `max_output_tokens` | per reply (default `harness.max_output_tokens`, 16384) |
@@ -108,13 +108,19 @@ keeps the prompt it was created with.
 - `interrupted_by_user`, `interrupted_by_restart` (the backend stopped or
   crashed while it ran) or `step_limit_reached` (more than
   `harness.max_steps_per_run` model calls in one run): `resume` continues.
+- `repeated_failure`: the model sent the same call `harness.max_repeated_failures`
+  times (6 by default, 0 turns this off) and it failed every time, with
+  nothing changed in between; `last_error` names the tool. Say what to try
+  instead, or `resume` to give it a new set of tries. See "A model that
+  repeats itself" below.
 - `token_budget_reached` or `spend_limit_reached`: `resume` with a higher
   `token_budget` or `spend_limit_usd`, or it pauses again at once.
 - `context_exhausted` (what must be kept no longer fits the context window,
   even after the rest was summarized): `resume` tries again and pauses
   again if it still does not fit; fork from an earlier step to go on.
-- `access_revoked` (the current config no longer allows the session's local
-  root, its sandbox or one of its MCP servers; `last_error` says which):
+- `access_revoked` (the session's folder is no longer allowed, or the
+  current config no longer allows its sandbox or one of its MCP servers;
+  `last_error` says which):
   messages, `resume` and `fork` are refused (409) until an admin restores
   the access. When the server was only closed to operators, they are
   refused (403) to an operator, and an admin may continue the session. A
@@ -129,6 +135,29 @@ keeps the prompt it was created with.
   is never restored: an admin can fork the session, which makes the admin
   its creator, to continue the work. Rollback is the caller's own act and
   is not refused for this.
+
+The Workbench shows the reason and what to do about it above the
+conversation; `manifold-agent` prints it when a run stops.
+
+### A model that repeats itself
+
+A model can get stuck sending one failing call over and over. Manifold
+counts the times the same call (the same tool with the same arguments)
+fails while nothing has changed. From the third failure the model is told
+so in its status note, with the advice to change something first. At
+`harness.max_repeated_failures` the run pauses with `repeated_failure`
+instead of spending the rest of its steps.
+
+What does not count, because it is ordinary work:
+
+- the same failing test between edits: any call that may have changed
+  something starts the count over, and so does a message from you;
+- waiting: a call that took five seconds or more before it failed (`sleep
+  30 && curl ...` while a server starts);
+- several copies of a call in one reply: they are one attempt.
+
+Reading files in between does not start the count over, since nothing
+changed. A call you denied, or left until it expired, does count.
 
 ## Following and steering a session
 
@@ -338,17 +367,39 @@ cards are unchanged.
 
 ## Local workspaces
 
-Local sessions are off until you list the folders they may use:
+Local sessions are off until you allow a folder. That folder and anything
+under it can then be a workspace, for an admin. Two ways to allow one:
 
-```yaml
-harness:
-  local_roots:
-    - ~/code/my-project      # this folder and anything under it
-```
+- **In the app.** Settings, "Folders Agents May Work In", or type the path
+  in the Workbench's New Session form and choose **Allow this folder**. It
+  counts at once and survives a restart. Remove it in Settings: a session
+  working there stops before its next tool call (`access_revoked`); a
+  command already running is not stopped by it.
+- **In config.yaml**, which is read when the backend starts, so restart it
+  after a change:
 
-config.yaml is read when the backend starts, so restart it after a change.
-Then, and only then, an admin may start a session on one of those folders
-or a folder under one. Refused whatever `local_roots` says:
+  ```yaml
+  harness:
+    local_roots:
+      - ~/code/my-project      # this folder and anything under it
+  ```
+
+Both lists count together. A folder can only be added in the app from the
+computer Manifold runs on, whatever key the caller has: in team mode an
+admin may be anywhere, and this opens a folder on your machine. Removing
+one works from anywhere. There is no MCP tool for either, on purpose: an
+agent should not widen what agents may touch.
+
+A folder added in the app is kept as its real path. If that path later
+becomes a symlink (or goes through one), it stops counting, and Settings
+says where it leads now. A symlink in `local_roots` is followed.
+
+Over HTTP: `GET /harness/local-folders`, `POST /harness/local-folders` with
+`{"path": "..."}` and `DELETE /harness/local-folders/{id}`, all admin only.
+Folder paths are kept out of everything a viewer can read: the audit log
+names a folder by its id.
+
+Refused whatever either list says:
 
 - `/`, your home folder itself, and any folder that contains it;
 - Manifold's data folder, the folder holding its database, and Manifold's
@@ -985,7 +1036,7 @@ repository root in development; the file name is `harness.mcp_servers_file`,
 and an absolute path there is used as it is). A folder that holds that
 file can never be a local workspace, since a model that could write it
 would choose the program Manifold starts and approve its own tools: keep it
-outside every folder listed in `harness.local_roots`.
+outside every folder you allowed (Settings, or `harness.local_roots`).
 Start from [`mcp_servers.example.json`](../mcp_servers.example.json) (both
 of its entries are disabled). A filled-in file looks like this:
 
@@ -1099,11 +1150,11 @@ transport, or an HTTP server's `call_timeout_seconds`; after the
   the session's next message, resume, fork, run start or call to that
   server, and a run in progress pauses with `access_revoked`. A revoked
   MCP server does not block a rollback, which touches only the workspace.
-- `harness.local_roots` and `harness.local_sandbox` hold for existing local
+- The allowed folders and `harness.local_sandbox` hold for existing local
   sessions the same way: they are checked at the next message, resume,
-  fork, rollback, run start and tool call that touches the workspace. But
-  config.yaml is read when the backend starts, so a change there applies
-  after a restart.
+  fork, rollback, run start and tool call that touches the workspace. A
+  folder added or removed in the app counts at once; config.yaml is read
+  when the backend starts, so a change there applies after a restart.
 
 ## From an agent: the MCP bridge
 

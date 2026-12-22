@@ -41,6 +41,7 @@ def test_defaults_match_the_design():
     assert h.spill_head_lines == 40
     assert h.spill_tail_lines == 40
     assert h.max_steps_per_run == 100
+    assert h.max_repeated_failures == 6
     assert h.shell_timeout_seconds == 120.0
     assert h.max_shell_timeout_seconds == 1800.0
     assert h.approval_timeout_seconds == 600.0
@@ -70,6 +71,7 @@ harness:
   spill_head_lines: 10
   spill_tail_lines: 20
   max_steps_per_run: 50
+  max_repeated_failures: 9
   shell_timeout_seconds: 60
   max_shell_timeout_seconds: 900
   approval_timeout_seconds: 120
@@ -98,6 +100,7 @@ def test_every_key_is_readable_from_config_yaml(tmp_path):
         spill_head_lines=10,
         spill_tail_lines=20,
         max_steps_per_run=50,
+        max_repeated_failures=9,
         shell_timeout_seconds=60.0,
         max_shell_timeout_seconds=900.0,
         approval_timeout_seconds=120.0,
@@ -138,6 +141,7 @@ def test_a_block_that_is_not_a_mapping_is_the_defaults(tmp_path, caplog):
     ("compact_threshold", 0.3, 0.3),
     ("max_steps_per_run", 0, 1),
     ("max_steps_per_run", -5, 1),
+    ("max_repeated_failures", -1, 0),
     ("shell_timeout_seconds", 0, 1.0),
     ("max_shell_timeout_seconds", 0, 1.0),
     ("approval_timeout_seconds", 0, 1.0),

@@ -78,6 +78,7 @@ from .auth import (
     TokenAuthMiddleware,
     current_principal,
     current_role,
+    from_this_machine,
     role_allows,
     ensure_api_token,
     hash_token,
@@ -1040,6 +1041,12 @@ class HarnessSessionCreate(RequestModel):
     # Phase 121: explicit hybrid local <-> cloud-GPU escalation policy.
     model_tier_policy: TierPolicyRequest | None = None
     note: str = Field(default="", max_length=200)
+
+
+class HarnessLocalFolderRequest(RequestModel):
+    """POST /harness/local-folders: a folder on the backend's machine."""
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(min_length=1, max_length=4096)
 
 
 class HarnessMessageRequest(RequestModel):
@@ -6487,6 +6494,44 @@ def create_app(
             )
         except HarnessError as exc:
             raise _harness_refusal(exc) from exc
+
+    @app.get("/harness/local-folders")
+    async def list_harness_local_folders(request: Request):
+        """The folders on this machine local sessions may work in: the ones
+        in config.yaml (harness.local_roots) and the ones added from the
+        app. `off_reason` says why no local session can start whatever is
+        listed (null when one can); `can_add` whether this caller is on the
+        backend's own machine, which adding needs."""
+        return {**await harness.local_folders_view(),
+                "can_add": from_this_machine(request.scope)}
+
+    @app.post("/harness/local-folders", status_code=201)
+    async def allow_harness_local_folder(req: HarnessLocalFolderRequest, request: Request):
+        """Let local agent sessions work in this folder and everything under
+        it, from now on. Refused for a folder no session may open (your home
+        folder, Manifold's own data, a git directory, ...) and for a caller
+        on another machine, whatever their key."""
+        if not from_this_machine(request.scope):
+            raise HTTPException(
+                403, "A folder can only be allowed from the computer Manifold runs on. "
+                     "Open Manifold there to add it; removing one works from here.")
+        try:
+            folder = await harness.allow_local_folder(req.path, principal=current_principal())
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+        return {"folder": folder, **await harness.local_folders_view(), "can_add": True}
+
+    @app.delete("/harness/local-folders/{folder_id}")
+    async def remove_harness_local_folder(folder_id: str, request: Request):
+        """Stop letting sessions work in an added folder. A session already
+        in it stops before its next tool call. Works from any machine:
+        taking access away needs no more than the admin role."""
+        try:
+            harness.remove_local_folder(folder_id, principal=current_principal())
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+        return {"removed": folder_id, **await harness.local_folders_view(),
+                "can_add": from_this_machine(request.scope)}
 
     @app.get("/harness/mcp-servers")
     async def harness_mcp_servers(refresh: bool = False):

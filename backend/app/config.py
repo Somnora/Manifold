@@ -479,6 +479,10 @@ class HarnessSettings:
     spill_tail_lines: int = 40
     # One run stops (paused, step_limit_reached) after this many model calls.
     max_steps_per_run: int = 100
+    # It also stops (paused, repeated_failure) when the model has sent the
+    # same failing tool call this many times with nothing changed in
+    # between (harness/loop_guard.py). 0 = never.
+    max_repeated_failures: int = 6
     shell_timeout_seconds: float = 120.0
     max_shell_timeout_seconds: float = 1800.0
     # An approval nobody answers is denied after this long.
@@ -681,6 +685,8 @@ def harness_settings_from_dict(section) -> HarnessSettings:
                            cast=int, minimum=0),
         max_steps_per_run=n(section, "max_steps_per_run",
                             d.max_steps_per_run, cast=int, minimum=1),
+        max_repeated_failures=n(section, "max_repeated_failures",
+                                d.max_repeated_failures, cast=int, minimum=0),
         shell_timeout_seconds=shell,
         max_shell_timeout_seconds=max_shell,
         approval_timeout_seconds=n(section, "approval_timeout_seconds",

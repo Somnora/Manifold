@@ -159,6 +159,15 @@ jobs:
           kill "$backend" 2>/dev/null || true
           wait "$backend" 2>/dev/null || true
 
+      # The check above runs in mock mode, where local sessions are refused:
+      # it shows that pages render, never that an agent can work. This one
+      # starts its own real-mode backend (no cloud keys, its own home folder)
+      # and a scripted model, and drives a session from allowing the folder
+      # to being stopped for repeating itself.
+      - name: Run a real Workbench session
+        working-directory: dashboard
+        run: node e2e/workbench-session.mjs
+
       # The job pipeline needs a backend with tasks in it, so it runs
       # against mock mode on the port the export expects (3000). Seeded
       # demo history gives the graph something to lay out.

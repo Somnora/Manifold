@@ -10,6 +10,7 @@ import {
   setDemoCursorEnabled,
 } from "@/components/DemoCursor";
 import { DefaultProviderPanel } from "@/components/DefaultProviderPanel";
+import { LocalFoldersCard } from "@/components/LocalFolders";
 import { PolicyCard } from "@/components/PolicyCard";
 import { PolicySettings } from "@/components/PolicySettings";
 import { PrincipalsPanel } from "@/components/PrincipalsPanel";
@@ -186,6 +187,7 @@ export default function SettingsPage() {
         )}
         {show("agents") && <ConnectAgentPanel envPath={status?.env_path} />}
         {show("models") && <GatewayAliasesCard />}
+        {show("agents") && <LocalFoldersCard />}
         {show("agents") && <ExternalMcpServersCard />}
         {show("guardrails") && <PolicyCard />}
         {show("cloud") && (

@@ -6229,8 +6229,8 @@ class NullWorkspace(WorkspaceAdapter):
 
 # -- root validation (DESIGN 5.3 as superseded by 20.4) -----------------------------------
 
-LOCAL_ROOTS_OFF_MESSAGE = ("Local workspaces are off: list folders under "
-                           "harness.local_roots in config.yaml")
+LOCAL_ROOTS_OFF_MESSAGE = ("Local workspaces are off: allow a folder in Settings, or "
+                           "list folders under harness.local_roots in config.yaml")
 
 
 def _identity(path: Path) -> tuple[int, int] | None:
@@ -6292,62 +6292,44 @@ def _on_disk_spelling(path: Path) -> Path:
     return Path(spelled)
 
 
-def validate_local_root(path: str | None, *, local_roots: Iterable[str],
-                        data_dirs: Iterable[str | os.PathLike],
-                        backend_dir: str | os.PathLike,
-                        home: str | os.PathLike,
-                        is_windows: bool = False, mock_mode: bool = False,
-                        has_api_token: bool = True,
-                        secret_files: Iterable[str | os.PathLike] = ()) -> Path:
-    """The resolved local root a session may use, or RootRefused.
-
-    Refused (DESIGN 20.4, owner decisions 2 and 3):
-    - everything on Windows, in mock mode, or with no API token (an open
-      backend has no auth, so any web page could reach it through DNS
-      rebinding and drive host execution);
-    - everything when harness.local_roots is empty;
-    - a root that is not a directory under one of local_roots;
-    - `/`, the home folder itself, and any folder that CONTAINS home;
-    - a root that is equal to, contains, or is inside a data dir (the
-      backend's secrets and database) or the backend package dir (a model
-      editing the backend under --reload would run as the backend);
-    - a root that holds the file one of `secret_files` really is (the
-      .env, the research-key vault, the database): each may be a symlink
-      to a file outside the data dir, which the backend keeps and writes
-      through (review round 24, contested[0]);
-    - a root that is itself, or lies inside, a git directory by the shared
-      rule (a bare repository, a mirror, `<repo>/.git/...`).
-    """
+def local_workspaces_off(*, is_windows: bool = False, mock_mode: bool = False,
+                         has_api_token: bool = True) -> str | None:
+    """Why this backend opens no local workspace, whatever folders are
+    allowed, or None when it can."""
     if is_windows:
-        raise RootRefused(409, "Local workspaces are not supported on Windows.")
+        return "Local workspaces are not supported on Windows."
     if mock_mode:
-        raise RootRefused(409, "Local workspaces are off in mock mode: mock mode "
-                               "runs with no API token, so nothing would guard "
-                               "host execution.")
+        return ("Local workspaces are off in mock mode: mock mode "
+                "runs with no API token, so nothing would guard "
+                "host execution.")
     if not has_api_token:
-        raise RootRefused(409, "Local workspaces need an API token "
-                               "(MANIFOLD_API_TOKEN): without one the backend "
-                               "has no auth, and any web page could reach it and "
-                               "drive commands on this machine.")
-    allowed = [Path(r).expanduser().resolve() for r in local_roots if str(r).strip()]
-    if not allowed:
-        raise RootRefused(409, LOCAL_ROOTS_OFF_MESSAGE)
-    if path is None or not str(path).strip():
-        raise RootRefused(422, "workspace_root is required for a local workspace")
+        return ("Local workspaces need an API token "
+                "(MANIFOLD_API_TOKEN): without one the backend "
+                "has no auth, and any web page could reach it and "
+                "drive commands on this machine.")
+    return None
+
+
+def resolve_local_folder(path: str) -> Path:
+    """The real folder a path names, spelled as the disk spells it, or
+    RootRefused when there is none."""
     try:
         root = Path(path).expanduser().resolve(strict=True)
     except (FileNotFoundError, NotADirectoryError):
         raise RootRefused(409, f"{display_name(str(path))} does not exist")
-    except (OSError, RuntimeError) as exc:
+    # ValueError: a null byte in the path.
+    except (OSError, RuntimeError, ValueError) as exc:
         raise RootRefused(409, f"{display_name(str(path))} cannot be resolved: {exc}")
     if not root.is_dir():
         raise RootRefused(409, f"{display_name(str(path))} is not a directory")
-    root = _on_disk_spelling(root)
-    # Every comparison below is by text AND by device/inode (_inside), so a
-    # letter-case variant of a protected folder is still that folder.
-    if not any(_inside(root, a) for a in allowed):
-        raise RootRefused(409, f"{display_name(str(root))} is not under harness.local_roots "
-                               f"({', '.join(str(a) for a in allowed)})")
+    return _on_disk_spelling(root)
+
+
+def refuse_protected_folder(root: Path, *, data_dirs: Iterable[str | os.PathLike],
+                            backend_dir: str | os.PathLike, home: str | os.PathLike,
+                            secret_files: Iterable[str | os.PathLike] = ()) -> None:
+    """RootRefused for a resolved folder no session may ever open, whoever
+    allowed it: the last four refusals listed in validate_local_root."""
     home_resolved = Path(home).expanduser().resolve()
     if root == Path(root.anchor) or _identity(root) == _identity(Path(root.anchor)):
         raise RootRefused(409, "The filesystem root can never be a workspace.")
@@ -6381,6 +6363,53 @@ def validate_local_root(path: str | None, *, local_roots: Iterable[str],
     root_git = _LOCAL_GIT_RULES["git_dir_at_or_above"](str(root))
     if root_git is not None:
         raise RootRefused(409, git_dir_root_message(str(root), root_git))
+
+
+def validate_local_root(path: str | None, *, local_roots: Iterable[str],
+                        data_dirs: Iterable[str | os.PathLike],
+                        backend_dir: str | os.PathLike,
+                        home: str | os.PathLike,
+                        is_windows: bool = False, mock_mode: bool = False,
+                        has_api_token: bool = True,
+                        secret_files: Iterable[str | os.PathLike] = ()) -> Path:
+    """The resolved local root a session may use, or RootRefused.
+
+    Refused (DESIGN 20.4, owner decisions 2 and 3):
+    - everything on Windows, in mock mode, or with no API token (an open
+      backend has no auth, so any web page could reach it through DNS
+      rebinding and drive host execution);
+    - everything when `local_roots` (every allowed folder, from config.yaml
+      and from the app: local_folders.LocalFolders.roots) is empty;
+    - a root that is not a directory under one of local_roots;
+    - `/`, the home folder itself, and any folder that CONTAINS home;
+    - a root that is equal to, contains, or is inside a data dir (the
+      backend's secrets and database) or the backend package dir (a model
+      editing the backend under --reload would run as the backend);
+    - a root that holds the file one of `secret_files` really is (the
+      .env, the research-key vault, the database): each may be a symlink
+      to a file outside the data dir, which the backend keeps and writes
+      through (review round 24, contested[0]);
+    - a root that is itself, or lies inside, a git directory by the shared
+      rule (a bare repository, a mirror, `<repo>/.git/...`).
+    """
+    off = local_workspaces_off(is_windows=is_windows, mock_mode=mock_mode,
+                               has_api_token=has_api_token)
+    if off is not None:
+        raise RootRefused(409, off)
+    allowed = [Path(r).expanduser().resolve() for r in local_roots if str(r).strip()]
+    if not allowed:
+        raise RootRefused(409, LOCAL_ROOTS_OFF_MESSAGE)
+    if path is None or not str(path).strip():
+        raise RootRefused(422, "workspace_root is required for a local workspace")
+    root = resolve_local_folder(path)
+    # Every comparison below is by text AND by device/inode (_inside), so a
+    # letter-case variant of a protected folder is still that folder.
+    if not any(_inside(root, a) for a in allowed):
+        raise RootRefused(409, f"{display_name(str(root))} is not under harness.local_roots "
+                               f"or a folder allowed in Settings "
+                               f"({', '.join(str(a) for a in allowed)})")
+    refuse_protected_folder(root, data_dirs=data_dirs, backend_dir=backend_dir,
+                            home=home, secret_files=secret_files)
     return root
 
 

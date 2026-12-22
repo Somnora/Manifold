@@ -81,12 +81,19 @@ PHASE_126_ROUTES = {
     ("DELETE", "/harness/sessions/{session_id}/command-allows/{allow_id}"): "operator",
 }
 
+PHASE_127_ROUTES = {
+    ("GET", "/harness/local-folders"): "admin",
+    ("POST", "/harness/local-folders"): "admin",
+    ("DELETE", "/harness/local-folders/{folder_id}"): "admin",
+}
+
 ALL_HARNESS_ROUTES = {
     **PHASE_119_ROUTES,
     **PHASE_120_ROUTES,
     **PHASE_121_ROUTES,
     **PHASE_123_ROUTES,
     **PHASE_126_ROUTES,
+    **PHASE_127_ROUTES,
 }
 
 HARNESS_MCP_TOOLS = {
@@ -152,6 +159,7 @@ def concrete(path: str) -> str:
             .replace("{subagent_id}", "hs_000000000000")
             .replace("{eval_id}", "ev_000000000000")
             .replace("{allow_id}", "allow_000000000000")
+            .replace("{folder_id}", "folder_000000000000")
     )
 
 
