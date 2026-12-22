@@ -527,3 +527,46 @@ def test_only_a_small_posted_ping_is_recognised():
                                   "params": {"pad": "x" * 300}})) is None              # too long
     assert _ping_request_id(httpx.Request("POST", URL, content=b"[" * 200)) is None
     assert _ping_request_id(httpx.Request("GET", URL)) is None
+
+
+# =============================================================================
+# mcp 1.30: the SDK follows redirects itself, within one server only
+# =============================================================================
+
+
+@pytest.mark.parametrize("location, followed", [
+    ("/mcp/", True),                                 # the same server, another path
+    ("https://docs.example.com/mcp/", True),
+    ("https://elsewhere.example.net/mcp/", False),
+    ("https://docs.example.com:8443/mcp/", False),   # another port is another server
+    ("http://docs.example.com/mcp/", False),         # the token would travel unencrypted
+])
+async def test_a_redirect_never_takes_the_token_to_another_server(location, followed):
+    """The SDK does not read the client's follow_redirects any more, so this
+    checks where the requests, and the token on them, really went."""
+    server, tokens = HttpServer(), {}
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        tokens[str(request.url)] = request.headers.get("authorization")
+        if str(request.url) == "https://docs.example.com/mcp":
+            return httpx.Response(307, headers={"location": location})
+        return await server.handle(request)
+
+    text = json.dumps({"mcpServers": {"docs": {"url": "https://docs.example.com/mcp",
+                                               "headers": {"Authorization": "Bearer ${DOCS}"}}}})
+    manager = McpClientManager(
+        lambda: load_mcp_config(text, {"DOCS": "docs-value-123"}),
+        connector=functools.partial(default_connector, http_transport=httpx.MockTransport(handle)))
+    try:
+        result = await manager.call("docs", "echo", {})
+    finally:
+        await manager.close()
+
+    asked = {"https://docs.example.com/mcp": "Bearer docs-value-123"}
+    if followed:
+        asked["https://docs.example.com/mcp/"] = "Bearer docs-value-123"
+        assert result.ok and server.ran == ["echo"]
+    else:
+        assert not result.ok and result.error_kind == "not_connected"
+        assert f"Redirect to {location} not followed" in result.text
+    assert tokens == asked

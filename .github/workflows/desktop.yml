@@ -1,10 +1,12 @@
 # Desktop builds: .dmg (macOS arm64 AND Intel x64) and .msi (Windows x64)
 # on demand or tag.
 #
-# Unsigned by design for now - signing needs org secrets:
+# The macOS app is signed ad hoc (tauri.conf.json, signingIdentity "-"):
+# that says the bundle is intact, not who made it. The msi is unsigned.
+# Signing with a name needs org secrets:
 #   macOS: Developer ID cert + notarization (APPLE_CERT*, APPLE_ID...)
 #   Windows: Authenticode cert
-# Wire those into the tauri-action step when the accounts exist
+# Wire those into the build step when the accounts exist
 # (docs/desktop-build.md).
 name: desktop
 on:
@@ -77,6 +79,34 @@ jobs:
           hdiutil detach "$mount" || true
           exit "$rc"
 
+      # What a person does with the dmg: copy the app out and open it.
+      # macOS calls a downloaded app "damaged", with no way to open it, when
+      # its signature does not add up. The v0.3.1 Apple Silicon dmg was like
+      # that, and nothing here noticed: macOS checks only what a browser
+      # downloaded, never what was built on the spot. So check the
+      # signature, then that the signed app starts and brings up its backend.
+      - name: Verify the signature and open the app (macOS)
+        if: matrix.bundles == 'dmg'
+        shell: bash
+        run: |
+          dmg=$(find desktop/src-tauri/target/release/bundle/dmg -name '*.dmg' | head -1)
+          mount=$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/\/Volumes\//{print $NF; exit}')
+          test -n "$mount" || { echo "failed to mount $dmg" >&2; exit 1; }
+          app="$RUNNER_TEMP/Manifold.app"
+          ditto "$mount/Manifold.app" "$app"
+          hdiutil detach "$mount" || true
+          codesign --verify --deep --strict --verbose=2 "$app"
+          open "$app"
+          for _ in $(seq 60); do
+            curl -sf http://127.0.0.1:8000/health && break
+            sleep 1
+          done
+          echo
+          version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+          curl -sf http://127.0.0.1:8000/health | grep -F "\"version\":\"$version\""
+          pgrep -x manifold-desktop    # the window's own program is still up
+          pkill -x manifold-desktop
+
       - uses: actions/upload-artifact@v4
         with:
           name: manifold-${{ matrix.os }}
@@ -121,4 +151,8 @@ jobs:
             "${installers[@]}" \
             --repo "${{ github.repository }}" \
             --title "Manifold ${{ github.ref_name }}" \
-            --notes "macOS: _aarch64.dmg is Apple Silicon (M1 and later), _x64.dmg is Intel. Unsigned builds: macOS shows an \"unidentified developer\" warning (right-click the app -> Open); Windows shows a SmartScreen warning (More info -> Run anyway). See docs/desktop-build.md."
+            --notes "**macOS:** \`_aarch64.dmg\` is for Apple Silicon (M1 and later), \`_x64.dmg\` for Intel. Apple has not checked this app, so macOS blocks it the first time. Open it once, then go to System Settings > Privacy & Security, scroll down and click Open Anyway. On macOS 14 or earlier, right-click the app and choose Open instead.
+
+          **Windows:** SmartScreen warns the first time. Click More info, then Run anyway.
+
+          More in docs/desktop-build.md."

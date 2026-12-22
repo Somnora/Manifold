@@ -220,13 +220,11 @@ timed out. Any FAIL exits nonzero, so the command works in a script.
 `--doctor` on its own runs this check last, after the wiring checks;
 `--doctor --no-handshake` skips it when you want the fast answer.
 
-**If the first run is slow and the next one is fast, that is the
-unsigned binary, not Manifold.** The app ships as a single unsigned
-one-file build of tens of megabytes: every spawn unpacks itself into a
-temporary directory, and macOS assesses that fresh copy before letting
-it run. The assessment is per extraction, so a second run right after is
-normally quick, and keeping the Manifold app open keeps the system warm
-(the app and the bridge are the same binary).
+**If the first run is slow and the next one is fast, that is macOS, not
+Manifold.** macOS checks a program's files the first time it loads them, so
+the first run after an install or an update takes longer. A second run right
+after is normally quick, and keeping the Manifold app open keeps the system
+warm (the app and the bridge are the same binary).
 
 If it stays slow, or the self-test FAILs outright, re-register the
 server and restart the client.

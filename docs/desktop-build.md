@@ -73,7 +73,8 @@ manifold-backend` is a complete standalone product - run it (optionally
 Silicon, macos-15-intel for Intel) and the .msi (windows-2022/x64) on every `v*` tag or manual dispatch, and uploads them
 as artifacts. On macOS it then spawns the built bundle's own sidecar path
 (the shim) and requires the real MCP JSON-RPC handshake to answer - the
-regression this packaging exists to prevent, proven on every build.
+regression this packaging exists to prevent, proven on every build. It also
+verifies the app's signature, opens the app and waits for its backend.
 
 ## Sharing a build: GitHub Releases, not the git tree
 
@@ -98,20 +99,27 @@ builds, then publishes them together as one release. Share the `/releases/latest
 > prerelease, share the `/releases/tag/<tag>` link instead - otherwise you
 > are handing people a dead URL.
 
-Since the repo is public and the bundles are unsigned (below), anyone
-downloading will see a Gatekeeper/SmartScreen warning - the release notes
-say so.
+Neither Apple nor Microsoft knows who made these bundles (below), so
+anyone downloading one meets a Gatekeeper or SmartScreen warning once. The
+release notes say how to get past it.
 
 ## Signing - the honest part
 
-The bundles are **unsigned** until accounts exist:
+No bundle is signed with a developer's name until accounts exist:
 
-- **macOS:** Gatekeeper blocks unsigned apps ("unidentified developer";
-  right-click -> Open works). Fix = Apple Developer Program ($99/yr) ->
-  Developer ID certificate + notarization. Tauri automates both once
+- **macOS:** the app is signed **ad hoc** (`"signingIdentity": "-"` in
+  `tauri.conf.json`, free, no account). That says the bundle is intact, not
+  who made it, so Gatekeeper still blocks a downloaded copy the first time:
+  open it once, then System Settings > Privacy & Security > **Open Anyway**
+  (macOS 14 and earlier: right-click the app > Open). Do not drop the ad-hoc
+  signature: without it an Apple Silicon build carries a signature that does
+  not match the bundle, and macOS calls a downloaded copy "damaged" with no
+  way to open it. To lose the warning: Apple Developer Program ($99/yr) ->
+  Developer ID certificate + notarization, which Tauri does by itself once
   `APPLE_CERTIFICATE`/`APPLE_ID` secrets are set in the workflow.
-- **Windows:** SmartScreen shows "unrecognized app" (More info -> Run
-  anyway). Fix = an Authenticode certificate wired into the same step.
+- **Windows:** the msi is unsigned, and SmartScreen shows "unrecognized
+  app" (More info -> Run anyway). Fix = an Authenticode certificate wired
+  into the same step.
 - Intel Macs get their own dmg (`Manifold_<ver>_x64.dmg`) from the
   `macos-15-intel` runner. GitHub retires its last x86_64 macOS image around
   Aug 2027; after that an Intel build needs a self-hosted Intel runner or a
