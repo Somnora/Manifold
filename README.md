@@ -167,9 +167,16 @@ shell already wired to it.
 
 ## Desktop app
 
-One .dmg: a Tauri shell around the same backend with the dashboard bundled.
-First run asks for your Lambda API key, validates it, and stores it locally.
-Build instructions: `docs/desktop-build.md`.
+Download it from the
+[latest release](https://github.com/Somnora/Manifold/releases/latest): a
+.dmg for Apple Silicon or Intel Macs, an .msi for Windows. It is a Tauri
+shell around the same backend with the dashboard bundled. First run asks for
+your Lambda API key, validates it, and stores it locally.
+
+Apple and Microsoft have not checked the app, so your computer blocks it the
+first time. On a Mac, open it once, then go to System Settings > Privacy &
+Security and click **Open Anyway**. On Windows, click More info, then Run
+anyway. Build instructions: `docs/desktop-build.md`.
 
 ## Layout
 

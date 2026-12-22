@@ -16753,3 +16753,53 @@ covered the newest turns. Following now ends only when the person scrolls up.
 
 **Shown where it matters.** The Workbench and `manifold-agent` now say why a
 session stopped and what to do. Both used to show the word "paused".
+
+## 2026-12-22 - v0.3.2: a Mac download that opens, and updated packages
+
+### The app is signed ad hoc
+
+**What.** `"signingIdentity": "-"` in `tauri.conf.json`. The v0.3.1 Apple
+Silicon app carried only the signature the linker puts on its main program,
+which says the bundle has sealed files when it has none. `codesign --verify`
+fails on it ("code has no resources but signature indicates they must be
+present"), and for a file a browser downloaded that is the "damaged, move it
+to the Trash" case, which offers no way to open the app. Nobody here met it
+because macOS checks only downloads: a build made on this machine, and the
+one GitHub mounts right after building it, are never checked (Phase 109 had
+left exactly this open).
+
+**Why ad hoc.** It needs no account and makes the signature true: the bundle
+is intact, by nobody in particular. A person still has to allow the app once
+(System Settings > Privacy & Security > Open Anyway). The release notes said
+right-click > Open, which macOS 15 removed; they, the README and
+`docs/desktop-build.md` now say what works.
+
+**Alternatives.** *Developer ID and notarization* removes the question
+altogether and stays the goal; it needs the owner's Apple account.
+*Telling people to run `xattr`*: asking strangers to switch off a safety
+check in a terminal is worse than the warning.
+
+**The check.** The desktop workflow now verifies the signature of the app
+inside the built dmg, opens it and waits for its backend to answer with the
+right version, on both Mac builds. Not covered: Gatekeeper's own dialog,
+which needs a person.
+
+### Seven packages updated, `mcp` kept below 2
+
+**What.** certifi 2026.11.20, anyio 4.14.2, urllib3 2.8.1, mcp 1.30.0,
+cryptography 50.0.2, pyjwt 2.15.1, pyasn1 0.6.5: the smallest step for each
+that has no open advisory (certifi is a list, so the newest). The one that
+matters most is certifi, the certificate authorities httpx trusts when it
+sends the cloud keys; the app carries its own copy, so only a release
+updates it. From reading how Manifold uses the others, none of their
+advisories looks reachable here.
+
+**Why `mcp<2`.** `harness/mcp_client.py` overrides private parts of the 1.x
+SDK to keep an untrusted server in bounds, 2.x is a rewrite, and Phase 106
+found that PyInstaller leaves 2.x out of the app without a word.
+
+**What changed with mcp 1.30.** The SDK now follows redirects itself, within
+one scheme, host and port, and no longer reads the client's
+`follow_redirects`. Our test asserted that setting, so it would have gone on
+passing whatever the SDK did. It is replaced by one that records where the
+requests and the token on them really go.
