@@ -83,7 +83,7 @@ from typing import Any, Callable
 from app import volumes
 from app.auth import bind_principal
 from app.brains import which_with_fallback
-from app.config import DATA_ROOT
+from app.config import DATA_ROOT, HARNESS_LOCAL_SANDBOXES, SANDBOX_IMAGE_NAME
 from app.gateway_balance import affinity_key
 from app.gateway_middleware import (
     ChatStreamNormalizer,
@@ -181,6 +181,7 @@ from app.harness.workspace import (
     reap_leftover_group,
     refuse_protected_folder,
     resolve_local_folder,
+    sandbox_problem,
     scrubbed_env,
     scratch_dir_for,
     validate_local_root,
@@ -1361,8 +1362,12 @@ class HarnessRuntime:
                 raise HarnessError(422, str(exc)) from exc
 
         sid = new_session_id()
+        wanted, image = self._sandbox_request(kind, _field(req, "sandbox"),
+                                              _field(req, "sandbox_image"))
         root, instance_id, sandbox, adapter = await self._open_workspace(
-            sid, kind, _field(req, "workspace_root"), _field(req, "instance_id"))
+            sid, kind, _field(req, "workspace_root"), _field(req, "instance_id"),
+            wanted=wanted, image=image)
+        image = image if sandbox == "docker" else None
         git_pin = None
         if kind == "none":
             checkpoints_ok, _reason = False, "this session has no workspace"
@@ -1407,7 +1412,7 @@ class HarnessRuntime:
         tools_json = ce.canonical_json(schemas)
         pinned, skipped = (await self._read_pinned(adapter)) if kind != "none" else ([], [])
         system_prompt = ce.display_text(prompts.build_system_prompt(
-            workspace=self._prompt_workspace(kind, root, sandbox, checkpoints_ok),
+            workspace=self._prompt_workspace(kind, root, sandbox, checkpoints_ok, image),
             tool_mode=info["tool_mode"], tool_names=registry.names(),
             pinned=pinned, project_brief=self._project_brief(kind, mcp_servers),
             fallback_tools=schemas if info["tool_mode"] == "fallback" else None,
@@ -1418,7 +1423,8 @@ class HarnessRuntime:
         row = {
             "id": sid, "title": title[:TITLE_MAX], "created_by": principal,
             "workspace_kind": kind, "workspace_root": root, "instance_id": instance_id,
-            "sandbox": sandbox, "git_pin": git_pin, "model_ref": model_ref,
+            "sandbox": sandbox, "sandbox_image": image, "git_pin": git_pin,
+            "model_ref": model_ref,
             "status": "idle",
             "system_prompt": system_prompt, "tools_json": tools_json,
             "system_prompt_hash": system_prompt_hash(system_prompt, tools_json),
@@ -1492,6 +1498,13 @@ class HarnessRuntime:
         gated = effective_gated(hs.gated_classes, parent_session.get("gated_classes") or [])
         self._check_mcp_servers(mcp_servers, role)
 
+        # A helper's commands run where its parent's do, in the same image:
+        # whoever started the parent chose that (Phase 129).
+        wanted, image = "auto", self.hs.sandbox_image
+        if parent_session["workspace_kind"] == "local":
+            wanted = parent_session["sandbox"]
+            image = parent_session.get("sandbox_image") or image
+
         # Open workspace adapter (worktree roots live inside scratch_root/worktrees
         # locally, or /workspace/ephemeral/manifold-worktrees remotely).
         if workspace_kind == "none":
@@ -1503,19 +1516,11 @@ class HarnessRuntime:
                 raise HarnessError(
                     409, "subagent worktree path is outside the managed worktrees directory"
                 )
-            if hs.local_sandbox == "host":
-                sandbox = "host"
-            else:
-                try:
-                    sandbox = choose_local_sandbox(
-                        hs.local_sandbox, await self._docker_probe()
-                    )
-                except RootRefused as exc:
-                    raise HarnessError(exc.status, exc.message) from exc
+            sandbox = await self._local_sandbox(wanted)
             row_tmp = {
                 "id": session_id, "workspace_kind": "local",
                 "workspace_root": str(resolved), "sandbox": sandbox,
-                "instance_id": None,
+                "sandbox_image": image, "instance_id": None,
             }
             adapter = self._make_adapter(row_tmp)
             if isinstance(adapter, LocalWorkspaceAdapter):
@@ -1526,8 +1531,10 @@ class HarnessRuntime:
             root, inst_id = str(resolved), None
         else:
             root, inst_id, sandbox, adapter = await self._open_workspace(
-                session_id, workspace_kind, workspace_root, instance_id
+                session_id, workspace_kind, workspace_root, instance_id,
+                wanted=wanted, image=image
             )
+        image = image if sandbox == "docker" else None
 
         git_pin = None
         if workspace_kind == "none":
@@ -1561,7 +1568,8 @@ class HarnessRuntime:
             (await self._read_pinned(adapter)) if workspace_kind != "none" else ([], [])
         )
         base_prompt = prompts.build_system_prompt(
-            workspace=self._prompt_workspace(workspace_kind, root, sandbox, checkpoints_ok),
+            workspace=self._prompt_workspace(
+                workspace_kind, root, sandbox, checkpoints_ok, image),
             tool_mode=info["tool_mode"],
             tool_names=registry.names(),
             pinned=pinned,
@@ -1582,6 +1590,7 @@ class HarnessRuntime:
             "workspace_root": root,
             "instance_id": inst_id,
             "sandbox": sandbox,
+            "sandbox_image": image,
             "git_pin": git_pin,
             "model_ref": model,
             "status": "idle",
@@ -1826,10 +1835,62 @@ class HarnessRuntime:
                 raise HarnessError(409, f"MCP server {name}: {exc.reason}") from exc
         return specs
 
-    async def _open_workspace(self, sid: str, kind: str, root_req, instance_id):
+    def _sandbox_request(self, kind: str, wanted, image) -> tuple[str, str]:
+        """(where the commands of a new session were asked to run, the image
+        to use if that is Docker), from the request's own two fields.
+        Naming an image asks for Docker: it means nothing anywhere else."""
+        wanted = wanted or "auto"
+        if wanted not in HARNESS_LOCAL_SANDBOXES:
+            raise HarnessError(422, f"sandbox must be one of "
+                                    f"{', '.join(HARNESS_LOCAL_SANDBOXES)}")
+        image = str(image or "").strip()
+        if kind != "local" and (wanted != "auto" or image):
+            raise HarnessError(422, "sandbox and sandbox_image are for a local workspace: "
+                                    "they say where on this computer its commands run")
+        if not image:
+            return wanted, self.hs.sandbox_image
+        if wanted == "host":
+            raise HarnessError(422, "sandbox_image needs Docker: leave it out, or set "
+                                    "sandbox to 'docker'")
+        if not SANDBOX_IMAGE_NAME.fullmatch(image):
+            raise HarnessError(422, f"{ce.display_text(image[:100])!r} is not a Docker "
+                                    f"image name, such as python:3.12 or "
+                                    f"ghcr.io/me/tools:1")
+        return "docker", image
+
+    async def _local_sandbox(self, wanted: str = "auto") -> str:
+        """Where a new local session's commands run ("docker" or "host"), or
+        HarnessError with the reason what was asked for cannot be had."""
+        policy = self.hs.local_sandbox
+        asks_docker = wanted != "host" and policy != "host"
+        probe = await self._docker_probe() if asks_docker else None
+        try:
+            return choose_local_sandbox(policy, probe, wanted)
+        except RootRefused as exc:
+            raise HarnessError(exc.status, exc.message) from exc
+
+    async def sandbox_options(self) -> dict:
+        """What a person starting a local session can pick for where its
+        commands run, and why not where they cannot. `default` is what
+        "auto" gives now: null when no local session can start."""
+        policy = self.hs.local_sandbox
+        off = local_workspaces_off(**self._local_workspace_facts())
+        probe = await self._docker_probe() if off is None and policy != "host" else None
+        options = []
+        for wanted in ("docker", "host"):
+            problem = off or sandbox_problem(wanted, policy, probe)
+            options.append({"id": wanted, "available": problem is None, "reason": problem})
+        try:
+            default = choose_local_sandbox(policy, probe) if off is None else None
+        except RootRefused:
+            default = None
+        return {"default": default, "options": options, "image": self.hs.sandbox_image}
+
+    async def _open_workspace(self, sid: str, kind: str, root_req, instance_id, *,
+                              wanted: str = "auto", image: str | None = None):
         """(root, instance_id, sandbox, adapter) for a new session, or
-        HarnessError with the validator's status."""
-        hs = self.hs
+        HarnessError with the validator's status. `wanted` and `image`: where
+        a LOCAL session's commands are to run (_sandbox_request)."""
         if kind == "none":
             if root_req or instance_id:
                 raise HarnessError(422, "a session with no workspace takes no "
@@ -1838,14 +1899,11 @@ class HarnessRuntime:
         if kind == "local":
             try:
                 root = self._validate_local_root(root_req)
-                if hs.local_sandbox == "host":
-                    sandbox = "host"
-                else:
-                    sandbox = choose_local_sandbox(hs.local_sandbox, await self._docker_probe())
             except RootRefused as exc:
                 raise HarnessError(exc.status, exc.message) from exc
+            sandbox = await self._local_sandbox(wanted)
             row = {"id": sid, "workspace_kind": "local", "workspace_root": str(root),
-                   "sandbox": sandbox, "instance_id": None}
+                   "sandbox": sandbox, "sandbox_image": image, "instance_id": None}
             adapter = self._make_adapter(row)
             if isinstance(adapter, LocalWorkspaceAdapter):
                 # Pin the root's identity now, from the validated path and
@@ -1903,7 +1961,7 @@ class HarnessRuntime:
         # pin was stored, or one being created) finds it on first use.
         pin = GitPin(**session["git_pin"]) if session.get("git_pin") else None
         if kind == "local":
-            shell = (DockerExecutor(self.hs.sandbox_image, root, root_pin=root_pin)
+            shell = (DockerExecutor(self._sandbox_image_of(session), root, root_pin=root_pin)
                      if session["sandbox"] == "docker" else None)
             return LocalWorkspaceAdapter(root, executor_for_shell=shell, git_pin=pin,
                                          root_pin=root_pin)
@@ -1975,13 +2033,21 @@ class HarnessRuntime:
             pinned.append((ce.display_text(name), ce.display_text(text)))
         return pinned, skipped
 
-    def _prompt_workspace(self, kind: str, root, sandbox: str, checkpoints_ok: bool) -> dict:
+    def _sandbox_image_of(self, session: dict) -> str | None:
+        """The image a session's commands run in: its own, or config.yaml's
+        for one from before it was recorded. None outside Docker."""
+        if session["sandbox"] != "docker":
+            return None
+        return session.get("sandbox_image") or self.hs.sandbox_image
+
+    def _prompt_workspace(self, kind: str, root, sandbox: str, checkpoints_ok: bool,
+                          image: str | None = None) -> dict:
         workspace: dict = {"kind": kind, "root": root, "sandbox": sandbox}
         if kind == "none":
             return workspace
         workspace["checkpoints"] = checkpoints_ok
         if sandbox == "docker":
-            workspace["sandbox_image"] = self.hs.sandbox_image
+            workspace["sandbox_image"] = image or self.hs.sandbox_image
             state = docker_sandbox_git(root)
             if state:
                 workspace["sandbox_git"] = state
@@ -2990,6 +3056,7 @@ class HarnessRuntime:
         for row in rows:
             light = {k: v for k, v in row.items() if k not in ("system_prompt", "tools_json")}
             light["running"] = row["id"] in self._tasks
+            light["sandbox_image"] = self._sandbox_image_of(row)
             # Servable, like _view: the list is shared by everyone, and one
             # row must never make it answer 500. git_pin is the repository's
             # real path, which on a GPU box can hold bytes that are not
@@ -3008,6 +3075,7 @@ class HarnessRuntime:
     def _view(self, session: dict, *, turns_after: int | None = None) -> dict:
         sid = session["id"]
         out = dict(session)
+        out["sandbox_image"] = self._sandbox_image_of(session)
         tools = json.loads(out.pop("tools_json") or "[]")
         out["tool_names"] = [t.get("function", {}).get("name") for t in tools]
         all_turns = self.db.list_harness_turns(sid)
@@ -3206,13 +3274,7 @@ class HarnessRuntime:
 
         sid = new_session_id()
         hs = self.hs
-        if hs.local_sandbox == "host":
-            sandbox = "host"
-        else:
-            try:
-                sandbox = choose_local_sandbox(hs.local_sandbox, await self._docker_probe())
-            except RootRefused as exc:
-                raise HarnessError(exc.status, exc.message) from exc
+        sandbox = await self._local_sandbox()
 
         row_tmp = {
             "id": sid, "workspace_kind": "local",

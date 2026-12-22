@@ -369,6 +369,9 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/harness/local-folders"): "admin",
     ("POST", "/harness/local-folders"): "admin",
     ("DELETE", "/harness/local-folders/{folder_id}"): "admin",
+    # Phase 129: only an admin starts local sessions, and the answer says
+    # what is installed on the owner's machine.
+    ("GET", "/harness/sandbox"): "admin",
     # Aliases decide where requests go, including whether a paid frontier
     # API may ever answer one (allow_paid): that is governing.
     ("PUT", "/gateway/aliases"): "admin",

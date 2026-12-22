@@ -2002,6 +2002,8 @@ export const api = {
       { method: "DELETE" },
     ),
 
+  harnessSandbox: () => request<HarnessSandboxOptions>("/harness/sandbox"),
+
   harnessMcpServers: (refresh = false) =>
     request<{
       config_path?: string | null;
@@ -2527,8 +2529,25 @@ export type HarnessLocalFolders = {
   can_add: boolean;
 };
 
+// Where the commands of a new local session can run (Phase 129).
+export type HarnessSandboxOptions = {
+  // What a session gets when nothing is picked. null = none can start.
+  default: "docker" | "host" | null;
+  options: {
+    id: "docker" | "host";
+    available: boolean;
+    // Why it cannot be picked now. null = it can.
+    reason: string | null;
+  }[];
+  // The Docker image used when none is named.
+  image: string;
+};
+
 export type HarnessSessionView = HarnessSessionSummary & {
   sandbox: string;
+  // The image a docker session's commands run in, null for any other.
+  // Absent from a backend older than Phase 129.
+  sandbox_image?: string | null;
   tool_mode: string;
   tool_names: string[];
   turns: HarnessTurn[];
@@ -2571,6 +2590,8 @@ export type HarnessSessionCreateBody = {
   workspace_kind?: "local" | "remote_gpu" | "none";
   workspace_root?: string;
   instance_id?: string;
+  sandbox?: "docker" | "host";
+  sandbox_image?: string;
   message?: string;
   gated_classes?: string[];
   token_budget?: number;

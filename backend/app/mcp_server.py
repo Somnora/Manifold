@@ -2027,6 +2027,7 @@ HARNESS_WAIT_CAP_SECONDS = 50.0
 async def harness_start_session(model: str, workspace_kind: str = "none",
                                 workspace_root: str = "", instance_id: str = "",
                                 message: str = "", mcp_servers: list[str] | None = None,
+                                sandbox: str = "auto", sandbox_image: str = "",
                                 note: str = "") -> dict:
     """Start an agent harness session: Manifold's own coding agent, driven
     by `model` (any name the /v1 gateway routes: a served model, an alias,
@@ -2038,9 +2039,21 @@ async def harness_start_session(model: str, workspace_kind: str = "none",
     machine that the user allowed, in Manifold's Settings or under
     harness.local_roots in config.yaml: only they can allow one, there is no
     tool for it; admin role only, and refused in mock mode, without an API
-    token, or on Windows). mcp_servers names external
-    MCP servers from harness_list_mcp_servers to give the agent (admin
-    role, unless every one named has "operators": true in its config).
+    token, or on Windows).
+
+    sandbox and sandbox_image are for "local" only: where its commands run.
+    "docker" is a container that sees only the folder and has no network;
+    builds and tests run there without asking. "host" is the user's
+    computer, where every command that is not plainly read-only asks them
+    first. "auto" is what config.yaml says (Docker when it is usable, if it
+    says nothing). sandbox_image names the Docker image to use, which must
+    already hold the project's tools (node:22 for a Node project); the
+    default image has only Python. What cannot be had is refused (409) with
+    the reason, never swapped for the other one.
+
+    mcp_servers names external MCP servers from harness_list_mcp_servers to
+    give the agent (admin role, unless every one named has "operators": true
+    in its config).
 
     With `message` the first run starts at once (status running), unless
     a rollback of the same workspace is in progress: the session then says
@@ -2058,6 +2071,10 @@ async def harness_start_session(model: str, workspace_kind: str = "none",
         body["message"] = message
     if mcp_servers:
         body["mcp_servers"] = list(mcp_servers)
+    if sandbox and sandbox != "auto":
+        body["sandbox"] = sandbox
+    if sandbox_image:
+        body["sandbox_image"] = sandbox_image
     # The message text is not audited here (it is in the session's own
     # history); its length is. A LOCAL session's audit row carries only its
     # kind: the audit log is viewer-readable, and the folder (and a refusal

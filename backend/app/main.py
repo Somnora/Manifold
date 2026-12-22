@@ -1019,6 +1019,11 @@ class HarnessSessionCreate(RequestModel):
     workspace_kind: Literal["local", "remote_gpu", "none"] = "none"
     workspace_root: str | None = Field(default=None, max_length=4096)
     instance_id: str | None = Field(default=None, max_length=200)
+    # Phase 129, local workspaces only: where commands run. auto = what
+    # config.yaml says. GET /harness/sandbox lists what can be picked here.
+    # sandbox_image is the Docker image to use instead of config.yaml's.
+    sandbox: Literal["auto", "docker", "host"] = "auto"
+    sandbox_image: str | None = Field(default=None, max_length=255)
     # Optional first message: the run starts at once when it is given.
     message: str | None = Field(default=None, max_length=32000)
     max_output_tokens: int | None = Field(default=None, ge=1, le=262144)
@@ -6532,6 +6537,14 @@ def create_app(
             raise _harness_refusal(exc) from exc
         return {"removed": folder_id, **await harness.local_folders_view(),
                 "can_add": from_this_machine(request.scope)}
+
+    @app.get("/harness/sandbox")
+    async def harness_sandbox_options():
+        """Where the commands of a new local session can run: in a Docker
+        container or directly on this machine, and the reason for each one
+        that cannot be picked now. `default` is what a session gets when
+        nothing is picked, `image` the Docker image it would use."""
+        return await harness.sandbox_options()
 
     @app.get("/harness/mcp-servers")
     async def harness_mcp_servers(refresh: bool = False):

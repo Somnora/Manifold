@@ -1758,13 +1758,45 @@ async def docker_usable(*, which: Callable[[str], str | None] | None = None,
     return DockerProbe(True, path, None)
 
 
-def choose_local_sandbox(local_sandbox: str, probe: DockerProbe | None) -> str:
-    """Owner decision 1: Docker when it is usable, else the host (where
-    every command that is not plainly read-only asks first).
+def sandbox_problem(wanted: str, local_sandbox: str,
+                    probe: DockerProbe | None) -> str | None:
+    """Why a new local session may not run its commands in `wanted`
+    ("docker" or "host") here, or None when it may. config.yaml's
+    harness.local_sandbox is the limit, a person's choice moves within it:
+    "docker" there allows no host session, "host" no Docker one."""
+    if wanted == "host":
+        if local_sandbox == "docker":
+            return ("config.yaml allows local sessions only in Docker "
+                    "(harness.local_sandbox: docker)")
+        return None
+    if local_sandbox == "host":
+        return ("config.yaml turns Docker off for local sessions "
+                "(harness.local_sandbox: host)")
+    if probe is None or not probe.usable:
+        return probe.reason if probe is not None else "it was not checked"
+    return None
 
-    "docker" demands a container and refuses without one; "host" forces
-    the host even when Docker is there.
+
+def choose_local_sandbox(local_sandbox: str, probe: DockerProbe | None,
+                         wanted: str = "auto") -> str:
+    """Where a new local session runs its commands: "docker" or "host".
+
+    `wanted` is what the person starting the session picked (Phase 129);
+    it is refused, never swapped for the other one, when it cannot be had.
+    "auto" is owner decision 1: Docker when it is usable, else the host
+    (where every command that is not plainly read-only asks first).
+
+    config.yaml's "docker" demands a container and refuses without one;
+    "host" forces the host even when Docker is there.
     """
+    if wanted != "auto":
+        problem = sandbox_problem(wanted, local_sandbox, probe)
+        if problem is None:
+            return wanted
+        if wanted == "docker" and local_sandbox != "host":
+            problem = (f"Docker is not usable: {problem}. Start Docker, or start the "
+                       f"session with commands running directly on this computer")
+        raise RootRefused(409, f"{problem}.")
     if local_sandbox == "host":
         return "host"
     usable = probe is not None and probe.usable
@@ -1779,10 +1811,15 @@ def choose_local_sandbox(local_sandbox: str, probe: DockerProbe | None) -> str:
 # A shell's own line for a program it could not find, as a whole stderr
 # line. bash: `<name>: command not found`, usually after a prefix that
 # ends in ": " (`bash: line 1: `, `/bin/bash: `, `./t.sh: line 3: `);
-# dash, which is /bin/sh in Debian images: `<prefix>: <line>: <name>: not
-# found`. A name holds no space or colon.
-_NOT_FOUND = re.compile(r"^(?:[^\n]*: )?([^\s:]+): command not found$"
-                        r"|^[^\n]*: \d+: ([^\s:]+): not found$", re.M)
+# dash and busybox, /bin/sh in Debian and Alpine images: `<prefix>: <line>:
+# <name>: not found`, with "line" and "exec" around the number or not; and
+# `env`, for a script whose first line names a program the image lacks
+# (node_modules/.bin/eslint without node). A name holds no space or colon.
+_NOT_FOUND = re.compile(
+    r"^(?:[^\n]*: )?([^\s:]+): command not found$"
+    r"|^[^\n]*: (?:exec: )?(?:line )?\d+: (?:exec: )?([^\s:]+): not found$"
+    r"|^(?:/usr/bin/)?env: ['\u2018]?([^\s:'\u2019]+)['\u2019]?: No such file or directory$",
+    re.M)
 # Docker's own line when the image lacks the very first program it is told
 # to start, which is always `timeout` (DockerExecutor.container_argv).
 _DOCKER_NOT_FOUND = re.compile(r'exec: "([^"\s]+)": executable file not found')
@@ -1806,8 +1843,7 @@ def docker_missing_command_text(image: str, stderr: str) -> str | None:
     what the model can do, and what to ask the user for (Phase 129)."""
     found = _NOT_FOUND.findall(stderr or "")
     if found:
-        bash_name, dash_name = found[-1]
-        name = bash_name or dash_name
+        name = next(part for part in found[-1] if part)
     else:
         by_docker = _DOCKER_NOT_FOUND.search(stderr or "")
         if by_docker is None:

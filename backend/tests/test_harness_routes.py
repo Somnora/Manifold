@@ -85,6 +85,7 @@ PHASE_127_ROUTES = {
     ("GET", "/harness/local-folders"): "admin",
     ("POST", "/harness/local-folders"): "admin",
     ("DELETE", "/harness/local-folders/{folder_id}"): "admin",
+    ("GET", "/harness/sandbox"): "admin",
 }
 
 ALL_HARNESS_ROUTES = {

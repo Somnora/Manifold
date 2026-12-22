@@ -126,6 +126,25 @@ async def test_a_container_docker_lost_sight_of_is_stopped(root):
         await asyncio.wait_for(executor.run("true", cwd=str(root), timeout=600), 5)
 
 
+@pytest.mark.parametrize("line, name", [
+    ("bash: line 3: npm: command not found", "npm"),
+    ("sh: 1: jest: not found", "jest"),                              # dash
+    ("./t.sh: line 2: npm: not found", "npm"),                       # busybox
+    ("manifold-hx: exec: line 0: bash: not found", "bash"),          # busybox, seen live
+    ("manifold-hx: 1: exec: bash: not found", "bash"),               # dash
+    ("/usr/bin/env: \u2018node\u2019: No such file or directory", "node"),
+    ("env: node: No such file or directory", "node"),
+    ("cat: notes.txt: No such file or directory", None),
+    ("app: config: not found", None),                                # the program's own words
+])
+def test_every_shells_way_of_saying_it_names_the_missing_program(line, name):
+    said = ws.docker_missing_command_text("img:1", f"some output\n{line}\n")
+    if name is None:
+        assert said is None
+    else:
+        assert said.startswith(f"Error: '{name}' is not available in sandbox image img:1, and ")
+
+
 @pytest.mark.parametrize("said, gone", [
     ("Error response from daemon: No such container: manifold-hx-1", True),
     ("Error response from daemon: cannot kill container: manifold-hx-1: container "

@@ -18,6 +18,11 @@ import { usePolling } from "@/lib/usePolling";
 import { LocalFolderField } from "@/components/LocalFolders";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
+import {
+  readSandboxFields,
+  SandboxField,
+  type SandboxId,
+} from "@/components/SandboxField";
 import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
 import {
   ApprovalCountdown,
@@ -697,6 +702,7 @@ export default function WorkbenchPage() {
                       <p className="truncate font-mono text-[10px] text-zinc-500">
                         {session.id} · {session.model_ref} · sandbox:{" "}
                         {session.sandbox}
+                        {session.sandbox_image && ` (${session.sandbox_image})`}
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -1455,6 +1461,8 @@ function readLastSessionPref(): {
   model?: string;
   workspaceKind?: "none" | "local" | "remote_gpu";
   workspaceRoot?: string;
+  sandbox?: SandboxId;
+  sandboxImage?: string;
 } {
   if (typeof window === "undefined") return {};
   try {
@@ -1498,8 +1506,9 @@ function NewSessionModal({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
-  async function submit(e: React.FormEvent) {
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    const { sandbox, sandboxImage } = readSandboxFields(e.currentTarget);
     setErr("");
     setBusy(true);
     try {
@@ -1512,6 +1521,8 @@ function NewSessionModal({
             ? workspaceRoot.trim()
             : undefined,
         instance_id: workspaceKind === "remote_gpu" ? instanceId : undefined,
+        sandbox,
+        sandbox_image: sandboxImage,
         message: message.trim() || undefined,
         spend_limit_usd: spendCap ? Number(spendCap) : undefined,
         swarm,
@@ -1526,6 +1537,10 @@ function NewSessionModal({
             model: model.trim(),
             workspaceKind,
             workspaceRoot: workspaceRoot.trim(),
+            // Only a local session has a sandbox to pick: starting another
+            // kind does not forget the last choice.
+            sandbox: sandbox ?? saved.sandbox,
+            sandboxImage: sandbox === "docker" ? sandboxImage : saved.sandboxImage,
           }),
         );
       } catch {
@@ -1670,7 +1685,13 @@ function NewSessionModal({
         </div>
 
         {workspaceKind === "local" && (
-          <LocalFolderField value={workspaceRoot} onChange={setWorkspaceRoot} />
+          <>
+            <LocalFolderField value={workspaceRoot} onChange={setWorkspaceRoot} />
+            <SandboxField
+              lastSandbox={saved.sandbox}
+              lastImage={saved.sandboxImage}
+            />
+          </>
         )}
 
         {workspaceKind === "remote_gpu" && (

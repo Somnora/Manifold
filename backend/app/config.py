@@ -442,6 +442,10 @@ HARNESS_APPROVAL_CLASSES: tuple[str, ...] = (
 # read-only asks first), "docker" refuses local sessions without Docker,
 # "host" never uses Docker.
 HARNESS_LOCAL_SANDBOXES: tuple[str, ...] = ("auto", "docker", "host")
+# A Docker image as a person names it: `node:22`, `ghcr.io/me/tools:1`, an
+# id, a digest. It is an argument on docker's command line, so it may not
+# start with a dash (it would be read as an option) or hold a space.
+SANDBOX_IMAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}")
 
 
 @dataclass(frozen=True)
@@ -633,7 +637,7 @@ def harness_settings_from_dict(section) -> HarnessSettings:
     pinned = d.pinned_files if pinned_raw is None else tuple(pinned_raw)
 
     image = section.get("sandbox_image", d.sandbox_image)
-    if not isinstance(image, str) or not image.strip():
+    if not isinstance(image, str) or not SANDBOX_IMAGE_NAME.fullmatch(image.strip()):
         logger.warning("config harness.sandbox_image: %r is not an image "
                        "name; using %r", image, d.sandbox_image)
         image = d.sandbox_image

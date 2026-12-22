@@ -631,6 +631,10 @@ CREATE TABLE IF NOT EXISTS harness_sessions (
     workspace_root        TEXT,               -- NULL for none
     instance_id           TEXT,               -- remote_gpu only
     sandbox               TEXT NOT NULL,      -- host | docker | remote | none
+    -- The image a docker session's commands run in, fixed when the session
+    -- was created. NULL = not a docker session, or one created before this
+    -- column (it uses config.yaml's harness.sandbox_image).
+    sandbox_image         TEXT,
     -- The repository Manifold's git works on, found once when the session
     -- was created (JSON: git_dir, common_dir, work_tree, reason). A
     -- restarted backend uses it rather than finding the repository again,
@@ -998,6 +1002,8 @@ class Database:
         # Phase 119 review round 4: the session's pinned repository (see
         # the harness_sessions schema). NULL = rediscover, as before.
         self._ensure_column("harness_sessions", "git_pin_json", "TEXT")
+        # Phase 129: the image a docker session was given (see the schema).
+        self._ensure_column("harness_sessions", "sandbox_image", "TEXT")
         # Phase 119 review round 25: who wrote the project brief (see the
         # project_brief schema). NULL on every existing row = not recorded.
         self._ensure_column("project_brief", "updated_by", "TEXT")
@@ -3724,8 +3730,8 @@ class Database:
     # so a read row can be written back.
     HARNESS_SESSION_FIELDS = (
         "id", "title", "created_by", "workspace_kind", "workspace_root",
-        "instance_id", "sandbox", "git_pin", "model_ref", "status", "status_reason",
-        "system_prompt", "tools_json", "system_prompt_hash", "tool_mode",
+        "instance_id", "sandbox", "sandbox_image", "git_pin", "model_ref", "status",
+        "status_reason", "system_prompt", "tools_json", "system_prompt_hash", "tool_mode",
         "tool_mode_reason", "context_window", "context_window_source",
         "max_output_tokens", "temperature", "gated_classes", "mcp_servers",
         "manifold_ops", "parent_session_id", "forked_from_step",
