@@ -16672,3 +16672,84 @@ backend's sentence and says the action is still pending.
 
 **Not done here.** The Autopilot page's older approvals panel has no "Allow
 for session" button; approving a harness card there approves it once.
+
+## 2026-12-21 - Phase 127: folders allowed from the app, and a guard for a stuck model
+
+Three gaps found while using the harness. Opening a local session needed an
+edit to config.yaml and a restart. A model was seen sending one failing call
+twelve times in a row with nothing stepping in. And no test ran a session
+through the Workbench: the one browser check used mock mode, which refuses
+local sessions.
+
+### Allowing a folder from the app (harness/local_folders.py)
+
+**Choice.** A second list of allowed folders, kept in the database, beside
+`harness.local_roots`. A session's folder may be in either. Both go through
+the same refusals (`refuse_protected_folder`), so nothing can be allowed in
+the app that config.yaml could not.
+
+- *Its own row, not a field of the preferences.* `GET /preferences` is
+  readable by viewers and answers the whole object. Folder paths describe
+  the owner's file system, so the list has its own admin-only routes and the
+  audit log names a folder by its id.
+- *Adding needs an admin AND this machine.* In team mode an admin key may be
+  used from anywhere, and allowing a folder opens the owner's disk to
+  agents. Both ends of the connection must be loopback addresses
+  (`auth.from_this_machine`); behind a local proxy uvicorn reports the real
+  caller's address. Removing works from anywhere: taking access away should
+  never be the hard part.
+- *Stored as the real path, and it must stay real.* If the path later
+  becomes a symlink it stops counting, because it then names a folder nobody
+  allowed. A symlink in config.yaml is followed, as before: a person wrote
+  it there.
+- *Read before every tool call*, like `local_roots` already was. Removing a
+  folder pauses a session working there before its next call.
+- *No MCP tool and no CLI prompt.* An agent should not be able to widen what
+  agents may touch through the tools it is given.
+
+**Alternatives.** *Rewriting config.yaml from the app*: it loses the
+person's comments and layout, and a half-written file stops the backend from
+starting. *A native folder dialog*: a browser cannot return a real path, and
+the desktop shell would need a plugin for one field; the form says how to
+copy a path in Finder instead.
+
+**Also fixed.** A null byte in a session's folder path was an unhandled
+error (500). It is a refusal now.
+
+### The stuck-loop guard (harness/loop_guard.py)
+
+**Choice.** Count how often the same call (tool and arguments) failed with
+nothing changed in between. From the third failure the model is told in the
+turn's reminder; at `harness.max_repeated_failures` (6) the run pauses with
+`repeated_failure`.
+
+- *What starts the count over* is any call that may have changed something,
+  a message from a person, or a new run. An edit-and-test loop fails the same
+  test many times and is ordinary work. A read in between does not: nothing
+  changed.
+- *Slow failures (5 seconds or more) are not counted.* `sleep 30 && curl ...`
+  while a server starts looks exactly like a loop and is not one. The price:
+  a model that repeats a command which hangs until its timeout is stopped
+  only by the step limit and the session's budgets, as before.
+- *Copies in one reply are one attempt.* The model had not seen the first
+  answer yet.
+- *Denied and expired approvals count.* A person who said no should not be
+  asked the same thing until the step limit.
+- *A pause, not a failure.* The history is kept and a message continues it.
+
+**Alternatives.** *Refusing the repeated call*: the refusal is one more
+failing answer to the same model. *Judging similar calls by likeness*: it
+would need a threshold nobody can explain; exact repeats are what was seen.
+*Counting every failure*: agents fail often while making progress.
+
+### The browser test (dashboard/e2e/workbench-session.mjs)
+
+**Choice.** It starts its own backend in real mode with its own home folder,
+an environment that carries no cloud keys, and a scripted model on a free
+port, then drives a session as a person would. It found one bug the day it
+was written: the conversation stopped following new turns whenever one
+arrived while the smooth scroll was still moving, and an approval card
+covered the newest turns. Following now ends only when the person scrolls up.
+
+**Shown where it matters.** The Workbench and `manifold-agent` now say why a
+session stopped and what to do. Both used to show the word "paused".

@@ -1987,6 +1987,21 @@ export const api = {
   harnessEventsUrl: (sessionId: string, after = 0) =>
     `${API_BASE}/harness/sessions/${encodeURIComponent(sessionId)}/events?stream=true&after=${after}`,
 
+  harnessLocalFolders: () =>
+    request<HarnessLocalFolders>("/harness/local-folders"),
+
+  allowHarnessLocalFolder: (path: string) =>
+    request<HarnessLocalFolders & { folder: HarnessLocalFolder }>(
+      "/harness/local-folders",
+      { method: "POST", body: JSON.stringify({ path }) },
+    ),
+
+  removeHarnessLocalFolder: (folderId: string) =>
+    request<HarnessLocalFolders & { removed: string }>(
+      `/harness/local-folders/${encodeURIComponent(folderId)}`,
+      { method: "DELETE" },
+    ),
+
   harnessMcpServers: (refresh = false) =>
     request<{
       config_path?: string | null;
@@ -2492,6 +2507,26 @@ export type HarnessCommandAllow = {
   granted_at: string;
 };
 
+// A folder on the backend's machine local sessions may work in (Phase 127).
+export type HarnessLocalFolder = {
+  // null for one listed in config.yaml: it is removed there, not here.
+  id: string | null;
+  path: string;
+  source: "config" | "added";
+  added_by: string | null;
+  added_at: string | null;
+  // Why this entry does not count now. null = nothing is wrong with it.
+  problem: string | null;
+};
+
+export type HarnessLocalFolders = {
+  folders: HarnessLocalFolder[];
+  // Why no local session can start whatever is listed. null = one can.
+  off_reason: string | null;
+  // This browser is on the backend's own machine, which adding needs.
+  can_add: boolean;
+};
+
 export type HarnessSessionView = HarnessSessionSummary & {
   sandbox: string;
   tool_mode: string;
@@ -2502,6 +2537,9 @@ export type HarnessSessionView = HarnessSessionSummary & {
   // Commands that run without asking in this session now. Absent from a
   // backend older than Phase 126.
   command_allows?: HarnessCommandAllow[];
+  // The newest stop that needed explaining. Read it through describeStop
+  // (lib/sessionStatus.ts): a later run does not clear it.
+  last_error?: string | null;
   running: boolean;
   spend_usd?: number | null;
   spend_usd_upper?: number | null;

@@ -126,6 +126,8 @@ from app.harness.checkpoints import (
     rollback_to,
 )
 from app.harness.events import EventHub
+from app.harness.local_folders import LocalFolders
+from app.harness.loop_guard import LoopGuard, Outcome
 from app.harness.mcp_client import (
     McpServerUnavailable,
     McpToolSpec,
@@ -175,7 +177,10 @@ from app.harness.workspace import (
     choose_local_sandbox,
     docker_sandbox_git,
     docker_usable,
+    local_workspaces_off,
     reap_leftover_group,
+    refuse_protected_folder,
+    resolve_local_folder,
     scrubbed_env,
     scratch_dir_for,
     validate_local_root,
@@ -885,6 +890,7 @@ class _Run:
     # the request was too long; a second overflow pauses (DESIGN 11.3).
     overflow_retried: bool = False
     unavailable_noted: bool = False
+    loop_guard: LoopGuard = field(default_factory=LoopGuard)
 
 
 @dataclass(eq=False)
@@ -948,7 +954,8 @@ class HarnessRuntime:
     Public API (each refusal raises HarnessError(status, message)):
     create_session, send_message, interrupt, resume, fork, rollback, get,
     list_sessions (alias list), mcp_servers_view, recover_after_restart,
-    stop, resolve_model_info, is_running; and for the routes' own checks
+    stop, resolve_model_info, is_running, local_folders_view,
+    allow_local_folder, remove_local_folder; and for the routes' own checks
     (DESIGN 20.6): visible_session, approval_visible, approval_needs_admin.
     Control methods take the caller's principal AND role: the visibility
     and control rules of DESIGN 11.2 are enforced here, not only in routes.
@@ -998,6 +1005,10 @@ class HarnessRuntime:
         # passes, and the database, which may be a link too (review round
         # 24, contested[0]).
         self._secret_files = (Path(settings.db_path), *map(Path, secret_files))
+        # Phase 127: config.yaml's folders and the ones allowed from the app.
+        self._folders = LocalFolders(
+            db, configured=lambda: self.hs.local_roots, check=self._check_local_folder,
+            off_reason=lambda: local_workspaces_off(**self._local_workspace_facts()))
         self._approval_now = approval_now
         # Restart recovery asks the runtime to deal with processes a dead
         # backend left running (DESIGN 20.11).
@@ -1640,17 +1651,54 @@ class HarnessRuntime:
                          f"\"operators\": true)")
         return None
 
+    def _local_workspace_facts(self) -> dict:
+        """What local_workspaces_off decides from."""
+        return {"is_windows": os.name == "nt", "mock_mode": self._mock_mode,
+                "has_api_token": bool(getattr(self.settings, "api_token", ""))}
+
+    def _protected_folder_facts(self) -> dict:
+        """What refuse_protected_folder decides from."""
+        return {"data_dirs": (DATA_ROOT, Path(self.settings.db_path).parent),
+                "backend_dir": self._backend_dir, "home": self._home,
+                "secret_files": self._secret_files}
+
     def _validate_local_root(self, root) -> Path:
-        """validate_local_root with the CURRENT settings (RootRefused when
-        refused)."""
-        hs = self.hs
-        return validate_local_root(
-            root, local_roots=hs.local_roots,
-            data_dirs=(DATA_ROOT, Path(self.settings.db_path).parent),
-            backend_dir=self._backend_dir, home=self._home,
-            is_windows=os.name == "nt", mock_mode=self._mock_mode,
-            has_api_token=bool(getattr(self.settings, "api_token", "")),
-            secret_files=self._secret_files)
+        """validate_local_root with the CURRENT settings and allowed folders
+        (RootRefused when refused)."""
+        return validate_local_root(root, local_roots=self._folders.roots(),
+                                   **self._protected_folder_facts(),
+                                   **self._local_workspace_facts())
+
+    def _check_local_folder(self, path: str) -> Path:
+        """The folder an admin asks to allow, as a session would open it: the
+        same refusals, less the one it is about to lift. RootRefused when
+        no session could."""
+        off = local_workspaces_off(**self._local_workspace_facts())
+        if off is not None:
+            raise RootRefused(409, off)
+        root = resolve_local_folder(path)
+        refuse_protected_folder(root, **self._protected_folder_facts())
+        return root
+
+    async def local_folders_view(self) -> dict:
+        """The folders local sessions may work in (admins only)."""
+        return await self._folders.view()
+
+    async def allow_local_folder(self, path: str, *, principal: str | None) -> dict:
+        """Let local sessions work in a folder and everything under it, from
+        now on. For an admin on this machine: the route checks both."""
+        try:
+            return await self._folders.allow(path, principal=principal)
+        except RootRefused as exc:
+            raise HarnessError(exc.status, exc.message) from exc
+
+    def remove_local_folder(self, folder_id: str, *, principal: str | None) -> None:
+        """Stop allowing a folder. A session working in it stops before its
+        next tool call (access_revoked); a command already started is not
+        stopped by this."""
+        if not self._folders.remove(folder_id, principal=principal):
+            raise HarnessError(404, f"no folder with the id {folder_id} was added here. A "
+                                    f"folder listed in config.yaml is removed there.")
 
     def _is_managed_worktree_path(self, path: str | None) -> bool:
         if not path:
@@ -1668,18 +1716,18 @@ class HarnessRuntime:
 
         Owner decision 3 ("empty list = local sessions off") and the 20.4
         refusals hold for the life of a session: an admin who empties or
-        narrows harness.local_roots, or makes local_sandbox "docker", is
-        obeyed by sessions created before the change too (review round 1,
-        conf6)."""
+        narrows harness.local_roots, removes a folder in Settings, or makes
+        local_sandbox "docker", is obeyed by sessions created before the
+        change too (review round 1, conf6)."""
         if session["workspace_kind"] != "local":
             return None
         stored = session.get("workspace_root")
         sub = self.db.get_harness_subagent(session["id"])
         if sub is not None and self._is_managed_worktree_path(stored):
             # Phase 120: a local worktree (or a nested child inheriting it)
-            # lives in scratch_root/worktrees/<id>, outside harness.local_roots,
-            # so validate BOTH path confinement AND that its parent workspace
-            # is still allowed by the current local_roots policy.
+            # lives in scratch_root/worktrees/<id>, outside every allowed
+            # folder, so validate BOTH path confinement AND that its parent
+            # workspace is still in one.
             parent = self.db.get_harness_session(sub["parent_session_id"])
             if parent is None:
                 return "parent session for this worktree no longer exists"
@@ -3743,7 +3791,8 @@ class HarnessRuntime:
             # asked to stop ends as asked (paused or cancelled by the user),
             # not on a limit it happened to reach next.
             self._stop_if_asked(sid)
-            self._consume_inbox(sid)
+            if self._consume_inbox(sid):
+                run.loop_guard.reset()     # the model has something new to go on
             session = self._session_or_404(sid)
             turns = self.db.list_harness_turns(sid)
             active = ce.active_turns(turns)
@@ -3769,6 +3818,8 @@ class HarnessRuntime:
                 return
             if session["steps_this_run"] >= self._max_steps_for(sid):
                 self._pause(run, "step_limit_reached")
+                return
+            if self._stuck_on_one_call(run):
                 return
             window = self._window(session)
             tokens, exact = self._context(session, turns)
@@ -3815,8 +3866,9 @@ class HarnessRuntime:
         self._auto_seal_capsule(run.sid)
         return True
 
-    def _consume_inbox(self, sid: str) -> None:
-        """Take every queued message as ONE user turn (DESIGN 20.10).
+    def _consume_inbox(self, sid: str) -> bool:
+        """Take every queued message as ONE user turn (DESIGN 20.10). True
+        when there was one.
 
         A take made only of Manifold's notes (a rollback note, a finished
         rollback's result) is marked meta.inbox_note: it is not the user's
@@ -3825,7 +3877,7 @@ class HarnessRuntime:
         conf14). A take holding any message of the user's is the user's."""
         rows = self.db.take_harness_inbox(sid)
         if not rows:
-            return
+            return False
         parts = [("[note] " + r["content"]) if r["kind"] == "note" else r["content"]
                  for r in rows]
         ids = [r["id"] for r in rows]
@@ -3836,6 +3888,22 @@ class HarnessRuntime:
                                         meta=meta)
         self.events.publish(sid, "steer_consumed",
                             {"inbox_ids": ids, "step_index": turn["step_index"]})
+        return True
+
+    def _stuck_on_one_call(self, run: _Run) -> bool:
+        """Pause when the model keeps sending one failing call
+        (loop_guard.py): asking it again would most likely buy the same
+        answer. A person can resume (the count starts over), or say what to
+        do instead."""
+        repeat = run.loop_guard.repeat
+        limit = self.hs.max_repeated_failures
+        if repeat is None or not limit or repeat.failures < limit:
+            return False
+        self.db.update_harness_session(run.sid, last_error=ce.storable_text(
+            f"The model sent the same {repeat.tool} call {repeat.failures} times and it "
+            f"failed every time, with nothing changed in between.")[:2000])
+        self._pause(run, "repeated_failure")
+        return True
 
     def _budget_reached(self, run: _Run, session: dict) -> bool:
         """DESIGN 8.4: pause before a model call once a cap is reached."""
@@ -3880,7 +3948,9 @@ class HarnessRuntime:
             context_window=session.get("context_window"), context_exact=exact,
             spend_usd=spend.get("spend_usd") if spend else None,
             spend_usd_upper=spend.get("spend_usd_upper") if spend else None,
-            spend_limit_usd=session.get("spend_limit_usd"))
+            spend_limit_usd=session.get("spend_limit_usd"),
+            repeat=run.loop_guard.repeat,
+            max_repeated_failures=self.hs.max_repeated_failures)
         # Stored once and repeated in every later request (the prefix rule),
         # so it must be storable AND sendable; a lone surrogate here used to
         # stop every request of the session for good (review round 4, conf9).
@@ -4760,6 +4830,7 @@ class HarnessRuntime:
             for item in items[allowed:]:
                 self._persist_items(run, [item])
                 await asyncio.sleep(0)
+            run.loop_guard.reply_done(map(self._outcome, items[:allowed]))
         except asyncio.CancelledError:
             cause = self._cancel_cause(run.sid)
             for item in items:
@@ -4786,6 +4857,16 @@ class HarnessRuntime:
                 else:
                     self._persist_unfinished(run, item, why)
             raise
+
+    @staticmethod
+    def _outcome(item: _CallState) -> Outcome:
+        """What the loop guard needs to know about a finished call."""
+        call = item.call
+        return Outcome(
+            tool=call.name,
+            arguments=call.raw_arguments if call.arguments is None else call.arguments,
+            ok=item.output.ok, read_only=item.prepared.parallel_safe,
+            seconds=(item.latency_ms or 0) / 1000)
 
     @staticmethod
     def _parsed_arguments(text: str):

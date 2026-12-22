@@ -15,6 +15,7 @@ import {
 } from "@/lib/api";
 import { authHeaders } from "@/lib/token";
 import { usePolling } from "@/lib/usePolling";
+import { LocalFolderField } from "@/components/LocalFolders";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
@@ -29,6 +30,7 @@ import {
   harnessModelChoices,
   SESSION_ALLOW_HINT,
 } from "@/lib/approvalCard";
+import { describeStop } from "@/lib/sessionStatus";
 
 type WorkbenchTab = "cockpit" | "evals";
 
@@ -461,6 +463,8 @@ export default function WorkbenchPage() {
         ) / 10
       : null;
 
+  const stop = session ? describeStop(session) : null;
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -701,6 +705,23 @@ export default function WorkbenchPage() {
                       ) : null}
                     </div>
                   </div>
+
+                  {stop && (
+                    <div
+                      data-testid="session-stop"
+                      className={`border-b px-4 py-2 text-xs ${
+                        stop.tone === "red"
+                          ? "border-red-200 bg-red-50 text-red-900"
+                          : "border-amber-200 bg-amber-50 text-amber-900"
+                      }`}
+                    >
+                      <p className="font-medium">{stop.title}</p>
+                      {stop.detail && (
+                        <p className="mt-0.5 break-words">{stop.detail}</p>
+                      )}
+                      <p className="mt-0.5 opacity-80">{stop.next}</p>
+                    </div>
+                  )}
 
                   <div
                     ref={streamContainerRef}
@@ -1626,20 +1647,7 @@ function NewSessionModal({
         </div>
 
         {workspaceKind === "local" && (
-          <label className="block space-y-1">
-            <span className="font-medium text-zinc-700">Local Repo Path</span>
-            <input
-              required
-              placeholder="/path/to/repo"
-              value={workspaceRoot}
-              onChange={(e) => setWorkspaceRoot(e.target.value)}
-              className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
-            />
-            <span className="block text-[11px] text-zinc-500">
-              Must be inside <span className="font-mono">harness.local_roots</span> in{" "}
-              <span className="font-mono">config.yaml</span> (admin only).
-            </span>
-          </label>
+          <LocalFolderField value={workspaceRoot} onChange={setWorkspaceRoot} />
         )}
 
         {workspaceKind === "remote_gpu" && (

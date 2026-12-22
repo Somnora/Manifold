@@ -471,3 +471,72 @@ def test_the_cli_source_names_no_field_the_view_lacks():
     source = (BACKEND_ROOT / "app" / "agent_cli.py").read_text(encoding="utf-8")
     for missing in ("total_input_tokens", "total_output_tokens"):
         assert missing not in source
+
+
+# -- why a run stopped (Phase 127) ----------------------------------------------
+
+
+@pytest.mark.parametrize("view, expected", [
+    ({"status": "completed"}, None),
+    ({"status": "paused", "status_reason": "interrupted_by_user"}, None),
+    ({"status": "paused", "status_reason": "step_limit_reached"},
+     "Paused: it reached the most model calls one run may make. Send a message to go on."),
+    ({"status": "paused", "status_reason": "repeated_failure",
+      "last_error": "The model sent the same run_shell call 6 times and it failed every "
+                    "time, with nothing changed in between."},
+     "Paused: The model sent the same run_shell call 6 times and it failed every time, "
+     "with nothing changed in between. Say what to try instead."),
+    # A stop that explains itself elsewhere never shows an older run's error.
+    ({"status": "paused", "status_reason": "step_limit_reached", "last_error": "old news"},
+     "Paused: it reached the most model calls one run may make. Send a message to go on."),
+    ({"status": "paused", "status_reason": "access_revoked", "last_error": None},
+     "Paused: the backend gave no details. An admin has to restore that access before it "
+     "can go on, or fork the session when the key that created it was revoked."),
+    # A reason a newer backend adds is shown as it is, never hidden.
+    ({"status": "paused", "status_reason": "some_new_reason"}, "Paused: some_new_reason."),
+    ({"status": "paused", "status_reason": None}, "Paused: the backend gave no reason."),
+])
+def test_a_stopped_run_says_why_in_the_terminal(view, expected):
+    assert agent_cli.describe_stop(view) == expected
+    lines: list[str] = []
+    ui = agent_cli.Renderer(output_fn=lines.append, use_color=False)
+    ui.status_footer({"model_ref": "local:ollama/qwen3:8b", **view})
+    assert (len(lines) == 2) is (expected is not None)
+    if expected:
+        assert expected in lines[1]
+
+
+def test_a_stuck_run_is_explained_by_the_real_backends_answer(tmp_path, monkeypatch):
+    isolate_home(monkeypatch, tmp_path)
+    failing = Reply(tool_calls=[call("read_file", {"path": "missing.txt"})])
+    application = build_harness_app(tmp_path, ScriptedModel([failing] * 10), api_token=OWNER)
+
+    async def run() -> tuple[int, str]:
+        cli, http, out = _cli(application=application)
+        try:
+            code = await cli.run_one_shot("go", model="scripted",
+                                          workspace_root=str(tmp_path / "work"))
+        finally:
+            await http.aclose()
+        return code, "".join(out)
+
+    with TestClient(application):
+        code, printed = asyncio.run(run())
+    assert code == 130
+    assert ("Note: Paused: The model sent the same read_file call 6 times and it failed "
+            "every time, with nothing changed in between. Say what to try instead."
+            ) in printed
+
+
+def test_every_reason_a_session_pauses_with_is_worded():
+    """The runtime's own list of pauses, read from its source: a reason
+    added there without words here would reach a person as an identifier."""
+    import re
+    from pathlib import Path
+    source = (Path(agent_cli.__file__).parent / "harness" / "runtime.py").read_text()
+    reasons = set(re.findall(r'_pause\([^)]*?"([a-z_]+)"', source))
+    assert {"repeated_failure", "step_limit_reached", "context_exhausted"} <= reasons
+    dashboard = (Path(agent_cli.__file__).parents[2] / "dashboard/lib/sessionStatus.ts").read_text()
+    for reason in reasons - {"interrupted_by_user"}:
+        assert reason in agent_cli.STOP_TEXT, reason
+        assert f"  {reason}: {{" in dashboard, reason

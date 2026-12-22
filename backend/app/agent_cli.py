@@ -284,6 +284,38 @@ def describe_allows(view: dict) -> list[str]:
     return lines
 
 
+# Why a paused session stopped, and the way on (docs/agent-harness.md,
+# "Statuses"). {error} is the session's last_error.
+STOP_TEXT = {
+    "interrupted_by_restart": "Paused: the backend stopped while this was running. "
+                              "Send a message to go on.",
+    "step_limit_reached": "Paused: it reached the most model calls one run may make. "
+                          "Send a message to go on.",
+    "repeated_failure": "Paused: {error} Say what to try instead.",
+    "token_budget_reached": "Paused: it used up its token budget. Going on needs a higher "
+                            "token_budget, set when resuming over the API.",
+    "spend_limit_reached": "Paused: it reached its spend limit. Going on needs a higher "
+                           "spend_limit_usd, set when resuming over the API.",
+    "context_exhausted": "Paused: the conversation no longer fits the model's context "
+                         "window. Fork it from an earlier step to go on.",
+    "access_revoked": "Paused: {error} An admin has to restore that access before it can "
+                      "go on, or fork the session when the key that created it was revoked.",
+}
+
+
+def describe_stop(view: dict) -> str | None:
+    """Why this session paused, in one line. None when it did not pause, or
+    when the person at the keyboard interrupted it. (A failure is printed
+    from its own `error` event.)"""
+    reason = view.get("status_reason")
+    if view.get("status") != "paused" or reason == "interrupted_by_user":
+        return None
+    if reason not in STOP_TEXT:
+        return f"Paused: {reason or 'the backend gave no reason'}."
+    error = str(view.get("last_error") or "the backend gave no details").strip()
+    return STOP_TEXT[reason].format(error=error if error.endswith(".") else error + ".")
+
+
 def describe_tokens(view: dict) -> str:
     """The session's token count against its budget. tokens_used is the one
     total the backend keeps (prompt plus completion of every model call);
@@ -484,6 +516,9 @@ class Renderer:
         elif view.get("spend_usd") is not None:
             parts.append(f"spend: ${float(view['spend_usd']):.3f}")
         self.line(self._c("2", "─ " + " | ".join(parts) + " ─"))
+        stopped = describe_stop(view)
+        if stopped is not None:
+            self.warn(stopped)
 
 
 # -- HTTP thin client ----------------------------------------------------------

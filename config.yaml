@@ -480,7 +480,9 @@ harness:
   # (mcp_servers.json, named below, is re-read on every use instead).
   #
   # Folders a LOCAL session may work in (and anything under them), as
-  # absolute paths or ~/... . Empty = local sessions are off. Only an admin
+  # absolute paths or ~/... . More can be allowed in the app (Settings, or
+  # the Workbench's New Session form), without a restart; both lists count.
+  # Nothing in either = local sessions are off. Only an admin
   # can open one, and only when the backend has an API token, is not in
   # mock mode and is not on Windows. Never allowed whatever this says: /,
   # your home folder itself or a folder containing it, and a folder that
@@ -517,6 +519,11 @@ harness:
   spill_tail_lines: 40
   # A run pauses after this many model calls (resume to continue).
   max_steps_per_run: 100
+  # A run also pauses when the model has sent the same failing tool call
+  # this many times with nothing changed in between. The model is told from
+  # the third time on. A call that takes 5 seconds or more before it fails
+  # is not counted: it may be waiting for something. 0 = never pause.
+  max_repeated_failures: 6
   # Shell command timeout: the default, and the most a call may ask for.
   shell_timeout_seconds: 120
   max_shell_timeout_seconds: 1800
