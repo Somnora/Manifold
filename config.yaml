@@ -491,15 +491,16 @@ harness:
   # .env, the research keys, the database or the MCP servers file really
   # is (a symlink's target, or an absolute mcp_servers_file inside it).
   local_roots: []
-  # How a local session runs shell commands, decided when the session is
-  # created. auto: in a Docker container that sees only the workspace and
-  # has no network, when Docker is usable; otherwise on this machine, where
-  # every command that is not plainly read-only asks you first. docker:
-  # Docker or no local sessions (a host session made earlier stops with
-  # access_revoked). host: never Docker.
+  # Where a local session runs shell commands. Whoever starts the session
+  # picks; this is the default and the limit. auto: in a Docker container
+  # that sees only the workspace and has no network, when Docker is usable;
+  # otherwise on this machine, where every command that is not plainly
+  # read-only asks you first. Both can be picked. docker: Docker or no local
+  # sessions (a host session made earlier stops with access_revoked). host:
+  # never Docker.
   local_sandbox: auto
-  # The container image for sandboxed commands. It has none of this
-  # machine's tools; build one with your toolchain and name it here.
+  # The container image for a Docker session that names none of its own. It
+  # has none of this machine's tools, and no network to install any.
   sandbox_image: python:3.12-slim
   # Output cap per model reply, and the context window assumed when the
   # model server does not report one.

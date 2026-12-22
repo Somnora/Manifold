@@ -1,6 +1,6 @@
 // End-to-end check of a REAL Workbench session: a person allows a folder,
-// starts an agent on it, approves a command, watches it finish, and is told
-// why it stops when it gets stuck.
+// picks where commands run, starts an agent on it, approves a command, watches
+// it finish, and is told why it stops when it gets stuck.
 //
 // The other Workbench check (harness-workbench.mjs) runs against mock mode,
 // where local sessions are refused, so it can only show that pages render.
@@ -13,7 +13,9 @@
 // Nothing outside a temporary folder is read or written, and nothing can be
 // spent: the backend gets a home folder of its own and an environment
 // holding only what is listed in startBackend(), so it sees no cloud keys.
-// The model is a scripted server on a free loopback port.
+// The model is a scripted server on a free loopback port. Docker is a script
+// that only says whether it is running, so the run is the same with or
+// without a real one (tests/test_harness_docker_real.py runs that).
 //
 // Set SHOTS=<folder> to keep screenshots, CHROME_BIN to choose the browser.
 import { chromium } from "playwright";
@@ -139,6 +141,18 @@ function startModel(port) {
 
 // -- the backend --------------------------------------------------------------------
 
+// A `docker` whose daemon runs once the file `running` exists beside it.
+function fakeDocker(home) {
+  const bin = path.join(home, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "docker"),
+    '#!/bin/sh\n[ "$1" = info ] && [ -e "${0%/*}/running" ]\n',
+    { mode: 0o755 },
+  );
+  return bin;
+}
+
 function startBackend(port, modelPort, home) {
   const data = path.join(home, "manifold-data");
   fs.mkdirSync(data);
@@ -146,8 +160,6 @@ function startBackend(port, modelPort, home) {
     "hub:",
     "  local_endpoints:",
     `    - { name: e2e, base_url: "http://127.0.0.1:${modelPort}/v1" }`,
-    "harness:",
-    "  local_sandbox: host    # the same run whether or not Docker is installed",
     "",
   ].join("\n"));
   const log = fs.openSync(path.join(home, "backend.log"), "w");
@@ -159,7 +171,7 @@ function startBackend(port, modelPort, home) {
       cwd: BACKEND,
       stdio: ["ignore", log, log],
       env: {
-        PATH: process.env.PATH,
+        PATH: `${path.join(home, "bin")}:${process.env.PATH}`,
         TMPDIR: process.env.TMPDIR ?? "/tmp",
         LANG: process.env.LANG ?? "C.UTF-8",
         HOME: home,
@@ -189,6 +201,7 @@ function makeRepo(home) {
 
 const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "manifold-e2e-")));
 const repo = makeRepo(home);
+const dockerBin = fakeDocker(home);
 const [port, modelPort] = [await freePort(), await freePort()];
 const BASE = `http://127.0.0.1:${port}`;
 const model = await startModel(modelPort);
@@ -232,6 +245,24 @@ async function run() {
   await form.getByRole("combobox", { name: /^Workspace/ }).selectOption("local");
   await form.getByLabel("Folder on this machine").fill(repo);
   await form.getByLabel("First Prompt (optional)").fill("Fix the bug in calc.py");
+
+  // Where commands run: Docker is offered once it is there, and picking this
+  // computer instead is what this session gets.
+  const inDocker = form.getByRole("radio", { name: /In a Docker container/ });
+  const onThisComputer = form.getByRole("radio", { name: /Directly on this computer/ });
+  await form.getByText("Not available: docker info exited 1").waitFor();
+  ok(await inDocker.isDisabled() && await onThisComputer.isChecked(),
+     "without Docker, commands run on this computer");
+  await shot("0-no-docker");
+  fs.writeFileSync(path.join(dockerBin, "running"), "");
+  await form.getByRole("button", { name: "Check again" }).click();
+  const image = form.getByLabel(/^Docker image/);
+  await image.waitFor();
+  ok(await inDocker.isChecked() && (await image.getAttribute("placeholder")) === "python:3.12-slim",
+     "with Docker, it is what a session gets, and the image is named");
+  await onThisComputer.check();
+  ok(await image.count() === 0, "an image is asked for only with Docker");
+
   await form.getByText("Agents may not work in this folder yet.").waitFor();
   ok(squash(await form.innerText()).includes("Agents working there can read every file"),
      "the form says what allowing a folder means");
@@ -256,6 +287,7 @@ async function run() {
   ok(!fs.readFileSync(path.join(repo, "calc.py"), "utf8").includes(BUG),
      "the edit was made without asking");
   const [session] = (await call("GET", "/harness/sessions")).body.sessions;
+  ok(session.sandbox === "host", "the session runs where the person picked", session.sandbox);
   const view = async () => (await call("GET", `/harness/sessions/${session.id}`)).body;
   const results = async () => (await view()).turns.filter((t) => t.role === "tool");
   ok((await results()).length === 2, "the command waits for the person");
@@ -331,6 +363,40 @@ async function run() {
   await card.getByRole("button", { name: "Allow folder" }).click();
   await card.getByRole("button", { name: `Stop allowing ${repo}` }).waitFor();
   ok(true, "a folder typed in Settings is allowed");
+
+  // 8. A session in Docker with an image of its own, remembered for the next.
+  await page.goto(`${BASE}/workbench/`, { waitUntil: "domcontentloaded" });
+  const newSession = page.getByTestId("new-workbench-session-btn");
+  await newSession.click();
+  ok(await until("the last choice", () => onThisComputer.isChecked()),
+     "the form remembers this computer was picked");
+  await inDocker.check();
+  await image.fill("node:22 --privileged");
+  await form.getByRole("button", { name: "Create Session" }).click();
+  await form.getByText("is not a Docker image name").waitFor();
+  await image.fill("node:22");
+  // The form at its tallest, in a window shorter than it: all of it can be
+  // scrolled to (a centred dialog used to lose its top).
+  await page.setViewportSize({ width: 1280, height: 640 });
+  const edges = (toEnd) => form.evaluate((el, toEnd) => {
+    el.scrollTop = toEnd ? el.scrollHeight : 0;
+    const box = el.querySelector("form").getBoundingClientRect();
+    return { top: Math.round(box.top), bottom: Math.round(box.bottom), window: window.innerHeight };
+  }, toEnd);
+  const [up, down] = [await edges(false), await edges(true)];
+  await shot("8-docker-short-window");
+  ok(up.bottom > up.window && up.top >= 0 && down.bottom <= down.window,
+     "in a short window the whole form can be scrolled to", JSON.stringify({ up, down }));
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await shot("8-docker");
+  await form.getByRole("button", { name: "Create Session" }).click();
+  await form.waitFor({ state: "detached" });
+  await page.getByText(/sandbox: docker \(node:22\)/).waitFor();
+  ok(true, "the session says which image its commands run in");
+  await newSession.click();
+  await image.waitFor();
+  ok(await inDocker.isChecked() && (await image.inputValue()) === "node:22",
+     "the form remembers the image");
 }
 
 try {

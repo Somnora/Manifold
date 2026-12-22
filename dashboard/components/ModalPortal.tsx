@@ -72,7 +72,10 @@ export function ModalPortal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4"
+      // Centred by the child's own auto margins, not by items-center: that
+      // pushes the top of a dialog taller than the window above the
+      // scrollable area, title, Close button and error message included.
+      className="fixed inset-0 z-50 flex justify-center overflow-y-auto p-4 [&>*]:my-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby={labelledBy}

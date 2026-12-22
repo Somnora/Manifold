@@ -53,6 +53,7 @@ IMAGE = HarnessSettings().sandbox_image
 # Small, and not what anything else here uses, so its download is a real one.
 TINY_IMAGE = "bash:5.2-alpine3.20"
 NO_BASH_IMAGE = "busybox:1.37"
+NODE_IMAGE = "node:22-slim"
 ADMIN = {"principal": "root-admin", "role": "admin"}
 
 
@@ -322,6 +323,38 @@ async def test_an_agent_fixes_a_failing_test_without_asking_anyone(tmp_path, mon
     finally:
         await runtime.stop()
         runtime.db.close()
+
+
+async def test_a_node_project_runs_its_tests_in_the_image_its_owner_picked(
+        tmp_path, monkeypatch):
+    """What the per-session image is for: the default image has no Node, and
+    nothing can be installed in the container."""
+    isolate_home(monkeypatch, tmp_path)
+    repo = make_git_repo(tmp_path / "repo", {
+        "package.json": '{"name": "sum", "version": "1.0.0", "scripts": {"test": "node --test"}}\n',
+        "sum.js": "module.exports = (a, b) => a + b;\n",
+        "sum.test.js": 'const test = require("node:test");\n'
+                       'const assert = require("node:assert");\n'
+                       'test("adds", () => assert.equal(require("./sum")(2, 3), 5));\n'})
+    for image, outcome in ((None, "Error: 'npm' is not available in sandbox image "),
+                           (NODE_IMAGE, "PASSED (exit 0)")):
+        model = ScriptedModel([
+            Reply(tool_calls=[call("verify_workspace", {"command": "npm test"})]),
+            Reply(content="Done.")])
+        runtime = build_runtime(tmp_path, model, local_sandbox="auto")
+        try:
+            view = await runtime.create_session(
+                {"model": "scripted", "workspace_kind": "local", "workspace_root": str(repo),
+                 "sandbox": "docker", "sandbox_image": image}, **ADMIN)
+            assert view["sandbox_image"] == (image or IMAGE)
+            await runtime.send_message(view["id"], "run the tests", **ADMIN)
+            ended = await wait_run_end(runtime, view["id"], timeout=300)
+            result, = [t["content"] for t in runtime.db.list_harness_turns(view["id"])
+                       if t["role"] == "tool"]
+            assert ended["status"] == "completed" and result.startswith(outcome), result
+        finally:
+            await runtime.stop()
+            runtime.db.close()
 
 
 async def test_interrupting_a_session_ends_its_container(tmp_path, monkeypatch):

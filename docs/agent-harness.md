@@ -13,8 +13,9 @@ Studio), or a frontier API. It works in one of three places:
   idle auto-termination does not reap it: the instance's activity reads
   `harness_running`, and the idle window restarts once the session stops.
   The max-lifetime ceiling still applies;
-- **a folder on this machine** (`local`): admin only, and off until you list
-  folders in `config.yaml` (below).
+- **a folder on this machine** (`local`): admin only, and off until you
+  allow a folder (below). Its commands run in a Docker container or directly
+  on this machine, as you pick.
 
 Sessions are stored in Manifold's database. They survive a backend restart,
 stream everything they do, stop at an approval gate before anything risky,
@@ -49,6 +50,8 @@ The other fields, all optional:
 | `workspace_kind` | `none` (default), `remote_gpu` or `local` |
 | `workspace_root` | the folder. Local: a folder you allowed, or one under it ("Local workspaces" below). Remote: under `/workspace/ephemeral` (the default) or `/lambda/nfs/`, and a persistent filesystem there must be mounted |
 | `instance_id` | required for `remote_gpu`; the instance must be connected |
+| `sandbox` | local only: where commands run, `docker`, `host` or `auto` (default: what `harness.local_sandbox` says). What cannot be had is refused (409) with the reason ("How commands run on this machine" below) |
+| `sandbox_image` | local only: the Docker image for them, such as `node:22`. Naming one asks for Docker (default `harness.sandbox_image`, `python:3.12-slim`) |
 | `message` | the first message; the run starts at once when it is given (while a rollback of the same workspace is in progress, when that ends) |
 | `max_output_tokens` | per reply (default `harness.max_output_tokens`, 16384) |
 | `context_window` | the context window to assume. When the model server reports its own, the smaller of the two is used; with neither, `harness.default_context_window` (32768), lowered to what the server read if it is then seen to cut a prompt short |
@@ -425,14 +428,43 @@ Refused whatever either list says:
 
 ### How commands run on this machine
 
-`harness.local_sandbox` decides, when a session is created (the session
-keeps that sandbox for its life):
+Whoever starts a local session picks one of two places, and the session
+keeps it for its life. Its helpers and its forks run in the same place.
+
+| | In a Docker container (`docker`) | Directly on this machine (`host`) |
+|---|---|---|
+| Sees | only the workspace folder | what you see |
+| Network | none | yours |
+| Programs | only those in its image | yours |
+| Builds and tests | run without asking | ask first |
+| Other commands that change something | ask first | ask first |
+
+Pick it in the Workbench's new-session form ("Where commands run"), with
+`manifold-agent --sandbox docker|host` and `--sandbox-image IMAGE`, or with
+`sandbox` and `sandbox_image` in `POST /harness/sessions` and the MCP tool
+`harness_start_session`. What you pick is what you get: if it cannot be had
+the session is refused with the reason, never started in the other place.
+
+**The image** must already hold what the project needs, because nothing can
+be installed without a network: `node:22` for a Node project, or an image
+you built with the project's packages. The default, `python:3.12-slim`, has
+Python and little else (no git, no pytest, no Node). An image this machine
+does not have is downloaded once, before the first command, outside that
+command's time limit. The image needs `bash`, `sh` and `timeout` (every
+Debian or Ubuntu based image has them; Alpine images need `bash` added).
+What the image would normally start is not started.
+
+When nothing is picked, or `auto` is, `harness.local_sandbox` in config.yaml
+decides. It is also the limit on what can be picked:
 
 - `auto` (default): in Docker when Docker is usable, otherwise on this
-  machine directly ("host").
+  machine. Both can be picked.
 - `docker`: Docker or no local sessions. A host session created earlier
   stops with `access_revoked`.
 - `host`: never Docker.
+
+`GET /harness/sandbox` (admin only) says what can be picked now, why not
+where it cannot, what `auto` would give and the default image.
 
 **Without Docker (today's default on a Mac without Docker installed)**,
 commands run directly on this machine, in the workspace folder, with an
@@ -651,8 +683,8 @@ edits) is refused before anything is built, and the refusal gives the size
 it would have. A host shell card lists at most 200 of the files the session
 changed and counts the rest (`files_changed_by_session_not_listed`).
 
-**With Docker**, a command runs in a fresh container of
-`harness.sandbox_image` that sees only the workspace, with every git
+**With Docker**, a command runs in a fresh container of the session's
+image that sees only the workspace, with every git
 directory in it (the root's `.git`, nested repositories, an in-root gitfile
 target, bare repositories) and every gitfile (`.git` as a file: worktrees,
 submodules) mounted read-only, found again before each command. A `.git`
@@ -670,10 +702,12 @@ across sessions and within one: Manifold hands every mounted path to Docker
 by name, and Docker follows a symlink when it mounts, so no other container
 that could swap a folder may be running while a command's mounts are found
 and made. A command waits, silently, until the other one ends; if a
-container's end could not be confirmed (a failed `docker kill`,
-`docker run` exit 125, a killed CLI), its folder stays busy until the
+container's end could not be confirmed (its CLI died or failed and
+`docker kill` did too), its folder stays busy until the
 container's own time limit must have ended it (the command's timeout plus
-20 seconds). A command, in Docker or on this machine, is also refused when
+20 seconds). When Docker never made the container (it stopped, or the image
+is gone), the result says that nothing was run and gives Docker's reason,
+and the next command can start at once. A command, in Docker or on this machine, is also refused when
 its workspace folder is gone or a folder on its path was replaced by a
 symlink. If one cannot be mounted (a comma in its path, a folder it cannot
 read, more than 300,000 folders or 20 seconds to check), the command is
@@ -702,13 +736,16 @@ takes no more checkpoints (the event feed says `checkpoint_unavailable`),
 so its builds and tests then run without one. Other
 changes still ask while `shell_mutating` is gated (destructive ones while
 `shell_destructive` is). Container code can still create a new `.git` in a
-writable folder, which your own git would then use there. The image has none of this machine's tools:
-build one with your toolchain and name it in `harness.sandbox_image`. A
+writable folder, which your own git would then use there. A
 command the shell reports it could not find (exit 127 with bash's
-"command not found" or dash's "not found" line) gets a result that starts
+"command not found", dash's or busybox's "not found" line, or `env`'s "No
+such file or directory") gets a result that starts
 with "'<program>' is not available in sandbox image" and keeps the
 command's output after it; any other exit 127 is reported as an ordinary
 exit 127. Manifold's own git and file operations still run on this machine.
+Every push runs these promises against a real Docker on Linux
+(`tests/test_harness_docker_real.py`, the `docker` job); Docker Desktop on a
+Mac is not tested.
 
 The model's own git commands in `run_shell` are never treated as
 read-only, because a repository's config can make git run programs: on

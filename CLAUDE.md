@@ -16,6 +16,9 @@ uv run uvicorn app.main:create_default_app --factory --reload            # real 
 # running instances and writes ONE reconnect_on_startup audit row — that is
 # expected in dev, not a bug (see DECISIONS.md). Drop --reload for a quiet log.
 MANIFOLD_MOCK=1 uv run uvicorn app.main:create_default_app --factory     # mock mode, zero spend
+# The harness's Docker sandbox against a real Docker (skipped without the
+# variable; CI's `docker` job runs it on every push):
+MANIFOLD_TEST_DOCKER=1 uv run pytest -q tests/test_harness_docker_real.py
 ```
 
 Backend runs on :8000; dashboard (from `dashboard/`): `npm run dev` on :3000,
