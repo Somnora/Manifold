@@ -4467,7 +4467,7 @@ class HarnessRuntime:
                                                         max_tokens=reply.max_tokens)
             else:
                 marker, message = "fallback_repair", prompts.fallback_repair_message(reason)
-        elif stray is not None and not self._already_made(run, stray):
+        elif stray is not None and not self._reports_edits(run, stray):
             marker = "text_call"
             reason = stray.problem or "a tool call written as text"
             if cut_off and stray.problem not in (TEXT_AFTER, TEXT_BETWEEN):
@@ -4500,17 +4500,28 @@ class HarnessRuntime:
                                  meta={"synthetic": marker, "reason": ce.storable_text(reason)})
         return "continue"
 
-    def _already_made(self, run: _Run, stray: StrayCalls) -> bool:
-        """Whether every call written in the reply was made earlier in this
-        session. Then the reply is telling what was done, not asking for it."""
+    def _reports_edits(self, run: _Run, stray: StrayCalls) -> bool:
+        """Whether the reply only tells of edits this session has made: it
+        has words of its own, and every call in it is an edit that worked.
+        Nobody needs the same edit twice, and writing a file's old content
+        again could undo a later fix. A read or a command does not count:
+        running the tests again after a fix is normal."""
+        if not stray.before.strip() and stray.problem not in (TEXT_AFTER, TEXT_BETWEEN):
+            return False                     # the reply is nothing but the call
+        if len(stray.calls) != len(stray.tools):
+            return False                     # one of them could not be read
+        turns = self.db.list_harness_turns(run.sid)
+        worked = {turn["tool_call_id"] for turn in turns
+                  if turn["role"] == "tool" and turn["meta"].get("ok")}
         made = []
-        for turn in self.db.list_harness_turns(run.sid):
+        for turn in turns:
             for call in turn.get("tool_calls") or []:
-                try:
-                    made.append((call["name"], json.loads(call["arguments"])))
-                except ValueError:
-                    pass                     # not JSON: the call was never made
-        return len(stray.calls) == len(stray.tools) and all(c in made for c in stray.calls)
+                if call["name"] in ce.FILE_WRITE_TOOLS and call["id"] in worked:
+                    try:
+                        made.append((call["name"], json.loads(call["arguments"])))
+                    except ValueError:
+                        pass                 # the model's own text, repaired before it ran
+        return all(call in made for call in stray.calls)
 
     def _take_text_calls(self, run: _Run, reply: _Reply) -> tuple[StrayCalls | None, int]:
         """The calls this reply holds as plain text (stray_calls.py): (what
@@ -4528,6 +4539,8 @@ class HarnessRuntime:
             return stray, 0
         if not run.repairs_in_row and not any(
                 turn["meta"].get(TEXT_CALLS_KEY) for turn in self.db.list_harness_turns(run.sid)):
+            return stray, 0
+        if self._reports_edits(run, stray):
             return stray, 0
         reply.content = stray.before
         reply.calls = [

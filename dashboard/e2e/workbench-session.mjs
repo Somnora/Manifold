@@ -80,6 +80,9 @@ const SCRIPTS = {
     { path: "calc.py", old_text: "TEXT THAT IS NOT THERE", new_text: "x" },
   ]),
   "Leave it": ["Leaving calc.py as it is."],
+  // The first reply only writes its call as text. Nothing has run by the next
+  // request, so the model sends the same text again.
+  "Look again": ['read_file {"path": "calc.py"}', "calc.py holds one function, add()."],
 };
 const requests = [];
 
@@ -336,12 +339,26 @@ async function run() {
   ok((await view()).status === "completed", "a message continues a stopped run");
   await until("the newest turn after sending a message", atTheEnd, 5000);
 
-  // 6. Settings lists the folder; removing it closes the session's folder.
+  // 6. A call written as text: the model is told that nothing ran, the call
+  // it sends again runs, and the page says whose words that note is.
+  await composer.fill("Look again at calc.py");
+  await composer.press("Enter");
+  await page.getByText("calc.py holds one function, add().").first().waitFor();
+  const note = stream.locator("div", { hasText: /^note from Manifold to the model/ }).last();
+  await note.waitFor();
+  ok(squash(await stream.innerText()).includes(
+       "Nothing in your last reply was run. It holds a call to read_file written as text"),
+     "the page shows what the model was told");
+  ok((await results()).at(-1).content.includes("def add(a, b)"),
+     "the call it sent again ran");
+  await shot("6-call-as-text");
+
+  // 7. Settings lists the folder; removing it closes the session's folder.
   await page.goto(`${BASE}/settings/`, { waitUntil: "domcontentloaded" });
   const card = page.locator("#local-folders");
   await card.getByText(repo, { exact: true }).waitFor();
   await card.scrollIntoViewIfNeeded();
-  await shot("6-settings");
+  await shot("7-settings");
   await card.getByRole("button", { name: `Stop allowing ${repo}` }).click();
   await card.getByText("No folder is allowed yet").waitFor();
   ok(true, "Settings lists the folder and removes it");
@@ -351,9 +368,9 @@ async function run() {
   await composer.press("Enter");
   await page.getByText(/cannot continue: Local workspaces are off/).first().waitFor();
   ok(true, "a session in a removed folder is refused, with the reason");
-  await shot("7-removed");
+  await shot("7-removed-folder");
 
-  // 7. And back, typed in Settings this time.
+  // 8. And back, typed in Settings this time.
   await page.goto(`${BASE}/settings/`, { waitUntil: "domcontentloaded" });
   await card.getByLabel("Folder to allow").fill(home);
   await card.getByRole("button", { name: "Allow folder" }).click();
@@ -364,7 +381,7 @@ async function run() {
   await card.getByRole("button", { name: `Stop allowing ${repo}` }).waitFor();
   ok(true, "a folder typed in Settings is allowed");
 
-  // 8. A session in Docker with an image of its own, remembered for the next.
+  // 9. A session in Docker with an image of its own, remembered for the next.
   await page.goto(`${BASE}/workbench/`, { waitUntil: "domcontentloaded" });
   const newSession = page.getByTestId("new-workbench-session-btn");
   await newSession.click();
@@ -384,11 +401,11 @@ async function run() {
     return { top: Math.round(box.top), bottom: Math.round(box.bottom), window: window.innerHeight };
   }, toEnd);
   const [up, down] = [await edges(false), await edges(true)];
-  await shot("8-docker-short-window");
+  await shot("9-docker-short-window");
   ok(up.bottom > up.window && up.top >= 0 && down.bottom <= down.window,
      "in a short window the whole form can be scrolled to", JSON.stringify({ up, down }));
   await page.setViewportSize({ width: 1500, height: 950 });
-  await shot("8-docker");
+  await shot("9-docker");
   await form.getByRole("button", { name: "Create Session" }).click();
   await form.waitFor({ state: "detached" });
   await page.getByText(/sandbox: docker \(node:22\)/).waitFor();

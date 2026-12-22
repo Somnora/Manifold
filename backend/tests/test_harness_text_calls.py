@@ -285,6 +285,39 @@ async def test_a_report_of_calls_already_made_is_an_answer(tmp_path, repo, runti
     assert repair_turns(runtime, sid) == [] and len(model.payloads) == 2
 
 
+@pytest.mark.parametrize("first,text", [
+    # Nothing but the call: it is no report, whatever was called before.
+    (("read_file", {"path": "a.txt"}), 'read_file {"path": "a.txt"}'),
+    (("write_file", {"path": "made.txt", "content": "b"}), WRITE_JSON),
+    # A read or a command is worth repeating, and an edit that failed worked for nobody.
+    (("read_file", {"path": "a.txt"}), 'Once more:\nread_file {"path": "a.txt"}'),
+    (("edit_file", {"path": "a.txt", "old_text": "not there", "new_text": "x"}),
+     'Fixed:\nedit_file {"path": "a.txt", "old_text": "not there", "new_text": "x"}'),
+])
+async def test_a_call_made_before_can_be_meant_again(tmp_path, repo, runtimes, first, text):  # noqa: F811
+    """The browser test caught the first version of the rule above ending
+    such a run "completed"."""
+    runtime, sid, _, row = await run(tmp_path, repo, runtimes, [
+        Reply(tool_calls=[call(*first)]), Reply(content=text), Reply(content=text),
+        Reply(content="Done.")])
+    assert row["status"] == "completed"
+    (note,) = repair_turns(runtime, sid)
+    assert note["meta"]["synthetic"] == "text_call"
+    assert len(tool_turns(runtime, sid)) == 2
+
+
+async def test_an_edit_told_of_at_the_end_is_not_made_again(tmp_path, repo, runtimes):  # noqa: F811
+    """In a session whose calls arrive as text, a closing summary that shows
+    the first version of a file must not bring that version back."""
+    fix = "edit_file " + json.dumps({"path": "hello.py", "old_text": "Hello", "new_text": "Hi"})
+    runtime, sid, _, row = await run(tmp_path, repo, runtimes, [
+        Reply(content=HELLO), Reply(content=HELLO), Reply(content=fix),
+        Reply(content="I created the file:\n\n" + HELLO)])
+    assert row["status"] == "completed", (row["status_reason"], row["last_error"])
+    assert (repo / "hello.py").read_text() == GREET.replace("Hello", "Hi")
+    assert len(tool_turns(runtime, sid)) == 2 and len(repair_turns(runtime, sid)) == 1
+
+
 async def test_a_tool_that_does_not_exist_is_answered(tmp_path, repo, runtimes):  # noqa: F811
     text = '{"name": "create_file", "arguments": {"path": "a.py"}}'
     runtime, sid, _, _ = await run(tmp_path, repo, runtimes, [

@@ -134,7 +134,7 @@ def test_running_task_pins_only_its_own_instance(tmp_path):
         tmp_path,
         guardrails=Guardrails(max_concurrent_instances=2,
                               max_hourly_spend_usd=4.00),
-        idle=IdleSettings(timeout_seconds=0.2, poll_seconds=0.03))
+        idle=IdleSettings(timeout_seconds=2.0, poll_seconds=0.03))
     app, mock = _app(settings, sidecar=MockSidecarClient(unpersisted=[]))
     with TestClient(app) as client:
         a = launch_connected_on(client)
@@ -146,13 +146,11 @@ def test_running_task_pins_only_its_own_instance(tmp_path):
             "target_instance_id": a,
         }).json()["task"]
         # Keep A in use from the moment it exists, not merely once its task
-        # is running. With a 0.2s idle window, a loaded runner can reap A
-        # during the QUEUED gap before dispatch - the task then never runs
-        # and the test fails as "stuck at queued", pointing nowhere near the
-        # behaviour under test. Seen on CI, never locally (8/8 green there),
-        # which is exactly the kind of timing gap a busy shared runner finds
-        # and a fast laptop hides.
-        deadline = time.monotonic() + 8
+        # is running. A loaded runner can take longer than a short idle
+        # window between two touches, and then A really is idle: with 0.2s it
+        # was reaped during the QUEUED gap on CI, and later, in use, on a
+        # busy laptop (load average 17). Hence 2 seconds.
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             client.post(f"/instances/{a}/run", json={"command": "true"})
             if client.get(f"/tasks/{serve['id']}").json()["status"] == "running":
@@ -161,10 +159,8 @@ def test_running_task_pins_only_its_own_instance(tmp_path):
         assert client.get(f"/tasks/{serve['id']}").json()["status"] == "running", \
             "the server task never dispatched"
 
-        # Idle box B gets reaped; box A, in use, survives. The timeout here
-        # is 0.2s, so A must be touched faster than that - a real 30-minute
-        # window needs no such urgency.
-        deadline = time.monotonic() + 8
+        # Idle box B gets reaped; box A, in use, survives.
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             client.post(f"/instances/{a}/run", json={"command": "true"})
             if not mock.instances[b].is_running:

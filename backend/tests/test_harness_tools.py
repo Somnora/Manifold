@@ -540,6 +540,29 @@ async def test_glob_files_skips_ignored_files(host):
     assert none.text == "No files match '*.rs' under src."
 
 
+async def test_a_missing_file_says_where_files_of_that_name_are(host):
+    """A real model had the name right and tried one guessed folder after
+    another (Phase 130)."""
+    for tool, more in (("read_file", {}), ("edit_file", {"old_text": "a", "new_text": "b"})):
+        _, out = await run_tool(host.ctx, tool, {"path": "path/to/app.py", **more})
+        assert out.ok is False
+        assert out.text == ("Error: path/to/app.py does not exist. Files with that name: "
+                            "src/app.py"), tool
+    for n in range(4):
+        (host.root / f"d{n}").mkdir()
+        (host.root / f"d{n}" / "same.txt").write_text("x\n")
+    _, out = await run_tool(host.ctx, "read_file", {"path": "same.txt"})
+    assert out.text == ("Error: same.txt does not exist. Files with that name: "
+                        "d0/same.txt, d1/same.txt, d2/same.txt and others")
+    # No file of that name, and a name that is a pattern, add nothing.
+    for path in ("nope.txt", "lib/*.py", "lib/[a]pp.py"):
+        _, out = await run_tool(host.ctx, "read_file", {"path": path})
+        assert out.text == f"Error: {path} does not exist"
+    _, out = await run_tool(host.ctx, "edit_file",
+                            {"path": "nope.txt", "old_text": "a", "new_text": "b"})
+    assert out.text == "Error: nope.txt does not exist; use write_file to create a file"
+
+
 async def test_glob_files_says_when_it_stopped(host):
     for n in range(502):
         (host.root / f"f{n:03d}.txt").write_text("")
@@ -563,6 +586,18 @@ async def test_grep_search_formats_matches_and_truncation(host):
     assert wide.text.endswith("[... line truncated]") and len(wide.text) < 330
     _, nothing = await run_tool(host.ctx, "grep_search", {"pattern": "zzqq"})
     assert nothing.text == "No matches for 'zzqq'."
+
+
+async def test_grep_search_of_one_file_never_calls_a_binary_one_searched(host):
+    (host.root / "blob.bin").write_bytes(b"\x00\x01needle\n")
+    _, out = await run_tool(host.ctx, "grep_search", {"pattern": "needle", "path": "blob.bin"})
+    assert out.ok is False
+    assert out.text == "Error: blob.bin looks binary (9 bytes); not searched"
+    # A text file without a match, and a folder that holds a binary file.
+    (host.root / "notes.txt").write_text("hay\n")
+    for path in ("notes.txt", "."):
+        _, out = await run_tool(host.ctx, "grep_search", {"pattern": "needle", "path": path})
+        assert (out.ok, out.text) == (True, "No matches for 'needle'.")
 
 
 # -- approval classes in prepare() -------------------------------------------------------

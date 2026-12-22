@@ -1018,6 +1018,49 @@ async def test_grep_glob_is_relative_to_path_like_glob_files(tmp_path, kind):
 
 
 @pytest.mark.parametrize("kind", SEARCH_KINDS)
+async def test_grep_takes_one_file(tmp_path, kind):
+    """Models name the file they want searched. "calc.py is not a directory"
+    stopped a real one (Phase 130)."""
+    root = _tracked_but_ignored_repo(tmp_path / "repo")
+    odd = "it's 100% \\0 $HOME.txt"
+    (root / odd).write_text("NEEDLE_ODD\n")
+    os.symlink("lib/a.py", root / "src" / "link.py")
+    adapter = _search_adapter(kind, root, tmp_path)
+    for path, found in (
+            ("dist/bundle.js", ("dist/bundle.js", 1, "NEEDLE_TRACKED")),
+            ("deps.lock", ("deps.lock", 1, "NEEDLE_LOCK")),
+            # Asked for by name: "No matches" because git ignores it would
+            # be a false answer.
+            ("dist/untracked.js", ("dist/untracked.js", 1, "NEEDLE_UNTRACKED_IGNORED")),
+            (odd, (odd, 1, "NEEDLE_ODD")),
+            (str(root / "src/lib/a.py"), ("src/lib/a.py", 1, "NEEDLE_SLASH")),
+            ("src/link.py", ("src/lib/a.py", 1, "NEEDLE_SLASH"))):
+        matches, truncated, _ = await adapter.grep("NEEDLE", path)
+        assert (matches, truncated) == ([found], False), (kind, path)
+    # Only that file, and a glob is matched from the folder it is in.
+    assert (await adapter.grep("NEEDLE_LOCK", "dist/bundle.js"))[0] == []
+    assert len((await adapter.grep("NEEDLE", "src/lib/a.py", "*.py"))[0]) == 1
+    assert (await adapter.grep("NEEDLE", "src/lib/a.py", "*.js"))[0] == []
+
+
+@pytest.mark.parametrize("kind", SEARCH_KINDS)
+async def test_grep_of_one_file_keeps_the_jail(tmp_path, kind):
+    root = _tracked_but_ignored_repo(tmp_path / "repo")
+    (tmp_path / "outside.txt").write_text("NEEDLE_OUTSIDE\n")
+    os.symlink(tmp_path / "outside.txt", root / "out.txt")
+    adapter = _search_adapter(kind, root, tmp_path)
+    for path, words in (("../outside.txt", "resolves outside the workspace"),
+                        ("out.txt", "resolves outside the workspace"),
+                        (".git/config", "is inside a git directory"),
+                        ("src/gone.py", r"^src/gone\.py does not exist$")):
+        with pytest.raises(ws.PathEscape, match=words):
+            await adapter.grep("NEEDLE", path)
+    # glob_files still lists folders only.
+    with pytest.raises(ws.PathEscape, match=r"^deps\.lock is not a directory$"):
+        await adapter.list_files("*", path="deps.lock")
+
+
+@pytest.mark.parametrize("kind", SEARCH_KINDS)
 async def test_grep_never_follows_a_link_the_listing_names(tmp_path, kind):
     """A tracked file whose folder was replaced by a symlink out of the
     root, and a tracked symlink: given by name, a searcher would follow

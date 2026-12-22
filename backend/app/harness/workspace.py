@@ -5072,6 +5072,26 @@ class WorkspaceAdapter(ABC):
         verdicts, _ = await self.judge_operands(paths, cwd=cwd)
         return [arg for arg, verdict in zip(paths, verdicts) if verdict is not None]
 
+    async def _list_base(self, path: str | None, *, file_ok: bool = False
+                         ) -> tuple[str, str, bool]:
+        """Where glob_files or grep_search starts: (its real path, the same
+        from the root, whether it is one file). Only grep_search takes a
+        file."""
+        facts = await self.resolve_facts(path or ".")
+        self._refuse_git_dir(path or ".", facts)
+        if not facts.is_dir and not (file_ok and facts.is_file):
+            shown = display_name(path or ".")
+            raise PathEscape(f"{shown} is not a directory" if facts.exists
+                             else f"{shown} does not exist")
+        return facts.real, self._rel(facts.real), facts.is_file
+
+    @staticmethod
+    def _glob_folder(rel_base: str, is_file: bool) -> str:
+        """The folder a glob is matched from, "" or ending in "/": the one
+        searched, or the one the searched file is in."""
+        folder = posixpath.dirname(rel_base) if is_file else rel_base
+        return "" if folder in ("", ".") else folder + "/"
+
     def _refuse_git_dir(self, requested: str, facts: PathFacts) -> None:
         """Search and listing never start inside a git directory: its
         config can hold a token. Any letter case, any name, and through a
@@ -5460,14 +5480,10 @@ class LocalWorkspaceAdapter(WorkspaceAdapter):
             pass
 
     # -- discovery
-    async def _list_base(self, path: str | None) -> tuple[str, str]:
+    async def _list_base(self, path, *, file_ok=False):
         # glob_files and grep_search read the root by name (rg takes names).
         self._require_root()
-        facts = await self.resolve_facts(path or ".")
-        self._refuse_git_dir(path or ".", facts)
-        if not facts.is_dir:
-            raise PathEscape(f"{display_name(path or '.')} is not a directory")
-        return facts.real, self._rel(facts.real)
+        return await super()._list_base(path, file_ok=file_ok)
 
     async def _git_listing(self, rel_base: str) -> list[str] | None:
         if not await self.is_git_repo():
@@ -5499,7 +5515,7 @@ class LocalWorkspaceAdapter(WorkspaceAdapter):
         return out
 
     async def list_files(self, pattern, path=None, limit=500):
-        base_real, rel_base = await self._list_base(path)
+        base_real, rel_base, _ = await self._list_base(path)
         files = await self._git_listing(rel_base)
         if files is None:
             files = await asyncio.to_thread(self._walk_listing, base_real)
@@ -5507,7 +5523,7 @@ class LocalWorkspaceAdapter(WorkspaceAdapter):
         # as untracked files: never shown (review round 4, conf15).
         files = await asyncio.to_thread(_LOCAL_GLOB_RULES["outside_git_dirs"],
                                         self.root, files)
-        prefix = "" if rel_base == "." else rel_base + "/"
+        prefix = self._glob_folder(rel_base, False)
         matched = await asyncio.to_thread(filter_by_glob, pattern, files, prefix)
         return matched[:limit], len(matched) > limit
 
@@ -5516,23 +5532,28 @@ class LocalWorkspaceAdapter(WorkspaceAdapter):
         conf15): the same listing, the glob matched relative to `path` as
         glob_files matches it, minus anything that is not a plain regular
         file. The engine is given those files by name, so its own ignore
-        rules (.gitignore, .ignore, .rgignore) never drop one of them."""
-        base_real, rel_base = await self._list_base(path)
-        files = await self._search_files(base_real, rel_base, glob)
+        rules (.gitignore, .ignore, .rgignore) never drop one of them.
+
+        `path` can also name one file: that file is searched, listed or not
+        (someone asked for it by name, so "No matches" because git ignores
+        it would be a false answer)."""
+        base_real, rel_base, is_file = await self._list_base(path, file_ok=True)
+        files = await self._search_files(base_real, rel_base, is_file, glob)
         if self._rg_bin:
             return await self._rg_files(pattern, files, max_results)
         return (*await self._python_grep(pattern, files, max_results), "python")
 
-    async def _search_files(self, base_real: str, rel_base: str,
+    async def _search_files(self, base_real: str, rel_base: str, is_file: bool,
                             glob: str | None) -> list[str]:
-        """glob_files' listing of the folder (filtered by `glob`), keeping
-        only plain regular files reached through real directories: a
-        searcher given a symlink by name would follow it out of the root."""
-        files = await self._git_listing(rel_base)
+        """glob_files' listing of the folder, or the one file (filtered by
+        `glob`), keeping only plain regular files reached through real
+        directories: a searcher given a symlink by name would follow it out
+        of the root."""
+        files = [rel_base] if is_file else await self._git_listing(rel_base)
         if files is None:
             files = await asyncio.to_thread(self._walk_listing, base_real)
         if glob:
-            prefix = "" if rel_base == "." else rel_base + "/"
+            prefix = self._glob_folder(rel_base, is_file)
             files = await asyncio.to_thread(filter_by_glob, glob, files, prefix)
         regular = await asyncio.to_thread(_LOCAL_GLOB_RULES["regular_files"],
                                           self.root, files)
@@ -6134,13 +6155,6 @@ class RemoteGpuWorkspaceAdapter(WorkspaceAdapter):
                          timeout=30.0)
 
     # -- discovery
-    async def _list_base(self, path):
-        facts = await self.resolve_facts(path or ".")
-        self._refuse_git_dir(path or ".", facts)
-        if not facts.is_dir:
-            raise PathEscape(f"{display_name(path or '.')} is not a directory")
-        return facts.real, self._rel(facts.real)
-
     def _listing_script(self, rel_base: str, pin: GitPin) -> str:
         """Shell (run from the root) that prints glob_files' listing of
         `rel_base`: `git\\0` and `git ls-files` records (then one empty
@@ -6173,7 +6187,7 @@ class RemoteGpuWorkspaceAdapter(WorkspaceAdapter):
         """glob_files' listing, filtered on the box (SEARCH_FILTER_PROGRAM,
         mode "list") so nothing inside a git directory, under any name,
         comes back; the glob is then matched here."""
-        base_real, rel_base = await self._list_base(path)
+        _, rel_base, _ = await self._list_base(path)
         pin = await self.git_pin()
         script = (
             f"cd {shlex.quote(self.root)} || exit 3\n"
@@ -6191,7 +6205,7 @@ class RemoteGpuWorkspaceAdapter(WorkspaceAdapter):
             raise WorkspaceError(f"listing files failed on {self.instance_id}: "
                                  f"{result.stderr.strip()[:300]}")
         files = _split_z(result.stdout_bytes)
-        prefix = "" if rel_base == "." else rel_base + "/"
+        prefix = self._glob_folder(rel_base, False)
         matched = await asyncio.to_thread(filter_by_glob, pattern, files, prefix)
         return matched[:limit], len(matched) > limit
 
@@ -6202,16 +6216,19 @@ class RemoteGpuWorkspaceAdapter(WorkspaceAdapter):
         regular-file check, by the same rules as on the host), then rg, or
         `grep -E` on a box without rg, given those files by name through
         xargs. A batch with no match (exit 1) is not a failure."""
-        base_real, rel_base = await self._list_base(path)
+        _, rel_base, is_file = await self._list_base(path, file_ok=True)
         pin = await self.git_pin()
-        prefix = "" if rel_base == "." else rel_base + "/"
+        prefix = self._glob_folder(rel_base, is_file)
+        # One file is a listing of its own, in the words of a plain walk.
+        listing = (f"printf 'find\\0%s\\0' {shlex.quote('./' + rel_base)}\n" if is_file
+                   else self._listing_script(rel_base, pin))
         rg = [*rg_head("rg", None, max_results), *rg_tail(pattern), "--"]
         grep = ["grep", "-HnIE", "--null", "--color=never", "-m", str(max_results + 1),
                 "-e", pattern, "--"]
         each_batch = ('"$@"; c=$?; if [ "$c" -eq 1 ]; then exit 0; fi; exit "$c"')
         script = (
             f"cd {shlex.quote(self.root)} || exit 3\n"
-            f"{{\n{self._listing_script(rel_base, pin)}}} | "
+            f"{{\n{listing}}} | "
             f"{self._filter_program('search', prefix, glob)} | {{\n"
             f"  if command -v rg >/dev/null 2>&1; then printf 'rg\\0'; set -- {shlex.join(rg)}\n"
             f"  else printf 'grep\\0'; set -- {shlex.join(grep)}\n"

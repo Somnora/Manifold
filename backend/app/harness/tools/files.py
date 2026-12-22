@@ -28,6 +28,7 @@ import difflib
 import hashlib
 import heapq
 import os
+import posixpath
 import stat
 import time
 from typing import NamedTuple
@@ -181,8 +182,8 @@ GREP_SEARCH_PARAMS = {
         "pattern": {"type": "string", "minLength": 1,
                     "description": "Regular expression to search for."},
         "path": {"type": "string", "minLength": 1,
-                 "description": "Folder to search in, relative to the workspace "
-                                "root. Default: the root."},
+                 "description": "File or folder to search, relative to the "
+                                "workspace root. Default: the root."},
         "glob": {"type": "string", "minLength": 1, "maxLength": GLOB_MAX_CHARS,
                  "description": "Only search files matching this glob, e.g. '*.py'."},
         "max_results": {"type": "integer", "minimum": 1,
@@ -196,7 +197,7 @@ GREP_SEARCH_DESCRIPTION = (
     f"Search file contents with a regular expression. Returns 'path:line: text' "
     f"for each match. Searches exactly the files glob_files lists (glob is matched "
     f"the way glob_files matches its pattern, relative to path), except binary "
-    f"files and symlinks. "
+    f"files and symlinks. A file given as path is searched even if git ignores it. "
     f"{FILES_COVERED}")
 
 # The note a result carries when a GPU box had no ripgrep and `grep -E`
@@ -532,6 +533,23 @@ async def _read_prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
                     parallel_safe=True)
 
 
+async def _same_name(ctx: ToolContext, path: str) -> str:
+    """For a path that does not exist: where files of that name are, or "".
+    A model often has the name right and the folder wrong, and then tries
+    one guessed folder after another (seen with a real one, Phase 130)."""
+    name = posixpath.basename(path)
+    if not name or set(name) & set("*?[]{}!\\"):
+        return ""                                # a pattern, not a name
+    try:
+        found, more = await ctx.adapter.list_files(name, limit=3)
+    except WorkspaceError:
+        return ""
+    if not found:
+        return ""
+    return (f". Files with that name: {', '.join(display_name(f) for f in found)}"
+            + (" and others" if more else ""))
+
+
 async def _read_source(ctx: ToolContext, path: str) -> tuple[bytes, int, str]:
     """(bytes, total size, the name to show) of what read_file reads."""
     if path.startswith(SCRATCH_PREFIX):
@@ -547,7 +565,7 @@ async def _read_source(ctx: ToolContext, path: str) -> tuple[bytes, int, str]:
     facts = await ctx.adapter.resolve_facts(path)
     _refuse_git_dir(ctx, path, facts)
     if not facts.exists:
-        raise ToolProblem(f"{display_name(path)} does not exist")
+        raise ToolProblem(f"{display_name(path)} does not exist{await _same_name(ctx, path)}")
     if facts.is_dir:
         raise ToolProblem(f"{display_name(path)} is a directory; use glob_files to "
                           f"list it")
@@ -817,8 +835,9 @@ async def _existing_for_edit(ctx: ToolContext, path: str) -> str:
     missing file, a directory, a symlink and anything in .git)."""
     facts = await ctx.adapter.resolve_facts(path, for_write=True)
     if not facts.exists:
-        raise ToolProblem(f"{display_name(path)} does not exist; use write_file to "
-                          f"create a file")
+        elsewhere = await _same_name(ctx, path)
+        raise ToolProblem(f"{display_name(path)} does not exist"
+                          + (elsewhere or "; use write_file to create a file"))
     return facts.real
 
 
@@ -1036,6 +1055,18 @@ def _grep_line(file: str, number: int, text: str) -> str:
     return line
 
 
+async def _refuse_binary_file(ctx: ToolContext, path: str) -> None:
+    """The search engines pass over a binary file without a word. In a folder
+    that is what the description says; for one file asked for by name, "No
+    matches" would claim it was searched."""
+    facts = await ctx.adapter.resolve_facts(path)
+    if not facts.is_file:
+        return
+    data, total = await ctx.adapter.read_bytes(path, max_bytes=READ_CAP_BYTES)
+    if looks_binary(data):
+        raise ToolProblem(f"{display_name(path)} looks binary ({total} bytes); not searched")
+
+
 async def _grep_run(ctx: ToolContext, prepared: Prepared) -> ToolOutput:
     args = prepared.call.arguments
     pattern = args["pattern"]
@@ -1057,6 +1088,8 @@ async def _grep_run(ctx: ToolContext, prepared: Prepared) -> ToolOutput:
     # changes, so "No matches" or a match in an ignored file reads right.
     fallback = f"\n{GREP_FALLBACK_NOTE}" if engine == "grep" else ""
     if not matches:
+        if args.get("path"):
+            await _refuse_binary_file(ctx, args["path"])
         return ToolOutput(text=f"No matches for {pattern!r}.{fallback}", ok=True,
                           data=data, spillable=True)
     text = "\n".join(_grep_line(f, n, t) for f, n, t in matches)

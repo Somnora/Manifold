@@ -184,9 +184,10 @@ same text can also be an example, so Manifold does not run it on sight:
    model is told what is wrong with it, at most twice in a row. Then the
    session pauses with `tool_call_not_run`.
 
-An answer that quotes a call the session already made is left alone. An
-empty reply is treated the same way: the model is asked to go on, at most
-twice in a row, and then the session pauses with `no_answer`.
+An answer that tells of a file edit the session already made is left alone,
+and the edit is not made again. An empty reply is treated like a call in
+text: the model is asked to go on, at most twice in a row, and then the
+session pauses with `no_answer`.
 
 Small models do this most. With Qwen2.5-Coder 1.5B every call arrived as
 text, in native and in fallback mode; the smaller the model, the more it
@@ -669,7 +670,8 @@ The model's `grep_search` searches exactly the files `glob_files` lists
 pattern): in a git repository, tracked files (ignored or not) and untracked
 files git does not ignore, dotfiles included; elsewhere every file except
 under `node_modules`, `.venv` and `__pycache__`. Never anything inside a
-git directory (see below), binary files or symlinks. On a GPU box without
+git directory (see below), binary files or symlinks. `path` can also name one
+file, which is searched even if git ignores it. On a GPU box without
 `rg` it uses `grep -E` on the same files, and the result says so. On this
 machine without `rg` it reads whole files in Python; a line over 16 MB, or
 a file it cannot read, makes the result incomplete, never "No matches". A

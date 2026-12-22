@@ -591,8 +591,8 @@ async def test_rg_failing_with_no_output_is_an_error(host):
 
 
 async def test_remote_grep_cut_by_the_time_limit_is_incomplete(remote, monkeypatch):
-    async def base(path):
-        return str(remote.root), "."
+    async def base(path, *, file_ok=False):
+        return str(remote.root), ".", False
 
     async def timed_out(*args, **kw):
         return ExecResult(exit_code=124, stdout="", stderr="", timed_out=True,

@@ -970,6 +970,14 @@ async def _until(predicate, seconds=20.0):
 _ENDS_BUT_LEAVES_A_JOB = "trap '' TERM; sleep 40 & echo job=$!; exit 7"
 
 
+async def _until_only_the_job_is_left(conn, info) -> None:
+    """Until the command's own process is gone: the wrapper is now stopping
+    the job it left. Not a fixed pause, which a busy computer outlasts."""
+    pidfile = conn.home / info.pidfile.removeprefix("$HOME/")
+    own = int(pidfile.read_text())
+    await _until(lambda: not pid_alive(own))
+
+
 def _job_pid(chunks: list[str]) -> int:
     text = "".join(chunks)
     return int(text.split("job=", 1)[1].split("\n", 1)[0])
@@ -977,8 +985,10 @@ def _job_pid(chunks: list[str]) -> int:
 
 async def test_a_remote_command_that_had_already_ended_keeps_its_exit_code(tmp_path):
     conn = LocalBashConnection(tmp_path / "remote-side")
+    # The wrapper gives the job this long, so the stop below surely comes
+    # while it is still waiting.
     executor = SshExecutor(lambda: conn, instance_id="i-r5", session_id=SID,
-                           kill_grace_seconds=2.0)
+                           kill_grace_seconds=30.0)
     infos: list = []
     chunks: list[str] = []
     task = asyncio.ensure_future(executor.run(
@@ -986,7 +996,8 @@ async def test_a_remote_command_that_had_already_ended_keeps_its_exit_code(tmp_p
         on_start=infos.append, on_output=chunks.append))
     await _until(lambda: "job=" in "".join(chunks) and "\n" in "".join(chunks))
     job = _job_pid(chunks)
-    await asyncio.sleep(0.5)             # the wrapper is stopping the job now
+    await _until_only_the_job_is_left(conn, infos[0])
+    executor._kill_grace = 0.5           # the stop itself need not wait long
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

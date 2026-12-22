@@ -330,8 +330,8 @@ async def test_workspace_refusals_name_the_path_in_display_form(tmp_path, side):
          '"zz\\nsrc/.git" is inside a git directory'),
         (adapter.list_files("*", path=f"zz{NL}src/f.txt"),
          '"zz\\nsrc/f.txt" is not a directory'),
-        (adapter.grep("x", path=f"zz{NL}src/f.txt"),
-         '"zz\\nsrc/f.txt" is not a directory'),
+        (adapter.grep("x", path=f"zz{NL}src/gone.txt"),
+         '"zz\\nsrc/gone.txt" does not exist'),
         (adapter.remove_git_temp(f"/x{NL}y"),
          'refusing to delete "/x\\ny"'),
     ]

@@ -16916,9 +16916,13 @@ the form no longer matters.
 checks and the same approvals as any other. It is stored as a structured
 call, so the model's next request shows it the form that works.
 
-**Left alone:** a call the session already made. The real model quoted its own
-edit in its closing summary, was asked about it, and replaced a good answer
-with nonsense.
+**Left alone:** an answer that tells of a file edit the session already made.
+The real model quoted its own edit in its closing summary, was asked about it,
+and replaced a good answer with nonsense. Making the edit again would be worse:
+writing a file's first version again undoes every later fix. A read or a
+command seen before still counts as a call, because running the tests again
+after a fix is normal. The first version of this rule spared those too, and the
+browser test caught it ending such a run "completed".
 
 ### "completed" needs an answer
 
@@ -16928,8 +16932,20 @@ with nonsense.
 treated as final text").
 
 **Why.** A person, a parent session or a shootout reads "completed" as done.
-An empty reply is common in two cases: a small model that stops right after a
-tool result, and a thinking model whose thoughts used the whole output limit.
+The small model sends an empty reply right after a tool result, and a thinking
+model can send one when its thoughts use the whole output limit.
+
+### Two refusals that stopped a real model
+
+**What.** `grep_search` takes one file as its `path`, and searches it even if
+git ignores it. When a path does not exist, `read_file` and `edit_file` name up
+to three files with the same name.
+
+**Why.** Qwen3 1.7B asked twice to search `calc.py` and was told it "is not a
+directory". Qwen2.5-Coder 1.5B had the file name right and tried the same wrong
+folder four times. Each refusal costs a step, and a small model often does not
+recover. A file asked for by name is searched even when ignored, because "No
+matches" would be a false answer.
 
 ### Doubled braces are syntax
 
