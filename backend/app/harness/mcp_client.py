@@ -112,7 +112,7 @@ PING_TIMEOUT_SECONDS = 5.0
 # What the streamable HTTP transport makes of an HTTP 404. The SDK does not
 # pass a 404 on: it makes this JSON-RPC error itself, for EVERY 404 that
 # answers a request, whether or not the connection has a session id
-# (mcp/client/streamable_http.py, _send_session_terminated_error, mcp 1.28).
+# (mcp/client/streamable_http.py, _send_session_terminated_error, mcp 1.30).
 # Only when the request carried a session id does the MCP spec give the 404
 # a meaning: the server no longer has that session (it restarted, or the
 # session expired) and did not process the request. Without a session id a
@@ -993,7 +993,7 @@ class _McpHttpClient(httpx.AsyncClient):
     things, so that a ping, or a read timeout, never ends the connection
     (review rounds 16 and 19).
 
-    Why it is needed: the SDK (mcp 1.28) posts each request from a task in
+    Why it is needed: the SDK (mcp 1.30) posts each request from a task in
     its transport's task group and calls raise_for_status() there. Any HTTP
     status other than 2xx or 404, or a network error, therefore fails
     the task group, which ends the whole connection and cuts every call
@@ -1053,14 +1053,13 @@ class _SafeClientSession(ClientSession):
     """The ClientSession both transports use: it never checks a tool result
     against the outputSchema the server listed (review round 21).
 
-    The SDK checks every successful result with jsonschema, and jsonschema
-    fetches any $ref it cannot resolve locally with urllib's urlopen:
-    synchronously, on the event loop, with no timeout, for file:// as well
-    as http:// URLs. A server could then make the backend read a local file
-    into the result the model reads, or freeze the whole backend (routes,
-    dispatcher, idle reaper, budget guards) on a FIFO or an address that
-    never answers. Even with fetching turned off, an untrusted schema's
-    regex patterns and $ref cycles would still run on the event loop.
+    The SDK checks every successful result with jsonschema, on the event
+    loop, so an untrusted schema's regex patterns and $ref cycles could
+    freeze the whole backend (routes, dispatcher, idle reaper, budget
+    guards). Before mcp 1.30 it was worse: jsonschema also fetched any $ref
+    it could not resolve locally, for file:// as well as http:// URLs, so a
+    server could make the backend read a local file into the result the
+    model reads.
 
     So the check is skipped, not made safer. The MCP spec makes it a
     SHOULD, and the result is untrusted server output either way: the
@@ -1131,8 +1130,10 @@ async def default_connector(config: McpServerConfig, *,
                 await session.initialize()
                 yield session
     elif config.transport == "http":
-        # No follow_redirects (httpx's default): a redirect would carry the
-        # configured headers, tokens included, to wherever it points.
+        # A redirect must not carry the configured headers, tokens included,
+        # to another server. The SDK sees to it since mcp 1.30: it follows a
+        # redirect only within the same scheme, host and port (or from http
+        # to https on that host), whatever this client's follow_redirects is.
         timeout = _http_timeout(config.call_timeout_seconds or call_timeout)
         async with _McpHttpClient(headers=dict(config.headers), timeout=timeout,
                                   transport=http_transport) as http_client:

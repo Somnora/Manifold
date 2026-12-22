@@ -11,13 +11,15 @@ dependencies = [
     "httpx>=0.27",
     "asyncssh>=2.17",
     # Phase 118: cluster_mesh.py makes WireGuard keys with X25519. Already
-    # installed through asyncssh (49.0.0 locked); named here because the
-    # code imports it directly.
-    "cryptography>=49.0",
+    # installed through asyncssh; named here because the code imports it
+    # directly.
+    "cryptography>=50.0",
     "boto3>=1.35",
     "pyyaml>=6.0",
     "python-dotenv>=1.0",
-    "mcp>=1.25",
+    # Below 2: harness/mcp_client.py overrides private parts of the 1.x SDK
+    # to keep an untrusted server in bounds, and 2.x is a rewrite.
+    "mcp>=1.30,<2",
     "python-multipart>=0.0.32",
 ]
 

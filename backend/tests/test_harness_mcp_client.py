@@ -1008,8 +1008,7 @@ async def test_default_connector_http_puts_headers_and_timeouts_on_the_client(mo
     assert captured["url"] == "https://docs.example.com/mcp"
     assert client.headers["Authorization"] == "Bearer docs-value-123"
     assert client.timeout == httpx.Timeout(30, read=300)
-    # A redirect must not carry the configured headers somewhere else.
-    assert client.follow_redirects is False
+    # Where a redirect may take these headers: test_harness_r16_mcp.py, last test.
     assert client.is_closed
 
 
