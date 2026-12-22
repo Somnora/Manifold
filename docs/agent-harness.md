@@ -1210,10 +1210,11 @@ without its text, which can name the folder.
 
 ## What is not done
 
-- Nothing has run against a real model, real Docker, a real GPU instance
-  or a real MCP server process yet. Everything above is tested against a
-  scripted model, a fake Docker, a local stand-in for SSH and in-memory MCP
-  servers.
+- No real model's tool calls, no real GPU instance's shell and no real MCP
+  server process have been tested yet. Those parts are tested against a
+  scripted model, a local stand-in for SSH and in-memory MCP servers. The
+  Docker sandbox is tested against a real Docker on Linux, but not against
+  Docker Desktop on a Mac.
 - Local workspaces are not supported on Windows.
 - Model API token costs are not counted toward `spend_limit_usd`.
 - Checkpoints hash the whole working tree each time; they have not been

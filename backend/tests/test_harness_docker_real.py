@@ -297,6 +297,10 @@ async def test_an_agent_fixes_a_failing_test_without_asking_anyone(tmp_path, mon
     card, and an edit that can be undone needs none either."""
     isolate_home(monkeypatch, tmp_path)
     repo = make_git_repo(tmp_path / "repo", {"calc.py": CALC, "test_calc.py": CALC_TEST})
+    # Older than this second, as a project's files are. Python reuses its
+    # compiled copy of a file whose size and whole-second time are the same,
+    # and this edit keeps the size.
+    os.utime(repo / "calc.py", (time.time() - 3600,) * 2)
     check = {"command": "python3 -m unittest -v"}
     model = ScriptedModel([
         Reply(tool_calls=[call("verify_workspace", check)]),

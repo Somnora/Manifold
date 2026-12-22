@@ -192,7 +192,7 @@ anyway. Build instructions: `docs/desktop-build.md`.
 ```bash
 cd backend
 uv sync
-uv run pytest          # 1,190+ tests, all against mocks; no live spend
+uv run pytest          # 9,200+ tests, all against mocks; no live spend
 ```
 
 Hard rules: no live spend in tests, all guards live in the backend, clients

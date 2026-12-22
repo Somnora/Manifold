@@ -16803,3 +16803,84 @@ one scheme, host and port, and no longer reads the client's
 `follow_redirects`. Our test asserted that setting, so it would have gone on
 passing whatever the SDK did. It is replaced by one that records where the
 requests and the token on them really go.
+
+## 2026-12-22 - Phase 129: Docker mode, for real
+
+Docker has been the default place for a local session's commands since Phase
+119, wherever Docker is installed. No command had ever run there with a real
+Docker: every test played the `docker` program with a stand-in.
+
+### The sandbox is tested against a real Docker, on every push
+
+**What.** `tests/test_harness_docker_real.py` runs what the guide promises
+(only the workspace visible, no network, no secrets, no privileges, git
+directories read-only, a timeout or an interrupt really ends the container)
+and three whole agent sessions. A `docker` job in `test.yml` runs it on
+GitHub's Linux machines.
+
+**Why a separate job and a variable.** The file is skipped unless
+`MANIFOLD_TEST_DOCKER=1`, because most machines, the owner's included, have
+no Docker. With it set, a Docker that cannot be used fails the tests. A
+quiet skip there would look like a pass and put us back where we started.
+
+**Not covered.** Docker Desktop and OrbStack on a Mac: GitHub's Mac machines
+cannot run them.
+
+### The image is fetched before the command, not by it
+
+**What.** `docker run` gets `--pull never`. A missing image is downloaded
+first, with a time limit of its own (30 minutes) and a line telling the
+person why the first command waits.
+
+**Why.** `docker run` downloads a missing image inside the command's own time
+limit and prints the progress into its output, so a first `pytest` on a slow
+connection "timed out" without having started, and the model read download
+progress as test output.
+
+### "Nothing was run" is its own answer
+
+**What.** `docker run --cidfile` leaves a container id only once a container
+exists. Without one, the result says nothing was run and gives Docker's
+reason, and the folder is free at once. With one, a `docker run` that failed
+or was killed is followed by `docker kill`.
+
+**Why.** Exit code 125 means docker itself failed, but it was reported as the
+command's, and the folder stayed blocked for the command's whole time limit
+in case something was still running there.
+
+### The command runs, never what the image starts
+
+**What.** `--entrypoint timeout`. An image built to start an app (an
+`ENTRYPOINT`) used to start that app, with our command as its arguments.
+
+### Whoever starts the session picks where commands run
+
+**What.** `sandbox` (`docker`, `host`, `auto`) and `sandbox_image` when a
+local session is created: in the Workbench form, `manifold-agent` and the
+MCP tool. Both are stored with the session. Forks and helpers inherit them.
+
+**Why.** With Docker installed, every session got `python:3.12-slim` and no
+network. An agent on a Node project could not run one command, and the only
+way out was editing config.yaml and restarting.
+
+**config.yaml stays the limit.** `local_sandbox: docker` still means no
+command ever runs on the host, whatever a request says; `host` still means
+never Docker.
+
+**Refused, never swapped.** If Docker is picked and is not running, the
+session does not start. Falling back to this computer would run commands
+somewhere the person did not agree to. Helpers follow the same rule: under
+`auto` they used to move to this computer when Docker had stopped after
+their parent started.
+
+**The image is stored.** Before, a session took whatever config.yaml named at
+the time, so after an edit and a restart it ran in another image than the
+one its system prompt describes, and that prompt cannot change.
+
+**Alternatives.** *Guessing the image from the project's files* (a
+package.json means Node): wrong for every project with two languages, and a
+wrong guess is harder to see than an empty field. *A ready-made Manifold
+image* with Python, Node and git: worth doing, but it has to be built,
+published and kept patched, so it is left as a separate decision for the
+owner. *Allowing the network in the container*: that is what keeps a command
+nobody read from sending the folder somewhere.
