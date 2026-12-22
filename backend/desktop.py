@@ -71,7 +71,14 @@ def _watch_parent() -> None:
             record_stop(DATA_ROOT / "manifold.db", "shell gone (app quit)")
         except Exception:   # noqa: BLE001
             pass
-        print("manifold: shell gone (stdin EOF); shutting down", flush=True)
+        # The shell held the other end of our stdout too, so by now this line
+        # usually has nowhere to go and raises BrokenPipeError. Unguarded,
+        # that ended this thread one line before the exit, and the backend
+        # lived on, holding :8000 (found live on 2026-12-22).
+        try:
+            print("manifold: shell gone (stdin EOF); shutting down", flush=True)
+        except Exception:   # noqa: BLE001
+            pass
         os._exit(0)
 
     threading.Thread(target=watch, daemon=True).start()

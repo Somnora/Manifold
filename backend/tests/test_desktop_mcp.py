@@ -6,6 +6,8 @@ are the PROTOCOL channel, so the parent watchdog (reads stdin) and the
 startup banner (writes stdout) must never run there.
 """
 
+import os
+
 import desktop
 from app import mcp_server
 
@@ -50,7 +52,6 @@ def test_mcp_mode_points_bridge_at_the_app_port(monkeypatch):
     monkeypatch.setattr(mcp_server, "main", lambda: None)
 
     desktop.run_mcp()
-    import os
     assert os.environ["MANIFOLD_API_URL"] == f"http://{desktop.HOST}:{desktop.PORT}"
 
     monkeypatch.setenv("MANIFOLD_API_URL", "http://127.0.0.1:9999")
@@ -135,7 +136,6 @@ def test_agent_flag_routes_to_agent_cli_with_forwarded_args(monkeypatch):
     )
 
     desktop.main()
-    import os
     assert seen == [["--no-workspace", "-p", "--mcp", "--json"]]
     assert watchdog == []
     assert os.environ["MANIFOLD_API_URL"] == f"http://{desktop.HOST}:{desktop.PORT}"
@@ -154,3 +154,41 @@ def test_bridge_parent_watch_stays_quiet_while_parent_lives():
     )
     time.sleep(0.1)
     assert calls == []
+
+
+def test_the_backend_exits_when_its_shell_dies(tmp_path):
+    """A real process with real pipes. A shell that dies closes both ends at
+    once: our stdin reports it, and our stdout has nobody left to read it.
+    The goodbye line then fails to print, and that failure used to end the
+    watchdog before it reached the exit: the backend kept running and kept
+    port 8000, so the next launch of the app attached to the old version."""
+    import sqlite3
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    with sqlite3.connect(tmp_path / "manifold.db") as conn:
+        conn.execute("CREATE TABLE audit_log (id INTEGER PRIMARY KEY, at TEXT, "
+                     "actor TEXT, action TEXT, detail TEXT)")
+    conn.close()
+    backend = subprocess.Popen(
+        [sys.executable, "-c",
+         "import time, desktop\n"
+         "desktop._watch_parent()\n"
+         "print('ready', flush=True)\n"
+         "time.sleep(60)\n"],
+        cwd=Path(desktop.__file__).parent, stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env={**os.environ, "MANIFOLD_DATA_DIR": str(tmp_path)})
+    try:
+        assert backend.stdout.readline().strip() == b"ready"
+        backend.stdout.close()
+        backend.stdin.close()
+        assert backend.wait(timeout=30) == 0
+    finally:
+        backend.kill()
+        backend.wait()
+    conn = sqlite3.connect(tmp_path / "manifold.db")
+    rows = conn.execute("SELECT action, detail FROM audit_log").fetchall()
+    conn.close()
+    assert rows == [("backend_stopped", "shell gone (app quit)")]
