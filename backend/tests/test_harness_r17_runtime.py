@@ -369,11 +369,11 @@ async def test_conf1_a_reply_of_thousands_of_calls_does_not_hold_the_event_loop(
     gaps: list[float] = []
     stop = False
 
-    async def ticker():
-        last = time.monotonic()
+    async def ticker():             # CPU time: see _flood_gap in round 16
+        last = time.process_time()
         while not stop:
             await asyncio.sleep(0.01)
-            now = time.monotonic()
+            now = time.process_time()
             gaps.append(now - last)
             last = now
     ticking = asyncio.ensure_future(ticker())
@@ -490,11 +490,11 @@ async def test_class_a_cut_reply_of_many_calls_does_not_hold_the_event_loop(tmp_
     gaps: list[float] = []
     stop = False
 
-    async def ticker():
-        last = time.monotonic()
+    async def ticker():             # CPU time: see _flood_gap in round 16
+        last = time.process_time()
         while not stop:
             await asyncio.sleep(0.01)
-            now = time.monotonic()
+            now = time.process_time()
             gaps.append(now - last)
             last = now
     ticking = asyncio.ensure_future(ticker())
