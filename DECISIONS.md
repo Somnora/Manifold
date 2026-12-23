@@ -17917,3 +17917,25 @@ is no line.
 - Connecting before Lambda says active. Whether its API gives the address of a
   machine that is still booting is not documented, and a host key that
   cloud-init replaces after our first connection would lock Manifold out.
+
+## 2026-12-23 - Phase 148: the log keeps months, and no commands
+
+**Found:** `manifold.log` and its three older files held ten days. Nine of ten
+lines came from two libraries: asyncssh wrote each SSH channel, with the whole
+text of the command that ran in it, and httpx each request, with its whole
+URL. A command (`HF_TOKEN=... python ...`) or a signed URL can hold a secret,
+and secrets are never logged. A search of the real files found none.
+
+**Decided:** both libraries log only warnings. What was useful in their lines,
+when a machine connected and when the connection ended, is said by
+`connections.py`, and why there is no connection once for each reason, not for
+each try. In the real files 0.2 of 16 MB would be left, so the same space holds
+about half a year.
+
+**Decided:** the heartbeat writes `alive` once a minute. The doctor says of a
+backend that is gone when its last line was written. Only the noise had kept
+that line fresh; without it, a backend that had stopped just now would have
+been last heard of hours ago.
+
+**Not done:** existing log files are not deleted or rewritten. They go as new
+ones fill up, which now takes longer.

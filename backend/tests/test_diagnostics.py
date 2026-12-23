@@ -11,14 +11,22 @@ that cannot detect is worse than none.
 import asyncio
 import logging
 import time
+from dataclasses import replace
 
+import asyncssh
+import httpx
 import pytest
 
+from app.connections import ManagedConnection
 from app.diagnostics import (
+    CHATTY_LIBRARIES,
     loop_lag_monitor,
     measure_request,
     setup_file_logging,
 )
+from tests.harness_support import PATIENCE_SECONDS
+from tests.ssh_box import Box
+from tests.test_connection import SSH
 
 
 # -- file logging ---------------------------------------------------------------
@@ -56,6 +64,53 @@ def test_an_unwritable_home_never_stops_the_backend(tmp_path):
         blocked.chmod(0o700)
 
 
+async def test_the_file_has_what_happened_and_no_commands(tmp_path):
+    """Nine of ten lines were about SSH channels and web requests, with the
+    whole text of each command and URL. The file went back ten days."""
+    asyncssh.generate_private_key("ssh-ed25519").write_private_key(str(tmp_path / "id"))
+    async with Box(tmp_path / "box") as box:
+        path = setup_file_logging(tmp_path)
+        conn = ManagedConnection("127.0.0.1", replace(
+            SSH, private_key_path=str(tmp_path / "id"), reconnect_base_seconds=0.02,
+            reconnect_max_seconds=0.02), port=box.port)
+
+        def said() -> list[str]:
+            return [line.partition("127.0.0.1: ")[2] for line in path.read_text().splitlines()
+                    if "manifold.connections: 127.0.0.1: " in line]
+
+        async def until(count: int) -> None:
+            async with asyncio.timeout(PATIENCE_SECONDS):
+                while len(said()) < count:
+                    await asyncio.sleep(0.01)
+        conn.start()
+        await until(1)
+        await conn.run("echo HF_TOKEN=not-for-the-log")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+                lambda request: httpx.Response(200))) as web:
+            await web.get("https://files.example/a?signature=not-for-the-log")
+        logging.getLogger("asyncssh").warning("something is wrong")
+        port = box.port
+        box.server.close()
+        await box.server.wait_closed()
+        box.break_links()
+        await until(3)
+        await asyncio.sleep(0.2)                # it tries again and again
+        box.server = await asyncssh.listen("127.0.0.1", port, server_host_keys=[box.key],
+                                           server_factory=NobodyAsks)
+        await until(4)
+        await conn.close()
+    assert [text.partition(":")[0] for text in said()] == [
+        "connected", "the connection has ended", "no connection, trying again",
+        "connected", "the connection has ended"]
+    text = path.read_text()
+    assert "not-for-the-log" not in text and "something is wrong" in text
+
+
+class NobodyAsks(asyncssh.SSHServer):
+    def begin_auth(self, username):
+        return False
+
+
 @pytest.fixture(autouse=True)
 def _drop_file_handlers():
     """Keep test log handlers out of the other tests (and out of the
@@ -66,6 +121,8 @@ def _drop_file_handlers():
         if getattr(h, "_manifold_file_handler", False):
             root.removeHandler(h)
             h.close()
+    for name in CHATTY_LIBRARIES:
+        logging.getLogger(name).setLevel(logging.NOTSET)
 
 
 # -- slow requests --------------------------------------------------------------
@@ -167,6 +224,23 @@ async def test_a_healthy_loop_stays_quiet(caplog):
                                iterations=1)
 
     assert [r for r in caplog.records if "event_loop_blocked" in r.message] == []
+
+
+async def test_the_log_says_once_a_minute_that_the_app_is_there(tmp_path):
+    """The time of the last line is all that is known about when a backend
+    that is gone was last there."""
+    from app.liveness import last_log_timestamp
+    path = setup_file_logging(tmp_path)
+
+    async def instant(_seconds):
+        return None
+    await loop_lag_monitor(interval_seconds=1.0, clock=lambda: 0.0, sleep=instant,
+                           iterations=59)
+    assert last_log_timestamp(path.parent) is None
+    await loop_lag_monitor(interval_seconds=1.0, clock=lambda: 0.0, sleep=instant,
+                           iterations=180)
+    assert path.read_text().count("manifold.diagnostics: alive\n") == 3
+    assert last_log_timestamp(path.parent) is not None
 
 
 async def test_the_monitor_really_catches_a_real_blocking_call(caplog):

@@ -417,6 +417,7 @@ class ManagedConnection:
         self._connect_callbacks.append(callback)
 
     def _session_started(self) -> None:
+        logger.info("%s: connected", self.host)
         for callback in list(self._connect_callbacks):
             try:
                 callback()
@@ -430,6 +431,7 @@ class ManagedConnection:
         if not self._session_live:
             return
         self._session_live = False
+        logger.info("%s: the connection has ended", self.host)
         for callback in list(self._disconnect_callbacks):
             try:
                 callback()
@@ -486,6 +488,7 @@ class ManagedConnection:
     async def _supervise(self) -> None:
         attempt = 0
         connected_before = False
+        logged = None           # why there is no connection, said once
         while not self._closing:
             try:
                 self.state = (
@@ -495,6 +498,7 @@ class ManagedConnection:
                 self._conn = await self._connect_fn()
                 attempt = 0
                 connected_before = True
+                logged = None
                 self.last_error = ""
                 self.state = ConnectionState.CONNECTED
                 self._session_live = True
@@ -515,6 +519,10 @@ class ManagedConnection:
                 if self._closing:
                     break
                 self.last_error = str(exc)
+                if self.last_error != logged:
+                    logged = self.last_error
+                    logger.info("%s: no connection, trying again: %s",
+                                self.host, logged or type(exc).__name__)
                 self.state = ConnectionState.RECONNECTING
                 delay = backoff_delay(
                     attempt,

@@ -40,10 +40,21 @@ from pathlib import Path
 
 logger = logging.getLogger("manifold.diagnostics")
 
-# Bounded on purpose: this runs on a laptop for weeks. 5 MB x 3 is days of
-# freezes at the volume below and can never eat a disk.
+# Bounded on purpose: this runs on a laptop for weeks, and can never eat a disk.
 LOG_MAX_BYTES = 5_000_000
 LOG_BACKUPS = 3
+
+# These say at INFO what they do: asyncssh each channel, with the whole text
+# of the command that runs in it, and httpx each request, with its whole URL.
+# Nine of ten lines were theirs, so the file went back ten days, and a command
+# or a signed URL can hold a secret (Phase 148). Their warnings are kept, and
+# connections.py says itself when a machine connects.
+CHATTY_LIBRARIES = ("asyncssh", "httpx")
+
+# The loop's heartbeat writes a line each time it has beaten this often (once
+# a minute): the time of the last line is how the doctor knows when a backend
+# that is gone was last there (liveness.last_log_timestamp).
+ALIVE_EVERY = 60
 
 
 def setup_file_logging(data_root: Path) -> Path | None:
@@ -72,6 +83,8 @@ def setup_file_logging(data_root: Path) -> Path | None:
         # logger; without this the file would hold almost nothing.
         if root.level > logging.INFO or root.level == logging.NOTSET:
             root.setLevel(logging.INFO)
+        for name in CHATTY_LIBRARIES:
+            logging.getLogger(name).setLevel(logging.WARNING)
         return path
     except OSError as exc:
         logger.debug("file logging not set up: %s", exc)
@@ -115,7 +128,8 @@ async def loop_lag_monitor(threshold_seconds: float = 1.0,
                            interval_seconds: float = 1.0,
                            *, clock=time.monotonic, sleep=asyncio.sleep,
                            iterations: int | None = None) -> None:
-    """Log whenever the event loop oversleeps by more than the threshold.
+    """Log whenever the event loop oversleeps by more than the threshold,
+    and once a minute that it is there.
 
     `await sleep(1)` returning after 9 seconds means the loop had no chance
     to run for 8 of them: something synchronous held it. That is the one
@@ -137,3 +151,5 @@ async def loop_lag_monitor(threshold_seconds: float = 1.0,
                 "event_loop_blocked for %.1fs (slept %.1fs, expected %.1fs) - "
                 "every request was stalled during this window",
                 lag, lag + interval_seconds, interval_seconds)
+        if count % ALIVE_EVERY == 0:
+            logger.info("alive")
