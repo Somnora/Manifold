@@ -714,7 +714,10 @@ CREATE TABLE IF NOT EXISTS harness_checkpoints (
     base_commit        TEXT,              -- HEAD then; NULL = repo had no commits
     commit_sha         TEXT NOT NULL,
     files_changed_json TEXT,
-    kind               TEXT NOT NULL,     -- auto | pre_rollback
+    kind               TEXT NOT NULL,     -- HARNESS_CHECKPOINT_KINDS
+    -- {helper: its integrated_commit} for the helpers whose work was merged
+    -- into this folder by then: what a rollback to here makes true again.
+    merged_json        TEXT,
     created_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_harness_ckpt_session
@@ -777,7 +780,9 @@ CREATE TABLE IF NOT EXISTS harness_subagents (
     role               TEXT NOT NULL,
     workspace_mode     TEXT NOT NULL,           -- read_only | worktree | inherit | none
     worktree_path      TEXT,
-    base_commit        TEXT,
+    base_commit        TEXT,                    -- exactly what the copy started with
+    integrated_commit  TEXT,                    -- the copy as last merged (phase 134)
+    saved_commit       TEXT,                    -- unmerged work of a deleted copy
     worktree_state     TEXT NOT NULL DEFAULT 'none', -- none | active | integrated | cleaned | conflict
     lora_name          TEXT,
     lora_path          TEXT,
@@ -866,6 +871,9 @@ CREATE TABLE IF NOT EXISTS harness_evals (
     budget_usd_cap     REAL,
     tasks_json         TEXT NOT NULL,
     candidates_json    TEXT NOT NULL,
+    base_commit        TEXT,            -- the folder as it was at the start (phase 134)
+    not_copied_json    TEXT,            -- [{path, reason}] that commit does not hold
+    baselines_json     TEXT,            -- [{task_index, passed, output}]: checks before any work
     error              TEXT,
     finished_at        TEXT
 );
@@ -882,6 +890,7 @@ CREATE TABLE IF NOT EXISTS harness_eval_runs (
     capsule_id          TEXT,
     status              TEXT NOT NULL,  -- pending|running|completed|failed|cancelled|skipped_budget
     verification_passed INTEGER,        -- 1=true, 0=false, NULL=not run
+    check_output        TEXT,           -- what the check printed (phase 134)
     turns               INTEGER,
     tool_calls_total    INTEGER,
     tool_calls_valid    INTEGER,
@@ -901,7 +910,9 @@ HARNESS_SESSION_STATUSES = ("idle", "running", "waiting_approval", "paused",
                             "completed", "failed", "cancelled")
 HARNESS_TURN_ROLES = ("user", "assistant", "tool", "compaction")
 HARNESS_INBOX_KINDS = ("user", "note")
-HARNESS_CHECKPOINT_KINDS = ("auto", "pre_rollback")
+# auto: before a step's first change. pre_rollback and pre_integrate: the
+# state from before a rollback, or before a helper's work was merged in.
+HARNESS_CHECKPOINT_KINDS = ("auto", "pre_rollback", "pre_integrate")
 # Streamed-text events. They are the only rows prune_harness_deltas may
 # delete: the full text lives on in the turn rows.
 HARNESS_DELTA_KINDS = ("reasoning_delta", "text_delta", "tool_output_delta")
@@ -1004,6 +1015,14 @@ class Database:
         self._ensure_column("harness_sessions", "git_pin_json", "TEXT")
         # Phase 129: the image a docker session was given (see the schema).
         self._ensure_column("harness_sessions", "sandbox_image", "TEXT")
+        # Phase 134: a helper's copy, as it was last merged, and the work a
+        # deleted copy still held.
+        self._ensure_column("harness_subagents", "integrated_commit", "TEXT")
+        self._ensure_column("harness_subagents", "saved_commit", "TEXT")
+        self._ensure_column("harness_checkpoints", "merged_json", "TEXT")
+        for column in ("base_commit", "not_copied_json", "baselines_json"):
+            self._ensure_column("harness_evals", column, "TEXT")
+        self._ensure_column("harness_eval_runs", "check_output", "TEXT")
         # Phase 119 review round 25: who wrote the project brief (see the
         # project_brief schema). NULL on every existing row = not recorded.
         self._ensure_column("project_brief", "updated_by", "TEXT")
@@ -3759,7 +3778,7 @@ class Database:
     )
     HARNESS_CHECKPOINT_FIELDS = (
         "id", "session_id", "step_index", "git_ref", "base_commit",
-        "commit_sha", "files_changed", "kind", "created_at",
+        "commit_sha", "files_changed", "kind", "merged", "created_at",
     )
 
     # One INSERT allocates the step index inside the statement itself, so
@@ -3848,6 +3867,7 @@ class Database:
         out = dict(row)
         files = out.pop("files_changed_json")
         out["files_changed"] = json.loads(files) if files is not None else None
+        out["merged"] = json.loads(out.pop("merged_json") or "{}")
         return out
 
     @staticmethod
@@ -4127,12 +4147,13 @@ class Database:
         self._execute(
             """INSERT INTO harness_checkpoints
                    (id, session_id, step_index, git_ref, base_commit,
-                    commit_sha, files_changed_json, kind, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    commit_sha, files_changed_json, kind, merged_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (row["id"], row["session_id"], row["step_index"], row["git_ref"],
              row.get("base_commit"), row["commit_sha"],
              json.dumps(files) if files is not None else None,
-             row["kind"], row.get("created_at") or utcnow()),
+             row["kind"], json.dumps(row.get("merged") or {}, sort_keys=True),
+             row.get("created_at") or utcnow()),
         )
 
     def list_harness_checkpoints(self, session_id: str) -> list[dict]:
@@ -4548,8 +4569,23 @@ class Database:
         sql += " ORDER BY created_at ASC, rowid ASC"
         return [dict(r) for r in self._execute(sql, tuple(params)).fetchall()]
 
+    def merged_harness_subagents(self) -> list[dict]:
+        """The helpers that still have a copy and whose work counts as
+        merged, each with its coordinator's workspace (the folder it was
+        merged into)."""
+        return [dict(r) for r in self._execute(
+            """SELECT sub.session_id AS helper, sub.integrated_commit,
+                      parent.id, parent.workspace_kind, parent.workspace_root,
+                      parent.instance_id
+                 FROM harness_subagents sub
+                 JOIN harness_sessions parent ON parent.id = sub.parent_session_id
+                WHERE sub.integrated_commit IS NOT NULL
+                  AND sub.worktree_state != 'cleaned'
+                ORDER BY sub.rowid""").fetchall()]
+
     def update_harness_subagent(self, session_id: str, **fields) -> dict | None:
         allowed = {"worktree_state", "worktree_path", "base_commit",
+                   "integrated_commit", "saved_commit",
                    "lora_name", "lora_path", "max_steps"}
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
@@ -4750,8 +4786,11 @@ class Database:
         if row is None:
             return None
         d = dict(row)
-        d["tasks"] = json.loads(d.pop("tasks_json") or "[]")
-        d["candidates"] = json.loads(d.pop("candidates_json") or "[]")
+        for name in ("tasks", "candidates", "baselines"):
+            d[name] = json.loads(d.pop(f"{name}_json") or "[]")
+        # None: a comparison from before phase 134, which did not record it.
+        missing = d.pop("not_copied_json")
+        d["not_copied"] = None if missing is None else json.loads(missing)
         return d
 
     @staticmethod
@@ -4768,8 +4807,8 @@ class Database:
             """INSERT INTO harness_evals (
                    id, name, created_at, created_by, status, workspace_root,
                    max_steps_per_task, budget_usd_cap, tasks_json,
-                   candidates_json, error, finished_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   candidates_json, base_commit, not_copied_json, error, finished_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 row["id"],
                 row["name"],
@@ -4781,6 +4820,8 @@ class Database:
                 row.get("budget_usd_cap"),
                 json.dumps(row.get("tasks") or [], sort_keys=True, ensure_ascii=False),
                 json.dumps(row.get("candidates") or [], sort_keys=True, ensure_ascii=False),
+                row.get("base_commit"),
+                json.dumps(row.get("not_copied") or [], sort_keys=True),
                 row.get("error"),
                 row.get("finished_at"),
             ),
@@ -4804,6 +4845,8 @@ class Database:
     def update_harness_eval(self, eval_id: str, **fields) -> dict | None:
         allowed = {"status", "error", "finished_at"}
         updates = {k: v for k, v in fields.items() if k in allowed}
+        if "baselines" in fields:
+            updates["baselines_json"] = json.dumps(fields["baselines"], sort_keys=True)
         if not updates:
             return self.get_harness_eval(eval_id)
         cols = ", ".join(f"{k} = ?" for k in updates)
@@ -4865,10 +4908,17 @@ class Database:
         ).fetchall()
         return [self._eval_run_row(r) for r in rows]
 
+    def running_harness_evals(self) -> list[dict]:
+        """Every comparison whose row says it is running, whether or not
+        anything still runs it."""
+        rows = self._execute(
+            "SELECT * FROM harness_evals WHERE status = 'running'").fetchall()
+        return [self._eval_row(r) for r in rows]
+
     def update_harness_eval_run(self, run_id: str, **fields) -> dict | None:
         allowed = {
             "session_id", "capsule_id", "status", "verification_passed",
-            "turns", "tool_calls_total", "tool_calls_valid", "wall_seconds",
+            "check_output", "turns", "tool_calls_total", "tool_calls_valid", "wall_seconds",
             "estimated_cost_usd", "error", "started_at", "finished_at",
         }
         updates: dict = {}

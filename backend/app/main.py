@@ -949,6 +949,8 @@ class EvalCandidateSpec(RequestModel):
     label: str = Field(min_length=1, max_length=64)
     model_ref: str = Field(min_length=1, max_length=300)
     lora_name: str | None = Field(default=None, max_length=64)
+    # Where the adapter is on the instance, for one the server has not loaded.
+    lora_path: str | None = Field(default=None, max_length=512)
     system_prompt_override: str | None = Field(default=None, max_length=8000)
 
 
@@ -1560,6 +1562,12 @@ def create_app(
                         "the previous backend", len(recovered))
             db.record_audit("backend", "harness_sessions_recovered", json.dumps(
                 {"sessions": recovered, "reason": "interrupted_by_restart"}))
+        # Phase 134: a model comparison is not resumed. After the sessions
+        # above, whose rows it closes.
+        stopped = app.state.eval_runner.recover()
+        if stopped:
+            logger.info("closed %d model comparison(s) left running by the "
+                        "previous backend", len(stopped))
         dispatcher.start()
         term_sessions.start()
         # Phase 117: the autowake reconciler. After the launches above
@@ -6470,9 +6478,11 @@ def create_app(
     async def integrate_subagent_diff_route(
         subagent_id: str, req: SwarmIntegrateRequest | None = None
     ):
-        """Check and apply a completed worktree subagent's diff into its
-        parent workspace (checkpoints parent first; refuses cleanly on
-        conflict with HTTP 409 and zero parent file modification)."""
+        """Merge a finished helper's changes into its coordinator's folder,
+        after a safety checkpoint. HTTP 409: a conflict, or a merge that
+        could not start; no file was changed. HTTP 200 with `applied: false`:
+        the workspace failed during the merge, and `outcome` ("partial" or
+        "unknown") with `detail` says what is known."""
         body = req or SwarmIntegrateRequest()
         try:
             result = await swarm.integrate_subagent_diff(
@@ -6484,7 +6494,7 @@ def create_app(
             )
         except HarnessError as exc:
             raise _harness_refusal(exc) from exc
-        if not result.get("applied"):
+        if result["outcome"] in ("conflict", "unchanged"):
             return SafeJSONResponse(status_code=409, content=result)
         return result
 

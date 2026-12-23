@@ -553,7 +553,7 @@ def _audit_shell(ctx: ToolContext, prepared: Prepared, result, ok: bool | None, 
     audit_tool(ctx, "harness_shell", tool=prepared.call.name, ok=ok, detail=detail)
 
 
-def _succeeded(result) -> bool | None:
+def command_succeeded(result) -> bool | None:
     """Whether the command succeeded (exit 0 within its time limit). None
     when whether it even ran is not known (ExecResult.start_unseen): its
     outcome is unknown, never "failed" (review round 14)."""
@@ -564,7 +564,7 @@ def _succeeded(result) -> bool | None:
 
 async def _run_shell_run(ctx: ToolContext, prepared: Prepared) -> ToolOutput:
     result, missing = await _run_command(ctx, prepared)
-    ok = _succeeded(result)
+    ok = command_succeeded(result)
     _audit_shell(ctx, prepared, result, ok)
     data = _shell_data(ctx, prepared, result)
     text = (status_line(result, prepared.extra["timeout"])
@@ -770,7 +770,7 @@ def verdict_line(*, passed: bool | None, result, timeout: float, parsed: dict) -
 
 async def _verify_run(ctx: ToolContext, prepared: Prepared) -> ToolOutput:
     result, missing = await _run_command(ctx, prepared)
-    passed = _succeeded(result)
+    passed = command_succeeded(result)
     _audit_shell(ctx, prepared, result, passed)
     data = _shell_data(ctx, prepared, result)
     if getattr(result, "start_unseen", None):

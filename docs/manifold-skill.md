@@ -356,9 +356,9 @@ Use it to hand a long job to an open-weight model on the user's GPU.
 1. `harness_start_session(model, workspace_kind="remote_gpu",
    instance_id=..., message="...")` returns the session `id`; with a message
    the run starts at once. Exception: while a rollback of the same
-   workspace is in progress, the session says `idle` with `status_reason`
-   `waiting_for_rollback` (and `harness_send_message` answers
-   `deferred: true`); its run starts by itself when the rollback ends.
+   workspace, or a merge into it, is in progress, the session says `idle`
+   with `status_reason` `waiting_for_rollback` (and `harness_send_message`
+   answers `deferred: true`); its run starts by itself when that ends.
 2. `harness_wait_events(id, after=next_after)` in a loop until `status` is
    not `running` or `waiting_approval`, `status_reason` is not
    `waiting_for_rollback`, AND `more` is false (one reply holds at most 500
@@ -387,6 +387,20 @@ Use it to hand a long job to an open-weight model on the user's GPU.
 5. `harness_interrupt` stops a run (cancel=true ends it for good);
    `harness_fork` branches from a step; `harness_rollback(checkpoint_id)`
    restores the workspace, saving the current state first.
+6. Work that splits up: `spawn_harness_subagent(session_id, role="coder",
+   goal=...)` starts a helper on a private copy of the session's folder as it
+   is now, uncommitted work included. `get_harness_swarm(session_id)` shows
+   each helper and its `unmerged_files`; when it is at rest,
+   `integrate_subagent_diff(subagent_id)` merges its work into the folder. A
+   conflict changes no file and names each one: tell the helper what to
+   change, or let the user decide. The session's `token_budget` and
+   `spend_limit_usd` cover its helpers. Cancelling a helper deletes its copy;
+   work that was never merged is saved first as `saved_commit`.
+7. `run_model_shootout` gives two or more models the same tasks on copies of
+   a local repository (admin only). Give each task a `verification_command`
+   that FAILS until the task is done: one that passes before any model worked
+   is not counted as solved. `null` cost means the price is not known; leave
+   `budget_usd_cap` out for an API model.
 
 Sessions survive a backend restart as `paused` with
 `interrupted_by_restart`; tool calls that were running say so in their

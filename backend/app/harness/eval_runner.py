@@ -1,20 +1,27 @@
-"""Automated Model Shootout & Replay Evaluation Harness (Phase 123).
+"""Model comparisons ("shootouts"): the same tasks given to several models
+(Phases 123 and 134).
 
-Runs every `(task x candidate)` head-to-head inside a fresh, detached git
-worktree checked out at `base_commit`, executes the candidate model headless
-through `HarnessRuntime`, runs the task's `verification_command` inside the
-isolated worktree, seals an immutable child `agent_capsule` linked to
-`eval_id`, and removes the worktree in `finally`.
+Every (task x candidate) run gets its own private copy of the folder
+(worktree.py) and a headless harness session in it. Then the task's check
+runs there, the result is sealed in an Agent Run Capsule, and the copy is
+deleted. Runs go one after the other. The folder itself is never touched.
 
-Invariants:
-- Strict worktree isolation: candidate A never sees candidate B's edits, and
-  the parent repository's working tree is never touched.
-- Enforces `budget_usd_cap` strictly before each run; remaining runs are marked
-  `skipped_budget`.
-- Supports clean cancellation (`cancel_eval`) and lifespan shutdown (`stop`).
-- 100% truthful comparative scorecard: unmeasured metrics stay `None`;
-  `cost_per_solved_task` is strictly `None` when 0 tasks pass (never divides
-  by zero or reports `$0`).
+What the numbers may claim:
+- Every run of a task starts from the same state: the folder as it was when
+  the comparison started, unsaved work included, or the commit a task names.
+- A check says something about a model only when the model worked, and when
+  the check did not pass before it started. So each task's check runs once
+  on an untouched copy first (`baselines`); a pass that was there already is
+  shown and not counted. A model that could not be reached, or whose server
+  failed, is not graded: its check does not run.
+- Cost is the hourly price of the GPU instance that serves the model, for as
+  long as the run used it. It is 0 on this machine and None (not known) for
+  an API. `budget_usd_cap` stops a run that reaches it, and a cap that could
+  not be kept is refused at the start.
+- Anything not measured is None, never 0.
+
+A comparison is not resumed after a restart: `recover` says that it stopped
+and deletes the copies it left.
 """
 
 from __future__ import annotations
@@ -25,23 +32,51 @@ import logging
 import statistics
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable
 
 from app.agent_capsules import (
     attach_integrity,
     seal_session_capsule,
     verify_agent_capsule_integrity,
 )
-from app.harness import worktree as wt_mod
-from app.harness.workspace import scrubbed_env
+from app.gateway_router import RouteError
+from app.harness.context_engine import display_name, display_text
+from app.harness.runtime import HarnessError, new_session_id
+from app.harness.tools.shell import command_succeeded, output_body, status_line
+from app.harness.workspace import WorkspaceAdapter, WorkspaceError
+from app.harness.worktree import (
+    WorktreeError,
+    copy_problem,
+    create_worktree,
+    folder_commit,
+    keep_commit,
+    remove_worktree,
+    resolve_commit,
+    worktree_diff,
+)
 
 logger = logging.getLogger("manifold.harness.evals")
 
-DEFAULT_VERIFY_TIMEOUT_SECONDS = 120.0
 MAX_CANDIDATES = 12
 MAX_TASKS = 50
+# How much of a check's output is kept: its end, where test runners sum up.
+CHECK_OUTPUT_CHARS = 4000
+CANCEL_WAIT_SECONDS = 60.0
+
+STOPPED_EARLY = ("Manifold stopped while this comparison was running. It is not resumed: "
+                 "start it again.")
+# Ways a session pauses that are the model's own doing. Its work so far is
+# still checked, but the run is not "completed".
+MODEL_STOPPED = {
+    "step_limit_reached": "it used all its steps before it was done",
+    "repeated_failure": "it kept sending the same failing call",
+    "context_exhausted": "the conversation no longer fits the model's context",
+    "no_answer": "it stopped without an answer",
+    "tool_call_not_run": "it kept writing tool calls that cannot be run",
+}
 
 
 class EvalError(Exception):
@@ -51,6 +86,15 @@ class EvalError(Exception):
         self.status = status
         self.message = message
         super().__init__(message)
+
+
+@dataclass(frozen=True)
+class Check:
+    """How a task's check ended. passed None: no verdict, because it ran out
+    of time or because whether it ran is not known."""
+    passed: bool | None
+    timed_out: bool
+    output: str
 
 
 def _utcnow() -> str:
@@ -65,28 +109,31 @@ def new_eval_run_id() -> str:
     return f"er_{uuid.uuid4().hex[:12]}"
 
 
-async def default_verify_worktree(
-    worktree_path: str,
-    command: str,
-    *,
-    timeout: float = DEFAULT_VERIFY_TIMEOUT_SECONDS,
-) -> tuple[bool, str]:
-    """Run `command` inside the isolated worktree with scrubbed env and timeout."""
-    proc = await asyncio.create_subprocess_exec(
-        "/bin/sh", "-c", command,
-        cwd=str(worktree_path),
-        env=scrubbed_env(),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        return False, f"verification timed out after {timeout:.0f}s"
-    text = (out or b"").decode("utf-8", errors="replace")[-4000:]
-    return int(proc.returncode or 0) == 0, text
+async def _to_the_end(work: Awaitable) -> Any:
+    """Await `work` until it is finished, even when this task is cancelled
+    meanwhile (more than once, too). The cancel is raised afterwards."""
+    task = asyncio.ensure_future(work)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+    return task.result()
+
+
+def _how_it_ended(session: dict[str, Any]) -> tuple[str, str | None, bool]:
+    """(the run's status, why it is not "completed", may its work be
+    checked?) for the finished session of a run."""
+    status, reason = session.get("status"), session.get("status_reason")
+    if status == "completed":
+        return "completed", None, True
+    if status == "paused" and reason in MODEL_STOPPED:
+        return "failed", f"The model did not finish: {MODEL_STOPPED[reason]}.", True
+    return "failed", (session.get("last_error")
+                      or f"the session ended {status} ({reason or 'no reason given'})"), False
 
 
 def compute_scorecard(
@@ -98,14 +145,19 @@ def compute_scorecard(
 
     Every unmeasured figure is strictly `None` (never `0`).
     `cost_per_solved_task` is strictly `None` when `verified_count == 0`
-    or when cost was not measured.
+    or when cost was not measured. A check that already passed before the
+    model did anything (`baseline_passed`) proves nothing when it passes
+    again: such runs are in `already_passing_count`, not in the pass rate.
+    One that fails now counts, because the model broke it.
     """
     board: list[dict[str, Any]] = []
     for cand in candidates:
         label = cand["label"]
         c_runs = [r for r in runs if r.get("candidate_label") == label]
 
-        verified_count = sum(1 for r in c_runs if r.get("verification_passed") is True)
+        passed = [r for r in c_runs if r.get("verification_passed") is True]
+        already_passing_count = sum(1 for r in passed if r.get("baseline_passed") is True)
+        verified_count = len(passed) - already_passing_count
         failed_count = sum(1 for r in c_runs if r.get("verification_passed") is False)
         unverified_count = sum(1 for r in c_runs if r.get("verification_passed") is None)
         completed_tasks = sum(1 for r in c_runs if r.get("status") == "completed")
@@ -119,6 +171,7 @@ def compute_scorecard(
         tps_samples: list[float] = []
         cache_samples: list[float] = []
         cost_samples: list[float] = []
+        cost_unknown = False
 
         for r in c_runs:
             if isinstance(r.get("turns"), int):
@@ -129,6 +182,8 @@ def compute_scorecard(
                 tc_valid += r["tool_calls_valid"]
             if isinstance(r.get("estimated_cost_usd"), (int, float)):
                 cost_samples.append(float(r["estimated_cost_usd"]))
+            elif r.get("session_id"):
+                cost_unknown = True         # the model worked, at a price nobody knows
 
             cid = r.get("capsule_id")
             cap = capsules_by_id.get(cid) if cid else None
@@ -153,7 +208,8 @@ def compute_scorecard(
         cache_hit_ratio = (
             round(sum(cache_samples) / len(cache_samples), 4) if cache_samples else None
         )
-        total_cost_usd = round(sum(cost_samples), 6) if cost_samples else None
+        total_cost_usd = (round(sum(cost_samples), 6)
+                          if cost_samples and not cost_unknown else None)
         cost_per_solved_task = (
             round(total_cost_usd / verified_count, 6)
             if (total_cost_usd is not None and verified_count > 0)
@@ -169,6 +225,7 @@ def compute_scorecard(
             "verified_count": verified_count,
             "failed_count": failed_count,
             "unverified_count": unverified_count,
+            "already_passing_count": already_passing_count,
             "pass_rate": pass_rate,
             "tool_validity_rate": tool_validity_rate,
             "median_turns": median_turns,
@@ -182,20 +239,17 @@ def compute_scorecard(
 
 
 class EvalRunner:
-    """Supervises multi-model replay & shootout evaluations on isolated worktrees."""
+    """Runs model comparisons over a HarnessRuntime, one task per comparison."""
 
-    def __init__(
-        self,
-        runtime: Any,
-        *,
-        verify_fn: Callable[..., Any] | None = None,
-    ):
+    def __init__(self, runtime: Any):
         self.runtime = runtime
         self.db = runtime.db
-        self._verify_fn = verify_fn or default_verify_worktree
         self._tasks: dict[str, asyncio.Task] = {}
-        self._cancelled: set[str] = set()
-        self._active_sessions: dict[str, str] = {}   # eval_id -> current sid
+        # eval id -> (status, error) a comparison being stopped is to end with.
+        self._stopping: dict[str, tuple[str, str | None]] = {}
+        self._cleanup: asyncio.Task | None = None
+
+    # -- what was asked for ---------------------------------------------------
 
     def _resolve_tasks(
         self,
@@ -268,7 +322,8 @@ class EvalRunner:
             out.append({
                 "label": label,
                 "model_ref": model_ref,
-                "lora_name": str(c["lora_name"]).strip() if c.get("lora_name") else None,
+                "lora_name": (str(c.get("lora_name") or "").strip() or None),
+                "lora_path": (str(c.get("lora_path") or "").strip() or None),
                 "system_prompt_override": (
                     str(c["system_prompt_override"]).strip()
                     if c.get("system_prompt_override")
@@ -276,6 +331,69 @@ class EvalRunner:
                 ),
             })
         return out
+
+    # -- the folder, the models and their price --------------------------------
+
+    async def _open(self, root: str) -> WorkspaceAdapter:
+        """A folder on this machine, opened as a session would open it: the
+        commands run in it go to the configured sandbox."""
+        return self.runtime._make_adapter({
+            "id": new_session_id(), "workspace_kind": "local", "workspace_root": str(root),
+            "sandbox": await self.runtime._local_sandbox(), "instance_id": None})
+
+    @property
+    def _max_file_bytes(self) -> int:
+        return self.runtime.hs.checkpoint_max_file_bytes
+
+    async def _hourly_usd(self, model_ref: str, principal: str | None) -> float | None:
+        """What the machine that serves this model costs per hour: 0 on this
+        machine, None when it is not known (an API bills by the token, an
+        instance without a recorded price, one node of a cluster, replicas
+        with different prices). RouteError: nothing serves the model."""
+        plan = await self.runtime.gateway.plan(model_ref, principal=principal)
+        prices: set[float] = set()
+        for attempt in plan.attempts:
+            if attempt.kind == "local":
+                prices.add(0.0)
+                continue
+            launch = (self.db.find_launch_by_instance(attempt.instance_id)
+                      if attempt.kind == "instance" and attempt.instance_id else None)
+            if (launch is None or launch.get("hourly_rate_cents") is None
+                    or self.db.cluster_node_for_launch(launch["id"]) is not None):
+                return None
+            prices.add(launch["hourly_rate_cents"] / 100.0)
+        return prices.pop() if len(prices) == 1 else None
+
+    async def _require_prices(self, candidates: list[dict], cap: float,
+                              principal: str | None) -> None:
+        """Refuse a cap nobody could keep, before anything is spent."""
+        unknown = []
+        for cand in candidates:
+            try:
+                if await self._hourly_usd(cand["model_ref"], principal) is None:
+                    unknown.append(cand["label"])
+            except RouteError:
+                continue            # nothing serves it: its runs fail, and cost nothing
+        if unknown:
+            raise EvalError(422, (
+                f"budget_usd_cap ${cap:g} cannot be kept, because what "
+                f"{', '.join(unknown)} costs is not known. Manifold knows the cost of a "
+                f"model on this machine or on a GPU instance with a known price, not of an "
+                f"API. Leave budget_usd_cap out to compare them without a cap."))
+
+    async def _model_to_ask(self, cand: dict) -> str:
+        """The model name for this candidate's requests. With a LoRA adapter
+        that is the adapter's own name on the server: asking for the base
+        model would silently compare the wrong thing."""
+        if not cand.get("lora_name"):
+            return cand["model_ref"]
+        if self.runtime.swarm is None:
+            raise EvalError(409, "LoRA adapters are not available here")
+        model, _name, _path = await self.runtime.swarm.resolve_adapter(
+            cand["model_ref"], cand["lora_name"], cand.get("lora_path"))
+        return model
+
+    # -- starting one -----------------------------------------------------------
 
     async def start_eval(
         self,
@@ -317,6 +435,9 @@ class EvalRunner:
         steps = max(1, min(int(max_steps_per_task), 100))
 
         eval_id = new_eval_id()
+        base, not_copied = await self._fix_start(eval_id, str(validated_root), resolved_tasks)
+        if budget_usd_cap is not None:
+            await self._require_prices(resolved_candidates, budget_usd_cap, principal)
         self.db.create_harness_eval({
             "id": eval_id,
             "name": clean_name[:120],
@@ -327,6 +448,8 @@ class EvalRunner:
             "budget_usd_cap": budget_usd_cap,
             "tasks": resolved_tasks,
             "candidates": resolved_candidates,
+            "base_commit": base,
+            "not_copied": [{**row, "path": display_name(row["path"])} for row in not_copied],
         })
 
         for t_idx, t in enumerate(resolved_tasks):
@@ -360,190 +483,227 @@ class EvalRunner:
         self._tasks[eval_id] = task
         return self.get_eval(eval_id, role=role)
 
+    async def _fix_start(self, eval_id: str, root: str,
+                         tasks: list[dict]) -> tuple[str | None, list[dict]]:
+        """Decide what every run starts from, once: the folder as it is now
+        (a commit, kept by a ref so the capsules can name it) and the full
+        id of each commit a task names. Returns (that commit, or None when
+        every task names its own; what it could not hold)."""
+        try:
+            folder = await self._open(root)
+            problem = await copy_problem(folder)
+            if problem is not None:
+                raise EvalError(409, f"nothing can be compared in this folder, because no "
+                                     f"private copies of it can be made: {problem}")
+            for task in tasks:
+                if task["base_commit"]:
+                    try:
+                        task["base_commit"] = await resolve_commit(folder, task["base_commit"])
+                    except WorktreeError as exc:
+                        raise EvalError(422, f"task {task['task_id']}: {exc}") from exc
+            if all(task["base_commit"] for task in tasks):
+                return None, []
+            base, not_copied = await folder_commit(folder, max_file_bytes=self._max_file_bytes)
+            await keep_commit(folder, eval_id, "base", base)
+            return base, not_copied
+        except HarnessError as exc:
+            raise EvalError(exc.status, exc.message) from exc
+        except (WorktreeError, WorkspaceError, OSError) as exc:
+            raise EvalError(409, f"the folder could not be read: {exc}") from exc
+
+    # -- running one ------------------------------------------------------------
+
     async def _execute_eval(
         self, eval_id: str, *, principal: str | None, role: str
     ) -> None:
         ev = self.db.get_harness_eval(eval_id)
         if ev is None:
             return
-        tasks_list = ev["tasks"]
-        cands_by_label = {c["label"]: c for c in ev["candidates"]}
-        runs = self.db.list_harness_eval_runs(eval_id)
-        budget_cap = ev.get("budget_usd_cap")
-        accumulated_cost = 0.0
-
+        cap, spent = ev["budget_usd_cap"], 0.0
+        status, error = "completed", None
         try:
-            for run_row in runs:
-                rid = run_row["id"]
-                if eval_id in self._cancelled:
+            folder = await self._open(ev["workspace_root"])
+            for run in self.db.list_harness_eval_runs(eval_id):
+                if cap is not None and spent >= cap:
                     self.db.update_harness_eval_run(
-                        rid, status="cancelled", finished_at=_utcnow()
-                    )
+                        run["id"], status="skipped_budget", finished_at=_utcnow(),
+                        error=f"not run: the cap of ${cap:g} is used up")
                     continue
-                if budget_cap is not None and accumulated_cost >= float(budget_cap):
-                    self.db.update_harness_eval_run(
-                        rid,
-                        status="skipped_budget",
-                        error=f"budget cap ${float(budget_cap):.4f} reached",
-                        finished_at=_utcnow(),
-                    )
-                    continue
-
-                t_spec = tasks_list[run_row["task_index"]]
-                cand = cands_by_label[run_row["candidate_label"]]
-                started_mono = time.monotonic()
-                self.db.update_harness_eval_run(
-                    rid, status="running", started_at=_utcnow()
-                )
-                wt_info = None
-                sid: str | None = None
-                try:
-                    wt_info = await wt_mod.create_worktree(
-                        workspace_kind="local",
-                        parent_root=ev["workspace_root"],
-                        subagent_id=rid,
-                        scratch_root=self.runtime.scratch_root,
-                        base_commit=t_spec.get("base_commit"),
-                    )
-                    view = await self.runtime.create_eval_worktree_session(
-                        parent_workspace_root=ev["workspace_root"],
-                        worktree_path=wt_info.path,
-                        title=f"Eval {ev['name']} [{cand['label']}] {t_spec['task_id']}",
-                        model=cand["model_ref"],
-                        message=t_spec["goal"],
-                        max_steps=ev["max_steps_per_task"],
-                        system_prompt_override=cand.get("system_prompt_override"),
-                        principal=principal,
-                        role=role,
-                    )
-                    sid = view["id"]
-                    self._active_sessions[eval_id] = sid
-                    self.db.update_harness_eval_run(rid, session_id=sid)
-
-                    # Wait for the harness session run task to finish cleanly.
-                    bg_task = self.runtime._tasks.get(sid)
-                    if bg_task is not None:
-                        await bg_task
-
-                    if eval_id in self._cancelled:
-                        self.db.update_harness_eval_run(
-                            rid,
-                            status="cancelled",
-                            wall_seconds=round(time.monotonic() - started_mono, 3),
-                            finished_at=_utcnow(),
-                        )
-                        continue
-
-                    wt_diff = await wt_mod.worktree_diff(
-                        workspace_kind="local",
-                        worktree_path=wt_info.path,
-                        base_commit=wt_info.base_commit,
-                    )
-                    ver_cmd = t_spec.get("verification_command")
-                    ver_passed: bool | None = None
-                    if ver_cmd:
-                        ver_passed, _ver_out = await self._verify_fn(
-                            wt_info.path, ver_cmd
-                        )
-
-                    capsule = seal_session_capsule(
-                        self.db,
-                        sid,
-                        created_by=principal,
-                        parent_capsule_id=t_spec.get("source_capsule_id"),
-                        eval_id=eval_id,
-                        candidate_label=cand["label"],
-                        workspace_git_commit=wt_info.base_commit,
-                        final_git_patch=wt_diff.patch or None,
-                        verification_command=ver_cmd,
-                        verification_passed=ver_passed,
-                        spend_fn=self.runtime._spend_fn,
-                        lora_name=cand.get("lora_name"),
-                    )
-
-                    metrics = capsule.get("metrics") or {}
-                    tc_total = metrics.get("tool_calls_total") or 0
-                    tc_failed = metrics.get("tool_calls_failed") or 0
-                    tc_valid = max(0, tc_total - tc_failed)
-                    est_cost = metrics.get("estimated_cost_usd")
-                    if isinstance(est_cost, (int, float)):
-                        accumulated_cost += float(est_cost)
-
-                    sess_after = self.db.get_harness_session(sid) or {}
-                    run_status = (
-                        "completed"
-                        if sess_after.get("status") == "completed"
-                        else "failed"
-                    )
-                    self.db.update_harness_eval_run(
-                        rid,
-                        capsule_id=capsule["id"],
-                        status=run_status,
-                        verification_passed=ver_passed,
-                        turns=metrics.get("turns"),
-                        tool_calls_total=tc_total,
-                        tool_calls_valid=tc_valid,
-                        wall_seconds=round(time.monotonic() - started_mono, 3),
-                        estimated_cost_usd=est_cost,
-                        error=(
-                            None
-                            if run_status == "completed"
-                            else f"session ended with status {sess_after.get('status')}"
-                            f" ({sess_after.get('status_reason') or 'no reason given'})"
-                        ),
-                        finished_at=_utcnow(),
-                    )
-                except asyncio.CancelledError:
-                    self.db.update_harness_eval_run(
-                        rid,
-                        status="cancelled",
-                        wall_seconds=round(time.monotonic() - started_mono, 3),
-                        finished_at=_utcnow(),
-                    )
-                    raise
-                except Exception as exc:
-                    logger.warning("eval %s run %s failed: %s", eval_id, rid, exc)
-                    self.db.update_harness_eval_run(
-                        rid,
-                        status="failed",
-                        error=str(exc)[:500],
-                        wall_seconds=round(time.monotonic() - started_mono, 3),
-                        finished_at=_utcnow(),
-                    )
-                finally:
-                    self._active_sessions.pop(eval_id, None)
-                    if wt_info is not None:
-                        try:
-                            await wt_mod.remove_worktree(
-                                workspace_kind="local",
-                                parent_root=ev["workspace_root"],
-                                worktree_path=wt_info.path,
-                                scratch_root=self.runtime.scratch_root,
-                            )
-                        except Exception:
-                            logger.debug("cleanup of eval worktree %s failed", wt_info.path, exc_info=True)
-
-            final_status = "cancelled" if eval_id in self._cancelled else "completed"
-            self.db.update_harness_eval(
-                eval_id, status=final_status, finished_at=_utcnow()
-            )
+                spent += await self._run_one(ev, run, folder, left=None if cap is None
+                                             else cap - spent, principal=principal, role=role)
+                if eval_id in self._stopping:
+                    raise asyncio.CancelledError    # its cancel was lost on the way
         except asyncio.CancelledError:
-            for r in self.db.list_harness_eval_runs(eval_id):
-                if r["status"] in ("pending", "running"):
-                    self.db.update_harness_eval_run(
-                        r["id"], status="cancelled", finished_at=_utcnow()
-                    )
-            self.db.update_harness_eval(
-                eval_id, status="cancelled", finished_at=_utcnow()
-            )
+            status, error = self._stopping.get(eval_id, ("failed", STOPPED_EARLY))
         except Exception as exc:
             logger.exception("eval %s crashed", eval_id)
-            self.db.update_harness_eval(
-                eval_id, status="failed", error=str(exc)[:500], finished_at=_utcnow()
-            )
+            status, error = "failed", str(exc)[:500]
         finally:
+            self._close(eval_id, status, error)
             self._tasks.pop(eval_id, None)
-            self._cancelled.discard(eval_id)
+            self._stopping.pop(eval_id, None)
+
+    def _close(self, eval_id: str, status: str, error: str | None) -> None:
+        """Write how a comparison ended, for it and the runs it did not finish."""
+        for run in self.db.list_harness_eval_runs(eval_id):
+            if run["status"] in ("pending", "running"):
+                self.db.update_harness_eval_run(
+                    run["id"], status="cancelled", error=error, finished_at=_utcnow())
+        self.db.update_harness_eval(eval_id, status=status, error=error, finished_at=_utcnow())
+
+    async def _run_one(self, ev: dict, run: dict, folder: WorkspaceAdapter, *,
+                       left: float | None, principal: str | None, role: str) -> float:
+        """One candidate on one task. Returns what it cost, as far as known.
+        `left`: what may still be spent, None without a cap."""
+        rid = run["id"]
+        task = ev["tasks"][run["task_index"]]
+        cand = next(c for c in ev["candidates"] if c["label"] == run["candidate_label"])
+        began, cost, copy, ended = time.monotonic(), None, None, {}
+        self.db.update_harness_eval_run(rid, status="running", started_at=_utcnow())
+        try:
+            baseline = await self._baseline(ev, run["task_index"], folder)
+            start = task["base_commit"] or ev["base_commit"]
+            hourly = await self._hourly_usd(cand["model_ref"], principal)
+            if left is not None and hourly is None:
+                raise EvalError(409, "not run: what this model costs is no longer known, so "
+                                     "the cap could not be kept")
+            model = await self._model_to_ask(cand)
+            copy = await create_worktree(folder, rid, scratch_root=self.runtime.scratch_root,
+                                         base_commit=start,
+                                         max_file_bytes=self._max_file_bytes)
+            view = await self.runtime.create_eval_worktree_session(
+                parent_workspace_root=ev["workspace_root"], worktree_path=copy.path,
+                title=f"Eval {ev['name']} [{cand['label']}] {task['task_id']}",
+                model=model, message=task["goal"], max_steps=ev["max_steps_per_task"],
+                system_prompt_override=cand.get("system_prompt_override"),
+                principal=principal, role=role)
+            sid = view["id"]
+            self.db.update_harness_eval_run(rid, session_id=sid)
+            seconds, over = await self._let_it_work(
+                sid, limit=left / hourly * 3600 if left is not None and hourly else None,
+                principal=principal, role=role)
+            cost = None if hourly is None else round(seconds / 3600 * hourly, 6)
+
+            session = self.db.get_harness_session(sid)
+            status, error, graded = _how_it_ended(session)
+            if over:
+                status, graded = "failed", False
+                error = f"stopped: the cap of ${ev['budget_usd_cap']:g} was reached"
+            adapter = self.runtime._adapter(session)
+            diff = await worktree_diff(adapter, copy.base_commit, patch=True,
+                                       max_file_bytes=self._max_file_bytes)
+            command, check = task["verification_command"], None
+            if graded and command:
+                check = await self._check(adapter, command)
+                if check.timed_out and baseline.passed is not None:
+                    # It finished in time before the model's changes.
+                    check = Check(False, True, check.output)
+            capsule = seal_session_capsule(
+                self.db, sid, created_by=principal,
+                parent_capsule_id=task.get("source_capsule_id"), eval_id=ev["id"],
+                candidate_label=cand["label"], workspace_git_commit=start,
+                final_git_patch=diff.patch or None, verification_command=command,
+                verification_passed=check.passed if check else None,
+                baseline_passed=baseline.passed if baseline else None,
+                cost_usd=cost, lora_name=cand.get("lora_name"))
+            metrics = capsule["metrics"]
+            calls = metrics.get("tool_calls_total") or 0
+            ended = {"status": status, "error": error, "capsule_id": capsule["id"],
+                     "verification_passed": check.passed if check else None,
+                     "check_output": check.output if check else None,
+                     "turns": metrics.get("turns"), "tool_calls_total": calls,
+                     "tool_calls_valid": max(0, calls - (metrics.get("tool_calls_failed") or 0))}
+        except (EvalError, HarnessError, RouteError, WorktreeError, WorkspaceError,
+                OSError) as exc:
+            ended = {"status": "failed", "error": str(getattr(exc, "message", exc))[:2000]}
+        except Exception as exc:
+            logger.exception("eval %s run %s failed", ev["id"], rid)
+            ended = {"status": "failed", "error": f"internal error: {exc}"[:500]}
+        finally:
+            if copy is not None:
+                await _to_the_end(self._delete_copy(folder, copy.path))
+        self.db.update_harness_eval_run(
+            rid, **ended, estimated_cost_usd=cost, finished_at=_utcnow(),
+            wall_seconds=round(time.monotonic() - began, 3))
+        return cost or 0.0
+
+    async def _let_it_work(self, sid: str, *, limit: float | None, principal: str | None,
+                           role: str) -> tuple[float, bool]:
+        """Wait for the session's run to end. Returns (how long it took,
+        whether it was stopped because `limit` seconds were over)."""
+        task, began, over = self.runtime._tasks.get(sid), time.monotonic(), False
+        if task is not None:
+            async def stop() -> None:
+                try:
+                    await self.runtime.interrupt(sid, cancel=True, principal=principal,
+                                                 role=role)
+                except HarnessError:
+                    pass                        # its row says it ended already
+                if not task.done():
+                    task.cancel()
+                    await self.runtime._wait_cancelled({sid: task}, CANCEL_WAIT_SECONDS)
+            try:
+                # wait(), not `await task`: that would hand a cancel of the
+                # comparison to the session's run, which it must end itself.
+                _done, still = await asyncio.wait({task}, timeout=limit)
+                if still:
+                    over = True
+                    await _to_the_end(stop())
+            except asyncio.CancelledError:
+                await _to_the_end(stop())
+                raise
+        return time.monotonic() - began, over
+
+    async def _check(self, adapter: WorkspaceAdapter, command: str) -> Check:
+        """Run a task's check in a copy: through the workspace, so where the
+        config says commands run (Docker too), with its time limit, and with
+        everything the command started stopped at the end."""
+        limit = float(self.runtime.hs.shell_timeout_seconds)
+        result = await adapter.shell(command, timeout=limit)
+        output = output_body(result)
+        if len(output) > CHECK_OUTPUT_CHARS:
+            output = "[only the end is shown]\n" + output[-CHECK_OUTPUT_CHARS:]
+        return Check(passed=None if result.timed_out else command_succeeded(result),
+                     timed_out=bool(result.timed_out),
+                     output=display_text(f"{status_line(result, limit)}\n{output}"))
+
+    async def _baseline(self, ev: dict, index: int, folder: WorkspaceAdapter) -> Check | None:
+        """The task's check on a copy nobody worked in, once per task. None
+        when the task has no check."""
+        command = ev["tasks"][index]["verification_command"]
+        if not command:
+            return None
+        known = next((row for row in ev["baselines"] if row["task_index"] == index), None)
+        if known is None:
+            copy = await create_worktree(
+                folder, f"{ev['id']}_t{index}", scratch_root=self.runtime.scratch_root,
+                base_commit=ev["tasks"][index]["base_commit"] or ev["base_commit"],
+                max_file_bytes=self._max_file_bytes)
+            try:
+                check = await self._check(await self._open(copy.path), command)
+            finally:
+                await _to_the_end(self._delete_copy(folder, copy.path))
+            known = {"task_index": index, "passed": check.passed, "output": check.output}
+            ev["baselines"].append(known)
+            self.db.update_harness_eval(ev["id"], baselines=ev["baselines"])
+        return Check(known["passed"], False, known["output"])
+
+    async def _delete_copy(self, folder: WorkspaceAdapter, path: str) -> None:
+        try:
+            await remove_worktree(folder, path, scratch_root=self.runtime.scratch_root)
+        except Exception:           # `recover` tries again at the next start
+            logger.warning("the copy of a comparison was left at %s", path, exc_info=True)
+
+    # -- stopping ----------------------------------------------------------------
+
+    async def _stop_one(self, eval_id: str, status: str, error: str | None) -> None:
+        task = self._tasks.get(eval_id)
+        if task is None or task.done():
+            return
+        if eval_id not in self._stopping:
+            self._stopping[eval_id] = (status, error)
+            task.cancel()
+        await self.runtime._wait_cancelled({eval_id: task}, CANCEL_WAIT_SECONDS)
 
     async def cancel_eval(
         self, eval_id: str, *, principal: str | None, role: str
@@ -551,22 +711,7 @@ class EvalRunner:
         ev = self.db.get_harness_eval(eval_id)
         if ev is None or role != "admin":
             raise EvalError(404, f"eval {eval_id} not found")
-        self._cancelled.add(eval_id)
-        active_sid = self._active_sessions.get(eval_id)
-        if active_sid:
-            try:
-                await self.runtime.interrupt(
-                    active_sid, cancel=True, principal=principal, role=role
-                )
-            except Exception:
-                pass
-        task = self._tasks.get(eval_id)
-        if task is not None and not task.done():
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
+        await self._stop_one(eval_id, "cancelled", None)
         self.db.record_audit(
             principal or "api",
             "harness_eval_cancel",
@@ -574,13 +719,63 @@ class EvalRunner:
         )
         return self.get_eval(eval_id, role=role)
 
+    async def stop(self) -> None:
+        """The backend is stopping."""
+        if self._cleanup is not None:
+            self._cleanup.cancel()
+        await asyncio.gather(*(self._stop_one(eid, "failed", STOPPED_EARLY)
+                               for eid in list(self._tasks)))
+
+    def recover(self) -> list[str]:
+        """At startup, before any request: close the comparisons a stopped
+        backend left running, and delete left copies in the background."""
+        stopped = []
+        for ev in self.db.running_harness_evals():
+            for run in self.db.list_harness_eval_runs(ev["id"]):
+                if run["status"] == "running" and run["session_id"]:
+                    # Its folder, the copy, is about to go: it cannot go on.
+                    self.db.set_harness_status(run["session_id"], "cancelled",
+                                               "comparison_stopped")
+            self._close(ev["id"], "failed", STOPPED_EARLY)
+            stopped.append(ev["id"])
+        self._cleanup = asyncio.create_task(self._delete_left_copies())
+        return stopped
+
+    async def _delete_left_copies(self) -> None:
+        """Delete the copies of comparisons that are over. Only folders this
+        database knows by name: another data directory's are not ours."""
+        base = Path(self.runtime.scratch_root).resolve() / "worktrees"
+        names = await asyncio.to_thread(
+            lambda: sorted(p.name for p in base.iterdir()) if base.is_dir() else [])
+        for name in names:
+            run = self.db.get_harness_eval_run(name) if name.startswith("er_") else None
+            eval_id = run["eval_id"] if run else name.rpartition("_t")[0]
+            ev = self.db.get_harness_eval(eval_id) if eval_id.startswith("ev_") else None
+            if ev is None or ev["status"] == "running":
+                continue
+            try:
+                await self._delete_copy(await self._open(ev["workspace_root"]),
+                                        str(base / name))
+            except HarnessError as exc:
+                logger.warning("the copy %s of a comparison was left: %s", name, exc.message)
+
+    # -- reading -------------------------------------------------------------------
+
     def get_eval(self, eval_id: str, *, role: str) -> dict[str, Any]:
         ev = self.db.get_harness_eval(eval_id)
         if ev is None:
             raise EvalError(404, f"eval {eval_id} not found")
         if role != "admin":
             raise EvalError(404, f"eval {eval_id} not found")
-        runs = self.db.list_harness_eval_runs(eval_id)
+        before = {row["task_index"]: row["passed"] for row in ev["baselines"]}
+        runs = [{**run, "baseline_passed": before.get(run["task_index"])}
+                for run in self.db.list_harness_eval_runs(eval_id)]
+        if ev["not_copied"] is None:
+            # From before phase 134, which stored a cost of 0 for every run
+            # and graded a model that never answered.
+            runs = [{**run, "estimated_cost_usd": None,
+                     "verification_passed": run["verification_passed"] if run["turns"] else None}
+                    for run in runs]
         capsules = self.db.list_agent_capsules(eval_id=eval_id, include_local=True, limit=500)
         by_id = {c["id"]: attach_integrity(c) for c in capsules}
         scorecard = compute_scorecard(ev["candidates"], runs, by_id)
@@ -598,14 +793,3 @@ class EvalRunner:
         for ev in self.db.list_harness_evals(limit=limit):
             out.append(self.get_eval(ev["id"], role=role))
         return out
-
-    async def stop(self) -> None:
-        for eid, task in list(self._tasks.items()):
-            self._cancelled.add(eid)
-            if not task.done():
-                task.cancel()
-                try:
-                    await task
-                except (asyncio.CancelledError, Exception):
-                    pass
-        self._tasks.clear()

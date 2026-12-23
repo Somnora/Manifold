@@ -175,9 +175,10 @@ def required_class(tool_name: str, *, op: str | None = None,
                 or path_covered is not True):
             return "file_write"
         return None
-    if tool_name == "git_rollback":
-        # A rollback saves the current state in a safety checkpoint before
-        # it changes anything, so it is itself undoable: gated only on request.
+    if tool_name in ("git_rollback", "integrate_subagent_diff"):
+        # A rollback, and a merge of a helper's work, save the current state
+        # in a safety checkpoint before they change anything, so each is
+        # itself undoable: gated only on request.
         return "file_write" if "file_write" in gated else None
     if tool_name in SHELL_TOOLS:
         return _shell_class(risk_level, sandbox, gated)
@@ -875,6 +876,22 @@ def rollback_preview(*, checkpoint_id: str, step_index: int | None = None,
     preview["note"] = ("Rolls the workspace back to this checkpoint. The "
                        "current state is saved in a safety checkpoint first, "
                        "and ignored files are never deleted.")
+    return preview
+
+
+def merge_preview(*, helper: str, subagent_id: str, files: list[str],
+                  diff: str, note: str | None = None) -> dict:
+    """The card for integrate_subagent_diff, asked only when file_write is
+    gated: whose work, which files, and the diff. What is shown is exactly
+    what an approval merges (a later change of the helper's is left out)."""
+    shown = ", ".join(files[:20]) + (", ..." if len(files) > 20 else "")
+    preview: dict[str, Any] = {
+        "helper": helper, "subagent_id": subagent_id,
+        "files": f"{len(files)}: {shown}" if files else "0"}
+    if note is not None:
+        preview["note"] = note
+    preview["diff"] = cap_diff(diff)
+    preview["checkpoint"] = "available"
     return preview
 
 

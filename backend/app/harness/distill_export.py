@@ -28,7 +28,7 @@ import shlex
 from pathlib import Path
 from typing import Any, Sequence
 
-from app.agent_capsules import verify_agent_capsule_integrity
+from app.agent_capsules import counts_as_verified, verify_agent_capsule_integrity
 
 SUPPORTED_FORMATS = ("sharegpt_tools", "openai_messages", "dpo_pairs")
 _DATASET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.jsonl$")
@@ -291,7 +291,7 @@ def build_dataset_rows(
                 (cap.get("goal_prompt") or "").strip(),
             )
             bucket = groups.setdefault(key, {"chosen": [], "rejected": []})
-            if cap.get("verification_passed") is True:
+            if counts_as_verified(cap):
                 bucket["chosen"].append(cap)
             elif cap.get("verification_passed") is False:
                 bucket["rejected"].append(cap)
@@ -322,7 +322,7 @@ def build_dataset_rows(
                     total_redactions += n
     else:
         for cap in capsules:
-            if only_verified_passing and cap.get("verification_passed") is not True:
+            if only_verified_passing and not counts_as_verified(cap):
                 skipped += 1
                 continue
             meta = {

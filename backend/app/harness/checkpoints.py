@@ -49,6 +49,7 @@ overwrite content it has not first saved in the safety checkpoint, or
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import os
 import posixpath
@@ -59,6 +60,7 @@ import stat
 import tempfile
 from dataclasses import dataclass, field
 
+from app.db import HARNESS_CHECKPOINT_KINDS
 from app.harness.context_engine import display_name
 from app.harness.workspace import (
     GIT_MAX_OUTPUT_BYTES,
@@ -283,17 +285,31 @@ class _Snapshot:
     not_checkpointed: list[dict]
 
 
-async def _snapshot_tree(adapter: WorkspaceAdapter, *,
-                         max_file_bytes: int) -> _Snapshot:
-    """Write the current working tree into a tree object, through a temp
-    index. Never touches the real index, HEAD or any file in the tree."""
+@contextlib.asynccontextmanager
+async def temp_index(adapter: WorkspaceAdapter):
+    """The environment that makes git use a temporary index of ours, inside
+    the git dir, deleted on the way out. The user's real index is never
+    read or written through it."""
     gitdir_out = await _git(adapter, ["rev-parse", "--absolute-git-dir"])
     gitdir = await adapter.realpath(gitdir_out.stdout.rstrip("\n"))
     # Absolute, inside the git dir: never relative to $HOME, which on a
     # remote box would not expand inside an env value.
     index = posixpath.join(gitdir, f"manifold-index-{secrets.token_hex(4)}")
-    env = {"GIT_INDEX_FILE": index}
     try:
+        yield {"GIT_INDEX_FILE": index}
+    finally:
+        for leftover in (index, index + ".lock"):
+            try:
+                await adapter.remove_git_temp(leftover)
+            except (WorkspaceError, OSError):
+                pass
+
+
+async def _snapshot_tree(adapter: WorkspaceAdapter, *,
+                         max_file_bytes: int) -> _Snapshot:
+    """Write the current working tree into a tree object, through a temp
+    index. Never touches the real index, HEAD or any file in the tree."""
+    async with temp_index(adapter) as env:
         base = await _head_commit(adapter)
         await _git(adapter, ["read-tree", base] if base else ["read-tree", "--empty"],
                    env=env)
@@ -392,12 +408,6 @@ async def _snapshot_tree(adapter: WorkspaceAdapter, *,
                                       for mode, sha, path in records))
         tree = (await _git(adapter, ["write-tree"], env=env)).stdout.strip()
         return _Snapshot(tree=tree, base=base, not_checkpointed=not_checkpointed)
-    finally:
-        for leftover in (index, index + ".lock"):
-            try:
-                await adapter.remove_git_temp(leftover)
-            except (WorkspaceError, OSError):
-                pass
 
 
 async def _in_root_git_dirs(adapter: WorkspaceAdapter) -> list[str]:
@@ -646,9 +656,20 @@ async def create_checkpoint(adapter: WorkspaceAdapter, session_id: str,
     could not hold (nested repositories, oversized untracked files).
     """
     _check_ids(session_id, step_index)
-    if kind not in ("auto", "pre_rollback"):
+    if kind not in HARNESS_CHECKPOINT_KINDS:
         raise CheckpointError(f"unknown checkpoint kind {kind!r}")
     snapshot = await _snapshot_tree(adapter, max_file_bytes=max_file_bytes)
+    return await store_checkpoint(adapter, snapshot, session_id, step_index, kind=kind,
+                                  previous_commit=previous_commit)
+
+
+async def store_checkpoint(adapter: WorkspaceAdapter, snapshot: _Snapshot,
+                           session_id: str, step_index: int, *, kind: str,
+                           previous_commit: str | None = None) -> dict:
+    """create_checkpoint's second half: a snapshot already taken becomes a
+    commit with a shadow ref (worktree.py plans a merge on the snapshot
+    first, and stores it only when it goes ahead)."""
+    _check_ids(session_id, step_index)
     args = ["commit-tree", snapshot.tree]
     if snapshot.base:
         args += ["-p", snapshot.base]
@@ -753,8 +774,12 @@ class RollbackProgress:
     # when that call provably never went out (_never_sent). Until then a
     # failure provably changed nothing.
     writes_started: bool = False
-    # The pre_rollback checkpoint, once it exists (create_checkpoint's dict).
+    # The safety checkpoint, once it exists (create_checkpoint's dict).
     safety: dict | None = None
+    # What is writing, for the sentences in `errors`: a rollback restores
+    # files, a merge of a helper's work (worktree.py) writes them.
+    action: str = "rollback"
+    verb: str = "restored"
 
 
 def _never_sent(exc: BaseException) -> bool:
@@ -816,12 +841,12 @@ async def _restore(adapter: WorkspaceAdapter, entries: list[_Entry],
             elif _write_failure_may_have_changed(result):
                 progress.uncertain.append(entry.path)
                 progress.errors.append({"path": entry.path, "error": (
-                    f"not restored: {detail}. The write failed part way, so this file "
-                    f"may now be missing or partly written; the safety checkpoint holds "
-                    f"it as it was before the rollback")})
+                    f"not {progress.verb}: {detail}. The write failed part way, so this "
+                    f"file may now be missing or partly written; the safety checkpoint "
+                    f"holds it as it was before the {progress.action}")})
             else:
                 progress.errors.append({"path": entry.path,
-                                        "error": f"not restored: {detail}"})
+                                        "error": f"not {progress.verb}: {detail}"})
     return blocked
 
 
@@ -832,19 +857,20 @@ def _under_any(path: str, roots: set[str]) -> bool:
 # What a rollback that stopped after it started writing knows, exactly:
 # every write or removal batch is recorded when it returns, and a batch the
 # failure cut is listed whole as "may have been changed" (uncertain).
-_STOPPED_KNOWN = ("the files listed as restored or removed were changed, the files "
-                  "listed as may have been changed were being written or removed when "
-                  "it stopped, every other file is as it was, and the safety checkpoint "
-                  "holds the state from before the rollback")
+def _stopped_known(progress: RollbackProgress) -> str:
+    return (f"the files listed as {progress.verb} or removed were changed, the files "
+            f"listed as may have been changed were being written or removed when "
+            f"it stopped, every other file is as it was, and the safety checkpoint "
+            f"holds the state from before the {progress.action}")
 
 
-def _stopped_text(exc: BaseException, writes_started: bool) -> str:
+def _stopped_text(exc: BaseException, progress: RollbackProgress) -> str:
     """The `errors` entry of a rollback that a workspace failure stopped
     after its safety checkpoint."""
-    if not writes_started:
-        return (f"the rollback stopped before changing any file ({exc}); the "
+    if not progress.writes_started:
+        return (f"the {progress.action} stopped before changing any file ({exc}); the "
                 f"workspace is as it was")
-    return f"the rollback stopped part way ({exc}): {_STOPPED_KNOWN}"
+    return f"the {progress.action} stopped part way ({exc}): {_stopped_known(progress)}"
 
 
 async def rollback_to(adapter: WorkspaceAdapter, target_commit: str,
@@ -898,13 +924,20 @@ async def rollback_to(adapter: WorkspaceAdapter, target_commit: str,
                               f"current state failed, so nothing was changed ({exc})") from exc
     progress.safety = safety
 
+    return await apply_tree(adapter, target_commit, progress)
+
+
+async def apply_tree(adapter: WorkspaceAdapter, target: str,
+                     progress: RollbackProgress) -> dict:
+    """Make the working tree `target` (a commit or a tree id), the current
+    state being saved already in `progress.safety`. Never raises a
+    workspace error: the result says how far it got (rollback_outcome)."""
     incomplete = False
     try:
-        await _apply_rollback(adapter, target_commit, safety, progress)
+        await _apply_rollback(adapter, target, progress.safety, progress)
     except (WorkspaceError, OSError) as exc:
         incomplete = True
-        progress.errors.append({"path": None,
-                                "error": _stopped_text(exc, progress.writes_started)})
+        progress.errors.append({"path": None, "error": _stopped_text(exc, progress)})
     return _result_of(progress, incomplete=incomplete)
 
 
@@ -936,10 +969,11 @@ def interrupted_rollback_result(progress: RollbackProgress) -> dict | None:
     if progress.safety is None:
         return None
     if progress.writes_started:
-        stopped = f"the rollback was interrupted part way: {_STOPPED_KNOWN}"
+        stopped = (f"the {progress.action} was interrupted part way: "
+                   f"{_stopped_known(progress)}")
     else:
-        stopped = ("the rollback was interrupted before it changed any file; the "
-                   "workspace is as it was")
+        stopped = (f"the {progress.action} was interrupted before it changed any file; "
+                   f"the workspace is as it was")
     result = _result_of(progress, incomplete=True)
     result["errors"].append({"path": None, "error": stopped})
     result["ok"] = False
@@ -1017,13 +1051,13 @@ async def _apply_rollback(adapter: WorkspaceAdapter, target_commit: str, safety:
             continue                   # listed in skipped_git_dirs
         if path in unsaved:
             errors.append({"path": path, "error": (
-                "not restored: the current file is not in the safety checkpoint "
-                "(too large to checkpoint), so overwriting it could not be undone")})
+                f"not {progress.verb}: the current file is not in the safety checkpoint "
+                f"(too large to checkpoint), so overwriting it could not be undone")})
             continue
         if _under_any(path, nested):
             errors.append({"path": path, "error": (
-                "not restored: it is inside a nested repository, which "
-                "checkpoints do not cover")})
+                f"not {progress.verb}: it is inside a nested repository, which "
+                f"checkpoints do not cover")})
             continue
         to_restore.append(entry)
 
@@ -1036,8 +1070,8 @@ async def _apply_rollback(adapter: WorkspaceAdapter, target_commit: str, safety:
             [e.path for e in fresh])) if info.get("t") in ("file", "link", "other")}
         for path in sorted(occupied):
             errors.append({"path": path, "error": (
-                "not restored: a file is already there that the safety checkpoint "
-                "did not save (it is ignored), so overwriting it could not be undone")})
+                f"not {progress.verb}: a file is already there that the safety checkpoint "
+                f"did not save (it is ignored), so overwriting it could not be undone")})
         to_restore = [e for e in to_restore if e.path not in occupied]
 
     blocked = await _restore(adapter, to_restore, progress, final=False)

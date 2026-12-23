@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -149,32 +150,94 @@ def _serialize_trajectory(turns: list[dict]) -> list[dict]:
     return out
 
 
-def _extract_verification_from_turns(turns: list[dict]) -> tuple[str | None, bool | None]:
-    """Read the last `verify_workspace` call & outcome from stored turns.
-    Returns `(command, passed)` where `passed` is None if never run or unknown."""
-    cmd_by_call_id: dict[str, str] = {}
-    last_cmd: str | None = None
-    last_ok: bool | None = None
-    for t in turns:
-        if t.get("role") == "assistant":
-            for tc in t.get("tool_calls") or []:
-                if tc.get("name") == "verify_workspace":
-                    raw_args = tc.get("arguments")
-                    args = raw_args
-                    if isinstance(raw_args, str):
-                        try:
-                            args = json.loads(raw_args)
-                        except ValueError:
-                            args = {}
-                    if isinstance(args, dict) and isinstance(args.get("command"), str):
-                        cmd_by_call_id[str(tc.get("id") or "")] = args["command"]
-        elif t.get("role") == "tool" and t.get("tool_name") == "verify_workspace":
-            cid = str(t.get("tool_call_id") or "")
-            meta = t.get("meta") or {}
-            last_cmd = cmd_by_call_id.get(cid) or (meta.get("data") or {}).get("command") or last_cmd
-            ok_val = meta.get("ok")
-            last_ok = ok_val if isinstance(ok_val, bool) else None
-    return last_cmd, last_ok
+def launched_cost(spend: dict | None) -> float | None:
+    """What the instances a session launched cost, from
+    manifold_ops.spend_for_session. None when it launched none: what its
+    model costs is not measured there, and "$0" would claim it was free."""
+    if not spend or spend.get("spend_usd") is None or spend.get("launches") == 0:
+        return None
+    return round(float(spend["spend_usd"]), 6)
+
+
+def counts_as_verified(capsule: dict[str, Any]) -> bool:
+    """Whether the capsule's passed check says something about the model's
+    work: it passed, and is not known to have passed before that work."""
+    return (capsule.get("verification_passed") is True
+            and (capsule.get("metrics") or {}).get("baseline_passed") is not True)
+
+
+@dataclass(frozen=True)
+class LastCheck:
+    """A session's last `verify_workspace` run, as far as it still says
+    something about the files. `passed` None: no check ran, how it ended is
+    unknown, or files changed after it; `note` then says which of the last
+    two it is."""
+    command: str | None = None
+    passed: bool | None = None
+    note: str | None = None
+
+
+# Tools that write files whenever they did not fail outright, and the
+# outcomes a held tool reports when it changed nothing.
+_WRITING_TOOLS = ("edit_file", "write_file", "git_rollback", "integrate_subagent_diff")
+_CHANGED_NOTHING = ("unchanged", "conflict", "nothing")
+# Commands of these risk levels do not change sources (risk.RISKS).
+_HARMLESS_RISKS = ("read_only", "build_test")
+
+
+def _may_have_changed_files(turn: dict) -> bool:
+    """Whether this tool result can mean different files than before it.
+    Edits by people, other sessions and MCP tools are not in a session's
+    turns, so nothing is claimed about those."""
+    meta = turn.get("meta") or {}
+    data = meta.get("data") if isinstance(meta.get("data"), dict) else {}
+    name, ok = turn.get("tool_name"), meta.get("ok")
+    if meta.get("approval") in ("denied", "expired"):
+        return False
+    if name in _WRITING_TOOLS:
+        outcome = data.get("outcome")
+        return outcome not in _CHANGED_NOTHING if outcome else ok is not False
+    if name == "run_shell":
+        ran = ok is not False or "exit_code" in data       # it failed, or never started
+        return ran and meta.get("risk") not in _HARMLESS_RISKS
+    return False
+
+
+def last_check(turns: list[dict]) -> LastCheck:
+    """The last `verify_workspace` call and its result. A result is good
+    until the files change: a pass from before the last edit used to be
+    reported as the session's, sealed into its capsule and exported as a
+    verified training example (phase 134)."""
+    commands: dict[str, str] = {}
+    check = LastCheck()
+    for turn in turns:
+        if turn.get("role") == "assistant":
+            for tc in turn.get("tool_calls") or []:
+                if tc.get("name") != "verify_workspace":
+                    continue
+                args = tc.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        args = None
+                if isinstance(args, dict) and isinstance(args.get("command"), str):
+                    commands[str(tc.get("id") or "")] = args["command"]
+        elif turn.get("role") != "tool":
+            continue
+        elif turn.get("tool_name") == "verify_workspace":
+            meta = turn.get("meta") or {}
+            ok = meta.get("ok")
+            check = LastCheck(
+                command=(commands.get(str(turn.get("tool_call_id") or ""))
+                         or (meta.get("data") or {}).get("command") or check.command),
+                passed=ok if isinstance(ok, bool) else None,
+                note=None if isinstance(ok, bool) else "how the last check ended is unknown")
+        elif check.passed is not None and _may_have_changed_files(turn):
+            was = "passed" if check.passed else "failed"
+            check = replace(check, passed=None, note=(
+                f"files may have changed after the last check, which {was}"))
+    return check
 
 
 def _parse_iso(ts: str | None) -> datetime | None:
@@ -313,10 +376,18 @@ def seal_session_capsule(
     final_git_patch: str | None = None,
     verification_command: str | None = None,
     verification_passed: bool | None = None,
+    baseline_passed: bool | None = None,
     spend_fn: Callable[[str], dict] | None = None,
+    cost_usd: float | None = None,
     lora_name: str | None = None,
 ) -> dict[str, Any]:
-    """Build, hash, and append-only persist an immutable Agent Run Capsule."""
+    """Build, hash, and append-only persist an immutable Agent Run Capsule.
+
+    baseline_passed: whether the same check passed before the model did
+    anything (a model comparison measures that; None: not known). cost_usd:
+    what the run cost, when the caller measured it; otherwise spend_fn says
+    what the instances the session launched cost.
+    """
     session = db.get_harness_session(session_id)
     if session is None:
         raise AgentCapsuleError(404, f"harness session {session_id} not found")
@@ -332,9 +403,9 @@ def seal_session_capsule(
     git_pin = session.get("git_pin") if isinstance(session.get("git_pin"), dict) else {}
     git_commit = workspace_git_commit or git_pin.get("head") or None
 
-    turn_ver_cmd, turn_ver_ok = _extract_verification_from_turns(turns)
-    ver_cmd = verification_command if verification_command is not None else turn_ver_cmd
-    ver_ok = verification_passed if verification_passed is not None else turn_ver_ok
+    check = last_check(turns)
+    ver_cmd = verification_command if verification_command is not None else check.command
+    ver_ok = verification_passed if verification_passed is not None else check.passed
 
     sub = db.get_harness_subagent(session_id) if hasattr(db, "get_harness_subagent") else None
     tier_policy = (
@@ -363,12 +434,10 @@ def seal_session_capsule(
         ),
     }
 
-    est_cost: float | None = None
-    if spend_fn is not None:
+    est_cost = cost_usd
+    if est_cost is None and spend_fn is not None:
         try:
-            sp = spend_fn(session_id)
-            if isinstance(sp, dict) and sp.get("spend_usd") is not None:
-                est_cost = round(float(sp["spend_usd"]), 6)
+            est_cost = launched_cost(spend_fn(session_id))
         except Exception:
             est_cost = None
 
@@ -387,6 +456,10 @@ def seal_session_capsule(
         resolved_model=resolved_model,
         estimated_cost_usd=est_cost,
     )
+    if verification_passed is None and check.note:
+        metrics["verification_note"] = check.note     # why there is no verdict
+    if baseline_passed is not None:
+        metrics["baseline_passed"] = baseline_passed
 
     record: dict[str, Any] = {
         "id": new_agent_capsule_id(),
@@ -420,8 +493,9 @@ def export_capsule_markdown(capsule: dict[str, Any]) -> str:
     verified = attach_integrity(capsule)
     ok_label = "VERIFIED" if verified["integrity_ok"] else f"TAMPERED ({verified.get('integrity_error')})"
     ver = verified.get("verification_passed")
-    ver_label = "PASSED" if ver is True else ("FAILED" if ver is False else "NOT RUN")
     m = verified.get("metrics") or {}
+    ver_label = ("PASSED" if ver is True else "FAILED" if ver is False
+                 else "NOT KNOWN" if verified.get("verification_command") else "NOT RUN")
 
     def _fmt(v: Any) -> str:
         return "—" if v is None else str(v)
@@ -436,7 +510,8 @@ def export_capsule_markdown(capsule: dict[str, Any]) -> str:
         f"- **Model:** `{verified['model_ref']}` (resolved: `{verified.get('resolved_model') or '—'}`)",
         f"- **Workspace:** `{verified.get('workspace_kind')}` (git commit: `{verified.get('workspace_git_commit') or '—'}`)",
         f"- **Verification:** **{ver_label}**"
-        + (f" (`{verified['verification_command']}`)" if verified.get("verification_command") else ""),
+        + (f" (`{verified['verification_command']}`)" if verified.get("verification_command") else "")
+        + (f": {m['verification_note']}" if m.get("verification_note") else ""),
         "",
         "## Goal",
         "",

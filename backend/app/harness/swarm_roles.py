@@ -96,8 +96,12 @@ ROLE_PROFILES: dict[str, SwarmRoleProfile] = {
         mutating=True,
         prompt_appendix=(
             "## Swarm role: coder\n"
-            "You are a coding subagent working in an isolated workspace. Make "
-            "focused, minimal, well-tested changes that satisfy the assigned "
+            "You are a coding subagent. Unless your goal says otherwise you "
+            "work in a private copy of the coordinator's folder: it has their "
+            "uncommitted changes, and yours reach them only when they merge. "
+            "Files git ignores (.env, node_modules, virtual environments, build "
+            "output) are not in the copy; do not take that for a broken project. "
+            "Make focused, minimal, well-tested changes that satisfy the assigned "
             "goal, run relevant tests before finishing, and summarize the "
             "exact files changed and verification results for the coordinator."
         ),

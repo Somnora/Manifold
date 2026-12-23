@@ -52,7 +52,7 @@ The other fields, all optional:
 | `instance_id` | required for `remote_gpu`; the instance must be connected |
 | `sandbox` | local only: where commands run, `docker`, `host` or `auto` (default: what `harness.local_sandbox` says). What cannot be had is refused (409) with the reason ("How commands run on this machine" below) |
 | `sandbox_image` | local only: the Docker image for them, such as `node:22`. Naming one asks for Docker (default `harness.sandbox_image`, `python:3.12-slim`) |
-| `message` | the first message; the run starts at once when it is given (while a rollback of the same workspace is in progress, when that ends) |
+| `message` | the first message; the run starts at once when it is given (while a rollback of the same workspace, or a merge into it, is in progress, when that ends) |
 | `max_output_tokens` | per reply (default `harness.max_output_tokens`, 16384) |
 | `context_window` | the context window to assume. When the model server reports its own, the smaller of the two is used; with neither, `harness.default_context_window` (32768), lowered to what the server read if it is then seen to cut a prompt short |
 | `temperature` | 0 to 2 |
@@ -98,7 +98,7 @@ keeps the prompt it was created with.
 
 | status | meaning |
 |---|---|
-| `idle` | created; nothing asked yet (with `status_reason` `waiting_for_rollback`: a message is queued and its run starts when a rollback of the workspace ends) |
+| `idle` | created; nothing asked yet (with `status_reason` `waiting_for_rollback`: a message is queued and its run starts when a rollback of the workspace, or a merge of a helper's work into it, ends) |
 | `running` | the model or a tool is working |
 | `waiting_approval` | a tool call waits for a human decision in Approvals |
 | `paused` | stopped on purpose; `status_reason` says why, and what `resume` does (below) |
@@ -200,7 +200,7 @@ helps to pick one that is good at calling tools.
 | `GET /harness/sessions` | the list, newest first |
 | `GET /harness/sessions/{id}` | turns, checkpoints, pending approvals, the commands allowed for the session (`command_allows`, "Allowing a command for the session" below), and spend, context and cache figures. A figure nobody reported is `null`, never 0 |
 | `GET /harness/sessions/{id}/events` | the event feed (below) |
-| `POST /harness/sessions/{id}/messages` | `{"content": ...}`. While it runs, the message steers it at the next safe point; at rest it starts a new run. Answers `{queued, started, deferred, inbox_id}`. `deferred: true` means the message waits and its run starts later: a rollback of the workspace holds it (the session keeps its status with `status_reason` `waiting_for_rollback`, and the run starts when the rollback ends), or an interrupt is still stopping the session's run (`after_interrupt: true`; a new run starts once it has stopped). While a `cancel: true` interrupt is still stopping the run, a message gets 409. Text holding a lone UTF-16 surrogate (an unpaired escape such as `\ud83d`) gets 422, because it cannot be stored |
+| `POST /harness/sessions/{id}/messages` | `{"content": ...}`. While it runs, the message steers it at the next safe point; at rest it starts a new run. Answers `{queued, started, deferred, inbox_id}`. `deferred: true` means the message waits and its run starts later: a rollback or a merge holds the workspace (the session keeps its status with `status_reason` `waiting_for_rollback`, whichever it is, and the run starts when it ends), or an interrupt is still stopping the session's run (`after_interrupt: true`; a new run starts once it has stopped). While a `cancel: true` interrupt is still stopping the run, a message gets 409. Text holding a lone UTF-16 surrogate (an unpaired escape such as `\ud83d`) gets 422, because it cannot be stored |
 | `POST /harness/sessions/{id}/interrupt` | `{"cancel": false}`. Stops the run: the reply so far is kept, a running command is killed, a pending approval expires. Ends `paused`, or `cancelled` with `cancel: true` (a plain interrupt sent while a `cancel: true` is still stopping the run does not undo the cancel). Once the stop is accepted the run starts nothing new (no model request, tool call or approval card). While the call waits (up to 30 s) the run is cancelled again every 0.1 s until it has ended, except while a rollback or a command's stop is finishing. Works while the session is running, waiting for an approval, or holding a message whose run waits for a rollback; 409 in any other state |
 | `POST /harness/sessions/{id}/resume` | `{"token_budget"?, "spend_limit_usd"?}`. Continues a paused or failed session, optionally with a new token budget or spend limit |
 | `POST /harness/sessions/{id}/fork` | `{"from_step": N, "title"?, "rollback": false}`. A new idle session with the history up to step N (moved back to the nearest complete step), sharing the same workspace and MCP servers. `"rollback": true` also puts the workspace back to how it was after that step (below). Its gated classes are the parent's plus the current `harness.gated_classes`; its sandbox is the parent's |
@@ -884,6 +884,8 @@ session on that workspace starts its run only after the rollback ends (a
 resume, another rollback or a fork with rollback is refused until then).
 Meanwhile that session shows `status_reason` `waiting_for_rollback`; an
 interrupt drops the waiting run and keeps the message for a later resume.
+A merge of a helper's work into the workspace (see "Helpers" below) holds it
+the same way and shows the same `status_reason`.
 Its result lists exactly what it did: `restored_files`, `removed_files`, and
 `uncertain_files`, the files a failed write or a dropped connection may have
 changed (a write replaces the old file, so a full disk can leave it missing
@@ -905,6 +907,7 @@ to finish. Quitting the desktop app or killing the backend does not wait:
 a rollback in progress then stops part way, its safety checkpoint exists
 only as the git ref `refs/manifold/checkpoints/<session>/<step>`, and
 nobody is told.
+A merge is left to finish, and is waited for, the same way.
 
 When the folder is not a git repository, or is a subfolder of one, there
 are no checkpoints: `git_status`, `git_diff` and `git_rollback` are not
@@ -912,12 +915,123 @@ offered, and every file write asks first. In the Docker sandbox, builds and
 tests still run there without asking, and nothing they change can be
 undone. The harness never runs `git init` for you.
 
+## Helpers
+
+A session created with `"swarm": true` ("Let it start helpers" in the
+Workbench) may start helpers, called subagents in the API: sessions of their
+own that work at the same time, each with a role, a goal and, if you like,
+another model or a LoRA adapter. The model gets the tools `spawn_subagent`,
+`message_subagent`, `wait_subagents`, `integrate_subagent_diff` and
+`cancel_subagent`. An outside agent has the same over the MCP bridge, and a
+person under Swarm Topology in the Workbench.
+
+The role decides where a helper works: a `coder` in a private copy of the
+folder, a `verifier` in the coordinator's folder itself, a `planner`,
+`explorer`, `reviewer` or `researcher` in that folder without changing it, and
+`gpu_ops` without a workspace. `workspace_mode` (`worktree`, `inherit`,
+`read_only`, `none`) picks another where the role allows it.
+
+| route | what it does |
+|---|---|
+| `POST /harness/sessions/{id}/subagents` | starts a helper of this session |
+| `GET /harness/sessions/{id}/swarm` | the whole tree: each helper's status, tokens, and how many files its copy changed since its work was last merged (`unmerged_files`; `null` with `diff_error` when the copy cannot be read) |
+| `POST /harness/subagents/{id}/integrate` | merges a helper's work into its coordinator's folder |
+| `POST /harness/subagents/{id}/cancel` | stops a helper and the ones it started, and deletes their copies (`"cleanup_worktree": false` keeps them) |
+
+**A copy of the folder as it is now.** A private copy is a git worktree in
+Manifold's own data folder (under `/workspace/ephemeral` on a GPU instance).
+It holds the coordinator's folder as it is at that moment, with work that is
+not committed and files git does not track yet. Files git ignores (a `.venv`,
+`node_modules`) are not in it. Nor are nested repositories and files too large
+to checkpoint; the answer lists those as `not_copied`. Making a copy runs no
+hook and no filter of the repository, and commits, stages and changes nothing
+in the folder. No copy can be made when the session's folder is not the top
+level of a git repository: the helper is refused, with the reason.
+
+**Merging.** A merge compares three versions of each file: the one the copy
+started from, the helper's, and the folder's now. Files only the helper
+changed are written exactly, byte for byte. When both changed the same text
+file in different places, both edits are kept. Anything else is a conflict,
+and then no file is changed at all: the answer (HTTP 409) names each file,
+why, and the helper's side as a diff. Nothing is committed or staged, and your
+branch, index and stash are never touched. A safety checkpoint is saved first,
+so a merge is undone like any other change: roll back to the checkpoint its
+answer names. From then on that work counts as not merged again, so it can
+still be merged later and is not lost with the copy.
+
+A merge does not wait for the coordinator to be at rest. It writes only files
+that are still as they were when it looked, and it is never cut in half: like
+a rollback, it finishes when the request that asked for it goes away, and
+another merge or a rollback of the same folder waits its turn. Merging again
+later brings only what the helper did since.
+
+When you ask to approve file writes (`file_write` in `harness.gated_classes`),
+a merge the model asks for shows its diff in Approvals first, and exactly what
+the card showed is merged, whatever the helper does meanwhile.
+
+**Ending a helper.** Cancelling one, or deleting its copy in the Workbench,
+first saves what was never merged as a commit in your repository, under
+`refs/manifold/worktrees/<helper>/discarded`; the answer gives its id
+(`saved_commit`, for `git show`). When that is not possible the copy is kept
+and the answer says why. The copy of a finished helper stays until then.
+
+**Limits.** `swarm.max_concurrent_subagents` counts every helper that runs or
+is being started, however many are asked for at once. `token_budget` and
+`spend_limit_usd` cover a session together with all its helpers: a helper gets
+what is left, and stops when the coordinator's limit is used up, with
+`last_error` saying whose limit it was. `tokens_used_with_helpers` in the
+session's view is the total.
+
+What a coordinator is told about a helper's checks is what still holds: a
+check that passed counts only until files may have changed after it.
+
+## Comparing models
+
+`POST /harness/evals` (the Workbench's Shootouts tab, or `run_model_shootout`
+over MCP; admins only) gives several models the same tasks and scores them.
+Each run is a session on its own copy of the folder.
+
+- **One start for all.** The folder as it is when the comparison starts,
+  work that is not committed included, becomes one commit (`base_commit`) and
+  every run starts from it; `not_copied` lists what it does not hold. A task
+  may name another commit instead. A folder that is not the top level of a
+  git repository, and a commit that does not exist, are refused at the start.
+- **The check runs twice.** A task's `verification_command` runs once before
+  any model worked (`baselines`) and once after each run. One that passes
+  both times proves nothing: it is counted in `already_passing_count`, not in
+  the pass rate, and is no example to train on. Its output is kept
+  (`check_output`, the last 4,000 characters). It runs where the session's own
+  commands would, and ends at `harness.shell_timeout_seconds` with everything
+  it started. One that never finishes gives no verdict, unless it did finish
+  before the model's changes: then the model broke it.
+- **Only work is graded.** A model that never answered is `failed` with the
+  reason and has no score. One that ran out of steps, or got stuck, is
+  `failed` too, but what it left is still checked.
+- **A LoRA adapter is really asked.** A candidate's `lora_name` is the model
+  the gateway is asked for; when nothing serves it, the run fails and says so.
+- **Cost** is the time each run took on the instance that served it, at that
+  instance's price. It is 0 for a model on this machine, and `null`, never 0,
+  when no price is known: an API, or an instance whose price is unknown. With
+  `budget_usd_cap` such a candidate is refused at the start, because the cap
+  could not be kept. When the cap is reached the current run is stopped and
+  the rest are skipped.
+- **No shell.** The models in a comparison have no `run_shell`, because nobody
+  is there to approve its commands. Classes you gate in
+  `harness.gated_classes` still ask.
+- **Stopping.** Cancelling stops the model, a check that is running and
+  everything it started. After a crash or a quit in the middle, the
+  comparison is `failed` and says so, and its copies are deleted at the next
+  start.
+
+One small ref per comparison, `refs/manifold/worktrees/<id>/base`, stays in
+the repository, so that the commit its results name can still be looked at.
+
 ## Budgets and limits
 
 - `token_budget`: counts prompt plus completion tokens as the model server
-  reports them, for every model call the session makes (the summarizer's
-  included). When a server does not report usage, or reports a count that
-  is not a whole number from 0 to 2^63-1 (or a prompt count of 0, which no
+  reports them, for every model call the session and its helpers make (the
+  summarizer's included). When a server does not report usage, or reports a
+  count that is not a whole number from 0 to 2^63-1 (or a prompt count of 0, which no
   request has, or a completion count of 0 for a reply that holds text,
   reasoning or a tool call: a server that sends 0 there did not count; the
   summarizer's completion count of 0 is never believed), or a reply is cut short
@@ -938,7 +1052,7 @@ undone. The harness never runs `git init` for you.
   no capacity the launch fails, and the model can ask for another type,
   which gets its own approval card.
 - `spend_limit_usd`: counts the dollars accrued by instances this session
-  launched through `manifold_ops` (their purpose starts with
+  and its helpers launched through `manifold_ops` (their purpose starts with
   `harness:<session id>`), computed exactly as the Spend page computes them.
   The check uses the upper bound; when an instance's rate is unknown, the
   session refuses further launches because its spend cannot be bounded.

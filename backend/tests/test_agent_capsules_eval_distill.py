@@ -237,16 +237,19 @@ def test_shootout_two_models_isolated_worktrees_scorecard_and_dpo_export(
         Reply(content="Changed calc.add to multiply."),
     ])
     application = build_harness_app(tmp_path, model_a, api_token=OWNER)
-    application.state.harness.gateway = MultiModelGateway({
+    # The adapter answers to its own name; the bare base model must never be
+    # asked in its place (phase 134: it was).
+    gateway = application.state.harness.gateway = MultiModelGateway({
         "model-smart": model_a,
-        "model-weak": model_b,
+        "coder-v1": model_b,
+        "model-weak": ScriptedModel([]),
     })
     application.state.datasets_root = tmp_path / "data"
-    # Give each session a known non-zero spend so cost_per_solved_task is tested!
-    application.state.harness._spend_fn = lambda sid: {"spend_usd": 0.25}
     headers = {"Authorization": f"Bearer {OWNER}"}
 
     with TestClient(application, headers=headers) as client:
+        # Both are served on an instance with a price, so the runs have a cost.
+        gateway.instance_id = launch_connected(client)[1]
         resp = client.post("/harness/evals", json={
             "name": "calc-fix-shootout",
             "workspace_root": str(repo),
@@ -281,13 +284,13 @@ def test_shootout_two_models_isolated_worktrees_scorecard_and_dpo_export(
         assert smart["verified_count"] == 1
         assert smart["pass_rate"] == 1.0
         assert smart["tool_validity_rate"] == 1.0
-        assert smart["total_cost_usd"] == 0.25
-        assert smart["cost_per_solved_task"] == 0.25
+        assert smart["total_cost_usd"] > 0
+        assert smart["cost_per_solved_task"] == smart["total_cost_usd"]
 
         assert weak["verified_count"] == 0
         assert weak["failed_count"] == 1
         assert weak["pass_rate"] == 0.0
-        assert weak["total_cost_usd"] == 0.25
+        assert weak["total_cost_usd"] > 0
         # Hard rule: 0 solved -> cost_per_solved_task MUST be None, never $0 or ZeroDivisionError!
         assert weak["cost_per_solved_task"] is None
 
@@ -325,15 +328,16 @@ def test_shootout_two_models_isolated_worktrees_scorecard_and_dpo_export(
         assert "<think>" in pair["chosen"][1]["content"]
 
 
-def test_shootout_budget_cap_skips_remaining_runs(tmp_path, monkeypatch):
+def test_shootout_budget_cap_stops_a_run_and_skips_the_rest(tmp_path, monkeypatch):
     isolate_home(monkeypatch, tmp_path)
     repo = make_git_repo(tmp_path / "work" / "repo-cap", {"x.py": "1\n"})
-    model = ScriptedModel([Reply(content="first"), Reply(content="second")])
+    model = ScriptedModel([Reply(hang=True), Reply(content="second")])
     application = build_harness_app(tmp_path, model, api_token=OWNER)
-    application.state.harness._spend_fn = lambda sid: {"spend_usd": 1.0}
+    gateway = application.state.harness.gateway = FakeGateway(model, kind="instance")
     headers = {"Authorization": f"Bearer {OWNER}"}
 
     with TestClient(application, headers=headers) as client:
+        gateway.instance_id = launch_connected(client)[1]
         resp = client.post("/harness/evals", json={
             "name": "budget-cap-test",
             "workspace_root": str(repo),
@@ -342,12 +346,15 @@ def test_shootout_budget_cap_skips_remaining_runs(tmp_path, monkeypatch):
                 {"label": "c1", "model_ref": "m1"},
                 {"label": "c2", "model_ref": "m2"},
             ],
-            "budget_usd_cap": 0.5,
+            "budget_usd_cap": 0.0001,          # half a second of this instance
         })
-        assert resp.status_code == 201
+        assert resp.status_code == 201, resp.text
         done = _wait_eval(client, resp.json()["id"])
-        statuses = [r["status"] for r in done["runs"]]
-        assert statuses == ["completed", "skipped_budget"]
+        first, second = done["runs"]
+        assert (first["status"], second["status"]) == ("failed", "skipped_budget")
+        assert first["error"] == "stopped: the cap of $0.0001 was reached"
+        assert first["estimated_cost_usd"] >= 0.0001
+        assert client.get(f"/harness/sessions/{first['session_id']}").json()["status"] == "cancelled"
 
 
 def test_shootout_replay_from_source_capsule_and_cancel(tmp_path, monkeypatch):

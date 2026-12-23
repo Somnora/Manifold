@@ -41,6 +41,7 @@ from app import spend
 from app.auth import bind_principal
 from app.db import utcnow
 from app.dispatcher import ParameterError, coerce_parameters
+from app.harness import budgets
 from app.harness.approvals import gpu_spend_preview, principal_problem
 from app.harness.tools import (
     Prepared,
@@ -217,22 +218,30 @@ def spend_for_session(db, orchestrator, sid: str, *, now_iso: str | None = None)
 
 
 def _refuse_over_spend_limit(ctx: ToolContext) -> None:
-    """Before launch_gpu: refuse when the session's spend limit is reached,
-    or when its spend cannot be bounded (conservative: the upper bound is
-    what is compared)."""
-    limit = ctx.session.get("spend_limit_usd")
-    if limit is None:
-        return
-    spent = ctx.services.spend_of_session(session_id(ctx))
-    upper = spent.get("spend_usd_upper")
-    if upper is None:
-        raise ToolProblem("launch refused: this session has a spend limit, and the cost "
-                          "of an instance it already launched is not known, so its "
-                          "spend cannot be bounded. Ask the user.")
-    if upper >= limit:
-        raise ToolProblem(f"launch refused: this session's spend limit of ${limit:.2f} "
-                          f"is reached (up to ${upper:.2f} so far). Ask the user to "
-                          f"raise it.")
+    """Before launch_gpu: refuse when a spend limit this session counts
+    towards is reached, or when the spend under it cannot be bounded
+    (conservative: the upper bound is what is compared). A limit covers the
+    session's helpers, so a helper counts towards its coordinator's limit
+    too (budgets.py, phase 134)."""
+    own, db = session_id(ctx), ctx.services.db
+    for sid in budgets.with_coordinators(db, own):
+        row = ctx.session if sid == own else db.get_harness_session(sid)
+        limit = row.get("spend_limit_usd") if row else None
+        if limit is None:
+            continue
+        spent = budgets.spend(db, ctx.services.spend_of_session, sid)
+        upper = spent["spend_usd_upper"] if spent else None
+        whose = "this session" if sid == own else f"session {sid}, which started this helper,"
+        if upper is None:
+            raise ToolProblem(f"launch refused: {whose} has a spend limit, and the cost "
+                              f"of an instance launched under it is not known, so its "
+                              f"spend cannot be bounded. Ask the user.")
+        if upper >= limit:
+            limit_of = "this session's spend limit" if sid == own else (
+                f"the spend limit of session {sid}, which covers its helpers,")
+            raise ToolProblem(f"launch refused: {limit_of} of ${limit:.2f} "
+                              f"is reached (up to ${upper:.2f} so far). Ask the user to "
+                              f"raise it.")
 
 
 # -- prepare ---------------------------------------------------------------------------

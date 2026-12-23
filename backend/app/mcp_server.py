@@ -2329,9 +2329,10 @@ async def spawn_harness_subagent(
     note: str = "",
 ) -> dict:
     """Spawn a specialized multi-turn subagent child session (roles: planner,
-    explorer, coder, reviewer, verifier, researcher, gpu_ops). Coding subagents
-    run in isolated git worktrees by default; enforces depth, concurrency, and
-    inherited budget guards."""
+    explorer, coder, reviewer, verifier, researcher, gpu_ops). A coding subagent
+    works in a private copy of the session's folder as it is now: uncommitted
+    changes are included, files git ignores are not. Enforces depth,
+    concurrency and inherited budget guards."""
     body: dict = {"role": role, "goal": goal, "allow_nesting": allow_nesting}
     if model_ref:
         body["model_ref"] = model_ref
@@ -2357,7 +2358,8 @@ async def spawn_harness_subagent(
 @mcp.tool()
 async def get_harness_swarm(session_id: str, note: str = "") -> dict:
     """Return the live recursive swarm tree for a coordinator session (roles,
-    models/LoRAs, statuses, worktree diff stats, tokens, observed tok/s, cost)."""
+    models/LoRAs, statuses, changes not merged yet, tokens, observed tok/s, and
+    what the instances each one launched cost)."""
     return await _call(
         "get_harness_swarm", "GET",
         f"/harness/sessions/{session_id}/swarm",
@@ -2372,8 +2374,11 @@ async def integrate_subagent_diff(
     cleanup_after: bool = False,
     note: str = "",
 ) -> dict:
-    """Safely check and apply a completed worktree subagent's diff into its
-    parent workspace (checkpoints parent first; refuses cleanly on conflict)."""
+    """Merge a finished subagent's changes into its parent session's folder.
+    All or nothing: on a conflict no file is changed (HTTP 409 with the reason
+    per file). The folder is checkpointed first; read `outcome` when `applied`
+    is false. Call it again after the subagent did more work: only what is new
+    is merged. `strategy` no longer changes anything."""
     return await _call(
         "integrate_subagent_diff", "POST",
         f"/harness/subagents/{subagent_id}/integrate",
@@ -2389,8 +2394,9 @@ async def cancel_harness_subagent(
     cleanup_worktree: bool | None = None,
     note: str = "",
 ) -> dict:
-    """Cancel a running swarm subagent (cascading to nested children) and
-    optionally remove its isolated git worktree."""
+    """Cancel a swarm subagent (cascading to nested children) and, unless
+    cleanup_worktree is false, delete its private copy. Work in it that was
+    never merged is saved as a git commit first (`saved_commit`)."""
     body: dict = {}
     if cleanup_worktree is not None:
         body["cleanup_worktree"] = cleanup_worktree
@@ -2560,8 +2566,13 @@ async def run_model_shootout(
     budget_usd_cap: float | None = None,
     note: str = "",
 ) -> dict:
-    """Launch an automated multi-model shootout across isolated git worktrees
-    and seal a child Agent Run Capsule for every (task x candidate) run."""
+    """Give the same tasks to several models, each in its own copy of the
+    folder, and seal an Agent Run Capsule per (task x candidate) run.
+    candidates: {label, model_ref, lora_name?, lora_path?,
+    system_prompt_override?}. tasks: {goal, verification_command?,
+    base_commit?, task_id?}; without base_commit a run starts from the folder
+    as it is now. budget_usd_cap needs models whose cost is known (this
+    machine or a GPU instance, not an API)."""
     body: dict = {
         "name": name,
         "workspace_root": workspace_root,
@@ -2580,7 +2591,9 @@ async def run_model_shootout(
 
 @mcp.tool()
 async def get_model_shootout(eval_id: str, note: str = "") -> dict:
-    """Read a model shootout's runs and 100% truthful comparative scorecard."""
+    """Read a model shootout's runs and scorecard. A run whose check already
+    passed before any work (`baseline_passed`) is not in the pass rate; `error`
+    and `check_output` say why a run failed."""
     return await _call(
         "get_model_shootout", "GET", f"/harness/evals/{eval_id}",
         note=note, args={"eval_id": eval_id},

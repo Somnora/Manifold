@@ -100,6 +100,7 @@ from app.gateway_middleware import (
 )
 from app.gateway_middleware import ToolCall as ModelToolCall
 from app.gateway_router import RouteError, route_error_from_upstream
+from app.harness import budgets
 from app.harness import context_engine as ce
 from app.harness import prompts
 from app.harness import workspace as workspace_module
@@ -121,6 +122,7 @@ from app.harness.checkpoints import (
     changes_since,
     checkpoint_support,
     create_checkpoint,
+    git_diff,
     git_status,
     interrupted_rollback_result,
     rollback_outcome,
@@ -340,23 +342,39 @@ ROLLBACK_STOP_LOG_SECONDS = 10.0
 REPLAY_ARGUMENT_STRING_KEEP = 2000
 REPLAY_ARGUMENT_STRING_KEEP_SMALL = 200
 
-# git_rollback interrupted part way (conf15). The rollback is left to
-# finish; its real result follows this line when the run could wait for it.
-ROLLBACK_INTERRUPTED_NOTE = (
-    "(The session was interrupted while this rollback ran. A rollback is never cut "
-    "in half, so it was left to finish; the lines above are its full result.)")
-# ... and when it could not (the run was cancelled again while it waited).
-# Written while the rollback is still running, so it claims nothing about
-# how it ends (review round 3, conf16): the session is told that in a note
-# once it has ended (conf8, _tell_self_after_rollback).
-ROLLBACK_LEFT_TO_FINISH_TEXT = (
-    "The session was interrupted while git_rollback was running, and it stopped "
-    "waiting before the rollback ended. A rollback is never cut in half, so it was "
-    "left to finish on its own; how it ends was not known when this result was "
-    "written. When it ends, its real result (what it changed, or that it was "
-    "refused and changed nothing) is added to this session as a note, unless the "
-    "backend is killed first. Until you have read that note, check git_status "
-    "before relying on the files or repeating the rollback.")
+# The tools that write the workspace as a whole, and what one run of them is
+# called. Each holds the workspace claim while it runs (_RollbackClaim) and
+# is never cut in half by an interrupt (_run_held_tool). Merging a helper's
+# work joined git_rollback in phase 134: it writes the same way, through the
+# same code (checkpoints.apply_tree).
+HELD_TOOLS = {"git_rollback": "rollback", "integrate_subagent_diff": "merge"}
+
+
+def interrupted_note(action: str) -> str:
+    """A held tool was interrupted part way (conf15) and left to finish; its
+    real result comes before this line when the run could wait for it."""
+    return (f"(The session was interrupted while this {action} ran. A {action} is never "
+            f"cut in half, so it was left to finish; the lines above are its full result.)")
+
+
+def left_to_finish_text(tool: str) -> str:
+    """... and when the run could not wait (it was cancelled again).
+    Written while the work is still going on, so it claims nothing about how
+    it ends (review round 3, conf16): the session is told that in a note
+    once it has ended (conf8, _tell_self_after_held_tool)."""
+    action = HELD_TOOLS[tool]
+    return (
+        f"The session was interrupted while {tool} was running, and it stopped "
+        f"waiting before the {action} ended. A {action} is never cut in half, so it was "
+        f"left to finish on its own; how it ends was not known when this result was "
+        f"written. When it ends, its real result (what it changed, or that it was "
+        f"refused and changed nothing) is added to this session as a note, unless the "
+        f"backend is killed first. Until you have read that note, check git_status "
+        f"before relying on the files or repeating the {action}.")
+
+
+ROLLBACK_INTERRUPTED_NOTE = interrupted_note("rollback")
+ROLLBACK_LEFT_TO_FINISH_TEXT = left_to_finish_text("git_rollback")
 
 
 # A message the database could not store is refused up front (conf10).
@@ -446,6 +464,18 @@ def workspaces_overlap(a: tuple, b: tuple) -> bool:
                 or same_or_inside_local(Path(other), Path(root)))
     one, two = PurePosixPath(root), PurePosixPath(other)
     return one == two or one in two.parents or two in one.parents
+
+
+def same_folder(a: tuple, b: tuple) -> bool:
+    """Whether two workspace keys are one folder, not one inside the other.
+    A checkpoint holds a repository without the ones nested in it, so it
+    says nothing about work merged into those."""
+    if not workspaces_overlap(a, b):
+        return False
+    if a[0] == "local":
+        one, two = Path(a[2]), Path(b[2])
+        return same_or_inside_local(one, two) and same_or_inside_local(two, one)
+    return PurePosixPath(a[2]) == PurePosixPath(b[2])
 
 
 # Where persistent filesystems are mounted on a GPU instance (a Lambda
@@ -906,21 +936,27 @@ class _Run:
 
 @dataclass(eq=False)
 class _RollbackClaim:
-    """One rollback's hold on a workspace (DESIGN 20.12, conf22).
+    """One rollback's hold on a workspace (DESIGN 20.12, conf22), or one
+    merge's (phase 134: a helper's work merged into the workspace).
 
     While it is held no run starts on the workspace (the run is deferred)
-    and no second rollback begins. It is released when the rollback TASK
+    and no second rollback or merge begins. It is released when the TASK
     ends, not when whoever awaited it stops waiting: an interrupt or a
     cancelled request ends only the wait, never the rollback (conf15), so
     the workspace must stay held until the last file is written."""
 
     key: tuple
-    holder: str                         # the session rolling the workspace back
+    holder: str                         # the session writing the workspace
     task: asyncio.Future | None = None  # the rollback itself, once started
     # Called with the finished task when the rollback ends, BEFORE the
     # claim is released (so before a deferred run starts and reads its
     # inbox). Used to tell a session whose run stopped waiting (conf8).
     on_end: list = field(default_factory=list)
+    action: str = "rollback"            # rollback | merge (HELD_TOOLS)
+
+    def in_progress(self) -> str:
+        what = "a merge into" if self.action == "merge" else "a rollback of"
+        return f"{what} this workspace is in progress (session {self.holder})"
 
 
 @dataclass
@@ -1099,7 +1135,8 @@ class HarnessRuntime:
                 break
             if waited:
                 holders = sorted(claim.holder for claim in self._rollback_claims.values())
-                log.warning("shutdown is waiting for %d workspace rollback(s) to finish "
+                log.warning("shutdown is waiting for %d workspace rollback(s) or merge(s) "
+                            "to finish "
                             "(sessions %s)", len(rollbacks), ", ".join(holders) or "?")
             waited = True
             await asyncio.wait(rollbacks, timeout=ROLLBACK_STOP_LOG_SECONDS)
@@ -1169,7 +1206,9 @@ class HarnessRuntime:
                         f"(status {session.get('status')})")
         for key, claim in list(self._rollback_claims.items()):
             if key[0] == "remote_gpu" and key[1] == instance_id:
-                return (f"agent harness session {claim.holder} is rolling back "
+                doing = ("merging a helper's work into" if claim.action == "merge"
+                         else "rolling back")
+                return (f"agent harness session {claim.holder} is {doing} "
                         f"its workspace on this instance")
         return None
 
@@ -2378,8 +2417,8 @@ class HarnessRuntime:
         it must not leave half done. Both are tasks of their own that the
         run awaits through asyncio.shield, and a second cancel ends only
         the run's wait, so the result would say less than it could:
-        - a git_rollback of this session (_run_rollback_tool): the call
-          would get "left to finish" in place of the rollback's real result;
+        - a git_rollback or a merge of this session (_run_held_tool): the
+          call would get "left to finish" in place of its real result;
         - a command's stop (workspace._stop_task: SIGTERM, the grace period,
           SIGKILL; `docker kill`; the remote kill): the result would say the
           stop is unknown. The executors keep those in one set for all
@@ -2670,23 +2709,28 @@ class HarnessRuntime:
 
     # -- the workspace claim (DESIGN 20.12, review round 1 conf22) ----------------------
 
-    def _rollback_holder(self, session: dict) -> str | None:
-        """The session rolling this session's workspace back, or None."""
+    def _claim_on(self, session: dict) -> _RollbackClaim | None:
+        """The rollback or merge that holds this session's workspace now."""
         if session["workspace_kind"] == "none":
             return None
         key = self._workspace_key(session)
         for claim in self._rollback_claims.values():
             if workspaces_overlap(key, claim.key):
-                return claim.holder
+                return claim
         return None
+
+    def _rollback_holder(self, session: dict) -> str | None:
+        """The session whose rollback or merge holds this workspace, or None."""
+        claim = self._claim_on(session)
+        return claim.holder if claim is not None else None
 
     def _rollback_refusal(self, session: dict, *, include_self: bool) -> str | None:
         """Why the workspace may not be rolled back now, else None: another
-        rollback holds it, or a session sharing it is running or waiting
-        for approval (DESIGN 20.12)."""
-        holder = self._rollback_holder(session)
-        if holder is not None:
-            return f"a rollback of this workspace is in progress (session {holder})"
+        rollback or a merge holds it, or a session sharing it is running or
+        waiting for approval (DESIGN 20.12)."""
+        held = self._claim_on(session)
+        if held is not None:
+            return held.in_progress()
         return self._busy_sharer(session, include_self=include_self)
 
     def _claim_rollback(self, session: dict, *, include_self: bool) -> _RollbackClaim:
@@ -2698,6 +2742,21 @@ class HarnessRuntime:
         if refused:
             raise HarnessError(409, f"rollback refused: {refused}")
         claim = _RollbackClaim(key=self._workspace_key(session), holder=session["id"])
+        self._rollback_claims[claim.key] = claim
+        return claim
+
+    def claim_merge(self, session: dict) -> _RollbackClaim:
+        """Claim the workspace for a merge of a helper's work (swarm.py), in
+        one step like _claim_rollback. A session running there does not
+        stop a merge, as it does not stop a person from saving a file: the
+        merge writes only files nobody has changed since it looked
+        (worktree.integrate_worktree). Another rollback or merge does."""
+        held = self._claim_on(session)
+        if held is not None:
+            raise HarnessError(409, f"merge refused: {held.in_progress()}; try again when "
+                                    f"it has ended")
+        claim = _RollbackClaim(key=self._workspace_key(session), holder=session["id"],
+                               action="merge")
         self._rollback_claims[claim.key] = claim
         return claim
 
@@ -2890,7 +2949,11 @@ class HarnessRuntime:
         note to every session sharing the workspace (DESIGN 20.12), publish
         the rollback event. Returns the safety checkpoint's id."""
         sid = session["id"]
-        safety_id = self._record_safety_checkpoint(sid, step, result)
+        safety_id = self.record_safety_checkpoint(
+            sid, step, result.get("safety_checkpoint"), kind="pre_rollback")
+        outcome = rollback_outcome(result)
+        if outcome != "unchanged":
+            self._restore_merged(session, row, whole=outcome == "done")
         self._note_sharers(session, self._rollback_note(row, result, who),
                            include_self=include_self, by=by)
         self.events.publish(sid, "rollback", {
@@ -2902,8 +2965,10 @@ class HarnessRuntime:
             "incomplete": bool(result.get("incomplete"))})
         return safety_id
 
-    def _record_safety_checkpoint(self, sid: str, step: int, result: dict) -> str | None:
-        safety = result.get("safety_checkpoint")
+    def record_safety_checkpoint(self, sid: str, step: int, safety: dict | None, *,
+                                 kind: str) -> str | None:
+        """Record the state saved before a rollback (kind pre_rollback) or a
+        merge (pre_integrate): how it is undone. Returns its id."""
         if not safety:
             return None
         safety_id = new_checkpoint_id()
@@ -2913,8 +2978,41 @@ class HarnessRuntime:
             "commit_sha": safety["commit_sha"],
             # Shown only (see _checkpoint_before): each name as listed.
             "files_changed": _listed_names(safety.get("files_changed")),
-            "kind": "pre_rollback"})
+            "kind": kind, "merged": self._merged_here(self._session_or_404(sid))})
         return safety_id
+
+    # -- which helpers' work the folder holds (phase 134) -----------------------------
+
+    def _merged_here(self, session: dict) -> dict[str, str]:
+        """{helper: the state of its copy that was merged last} for every
+        helper whose work was merged into this session's folder, by whichever
+        session. Saved with each checkpoint of the folder."""
+        if session["workspace_kind"] == "none":
+            return {}
+        key = self._workspace_key(session)
+        return {row["helper"]: row["integrated_commit"]
+                for row in self.db.merged_harness_subagents()
+                if same_folder(key, self._workspace_key(row))}
+
+    def _restore_merged(self, session: dict, checkpoint: dict, *, whole: bool) -> None:
+        """A rollback undoes the merges made since its checkpoint, and
+        brings back the ones it held. Without this, undone work would count
+        as merged: never offered again, and lost with the helper's copy.
+
+        `whole`: the folder is now what the checkpoint holds. After a
+        rollback that got only part of the way, no merge it may have touched
+        counts: merging work that is there already changes nothing, but work
+        wrongly taken for merged would be lost."""
+        then, now = checkpoint["merged"], self._merged_here(session)
+        for helper in sorted({*then, *now}):
+            sub = self.db.get_harness_subagent(helper)
+            if (sub is None or sub["worktree_state"] == "cleaned"
+                    or then.get(helper) == now.get(helper)):
+                continue
+            commit = then.get(helper) if whole else None
+            self.db.update_harness_subagent(
+                helper, integrated_commit=commit,
+                worktree_state="integrated" if commit else "active")
 
     @staticmethod
     def _rollback_note(row: dict, result: dict, principal: str | None) -> str:
@@ -2998,7 +3096,11 @@ class HarnessRuntime:
         return None
 
     def _note_sharers(self, session: dict, note: str, *, include_self: bool,
-                      by: str | None) -> None:
+                      by: str | None, resting: bool = True) -> None:
+        """Add `note` to the inbox of every session sharing the workspace.
+        resting=False leaves out the ones that are neither running nor this
+        session: a merge changes files the way any session's edits do, and
+        those are not announced to every session that ever worked there."""
         # The note lists file names; one that is not UTF-8 must not stop
         # the note from being stored (conf10), and is shown as its bytes so
         # two such names stay apart (round 4).
@@ -3006,7 +3108,10 @@ class HarnessRuntime:
         for other in self._sharers(session):
             if other["status"] == "cancelled":
                 continue
-            if other["id"] == session["id"] and not include_self:
+            if other["id"] == session["id"]:
+                if not include_self:
+                    continue
+            elif not resting and other["status"] not in BUSY_STATUSES:
                 continue
             text = note
             where = ce.display_text(ce.display_name(session.get("workspace_root")))
@@ -3034,7 +3139,7 @@ class HarnessRuntime:
         """git_rollback's after_rollback: record the safety checkpoint, tell
         the OTHER sessions sharing the workspace (this session's model reads
         the tool result itself, or, when its run stopped waiting, a note
-        with it: _tell_self_after_rollback), emit the rollback event.
+        with it: _tell_self_after_held_tool), emit the rollback event.
 
         The note names the session whose agent rolled back. Every reader
         of it is ANOTHER session, so "this session's agent" named the
@@ -3091,12 +3196,18 @@ class HarnessRuntime:
         all_turns = self.db.list_harness_turns(sid)
         out["turns"] = ([t for t in all_turns if t["step_index"] > turns_after]
                         if turns_after is not None else all_turns)
-        out["checkpoints"] = self.db.list_harness_checkpoints(sid)
+        out["checkpoints"] = [
+            {name: value for name, value in row.items() if name != "merged"}
+            for row in self.db.list_harness_checkpoints(sid)]
         out["pending_approvals"] = [a for a in self.db.pending_approvals()
                                     if a["run_id"] == f"harness:{sid}"]
         # Phase 126: the commands that run without asking in this session.
         out["command_allows"] = self._live_command_allows(session)
         out["running"] = sid in self._tasks
+        if len(budgets.with_helpers(self.db, sid)) > 1:
+            # What token_budget is compared with; tokens_used is this
+            # session's own. Absent when it has no helpers.
+            out["tokens_used_with_helpers"], _ = budgets.tokens_used(self.db, sid)
         spend = self._spend(sid)
         if spend is not None:
             out["spend_usd"] = spend.get("spend_usd")
@@ -3215,22 +3326,24 @@ class HarnessRuntime:
         verification_passed: bool | None = None,
     ) -> dict:
         from app.agent_capsules import seal_session_capsule
-        from app.harness.worktree import _run_local_git
 
         session = self._control_session(session_id, principal, role)
         patch: str | None = None
         git_commit: str | None = None
         if session.get("workspace_kind") == "local" and session.get("workspace_root"):
-            wroot = session["workspace_root"]
+            # Through the adapter, like every other git call here: a plain
+            # `git diff` runs the filter programs the repository's config
+            # names, with this process's environment (phase 134).
             try:
-                rc_h, head_out, _ = await _run_local_git(wroot, ["rev-parse", "HEAD"])
-                if rc_h == 0 and head_out.strip():
-                    git_commit = head_out.strip()
-                rc_d, diff_out, _ = await _run_local_git(wroot, ["diff", "HEAD"])
-                if rc_d == 0 and diff_out:
-                    patch = diff_out
-            except Exception:
-                pass
+                adapter = self._adapter(session)
+                head = await adapter.git(["rev-parse", "--verify", "-q", "HEAD"],
+                                         acting=False)
+                git_commit = head.stdout.strip() or None
+                diff = await git_diff(adapter)
+                if diff.exit_code == 0 or diff.truncated:
+                    patch = diff.stdout_bytes.decode("utf-8", "replace") or None
+            except (WorkspaceError, OSError):
+                log.info("capsule of %s is sealed without its diff", session_id, exc_info=True)
         capsule = seal_session_capsule(
             self.db,
             session_id,
@@ -3886,7 +3999,7 @@ class HarnessRuntime:
                                            by=session.get("created_by"))
                 self._pause_for_access(sid, run.run_seq, problem)
                 return
-            if self._budget_reached(run, session):
+            if self._budget_reached(run):
                 return
             if session["steps_this_run"] >= self._max_steps_for(sid):
                 self._pause(run, "step_limit_reached")
@@ -3907,7 +4020,7 @@ class HarnessRuntime:
                     # The summary was itself a model call and counts against
                     # the token budget: the cap is checked again before the
                     # next call (DESIGN 8.4), not only before the summary.
-                    if self._budget_reached(run, session):
+                    if self._budget_reached(run):
                         return
                 elif cause == OVERFLOW_CAUSE:
                     # The server said the request does not fit and nothing
@@ -3977,23 +4090,17 @@ class HarnessRuntime:
         self._pause(run, "repeated_failure")
         return True
 
-    def _budget_reached(self, run: _Run, session: dict) -> bool:
-        """DESIGN 8.4: pause before a model call once a cap is reached."""
-        budget = session.get("token_budget")
-        if budget is not None and session["tokens_used"] >= budget:
-            self._pause(run, "token_budget_reached")
-            return True
-        limit = session.get("spend_limit_usd")
-        if limit is not None:
-            spent = self._spend(run.sid)
-            # Only a known upper bound pauses the session; an unknown one
-            # makes launch_gpu refuse instead (the tool says why).
-            if (spent and spent.get("launches")
-                    and spent.get("spend_usd_upper") is not None
-                    and spent["spend_usd_upper"] >= limit):
-                self._pause(run, "spend_limit_reached")
-                return True
-        return False
+    def _budget_reached(self, run: _Run) -> bool:
+        """DESIGN 8.4: pause before a model call once a cap is reached. A
+        cap covers the session's helpers too, so a helper stops at its
+        coordinator's as well as at its own (budgets.py, phase 134).
+        last_error says whose it was."""
+        used_up = budgets.reached(self.db, self._spend, run.sid)
+        if used_up is None:
+            return False
+        self.db.update_harness_session(run.sid, last_error=used_up.sentence(run.sid))
+        self._pause(run, used_up.reason)
+        return True
 
     # -- the reminder (DESIGN 4.3) ------------------------------------------------------
 
@@ -4003,18 +4110,19 @@ class HarnessRuntime:
             return
         newest = max(turns, key=lambda t: t["step_index"])
         git_delta, since = await self._git_delta(run)
-        spend = None
-        if session.get("spend_limit_usd") is not None:
-            spend = self._spend(run.sid)
-        elif self._spend_fn is not None:
-            spend = self._spend(run.sid)
-            if spend is not None and not spend.get("launches"):
-                spend = None
+        # A budget covers the helpers, so the figures beside it do too.
+        with_helpers = len(budgets.with_helpers(self.db, run.sid)) > 1
+        tokens_used, estimated = budgets.tokens_used(self.db, run.sid)
+        spend = (budgets.spend(self.db, self._spend, run.sid)
+                 if self._spend_fn is not None else None)
+        if (spend is not None and not spend.get("launches")
+                and session.get("spend_limit_usd") is None):
+            spend = None
         text = prompts.build_reminder(
             step=session["steps_this_run"] + 1, max_steps=self._max_steps_for(run.sid),
             git_delta=git_delta, git_delta_since=since,
-            tokens_used=session["tokens_used"],
-            tokens_estimated=bool(session["tokens_estimated"]),
+            tokens_used=tokens_used, tokens_estimated=estimated,
+            with_helpers=with_helpers,
             token_budget=session.get("token_budget"),
             context_tokens=tokens if session.get("context_window") else None,
             context_window=session.get("context_window"), context_exact=exact,
@@ -4098,7 +4206,7 @@ class HarnessRuntime:
                     # A retry is a model call too (DESIGN 8.4): a failed
                     # attempt the server began answering was counted, so
                     # the cap is checked before another goes out.
-                    if self._budget_reached(run, self._session_or_404(sid)):
+                    if self._budget_reached(run):
                         return "stop"
                     retries += 1
                     wait = min(float(exc.retry_after) * (2 ** (retries - 1)),
@@ -5232,6 +5340,9 @@ class HarnessRuntime:
             return item.prepared
         rows = self.db.list_harness_checkpoints(run.sid)
         previous = rows[-1]["commit_sha"] if rows else None
+        # Read before the files are: a merge that ends in between is then
+        # offered once more after a rollback, never taken for done.
+        merged = self._merged_here(self._session_or_404(run.sid))
         try:
             result = await create_checkpoint(run.adapter, run.sid, step, kind="auto",
                                              previous_commit=previous,
@@ -5253,7 +5364,7 @@ class HarnessRuntime:
             "id": checkpoint_id, "session_id": run.sid, "step_index": step,
             "git_ref": result["git_ref"], "base_commit": result["base_commit"],
             "commit_sha": result["commit_sha"], "files_changed": files_changed,
-            "kind": "auto"})
+            "kind": "auto", "merged": merged})
         data = {"checkpoint_id": checkpoint_id, "step_index": step,
                 "git_ref": result["git_ref"], "files_changed": files_changed}
         if result.get("not_checkpointed"):
@@ -5304,22 +5415,23 @@ class HarnessRuntime:
             self._publish_started(run, item, info)
 
         claim = None
-        if item.call.name == "git_rollback":
-            # The git_rollback TOOL holds the workspace like the rollback
-            # route does (DESIGN 20.12, conf22). While the claim is held no
-            # run can start on the workspace, so the tool's busy-sharer
-            # check (in its own task, a step later) can only find a sharer
-            # that was already busy.
-            session = self._session_or_404(sid)
-            holder = self._rollback_holder(session)
-            if holder is not None:
+        action = HELD_TOOLS.get(item.call.name)
+        target = self._held_workspace(run, item) if action is not None else None
+        if target is not None:
+            # The TOOL holds the workspace like the rollback route does
+            # (DESIGN 20.12, conf22). While the claim is held no run can
+            # start on the workspace, so git_rollback's busy-sharer check
+            # (in its own task, a step later) can only find a sharer that
+            # was already busy.
+            held = self._claim_on(target)
+            if held is not None:
                 item.output = ToolOutput(
-                    text=(f"Error: rollback refused: a rollback of this workspace is in "
-                          f"progress (session {holder})"),
+                    text=f"Error: {action} refused: {held.in_progress()}",
                     ok=False, data={}, spillable=False)
                 item.done = True
                 return
-            claim = _RollbackClaim(key=self._workspace_key(session), holder=sid)
+            claim = _RollbackClaim(key=self._workspace_key(target), holder=sid,
+                                   action=action)
             self._rollback_claims[claim.key] = claim
         # The finally starts right after the claim: every way out of here
         # releases it. The announcement and the context rebuild below used
@@ -5339,7 +5451,7 @@ class HarnessRuntime:
             started = self._clock()
             try:
                 if claim is not None:
-                    output = await self._run_rollback_tool(run, item, ctx, claim, started)
+                    output = await self._run_held_tool(run, item, ctx, claim, started)
                 else:
                     output = await run.registry.execute(item.prepared, ctx)
             except asyncio.CancelledError:
@@ -5358,16 +5470,26 @@ class HarnessRuntime:
         if session.get("workspace_kind") == "remote_gpu":
             self._touch(session.get("instance_id"))
 
-    async def _run_rollback_tool(self, run: _Run, item: _CallState, ctx: ToolContext,
-                                 claim: _RollbackClaim, started: float) -> ToolOutput:
-        """git_rollback, as a task of its own that an interrupt cannot cut in
-        half (conf15, _spawn_rollback). On an interrupt or a shutdown the
-        run waits for the rollback to end, keeps its REAL result as this
+    def _held_workspace(self, run: _Run, item: _CallState) -> dict | None:
+        """The session whose workspace a held tool writes: this one, or for
+        a merge the helper's own coordinator, which may be a session below
+        this one. None: there is no such helper, and the tool says so."""
+        if item.call.name == "git_rollback":
+            return self._session_or_404(run.sid)
+        arguments = item.prepared.call.arguments or {}
+        return (self.swarm.merge_target(arguments.get("subagent_id"), run.sid)
+                if self.swarm is not None else None)
+
+    async def _run_held_tool(self, run: _Run, item: _CallState, ctx: ToolContext,
+                             claim: _RollbackClaim, started: float) -> ToolOutput:
+        """git_rollback, or a merge, as a task of its own that an interrupt
+        cannot cut in half (conf15, _spawn_rollback). On an interrupt or a
+        shutdown the run waits for it to end, keeps its REAL result as this
         call's result (persisted by the batch's cancel path, with a line
         saying it was interrupted), and then lets the cancel go on. Only if
         the run is cancelled again while it waits does the call get the
-        "left to finish" text instead; the rollback still records its
-        safety checkpoint and tells the sharers when it ends."""
+        "left to finish" text instead; the safety checkpoint is still
+        recorded and the sharers told when it ends."""
         task = self._spawn_rollback(claim, run.registry.execute(item.prepared, ctx))
         try:
             return await asyncio.shield(task)
@@ -5380,31 +5502,31 @@ class HarnessRuntime:
             except asyncio.CancelledError:
                 pass        # cancelled again: stop waiting (handled below)
             if not task.done():
-                # The run stops waiting; the rollback finishes alone. This
-                # call's result says only that (conf16), and the session is
-                # told the real result in its inbox when the rollback ends,
-                # before any run that waited for the workspace starts (conf8).
-                item.prepared.extra["interrupted_text"] = ROLLBACK_LEFT_TO_FINISH_TEXT
-                claim.on_end.append(lambda done: self._tell_self_after_rollback(
+                # The run stops waiting; the work finishes alone. This call's
+                # result says only that (conf16), and the session is told
+                # the real result in its inbox when it ends, before any run
+                # that waited for the workspace starts (conf8).
+                item.prepared.extra["interrupted_text"] = left_to_finish_text(item.call.name)
+                claim.on_end.append(lambda done: self._tell_self_after_held_tool(
                     run.sid, item.call, item.prepared, done))
             elif task.exception() is None:
                 output = task.result()
                 item.output = dataclasses.replace(
-                    output, text=output.text + "\n" + ROLLBACK_INTERRUPTED_NOTE)
+                    output, text=output.text + "\n" + interrupted_note(claim.action))
                 item.latency_ms = int((self._clock() - started) * 1000)
                 item.done = True
             else:
                 # execute() never raises; if it ever does, say so.
                 item.prepared.extra["interrupted_text"] = (
-                    f"The session was interrupted while git_rollback was running, and "
-                    f"the rollback then failed with an internal error "
+                    f"The session was interrupted while {item.call.name} was running, "
+                    f"and the {claim.action} then failed with an internal error "
                     f"({describe_exception(task.exception())}); whether it changed any "
                     f"file is unknown. Check git_status before relying on the files.")
             raise
 
-    def _tell_self_after_rollback(self, sid: str, call: ToolCall, prepared: Prepared,
-                                  done: asyncio.Future) -> None:
-        """A git_rollback whose run stopped waiting for it has ended: add its
+    def _tell_self_after_held_tool(self, sid: str, call: ToolCall, prepared: Prepared,
+                                   done: asyncio.Future) -> None:
+        """A held tool whose run stopped waiting for it has ended: add its
         REAL result to the session's inbox as a note (review round 3,
         conf8). Its tool turn only says the outcome was not known, and the
         sharers' note (_after_tool_rollback) goes to the OTHER sessions, so
@@ -5413,14 +5535,14 @@ class HarnessRuntime:
         session = self.db.get_harness_session(sid)
         if session is None or session["status"] == "cancelled":
             return
-        head = (f"The git_rollback call {call.call_id} (step {call.step_index}) was "
+        head = (f"The {call.name} call {call.call_id} (step {call.step_index}) was "
                 f"still running when this session was interrupted, and has now ended.")
         if done.cancelled():
             # Only an event loop tearing down cancels it. The tool then wrote
             # what its progress showed, when it got as far as its safety
             # checkpoint (git.py); otherwise nothing is known.
             known = prepared.extra.get("interrupted_text")
-            body = (known if known and known != ROLLBACK_LEFT_TO_FINISH_TEXT else
+            body = (known if known and known != left_to_finish_text(call.name) else
                     "It was stopped before it finished (the backend was shutting "
                     "down); what it changed is unknown. Check git_status before "
                     "relying on the files.")

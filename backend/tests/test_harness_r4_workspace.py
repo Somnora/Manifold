@@ -409,6 +409,12 @@ sys.exit(124 if st["timed_out"] else code)
 '''
 
 
+def _until_started(pidfile: Path) -> str:
+    """Shell that waits for a job's pid. A fixed second was too short on a
+    busy machine."""
+    return f'until [ -s "{pidfile}" ]; do sleep 0.05; done'
+
+
 def _job(pidfile: Path, seconds: int = 60) -> str:
     """A python3 job that writes its pid, then sleeps."""
     return (f"python3 -c 'import os,time; open(\"{pidfile}\",\"w\").write(str(os.getpid())); "
@@ -505,7 +511,8 @@ async def test_remote_end_of_command_stops_a_job_in_a_group_of_its_own(tmp_path)
     pidfile = tmp_path / "job.pid"
     executor = SshExecutor(lambda: conn, instance_id="i-r4", session_id=SID,
                            kill_grace_seconds=1.0)
-    script = f"set -m; {_job(pidfile)} > /dev/null 2>&1 & sleep 1; echo started"
+    script = (f"set -m; {_job(pidfile)} > /dev/null 2>&1 & "
+              f"{_until_started(pidfile)}; echo started")
     result = await executor.run(script, cwd=str(root), timeout=60)
     pid = int(pidfile.read_text())
     try:
@@ -519,7 +526,8 @@ async def test_remote_end_of_command_stops_a_job_in_a_group_of_its_own(tmp_path)
 async def test_host_end_of_command_stops_a_job_in_a_group_of_its_own(tmp_path):
     pidfile = tmp_path / "job.pid"
     executor = LocalExecutor(kill_grace_seconds=1.0)
-    script = f"set -m; {_job(pidfile)} > /dev/null 2>&1 & sleep 1; echo started"
+    script = (f"set -m; {_job(pidfile)} > /dev/null 2>&1 & "
+              f"{_until_started(pidfile)}; echo started")
     result = await executor.run(script, cwd=str(tmp_path), timeout=60)
     pid = int(pidfile.read_text())
     try:

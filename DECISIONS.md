@@ -17104,3 +17104,116 @@ open `main` instead of blocking it.
 **Checked by** reading the workflow file with a script: each of the 230 test
 files is in exactly one part, and the last job fails if the parts failed, were
 cancelled or were skipped. GitHub itself has not run it yet.
+
+## 2026-12-22 - Phase 134: helpers and model comparisons, tried for real
+
+A coordinator could start helpers since Phase 120, and models could be compared
+since Phase 123. No check had ever done either from start to end. Doing it with
+a scripted model showed 23 faults. The worst: a helper's work on a GPU instance
+could never be merged, a helper did not see work that was not committed, and in
+a comparison a model that never answered scored 100%.
+
+### A helper starts from the folder as it is now
+
+**What.** A private copy is made from a snapshot of the coordinator's folder,
+work that is not committed included. It used to be the last commit.
+
+**Why.** A coordinator edits, then asks a helper to go on from there. The helper
+worked on older code, and a second helper did not see what the first one's
+merge had brought. What a copy cannot hold (nested repositories, very large
+files) is named in the answer. Files git ignores are left out on purpose:
+copying a `.venv` or `node_modules` for every helper would be slow, and `.env`
+would spread.
+
+**Refused:** a session whose folder is not the top level of a repository. It
+used to get a copy of the whole repository, and work outside the folder was
+dropped without a word.
+
+### A merge compares three versions of each file
+
+**What.** What the copy started from, the helper's file, and the folder's file
+now. A file only the helper changed is written byte for byte. A text file both
+changed is merged line by line. If one file conflicts, none is written. The
+rollback code does the writing, so a merge saves a checkpoint first, never runs
+a hook or a filter, and leaves the index, the branch and the stash alone.
+
+**Why.** Both old ways went through a text patch. `git apply` damaged text that
+is not UTF-8 and changed line ends when the user's git settings said so.
+`cherry_pick` put the files in the user's own index. Even looking at a diff ran
+programs named in the repository's configuration.
+
+**`strategy` is accepted and changes nothing.** Agents and older sessions still
+send it.
+
+### An undone merge is not merged
+
+**What.** Each checkpoint records which helpers' work the folder held, and a
+rollback puts that record back too.
+
+**Why.** The new browser check found this one, in this phase's own code. After
+an undo, the helper still counted as merged: merging again said the folder had
+everything already, and deleting the copy said there was nothing to save. The
+work was then only in the checkpoint saved before the undo, where nobody would
+look for it. After a rollback that got only part of the way, nothing it touched
+counts as merged. Work offered twice does no harm.
+
+### Work that was never merged outlives its copy
+
+**What.** Before a copy is deleted, what was not merged is saved as a commit
+under `refs/manifold/worktrees/<helper>/discarded`. If that fails, the copy
+stays.
+
+**Also:** Manifold no longer runs `git worktree prune`. It made git forget the
+user's own worktrees on a drive that was not connected.
+
+### A limit covers the helpers
+
+**What.** A token budget or a spend limit holds for a session and everything it
+started, together. The limit on helpers at once counts those still starting.
+
+**Why.** With a budget of 1,000 tokens, four helpers used 3,800 and the
+coordinator's own count said 0. With a limit of 2 helpers, 8 asked for at the
+same moment all started.
+
+### A passed check counts until files may have changed
+
+**What.** The coordinator, capsules and training data no longer call work
+verified when a file was written after the last passing check.
+
+### A comparison counts only what a model did
+
+**What.** Every run starts from one commit, fixed when the comparison starts.
+The check runs once before any work. A model that never answered has no score,
+and neither has a check that passed before. Cost is the serving instance's
+price for the time the run took.
+
+**Why.** Each run used to take whatever the last commit was by then. A model
+server that was down scored 100% whenever the check already passed. The cost
+was always $0, so the cost limit never stopped anything. A LoRA adapter chosen
+for a candidate was never asked for.
+
+**A cap that cannot be kept is refused.** An API's price is not known here, so a
+comparison with one and a cost limit does not start. Leaving the limit out is
+the user's decision to make.
+
+**After a crash** a comparison is reported as failed and its copies are deleted.
+It is not resumed: half a comparison under two versions of Manifold compares
+nothing.
+
+**Older comparisons** are shown without the two figures that were made up: the
+$0, and the verdict of a run whose model never answered.
+
+### Small things that stay as they are
+
+- `status_reason` `waiting_for_rollback` now also covers waiting for a merge. A
+  second name would break every client that knows the first.
+- One small ref per comparison stays in the repository, so the commit named in
+  its results can still be opened.
+- Models in a comparison have no shell. Nobody is there to approve a command.
+
+**Checked by** 77 new tests and `dashboard/e2e/swarm-session.mjs`, which starts
+two helpers through the real page, makes one conflict, undoes a merge, deletes a
+copy and compares two models. GitHub will run it with the other browser checks.
+Fifteen of the helper tests were also run on the old code, and all fail there.
+Not tried: a helper on a real GPU instance. The tests play the instance with a
+local shell.

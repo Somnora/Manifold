@@ -475,6 +475,7 @@ def build_reminder(*, step: int, max_steps: int | None = None,
                    git_delta_since: str = "the last checkpoint",
                    tokens_used: int | None = None,
                    tokens_estimated: bool = False,
+                   with_helpers: bool = False,
                    token_budget: int | None = None,
                    context_tokens: int | None = None,
                    context_window: int | None = None,
@@ -488,6 +489,8 @@ def build_reminder(*, step: int, max_steps: int | None = None,
     it in <harness_status>). Every figure is the caller's value; one that
     is None is left out rather than shown as zero.
 
+    with_helpers: the token and spend figures cover the helpers this
+    session started as well, as its limits do.
     git_delta: the git status lines since `git_delta_since`; None when not
     known (no git, or the status failed), [] when nothing changed.
     repeat: the failing call the newest reply sent again (loop_guard.py),
@@ -495,6 +498,7 @@ def build_reminder(*, step: int, max_steps: int | None = None,
     run pauses for it (0: never).
     """
     lines: list[str] = []
+    who = "this session and its helpers" if with_helpers else "this session"
     step_line = f"Step {step}"
     if max_steps:
         step_line += f" of at most {max_steps} in this run"
@@ -509,7 +513,7 @@ def build_reminder(*, step: int, max_steps: int | None = None,
             if len(git_delta) > len(shown):
                 lines.append(f"... and {len(git_delta) - len(shown)} more")
     if tokens_used is not None:
-        text = f"Tokens used by this session: {tokens_used:,}"
+        text = f"Tokens used by {who}: {tokens_used:,}"
         if token_budget is not None:
             text += f" of a {token_budget:,} budget"
         if tokens_estimated:
@@ -523,7 +527,7 @@ def build_reminder(*, step: int, max_steps: int | None = None,
                      f"token window ({context_tokens:,} tokens{note}).")
     if (spend_usd is not None or spend_usd_upper is not None
             or spend_limit_usd is not None):
-        text = ("GPU spend by instances this session launched: "
+        text = (f"GPU spend by instances {who} launched: "
                 + (_usd(spend_usd) if spend_usd is not None else "unknown"))
         if spend_usd_upper is not None and spend_usd_upper != spend_usd:
             text += f" (at most {_usd(spend_usd_upper)})"

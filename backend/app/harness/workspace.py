@@ -4888,6 +4888,13 @@ class WorkspaceAdapter(ABC):
     def describe(self) -> dict:
         """kind, sandbox, root (and image/instance where relevant)."""
 
+    def sibling(self, root: str) -> "WorkspaceAdapter":
+        """An adapter for another folder on the same machine: a private copy
+        of this workspace (worktree.py). It finds that folder's repository
+        on first use, and is for Manifold's own git and file work only: a
+        local one has no sandbox for a model's command."""
+        raise WorkspaceUnavailable("this workspace cannot have private copies")
+
     # -- shared behaviour
     def _rel(self, real: str) -> str:
         rel = posixpath.relpath(real, self.root)
@@ -5275,6 +5282,10 @@ class LocalWorkspaceAdapter(WorkspaceAdapter):
                         else "host")
         self._git_bin = git_bin or which_with_fallback("git") or "git"
         self._rg_bin = which_with_fallback("rg") if rg_bin == "auto" else rg_bin
+
+    def sibling(self, root):
+        return LocalWorkspaceAdapter(root, host_executor=self._host,
+                                     git_bin=self._git_bin, rg_bin=self._rg_bin)
 
     def describe(self) -> dict:
         out = {"kind": self.kind, "sandbox": self.sandbox, "root": self.root}
@@ -5941,6 +5952,13 @@ class RemoteGpuWorkspaceAdapter(WorkspaceAdapter):
         self._git_bin = git_bin
         self._python = python_bin
         self._op_timeout = op_timeout
+
+    def sibling(self, root):
+        return RemoteGpuWorkspaceAdapter(
+            self.instance_id, root, self._executor, allowed_roots=self.allowed_roots,
+            touch_activity=self._touch, volume_for=self._volume_for,
+            mount_guard=self._mount_guard, git_bin=self._git_bin,
+            python_bin=self._python, op_timeout=self._op_timeout)
 
     def describe(self) -> dict:
         return {"kind": self.kind, "sandbox": self.sandbox, "root": self.root,

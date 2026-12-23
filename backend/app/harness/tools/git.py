@@ -10,7 +10,7 @@ run_shell is never trusted the same way (a repository's config can make
 porcelain git run programs).
 
 A rollback is never cut in half: the runtime runs git_rollback as a task
-of its own behind asyncio.shield (runtime._run_rollback_tool), so an
+of its own behind asyncio.shield (runtime._run_held_tool), so an
 interrupt or a shutdown waits for it. Its report lists exactly what it
 changed, what a failed write may have changed, and what it could not do,
 and its headline comes from checkpoints.rollback_outcome, the same truth

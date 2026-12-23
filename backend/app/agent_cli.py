@@ -330,6 +330,9 @@ def describe_tokens(view: dict) -> str:
         text = f"Session tokens: {used}"
         if view.get("tokens_estimated"):
             text += " (partly estimated: a model call reported no usage)"
+        everyone = view.get("tokens_used_with_helpers")
+        if everyone is not None and everyone != used:
+            text += f"; {everyone} with its helpers"
     budget = view.get("token_budget")
     text += f"; budget {budget}" if budget is not None else "; no token budget"
     if view.get("spend_usd") is not None:

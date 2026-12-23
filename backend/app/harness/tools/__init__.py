@@ -163,6 +163,10 @@ class Tool:
     check_args: Callable[[dict], list[str]] | None = None
     # MCP tools: the server validates its own arguments.
     server_validates: bool = False
+    # Arguments an earlier version had. They are accepted and mean nothing:
+    # a session keeps the schemas it was created with, so its model may go
+    # on sending them.
+    retired_args: frozenset[str] = frozenset()
 
     def schema(self) -> dict:
         return {"type": "function",
@@ -222,7 +226,8 @@ def outcome_unknown(exc: BaseException) -> bool:
 # When one of them fails after it may already have acted, the tool never
 # reached its own audit call, so the registry writes the row instead: an
 # action that may have happened must never be missing from the audit log.
-# (manifold_ops and the MCP tools audit every outcome themselves.)
+# (manifold_ops, a merge of a helper's work and the MCP tools audit every
+# outcome themselves.)
 ACTING_TOOL_AUDIT: dict[str, tuple[str, str]] = {
     "run_shell": ("harness_shell", "command"),
     "verify_workspace": ("harness_shell", "command"),
@@ -500,6 +505,7 @@ class ToolRegistry:
             return ["the arguments must be a JSON object"]
         if tool.server_validates:
             return []
+        args = {key: value for key, value in args.items() if key not in tool.retired_args}
         args = drop_null_optionals(args, tool.parameters)
         problems = validate_value(args, tool.parameters, "arguments")
         if tool.check_args is not None:
