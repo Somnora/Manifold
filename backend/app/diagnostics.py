@@ -78,6 +78,18 @@ def setup_file_logging(data_root: Path) -> Path | None:
         return None
 
 
+def _asked_to_wait(request) -> float:
+    """The seconds a long poll's caller asked the backend to hold it
+    (`wait_seconds`, or `timeout` when waiting for a launch). Holding it that
+    long is what was asked for, not slowness, and a log full of such lines
+    hides the ones that explain a freeze."""
+    try:
+        query = request.query_params
+        return max(0.0, float(query.get("wait_seconds") or query.get("timeout") or 0))
+    except ValueError:
+        return 0.0          # not a number: the route refuses it
+
+
 async def measure_request(call_next, request, threshold_seconds: float):
     """Time one request; log it if it crossed the threshold.
 
@@ -90,7 +102,7 @@ async def measure_request(call_next, request, threshold_seconds: float):
     finally:
         try:
             elapsed = time.monotonic() - started
-            if elapsed >= threshold_seconds:
+            if elapsed - _asked_to_wait(request) >= threshold_seconds:
                 logger.warning(
                     "slow_request %s %s took %.1fs (threshold %.1fs)",
                     request.method, request.url.path, elapsed,

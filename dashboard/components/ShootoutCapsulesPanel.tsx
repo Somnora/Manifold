@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   api,
   ApiError,
   type AgentCapsule,
+  type AgentCapsuleSummary,
   type DatasetExportResponse,
   type EvalRunRow,
   type HarnessEval,
@@ -87,6 +88,104 @@ function ShootoutRuns({ ev }: { ev: HarnessEval }) {
   );
 }
 
+// One capsule. The list only has summaries, because one long session is
+// hundreds of thousands of characters: the trajectory and the patch are
+// read when a capsule is opened.
+function CapsuleWindow({
+  listed,
+  onClose,
+}: {
+  listed: AgentCapsuleSummary;
+  onClose: () => void;
+}) {
+  const [whole, setWhole] = useState<AgentCapsule | null>(null);
+  const [err, setErr] = useState("");
+  const { id } = listed;
+
+  useEffect(() => {
+    let open = true;
+    api.agentCapsule(id).then(
+      (capsule) => open && setWhole(capsule),
+      (e) => open && setErr(e instanceof ApiError ? e.message : String(e)),
+    );
+    return () => {
+      open = false;
+    };
+  }, [id]);
+
+  // The whole capsule was just verified; the list's answer can be older.
+  const verified = whole ?? listed;
+  return (
+    <ModalPortal onClose={onClose} labelledBy="inspect-capsule-title">
+      <div className="fixed inset-0 bg-zinc-950/40" onClick={onClose} />
+      <div className="relative z-10 flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-5 py-3">
+          <div>
+            <h3
+              id="inspect-capsule-title"
+              className="font-mono text-sm font-semibold text-zinc-900"
+            >
+              Capsule {id}
+            </h3>
+            <p className="font-mono text-[11px] text-zinc-500">
+              sha256: {verified.capsule_sha256}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded border border-zinc-200 bg-white px-2.5 py-1 text-xs"
+          >
+            Close
+          </button>
+        </div>
+        <div className="space-y-4 overflow-y-auto p-5 text-xs">
+          {!verified.integrity_ok && (
+            <p className="rounded border border-red-300 bg-red-50 px-3 py-2 font-medium text-red-800">
+              {verified.integrity_error || "SHA-256 verification failed."}
+            </p>
+          )}
+          <div>
+            <p className="font-semibold text-zinc-700">Goal</p>
+            <p className="mt-1 whitespace-pre-wrap rounded bg-zinc-50 p-2.5 text-zinc-800">
+              {listed.goal_prompt}
+            </p>
+          </div>
+          {err && (
+            <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-red-800">
+              The trajectory and the patch could not be loaded: {err}
+            </p>
+          )}
+          {!whole && !err && (
+            <p className="text-zinc-500">
+              Loading {listed.trajectory_turns} turns
+              {listed.final_git_patch_chars ? " and the patch" : ""}...
+            </p>
+          )}
+          {whole?.final_git_patch && (
+            <div>
+              <p className="font-semibold text-zinc-700">Final Git Patch</p>
+              <pre className="mt-1 max-h-60 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-800">
+                {whole.final_git_patch}
+              </pre>
+            </div>
+          )}
+          {whole && (
+            <div>
+              <p className="font-semibold text-zinc-700">
+                Trajectory ({whole.trajectory.length} turns)
+              </p>
+              <pre className="mt-1 max-h-64 overflow-auto rounded border border-zinc-200 bg-zinc-50 p-3 font-mono text-[11px] text-zinc-700">
+                {JSON.stringify(whole.trajectory, null, 2)}
+              </pre>
+            </div>
+          )}
+        </div>
+      </div>
+    </ModalPortal>
+  );
+}
+
 export function ShootoutCapsulesPanel() {
   const [subTab, setSubTab] = useState<"shootouts" | "capsules">("shootouts");
   const {
@@ -106,7 +205,7 @@ export function ShootoutCapsulesPanel() {
   const { data: instances } = usePolling(() => api.instances(), 10000);
 
   const [selectedCaps, setSelectedCaps] = useState<string[]>([]);
-  const [inspectCap, setInspectCap] = useState<AgentCapsule | null>(null);
+  const [inspectCap, setInspectCap] = useState<AgentCapsuleSummary | null>(null);
   const [showShootoutModal, setShowShootoutModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [actionErr, setActionErr] = useState("");
@@ -462,66 +561,11 @@ export function ShootoutCapsulesPanel() {
       )}
 
       {inspectCap && (
-        <ModalPortal
+        <CapsuleWindow
+          key={inspectCap.id}
+          listed={inspectCap}
           onClose={() => setInspectCap(null)}
-          labelledBy="inspect-capsule-title"
-        >
-          <div
-            className="fixed inset-0 bg-zinc-950/40"
-            onClick={() => setInspectCap(null)}
-          />
-          <div className="relative z-10 flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-5 py-3">
-              <div>
-                <h3
-                  id="inspect-capsule-title"
-                  className="font-mono text-sm font-semibold text-zinc-900"
-                >
-                  Capsule {inspectCap.id}
-                </h3>
-                <p className="font-mono text-[11px] text-zinc-500">
-                  sha256: {inspectCap.capsule_sha256}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setInspectCap(null)}
-                className="rounded border border-zinc-200 bg-white px-2.5 py-1 text-xs"
-              >
-                Close
-              </button>
-            </div>
-            <div className="space-y-4 overflow-y-auto p-5 text-xs">
-              {!inspectCap.integrity_ok && (
-                <p className="rounded border border-red-300 bg-red-50 px-3 py-2 font-medium text-red-800">
-                  {inspectCap.integrity_error || "SHA-256 verification failed."}
-                </p>
-              )}
-              <div>
-                <p className="font-semibold text-zinc-700">Goal</p>
-                <p className="mt-1 whitespace-pre-wrap rounded bg-zinc-50 p-2.5 text-zinc-800">
-                  {inspectCap.goal_prompt}
-                </p>
-              </div>
-              {inspectCap.final_git_patch && (
-                <div>
-                  <p className="font-semibold text-zinc-700">Final Git Patch</p>
-                  <pre className="mt-1 max-h-60 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-800">
-                    {inspectCap.final_git_patch}
-                  </pre>
-                </div>
-              )}
-              <div>
-                <p className="font-semibold text-zinc-700">
-                  Trajectory ({inspectCap.trajectory.length} turns)
-                </p>
-                <pre className="mt-1 max-h-64 overflow-auto rounded border border-zinc-200 bg-zinc-50 p-3 font-mono text-[11px] text-zinc-700">
-                  {JSON.stringify(inspectCap.trajectory, null, 2)}
-                </pre>
-              </div>
-            </div>
-          </div>
-        </ModalPortal>
+        />
       )}
 
       {showShootoutModal && (

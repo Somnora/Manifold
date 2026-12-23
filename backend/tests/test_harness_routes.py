@@ -25,6 +25,7 @@ would die with it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 
@@ -501,6 +502,27 @@ def test_the_json_long_poll_waits_only_while_the_session_is_busy(owner, model):
     assert rest["events"] == []
 
 
+def test_a_quiet_long_poll_answers_once_the_run_stops(owner, model):
+    """live=false: a client that pays for every answer gets the reply once,
+    whole, and not in pieces first."""
+    model.push(Reply(content="Hello. " * 200, wait_for=(go_on := asyncio.Event())))
+    sid = owner.post("/harness/sessions", json={"model": "m", "message": "go"}).json()["id"]
+    path = f"/harness/sessions/{sid}/events"
+    early = owner.get(path, params={"stream": "false", "live": "false",
+                                    "wait_seconds": 0.2}).json()
+    assert early["status"] == "running" and early["more"] is False
+    assert "assistant_turn" not in [e["kind"] for e in early["events"]]
+
+    owner.portal.call(go_on.set)
+    done = owner.get(path, params={"stream": "false", "live": "false", "wait_seconds": 20,
+                                   "after": early["next_after"]}).json()
+    assert done["status"] == "completed" and done["more"] is False
+    assert [e["kind"] for e in done["events"]] == ["assistant_turn", "session_status"]
+    # A stream shows text as it is written; asking it not to is a mistake.
+    refused = owner.get(path, params={"live": "false"})
+    assert refused.status_code == 422 and "always live" in refused.json()["detail"]
+
+
 # == restart through the real app ===========================================================
 
 
@@ -594,7 +616,6 @@ async def test_the_bridge_has_every_harness_tool_with_a_note_and_a_description()
 
 
 async def test_the_bridge_drives_a_session_over_http_and_every_call_is_audited(bridge):
-    import asyncio
     model = bridge
     model.push(Reply(content="First answer."), Reply(content="Second answer."))
 

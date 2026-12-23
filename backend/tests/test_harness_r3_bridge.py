@@ -112,7 +112,7 @@ def doc_of(tool) -> str:
 
 def skill_recipe() -> str:
     text = flat(SKILL.read_text())
-    return text[text.index("### Agent harness sessions"):text.index("### Browse files")]
+    return text[text.index("### Agent harness sessions"):text.index("### Research keys")]
 
 
 # == conf17: an MCP-server revocation does not block a rollback ===========================
@@ -182,19 +182,21 @@ async def test_conf17_a_disabled_mcp_server_blocks_resume_send_and_fork_but_not_
 
 
 def test_conf17_the_bridge_says_which_access_revoked_causes_block_a_rollback():
-    """conf17: harness_wait_events used to list harness_rollback among the
-    tools refused for ANY access_revoked cause, an MCP server included."""
-    wait_doc = doc_of(mcp_server.harness_wait_events)
-    assert "harness_fork and harness_rollback are refused" not in wait_doc
+    """conf17: the bridge used to list harness_rollback among the tools
+    refused for ANY access_revoked cause, an MCP server included. (The
+    advice comes with the answer that says the session stopped.)"""
+    advice = mcp_server.HARNESS_NEXT_STEP["access_revoked"]
     # Resume and send are refused for every cause, fork for the config
     # causes (round 16: a revoked creator key is continued by an admin fork) ...
-    assert "harness_resume and harness_send_message are refused (409)" in wait_doc
-    # ... rollback only for the workspace ones, and the doc says so.
-    assert ("harness_rollback is refused (409) only when the local root or sandbox "
-            "was revoked") in wait_doc
-    assert "a revoked MCP server does not block it" in wait_doc
+    assert ("harness_resume, harness_send_message and harness_fork are refused (409)"
+            in advice)
+    assert "an admin's fork (theirs) is the way to continue" in advice
+    # ... rollback only for the workspace ones, and the advice says so.
+    assert ("harness_rollback is refused (409) only when the folder or sandbox was "
+            "revoked") in advice
+    assert "a revoked MCP server does not block it" in advice
     # An operator meets 403 for an admin-only server; an admin may go on.
-    assert "403" in wait_doc and "an admin may continue the session" in wait_doc
+    assert "403" in advice and "an admin may continue the session" in advice
 
     rollback_doc = doc_of(mcp_server.harness_rollback)
     assert "access_revoked" in rollback_doc
@@ -205,20 +207,17 @@ def test_conf17_the_bridge_says_which_access_revoked_causes_block_a_rollback():
     assert "access_revoked" in fork_doc and "409" in fork_doc
 
     resume_doc = doc_of(mcp_server.harness_resume)
-    # The old text said an admin had to restore the server first, which is
-    # not true for a server merely closed to operators.
-    assert "or 403 for an admin-only MCP server) until an admin restores" not in resume_doc
-    assert "an operator gets 403 and an admin may resume it" in resume_doc
+    assert "whose access was revoked, until an admin restores it" in resume_doc
 
 
 def test_conf17_the_guide_and_the_skill_say_rollback_survives_an_mcp_revocation():
     guide = flat(GUIDE.read_text())
     assert "A revoked MCP server does not block a rollback" in guide
+    # The recipe says who can change it. Which calls are refused meanwhile,
+    # rollback's rule included, is the advice that comes with the answer.
     skill = skill_recipe()
-    # The recipe names every refused call, and the rollback rule.
-    assert ("`harness_resume`, `harness_send_message` and `harness_fork` are refused"
-            in skill)
-    assert "`harness_rollback` is refused only for a revoked local folder or sandbox" in skill
+    assert "`access_revoked`" in skill and "Only an admin can change that" in skill
+    assert "`next_step` in the answer says what to do" in skill
 
 
 # == same class: the guide's other promises ================================================
@@ -277,8 +276,7 @@ def test_the_guide_does_not_promise_that_resume_always_continues():
     guide = flat(GUIDE.read_text())
     assert "stopped on purpose; `status_reason` says why. `resume` continues |" not in guide
     assert "`context_exhausted`" in guide and "pauses again" in guide
-    wait_doc = doc_of(mcp_server.harness_wait_events)
-    assert "context_exhausted, which harness_resume continues" not in wait_doc
+    assert "pauses again" in mcp_server.HARNESS_NEXT_STEP["context_exhausted"]
 
 
 async def test_a_session_keeps_the_gated_classes_it_was_created_with(tmp_path, runtimes):

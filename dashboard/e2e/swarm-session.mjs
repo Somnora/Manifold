@@ -184,7 +184,23 @@ await check({
   ok(true, "the page shows the check's output, and why the other run failed");
   await shot("7-comparison");
 
-  // 7. A check that passes before any work proves nothing.
+  // 7. What the winner did is read when somebody opens its capsule: the list
+  // the page asks for every few seconds has no turns and no patch.
+  await page.getByRole("button", { name: /^Agent Capsules/ }).click();
+  const solved = page.locator("tr", { hasText: "Correct the sum in calc.py" })
+    .filter({ hasText: `local:e2e/${MODEL}` });
+  await solved.getByText("PASSED", { exact: true }).waitFor();
+  await solved.getByRole("button", { name: "Inspect" }).click();
+  const capsule = page.getByRole("dialog");
+  await capsule.getByText(/^Trajectory \(\d+ turns\)$/).waitFor();
+  await capsule.getByText(`+    ${FIX}`).first().waitFor();
+  ok(true, "an opened capsule shows the turns and the patch");
+  await shot("8-capsule");
+  await capsule.getByRole("button", { name: "Close" }).click();
+  await capsule.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: /^Model Shootouts/ }).click();
+
+  // 8. A check that passes before any work proves nothing.
   const trivial = await post("/harness/evals", {
     name: "trivial", workspace_root: repo,
     tasks: [{ goal: "Say hello", verification_command: "true" }],
@@ -196,7 +212,7 @@ await check({
   const second = page.locator("section", { hasText: "trivial" });
   ok(/ — 0\/1 /.test(squash(await second.locator("tbody tr").first().innerText())),
      "a check that had passed before any work scores nothing");
-  await shot("8-passed-before");
+  await shot("9-passed-before");
   ok(fs.readdirSync(copies).length === 1 && read("calc.py") === beside,
      "the comparisons left no copy behind and changed nothing in the folder",
      fs.readdirSync(copies).join(" "));

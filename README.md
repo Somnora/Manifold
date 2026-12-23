@@ -131,8 +131,9 @@ that is indistinguishable from "not installed". An agent told "Manifold is
 open for you to use" then cannot find it, and the GPU bills while everyone
 looks in the wrong place.
 
-The agent's first call, `get_skill`, returns a playbook of recipes (launch,
-serve, batch, fine-tune, teardown) and the rules that keep GPU work safe.
+The agent's first call, `get_skill`, returns the rules that keep GPU work
+safe, how to launch and clean up, and a list of recipes (serve, batch,
+fine-tune, clusters) it reads when it needs one.
 Research API keys (YouTube, X, congress.gov) live in one audited vault
 behind the same backend: any agent can deposit or fetch them, every fetch
 records who and what for, and a brand-new agent CLI inherits every key the

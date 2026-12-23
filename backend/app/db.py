@@ -4181,11 +4181,17 @@ class Database:
         return rows[0]["id"]
 
     def harness_events_after(self, session_id: str, after_id: int = 0,
-                             limit: int = 500) -> list[dict]:
+                             limit: int = 500, *,
+                             streamed_text: bool = True) -> list[dict]:
+        """The session's events after `after_id`, oldest first.
+        streamed_text=False leaves out the pieces of a reply, or of a
+        command's output, that is still being written."""
+        left_out = () if streamed_text else HARNESS_DELTA_KINDS
         rows = self._execute(
-            """SELECT * FROM harness_events WHERE session_id = ? AND id > ?
-               ORDER BY id LIMIT ?""",
-            (session_id, after_id, limit),
+            f"""SELECT * FROM harness_events WHERE session_id = ? AND id > ?
+                   AND kind NOT IN ({self._harness_marks(left_out)})
+                 ORDER BY id LIMIT ?""",
+            (session_id, after_id, *left_out, limit),
         ).fetchall()
         return [self._harness_event_row(r) for r in rows]
 

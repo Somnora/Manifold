@@ -74,6 +74,13 @@ export function ConnectAgentPanel({ envPath }: { envPath?: string }) {
         below (API access). Claude Desktop, Codex, and Gemini CLI:{" "}
         <span className="font-mono">docs/mcp-setup.md</span>.
       </p>
+      <p className="mt-2 text-xs text-zinc-500">
+        An agent reads the definition of every tool it is given, in every
+        session. One that only launches GPUs and runs commands needs fewer:
+        set{" "}
+        <span className="font-mono">MANIFOLD_MCP_TOOLS=everyday</span> in the
+        same env block.
+      </p>
       <p className="mt-2 text-xs text-zinc-400">
         Verify the wiring end to end:{" "}
         <span className="font-mono">manifold-backend --doctor</span> (or{" "}

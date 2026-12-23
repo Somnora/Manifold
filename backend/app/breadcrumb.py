@@ -78,8 +78,8 @@ def breadcrumb_content(api_url: str) -> dict:
         "api_url": api_url,
         "health_check": f"curl {api_url}/health",
         "agent_playbook": (
-            f"curl {api_url}/skill  (the same document the MCP get_skill "
-            f"tool returns)"
+            f"curl {api_url}/skill  (the whole playbook; the MCP get_skill "
+            f"tool returns it in parts)"
         ),
         "mcp_register": {
             "claude_code": register_command(),

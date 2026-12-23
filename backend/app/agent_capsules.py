@@ -97,6 +97,18 @@ def attach_integrity(capsule: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def summary(capsule: dict[str, Any]) -> dict[str, Any]:
+    """A capsule as a list shows it: everything but the two parts that can
+    be huge, the trajectory and the patch, whose sizes are given instead.
+    One 40-step session is 300,000 characters, and a list has many. Verify
+    the capsule first (attach_integrity): without those parts it cannot be."""
+    out = {k: v for k, v in capsule.items() if k not in ("trajectory", "final_git_patch")}
+    patch = capsule.get("final_git_patch")
+    out["trajectory_turns"] = len(capsule.get("trajectory") or [])
+    out["final_git_patch_chars"] = None if patch is None else len(patch)
+    return out
+
+
 def _truncate_with_hash(text: str | None, *, limit: int = MAX_TOOL_OUTPUT_CHARS) -> tuple[str | None, str | None, bool, int | None]:
     if text is None:
         return None, None, False, None

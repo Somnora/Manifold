@@ -449,7 +449,7 @@ async def test_the_bridge_loop_documented_in_its_docstring_reaches_the_answer(
     from asgi_lifespan import LifespanManager
 
     doc = inspect.getdoc(mcp_server.harness_wait_events)
-    assert "more" in doc and "more is false" in doc
+    assert "after=next_after until `done` is true" in doc
     application = build_harness_app(tmp_path, ScriptedModel())
     async with LifespanManager(application) as manager:
         old = mcp_server._client
@@ -464,13 +464,14 @@ async def test_the_bridge_loop_documented_in_its_docstring_reaches_the_answer(
             db.add_harness_event(sid, "assistant_turn", {"content": "FINAL-ANSWER-42"})
             db.set_harness_status(sid, "completed", None)
             after, contents = 0, []
-            for _ in range(10):
+            for _ in range(20):
                 got = await mcp_server.harness_wait_events(sid, after=after, wait_seconds=1)
                 contents += [e["data"].get("content") for e in got["events"]]
                 after = got["next_after"]
-                if got["status"] not in ("running", "waiting_approval") and not got["more"]:
+                if got["done"]:
                     break
-            assert "FINAL-ANSWER-42" in contents
+            # Every event exactly once, and the answer among them.
+            assert len(contents) >= 561 and contents.count("FINAL-ANSWER-42") == 1
         finally:
             await mcp_server._client.aclose()
             mcp_server._client = old

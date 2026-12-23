@@ -225,6 +225,10 @@ session read from an old cursor (or from `after=0`) says `completed` while
 its last events are still unread: keep calling with `after=<next_after>`
 until the status is at rest, `status_reason` is not `waiting_for_rollback`,
 AND `more` is false.
+With `live=false` as well, the long-poll is for a client that pays for every
+answer, such as an agent: it leaves out streamed text, and does not answer at
+the first event but when the session stops running, when a tool call waits for
+an approval, or when `wait_seconds` are over.
 
 Streamed text (`text_delta`, `reasoning_delta`, `tool_output_delta`) is
 deleted from the feed once the reply or result holding the full text is
@@ -1346,15 +1350,22 @@ transport, or an HTTP server's `call_timeout_seconds`; after the
 Agents connected to Manifold's MCP server (see
 [manifold-skill.md](manifold-skill.md)) have `harness_start_session`,
 `harness_list_sessions`, `harness_get_session`, `harness_send_message`,
-`harness_wait_events` (the long-poll, called repeatedly with `next_after`
-until the status is at rest, `status_reason` is not `waiting_for_rollback`,
-and `more` is false),
+`harness_wait_events` (called with `next_after` until it says `done`; when
+the session is not running, `next_step` says what to do),
 `harness_interrupt`, `harness_resume`, `harness_fork`, `harness_rollback` and
 `harness_list_mcp_servers`. Approvals use the existing
 `get_pending_approvals` and `decide_approval`. Each bridge call is audited
 (actor `mcp`); for a `local` session the row keeps only the workspace kind
 or the session id (and the call's `note`), and a refusal is recorded
 without its text, which can name the folder.
+
+The bridge keeps its answers short. `harness_wait_events` waits up to 50
+seconds and leaves out streamed text (`live=true` adds it).
+`harness_get_session` returns the newest 4 turns and says how many it left
+out. In both, texts over 1,000 characters are cut and say so, except what the
+model answered; `harness_get_session` with `turns_after` and `max_turns=1`
+returns any turn whole. `list_agent_capsules` lists sealed sessions without
+their turns, and `get_run_capsule` reads one.
 
 ## What is not done
 

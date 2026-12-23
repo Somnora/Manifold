@@ -748,9 +748,25 @@ class CustomTemplateRequest(RequestModel):
     yaml: str = Field(min_length=20, max_length=65536)
 
 
+RUN_OUTPUT_CHARS = 64 * 1024
+
+
 class RunCommandRequest(RequestModel):
     command: str = Field(min_length=1, max_length=8192)
     timeout: float = Field(default=120.0, gt=0, le=600)
+    # At most this much of stdout, and of stderr, is returned.
+    max_output_chars: int = Field(default=RUN_OUTPUT_CHARS, ge=200, le=RUN_OUTPUT_CHARS)
+
+
+def both_ends(text: str, keep: int) -> str:
+    """At most `keep` characters of a text: its beginning and its end, and
+    between them how many are missing. A file starts at the top, and how a
+    command went is said at the bottom."""
+    if len(text) <= keep:
+        return text
+    half = keep // 2
+    return (f"{text[:half]}\n[... {len(text) - 2 * half:,} characters left out ...]\n"
+            f"{text[-half:]}")
 
 
 class RegisterEndpointRequest(RequestModel):
@@ -3040,12 +3056,12 @@ def create_app(
             current_principal(), "instance_command",
             f"{instance_id}: {req.command[:200]!r} -> exit {exit_code}",
         )
-        cap = 64 * 1024
+        cap = req.max_output_chars
         return {
             "instance_id": instance_id,
             "exit_code": exit_code,
-            "stdout": stdout[-cap:],
-            "stderr": stderr[-cap:],
+            "stdout": both_ends(stdout, cap),
+            "stderr": both_ends(stderr, cap),
             "truncated": len(stdout) > cap or len(stderr) > cap,
         }
 
@@ -5989,6 +6005,7 @@ def create_app(
     @app.get("/harness/sessions/{session_id}/events")
     async def harness_session_events(session_id: str, request: Request,
                                      after: int = 0, stream: bool = True,
+                                     live: bool = True,
                                      wait_seconds: FiniteFloat = 25.0,
                                      max_seconds: FiniteFloat = 3600.0):
         """The session's event feed after the cursor `after` (an event id).
@@ -6010,9 +6027,17 @@ def create_app(
         events are still unread, so a client follows until the status is
         at rest, the reason is not waiting_for_rollback, AND more is false.
 
+        live=false (with stream=false) is for a client that pays for every
+        answer, such as an agent: no streamed text, and the wait goes on
+        past the first event until the session stops running, a tool call
+        waits for an approval, or wait_seconds are over.
+
         Streamed-text events are deleted once the turn holding the full
         text is saved, so a cursor older than a finished turn skips them;
         that turn's assistant_turn event carries the whole reply."""
+        if stream and not live:
+            raise HTTPException(422, "live=false goes with stream=false: a stream "
+                                     "is always live")
         # Refused BEFORE any streaming starts: once a 200 and the SSE
         # headers are sent, a 404 can no longer be said.
         try:
@@ -6042,13 +6067,15 @@ def create_app(
             # keeps a follower from ending its loop before the run starts.
             busy = (session["status"] in ("running", "waiting_approval")
                     or session.get("status_reason") == WAITING_FOR_ROLLBACK_REASON)
-            events = await harness.events.wait(session_id, cursor, wait if busy else 0.0)
+            wait_for = harness.events.wait if live else harness.events.wait_until_needed
+            events = await wait_for(session_id, cursor, wait if busy else 0.0)
             next_after = events[-1]["id"] if events else cursor
             # No await between these two reads: the runtime writes a status
             # and its session_status event in one step, so `status` and
             # `more` describe the same moment.
             now = db.get_harness_session(session_id)
-            more = bool(db.harness_events_after(session_id, next_after, limit=1))
+            more = bool(db.harness_events_after(session_id, next_after, limit=1,
+                                                streamed_text=live))
             return {"session_id": session_id, "events": events,
                     "next_after": next_after, "more": more,
                     "status": now["status"], "status_reason": now["status_reason"]}
@@ -6165,7 +6192,10 @@ def create_app(
     async def seal_harness_capsule_route(
         session_id: str, req: SealCapsuleRequest | None = None
     ):
-        """Seal an immutable, SHA-256-verified Agent Run Capsule for a harness session."""
+        """Seal an immutable, SHA-256-verified Agent Run Capsule for a harness
+        session. Answers with its summary, like the list; GET
+        /agent-capsules/{id} has the whole capsule."""
+        from . import agent_capsules
         body = req or SealCapsuleRequest()
         try:
             capsule = await harness.seal_capsule(
@@ -6176,7 +6206,7 @@ def create_app(
                 verification_command=body.verification_command,
                 verification_passed=body.verification_passed,
             )
-            return {"capsule": capsule}
+            return {"capsule": agent_capsules.summary(capsule)}
         except HarnessError as exc:
             raise _harness_refusal(exc) from exc
 
@@ -6186,7 +6216,9 @@ def create_app(
         eval_id: str | None = None,
         limit: DbInt = 100,
     ):
-        """List immutable Agent Run Capsules with SHA-256 integrity verified on read."""
+        """List immutable Agent Run Capsules with SHA-256 integrity verified on
+        read. Each is a summary: GET /agent-capsules/{id} adds the
+        trajectory and the patch."""
         from . import agent_capsules
         include_local = current_role() == "admin"
         rows = db.list_agent_capsules(
@@ -6195,7 +6227,8 @@ def create_app(
             include_local=include_local,
             limit=max(1, min(int(limit), 500)),
         )
-        return {"capsules": [agent_capsules.attach_integrity(r) for r in rows]}
+        return {"capsules": [agent_capsules.summary(agent_capsules.attach_integrity(r))
+                             for r in rows]}
 
     @app.post("/agent-capsules/export-dataset")
     async def export_agent_capsules_dataset_route(req: ExportDatasetRequest):

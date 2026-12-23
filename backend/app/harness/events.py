@@ -72,7 +72,8 @@ class EventHub:
         self._flush_seconds = flush_seconds
         # session -> {(kind, call_id): buffer}, in the order buffers opened.
         self._buffers: dict[str, dict[tuple[str, str | None], _Buffer]] = {}
-        self._waiters: dict[str, asyncio.Event] = {}
+        # (session, streamed text too?) -> what a parked reader waits on.
+        self._waiters: dict[tuple[str, bool], asyncio.Event] = {}
         self._timers: dict[str, asyncio.TimerHandle] = {}
         # The newest delta row this hub wrote per session: end_turn prunes
         # through it.
@@ -167,16 +168,51 @@ class EventHub:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 return []
-            # No await between the read above and taking the Event below,
-            # so a write cannot slip in unseen: it lands either before the
-            # read or after the Event exists, and then sets it.
-            waiter = self._waiters.get(session_id)
-            if waiter is None:
-                waiter = self._waiters[session_id] = asyncio.Event()
-            try:
-                await asyncio.wait_for(waiter.wait(), remaining)
-            except asyncio.TimeoutError:
+            # No await between the read above and _park taking its Event, so
+            # a write cannot slip in unseen: it lands either before the read
+            # or after the Event exists, and then sets it.
+            if not await self._park(session_id, remaining, streamed_text=True):
                 return self._servable(self._db.harness_events_after(session_id, after_id))
+
+    async def wait_until_needed(self, session_id: str, after_id: int,
+                                timeout: float) -> list[dict]:
+        """The events after `after_id` for a reader that pays for every
+        answer it gets, such as an agent over MCP: without streamed text,
+        and not at the first event but once the session is no longer
+        running (it came to rest, or a tool call waits for an approval) or
+        `timeout` seconds have passed. At most 500; page with the last id.
+
+        wait() is for a screen: it answers at the first piece of text, so a
+        reader that needs a few seconds per call would get every reply in
+        hundreds of pieces and once more whole."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, timeout)
+        while True:
+            events = self._servable(self._db.harness_events_after(
+                session_id, after_id, streamed_text=False))
+            session = self._db.get_harness_session(session_id)
+            if events and (session is None or session["status"] != "running"):
+                return events
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return events
+            # As in wait(): no await between the reads and _park.
+            await self._park(session_id, remaining, streamed_text=False)
+
+    async def _park(self, session_id: str, seconds: float, *,
+                    streamed_text: bool) -> bool:
+        """Until the session's next event (streamed_text=False: its next one
+        that is not a piece of text) is written, or `seconds` pass. True
+        when there was one."""
+        key = (session_id, streamed_text)
+        waiter = self._waiters.get(key)
+        if waiter is None:
+            waiter = self._waiters[key] = asyncio.Event()
+        try:
+            await asyncio.wait_for(waiter.wait(), seconds)
+        except asyncio.TimeoutError:
+            return False
+        return True
 
     @staticmethod
     def _servable(events: list[dict]) -> list[dict]:
@@ -201,15 +237,17 @@ class EventHub:
         buffer.size = 0
         buffer.last_write = self._clock()
         self._last_delta_id[session_id] = event_id
-        self._wake(session_id)
+        self._wake(session_id, streamed_text=True)
         return event_id
 
-    def _wake(self, session_id: str) -> None:
+    def _wake(self, session_id: str, *, streamed_text: bool = False) -> None:
         # Set and drop the Event: the next reader makes a fresh one, so a
         # set Event never lingers and turns later waits into busy loops.
-        waiter = self._waiters.pop(session_id, None)
-        if waiter is not None:
-            waiter.set()
+        # A piece of text wakes only the readers that asked for them.
+        for wants_text in (True,) if streamed_text else (True, False):
+            waiter = self._waiters.pop((session_id, wants_text), None)
+            if waiter is not None:
+                waiter.set()
 
     def _holds_text(self, session_id: str) -> bool:
         return any(b.parts for b in self._buffers.get(session_id, {}).values())

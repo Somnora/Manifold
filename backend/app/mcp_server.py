@@ -11,21 +11,29 @@ Every tool accepts an optional `note` (why the agent is doing this); each
 call is recorded in the backend audit log (tool, args, note, result) and
 shown on the dashboard's Agent Activity page.
 
+What an agent is sent here is paid for twice, in money and in room in its
+context, so this module keeps it small (Phase 135): definitions without
+filler, answers on one line, and the newest or the first part of anything
+that can grow, with a count of what was left out and the way to get it.
+
 Run: `uv run manifold-mcp` from backend/ (stdio transport).
-Config: MANIFOLD_API_URL (default http://localhost:8000), and
+Config: MANIFOLD_API_URL (default http://localhost:8000),
 MANIFOLD_API_TOKEN when the backend enforces its API token (real mode
-does; see docs/mcp-setup.md).
+does; see docs/mcp-setup.md), and MANIFOLD_MCP_TOOLS to show only some of
+the tools (see TOOL_GROUPS).
 """
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
 from mcp.server.fastmcp import FastMCP
+from pydantic import Field
 
 API_URL = os.environ.get("MANIFOLD_API_URL", "http://localhost:8000")
 # The backend's API token (Phase 78). Empty is fine against a mock or
@@ -48,27 +56,171 @@ _UNREACHABLE_HINT = (
     "see whether it is gone, wedged, or merely slow."
 )
 
-mcp = FastMCP(
-    "manifold",
-    instructions=(
-        "Manifold orchestrates Lambda Cloud GPU instances through a guarded "
-        "local backend. FIRST call get_skill once per session: it returns "
-        "the full playbook (recipes for launching, serving models, batch "
-        "jobs, fine-tuning, teardown, and the rules that keep work safe). "
-        "Core rules: go through Manifold, never around it (no raw Lambda "
-        "API calls, no hand-rolled SSH for long work). Launches are "
-        "asynchronous: launch_gpu returns a launch id immediately; then "
-        "call wait_for_launch to block until it is 'active' or 'failed' "
-        "(one call, not a poll loop - large GPU instances can take 15-40 "
-        "min to boot). Termination may be blocked by a safety hook if "
-        "unsaved files exist on the instance; sync_outputs saves them. "
-        "Pass a short `note` with each call saying why - it lands in the "
-        "audit log the user reviews. If list_instances, list_filesystems, "
-        "or list_launch_options responses carry \"mock\": true, the backend "
-        "is in demo mode: everything is fixture data, no real GPUs or spend "
-        "- say so instead of acting on it as production state."
-    ),
+# The groups MANIFOLD_MCP_TOOLS can name. Every tool is in exactly one of
+# them (a test checks it), apart from `everyday`, which picks what most work
+# needs out of several: the calls that make up nearly all of this project's
+# own audit log, and what they depend on.
+TOOL_GROUPS: dict[str, tuple[str, ...]] = {
+    "everyday": (
+        "get_skill", "get_work_log", "list_launch_options", "launch_gpu",
+        "wait_for_launch", "get_launch_status", "list_instances",
+        "terminate_instance", "set_keep_alive", "sync_outputs", "get_spend",
+        "run_command", "run_detached", "detached_status", "upload_file",
+        "download_file", "list_persistent_files", "list_filesystems",
+        "list_templates", "run_job", "get_job_status", "get_job_logs",
+        "plan_model_deployment", "deploy_model", "get_model_status",
+        "get_pending_approvals", "list_research_keys", "get_research_key",
+        "set_research_key"),
+    "instances": (
+        "list_launch_options", "launch_gpu", "get_launch_status",
+        "wait_for_launch", "list_instances", "terminate_instance",
+        "set_keep_alive", "sync_outputs", "get_spend", "get_spend_breakdown",
+        "run_command", "run_detached", "detached_status"),
+    "files": (
+        "upload_file", "download_file", "list_persistent_files",
+        "list_filesystems", "create_filesystem", "list_volumes"),
+    "jobs": (
+        "list_templates", "run_job", "get_job_status", "get_job_logs",
+        "stream_job_logs", "stream_task_events", "save_template",
+        "delete_template", "generate_training_config", "list_run_capsules",
+        "get_run_capsule", "replay_run_capsule", "export_run_capsule"),
+    "models": (
+        "plan_model_deployment", "deploy_model", "get_model_status",
+        "load_lora_adapter", "unload_lora_adapter", "register_endpoint",
+        "deregister_endpoint", "get_gateway_metrics"),
+    "clusters": (
+        "launch_cluster", "list_clusters", "get_cluster_details",
+        "get_cluster_mesh_status", "serve_on_cluster", "run_on_cluster",
+        "terminate_cluster"),
+    "harness": (
+        "harness_start_session", "harness_list_sessions",
+        "harness_get_session", "harness_send_message", "harness_wait_events",
+        "harness_interrupt", "harness_resume", "harness_fork",
+        "harness_rollback", "harness_list_mcp_servers",
+        "spawn_harness_subagent", "get_harness_swarm",
+        "integrate_subagent_diff", "cancel_harness_subagent",
+        "set_harness_tier_policy", "seal_agent_capsule",
+        "list_agent_capsules", "export_capsules_to_dataset",
+        "run_model_shootout", "get_model_shootout"),
+    "local": (
+        "list_local_runners", "start_local_runner", "stop_local_runner",
+        "list_model_pulls", "delete_local_model", "dispatch_local_subagent",
+        "list_local_subagent_models", "get_swarm_status"),
+    "shared": (
+        "get_skill", "get_work_log", "get_pending_approvals",
+        "decide_approval", "list_research_keys", "get_research_key",
+        "set_research_key", "agent_handshake", "get_agent_context",
+        "update_agent_context"),
+}
+
+
+def _plain_schema(schema: dict) -> dict:
+    """The schema of a tool's arguments as an agent is shown it: without the
+    titles pydantic adds (each is the parameter's name again) and without
+    "or null, and null when left out" around every optional parameter, which
+    `required` already says. Only the words change: a null sent anyway is
+    accepted as before. Where leaving a parameter out is not the same as
+    null (its default is something else), null stays in the schema."""
+    plain = {k: v for k, v in schema.items() if k != "title"}
+    if plain.get("default", "given") in (None, ""):
+        if plain.pop("default") is None:
+            options = [o for o in plain.pop("anyOf", []) if o != {"type": "null"}]
+            plain.update(options[0] if len(options) == 1 else
+                         {"anyOf": options} if options else {})
+    if "properties" in plain:
+        plain["properties"] = {name: _plain_schema(value)
+                               for name, value in plain["properties"].items()}
+    return plain
+
+
+def _on_one_line(block: Any) -> Any:
+    """An answer's JSON without the indentation the library adds, which is
+    about a fifth of what an agent would read and says nothing."""
+    try:
+        value = json.loads(block.text)
+    except (AttributeError, ValueError, RecursionError):
+        return block                    # plain text, or not text at all
+    if isinstance(value, (dict, list)):
+        block.text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return block
+
+
+class _Bridge(FastMCP):
+    """The library's server, sending less of what says nothing, and able to
+    show only some of its tools."""
+
+    # The tools this connection shows. None: all of them.
+    shown: frozenset[str] | None = None
+
+    def show_only(self, setting: str) -> None:
+        """Take MANIFOLD_MCP_TOOLS: names of groups or tools, with commas in
+        between. Empty shows every tool. get_skill is always there: it is
+        where an agent learns how the rest is used."""
+        wanted = {w for w in setting.replace(",", " ").split()}
+        if not wanted:
+            return
+        every = {name for group in TOOL_GROUPS.values() for name in group}
+        unknown = sorted(wanted - set(TOOL_GROUPS) - every)
+        if unknown:
+            raise ValueError(f"MANIFOLD_MCP_TOOLS names no group or tool called "
+                             f"{', '.join(unknown)}. The groups are "
+                             f"{', '.join(TOOL_GROUPS)}.")
+        self.shown = frozenset({"get_skill"}.union(
+            *(TOOL_GROUPS.get(w, (w,)) for w in wanted)))
+        # The library reads it from here when a client connects.
+        self._mcp_server.instructions = (
+            f"{_INSTRUCTIONS} This connection shows {len(self.shown)} of Manifold's "
+            f"{len(every)} tools, as the user set it up; get_skill names the others.")
+
+    def not_shown(self) -> str:
+        """For the agent, so that it does not take a tool it cannot see for
+        one that does not exist."""
+        groups = []
+        for group, names in TOOL_GROUPS.items():
+            left = [name for name in names if name not in self.shown]
+            if left and group != "everyday":
+                groups.append(f"{group}: {', '.join(left)}")
+        return ("NOT EVERY TOOL IS SHOWN IN THIS SESSION: the user chose which ones "
+                "(MANIFOLD_MCP_TOOLS). If you need one of these, ask the user to add it "
+                "or its group to that setting and to restart this session. Do not work "
+                f"around it. {'; '.join(groups)}.\n")
+
+    async def list_tools(self):
+        tools = [t for t in await super().list_tools()
+                 if self.shown is None or t.name in self.shown]
+        for tool in tools:
+            tool.description = inspect.cleandoc(tool.description or "")
+            tool.inputSchema = _plain_schema(tool.inputSchema)
+        return tools
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]):
+        if self.shown is not None and name not in self.shown:
+            raise ValueError(f"{name}: the user has not turned this tool on for this "
+                             f"session (MANIFOLD_MCP_TOOLS in the MCP settings).")
+        return [_on_one_line(block) for block in await super().call_tool(name, arguments)]
+
+
+_INSTRUCTIONS = (
+    "Manifold orchestrates Lambda Cloud GPU instances through a guarded "
+    "local backend. FIRST call get_skill once per session: it returns "
+    "the rules that keep work safe, how to launch, run commands and clean "
+    "up, and the names of its recipes (serving models, batch jobs, "
+    "fine-tuning, clusters, harness sessions) to read when you need one. "
+    "Core rules: go through Manifold, never around it (no raw Lambda "
+    "API calls, no hand-rolled SSH for long work). Launches are "
+    "asynchronous: launch_gpu returns a launch id immediately; then "
+    "call wait_for_launch to block until it is 'active' or 'failed' "
+    "(one call, not a poll loop - large GPU instances can take 15-40 "
+    "min to boot). Termination may be blocked by a safety hook if "
+    "unsaved files exist on the instance; sync_outputs saves them. "
+    "Pass a short `note` with each call saying why - it lands in the "
+    "audit log the user reviews. If list_instances, list_filesystems, "
+    "or list_launch_options responses carry \"mock\": true, the backend "
+    "is in demo mode: everything is fixture data, no real GPUs or spend "
+    "- say so instead of acting on it as production state."
 )
+
+mcp = _Bridge("manifold", instructions=_INSTRUCTIONS)
 
 # Injectable for tests: tests replace this with an ASGI-transport client
 # aimed at an in-process app instance.
@@ -278,8 +430,10 @@ async def _call(
         result = {"error": payload.get("detail", f"HTTP {resp.status_code}")}
         # Termination safety hook: return the evidence, not just the error.
         if payload.get("blocked"):
+            files = payload.get("unpersisted_files", [])
             result["blocked"] = True
-            result["unpersisted_files"] = payload.get("unpersisted_files", [])
+            result["unpersisted_files"] = files[:50]
+            result["unpersisted_files_left_out"] = max(0, len(files) - 50)
         if drift:
             result["bridge_version_note"] = drift
         audited = (f"rejected: {result['error']}" if audit_refusal_text
@@ -292,15 +446,56 @@ async def _call(
     return payload
 
 
+# A text that is not what was asked for itself (a log line, a model's
+# thinking, what a command in a session printed) has at most this much shown.
+LONG_TEXT_CHARS = 1_000
+
+
+def _cut(value: Any, keep: int = LONG_TEXT_CHARS) -> Any:
+    """A copy of `value` in which each text has at most `keep` characters of
+    its own. Of a longer one both ends stay (a command says at the end how
+    it went), with the number of characters missing between them."""
+    if isinstance(value, str) and len(value) > keep:
+        half = keep // 2
+        return (f"{value[:half]}\n[... {len(value) - 2 * half:,} characters left out ...]"
+                f"\n{value[-half:]}")
+    if isinstance(value, dict):
+        return {key: _cut(item, keep) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_cut(item, keep) for item in value]
+    return value
+
+
+def _log_in_short(lines: list[dict]) -> list[dict]:
+    """Log lines without the job's id, which the answer has once already.
+    The longest are progress bars: one line with every step in it."""
+    return [{"seq": line.get("seq"), "at": line.get("at"), "line": _cut(line.get("line"))}
+            for line in lines]
+
+
 # -- onboarding --------------------------------------------------------------------
 
 
-@mcp.tool()
-async def get_skill(note: str = "") -> str:
-    """The Manifold playbook for AI agents: task recipes (launch a GPU,
-    serve a model, batch work, fine-tune, browse files, clean up) and the
-    rules that keep work safe and cheap. Call this ONCE at the start of a
-    session, before other Manifold tools."""
+def _playbook_parts(playbook: str) -> tuple[str, dict[str, str]]:
+    """docs/manifold-skill.md as what every session needs, and its recipes
+    by title (the ### sections under its last heading, "## Recipes")."""
+    first, _, rest = playbook.partition("\n## Recipes\n")
+    recipes = {part.partition("\n")[0].strip(): f"### {part.strip()}\n"
+               for part in rest.split("\n### ")[1:]}
+    return first.strip() + "\n", recipes
+
+
+# structured_output=False: otherwise the library sends the text a second
+# time, as a JSON string.
+@mcp.tool(structured_output=False)
+async def get_skill(recipe: str = "", note: str = "") -> str:
+    """How to drive Manifold well. Call it once at the START of a session:
+    the rules that keep work and money safe, how to launch a GPU, run
+    commands, move files and clean up, and the names of the recipes for
+    everything else (serving a model, batch jobs, training, clusters,
+    harness sessions, research keys). When you need one of those, call this
+    again with `recipe`, its name or a word of it."""
+    args = {"recipe": recipe} if recipe else {}
     try:
         resp = await _http().get("/skill")
     except httpx.HTTPError as exc:
@@ -308,8 +503,18 @@ async def get_skill(note: str = "") -> str:
                 f"{_UNREACHABLE_HINT}")
     if resp.status_code >= 400:
         return f"skill document unavailable (HTTP {resp.status_code})"
-    await _audit("get_skill", {}, note, "ok")
-    return resp.text
+    await _audit("get_skill", args, note, "ok")
+    first, recipes = _playbook_parts(resp.text)
+    names = "\n".join(f"- {title}" for title in recipes)
+    wanted = recipe.strip().lower()
+    if wanted:
+        found = [text for title, text in recipes.items() if wanted in title.lower()]
+        return "\n".join(found) or f"There is no recipe {recipe!r}. They are:\n{names}"
+    parts = [first, f"## Recipes\n\nRead one when you need it: get_skill(recipe=\"...\"), "
+                    f"with its name or a word of it.\n\n{names}\n"]
+    if mcp.shown is not None:
+        parts.insert(0, mcp.not_shown())
+    return "\n".join(parts)
 
 
 @mcp.tool()
@@ -328,168 +533,142 @@ async def get_work_log(limit: int = 20, note: str = "") -> dict:
 # -- instances -------------------------------------------------------------------
 
 
+# What a refused target says besides its region. Rows that say the same
+# become one row with its `regions`.
+_BLOCKED_ROW = ("provider", "instance_type", "gpu", "price_usd_per_hour", "blocked")
+
+
 @mcp.tool()
-async def list_launch_options(provider: str = "", model_id: str = "",
-                              persistent: bool = False,
-                              note: str = "") -> dict:
-    """Launchable {instance_type, region, filesystem} targets your cloud can
-    satisfy RIGHT NOW, ranked best-first. CALL THIS BEFORE launch_gpu: it is
-    the only way to see which instance types have capacity in which regions,
-    and it keeps you from guessing a region that has no capacity or no
-    filesystem.
+async def list_launch_options(
+    provider: Annotated[str, Field(description=(
+        'Empty: the account\'s default cloud. "all" asks every configured cloud '
+        "at once and ranks them together; read unavailable_providers {provider: "
+        "reason} then. It names every cloud that could NOT be read, which is an "
+        'outage or a missing credential and never "no capacity there": report it, '
+        "and do not call the listed targets the cheapest that exist."))] = "",
+    model_id: Annotated[str, Field(description=(
+        "A HuggingFace repo, as in plan_model_deployment: machines the model fits "
+        "on come first, and each target carries `fit` {verdict: "
+        'fits|tight|unknown|no, context}. A target ranked first is still not a fit '
+        'when its verdict says "no". Needs provider="all".'))] = "",
+    persistent: Annotated[bool, Field(description=(
+        "Targets next to one of your filesystems come before the rest. Every "
+        "target says `storage`: persistent, scratch (nothing on that box survives "
+        "termination) or unknown (the cloud has volumes this list does not show; "
+        'see storage_notes). Needs provider="all".'))] = False,
+    note: str = "",
+) -> dict:
+    """The {instance_type, region, filesystem} targets that can be launched
+    RIGHT NOW, ranked best first. CALL THIS BEFORE launch_gpu and copy one
+    target into it, `provider` included if you passed one here. The three have
+    to line up (the type needs capacity in that region, and a filesystem works
+    only in its own region), so a guess usually fails.
 
-    The account has a DEFAULT PROVIDER and these targets come from it; the
-    response and every target say which one (`provider`). Leave `provider`
-    empty unless you are also passing that same name to launch_gpu - a
-    target is only launchable on the cloud it came from. If the response
-    carries `unavailable_reason`, that cloud is not set up yet and the
-    field says what would fix it: report it rather than reading the empty
-    target list as "no capacity".
+    Ranking: next to a filesystem that already holds files, then next to an
+    empty one, then scratch-only (`filesystem` is null: pass "" to launch_gpu,
+    and nothing on that box survives it), and cheapest first within each.
+    `unavailable` lists the types with no capacity anywhere now.
 
-    A launch needs the three to line up — the type must have capacity in the
-    region, and a persistent filesystem is region-locked, so it can only be
-    used from its own region. Each returned target is a combination that lines
-    up, so you can copy one straight into launch_gpu.
-
-    `targets` is ranked: co-located with your EXISTING data first (a filesystem
-    that already holds files, so a job runs next to what it reads/writes), then
-    co-located with an empty filesystem, then scratch-only (capacity but no
-    filesystem there — everything on it is ephemeral), and cheaper first within
-    each band. A target's `filesystem` is null for a scratch-only launch; pass
-    "" as launch_gpu's filesystem for those. `unavailable` lists types with no
-    capacity anywhere right now (retry later or pick another from `targets`).
-
-    "Right now" is only true of a cloud that reports live capacity (Lambda).
-    One that does not (Google Cloud) marks each target `capacity: "unknown"`
-    and adds a `capacity_note`: those targets are where the type is OFFERED,
-    and a launch there can still be turned away for stock - which the launch
-    then says, so try another zone.
-
-    CROSS-CLOUD: provider="all" asks every configured cloud at once and
-    returns one ranked list. It is opt-in; nothing else changes the answer
-    above. Each target names its `provider`, and you MUST pass that same
-    provider to launch_gpu with the target's instance_type and region.
-    Ranking: (1) with `model_id` (a HuggingFace repo, as in
-    plan_model_deployment), machines the model fits on come first - each
-    target carries `fit` {verdict: fits|tight|unknown|no, context}, and a
-    target ranked first is still not a fit when its verdict says "no";
-    (2) with persistent=true, targets co-located with one of your
-    filesystems come before the rest - every target says `storage`:
-    "persistent", "scratch" (nothing on that box survives termination), or
-    "unknown" (the cloud has volumes this list does not show; see
-    `storage_notes`); (3) cheapest first. Read these before acting:
-    `unavailable_providers` {provider: reason} names every cloud that could
-    NOT be read. That is an outage or a missing credential, not "no
-    capacity there": report it, and do not conclude the listed targets are
-    the cheapest that exist. `blocked_targets` are targets policy.yaml or
-    the hourly spend limit refuses, each with `blocked` saying why: never
-    launch one. The spend check is on price alone, so launch_gpu can still
-    refuse a listed target once what is already running is counted. A
-    `price_basis` on a target means its price is a dated list price, not a
-    live rate. model_id and persistent need provider="all"."""
+    Read these before you act:
+    - `unavailable_reason`: that cloud is not set up yet. Report what the
+      field says; the empty list does not mean "no capacity".
+    - `capacity: "unknown"` (Google Cloud): the type is OFFERED there, and a
+      launch can still be turned away for stock. Try another zone then.
+    - `blocked_targets`: policy.yaml or the hourly spend limit refuses them.
+      Never launch one. That check is on price alone, so launch_gpu can still
+      refuse a listed target once what is already running is counted.
+    - `price_basis` {provider: note}: that cloud's prices are dated list
+      prices, not live rates."""
     params: dict = {"provider": provider} if provider else {}
     if model_id:
         params["model_id"] = model_id
     if persistent:
         params["persistent"] = "true"
-    return await _call(
+    answer = await _call(
         "list_launch_options", "GET", "/launch-options", note=note,
         args=params, params=params,
     )
+    # Said once instead of on every row: what all of a cloud's targets say
+    # about their prices, and a type that may not be launched, whatever the
+    # number of regions it is offered in. It was two thirds of the answer.
+    basis: dict = {}
+    for target in answer.get("targets") or []:
+        said = target.get("price_basis")
+        if said and basis.setdefault(target["provider"], said) == said:
+            del target["price_basis"]
+    if basis:
+        answer["price_basis"] = basis
+    refused: dict = {}
+    for target in answer.get("blocked_targets") or []:
+        kind = tuple(target.get(key) for key in _BLOCKED_ROW)
+        refused.setdefault(kind, []).append(target["region"])
+    if refused:
+        answer["blocked_targets"] = [dict(zip(_BLOCKED_ROW, kind), regions=regions)
+                                     for kind, regions in refused.items()]
+    return answer
 
 
 @mcp.tool()
 async def launch_gpu(
     instance_type: str,
     region: str,
-    filesystem: str,
-    purpose: str,
-    name: str = "",
+    filesystem: Annotated[str, Field(description=(
+        "Mounted at /lambda/nfs/<name>, where jobs, sync_outputs and relative "
+        'paths resolve. "" is none: nothing on the box survives it. On Lambda, a '
+        "filesystem from list_filesystems. On Google Cloud, a data volume from "
+        "list_volumes (list_launch_options does not know them and says null): pass "
+        "the volume's own `zone` as `region`, and attach only that one. Such a "
+        "launch takes a little longer, and FAILS if the volume cannot be mounted."))],
+    purpose: Annotated[str, Field(description=(
+        'What this box is for, e.g. "Tally extraction and evaluation run".'))],
+    name: Annotated[str, Field(description="The label people see.")] = "",
     connection_mode: str | None = None,
     idle_timeout_seconds: float | None = None,
-    max_lifetime_seconds: float | None = None,
-    max_active_seconds: float | None = None,
-    provider: str = "",
-    extra_filesystems: list[str] | None = None,
-    bootstrap: str = "",
+    max_lifetime_seconds: Annotated[float | None, Field(description=(
+        "Hard ceiling on the TOTAL lifetime, counted from the moment the provider "
+        "accepts the launch, so boot is part of it (15-40 minutes on a big box); a "
+        "value that does not cover the boot is refused. Unlike the idle timeout, "
+        "nothing on the box can push it out, not even a model it serves."))] = None,
+    max_active_seconds: Annotated[float | None, Field(description=(
+        "Ceiling on ACTIVE time, counted from the moment the box passes its health "
+        "checks: boot, driver reboots and model-load retries do not use it up, so "
+        "size it for the run itself. With both set, whichever comes first ends the "
+        "box."))] = None,
+    provider: Annotated[str, Field(description=(
+        "Normally empty: the account has a default cloud, which the user can change. "
+        'Name one (e.g. "gcp") only to override it for this launch, and take type '
+        "and region from list_launch_options for that same cloud."))] = "",
+    extra_filesystems: Annotated[list[str] | None, Field(description=(
+        "Up to 4 more, in the same region, for your own commands and file access at "
+        "/lambda/nfs/<name>; template jobs use only `filesystem`."))] = None,
+    bootstrap: Annotated[str, Field(description=(
+        "A bash script the box runs ONCE when it comes up: the clone, the pip "
+        "install, the model pull. It runs detached and survives a backend restart, "
+        "and the box counts as busy meanwhile. A NONZERO EXIT DOES NOT TERMINATE THE "
+        "BOX. list_instances shows how it ended (`bootstrap`); for its log, "
+        "detached_status without a handle lists it, with the note "
+        "bootstrap:<launch id>."))] = "",
     note: str = "",
 ) -> dict:
-    """Launch a GPU instance. Flows through ALL backend guards (budget,
-    concurrency, region-filesystem match); a rejection returns the guard's
-    message in `error`. Returns a launch record — poll get_launch_status
-    with its `id` until status is 'active' (SSH up) or 'failed'.
+    """Launch a GPU instance, through ALL backend guards (budget,
+    concurrency, region-filesystem match); a refusal comes back as `error`,
+    in the guard's own words. Returns a launch record: give its `id` to
+    wait_for_launch until the status is 'active' (SSH up) or 'failed'.
 
-    Call list_launch_options FIRST and pass one of its targets: it returns
-    only {type, region, filesystem} combinations that have capacity right now
-    and are co-located with your data, which avoids a blind region guess that
-    fails on capacity or a region-filesystem mismatch.
+    Call list_launch_options FIRST and pass one of its targets: those have
+    capacity right now and sit next to your data. A guessed region usually
+    fails.
 
-    `provider` is normally left empty: the ACCOUNT HAS A DEFAULT PROVIDER
-    and an empty value follows it, so the human can move this project to
-    another cloud without you changing anything. Name one (e.g. "gcp")
-    only to override that default for this single launch, and then take
-    the instance type and region from list_launch_options for that same
-    cloud - types and regions do not carry across providers.
+    `purpose` is REQUIRED. You are probably not the only agent on this
+    account, and purpose is what everyone else sees in list_instances. A box
+    with none reads as unexplained, and an unexplained box gets terminated by
+    someone trying to be helpful: that has already happened here and cost a
+    multi-hour run.
 
-    `filesystem` means TWO different things depending on the cloud, and the
-    same field carries both because they behave identically once mounted -
-    /lambda/nfs/<name>, where jobs, sync_outputs and relative paths resolve.
-    On Lambda it is a Lambda filesystem from list_filesystems. On GCP it is
-    a DATA VOLUME from list_volumes, and three GCP-only rules apply: pass
-    the volume's own `zone` as `region` (a volume is zonal and cannot attach
-    from anywhere else), attach exactly one (a disk attaches to one instance
-    at a time, so extra_filesystems is refused), and expect the launch to
-    take slightly longer to report active - Manifold formats a new volume
-    and mounts it before promoting the launch, and FAILS the launch rather
-    than reporting active over an unmounted path. list_launch_options does
-    not know about volumes yet, so its GCP targets all say filesystem: null;
-    read list_volumes and pass the name yourself.
-
-    `max_lifetime_seconds` is an optional hard ceiling on the instance's TOTAL
-    lifetime, timed from the moment the provider accepts the launch, so it
-    includes boot (15-40 minutes on a big box) — the backend rejects a value
-    that does not cover the boot budget rather than quietly raising it. Unlike
-    the idle timeout, nothing on the instance can push it out, and it applies
-    even to a box serving a model. Manifold terminates at the ceiling if it
-    can reach the instance and save its files first.
-
-    `max_active_seconds` is the ceiling on ACTIVE time, anchored at the
-    moment the instance passes health checks - boot, driver reboots and
-    model-load retries never come out of this budget, so budget the run you
-    actually control instead of hand-sizing "run + 40 minutes for boot".
-    Use it alongside (or instead of) max_lifetime_seconds; the absolute
-    ceiling remains the outer bound and either firing terminates through
-    the same save-files-first flow.
-
-    `extra_filesystems` mounts MORE filesystems next to `filesystem`, for a
-    run that reads one dataset and writes another. It is attach-only: template
-    jobs mount the PRIMARY filesystem, and extras are for your own commands
-    and file access - reach them by absolute path, /lambda/nfs/<name>, from
-    run_command, run_detached, browse_files and upload_file. Every name must
-    exist and live in the launch region (they are region-locked), and the cap
-    is 4 beyond the primary. Filesystems attach only at launch, so a name you
-    leave out here cannot be added later without relaunching.
-    `bootstrap` is an optional shell script (bash) the box runs ONCE when it
-    comes up - the clone, the pip install, the model pull you would
-    otherwise have to come back and start by hand. It runs detached, so it
-    survives a backend restart; its exit code is recorded and while it runs
-    the box counts as busy, so the idle sweep leaves it alone. A NONZERO
-    EXIT DOES NOT TERMINATE THE BOX: nothing is destroyed because your
-    setup script failed. Check it with detached_status using the handle
-    from list_detached_commands (its note is "bootstrap:<launch id>"), or
-    read the `bootstrap` field on the instance in list_instances. If the
-    work is long and you want to watch it, run_detached after the box is up
-    is the same machinery with a handle in your hand from second zero.
-
-    `purpose` is REQUIRED: a short phrase saying what this box is for, e.g.
-    "Tally extraction+evaluation run" or "Red Hope mesh cleanup batch". You
-    are probably not the only agent on this account, and purpose is what
-    everyone else sees in list_instances. A box with no purpose reads as
-    unexplained, and an unexplained box gets terminated by someone trying to
-    be helpful — that has already happened here and cost a multi-hour run.
-    (The backend still accepts purposeless launches from older bridges and
-    the dashboard; this surface requires it because agents are the
-    population that both causes and suffers the unattributed-box problem.)"""
+    Give a run you will not watch a ceiling: max_active_seconds,
+    max_lifetime_seconds, or both. At the ceiling Manifold saves the box's
+    files first and then terminates it, if it can reach it. Filesystems attach
+    only at launch: one you leave out cannot be added later."""
     if not purpose.strip():
         # Refused HERE, with the reason, rather than launching an
         # unattributed box. Not a guard around the backend - the backend
@@ -627,10 +806,12 @@ async def terminate_instance(
     instance_id: str, force: bool = False, confirm_owner: str = "",
     note: str = ""
 ) -> dict:
-    """Terminate an instance. With force=false the safety hook checks for
-    unsaved files in ephemeral scratch first: if any exist, this returns
-    blocked=true with the file list INSTEAD of terminating. Either call
-    sync_outputs then retry, or pass force=true to accept the loss.
+    """Terminate an instance. With force=false Manifold first saves the
+    unsaved files in ephemeral scratch, the way the user's data-safety
+    settings say. If some could not be saved it returns blocked=true with the
+    file list INSTEAD of terminating (unless those settings say to terminate
+    anyway). Fix what the answer says, usually with sync_outputs, and retry.
+    force=true saves nothing: only when the user accepts losing the files.
 
     SCOPE, stated plainly: the hook checks /workspace/ephemeral - NOT the
     home directory. State kept in $HOME (logs, venvs, checkouts) dies with
@@ -864,13 +1045,33 @@ async def get_spend(note: str = "") -> dict:
 
 
 @mcp.tool()
-async def list_templates(note: str = "") -> dict:
-    """Job templates with parameter schemas (name, type, default, required).
-    Templates run as Docker containers on the instance with the GPU attached.
-    The user's favorite templates come FIRST, each flagged favorite: true -
-    when several templates could do the job, prefer a favorite: it is the
-    one the user actually reaches for."""
-    return await _call("list_templates", "GET", "/templates", note=note)
+async def list_templates(name: str = "", note: str = "") -> dict:
+    """Job templates: what each one does and the names of its parameters
+    (`required` ones and `optional` ones). Before run_job, call this again
+    with `name` for one template in full: types, defaults and what each
+    parameter means. Templates run as Docker containers on the instance with
+    the GPU attached. The user's favorites come FIRST, each flagged favorite:
+    true - when several templates could do the job, prefer a favorite: it is
+    the one the user actually reaches for."""
+    answer = await _call("list_templates", "GET", "/templates", note=note,
+                         args={"name": name} if name else {})
+    if "templates" not in answer:
+        return answer
+    if name:
+        found = [t for t in answer["templates"] if t["name"] == name]
+        return {"template": found[0]} if found else {
+            "error": f"there is no template {name!r}. The templates are "
+                     f"{', '.join(t['name'] for t in answer['templates'])}."}
+    # In full, 21 templates are 139,000 characters: whole programs, image
+    # commands and mounts that no one choosing a template reads.
+    answer["templates"] = [
+        {"name": t["name"], "description": t["description"],
+         "required": [p["name"] for p in t["parameters"] if p["required"]],
+         "optional": [p["name"] for p in t["parameters"] if not p["required"]],
+         **{key: t[key] for key in ("favorite", "custom", "network", "warnings")
+            if t.get(key)}}
+        for t in answer["templates"]]
+    return answer
 
 
 @mcp.tool()
@@ -900,6 +1101,15 @@ async def run_job(template: str, parameters: dict, note: str = "",
                          **({"depends_on": depends_on} if depends_on else {})},
         body=body,
     )
+
+
+# What plan_model_deployment leaves out of each ranked machine, and what it
+# says about its memory.
+_RUN_DETAILS = ("port", "tensor_parallel", "tensor_parallel_basis", "data_parallel",
+                "enable_expert_parallel", "kv_cache_dtype", "online_fp8",
+                "parallel_slots", "gpu_memory_utilization")
+_MEMORY_COMPARED = ("total_required_gb", "capacity_gb", "max_safe_context",
+                    "sequences_at_target")
 
 
 @mcp.tool()
@@ -958,10 +1168,20 @@ async def plan_model_deployment(model_id: str, workload: str = "agent",
         body["persistent"] = True
     if instance_id:
         body["instance_id"] = instance_id
-    return await _call(
+    answer = await _call(
         "plan_model_deployment", "POST", "/models/plan", note=note,
         args={"model_id": model_id, "workload": workload}, body=body,
     )
+    # How the chosen machine would run the server is in the plan's own
+    # `parameters` and `memory`. The ranked machines keep what they are
+    # compared by.
+    for machine in answer.get("candidates") or []:
+        for detail in _RUN_DETAILS:
+            machine.pop(detail, None)
+        if machine.get("memory"):
+            machine["memory"] = {key: value for key, value in machine["memory"].items()
+                                 if key in _MEMORY_COMPARED}
+    return answer
 
 
 @mcp.tool()
@@ -1122,10 +1342,10 @@ async def get_gateway_metrics(limit: int = 50, protocol: str = "",
 
 
 @mcp.tool()
-async def list_run_capsules(limit: int = 100, group_id: str = "",
+async def list_run_capsules(limit: int = 20, group_id: str = "",
                             note: str = "") -> dict:
-    """List durable execution records, including capsules whose mutable job
-    history has been cleared. Each entry includes lineage, frozen
+    """List durable execution records, newest first, including capsules whose
+    mutable job history has been cleared. Each entry includes lineage, frozen
     environment intent, terminal status, runtime, and known cost.
     `integrity_verified` here covers the SUBMISSION record only; whether a
     run's result still matches its own hash is checked by get_run_capsule
@@ -1155,13 +1375,34 @@ async def get_run_capsule(capsule_id: str, log_tail: int | None = 200,
     back (default 200) and `logs_omitted` counts the rest;
     `result.log_line_count` and `result.logs_sha256` always describe the
     whole log. Pass log_tail=null for every line, or use
-    export_run_capsule."""
+    export_run_capsule.
+
+    An id that starts with ac_ is an Agent Run Capsule (list_agent_capsules):
+    it comes with its patch, its metrics and its newest 4 turns, long texts
+    cut; `turns_left_out` counts the others. export_run_capsule has all of
+    it."""
+    if capsule_id.startswith("ac_"):
+        answer = await _call("get_run_capsule", "GET", f"/agent-capsules/{capsule_id}",
+                             note=note, args={"capsule_id": capsule_id})
+        capsule = answer.get("capsule")
+        if isinstance(capsule, dict):
+            turns = capsule.get("trajectory") or []
+            capsule["trajectory"] = [
+                _in_short(turn, by_model=turn.get("role") == "assistant")
+                for turn in turns[-4:]]
+            capsule["turns_left_out"] = max(0, len(turns) - 4)
+            capsule["final_git_patch"] = _cut(capsule.get("final_git_patch"), 5_000)
+        return answer
     params = {} if log_tail is None else {"log_tail": log_tail}
-    return await _call(
+    answer = await _call(
         "get_run_capsule", "GET", f"/run-capsules/{capsule_id}",
         note=note, args={"capsule_id": capsule_id, **params},
         params=params or None,
     )
+    result = (answer.get("capsule") or {}).get("result")
+    if log_tail is not None and result and result.get("logs"):
+        result["logs"] = [_cut(line) for line in result["logs"]]
+    return answer
 
 
 @mcp.tool()
@@ -1179,10 +1420,13 @@ async def replay_run_capsule(capsule_id: str, note: str = "") -> dict:
 @mcp.tool()
 async def export_run_capsule(capsule_id: str, format: str = "json",
                              note: str = "") -> dict:
-    """Export a run capsule as portable JSON or human-readable Markdown."""
+    """Export a run capsule, or an Agent Run Capsule (id ac_...), as
+    portable JSON or human-readable Markdown. It is the whole record, which
+    can be very long."""
+    kind = "agent-capsules" if capsule_id.startswith("ac_") else "run-capsules"
     return await _call(
         "export_run_capsule", "GET",
-        f"/run-capsules/{capsule_id}/export", note=note,
+        f"/{kind}/{capsule_id}/export", note=note,
         args={"capsule_id": capsule_id, "format": format},
         params={"format": format}, text_response=True,
     )
@@ -1259,14 +1503,16 @@ async def delete_template(name: str, note: str = "") -> dict:
 
 @mcp.tool()
 async def run_command(instance_id: str, command: str, timeout: float = 45,
-                      note: str = "") -> dict:
+                      max_output_chars: int = 20_000, note: str = "") -> dict:
     """Run ONE shell command on the instance over the managed SSH connection
     and return {exit_code, stdout, stderr}. Full shell parity, but audited:
     every command lands in the user's activity log with its exit code, which
     raw SSH would not. `timeout` is capped at 50s so the response always
-    arrives before an MCP client request timeout (~60s). Use this for the
-    quick real commands in between: inspecting files, checking nvidia-smi,
-    preparing directories. Anything longer belongs in a job (run_job
+    arrives before an MCP client request timeout (~60s). From an stdout or
+    stderr longer than max_output_chars (at most 65,536) the middle is left
+    out, and a line there says how much (`truncated` is true). Use this for
+    the quick real commands in between: inspecting files, checking
+    nvidia-smi, preparing directories. Anything longer belongs in a job (run_job
     streams logs and survives restarts) or in run_detached - do NOT
     hand-roll `nohup ... &` here: run_detached does that properly, records
     the exit code, and keeps the idle sweep off the box while it runs."""
@@ -1274,7 +1520,8 @@ async def run_command(instance_id: str, command: str, timeout: float = 45,
     return await _call(
         "run_command", "POST", f"/instances/{instance_id}/run",
         note=note, args={"instance_id": instance_id, "command": command[:200]},
-        body={"command": command, "timeout": timeout},
+        body={"command": command, "timeout": timeout,
+              "max_output_chars": max(200, min(int(max_output_chars), 65_536))},
         request_timeout=timeout + 10.0,
     )
 
@@ -1311,16 +1558,29 @@ async def run_detached(instance_id: str, command: str, purpose: str = "",
 
 
 @mcp.tool()
-async def detached_status(instance_id: str, handle: str,
+async def detached_status(instance_id: str, handle: str = "",
                           note: str = "") -> dict:
     """Where a detached command stands: `state` is running | exited (with
-    exit_code) | vanished | unreachable.
+    exit_code) | vanished | unreachable. Without a handle, a list of the
+    newest detached commands on the instance: each one's handle, its note
+    (your `purpose`; a launch's setup script has bootstrap:<launch id>), and
+    when it started and ended. exited_at null means it had not ended when
+    Manifold last looked.
 
     Read the states literally. VANISHED means it ended and HOW is not
     knowable (a reboot, an external kill) - it is not a normal exit and not
     an error code. UNREACHABLE is a state of the connection, not the
     command: the work may well still be running; retry rather than
     concluding it stopped. `log_tail` carries the last lines of output."""
+    if not handle:
+        answer = await _call("detached_status", "GET",
+                             f"/instances/{instance_id}/detached",
+                             note=note, args={"instance_id": instance_id})
+        # Without the commands: a setup script can be 16 KB, and it is where
+        # an `export TOKEN=...` line gets written.
+        for row in answer.get("detached") or []:
+            row.pop("command", None)
+        return answer
     return await _call(
         "detached_status", "GET",
         f"/instances/{instance_id}/detached/{handle}",
@@ -1340,12 +1600,17 @@ async def get_job_status(task_id: str, note: str = "") -> dict:
 
 @mcp.tool()
 async def get_job_logs(task_id: str, tail: int = 100, note: str = "") -> dict:
-    """The last `tail` log lines of a job (live while it runs)."""
-    return await _call(
+    """The last `tail` log lines of a job (live while it runs). From a line
+    over 1,000 characters the middle is left out, and it says so; once the
+    job has ended, export_run_capsule has every line whole."""
+    answer = await _call(
         "get_job_logs", "GET", f"/tasks/{task_id}/logs",
         note=note, args={"task_id": task_id, "tail": tail},
         params={"tail": tail},
     )
+    if "lines" in answer:
+        answer["lines"] = _log_in_short(answer["lines"])
+    return answer
 
 
 # -- storage ---------------------------------------------------------------------
@@ -1422,6 +1687,15 @@ async def _connected_instance_for_fs(filesystem: str | None) -> tuple | None:
     return None
 
 
+def _listing_in_short(answer: dict, key: str) -> dict:
+    """A directory listing with at most 200 entries, and how many more there
+    are: a folder of training images has thousands."""
+    entries = answer.get(key) or []
+    if len(entries) > 200:
+        answer.update({key: entries[:200], "left_out": len(entries) - 200})
+    return answer
+
+
 @mcp.tool()
 async def list_persistent_files(
     prefix: str = "", filesystem: str | None = None, note: str = ""
@@ -1439,7 +1713,10 @@ async def list_persistent_files(
     Lambda's S3 "Files" API — which CAN browse with nothing running, but needs
     S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY in .env and returns {filesystem,
     files:[...]}. If `filesystem` is omitted and exactly one exists (or one
-    instance is connected), it is used."""
+    instance is connected), it is used.
+
+    At most 200 entries are listed; `left_out` counts the others (find or ls
+    with run_command looks for one by name)."""
     # 1) Keyless path: a connected instance that mounts this filesystem.
     hit = await _connected_instance_for_fs(filesystem)
     if hit is not None:
@@ -1457,7 +1734,7 @@ async def list_persistent_files(
         if "error" not in result:
             result["filesystem"] = fs_name
             result["source"] = f"instance:{instance_id} (ssh, no S3 keys)"
-        return result
+        return _listing_in_short(result, "entries")
 
     # 2) S3 fallback (needs keys; works with no instance running).
     if filesystem is None:
@@ -1484,7 +1761,7 @@ async def list_persistent_files(
             "No S3 Files keys configured. Launch or connect an instance that "
             "mounts this filesystem, then this browses it over SSH with no keys."
         )
-    return result
+    return _listing_in_short(result, "files")
 
 
 async def _pick_instance(instance_id: str | None, tool: str, note: str,
@@ -1671,8 +1948,9 @@ async def _task_settled(task_id: str) -> bool:
 async def stream_job_logs(task_id: str, max_seconds: float = 1800.0,
                           note: str = "") -> dict:
     """Follow a job's logs until it finishes (or max_seconds elapses), then
-    return every collected line in order. Useful for agents tracking long
-    training or fine-tuning runs.
+    return its newest 100 lines in order. `count` is how many it wrote;
+    get_job_logs with a larger `tail` has the others. Useful for agents
+    tracking long training or fine-tuning runs.
 
     Poll-based on the log sequence cursor rather than a long-held SSE socket:
     each HTTP call is short, so a run that goes quiet for minutes between log
@@ -1705,7 +1983,8 @@ async def stream_job_logs(task_id: str, max_seconds: float = 1800.0,
         return result
     await _audit("stream_job_logs", args, note,
                  f"ok: {len(lines)} lines streamed")
-    return {"task_id": task_id, "lines": lines, "count": len(lines)}
+    return {"task_id": task_id, "lines": _log_in_short(lines[-100:]), "count": len(lines),
+            "lines_left_out": max(0, len(lines) - 100)}
 
 
 @mcp.tool()
@@ -2015,12 +2294,129 @@ async def update_agent_context(
 # instance, or with no workspace. These tools start, watch and steer one;
 # every rule (who may control it, approvals, budgets, sandboxing) is the
 # backend's. Approvals the session asks for are decided with the existing
-# get_pending_approvals / decide_approval tools. harness_wait_events's
-# docstring is where the statuses are spelled out for the agent.
+# get_pending_approvals / decide_approval tools.
 
 # The long-poll's server-side wait per call: under the ~60 s an MCP client
 # allows one request, with room for the reply.
 HARNESS_WAIT_CAP_SECONDS = 50.0
+
+# A text in a session's events or turns is cut to LONG_TEXT_CHARS: a model's
+# thinking, a file it writes, what a command printed. What the model answered
+# is never cut. And one reply of harness_wait_events holds about
+# HARNESS_REPLY_CHARS of events, with `more` true when there are others:
+# some clients drop the middle of an answer much longer than that.
+HARNESS_REPLY_CHARS = 10_000
+
+# What to do about a session that is not running, by status_reason, or by
+# status when there is no reason. It goes out as `next_step` with the answer
+# that says so. In harness_wait_events's description, where all of it used
+# to be, every agent read it at every start, whether it ran a session or not.
+HARNESS_NEXT_STEP = {
+    "idle": "Nothing was asked yet: harness_send_message starts it.",
+    "waiting_for_rollback": (
+        "A queued message waits for a rollback of the workspace, or a merge into it, "
+        "and runs by itself when that ends: call harness_wait_events again."),
+    "waiting_approval": (
+        "A tool call waits for a person. get_pending_approvals shows it; use "
+        "decide_approval only if the user asked you to decide."),
+    "completed": (
+        "The last assistant_turn is the answer. harness_send_message continues the "
+        "conversation."),
+    "interrupted_by_user": "Someone stopped it. harness_resume continues.",
+    "interrupted_by_restart": (
+        "The backend stopped while this was running. harness_resume continues; the tool "
+        "results say what is known about the calls that were running."),
+    "step_limit_reached": (
+        "It made the most model calls one run may make. harness_resume gives it "
+        "another run."),
+    "repeated_failure": (
+        "One call kept failing with nothing changed in between; last_error in "
+        "harness_get_session names it. A message that says what to try instead does "
+        "more than harness_resume."),
+    "tool_call_not_run": (
+        "The model kept writing tool calls in a form that cannot be run (last_error in "
+        "harness_get_session). harness_resume lets it try again; a model that is better "
+        "at calling tools does more."),
+    "no_answer": (
+        "Its replies held neither an answer nor a tool call. harness_resume lets it try "
+        "again; if it was still thinking when its output limit ended (last_error in "
+        "harness_get_session), a session with a higher max_output_tokens helps."),
+    "token_budget_reached": (
+        "It pauses again at once unless harness_resume is given a higher token_budget."),
+    "spend_limit_reached": (
+        "It pauses again at once unless harness_resume is given a higher "
+        "spend_limit_usd. That is the user's money, so ask them first."),
+    "context_exhausted": (
+        "What must be kept no longer fits the context window. harness_resume tries again "
+        "and pauses again if it still does not fit; harness_fork from an earlier step is "
+        "the way on."),
+    "access_revoked": (
+        "The session's folder is no longer allowed, or the current config no longer "
+        "allows its sandbox or one of its MCP servers (last_error in harness_get_session "
+        "says which), or the key that created the session was revoked. "
+        "harness_resume, harness_send_message and harness_fork are refused (409) until "
+        "an admin restores that access; for a revoked creator key nothing is restored, "
+        "and an admin's fork (theirs) is the way to continue. When a server was only "
+        "closed to operators, an operator gets 403 and an admin may continue the "
+        "session. harness_rollback is refused (409) only when the folder or sandbox was "
+        "revoked: a revoked MCP server does not block it. Tell the user."),
+    "failed": (
+        "last_error in harness_get_session says why. harness_resume tries again."),
+    "cancelled": "Ended for good.",
+}
+
+
+def _with_next_step(answer: dict) -> dict:
+    """The answer about a session, with what to do when it is not running."""
+    status, reason = answer.get("status"), answer.get("status_reason")
+    # Only these explain a status further: a cancelled session keeps the
+    # reason interrupted_by_user, and cannot be resumed.
+    explains = status == "paused" or reason == "waiting_for_rollback"
+    step = HARNESS_NEXT_STEP.get(reason if explains else status)
+    if step:
+        answer["next_step"] = step
+    return answer
+
+
+def _in_short(turn: dict, *, by_model: bool) -> dict:
+    """A turn, or an event's data, with its long texts cut. What the model
+    answered (by_model) stays whole."""
+    short = _cut(turn)
+    if by_model:
+        short["content"] = turn.get("content")
+    return short
+
+
+def _session_in_short(session: dict, keep: int, *, first: bool = False) -> dict:
+    """A session as an agent reads it: without the system prompt, and with
+    at most `keep` turns, the newest ones (first=True: the first ones), in
+    which long texts are cut unless there is only the one. Whole, a 40-step
+    session is 300,000 characters. `turns_left_out` counts the missing."""
+    session.pop("system_prompt", None)
+    turns = session.get("turns")
+    if isinstance(turns, list):
+        shown = turns[:keep] if first else turns[max(0, len(turns) - keep):]
+        session["turns_left_out"] = len(turns) - len(shown)
+        session["turns"] = shown if keep == 1 else [
+            _in_short(turn, by_model=turn.get("role") == "assistant") for turn in shown]
+    return _with_next_step(session)
+
+
+def _events_in_short(answer: dict) -> None:
+    """Cut the long texts in an answer's events, and keep as many of the
+    events as fit in one reply (always one). The rest come with the next
+    call, as they do when the backend's own limit of 500 is reached."""
+    shown, size = [], 0
+    for event in answer["events"]:
+        event = {"id": event["id"], "at": event["at"], "kind": event["kind"],
+                 "data": _in_short(event.get("data") or {},
+                                   by_model=event["kind"] == "assistant_turn")}
+        size += len(json.dumps(event))
+        if shown and size > HARNESS_REPLY_CHARS:
+            answer.update(next_after=shown[-1]["id"], more=True)
+            break
+        shown.append(event)
+    answer["events"] = shown
 
 
 @mcp.tool()
@@ -2036,32 +2432,25 @@ async def harness_start_session(model: str, workspace_kind: str = "none",
     workspace_kind: "none" (talk, manifold_ops and MCP tools only),
     "remote_gpu" (needs instance_id of a CONNECTED instance; workspace_root
     defaults to /workspace/ephemeral) or "local" (a folder on the user's
-    machine that the user allowed, in Manifold's Settings or under
-    harness.local_roots in config.yaml: only they can allow one, there is no
-    tool for it; admin role only, and refused in mock mode, without an API
-    token, or on Windows).
+    machine; admin role only). Only the user can allow a folder, in
+    Manifold's Settings or config.yaml: there is no tool for it.
 
-    sandbox and sandbox_image are for "local" only: where its commands run.
-    "docker" is a container that sees only the folder and has no network;
-    builds and tests run there without asking. "host" is the user's
-    computer, where every command that is not plainly read-only asks them
-    first. "auto" is what config.yaml says (Docker when it is usable, if it
-    says nothing). sandbox_image names the Docker image to use, which must
-    already hold the project's tools (node:22 for a Node project); the
-    default image has only Python. What cannot be had is refused (409) with
-    the reason, never swapped for the other one.
+    With `message` the first run starts at once; without one the session is
+    idle until harness_send_message. Then follow it with harness_wait_events.
+    (While a rollback of the same workspace is in progress the run waits,
+    status_reason waiting_for_rollback, and starts by itself.) A refusal
+    comes back as `error` in the backend's words.
 
-    mcp_servers names external MCP servers from harness_list_mcp_servers to
-    give the agent (admin role, unless every one named has "operators": true
-    in its config).
+    For "local" only: `sandbox` is where its commands run. "docker" is a
+    container that sees only the folder and has no network; builds and tests
+    run there without asking. "host" is the user's computer, where every
+    command that is not plainly read-only asks them first. "auto" follows
+    config.yaml. sandbox_image is the Docker image, which must already hold
+    the project's tools (node:22 for a Node project; the default has only
+    Python).
 
-    With `message` the first run starts at once (status running), unless
-    a rollback of the same workspace is in progress: the session then says
-    idle with status_reason waiting_for_rollback, and its run starts by
-    itself when the rollback ends. Without a message the session is idle
-    until harness_send_message. Then call harness_wait_events with the
-    returned id to follow it. The backend's refusal (409 model not
-    available, 403 role, ...) comes back verbatim as `error`."""
+    mcp_servers: names from harness_list_mcp_servers to give the agent
+    (admin role, unless each of them is open to operators)."""
     body: dict = {"model": model, "workspace_kind": workspace_kind, "note": note[:200]}
     if workspace_root:
         body["workspace_root"] = workspace_root
@@ -2089,53 +2478,60 @@ async def harness_start_session(model: str, workspace_kind: str = "none",
         args = {"model": model, "workspace_kind": workspace_kind,
                 "workspace_root": workspace_root[:200], "instance_id": instance_id,
                 "message_chars": len(message), "mcp_servers": list(mcp_servers or [])}
-    return await _call("harness_start_session", "POST", "/harness/sessions",
-                       note=note, args=args, body=body,
-                       audit_refusal_text=not local)
+    return _session_in_short(
+        await _call("harness_start_session", "POST", "/harness/sessions",
+                    note=note, args=args, body=body, audit_refusal_text=not local),
+        keep=0)
+
+
+# What harness_list_sessions says about each session: enough to pick one.
+_SESSION_ROW = ("id", "title", "status", "status_reason", "last_error", "model_ref",
+                "workspace_kind", "workspace_root", "instance_id", "created_by",
+                "parent_session_id", "created_at", "updated_at")
 
 
 @mcp.tool()
 async def harness_list_sessions(limit: int = 20, note: str = "") -> dict:
-    """Agent harness sessions, newest first, with status and status_reason
-    (no prompts or turns: harness_get_session has those). Local-workspace
-    sessions are listed only to admins."""
+    """Agent harness sessions, newest first, with status and status_reason.
+    harness_get_session has the rest of each. Local-workspace sessions are
+    listed only to admins."""
     limit = max(1, min(int(limit), 1000))
-    return await _call("harness_list_sessions", "GET", "/harness/sessions",
-                       note=note, args={"limit": limit}, params={"limit": limit})
+    answer = await _call("harness_list_sessions", "GET", "/harness/sessions",
+                         note=note, args={"limit": limit}, params={"limit": limit})
+    if "sessions" in answer:
+        answer["sessions"] = [{key: session.get(key) for key in _SESSION_ROW}
+                              for session in answer["sessions"]]
+    return answer
 
 
 @mcp.tool()
 async def harness_get_session(session_id: str, turns_after: int | None = None,
-                              note: str = "") -> dict:
-    """One harness session: status, status_reason, turns (each with
-    step_index and role), checkpoints (ids for harness_rollback), pending
-    approvals, and spend/context/cache figures (null means not known,
-    never zero). Pass turns_after=<step> to get only newer turns. To FOLLOW
-    a running session use harness_wait_events instead of calling this in a
-    loop."""
+                              max_turns: int = 4, note: str = "") -> dict:
+    """One harness session: status and what to do next, last_error, its
+    newest `max_turns` turns, checkpoints (ids for harness_rollback), pending
+    approvals, and spend, context and cache figures (null means not known,
+    never zero). `turns_left_out` counts the turns not shown. To read older
+    ones, pass turns_after=<step_index>: the first `max_turns` turns after
+    that step (-1 is the beginning). Long texts other than the model's
+    answers are cut, and say so; max_turns=1 returns its turn whole. To
+    FOLLOW a running session use harness_wait_events instead."""
     params = {"turns_after": turns_after} if turns_after is not None else None
-    return await _call("harness_get_session", "GET", f"/harness/sessions/{session_id}",
-                       note=note, args={"session_id": session_id,
-                                        "turns_after": turns_after}, params=params)
+    answer = await _call("harness_get_session", "GET", f"/harness/sessions/{session_id}",
+                         note=note, args={"session_id": session_id,
+                                          "turns_after": turns_after}, params=params)
+    return _session_in_short(answer, max(0, int(max_turns)),
+                             first=turns_after is not None)
 
 
 @mcp.tool()
 async def harness_send_message(session_id: str, content: str, note: str = "") -> dict:
-    """Send the session a user message. If it is running, the message
-    steers it: it is read at the next safe boundary (started=false,
-    deferred=false). If it is at rest it starts a new run (started=true),
-    unless a rollback of the same workspace is in progress: then
-    started=false and deferred=true, the session keeps its status with
-    status_reason waiting_for_rollback, and the run starts by itself when
-    the rollback ends (harness_interrupt drops that run; the message stays
-    queued for harness_resume). `after_interrupt: true` (with
-    deferred=true): an interrupt is still stopping the run; the message
-    starts a new run once it has stopped. Either way, then call
-    harness_wait_events. Refused: a cancelled session or one whose cancel
-    is still in progress (409), and a session whose access was
-    revoked (409, or 403 to an operator for an admin-only MCP server; see
-    access_revoked in harness_wait_events). Only the session's creator or
-    an admin may send."""
+    """Send the session a user message, then call harness_wait_events. If it
+    is running, the message steers it: it is read at the next safe boundary
+    (started=false). If it is at rest a new run starts (started=true), or,
+    with deferred=true, starts by itself once a rollback of the workspace
+    (status_reason waiting_for_rollback) or an interrupt has ended. A session
+    that was cancelled, or whose access was revoked, refuses it. Only the
+    session's creator or an admin may send."""
     return await _call("harness_send_message", "POST",
                        f"/harness/sessions/{session_id}/messages", note=note,
                        args={"session_id": session_id, "content_chars": len(content)},
@@ -2143,73 +2539,49 @@ async def harness_send_message(session_id: str, content: str, note: str = "") ->
 
 
 @mcp.tool()
-async def harness_wait_events(session_id: str, after: int = 0, wait_seconds: float = 25,
-                              note: str = "") -> dict:
-    """Follow a harness session: the events after cursor `after`, waiting up
-    to wait_seconds (capped at 50, to fit MCP client timeouts) for the
-    first new one while the session is running or waiting for approval.
-    A reply holds at most 500 events; `more` is true when newer events are
-    already waiting. Call it repeatedly, passing next_after as `after`,
-    until `status` is not running or waiting_approval, `status_reason` is
-    not waiting_for_rollback, AND more is false (`status` is the session's
-    status now, so a finished session read from an old cursor says
-    completed while its last events are still unread). A session at rest
-    answers at once, except one whose status_reason is
-    waiting_for_rollback: its queued message runs when a rollback of its
-    workspace ends, so the call waits for that like for a running one.
+async def harness_wait_events(session_id: str, after: int = 0, wait_seconds: float = 45,
+                              live: bool = False, note: str = "") -> dict:
+    """Follow a harness session: what happened after event `after`. The call
+    waits until the session stops running (it is at rest, or a tool call
+    waits for an approval) or wait_seconds pass (at most 50, to fit MCP
+    client timeouts). When it is not running, `next_step` says what to do.
+    Call it again with after=next_after until `done` is true: the session is
+    at rest and you have read everything. `more` is true when there are
+    further events already; they did not fit in this reply.
 
     Event kinds: session_status {status, reason}, turn_started,
-    text_delta / reasoning_delta (streamed text), assistant_turn (the whole
-    reply, with tool_calls), tool_started, tool_output_delta, tool_result
-    {ok, summary}, approval_requested (decide it with decide_approval),
-    approval_decided, approval_skipped (a command a person allowed for the
-    session ran without a card), command_allow_granted,
-    command_allow_revoked, checkpoint_created, compaction, rollback, error,
-    steer_queued {inbox_id, deferred} (a message was queued; deferred=true
-    when its run waits for a rollback), steer_consumed (the model read it),
-    access_revoked {message}, model_retry, tool_mode_switched,
-    checkpoint_unavailable, context_truncation_suspected.
-    Status meanings: idle = nothing asked yet (or, with status_reason
-    waiting_for_rollback, a queued message waits for a rollback); running
-    = working; waiting_approval = a tool call waits for a human
-    (get_pending_approvals / decide_approval); paused = stopped on purpose,
-    status_reason says why: interrupted_by_user, interrupted_by_restart or
-    step_limit_reached, which harness_resume continues; repeated_failure
-    (one call kept failing with nothing changed in between, last_error
-    names the tool), where a message saying what to try instead does more
-    than harness_resume; tool_call_not_run (the model kept writing tool
-    calls in a form that cannot be run) or no_answer (its replies were
-    empty), which harness_resume lets it try again, though a model that is
-    better at calling tools does more;
-    token_budget_reached or spend_limit_reached, which needs a higher
-    token_budget or spend_limit_usd passed to harness_resume;
-    context_exhausted (what must be kept no longer fits the context
-    window): harness_resume tries again and pauses again if it still does
-    not fit, so harness_fork from an earlier step is the way on; or
-    access_revoked: the session's folder is no longer allowed, or the
-    current config no longer allows its sandbox or one of its MCP servers
-    (last_error says which), or the key that created the session was
-    revoked. Then
-    harness_resume and harness_send_message are refused (409), and
-    harness_fork too until an admin restores that access; for a revoked
-    creator key nothing is restored, and an admin's fork (theirs) is the
-    way to continue. When the server
-    was only closed to operators (admin-only), they are refused with 403
-    to an operator, and an admin may continue the session.
-    harness_rollback is refused (409) only when the local root or sandbox
-    was revoked: a revoked MCP server does not block it, because a
-    rollback touches only the workspace. completed = final answer given,
-    send a message to continue; failed = status_reason and last_error say
-    why, harness_resume retries; cancelled = ended for good."""
+    assistant_turn (the whole reply, with its tool_calls), tool_started,
+    tool_result {ok, summary}, approval_requested, approval_decided,
+    approval_skipped (a command a person allowed for the session ran without
+    asking), command_allow_granted, command_allow_revoked,
+    checkpoint_created, compaction, rollback, error, steer_queued (a message
+    was queued; deferred=true: its run waits for a rollback), steer_consumed
+    (the model read it), access_revoked, model_retry, tool_mode_switched,
+    checkpoint_unavailable, context_truncation_suspected. Long texts other
+    than the model's answers are cut, and say so: harness_get_session
+    returns a turn whole.
+
+    live=true answers at the first new event and adds text while it is being
+    written (text_delta, reasoning_delta, tool_output_delta). That takes many
+    calls and is a lot to read, and every reply arrives whole in its
+    assistant_turn anyway: use it only to look inside a long step."""
     wait = max(0.0, min(float(wait_seconds), HARNESS_WAIT_CAP_SECONDS))
     after = max(0, int(after))
-    return await _call(
+    answer = await _call(
         "harness_wait_events", "GET", f"/harness/sessions/{session_id}/events",
         note=note, args={"session_id": session_id, "after": after, "wait_seconds": wait},
-        params={"after": after, "stream": "false", "wait_seconds": wait},
+        params={"after": after, "stream": "false", "live": "true" if live else "false",
+                "wait_seconds": wait},
         # The backend parks up to `wait`; headroom past that so a legitimate
         # wait is not misread as a dead backend.
         request_timeout=wait + 15.0)
+    if "events" in answer:
+        if not live:
+            _events_in_short(answer)
+        answer["done"] = (answer["status"] not in ("running", "waiting_approval")
+                          and answer["status_reason"] != "waiting_for_rollback"
+                          and not answer["more"])
+    return _with_next_step(answer)
 
 
 @mcp.tool()
@@ -2230,18 +2602,12 @@ async def harness_interrupt(session_id: str, cancel: bool = False, note: str = "
 @mcp.tool()
 async def harness_resume(session_id: str, token_budget: int | None = None,
                          spend_limit_usd: float | None = None, note: str = "") -> dict:
-    """Start a new run of a paused or failed session. A session paused on
-    token_budget_reached or spend_limit_reached needs a higher token_budget
-    or spend_limit_usd here, or it pauses again at once. One paused on
-    context_exhausted pauses again if what must be kept still does not
-    fit (harness_fork from an earlier step instead). One paused on
-    access_revoked is refused with 409 "cannot continue: ..." until an
-    admin restores the folder, sandbox or MCP server that last_error
-    names; when the session's creator key was revoked it stays refused
-    (a revoked key is never restored) and an admin forks it instead. When that server is only closed to operators (admin-only), an
-    operator gets 403 and an admin may resume it. 409 "nothing to resume"
-    means the model already answered: send a message instead. Then call
-    harness_wait_events."""
+    """Start a new run of a paused or failed session, then call
+    harness_wait_events. One paused on token_budget_reached or
+    spend_limit_reached needs a higher token_budget or spend_limit_usd here,
+    or it pauses again at once. Refused with the reason: 409 "nothing to
+    resume" when the model already answered (send a message instead), and a
+    session whose access was revoked, until an admin restores it."""
     body: dict = {}
     if token_budget is not None:
         body["token_budget"] = token_budget
@@ -2259,19 +2625,18 @@ async def harness_fork(session_id: str, from_step: int, rollback: bool = False,
     shares the same workspace; send it a message to try another approach.
     rollback=true also restores the workspace to how it was after that step
     (the current state is checkpointed first, so it can be undone); refused
-    while any session sharing the workspace is running. The fork gets this
-    session's MCP servers and gates (its gated classes are the parent's
-    plus the current harness.gated_classes), so a session paused on
-    access_revoked because the config no longer allows its local root,
-    sandbox or an MCP server is refused like harness_resume (409, or 403 to
-    an operator for an admin-only MCP server). When the cause is that the
-    key that created the session was revoked, the fork is the way on: it
-    is the caller's own new session, so an admin's fork continues the
-    work."""
-    return await _call("harness_fork", "POST", f"/harness/sessions/{session_id}/fork",
-                       note=note, args={"session_id": session_id, "from_step": from_step,
-                                        "rollback": rollback},
-                       body={"from_step": from_step, "rollback": rollback})
+    while any session sharing the workspace is running. The fork is yours and
+    keeps the session's MCP servers and gates. A session paused on
+    access_revoked is refused (409) like harness_resume, unless the cause is
+    that the key that created it was revoked: then an admin's fork is the
+    way to continue."""
+    answer = await _call("harness_fork", "POST", f"/harness/sessions/{session_id}/fork",
+                         note=note, args={"session_id": session_id, "from_step": from_step,
+                                          "rollback": rollback},
+                         body={"from_step": from_step, "rollback": rollback})
+    if isinstance(answer.get("session"), dict):
+        _session_in_short(answer["session"], keep=0)
+    return answer
 
 
 @mcp.tool()
@@ -2295,16 +2660,14 @@ async def harness_rollback(session_id: str, checkpoint_id: str, note: str = "") 
 
 @mcp.tool()
 async def harness_list_mcp_servers(refresh: bool = False, note: str = "") -> dict:
-    """The external MCP servers a harness session may be given (admin
-    role): name, transport, valid/error, enabled, operators (true = an
-    operator may use it), auto_approve, and env/header KEY names (never
-    values). tools is null while a server is not connected (not listed,
-    which is not "no tools"); refresh=true connects each valid, enabled
-    server that is not connected and lists its tools (it starts their
-    programs); a connected server shows the list it gave when it
-    connected; every open connection is pinged first: connected is true
-    only when it answered, null when that cannot be told (no answer in
-    time, or a -32000 error), false when it had ended (refresh=true then reconnects it)."""
+    """The external MCP servers a harness session may be given (admin role):
+    name, transport, valid/error, enabled, operators (true: an operator may
+    use it), auto_approve, and the env and header KEY names (never values).
+    `connected` is true only for one that just answered a ping, null when
+    that cannot be told. `tools` is null for a server that is not connected:
+    not listed, which is not "no tools". refresh=true connects each valid,
+    enabled server that is not connected (it starts their programs) and
+    lists its tools."""
     return await _call("harness_list_mcp_servers", "GET", "/harness/mcp-servers",
                        note=note, args={"refresh": refresh},
                        params={"refresh": "true" if refresh else "false"})
@@ -2517,10 +2880,11 @@ async def set_harness_tier_policy(
 async def list_agent_capsules(
     session_id: str | None = None,
     eval_id: str | None = None,
-    limit: int = 50,
+    limit: int = 20,
     note: str = "",
 ) -> dict:
-    """List immutable, SHA-256-verified Agent Run Capsules."""
+    """List immutable, SHA-256-verified Agent Run Capsules, newest first,
+    without their turns and patch: get_run_capsule has those."""
     params: dict = {"limit": limit}
     if session_id:
         params["session_id"] = session_id
@@ -2540,7 +2904,8 @@ async def seal_agent_capsule(
     verification_passed: bool | None = None,
     note: str = "",
 ) -> dict:
-    """Seal an immutable, SHA-256-hashed Agent Run Capsule from a harness session."""
+    """Seal an immutable, SHA-256-hashed Agent Run Capsule from a harness
+    session. Returns its summary; get_run_capsule reads it."""
     body: dict = {}
     if parent_capsule_id is not None:
         body["parent_capsule_id"] = parent_capsule_id
@@ -2633,6 +2998,12 @@ async def export_capsules_to_dataset(
 
 
 def main() -> None:
+    try:
+        mcp.show_only(os.environ.get("MANIFOLD_MCP_TOOLS", ""))
+    except ValueError as exc:
+        # The client shows or logs this line. Starting with other tools than
+        # the ones asked for would hide the mistake.
+        raise SystemExit(f"manifold: {exc}")
     mcp.run()   # stdio transport
 
 

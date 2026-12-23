@@ -301,9 +301,14 @@ def test_shootout_two_models_isolated_worktrees_scorecard_and_dpo_export(
         cap_smart = next(c for c in caps if c["candidate_label"] == "smart-32b")
         cap_weak = next(c for c in caps if c["candidate_label"] == "weak-8b")
         assert cap_smart["verification_passed"] is True
-        assert "+    return a + b" in (cap_smart["final_git_patch"] or "")
         assert cap_weak["verification_passed"] is False
-        assert "+    return a * b" in (cap_weak["final_git_patch"] or "")
+        # The list says how long a patch is; one capsule read by id has it.
+        for listed, line in ((cap_smart, "+    return a + b"), (cap_weak, "+    return a * b")):
+            whole = client.get(f"/agent-capsules/{listed['id']}").json()["capsule"]
+            assert line in whole["final_git_patch"]
+            assert listed["final_git_patch_chars"] == len(whole["final_git_patch"])
+            assert listed["trajectory_turns"] == len(whole["trajectory"]) > 0
+            assert not {"trajectory", "final_git_patch"} & set(listed)
 
         # Export DPO pairs from the shootout capsules -> pairs smart (chosen) vs weak (rejected)!
         dpo = client.post("/agent-capsules/export-dataset", json={

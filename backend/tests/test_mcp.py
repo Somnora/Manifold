@@ -68,9 +68,11 @@ def test_mcp_server_is_structurally_thin():
     # asyncio is stdlib plumbing (retry sleep/deadline in wait_for_launch),
     # not a path into backend internals. importlib.metadata likewise: the
     # bridge reads its OWN package version for drift detection precisely
-    # because it may not import app modules to ask them.
-    allowed = {"__future__", "asyncio", "json", "os", "typing", "httpx",
-               "importlib.metadata", "mcp.server.fastmcp"}
+    # because it may not import app modules to ask them. inspect only trims
+    # the indentation of descriptions; pydantic's Field describes a tool's
+    # parameters.
+    allowed = {"__future__", "asyncio", "inspect", "json", "os", "typing", "httpx",
+               "importlib.metadata", "mcp.server.fastmcp", "pydantic"}
     assert imported <= allowed, (
         f"MCP server imports beyond the thin-client allowlist: "
         f"{imported - allowed}"
@@ -325,9 +327,11 @@ async def test_get_skill_returns_the_playbook(mcp_wired):
     client, so any MCP-connected agent can learn the recipes first."""
     text = await mcp_server.get_skill(note="session start")
     assert "never around it" in text          # the one rule that matters
-    assert "wait_for_launch" in text          # launch recipe
-    assert "vllm-serve" in text               # serve recipe
-    assert "terminate_instance" in text       # teardown recipe
+    assert "wait_for_launch" in text          # how to launch
+    assert "terminate_instance" in text       # how to clean up
+    # The rest is recipes, each one call away.
+    assert "- Serve a model (vLLM, by hand)" in text
+    assert "vllm-serve" in await mcp_server.get_skill(recipe="vllm")
 
 
 async def test_unreachable_backend_is_not_reported_as_no_instances(

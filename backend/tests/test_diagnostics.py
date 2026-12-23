@@ -72,9 +72,10 @@ def _drop_file_handlers():
 
 
 class FakeRequest:
-    def __init__(self, path="/instances", method="GET"):
+    def __init__(self, path="/instances", method="GET", **query):
         self.method = method
         self.url = type("U", (), {"path": path})()
+        self.query_params = query
 
 
 async def test_a_slow_request_is_logged_with_its_path(caplog):
@@ -100,6 +101,26 @@ async def test_a_fast_request_says_nothing(caplog):
         await measure_request(fast, FakeRequest(), 5.0)
 
     assert [r for r in caplog.records if "slow_request" in r.message] == []
+
+
+async def test_a_wait_the_caller_asked_for_is_not_slowness(caplog):
+    """A long poll that is held as long as it was asked to be was on time.
+    173 of the 522 slow_request lines of a real log were launches being
+    waited for, and following a harness session would add one a minute."""
+    async def held(_request):
+        await asyncio.sleep(0.05)
+
+    def lines():
+        return [r.message for r in caplog.records if "slow_request" in r.message]
+
+    with caplog.at_level(logging.WARNING):
+        for query in ({"wait_seconds": "45"}, {"timeout": "45.0"}):
+            await measure_request(held, FakeRequest("/launches/x/wait", **query), 0.01)
+        assert lines() == []
+        # Held for longer than was asked, or for no reason, is still told.
+        for query in ({"wait_seconds": "0.01"}, {"wait_seconds": "nonsense"}, {}):
+            await measure_request(held, FakeRequest("/launches/x/wait", **query), 0.01)
+        assert len(lines()) == 3
 
 
 async def test_a_failing_request_still_raises_its_own_error(caplog):

@@ -96,8 +96,10 @@ def compare(tmp_path, monkeypatch):
             if status != 201:
                 return answer.json()["detail"]
             done = wait_for_end(client, answer.json()["id"])
-            done["capsules"] = client.get(
+            listed = client.get(
                 "/agent-capsules", params={"eval_id": done["id"]}).json()["capsules"]
+            done["capsules"] = [client.get(f"/agent-capsules/{c['id']}").json()["capsule"]
+                                for c in listed]
             left = app.state.harness.scratch_root / "worktrees"
             done["left"] = sorted(p.name for p in left.iterdir()) if left.exists() else []
             done["asked"] = {c["requested"] for c in gateway.plan_calls}

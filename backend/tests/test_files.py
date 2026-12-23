@@ -303,8 +303,9 @@ def test_mcp_server_still_structurally_thin():
     # asyncio: stdlib retry plumbing for wait_for_launch, not backend access.
     # importlib.metadata: the bridge reads its OWN package version for drift
     # detection precisely because it may not import app modules to ask them.
-    assert imported <= {"__future__", "asyncio", "json", "os", "typing", "httpx",
-                        "importlib.metadata", "mcp.server.fastmcp"}
+    # inspect, pydantic: how the tools' descriptions are written.
+    assert imported <= {"__future__", "asyncio", "inspect", "json", "os", "typing",
+                        "httpx", "importlib.metadata", "mcp.server.fastmcp", "pydantic"}
 
 # -- ranged download + resumable MCP download (Game Admin report 2026-07-17) ------
 

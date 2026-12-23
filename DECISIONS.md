@@ -17217,3 +17217,154 @@ copy and compares two models. GitHub will run it with the other browser checks.
 Fifteen of the helper tests were also run on the old code, and all fail there.
 Not tried: a helper on a real GPU instance. The tests play the instance with a
 local shell.
+
+## 2026-12-22 - Phase 135: a connected agent reads less, and nothing it needs is cut off
+
+An agent connected over MCP reads the definition of every tool in every
+session, and then every answer whole. The definitions were 91,000 characters,
+`get_skill` 28,000, the list of templates 139,000, one long harness session
+325,000. Clients cut what is too long, and they do not cut the least important
+part: Claude Code used to stop a tool's description at 2,048 characters, and
+three of ours were longer, `launch_gpu` by 3,000. Past the limit were the
+ceilings, which keep a forgotten box from billing, and the reason for `purpose`.
+
+| Characters | Before | Now |
+| --- | --- | --- |
+| Definitions of all 85 tools | 91,124 | 69,399 |
+| ... of the 29 everyday tools | - | 30,632 |
+| `get_skill` | 27,990 | 10,370 |
+| `list_templates` | 139,348 | 7,705 |
+| `plan_model_deployment` | 28,772 | 9,669 |
+| `list_launch_options(provider="all")`, demo mode | 39,483 | 18,538 |
+| Following a harness session of 24 seconds | 78,094 in 10 calls | 8,903 in 1 call |
+| `harness_get_session` after 40 steps | 325,556 | 6,959 |
+| `list_agent_capsules`, two capsules | 639,534 | 2,228 |
+| `run_command`, at most | 131,072 | 40,000, or as asked |
+
+`tests/test_mcp_short_answers.py` holds the limits.
+
+### The bridge shortens, the routes stay whole
+
+**What.** What an agent does not need is left out in `mcp_server.py`. The REST
+routes answer as before, with one exception: the list of Agent Run Capsules, and
+sealing one, now answer without the turns and the patch.
+
+**Why.** The dashboard and scripts use the same routes and want everything. This
+is about what one kind of reader pays for, so it belongs to that reader's
+client. It is no business logic: no guard moved, and nothing is decided here
+about what may be done. The capsule list is the exception because the dashboard
+suffered too: it fetched every turn of every capsule each 5 seconds. It now
+loads a capsule when somebody opens it.
+
+### Whatever is cut says so
+
+**What.** A cut text ends with how many characters are missing. A cut list has a
+count beside it (`turns_left_out`, `lines_left_out`, `left_out`, `more`). There is
+a call that returns the rest.
+
+**Why.** An answer that ends without a word reads as complete. That is the rule
+"truthful or absent", applied to length.
+
+**What the model answered is never cut.** It is the result somebody asked for.
+
+### A long output keeps both ends
+
+**What.** `run_command` returns up to 20,000 characters of stdout and of stderr, or
+what `max_output_chars` says, up to 65,536. From a longer one the middle is left
+out, and a line there says how much. The same goes for a long log line and for the
+texts in a harness session.
+
+**Why.** It is the most used tool: 870 of 2,282 calls in the log of one Mac. It used
+to keep the last 65,536 characters and set `truncated`. An agent that read a file
+with `cat` got it without its beginning, and nothing said which part was missing.
+A file starts at the top, and how a command went is said at the bottom. 20,000 is
+below the size at which Claude Code begins to warn.
+
+### Every planned machine stays in the plan
+
+**What.** `plan_model_deployment` returns each ranked machine with fewer figures,
+not fewer machines.
+
+**Why.** A first version kept the best six. But the compiler's warnings can name a
+machine further down ("the A100 fits only at 4-bit"), and an agent that looks for
+it would find nothing.
+
+### Advice comes with the state it is about
+
+**What.** What to do about a harness session that stopped was in the description
+of `harness_wait_events`, for all sixteen cases. It is now `next_step` in the
+answer that says it stopped.
+
+**Why.** Every agent read all sixteen at every start, also one that never runs a
+session. Now it reads one, when it matters. A test checks that no case is without
+advice.
+
+### The playbook has a first part and recipes
+
+**What.** `get_skill` returns the rules, launching, commands, files and cleaning
+up, then the names of ten recipes. `get_skill(recipe="cluster")` returns one.
+`docs/manifold-skill.md` is still one document, and `GET /skill` returns all of
+it.
+
+**Why.** An agent that runs one command does not need the cluster recipe. Splitting
+at a heading keeps one file to maintain. In rewriting it, two faults turned up: a
+step in "Launch a GPU" was there twice, once broken, and one tool it named does
+not exist. A test now looks up every tool name in every text.
+
+### Following a session takes one call, not ten
+
+**What.** `harness_wait_events` answers when the session stops, needs a person, or
+after 45 seconds, and leaves out streamed text. On the route this is
+`live=false`. `live=true` is the old way.
+
+**Why.** It answered at every piece of text, so an agent paid for each sentence
+twice: once in pieces and once whole. The waiting is done in the backend, with
+its own wakeups, because the bridge would have to ask again and again.
+
+### Which tools are shown is the user's choice
+
+**What.** `MANIFOLD_MCP_TOOLS` takes groups or single tools. Without it, all 85 are
+shown, as before. `get_skill` is always there and names those that are not.
+
+**Why an environment variable.** The client starts the bridge, and this is the one
+thing it can pass that every client supports. It is also per client: one agent
+can have the everyday tools and another all of them.
+
+**Why not fewer by default.** Somebody's agent uses the others today, and it would
+not learn why they are gone.
+
+**A wrong name stops the start.** Showing other tools than those asked for would
+hide the mistake.
+
+**It is not a guard.** What an agent may do is decided by its token, in the
+backend.
+
+### A parameter that can be left out is described once
+
+**What.** The library describes an optional parameter as "text or null, default
+null". The shown schema says only "text"; that it is optional is said by
+`required`. A null sent anyway is accepted as before. Where null means something
+other than leaving it out (`log_tail` of `get_run_capsule`), it stays.
+
+### A wait that was asked for is not slow
+
+**What.** The `slow_request` line in the log no longer counts the time a caller
+asked to be held.
+
+**Why.** 173 of 522 such lines in a real log were launches being waited for. Real
+delays were hard to find among them, and the new way to follow a session would
+have added one a minute.
+
+### What clients do with long texts (looked up on this day)
+
+- Claude Code: descriptions are cut at 4,096 characters (2,048 in earlier
+  versions). It warns about an answer above 10,000 tokens; its limit is 25,000
+  unless the user changes it.
+- Codex: the limit can be set (`tool_output_token_limit`). Its reference gives no
+  default. One report describes answers above about 12,000 characters losing
+  their middle. That is not confirmed, but it is why one reply of
+  `harness_wait_events` holds about 10,000.
+- Cursor: no official number of tools. Forum posts say 40 or 80.
+
+**Not measured:** whether an agent does its work better with the shorter texts. The
+sizes are measured; no real agent has used them yet.

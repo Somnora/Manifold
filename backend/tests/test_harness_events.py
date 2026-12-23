@@ -15,6 +15,7 @@ import pytest
 from app.db import Database
 from app.harness.events import DELTA_KINDS, FLUSH_CHARS, FLUSH_SECONDS, EventHub
 from app.harness.persistence import HarnessStore
+from tests.test_harness_store import make_session
 
 
 class FakeClock:
@@ -203,6 +204,77 @@ async def test_wait_times_out_with_an_empty_list(db, hub):
     await noise
     assert time.monotonic() - started >= 0.14
     assert await hub.wait("hs_a", cursor, timeout=0) == []
+
+
+# A reader that pays for each answer (an agent over MCP) waits until there is
+# something to do, and does not get the text twice.
+
+
+async def test_wait_until_needed_sleeps_through_text_and_steps_until_the_rest(
+        db, hub, monkeypatch):
+    sid = make_session(db, status="running")["id"]
+    reads = []
+    read = db.harness_events_after
+    monkeypatch.setattr(db, "harness_events_after",
+                        lambda *a, **k: reads.append(k) or read(*a, **k))
+
+    async def run():
+        await asyncio.sleep(0.02)
+        for _ in range(50):
+            hub.delta(sid, "text_delta", "word " * 200)    # over 512: written at once
+            await asyncio.sleep(0)
+        hub.publish(sid, "assistant_turn", {"content": "word " * 50})
+        await asyncio.sleep(0.02)
+        assert not waiting.done()                     # a step is not the end of a run
+        db.set_harness_status(sid, "completed", None)
+        hub.publish(sid, "session_status", {"status": "completed", "reason": None})
+
+    waiting = asyncio.create_task(hub.wait_until_needed(sid, 0, timeout=5))
+    await run()
+    got = await asyncio.wait_for(waiting, 2)
+    assert [e["kind"] for e in got] == ["assistant_turn", "session_status"]
+    # Fifty pieces of text did not wake it once: it read at the start, at the
+    # turn and at the end.
+    assert len(reads) == 3
+
+
+async def test_wait_until_needed_ends_when_a_person_has_to_decide(db, hub):
+    sid = make_session(db, status="running")["id"]
+    waiting = asyncio.create_task(hub.wait_until_needed(sid, 0, timeout=5))
+    await asyncio.sleep(0.02)
+    hub.publish(sid, "approval_requested", {"approval_id": "a1"})
+    db.set_harness_status(sid, "waiting_approval", None)
+    hub.publish(sid, "session_status", {"status": "waiting_approval", "reason": None})
+    got = await asyncio.wait_for(waiting, 2)
+    assert [e["kind"] for e in got] == ["approval_requested", "session_status"]
+    # Read already, and nobody decided yet: it waits for news, not in a loop.
+    started = time.monotonic()
+    assert await hub.wait_until_needed(sid, got[-1]["id"], timeout=0.1) == []
+    assert time.monotonic() - started >= 0.09
+
+
+async def test_wait_until_needed_says_what_happened_when_the_time_is_over(db, hub):
+    sid = make_session(db, status="running")["id"]
+    hub.publish(sid, "tool_started", {"call_id": "c1"})
+    hub.delta(sid, "tool_output_delta", "collected", call_id="c1")
+    started = time.monotonic()
+    got = await hub.wait_until_needed(sid, 0, timeout=0.15)
+    assert time.monotonic() - started >= 0.14
+    assert [e["kind"] for e in got] == ["tool_started"]
+    assert await hub.wait_until_needed(sid, got[-1]["id"], timeout=0) == []
+
+
+async def test_a_screen_and_an_agent_can_wait_for_the_same_session(db, hub):
+    sid = make_session(db, status="running")["id"]
+    agent = asyncio.create_task(hub.wait_until_needed(sid, 0, timeout=5))
+    screen = asyncio.create_task(hub.wait(sid, 0, timeout=5))
+    await asyncio.sleep(0.02)
+    hub.delta(sid, "text_delta", "Hel")
+    assert [e["kind"] for e in await asyncio.wait_for(screen, 2)] == ["text_delta"]
+    assert not agent.done()
+    db.set_harness_status(sid, "completed", None)
+    hub.publish(sid, "session_status", {"status": "completed", "reason": None})
+    assert [e["kind"] for e in await asyncio.wait_for(agent, 2)] == ["session_status"]
 
 
 async def test_held_text_is_written_by_the_timer_without_another_delta(db, clock):

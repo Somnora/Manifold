@@ -566,13 +566,12 @@ def _flat(text: str) -> str:
 
 
 def test_the_bridge_says_access_revoked_needs_an_admin_before_resume():
-    wait_doc = _flat(inspect.getdoc(mcp_server.harness_wait_events))
+    advice = mcp_server.HARNESS_NEXT_STEP["access_revoked"]
     resume_doc = _flat(inspect.getdoc(mcp_server.harness_resume))
-    for doc in (wait_doc, resume_doc):
-        assert "access_revoked" in doc
-        assert "409" in doc and "admin" in doc
-    # The paused reasons no longer promise that resume always continues.
-    assert "context_exhausted) and harness_resume continues" not in wait_doc
+    for text in (advice, resume_doc):
+        assert "409" in text and "admin" in text
+    # The paused reasons do not promise that resume always continues.
+    assert "pauses again" in mcp_server.HARNESS_NEXT_STEP["context_exhausted"]
 
 
 def test_the_bridge_says_a_queued_message_may_wait_for_a_rollback():
@@ -583,15 +582,16 @@ def test_the_bridge_says_a_queued_message_may_wait_for_a_rollback():
     assert "(started=true). Then" not in send_doc
     assert "deferred" in send_doc and "waiting_for_rollback" in send_doc
     assert "waiting_for_rollback" in start_doc
-    # The stop rule keeps following a session whose run waits for a rollback.
-    assert "waiting_for_rollback" in wait_doc
+    # Following goes on while a session's run waits for a rollback.
+    assert ("call harness_wait_events again"
+            in mcp_server.HARNESS_NEXT_STEP["waiting_for_rollback"])
     for kind in ("steer_queued", "access_revoked"):
         assert kind in wait_doc
 
 
 def test_the_skill_recipe_matches_the_bridge():
     text = _flat(SKILL.read_text())
-    section = text[text.index("### Agent harness sessions"):text.index("### Browse files")]
+    section = text[text.index("### Agent harness sessions"):text.index("### Research keys")]
     assert "access_revoked" in section
     assert "waiting_for_rollback" in section
     # The old, unqualified promise for every paused reason.

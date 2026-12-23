@@ -244,6 +244,41 @@ def test_run_command_executes_and_audits(client):
     assert "nvidia-smi" in hit["detail"] and "exit 0" in hit["detail"]
 
 
+def test_run_command_keeps_both_ends_of_a_long_output(client, monkeypatch):
+    """`cat` of a long file is read from the top, and a failed build says why
+    at the bottom. The answer used to be the last 64 KB, with nothing to say
+    that it was the beginning that was missing."""
+    instance_id = launch_and_wait(client)
+    wait_connected(client, instance_id)
+    conn = client.app.state.orchestrator.connections[instance_id]
+    printed = "first line\n" + "x" * 200_000 + "\nlast line"
+
+    async def run(command, timeout=None):
+        return 0, printed, "short"
+    monkeypatch.setattr(conn, "run", run)
+
+    def answer(**body):
+        resp = client.post(f"/instances/{instance_id}/run",
+                           json={"command": "cat log", **body})
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    for keep, body in ((64 * 1024, {}), (1_000, {"max_output_chars": 1_000})):
+        got = answer(**body)
+        assert got["truncated"] is True and got["stderr"] == "short"
+        assert got["stdout"].startswith("first line\n")
+        assert got["stdout"].endswith("\nlast line")
+        assert (f"\n[... {len(printed) - keep:,} characters left out ...]\n"
+                in got["stdout"])
+        assert len(got["stdout"]) < keep + 60
+    assert client.post(f"/instances/{instance_id}/run", json={
+        "command": "ls", "max_output_chars": 10**6}).status_code == 422
+
+    printed = "all of it"
+    got = answer(max_output_chars=1_000)
+    assert got["stdout"] == "all of it" and got["truncated"] is False
+
+
 def test_run_command_needs_a_connection(client):
     resp = client.post("/instances/ghost/run", json={"command": "ls"})
     assert resp.status_code == 409

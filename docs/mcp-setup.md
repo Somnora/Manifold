@@ -264,28 +264,64 @@ Cursor and other clients take the same two fields (command plus
 and that client still times out, the deadline belongs to the client and
 its logs are the next place to look.
 
+## Showing an agent only some of the tools
+
+An agent reads the definition of every tool it is given, in every session.
+All 85 are about 70,000 characters. To show an agent fewer, set
+`MANIFOLD_MCP_TOOLS` where its other settings for Manifold are:
+
+```json
+"env": {"MANIFOLD_MCP_TOOLS": "everyday"}
+```
+
+The value is one or more of these groups, or names of single tools, with
+commas in between (`everyday,harness` or `everyday,launch_cluster`):
+
+| Group | Tools | For |
+| --- | --- | --- |
+| `everyday` | 29 | launching a GPU, running commands, moving files, jobs, serving a model, cleaning up. About 30,000 characters |
+| `instances` | 13 | launching, watching and terminating GPUs, commands on them, what they cost |
+| `files` | 6 | uploads, downloads, filesystems and volumes |
+| `jobs` | 13 | templates, jobs and their logs, run capsules |
+| `models` | 8 | planning and serving a model, LoRA adapters, the gateway |
+| `clusters` | 7 | several machines as one |
+| `harness` | 20 | Manifold's own coding agent, its helpers, model comparisons |
+| `local` | 8 | model servers and downloads on this machine |
+| `shared` | 10 | the playbook, the work log, approvals, research keys, notes shared between agents |
+
+- Leave it out and every tool is shown.
+- `get_skill` is always shown, and names the tools that are not, so the
+  agent asks you for one instead of working around it.
+- It decides what an agent sees, not what it may do. That is the role of its
+  token ("Authentication" above).
+- A name that does not exist stops the server from starting. The message is
+  in your client's log of the Manifold server.
+- The client starts the server, so a change applies from its next session.
+
+Some clients can also hide single tools themselves: `enabled_tools` and
+`disabled_tools` in Codex, `includeTools` and `excludeTools` in Gemini CLI.
+
 ## The tools
 
 | Tool | What it does |
 | --- | --- |
 | `list_launch_options(provider?)` | Ranked {type, region, filesystem} targets that have capacity NOW, co-located with your data first - call before `launch_gpu`. Targets come from the account's default cloud and every row names it; pass `provider` only to look at another one. `provider="all"` (with optional `model_id` and `persistent`) ranks every configured cloud together and names any cloud it could not read in `unavailable_providers` |
-| `launch_gpu(instance_type, region, filesystem, purpose, name?, max_active_seconds?, provider?, extra_filesystems?, ...)` | Launch through ALL guards; `purpose` is required (it is what other agents see); returns a launch id. Leave `provider` empty to use the account's default cloud; `extra_filesystems` mounts up to 4 more same-region filesystems alongside the primary, for your own commands and file access (jobs still use the primary) |
-| `list_launch_options()` | Ranked {type, region, filesystem} targets that have capacity NOW, co-located with your data first — call before `launch_gpu` |
-| `launch_gpu(instance_type, region, filesystem, purpose, name?, max_active_seconds?, bootstrap?, ...)` | Launch through ALL guards; `purpose` is required (it is what other agents see); returns a launch id. `bootstrap` is a bash script the box runs ONCE when it comes up (the clone, the install, the model pull), started detached so it survives a backend restart and its exit code is recorded; a nonzero exit is reported and never terminates the box. It counts as activity while it runs, so a bootstrap that HANGS holds the box as busy for as long as it hangs and the idle timeout will never fire: `max_active_seconds` / `max_lifetime_seconds` are the ceilings that do stop it |
+| `launch_gpu(instance_type, region, filesystem, purpose, name?, max_active_seconds?, provider?, extra_filesystems?, bootstrap?, ...)` | Launch through ALL guards; `purpose` is required (it is what other agents see); returns a launch id. Leave `provider` empty to use the account's default cloud; `extra_filesystems` mounts up to 4 more same-region filesystems alongside the primary, for your own commands and file access (jobs still use the primary). `bootstrap` is a bash script the box runs ONCE when it comes up (the clone, the install, the model pull), started detached so it survives a backend restart and its exit code is recorded; a nonzero exit is reported and never terminates the box. It counts as activity while it runs, so a bootstrap that HANGS holds the box as busy for as long as it hangs and the idle timeout will never fire: `max_active_seconds` / `max_lifetime_seconds` are the ceilings that do stop it |
 | `get_launch_status(launch_id)` | One snapshot: phase + boot countdown while it boots |
-| `wait_for_launch(launch_id, timeout=120)` | Block until active/failed instead of polling (best for slow SXM4 boots) |
+| `wait_for_launch(launch_id, timeout=45)` | Wait up to 50 s for active or failed; call it again while it still boots (slow SXM4 boots) |
 | `list_instances()` | Live instances: SSH state, `created_by`, `purpose`, the idle sweep's `activity` verdict, and the last GPU telemetry sample |
 | `get_spend()` | What the launches have cost (today / week / month to date / all time) + the current $/hour burn — call it before an expensive launch so the agent can limit itself |
-| `terminate_instance(id, force=false, confirm_owner?)` | force=false returns the unsaved-file list instead of terminating; another principal's box is refused unless `confirm_owner` names them |
+| `terminate_instance(id, force=false, confirm_owner?)` | force=false saves the files in ephemeral scratch first, and returns their list instead of terminating when some could not be saved; another principal's box is refused unless `confirm_owner` names them |
 | `sync_outputs(instance_id)` | rsync ephemeral scratch → persistent filesystem |
-| `list_templates()` | Job templates with parameter schemas |
+| `get_skill(recipe?)` | How to drive Manifold: the part every session needs and the names of the recipes; with `recipe`, one of them |
+| `list_templates(name?)` | Job templates and the names of their parameters; with `name`, that one in full: types, defaults, what each parameter means |
 | `run_job(template, parameters)` | Enqueue a job; validated immediately |
 | `get_job_status(id)` / `get_job_logs(id, tail=100)` | Progress and live logs |
 | `list_filesystems()` / `list_persistent_files(prefix)` | Persistent storage; browses over SSH (no S3 keys) when a box is up, else via the S3 Files API |
 | `upload_file(local_path, remote_path)` | Push a file from this machine to the instance (SFTP) |
 | `download_file(remote_path, local_path)` | Pull results back to this machine (SFTP) |
-| `run_command(instance_id, command, timeout=45)` | ONE shell command, capped at 50s, audited with its exit code |
-| `run_detached(instance_id, command, purpose)` / `detached_status(id, handle)` | Long work that outlives the call (and backend restarts); a running detached pid counts as activity, so the box protects itself from the idle sweep |
+| `run_command(instance_id, command, timeout=45, max_output_chars=20000)` | ONE shell command, capped at 50s, audited with its exit code. From a longer stdout or stderr the middle is left out, and a line there says how much |
+| `run_detached(instance_id, command, purpose)` / `detached_status(id, handle?)` | Long work that outlives the call (and backend restarts); without a handle, the list of what was started on the box, a launch's `bootstrap` included. A running detached pid counts as activity, so the box protects itself from the idle sweep |
 | `register_endpoint(instance_id, port, model_id)` / `deregister_endpoint(...)` | Adopt a hand-started model server into the OpenAI proxy: routed, listed, and its traffic counts as activity |
 | `load_lora_adapter(instance_id, lora_name, lora_path)` / `unload_lora_adapter(instance_id, lora_name)` | Load a LoRA adapter on a running vllm-serve or sglang-serve server (path inside `/data/outputs/` or `/data/models/`); the adapter is then a model name of its own at the `/v1` gateway |
 | `get_gateway_metrics(limit, protocol)` | What the `/v1` gateway served: per-request protocol, model, tokens, time to first token, tokens per second, tool calls and repairs. A null means "not measured", never zero |
@@ -299,7 +335,8 @@ its logs are the next place to look.
 | `serve_on_cluster(cluster_id, model_id, purpose, ...)` | Serve one model across every node of a mesh-ready cluster that runs nothing else: tensor parallel inside a node, pipeline parallel across nodes, on vLLM or SGLang. The `/v1` gateway then serves it like any model |
 | `run_on_cluster(cluster_id, template, parameters?, purpose?)` | Run `ray-cluster` or `deepspeed-cluster` (or a cluster serving template with your own parameters) as one group across the nodes; the per-node values are filled in by the backend |
 | `terminate_cluster(cluster_id, force=false, confirm_owner?)` | Rescue-first teardown of every node at once, with an outcome per node; a `blocked` node stays up with its unsaved files listed |
-| `list_run_capsules(limit?, group_id?)` / `get_run_capsule(capsule_id)` | Durable run records; `group_id` lists the members of one cluster group |
+| `list_run_capsules(limit?, group_id?)` / `get_run_capsule(capsule_id)` | Durable run records; `group_id` lists the members of one cluster group. `get_run_capsule` also reads an Agent Run Capsule (`ac_...`, from `list_agent_capsules`) |
+| `harness_start_session(...)`, `harness_wait_events(id, after?)` and the other `harness_*` tools | Manifold's own coding agent, on any model the gateway serves: [agent-harness.md](agent-harness.md) |
 
 Two honest limits on every number `get_spend` returns: it counts only
 launches Manifold itself started (a box created in the Lambda console, and
@@ -323,7 +360,8 @@ A well-behaved session looks like this (all of it visible on Agent
 Activity):
 
 1. `list_templates(note="find transcription template")` → sees
-   `whisper-batch` with parameters `input_dir`, `model_size`, `language`.
+   `whisper-batch`; `list_templates(name="whisper-batch")` → its parameters
+   `input_dir`, `model_size`, `language`.
 2. `list_launch_options(note="where can I launch, near my data")` → the top
    target is `gpu_1x_a10` in `us-east-1` on `manifold-data` (co-located with
    the inbox, and available right now), so no region is guessed blind.
@@ -332,17 +370,15 @@ Activity):
    note="GPU for whisper batch")` → launch id.
    If this had breached the budget or concurrency cap, the tool would have
    returned the guard's message and the agent would have to tell you no.
-4. `get_launch_status(...)` polled until `active`.
+4. `wait_for_launch(...)` until it is `active`.
 5. `run_job("whisper-batch", {"input_dir": "inbox", "model_size":
    "large-v3"}, note="transcribe inbox")` → task id.
 6. `get_job_status(...)` until `succeeded`; `get_job_logs(...)` to confirm;
    outputs recorded under `<filesystem>/transcripts`.
-7. `terminate_instance(id, note="job done")` → **blocked**: the safety hook
-   reports unsaved files in ephemeral scratch and the tool returns the list
-   instead of terminating.
-8. `sync_outputs(id, note="save outputs first")` →
-   `terminate_instance(id, force=true, note="all synced")` → terminated.
-   Billing stopped.
+7. `terminate_instance(id, note="job done")` → Manifold saves what is still
+   in ephemeral scratch, then terminates. Billing stopped. Had a file been
+   impossible to save, the tool would have returned the list instead and left
+   the box running.
 
 ## Do agents get everything SSH would give them?
 

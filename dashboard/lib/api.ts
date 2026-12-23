@@ -2076,7 +2076,7 @@ export const api = {
       verification_passed?: boolean;
     },
   ) =>
-    request<{ capsule: AgentCapsule }>(
+    request<{ capsule: AgentCapsuleSummary }>(
       `/harness/sessions/${sessionId}/seal-capsule`,
       { method: "POST", body: JSON.stringify(body ?? {}) },
     ).then((r) => r.capsule),
@@ -2087,13 +2087,15 @@ export const api = {
     if (params?.eval_id) q.set("eval_id", params.eval_id);
     if (params?.limit) q.set("limit", String(params.limit));
     const qs = q.toString();
-    return request<{ capsules: AgentCapsule[] }>(
+    return request<{ capsules: AgentCapsuleSummary[] }>(
       `/agent-capsules${qs ? `?${qs}` : ""}`,
     ).then((r) => r.capsules);
   },
 
   agentCapsule: (capsuleId: string) =>
-    request<AgentCapsule>(`/agent-capsules/${capsuleId}`),
+    request<{ capsule: AgentCapsule }>(`/agent-capsules/${capsuleId}`).then(
+      (r) => r.capsule,
+    ),
 
   exportCapsulesDataset: (body: {
     capsule_ids: string[];
@@ -2678,7 +2680,9 @@ export type SubagentCopy = {
   reason: string | null;
 };
 
-export type AgentCapsule = {
+// A capsule as the list has it: without its two big parts, whose sizes are
+// given instead. One capsule read by its id (AgentCapsule) has them.
+export type AgentCapsuleSummary = {
   id: string;
   schema_version: number;
   created_at: string;
@@ -2694,8 +2698,6 @@ export type AgentCapsule = {
   resolved_model: string | null;
   hf_commit_sha: string | null;
   serving_recipe: Record<string, unknown>;
-  trajectory: Record<string, unknown>[];
-  final_git_patch: string | null;
   verification_command: string | null;
   verification_passed: boolean | null;
   metrics: {
@@ -2719,6 +2721,16 @@ export type AgentCapsule = {
   capsule_sha256: string;
   integrity_ok: boolean;
   integrity_error?: string;
+  trajectory_turns: number;
+  final_git_patch_chars: number | null;
+};
+
+export type AgentCapsule = Omit<
+  AgentCapsuleSummary,
+  "trajectory_turns" | "final_git_patch_chars"
+> & {
+  trajectory: Record<string, unknown>[];
+  final_git_patch: string | null;
 };
 
 export type EvalScorecardRow = {
