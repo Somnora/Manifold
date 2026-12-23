@@ -9,6 +9,7 @@ import {
   type Instance,
   type StudentPreset,
 } from "@/lib/api";
+import { uploadFile } from "@/lib/uploads";
 
 // Phase 84: draft the training config for a distillation run in plain words.
 // A training config is the YAML settings file a fine-tune reads: which base
@@ -106,7 +107,7 @@ export function DistillConfigPanel({
     try {
       const name = result.suggested_path.split("/").pop() || "config.yaml";
       const file = new File([result.yaml], name, { type: "text/yaml" });
-      await api.uploadFile(connected[0].id, file, result.suggested_path);
+      await uploadFile(connected[0].id, file, result.suggested_path);
       setSaved(`Saved to ${result.suggested_path} on ${connected[0].name}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));

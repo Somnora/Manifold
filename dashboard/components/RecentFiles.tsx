@@ -2,8 +2,10 @@
 
 import { useCallback, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
+import { uploadFile } from "@/lib/uploads";
 import { usePolling } from "@/lib/usePolling";
 import { Badge } from "@/components/Badge";
+import { UploadList } from "@/components/UploadList";
 import { formatBytes, formatDate } from "@/lib/format";
 
 // Live view of what the instance is producing, plus the file bridge:
@@ -19,27 +21,27 @@ export function RecentFiles({ instanceId }: { instanceId: string }) {
   const [dest, setDest] = useState("inbox/");
   const [uploading, setUploading] = useState(false);
   const [notice, setNotice] = useState("");
-  const [uploadError, setUploadError] = useState("");
+  const [downloadError, setDownloadError] = useState("");
 
   async function onUpload(files: FileList | null) {
     if (!files || files.length === 0) return;
     setUploading(true);
     setNotice("");
-    setUploadError("");
-    try {
-      for (const file of Array.from(files)) {
-        const result = await api.uploadFile(instanceId, file, dest);
+    for (const file of Array.from(files)) {
+      try {
+        const result = await uploadFile(instanceId, file, dest);
         setNotice(
-          `Uploaded ${file.name} (${formatBytes(result.bytes)}) to ${result.path}`,
+          result
+            ? `Uploaded ${file.name} (${formatBytes(result.bytes)}) to ${result.path}`
+            : `Stopped ${file.name}. Nothing of it is left on the instance.`,
         );
+      } catch {
+        // UploadList says why.
       }
-      refresh();
-    } catch (err) {
-      setUploadError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setUploading(false);
-      if (fileInput.current) fileInput.current.value = "";
     }
+    refresh();
+    setUploading(false);
+    if (fileInput.current) fileInput.current.value = "";
   }
 
   function absolutePath(f: { root: string; path: string }): string {
@@ -52,17 +54,14 @@ export function RecentFiles({ instanceId }: { instanceId: string }) {
   // href cannot carry the Authorization header, and the long-lived token
   // must never appear in a URL.
   async function download(url: string) {
-    setUploadError("");
+    setDownloadError("");
     try {
       await api.startDownload(url);
     } catch (err) {
-      setUploadError(err instanceof ApiError ? err.message : String(err));
+      setDownloadError(err instanceof ApiError ? err.message : String(err));
     }
   }
 
-  if (error && !data) {
-    return <p className="mt-3 text-xs text-amber-700">Files: {error}</p>;
-  }
   const files = data?.files ?? [];
 
   return (
@@ -95,13 +94,19 @@ export function RecentFiles({ instanceId }: { instanceId: string }) {
           </button>
         </div>
       </div>
+      <UploadList instanceId={instanceId} />
       {notice && <p className="mt-1 text-xs text-emerald-700">{notice}</p>}
-      {uploadError && (
-        <p className="mt-1 text-xs text-red-700">{uploadError}</p>
+      {downloadError && (
+        <p className="mt-1 text-xs text-red-700">{downloadError}</p>
       )}
 
+      {error && <p className="mt-2 text-xs text-amber-700">Files: {error}</p>}
       {files.length === 0 ? (
-        <p className="mt-2 text-xs text-zinc-400">Nothing written yet.</p>
+        !error && (
+          <p className="mt-2 text-xs text-zinc-400">
+            {data ? "Nothing written yet." : "Loading..."}
+          </p>
+        )
       ) : (
         <ul className="mt-2 max-h-48 overflow-y-auto">
           {files.map((f) => (

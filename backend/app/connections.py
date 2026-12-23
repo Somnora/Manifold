@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import abc
 import asyncio
+import contextlib
 import enum
 import json
 import logging
@@ -347,6 +348,12 @@ class TunnelPool:
             await asyncio.gather(*pending, return_exceptions=True)
 
 
+# What asyncssh raises when the link goes down during a transfer. Which one it
+# is depends on what was under way at that moment.
+_LINK_LOST = (asyncssh.SFTPConnectionLost, asyncssh.SFTPNoConnection,
+              asyncssh.DisconnectError, ConnectionResetError, BrokenPipeError)
+
+
 class ManagedConnection:
     """One long-lived SSH connection to one instance, with auto-reconnect.
 
@@ -388,6 +395,8 @@ class ManagedConnection:
         self._disconnect_callbacks: list[Callable[[], None]] = []
         self._connect_callbacks: list[Callable[[], None]] = []
         self._session_live = False      # a session is up and not yet ended
+        # The files uploads.py is writing on this box right now.
+        self.uploading: set[str] = set()
         # Pooled tunnels to this instance's model servers (Phase 116). The
         # pool hears about every session end through on_disconnect.
         self.tunnels = TunnelPool(self, client_factory=tunnel_client_factory)
@@ -561,6 +570,28 @@ class ManagedConnection:
             raise ConnectionError(
                 f"{self.host} did not take the command, so nothing ran: {exc}")
         return result.exit_status, result.stdout or "", result.stderr or ""
+
+    @contextlib.asynccontextmanager
+    async def sftp(self):
+        """One SFTP session, for a caller that does several things in it.
+        A link that is down or goes down is a ConnectionError, everything
+        else is asyncssh's own error."""
+        if self.state != ConnectionState.CONNECTED or self._conn is None:
+            raise ConnectionError(
+                f"no SSH connection to {self.host} (state: {self.state.value})"
+            )
+        try:
+            client = await self._conn.start_sftp_client()
+        except (asyncssh.ChannelOpenError, asyncssh.DisconnectError) as exc:
+            raise ConnectionError(
+                f"{self.host} did not take the transfer: {exc}") from exc
+        try:
+            yield client
+        except _LINK_LOST as exc:
+            raise ConnectionError(
+                f"the connection to {self.host} was lost ({exc})") from exc
+        finally:
+            client.exit()
 
     async def sftp_write(self, remote_path: str, chunks) -> int:
         """Stream chunks (an async iterator of bytes) to a remote file over
@@ -894,8 +925,12 @@ class _MockSFTPFile:
         elif path not in store:
             raise FileNotFoundError(f"[mock sftp] no such file: {path}")
 
-    async def write(self, data: bytes) -> None:
-        self._store[self._path] += data
+    async def write(self, data: bytes, offset: int | None = None) -> None:
+        at = self._pos if offset is None else offset
+        held = self._store[self._path]
+        self._store[self._path] = (held[:at].ljust(at, b"\0") + data
+                                   + held[at + len(data):])
+        self._pos = at + len(data)
 
     async def read(self, n: int = -1) -> bytes:
         data = self._store[self._path]
@@ -949,8 +984,17 @@ class MockSFTP:
 
         class _Attrs:
             size = len(self.store[path])
+            permissions = 0o100000 | self.modes.get(path, 0o644)
 
         return _Attrs()
+
+    async def posix_rename(self, old: str, new: str) -> None:
+        if old not in self.store:
+            raise FileNotFoundError(f"[mock sftp] no such file: {old}")
+        self.store[new] = self.store.pop(old)
+        self.modes.pop(new, None)
+        if old in self.modes:
+            self.modes[new] = self.modes.pop(old)
 
     def exit(self) -> None:
         pass
@@ -1018,6 +1062,21 @@ class MockSSHConnection:
                     process.stdout._feed_eof()
                     process.stderr._feed_eof()
                     process.exit_status = 143
+
+        if command.endswith("| sha256sum"):
+            # uploads.checksum_line. Its answer decides whether an uploaded
+            # file gets its name, in mock mode too.
+            import hashlib as _hashlib
+            import shlex as _shlex
+            _head, _c, size, _dashes, path, *_ = _shlex.split(command)
+
+            class _Checksum:
+                exit_status = 0
+                stdout = _hashlib.sha256(
+                    self.sftp_files.get(path, b"")[:int(size)]).hexdigest() + "  -"
+                stderr = ""
+
+            return _Checksum()
 
         if command.startswith("rm -f /tmp/manifold-secret-"):
             # The dispatcher's secret env-file cleanup, made observable:

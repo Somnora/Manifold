@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { Badge } from "@/components/Badge";
+import { UploadList } from "@/components/UploadList";
 import { formatBytes, formatDate } from "@/lib/format";
+import { uploadFile } from "@/lib/uploads";
 
 type Entry = { name: string; is_dir: boolean; size_bytes: number; modified: string };
 type UsageChild = { name: string; is_dir: boolean; total_bytes: number; file_count: number };
@@ -122,19 +124,21 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
   async function onUpload(files: FileList | null) {
     if (!files || files.length === 0) return;
     setUploading(true);
+    setNotice("");
     setError("");
-    try {
-      for (const file of Array.from(files)) {
-        await api.uploadFile(instanceId, file, absolute() + "/");
+    const folder = absolute().replace(/\/*$/, "/");
+    let done = 0;
+    for (const file of Array.from(files)) {
+      try {
+        if (await uploadFile(instanceId, file, folder)) done++;
+      } catch {
+        // UploadList says why.
       }
-      setNotice(`Uploaded ${files.length} file(s) here`);
-      load();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setUploading(false);
-      if (fileInput.current) fileInput.current.value = "";
     }
+    if (done) setNotice(`Uploaded ${done} file(s) to ${folder}`);
+    load();
+    setUploading(false);
+    if (fileInput.current) fileInput.current.value = "";
   }
 
   const usageByName = new Map((usage ?? []).map((u) => [u.name, u]));
@@ -239,6 +243,9 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
           Very large tree; sizes below are a partial count.
         </p>
       )}
+      <div className="px-3">
+        <UploadList instanceId={instanceId} />
+      </div>
       {notice && <p className="px-3 pt-2 text-xs text-emerald-700">{notice}</p>}
       {error && <p className="px-3 pt-2 text-xs text-red-700">{error}</p>}
 

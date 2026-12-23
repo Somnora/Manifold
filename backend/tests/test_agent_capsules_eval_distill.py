@@ -34,6 +34,7 @@ from tests.harness_support import (
     make_git_repo,
 )
 from tests.test_reconcile import launch_connected
+from tests.test_volumes import unmount
 
 OWNER = "owner-token-phase-123"
 
@@ -425,7 +426,7 @@ def test_shootout_replay_from_source_capsule_and_cancel(tmp_path, monkeypatch):
 
 
 # ==============================================================================
-# 3. Secret-Redacting Dataset Export & `mountpoint -q` Remote Persistent Guard
+# 3. Secret-Redacting Dataset Export, to this machine and to an instance
 # ==============================================================================
 
 
@@ -479,53 +480,34 @@ def test_secret_redaction_regression_and_remote_mountpoint_guard(tmp_path, monke
             assert secret not in written_text, f"SECRET LEAKED INTO DATASET: {secret}"
         assert "[REDACTED]" in written_text
 
-        # 2) Remote persistent export enforces `mountpoint -q`!
+        # 2) To an instance, over the connection the app itself uses. This
+        # test used to replace its `run` with one that answered in another
+        # shape than the real one, and so did not see that every real export
+        # was refused as "not mounted".
         _, iid = launch_connected(client)
         conn = client.app.state.orchestrator.connections[iid]
-        mount_commands: list[str] = []
-        mounted_flag = {"ok": False}
-
-        class _FakeRes:
-            def __init__(self, code: int):
-                self.exit_status = code
-                self.stdout = ""
-                self.stderr = ""
-
-        async def fake_run(cmd: str, **kwargs):
-            mount_commands.append(cmd)
-            if "mountpoint -q" in cmd:
-                return _FakeRes(0 if mounted_flag["ok"] else 1)
-            return _FakeRes(0)
-
-        conn.run = fake_run
-
-        # Unmounted persistent filesystem -> REFUSED (409), ZERO bytes written!
-        unmounted = client.post("/agent-capsules/export-dataset", json={
+        remote = "/lambda/nfs/manifold-data/datasets/remote-sft.jsonl"
+        wanted = {
             "capsule_ids": [sealed["id"]],
             "format": "openai_messages",
             "destination": "remote",
             "instance_id": iid,
             "dataset_name": "remote-sft.jsonl",
-        })
-        assert unmounted.status_code == 409
-        assert "mountpoint -q" in unmounted.json()["detail"]
-        assert any("mountpoint -q /lambda/nfs/manifold-data" in c for c in mount_commands)
-        assert "/lambda/nfs/manifold-data/datasets/remote-sft.jsonl" not in conn.ssh_connection().sftp_files
-
-        # Mounted persistent filesystem -> succeeds & writes secret-free JSONL over SFTP!
-        mounted_flag["ok"] = True
-        uploaded = client.post("/agent-capsules/export-dataset", json={
-            "capsule_ids": [sealed["id"]],
-            "format": "openai_messages",
-            "destination": "remote",
-            "instance_id": iid,
-            "dataset_name": "remote-sft.jsonl",
-        })
+        }
+        uploaded = client.post("/agent-capsules/export-dataset", json=wanted)
         assert uploaded.status_code == 200, uploaded.text
-        assert uploaded.json()["path"] == "/lambda/nfs/manifold-data/datasets/remote-sft.jsonl"
-        remote_bytes = conn.ssh_connection().sftp_files[
-            "/lambda/nfs/manifold-data/datasets/remote-sft.jsonl"
-        ].decode("utf-8")
+        assert uploaded.json()["path"] == remote
+        assert list(conn.ssh_connection().sftp_files) == [remote]
+        remote_bytes = conn.ssh_connection().sftp_files[remote].decode("utf-8")
+        assert uploaded.json()["bytes"] == len(remote_bytes.encode())
+
+        # A volume that is not mounted: refused, and nothing is written.
+        unmount(client, iid)
+        unmounted = client.post("/agent-capsules/export-dataset", json=wanted)
+        assert unmounted.status_code == 409
+        assert "is not a mounted filesystem" in unmounted.json()["detail"]
+        assert "Nothing was exported." in unmounted.json()["detail"]
+        assert conn.ssh_connection().sftp_files == {}
         for secret in (secret_bearer, secret_anth, secret_openai, secret_hf, secret_env, OWNER):
             assert secret not in remote_bytes
 

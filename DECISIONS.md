@@ -17549,3 +17549,79 @@ answered.
 
 **Not tried:** a real outage while a real GPU runs, and Google's real API (the login
 on this Mac has expired). Both were tried with stand-ins only.
+
+## 2026-12-23 - Phase 138: a file of any size, sent once
+
+In the records of one Mac agents sent 166 pieces of about 80 MB on three days,
+13.8 GB, cut and glued together by hand. The reason: `upload_file` waited 60
+seconds for the whole file and then said "upload failed: ", while the backend
+was still writing it. The page did the same after 120 seconds, with "Upload made
+no progress". Both started the next try at zero. And the backend collected a
+whole file in its temp folder before it sent the first byte, so a Mac with 4 GB
+free could not send 5.
+
+### The bytes go through, and a break costs 8 MB
+
+**What.** `uploads.py` and three more verbs on `/instances/{id}/files/upload`. `PUT`
+takes the bytes as the request's body and writes them to the instance while
+they come in. `GET` says how much has arrived. `DELETE` removes what is left of
+an upload nobody goes on with.
+
+**Why 8 MB are sent again.** One write of 8 MB is acknowledged before the next one
+starts, but it travels as many small ones side by side. When one of those fails,
+later ones may be there already. The file is then as long as if everything had
+arrived, with a hole in it. Everything before the last write is whole.
+
+**Why not pieces of 16 MB as requests of their own.** Each piece checks the mount and
+opens the file again. Over a line of 3 MB/s and 80 ms, pieces reached 1.6 to 1.8 MB/s
+where one long request reached 2.2. The new code is not slower than the old one: 2.1
+instead of 1.9 MB/s on that line, 13.0 instead of 7.6 on one of 40 MB/s.
+
+### A file has its name only when it is complete
+
+**What.** It arrives as `<name>.part`. At the end its size is compared, and its SHA-256
+when the sender gave one, both on the instance. Then it is renamed over the old
+file and keeps the old one's mode, so a script stays executable.
+
+**Why.** The old way emptied the target first. A job that started during an upload,
+or after a broken one, read half a file without an error.
+
+**What this changes:** a link at that name is replaced, not followed.
+
+### The agents' tool goes on between two calls
+
+**What.** `upload_file` answers after 40 seconds with how much is sent and goes on in
+the MCP server's own process. The next call with the same arguments waits for it.
+A new session goes on where the old one stopped, after comparing the SHA-256 of
+what is there with the start of its own file: a new version of an archive has the
+same name and another beginning.
+
+**Not chosen: the backend reads the file itself.** It could go on without the agent's
+session. But then everybody with an operator token could copy any file of the
+machine that Manifold runs on to an instance.
+
+### The page
+
+It shows how much is sent, goes on after a break, and has a Stop that removes what
+had arrived, or says that it could not. The list of uploads is kept outside the panels, so closing one
+does not end an upload. One that fails stays on the list with the reason until
+somebody dismisses it: its panel may have been closed at that moment. Reloading the
+page does end an upload. After a break the page shows no number until the
+instance has said how much arrived: a browser counts what it handed over, and it
+handed over everything. It cannot compare a SHA-256 without holding the file in
+memory, so it goes on only with an upload that it began itself.
+
+### Exporting a dataset to an instance never worked
+
+It always said that the volume was not mounted. The code read the answer of
+`ManagedConnection.run` as an object with an `exit_status`; it is a tuple. The test
+had replaced `run` with a function that answered with such an object. The export
+now goes the way of every upload, with the same mount check, and its test uses the
+connection the app uses.
+
+`tests/ssh_box.py` is new for the same reason: a real SSH and SFTP server on
+127.0.0.1. The mock keeps files in a dict, and nothing breaks off there.
+
+**Checked in** Chromium (`e2e/upload.mjs`, in CI too), and once by hand in macOS's own
+WebKit view, which the desktop app uses, with a file from disk. **Not tried:** a real
+GPU instance.

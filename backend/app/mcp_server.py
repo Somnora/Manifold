@@ -26,9 +26,11 @@ the tools (see TOOL_GROUPS).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import os
+import time
 from typing import Annotated, Any
 
 import httpx
@@ -1792,55 +1794,227 @@ async def _pick_instance(instance_id: str | None, tool: str, note: str,
     return connected[0]
 
 
+# upload_file answers after this long. The upload itself goes on.
+UPLOAD_WAIT_SECONDS = 40.0
+# Up to this size there is nothing to go on from: what is sent again after a
+# break is as much (uploads.WRITE_BYTES in the backend).
+UPLOAD_SMALL_BYTES = 8 * 1024 * 1024
+# After a break: how often it is tried without getting further, and how soon.
+UPLOAD_TRIES = 20
+UPLOAD_RETRY_SECONDS = 10.0
+
+
+class _UploadStopped(Exception):
+    pass
+
+
+class _Upload:
+    """One file on its way to an instance. It goes on between the calls of
+    upload_file, which start it, wait for it and say how far it is."""
+
+    running: dict[tuple[str, str], "_Upload"] = {}
+
+    def __init__(self, target: str, path: str, local_path: str,
+                 version: tuple[int, int]):
+        self.key = (target, path)
+        self.local_path = local_path
+        self.version = version            # size and time of the last change
+        self.total = version[0]
+        self.accepted = False             # the instance said it may come
+        self.arrived = self.sent = 0
+        self.problem = ""
+        self.began = time.monotonic()
+        self.running[self.key] = self
+        self.task = asyncio.create_task(self._run())
+
+    async def _run(self) -> dict:
+        furthest = tries = 0
+        try:
+            while True:
+                try:
+                    return await self._send()
+                except _UploadStopped as exc:
+                    self.problem = str(exc)
+                now = _version(self.local_path)
+                if now is None:
+                    return {"error": f"cannot read {self.local_path} any more"}
+                if now != self.version:
+                    return {"error": f"{self.local_path} changed while it was "
+                                     f"being uploaded. Call again to send it "
+                                     f"as it is now."}
+                tries = 1 if self.arrived > furthest else tries + 1
+                furthest = max(furthest, self.arrived)
+                if not self.accepted or tries > UPLOAD_TRIES:
+                    kept = (f" (what arrived is kept, about {self.arrived} of "
+                            f"{self.total} bytes; call again to go on)"
+                            if self.arrived else "")
+                    return {"error": self.problem + kept}
+                await asyncio.sleep(UPLOAD_RETRY_SECONDS)
+        finally:
+            if self.running.get(self.key) is self:
+                del self.running[self.key]
+
+    async def _send(self) -> dict:
+        there: dict = {}
+        if self.total > UPLOAD_SMALL_BYTES:
+            there = await self._request("GET", checksums=True)
+            self.accepted = True
+        self.arrived = there.get("arrived_bytes", 0)
+        start, whole = await asyncio.to_thread(
+            _sha256, self.local_path, self.arrived)
+        if there.get("file_sha256") == whole:
+            return {"path": there["path"], "bytes": self.total, "complete": True}
+        if there.get("arrived_sha256") != start:
+            self.arrived = 0              # the start of another file
+        self.sent = self.arrived
+        self.began, self.problem = time.monotonic(), ""
+        answer = await self._request("PUT", self._bytes(), offset=self.sent,
+                                     sha256=whole)
+        if not answer.get("complete"):
+            raise _UploadStopped("the file got shorter while it was sent")
+        return answer
+
+    async def _bytes(self):
+        with open(self.local_path, "rb") as file:
+            file.seek(self.sent)
+            while block := await asyncio.to_thread(file.read, 1024 * 1024):
+                yield block
+                self.sent += len(block)
+
+    async def _request(self, method: str, content=None, **params) -> dict:
+        try:
+            return await _upload_request(self.key, method, content,
+                                         total=self.total, **params)
+        except OSError as exc:
+            raise _UploadStopped(f"cannot read {self.local_path}: {exc}")
+
+    def progress(self) -> dict:
+        result = {"complete": False, "bytes_sent": self.sent,
+                  "total_bytes": self.total}
+        if self.problem:
+            result["problem"] = f"{self.problem}. Trying again."
+        rate = (self.sent - self.arrived) / max(time.monotonic() - self.began, 1)
+        left = (f"About {max(1, round((self.total - self.sent) / rate / 60))} "
+                f"min left at this speed. " if rate > 0 else "")
+        result["detail"] = (
+            f"{left}It goes on by itself while this session is open. Call "
+            f"upload_file again with the same arguments to wait for it.")
+        return result
+
+
+async def _upload_request(key: tuple[str, str], method: str, content=None,
+                          **params) -> dict:
+    target, path = key
+    try:
+        # No limit on the answer: it comes when the file is written and
+        # compared. The backend notices a dead link by itself.
+        resp = await _http().request(
+            method, f"/instances/{target}/files/upload", content=content,
+            params={"path": path, **params},
+            timeout=httpx.Timeout(None, connect=10.0))
+    except httpx.HTTPError as exc:
+        raise _UploadStopped(f"upload failed: {str(exc) or type(exc).__name__}")
+    try:
+        answer = resp.json()
+    except ValueError:
+        answer = None
+    # An app from before Phase 138 knows only POST here. It answers a GET
+    # with the 404 page of its website, every other 404 is JSON.
+    if resp.status_code == 405 or (resp.status_code == 404 and answer is None):
+        raise _UploadStopped("the running Manifold app is older than this "
+                             "tool; restart or update it")
+    if answer is None:
+        answer = {"detail": resp.text.strip()[:300]}
+    if resp.status_code >= 400:
+        raise _UploadStopped(str(answer.get("detail")
+                                 or f"HTTP {resp.status_code}"))
+    return answer
+
+
+def _version(local_path: str) -> tuple[int, int] | None:
+    try:
+        now = os.stat(local_path)
+    except OSError:
+        return None
+    return now.st_size, now.st_mtime_ns
+
+
+def _sha256(local_path: str, first: int) -> tuple[str | None, str]:
+    """The SHA-256 of the first `first` bytes (None for none) and of the
+    whole file."""
+    digest, start = hashlib.sha256(), None
+    with open(local_path, "rb") as file:
+        while block := file.read(min(1024 * 1024, first) or 1024 * 1024):
+            digest.update(block)
+            if first:
+                first -= len(block)
+                if not first:
+                    start = digest.hexdigest()
+    return start, digest.hexdigest()
+
+
 @mcp.tool()
 async def upload_file(local_path: str, remote_path: str = "inbox/",
-                      instance_id: str | None = None, note: str = "") -> dict:
-    """Upload a file from THIS machine to an instance over the managed SSH
-    connection. remote_path ending in '/' keeps the filename; a relative
-    path is resolved against the instance's persistent filesystem.
+                      instance_id: str | None = None, stop: bool = False,
+                      note: str = "") -> dict:
+    """Upload a file of any size from THIS machine to an instance.
+    remote_path ending in '/' keeps the filename; a relative path is on the
+    instance's persistent filesystem. Without instance_id, the one connected
+    instance is used.
 
-    That path survives termination only while it is really mounted, so the
-    upload is REFUSED (409) when it is not - on GCP a data volume is
-    attached minutes before it is mounted, and writing into the unmounted
-    path would put the file on the boot disk, which is deleted with the
-    instance, while this tool reported it saved. Nothing is uploaded in that
-    case and nothing is lost; wait for the launch to go active and retry.
-    If instance_id is omitted and exactly one instance is connected, it is
-    used."""
+    complete=true: all of it is there and its SHA-256 was compared, so there
+    is no need to split a file or to check it by hand. Until then it is
+    `<path>.part` on the instance and nothing has the real name. A large
+    file answers complete=false after 40 seconds and goes on by itself:
+    do something else, and call again with the SAME arguments to wait for
+    it. What broke off goes on where it stopped, in a later session too.
+    stop=true gives an upload up and removes what had arrived.
+
+    REFUSED (409) while the persistent filesystem is not mounted: the file
+    would be lost with the instance. Nothing is uploaded then; wait for the
+    launch to go active and retry."""
     args = {"local_path": local_path, "remote_path": remote_path,
             "instance_id": instance_id}
-    if not os.path.isfile(local_path):
+    version = _version(local_path) if os.path.isfile(local_path) else None
+    if version is None:
         result = {"error": f"local file not found: {local_path}"}
         await _audit("upload_file", args, note, result["error"])
         return result
     target = await _pick_instance(instance_id, "upload_file", note, args)
     if isinstance(target, dict):
         return target
-    try:
-        with open(local_path, "rb") as fh:
-            resp = await _http().post(
-                f"/instances/{target}/files/upload",
-                files={"file": (os.path.basename(local_path), fh)},
-                data={"dest": remote_path},
-            )
-        # Same guard as _call: a 500 that escaped the route is a plain-text
-        # page, and .json() on it would raise instead of reporting the status.
+    path = remote_path
+    if path.endswith("/"):
+        path += os.path.basename(local_path)
+    upload = _Upload.running.get((target, path))
+    if upload is not None and (stop or upload.version != version
+                               or upload.local_path != local_path):
+        upload.task.cancel()
+        await asyncio.wait({upload.task})
+        if not stop:
+            upload = None
+    if stop:
         try:
-            payload = resp.json() if resp.content else {}
-        except ValueError:
-            payload = {"detail": (resp.text or "").strip()[:300]
-                       or f"HTTP {resp.status_code} (non-JSON response)"}
-    except httpx.HTTPError as exc:
-        result = {"error": f"upload failed: {exc}"}
-        await _audit("upload_file", args, note, result["error"])
+            left = (await _upload_request((target, path), "DELETE"))["removed"]
+            result = ({"stopped": True} if upload or left else
+                      {"error": f"no upload to {path} is running, and nothing "
+                                f"of one is left there"})
+        except _UploadStopped as exc:
+            result = {"error": f"{exc} What had arrived may still be there, "
+                               f"as {path}.part."}
+        await _audit("upload_file", args, note, result.get("error", "stopped"))
         return result
-    if resp.status_code >= 400:
-        result = {"error": payload.get("detail", f"HTTP {resp.status_code}")}
-        await _audit("upload_file", args, note, f"rejected: {result['error']}")
-        return result
+    upload = upload or _Upload(target, path, local_path, version)
+    await asyncio.wait({upload.task}, timeout=UPLOAD_WAIT_SECONDS)
+    if not upload.task.done():
+        await _audit("upload_file", args, note,
+                     f"in progress: {upload.sent}/{upload.total} bytes")
+        return upload.progress()
+    result = upload.task.result()
     await _audit("upload_file", args, note,
-                 f"ok: {payload.get('bytes', 0)} bytes -> {payload.get('path')}")
-    return payload
+                 f"rejected: {result['error']}" if "error" in result else
+                 f"ok: {result['bytes']} bytes -> {result['path']}")
+    return result
 
 
 # Resumable download tuning. Each ranged request stays small enough to

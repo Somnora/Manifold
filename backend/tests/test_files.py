@@ -152,7 +152,7 @@ async def test_mcp_upload_download_roundtrip(mcp_wired_client, mock_client,
     result = await mcp_server.upload_file(str(local), "inbox/",
                                           note="asset for 3d gen")
     assert result == {"path": "/lambda/nfs/manifold-data/inbox/sprite.png",
-                      "bytes": 11}
+                      "bytes": 11, "complete": True}
 
     # ...a job would produce an output; simulate it, then download it back.
     conn = app.state.orchestrator.connections[instance_id]
@@ -304,7 +304,9 @@ def test_mcp_server_still_structurally_thin():
     # importlib.metadata: the bridge reads its OWN package version for drift
     # detection precisely because it may not import app modules to ask them.
     # inspect, pydantic: how the tools' descriptions are written.
-    assert imported <= {"__future__", "asyncio", "inspect", "json", "os", "typing",
+    # hashlib, time: upload_file compares files and says how long it takes.
+    assert imported <= {"__future__", "asyncio", "hashlib", "inspect", "json",
+                        "os", "time", "typing",
                         "httpx", "importlib.metadata", "mcp.server.fastmcp", "pydantic"}
 
 # -- ranged download + resumable MCP download (Game Admin report 2026-07-17) ------

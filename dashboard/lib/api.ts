@@ -1633,51 +1633,21 @@ export const api = {
   archiveUrl: (instanceId: string, absolutePath: string) =>
     `${API_BASE}/instances/${instanceId}/files/archive?path=${encodeURIComponent(absolutePath)}`,
 
-  uploadFile: async (instanceId: string, file: File, dest = "inbox/") => {
-    const form = new FormData();
-    form.append("file", file);
-    form.append("dest", dest);
-    // Hand-rolled fetch (multipart cannot ride request()'s JSON headers),
-    // so it needs the same two guarantees request() gives everything else:
-    // a dead backend surfaces as a typed ApiError instead of a raw
-    // TypeError, and a stalled transfer cannot hang forever. The budget is
-    // generous - it covers the whole upload, not a round-trip.
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 120_000);
-    let resp: Response;
-    try {
-      resp = await fetch(`${API_BASE}/instances/${instanceId}/files/upload`, {
-        method: "POST",
-        body: form,
-        headers: authHeaders(), // multipart sets its own content-type
-        signal: ctrl.signal,
-      });
-    } catch {
-      if (ctrl.signal.aborted) {
-        throw new ApiError(
-          0,
-          "Upload made no progress for 120s; the instance or its " +
-            "connection is likely stalled.",
-        );
-      }
-      // Name the address it actually tried, not a hardcoded ":8000": with
-    // NEXT_PUBLIC_API_URL set, or served same-origin by the desktop app,
-    // this message pointed at a port nothing was using.
-    throw new ApiError(
-      0,
-      `Backend unreachable at ${API_BASE || window.location.origin}. ` +
-        "Is the Manifold app running?",
-    );
-    } finally {
-      clearTimeout(timer);
-    }
-    const body = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      if (resp.status === 401) notifyUnauthorized();
-      throw new ApiError(resp.status, body.detail ?? `HTTP ${resp.status}`);
-    }
-    return body as { path: string; bytes: number };
-  },
+  // Uploading itself is in lib/uploads.ts.
+  uploadPath: (instanceId: string, path: string, total: number) =>
+    `/instances/${instanceId}/files/upload?path=${encodeURIComponent(path)}&total=${total}`,
+
+  uploadArrived: (instanceId: string, path: string, total: number) =>
+    request<{ path: string; arrived_bytes: number }>(
+      api.uploadPath(instanceId, path, total),
+      { timeoutMs: 90_000 },
+    ),
+
+  uploadDiscard: (instanceId: string, path: string) =>
+    request<{ path: string; removed: boolean }>(
+      `/instances/${instanceId}/files/upload?path=${encodeURIComponent(path)}`,
+      { method: "DELETE" },
+    ),
 
   downloadUrl: (instanceId: string, absolutePath: string) =>
     `${API_BASE}/instances/${instanceId}/files/download?path=${encodeURIComponent(absolutePath)}`,

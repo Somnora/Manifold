@@ -212,6 +212,13 @@ jobs:
         working-directory: dashboard
         run: node e2e/swarm-session.mjs
 
+      # Mock mode keeps an instance's files in a dict, where nothing breaks
+      # off. This one uploads to a real SSH server on the runner and cuts the
+      # connection in the middle.
+      - name: Upload a large file over a connection that breaks
+        working-directory: dashboard
+        run: node e2e/upload.mjs
+
       # The job pipeline needs a backend with tasks in it, so it runs
       # against mock mode on the port the export expects (3000). Seeded
       # demo history gives the graph something to lay out.

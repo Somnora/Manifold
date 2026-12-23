@@ -318,7 +318,7 @@ Some clients can also hide single tools themselves: `enabled_tools` and
 | `run_job(template, parameters)` | Enqueue a job; validated immediately |
 | `get_job_status(id)` / `get_job_logs(id, tail=100)` | Progress and live logs |
 | `list_filesystems()` / `list_persistent_files(prefix)` | Persistent storage; browses over SSH (no S3 keys) when a box is up, else via the S3 Files API |
-| `upload_file(local_path, remote_path)` | Push a file from this machine to the instance (SFTP) |
+| `upload_file(local_path, remote_path, stop=False)` | Push a file of any size from this machine to the instance. A large one answers `complete: false` after 40 seconds and goes on by itself; the same call again waits for it. After a break it goes on where it stopped. The file has its name there only when all of it arrived and its SHA-256 was compared |
 | `download_file(remote_path, local_path)` | Pull results back to this machine (SFTP) |
 | `run_command(instance_id, command, timeout=45, max_output_chars=20000)` | ONE shell command, capped at 50s, audited with its exit code. From a longer stdout or stderr the middle is left out, and a line there says how much |
 | `run_detached(instance_id, command, purpose)` / `detached_status(id, handle?)` | Long work that outlives the call (and backend restarts); without a handle, the list of what was started on the box, a launch's `bootstrap` included. A running detached pid counts as activity, so the box protects itself from the idle sweep |

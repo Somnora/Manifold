@@ -128,7 +128,10 @@ hand-roll `nohup ... &`; that dance is exactly what this replaces. A
 still runs before you start the same work again.
 
 `upload_file` puts local files on the instance (relative paths land on the
-persistent filesystem) and `download_file` brings results back.
+persistent filesystem) and `download_file` brings results back. Both take a
+file of any size: never split one, and never check an upload by hand. A large
+upload answers `complete: false` and goes on by itself; call again with the
+same arguments to wait for it.
 `list_persistent_files` lists what is there whenever an instance mounting
 the filesystem is connected, no S3 keys needed.
 

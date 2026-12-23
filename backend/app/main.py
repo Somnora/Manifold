@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import hashlib
 import json
 import logging
 import math
 import os
 import secrets
 import shlex
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
@@ -85,6 +86,7 @@ from .auth import (
     valid_principal_name,
 )
 from . import localmodels
+from . import uploads
 from . import volumes
 from .dispatcher import Dispatcher, ParameterError, coerce_parameters
 from .gateway_api import KEEPALIVE_COMMENT, SSE_HEADERS, register_gateway_routes
@@ -361,6 +363,7 @@ class RequestModel(BaseModel):
 # "nothing new") are named in that test.
 FiniteFloat = Annotated[float, Query(allow_inf_nan=False)]
 DbInt = Annotated[int, Query(ge=SQLITE_MIN_INTEGER, le=SQLITE_MAX_INTEGER)]
+ByteCount = Annotated[int, Query(ge=0, le=SQLITE_MAX_INTEGER)]
 OptionalDbInt = Annotated[int | None, Query(ge=SQLITE_MIN_INTEGER, le=SQLITE_MAX_INTEGER)]
 DbIntInPath = Annotated[int, PathParam(ge=SQLITE_MIN_INTEGER, le=SQLITE_MAX_INTEGER)]
 
@@ -4185,46 +4188,105 @@ def create_app(
             )
         return conn
 
-    @app.post("/instances/{instance_id}/files/upload")
-    async def upload_file(instance_id: str, file: UploadFile,
-                          dest: str = Form("inbox/")):
-        """Upload a local file to the instance over SFTP. `dest` ending in
-        '/' is a directory (keeps the original filename); relative paths
-        land on the persistent filesystem, and are REFUSED when that path is
-        not a mounted filesystem right now."""
+    async def _upload_target(
+            instance_id: str, path: str,
+            refusal: str = ("Nothing was uploaded and nothing was lost: the "
+                            "file is still on your machine.")):
+        """(connection, absolute path) of a file that may be written there."""
         conn = _connected(instance_id)
-        target = dest + (file.filename or "upload.bin") if dest.endswith("/") \
-            else dest
-        remote = _resolve_remote_path(instance_id, target)
+        remote = _resolve_remote_path(instance_id, path)
         # The third write site under /lambda/nfs/<name>, guarded like the
-        # other two. sftp_write makedirs the parent, so without this the
-        # upload CREATES the mount point on the boot disk: the bytes die with
-        # the instance while the audit row below records a durable location,
-        # and the volume can never be mounted on that box again.
-        await orchestrator.assert_mounted_path(
-            instance_id, remote,
-            refusal=("Nothing was uploaded and nothing was lost: the file "
-                     "is still on your machine."))
+        # other two. An upload creates the folders on its way, so without
+        # this it CREATES the mount point on the boot disk: the bytes die
+        # with the instance while the audit row below records a durable
+        # location, and the volume can never be mounted on that box again.
+        await orchestrator.assert_mounted_path(instance_id, remote,
+                                               refusal=refusal)
+        return conn, remote
 
-        async def chunks():
-            while True:
-                chunk = await file.read(1024 * 1024)
-                if not chunk:
-                    break
-                yield chunk
-
+    @contextmanager
+    def _upload_errors():
         try:
-            written = await conn.sftp_write(remote, chunks())
+            yield
+        except uploads.UploadRefused as exc:
+            raise HTTPException(exc.status, exc.message)
         except ConnectionError as exc:
             raise HTTPException(409, str(exc))
         except Exception as exc:
-            raise HTTPException(502, f"upload failed: {exc}")
+            raise HTTPException(
+                502, f"upload failed: {str(exc) or type(exc).__name__}")
+
+    def _uploaded(instance_id: str, name: str, result: dict) -> None:
         dispatcher.touch_activity(instance_id)
         db.record_audit(
             current_principal(), "file_upload",
-            f"{file.filename} -> {instance_id}:{remote} ({written} bytes)",
+            f"{name} -> {instance_id}:{result['path']} ({result['bytes']} bytes)",
         )
-        return {"path": remote, "bytes": written}
+
+    @app.post("/instances/{instance_id}/files/upload")
+    async def upload_file(instance_id: str, file: UploadFile,
+                          dest: str = Form("inbox/")):
+        """Upload a local file to the instance in one form. `dest` ending in
+        '/' is a directory (keeps the original filename); relative paths
+        land on the persistent filesystem, and are REFUSED when that path is
+        not a mounted filesystem right now.
+
+        The form is collected on this machine before any of it is sent on,
+        so a large file is better sent with PUT."""
+        name = file.filename or "upload.bin"
+        conn, remote = await _upload_target(
+            instance_id, dest + name if dest.endswith("/") else dest)
+
+        async def chunks():
+            while chunk := await file.read(1024 * 1024):
+                yield chunk
+
+        with _upload_errors():
+            result = await uploads.receive(conn, remote, chunks())
+        _uploaded(instance_id, name, result)
+        return {"path": result["path"], "bytes": result["bytes"]}
+
+    @app.get("/instances/{instance_id}/files/upload")
+    async def upload_arrived(instance_id: str, path: str, total: ByteCount,
+                             checksums: bool = False):
+        """How much of a file of `total` bytes has arrived, which is where
+        an upload goes on. Refuses what the upload itself would refuse,
+        before anything is sent. `checksums` adds the SHA-256 of what is
+        there, for a sender that wants to know whether it is its own file."""
+        conn, remote = await _upload_target(instance_id, path)
+        with _upload_errors():
+            return await uploads.arrived(conn, remote, total,
+                                         checksums=checksums)
+
+    @app.put("/instances/{instance_id}/files/upload")
+    async def upload_bytes(instance_id: str, request: Request, path: str,
+                           total: ByteCount, offset: ByteCount = 0,
+                           sha256: Annotated[str | None, Query(
+                               pattern="^[0-9a-f]{64}$")] = None):
+        """The bytes of a file as the request's body, from `offset` on. They
+        are written to the instance as they come in. The file is
+        `<path>.part` there until the last of its `total` bytes is written.
+        Whatever breaks off goes on from what GET answers. `sha256`, of the
+        whole file, is compared on the instance before the file gets its
+        name."""
+        conn, remote = await _upload_target(instance_id, path)
+        with _upload_errors():
+            result = await uploads.receive(
+                conn, remote, request.stream(), offset=offset, total=total,
+                sha256=sha256,
+                on_write=lambda: dispatcher.touch_activity(instance_id))
+        if result["complete"]:
+            _uploaded(instance_id, remote.rsplit("/", 1)[-1], result)
+        return result
+
+    @app.delete("/instances/{instance_id}/files/upload")
+    async def upload_discard(instance_id: str, path: str):
+        """Remove what has arrived of an upload that nobody goes on with
+        (`<path>.part`). A file that is complete is not touched."""
+        conn, remote = await _upload_target(instance_id, path)
+        with _upload_errors():
+            return {"path": remote,
+                    "removed": await uploads.discard(conn, remote)}
 
     @app.get("/instances/{instance_id}/files/download")
     async def download_file(instance_id: str, path: str,
@@ -4393,7 +4455,6 @@ def create_app(
         the empty boot-disk directory and hand back a valid, well-formed,
         empty archive of the data they were trying to save - and they would
         have no way to tell until they needed it."""
-        import hashlib
         import posixpath
         from fastapi.responses import StreamingResponse
         conn = _connected(instance_id)
@@ -6245,8 +6306,8 @@ def create_app(
     async def export_agent_capsules_dataset_route(req: ExportDatasetRequest):
         """Convert sealed Agent Run Capsules into a secret-redacted training
         dataset (sharegpt_tools | openai_messages | dpo_pairs) written to
-        DATA_ROOT/datasets/ or uploaded to a mounted persistent filesystem
-        (with `mountpoint -q` enforced), plus a reviewable distillation recipe."""
+        DATA_ROOT/datasets/ or to an instance's persistent filesystem, plus a
+        reviewable distillation recipe."""
         from .harness import distill_export
 
         role = current_role()
@@ -6288,28 +6349,25 @@ def create_app(
                 raise HTTPException(
                     422, "instance_id is required when destination is 'remote'"
                 )
-            conn = _connected(req.instance_id)
             launch = db.find_launch_by_instance(req.instance_id)
-            fs_name = (launch or {}).get("filesystem")
-            if not fs_name:
+            if not (launch or {}).get("filesystem"):
                 raise HTTPException(
                     409,
                     f"instance {req.instance_id} has no persistent filesystem attached",
                 )
-            persistent_root = f"/lambda/nfs/{fs_name}"
-            try:
-                dest_path, size_bytes = await distill_export.upload_remote_dataset(
-                    conn,
-                    persistent_root=persistent_root,
-                    dataset_name=dataset_name,
-                    rows=rows,
-                )
-            except distill_export.DistillExportError as exc:
-                raise HTTPException(exc.status, exc.message)
-            except ConnectionError as exc:
-                raise HTTPException(409, str(exc))
-            except Exception as exc:
-                raise HTTPException(502, f"remote dataset upload failed: {exc}")
+            conn, remote = await _upload_target(
+                req.instance_id, f"datasets/{dataset_name}",
+                refusal="Nothing was exported.")
+            payload = distill_export.dataset_bytes(rows)
+
+            async def chunks():
+                yield payload
+
+            with _upload_errors():
+                done = await uploads.receive(
+                    conn, remote, chunks(),
+                    sha256=hashlib.sha256(payload).hexdigest())
+            dest_path, size_bytes = done["path"], done["bytes"]
 
         recipe = distill_export.build_distillation_recipe(
             dataset_name=dataset_name,

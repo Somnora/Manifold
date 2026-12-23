@@ -11,9 +11,9 @@ Security & safety invariants:
   assignments, PEM blocks, and literal loaded env secrets), returning the
   exact redaction count.
 - Local exports are confined strictly to `DATA_ROOT/datasets/<name>.jsonl`.
-- Remote GPU exports execute `mountpoint -q <persistent_root>` BEFORE writing
-  to `{persistent}/datasets/<name>.jsonl` so a dataset is NEVER silently
-  written to ephemeral root disk if storage unmounted.
+- An export to an instance goes to `{persistent}/datasets/<name>.jsonl` the
+  way every upload goes there (uploads.py): the route refuses while the
+  volume is not mounted, and the file gets its name when it is complete.
 - Returns an advisory, human-reviewable distillation recipe (`auto_enqueued:
   False`) matching `distill.py`'s never-auto-train safety rule.
 """
@@ -22,9 +22,7 @@ from __future__ import annotations
 
 import json
 import os
-import posixpath
 import re
-import shlex
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -442,6 +440,13 @@ def build_distillation_recipe(
     }
 
 
+def dataset_bytes(rows: list[dict[str, Any]]) -> bytes:
+    """The dataset as JSON lines."""
+    return "".join(
+        json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n" for row in rows
+    ).encode("utf-8")
+
+
 def write_local_dataset(
     data_root: Path, dataset_name: str, rows: list[dict[str, Any]]
 ) -> tuple[Path, int]:
@@ -452,49 +457,8 @@ def write_local_dataset(
     target = (datasets_dir / valid).resolve()
     if target.parent != datasets_dir:
         raise DistillExportError(422, "dataset path escapes DATA_ROOT/datasets")
-    payload = "".join(
-        json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n" for row in rows
-    ).encode("utf-8")
+    payload = dataset_bytes(rows)
     tmp = datasets_dir / f".{valid}.tmp"
     tmp.write_bytes(payload)
     tmp.replace(target)
     return target, len(payload)
-
-
-async def upload_remote_dataset(
-    conn: Any,
-    *,
-    persistent_root: str,
-    dataset_name: str,
-    rows: list[dict[str, Any]],
-) -> tuple[str, int]:
-    """Verify `mountpoint -q <persistent_root>` on the connected GPU instance,
-    then stream the redacted JSONL to `{persistent_root}/datasets/<name>.jsonl`."""
-    valid = validate_export_filename(dataset_name)
-    root = persistent_root.rstrip("/")
-    if not root or not root.startswith("/"):
-        raise DistillExportError(422, f"invalid persistent_root: {persistent_root!r}")
-
-    # Hard storage rule: verify the persistent filesystem is genuinely mounted
-    # before writing a single byte so we never spill onto ephemeral root disk.
-    check = await conn.run(f"mountpoint -q {shlex.quote(root)}", timeout=15.0)
-    if int(getattr(check, "exit_status", 1) or 0) != 0:
-        raise DistillExportError(
-            409,
-            f"persistent filesystem {root} is not mounted on the instance "
-            f"(mountpoint -q exited {getattr(check, 'exit_status', '?')}); "
-            f"refusing to write dataset onto ephemeral root disk",
-        )
-
-    remote_path = posixpath.join(root, "datasets", valid)
-    payload = "".join(
-        json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n" for row in rows
-    ).encode("utf-8")
-
-    async def _chunks():
-        step = 65536
-        for i in range(0, len(payload), step):
-            yield payload[i : i + step]
-
-    written = await conn.sftp_write(remote_path, _chunks())
-    return remote_path, written

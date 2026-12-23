@@ -1,0 +1,209 @@
+"""Putting a file on an instance (Phase 138).
+
+A file arrives as `<name>.part` beside its place and gets its name when all of
+it is there. So nothing on the instance ever reads half a file, and an upload
+that broke off goes on where it stopped.
+
+The bytes go on to the instance as they come in; nothing is collected on this
+machine first. Which paths are allowed, and that the volume is really mounted,
+is checked by the route before it calls in here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import posixpath
+import shlex
+import stat
+from typing import AsyncIterator, Callable
+
+import asyncssh
+
+PART = ".part"
+
+# What one write over SFTP carries. It is acknowledged before the next one
+# starts. So a connection that breaks can leave holes in the last write and
+# nowhere before it, and this is how much is sent again.
+WRITE_BYTES = 8 * 1024 * 1024
+
+# A sender that tried again after a break waits this long for its first
+# request to end: that one still finishes the write it was in.
+OTHER_WRITER_SECONDS = 20.0
+
+
+class UploadRefused(Exception):
+    """An upload that must not go on, carrying the HTTP status a route maps
+    it to (the same shape as detached.DetachedStartRejected)."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+async def arrived(conn, path: str, total: int, *, checksums: bool = False) -> dict:
+    """What is on the instance already of a file of `total` bytes.
+
+    `arrived_bytes` is how much of it is there for certain, which is where an
+    upload goes on. With `checksums`, `arrived_sha256` is of those bytes, and
+    `file_sha256` is of a file that has the name and the size already. The
+    sender compares both with its own file: what has arrived may be the start
+    of an older version.
+    """
+    async with conn.sftp() as sftp:
+        finished = await _look(sftp, path)
+        _refuse_folder(path, finished)
+        part = await _look(sftp, path + PART)
+    size = part.size if part is not None and part.size <= total else 0
+    result = {"path": path, "arrived_bytes": max(0, size - WRITE_BYTES)}
+    if checksums:
+        if result["arrived_bytes"]:
+            result["arrived_sha256"] = await _sha256(
+                conn, path + PART, result["arrived_bytes"])
+        if finished is not None and finished.size == total:
+            result["file_sha256"] = await _sha256(conn, path, total)
+    return result
+
+
+async def receive(conn, path: str, chunks: AsyncIterator[bytes], *,
+                  offset: int = 0, total: int | None = None,
+                  sha256: str | None = None,
+                  on_write: Callable[[], None] = lambda: None) -> dict:
+    """Write `chunks` into the file from `offset` on. The last of `total`
+    bytes finishes it; without a `total`, the end of `chunks` does.
+
+    `sha256` is of the whole file. It is compared on the instance before the
+    file gets its name.
+    """
+    async with _only_writer(conn, path), conn.sftp() as sftp:
+        at = await _write(sftp, path, chunks, offset, total, on_write)
+        if total is not None and at < total:
+            return {"path": path, "arrived_bytes": at, "complete": False}
+        await _finish(conn, sftp, path, at, sha256)
+        return {"path": path, "bytes": at, "complete": True}
+
+
+async def discard(conn, path: str) -> bool:
+    """Remove what has arrived of an upload that nobody goes on with. False
+    when nothing of one is there."""
+    async with _only_writer(conn, path), conn.sftp() as sftp:
+        if await _look(sftp, path + PART) is None:
+            return False
+        await sftp.remove(path + PART)
+        return True
+
+
+@contextlib.asynccontextmanager
+async def _only_writer(conn, path: str):
+    part = path + PART
+    give_up = asyncio.get_running_loop().time() + OTHER_WRITER_SECONDS
+    while part in conn.uploading:
+        if asyncio.get_running_loop().time() > give_up:
+            raise UploadRefused(
+                409, f"Another upload is writing {part} right now. Two at "
+                     f"once would mix their contents.")
+        await asyncio.sleep(0.1)
+    conn.uploading.add(part)
+    try:
+        yield
+    finally:
+        conn.uploading.discard(part)
+
+
+async def _write(sftp, path: str, chunks: AsyncIterator[bytes], offset: int,
+                 total: int | None, on_write: Callable[[], None]) -> int:
+    """Returns where the file ends now."""
+    part = path + PART
+    if offset == 0:
+        _refuse_folder(path, await _look(sftp, path))
+        folder = posixpath.dirname(path)
+        if await _look(sftp, folder) is None:      # two trips a level
+            await sftp.makedirs(folder, exist_ok=True)
+        file = await sftp.open(part, "wb")
+    else:
+        there = await _look(sftp, part)
+        if there is None or there.size < offset:
+            raise UploadRefused(
+                409, f"{part} holds {there.size if there else 0} bytes, so an "
+                     f"upload cannot go on at {offset}.")
+        file = await sftp.open(part, "r+b")
+    at = offset
+    try:
+        async for block in _blocks(chunks):
+            if total is not None and at + len(block) > total:
+                raise UploadRefused(
+                    400, f"More bytes came in than the {total} that were "
+                         f"announced for {path}.")
+            await file.write(block, at)
+            at += len(block)
+            on_write()
+    finally:
+        await file.close()
+    return at
+
+
+async def _finish(conn, sftp, path: str, total: int, sha256: str | None) -> None:
+    part = path + PART
+    there = await _look(sftp, part)
+    wrong = ""
+    if there is None or there.size != total:
+        wrong = f"it has {there.size if there else 0} bytes instead of {total}"
+    elif sha256 is not None and await _sha256(conn, part, total) != sha256:
+        wrong = "its SHA-256 is another one"
+    if wrong:
+        if there is not None:
+            await sftp.remove(part)
+        raise UploadRefused(
+            409, f"What arrived for {path} is not the file that was sent: "
+                 f"{wrong}. It was removed; send the file again.")
+    replaced = await _look(sftp, path)
+    if replaced is not None and replaced.permissions is not None:
+        # A script that was made executable stays executable.
+        await sftp.chmod(part, stat.S_IMODE(replaced.permissions))
+    await sftp.posix_rename(part, path)
+
+
+async def _blocks(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    """The same bytes, WRITE_BYTES at a time."""
+    held = bytearray()
+    async for chunk in chunks:
+        held += chunk
+        while len(held) >= WRITE_BYTES:
+            yield bytes(held[:WRITE_BYTES])
+            del held[:WRITE_BYTES]
+    if held:
+        yield bytes(held)
+
+
+async def _look(sftp, path: str):
+    """The file's attributes, or None when there is none."""
+    try:
+        return await sftp.stat(path)
+    except (FileNotFoundError, asyncssh.SFTPNoSuchFile):
+        return None
+
+
+def _refuse_folder(path: str, there) -> None:
+    if there is not None and stat.S_ISDIR(there.permissions or 0):
+        raise UploadRefused(
+            400, f"{path} is a folder on the instance. To put the file into "
+                 f"it, end the path with a slash.")
+
+
+def checksum_line(path: str, size: int) -> str:
+    """Shell that prints the SHA-256 of the first `size` bytes of a file."""
+    return f"head -c {size} -- {shlex.quote(path)} | sha256sum"
+
+
+async def _sha256(conn, path: str, size: int) -> str:
+    # Generous (10 MB/s): a slow disk must not turn a good upload into a
+    # failed one, and a dead link is noticed without this limit.
+    _code, out, err = await conn.run(checksum_line(path, size),
+                                     timeout=60 + size / 10_000_000)
+    digest = out.split()[0] if out.split() else ""
+    if len(digest) != 64:
+        raise UploadRefused(
+            502, f"The instance could not work out the SHA-256 of {path}: "
+                 f"{(err or out).strip()[:200] or 'it printed nothing'}")
+    return digest
