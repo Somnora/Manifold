@@ -136,6 +136,10 @@ export function InstanceCard({
     setError("");
     try {
       const { rescue } = await api.rescue(instance.id);
+      if (rescue.files_found === null) {
+        setError(`Could not look for unsaved files: ${rescue.check_error}`);
+        return;
+      }
       if (rescue.unsaved.length === 0) {
         setNotice(
           rescue.synced_to
@@ -655,7 +659,13 @@ export function InstanceCard({
 
           {blockedRescue && (
             <p className="mt-2 text-xs text-amber-800">
-              {blockedRescue.sync_error ? (
+              {blockedRescue.files_found === null ? (
+                <>
+                  Could not look at the instance just now, so these files from
+                  the last look still count:{" "}
+                  <span className="font-mono">{blockedRescue.check_error}</span>
+                </>
+              ) : blockedRescue.sync_error ? (
                 <>
                   Could not copy to your Lambda filesystem:{" "}
                   <span className="font-mono">{blockedRescue.sync_error}</span>

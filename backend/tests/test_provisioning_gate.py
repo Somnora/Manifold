@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app import bootstrap as boot
-from app.cloud_init import BOOT_TIMES_PROBE, describe_boot
+from app.cloud_init import BOOT_TIMES_PROBE, SIDECAR_PROBE, describe_boot
 from app.config import LaunchPolicy
 from app.connections import ConnectionState, MockSSHConnection
 from app.db import utcnow
@@ -41,6 +41,7 @@ from app.orchestrator import (
     INIT_MARKER_PROBE,
     Orchestrator,
 )
+from app.sidecar_client import MockSidecarClient
 from app.task_queue import SQLiteTaskQueue
 from tests.conftest import make_settings, wait_for_launch_status
 from tests.test_idle_matrix import Harness
@@ -57,7 +58,8 @@ class Box:
     box finishes provisioning while we are watching."""
 
     def __init__(self, *, init_done=False, cloud_init_done=False,
-                 docker_ok=True, boot_times=""):
+                 docker_ok=True, boot_times="", about_sidecar=""):
+        self.about_sidecar = about_sidecar      # the answer to SIDECAR_PROBE
         self.boot_times = boot_times            # the answer to BOOT_TIMES_PROBE
         self.init_done = init_done              # /var/lib/manifold/init-done
         self.cloud_init_done = cloud_init_done  # cloud-init's own marker
@@ -90,6 +92,10 @@ class ScriptedSSH(MockSSHConnection):
             if self.box.boot_times is None:
                 raise ConnectionError("the link broke")
             code, said = 0, self.box.boot_times
+        if command == SIDECAR_PROBE:
+            if self.box.about_sidecar is None:
+                raise ConnectionError("the link broke")
+            code, said = 1, self.box.about_sidecar
         if code is None:
             return await super().run(command)
         self.commands.append(command)
@@ -707,3 +713,32 @@ def test_boot_times_that_make_no_sense_are_not_told():
     stopped = told(BOOTED.replace("1212 claude\n1236 end\n", ""))
     assert stopped.endswith(
         "Manifold's setup began after 3.1 min and did not get past: sidecar")
+
+
+# -- why the sidecar does not answer (Phase 149) ------------------------------
+
+
+async def test_the_audit_log_says_why_the_sidecar_is_silent(tmp_path, db):
+    gate = await Gate(tmp_path, db, Box(init_done=True, about_sidecar=(
+        "service activating\nrestarts 41\nPython 3.8.10\n\n"
+        "ModuleNotFoundError: No module named 'fastapi'\n"))).connect()
+    await gate.sweep()
+    await gate.sweep()
+    [detail] = [r["detail"] for r in gate.audits("sidecar_silent")]
+    assert detail == (
+        "i-gce: the machine is ready and its sidecar does not answer, so Manifold has "
+        "no file browser there. The machine says: service activating; restarts 41; "
+        "Python 3.8.10; ModuleNotFoundError: No module named 'fastapi'")
+
+
+async def test_a_sidecar_that_answers_is_no_news(tmp_path, db, monkeypatch):
+    gate = await Gate(tmp_path, db, Box(init_done=True, about_sidecar="x")).connect()
+    monkeypatch.setattr(gate.orch, "_sidecar_factory", lambda _conn: MockSidecarClient())
+    await gate.sweep()
+    assert gate.launch()["status"] == "active" and gate.audits("sidecar_silent") == []
+
+
+async def test_a_launch_does_not_need_the_sidecars_story(tmp_path, db):
+    gate = await Gate(tmp_path, db, Box(init_done=True, about_sidecar=None)).connect()
+    await gate.sweep()
+    assert gate.launch()["status"] == "active" and gate.audits("sidecar_silent") == []

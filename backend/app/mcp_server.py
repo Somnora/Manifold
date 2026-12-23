@@ -900,7 +900,8 @@ async def terminate_instance(
     SCOPE, stated plainly: the hook checks /workspace/ephemeral - NOT the
     home directory. State kept in $HOME (logs, venvs, checkouts) dies with
     the box and never appears in the file list, so "files_found: 0" means
-    nothing IN SCOPE was found, not that nothing was lost. Keep anything
+    nothing IN SCOPE was found, not that nothing was lost. files_found null:
+    nobody could look (check_error says why), and it was terminated. Keep anything
     worth keeping in ephemeral scratch or on the persistent filesystem.
 
     ONLY TERMINATE BOXES YOU LAUNCHED. Check `created_by` and `purpose` in

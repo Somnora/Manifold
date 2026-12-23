@@ -1064,7 +1064,8 @@ export type Notification = {
 export type RescueReport = {
   instance_id: string;
   attempted: boolean;
-  files_found: number;
+  files_found: number | null; // null: nobody could look, see check_error
+  check_error: string;
   synced_to: string | null;
   sync_error: string;
   downloaded: { path: string; size_bytes: number; bytes_written: number }[];

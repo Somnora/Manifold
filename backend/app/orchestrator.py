@@ -51,13 +51,15 @@ from . import cluster_mesh
 from .cloud_listing import ANSWER_SECONDS, CloudListing
 from . import mesh_stage
 from . import templates as templates_mod
-from .cloud_init import (BOOT_TIMES_PROBE, DEFAULT_LOGIN_USER, build_user_data,
+from .cloud_init import (BOOT_TIMES_PROBE, DEFAULT_LOGIN_USER, SIDECAR_PROBE, build_user_data,
                          describe_boot)
 from .config import CLUSTER_MESH_MODES, Settings
 from .data_safety import (
     GIB,
     backup_destination,
+    files_found,
     local_path,
+    look_for_files_command,
     plan_local_transfer,
     remote_path,
     split_declared_cache,
@@ -166,6 +168,9 @@ CLOUD_INIT_DONE_PROBE = "test -f /var/lib/cloud/instance/boot-finished"
 #    so a box the ACL already repaired answers yes and is not redialled. A
 #    box with no socket at all answers yes too: there is nothing a redial
 #    could fix there (same fail-open rule as the dispatcher's GPU probe).
+# For the walk over an instance's scratch disk that answers "what is unsaved".
+LOOK_FOR_FILES_SECONDS = 120.0
+
 DOCKER_ACCESS_PROBE = (
     "test ! -e /var/run/docker.sock || test -w /var/run/docker.sock"
 )
@@ -1118,6 +1123,8 @@ class Orchestrator:
         # same thing. One ping per instance until the unsaved set CHANGES —
         # a changed set is genuinely new information ("you saved 3 of 5").
         self._blocked_notified: dict[str, frozenset[str]] = {}
+        # The files the last look at an instance could not save (Phase 149).
+        self._not_saved: dict[str, list[dict]] = {}
         # TOFU host-key pins live next to the database (both are local state).
         self.host_keys = HostKeyStore(
             str(Path(settings.db_path).with_name("host_keys.json"))
@@ -3998,9 +4005,11 @@ class Orchestrator:
            is unrecoverable, a billing hour is not); "terminate" proceeds and
            records exactly what was lost.
 
-        If the sidecar is unreachable (still booting, connection down) we
-        proceed — the hook is best-effort evidence, not a way to wedge
-        termination. force=true skips all of it: the explicit "burn it".
+        If nobody can look (still booting, connection down) we proceed — the
+        hook is best-effort evidence, not a way to wedge termination — and
+        say so: files_found is None, an audit row, and the bell for an
+        instance that was in use (Phase 149). Files an earlier look could not
+        save still count. force=true skips all of it: the explicit "burn it".
         """
         # Ownership first: refuse before the rescue runs. Rescue talks to the
         # instance over SSH and can take seconds; a call that was never going
@@ -4053,6 +4062,8 @@ class Orchestrator:
         finally:
             self._ending.discard(instance_id)
         launch = self.db.find_launch_by_instance(instance_id)
+        if report is not None and report["files_found"] is None:
+            self._say_nobody_looked(instance_id, launch, report)
         if launch:
             self.db.update_launch(
                 launch["id"], status="terminated", terminated_at=utcnow()
@@ -4077,6 +4088,7 @@ class Orchestrator:
         # The box is gone: forget its blocked-notification state so a future
         # instance id collision (or a re-adopted box) can ping again.
         self._blocked_notified.pop(instance_id, None)
+        self._not_saved.pop(instance_id, None)
         return {"instance_id": instance_id, "terminated": True,
                 "rescue": report}
 
@@ -4147,6 +4159,51 @@ class Orchestrator:
             ref=instance_id,
         )
 
+    def _say_nobody_looked(self, instance_id: str, launch: dict | None,
+                           report: dict) -> None:
+        """An instance is gone and it is not known what was on it. That does
+        not stop a termination (see terminate), but it is never kept quiet.
+        The bell only rings for one that was in use, not for one that never
+        got to the end of its boot."""
+        self.db.record_audit("backend", "terminate_unchecked",
+                             f"{instance_id}: {summarize(report)}")
+        if self.notifier is None or (launch and launch["status"] != "active"):
+            return
+        self.notifier.notify(
+            "data_transferred",
+            f"Instance {instance_id[:12]} was not checked for unsaved files",
+            f"It was terminated, and Manifold could not look first: "
+            f"{report['check_error']}. Anything on its scratch disk is gone.",
+            ref=instance_id)
+
+    async def _look_for_files(self, instance_id: str
+                              ) -> tuple[list[dict] | None, str]:
+        """The files that would be lost with the instance, and what went wrong
+        while looking. None instead of a list when nobody could look.
+
+        The sidecar is asked first. On some machines it never answers (every
+        gpu_1x_rtx6000 in December 2026), so then Manifold looks itself, over
+        the SSH connection (Phase 149)."""
+        conn, sidecar = self.connections.get(instance_id), self.sidecar_for(instance_id)
+        if conn is None or sidecar is None:
+            return None, "there is no connection to the instance"
+        try:
+            return (await sidecar.unpersisted_files()).get("files", []), ""
+        except Exception as exc:   # noqa: BLE001 - the other way is next
+            logger.info("the sidecar on %s did not say what is unsaved, asking "
+                        "over SSH: %s", instance_id, exc)
+        try:
+            code, out, err = await conn.run(look_for_files_command(),
+                                            timeout=LOOK_FOR_FILES_SECONDS)
+        except Exception as exc:   # noqa: BLE001 - rescue() never raises
+            return None, str(exc) or type(exc).__name__
+        try:
+            files, unread = files_found(out)
+        except ValueError:
+            return None, (err.strip()[-200:] or
+                          f"the instance gave no usable answer (exit {code})")
+        return files, (f"{unread} folder(s) could not be read" if unread else "")
+
     async def rescue(self, instance_id: str,
                      files: list[dict] | None = None) -> dict:
         """Save an instance's ephemeral files per the data-safety policy.
@@ -4162,7 +4219,9 @@ class Orchestrator:
         prefs = self._data_safety()
         report: dict = {
             "instance_id": instance_id, "attempted": False,
-            "files_found": 0, "synced_to": None, "sync_error": "",
+            # None: nobody could look, and check_error says why.
+            "files_found": None, "check_error": "",
+            "synced_to": None, "sync_error": "",
             "downloaded": [], "downloaded_bytes": 0, "skipped": [],
             "unsaved": [], "local_dir": None,
             # Flagged files left on the box on purpose: they sit in a cache
@@ -4170,16 +4229,17 @@ class Orchestrator:
             "cache_not_saved": [],
         }
 
-        sidecar = self.sidecar_for(instance_id)
-        if sidecar is None:
-            return report                      # no connection: nothing to ask
         if files is None:
-            try:
-                files = (await sidecar.unpersisted_files()).get("files", [])
-            except SidecarError as exc:
-                logger.warning("sidecar check skipped for %s: %s",
-                               instance_id, exc)
-                return report                  # unreachable: proceed, as before
+            files, report["check_error"] = await self._look_for_files(instance_id)
+        if files is None:
+            logger.warning("could not look for unsaved files on %s: %s",
+                           instance_id, report["check_error"])
+            # What an earlier look could not save is still there. Without
+            # this, a link that went down turned "refused, 3 files would be
+            # lost" into "nothing to save", and the next try deleted them.
+            report["unsaved"] = list(self._not_saved.get(instance_id, ()))
+            return report
+        self._not_saved.pop(instance_id, None)
         report["files_found"] = len(files)
         # A model cache that a serve template put on scratch (the box has
         # no filesystem) is the one flagged thing that is NOT at risk: it
@@ -4255,6 +4315,8 @@ class Orchestrator:
         else:
             saved = {d["path"] for d in report["downloaded"]}
             report["unsaved"] = [f for f in files if f["path"] not in saved]
+        if report["unsaved"]:
+            self._not_saved[instance_id] = report["unsaved"]
 
         detail = summarize(report)
         self.db.record_audit("backend", "data_rescue", f"{instance_id}: {detail}")
@@ -4375,6 +4437,7 @@ class Orchestrator:
             raise LaunchRejected(
                 502, f"sync failed (rsync exit {exit_status}): {stderr[:300]}"
             )
+        self._not_saved.pop(instance_id, None)      # the whole scratch disk is there
         self.db.record_audit("backend", "sync_ephemeral", f"{instance_id} -> {dest}")
         return {"instance_id": instance_id, "synced_to": dest,
                 "rsync_stats": stdout.strip()[:500]}
@@ -5597,6 +5660,27 @@ class Orchestrator:
                 f"absent - the box is up, its setup is not proven")
         self.db.update_launch(launch_id, **fields)
         await self._record_boot_times(launch, instance_id, connected_at, conn)
+        await self._record_silent_sidecar(instance_id, conn)
+
+    async def _record_silent_sidecar(self, instance_id: str, conn) -> None:
+        """If the sidecar does not answer on a machine that is ready, write
+        down what the machine says about it (Phase 149). It stayed silent on
+        every gpu_1x_rtx6000 for a week and nothing recorded why."""
+        try:
+            await self._sidecar_factory(conn).metrics()
+            return
+        except Exception:   # noqa: BLE001 - the launch is active already
+            pass
+        try:
+            _code, out, _err = await conn.run(SIDECAR_PROBE, timeout=20.0)
+        except (ConnectionError, OSError):
+            return                          # the link broke: that is no answer
+        said = "; ".join(line.strip() for line in out.splitlines() if line.strip())
+        self.db.record_audit(
+            "backend", "sidecar_silent",
+            f"{instance_id}: the machine is ready and its sidecar does not "
+            f"answer, so Manifold has no file browser there. The machine says: "
+            f"{said[:600] or 'nothing about it'}")
 
     async def _record_boot_times(self, launch: dict, instance_id: str,
                                  connected_at: str, conn) -> None:

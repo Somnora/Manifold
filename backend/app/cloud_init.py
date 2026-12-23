@@ -222,6 +222,19 @@ BOOT_TIMES_PROBE = ("cat /var/lib/manifold/init-times 2>/dev/null; "
                     'echo "$(date +%s) now $(cut -d. -f1 /proc/uptime)"')
 
 
+# Why the sidecar does not answer: is the service up, how often did it start
+# again, which Python runs it, and the last error of each: the install, the
+# service. Only our own program's lines are read.
+SIDECAR_PROBE = """
+echo "service $(systemctl is-active manifold-sidecar)"
+echo "restarts $(systemctl show -p NRestarts --value manifold-sidecar)"
+/usr/bin/python3 --version 2>&1
+grep -hE '^(ERROR|WARNING: sidecar)' /var/log/manifold-init.log | tail -n 2
+sudo -n journalctl -u manifold-sidecar -n 60 -o cat --no-pager 2>/dev/null \\
+  | grep -E '^[A-Za-z_.]+(Error|Exception)|status=|address already in use' | tail -n 2
+"""
+
+
 def describe_boot(answer: str, *, until_answer: float,
                   until_connected: float) -> str | None:
     """Where the time from the launch to a ready machine went, from the answer

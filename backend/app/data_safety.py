@@ -19,8 +19,10 @@ tested without an instance, an SSH server, or a byte of network.
 
 from __future__ import annotations
 
+import json
 import posixpath
 import re
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -34,6 +36,56 @@ EPHEMERAL_ROOT = "/workspace/ephemeral"
 OUTPUTS_PREFIX = "outputs/"
 
 GIB = 1024 ** 3
+
+# The files the sidecar calls valuable, for asking a box without it. The same
+# list as in sidecar/manifold_sidecar.py, which is one file of its own; a test
+# compares what the two find.
+VALUABLE_PATTERNS = (
+    "*.safetensors", "*.pt", "*.ckpt", "*.bin", "*.gguf",
+    "*.png", "*.jpg", "*.jsonl", "*.csv", "*.srt", "*.wav", "*.mp4",
+)
+
+# Runs on the box with its own Python and nothing installed. A name that is
+# not UTF-8 is reported with a replacement character: it cannot be downloaded
+# under that name, so it counts as not saved unless the volume gets it.
+_LOOK_FOR_FILES = """
+import datetime, fnmatch, json, os, stat, sys
+root, patterns = sys.argv[1], sys.argv[2:]
+files, unread = [], []
+walk = os.walk(root, onerror=lambda e: unread.append(1)) if os.path.isdir(root) else ()
+for folder, _, names in walk:
+    for name in names:
+        if not any(fnmatch.fnmatch(name, p) for p in patterns):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            info = os.stat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            files.append({
+                "path": os.fsencode(os.path.relpath(path, root)).decode("utf-8", "replace"),
+                "size_bytes": info.st_size,
+                "modified": datetime.datetime.fromtimestamp(
+                    info.st_mtime, tz=datetime.timezone.utc).isoformat(timespec="seconds")})
+files.sort(key=lambda f: f["size_bytes"], reverse=True)
+print(json.dumps({"files": files, "unread": len(unread)}))
+"""
+
+
+def look_for_files_command(root: str = EPHEMERAL_ROOT) -> str:
+    """What the sidecar's /storage/unpersisted does, as one SSH command."""
+    return shlex.join(["python3", "-c", _LOOK_FOR_FILES, root, *VALUABLE_PATTERNS])
+
+
+def files_found(said: str) -> tuple[list[dict], int]:
+    """The answer to look_for_files_command: the files, and how many folders
+    could not be read. ValueError when it is no such answer."""
+    try:
+        answer = json.loads(said)
+        return list(answer["files"]), int(answer["unread"])
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"not an answer: {exc}") from exc
 
 
 @dataclass
@@ -232,6 +284,10 @@ def summarize(report: dict) -> str:
     synced = report.get("synced_to")
     left = len(report.get("unsaved", []))
     parts = []
+    if report.get("check_error"):
+        parts.append(f"could not look everywhere: {report['check_error']}"
+                     if report.get("files_found") is not None else
+                     f"could NOT look for unsaved files: {report['check_error']}")
     if synced:
         parts.append(f"synced scratch to {synced}")
     if saved:

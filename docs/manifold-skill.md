@@ -142,7 +142,8 @@ Outputs you care about belong on the persistent filesystem. Check
 `sync_outputs` before terminating if anything lives in scratch. The rescue
 scope is `/workspace/ephemeral` - NOT the home directory. State in $HOME
 dies with the box, and "files_found: 0" means nothing in scope, not that
-nothing was lost.
+nothing was lost. `files_found: null` means nobody could look, and
+`check_error` says why.
 
 ## Clean up
 

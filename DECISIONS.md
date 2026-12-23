@@ -17939,3 +17939,33 @@ been last heard of hours ago.
 
 **Not done:** existing log files are not deleted or rewritten. They go as new
 ones fill up, which now takes longer.
+
+## 2026-12-23 - Phase 149: nothing is deleted without a look, or it is said
+
+**Found:** in the owner's records the sidecar never answered on a
+`gpu_1x_rtx6000`: nine machines in a week, not one answer, while every other
+type answered for as long as it ran. Terminating asks the sidecar which files are
+unsaved. Without an answer it went ahead, and the report said
+`"files_found": 0`, as if somebody had looked. A log line was the only trace.
+
+**Found while reading:** a refusal did not last. Three files cannot be saved,
+the termination is refused, the link breaks, somebody tries again: nobody
+answers, nothing is "unsaved", and the instance goes with the three files.
+
+**Decided:**
+- When the sidecar does not answer, Manifold looks itself, with one command
+  over the SSH connection that needs nothing but the machine's own Python. A
+  test compares it with the sidecar on the same folder. It has two minutes, so
+  a disk too large for the sidecar's ten seconds is looked through as well.
+- When nobody can look, `files_found` is null and `check_error` says why.
+  There is an audit row, and the bell rings if the instance was in use.
+- The files that the last look could not save stay on record until a look or a
+  copy of the whole disk settles it. They are kept in memory: a restart of
+  Manifold forgets them.
+- When a machine is ready and its sidecar is silent, the audit log gets what
+  the machine says about it (`sidecar_silent`). Why it is silent on that type
+  is not known: nothing was recorded, and finding out takes a real machine.
+
+**Not changed:** an instance nobody can reach is still terminated ("Safety hook
+is evidence, not a lock"). Refusing would let it bill for ever. The home folder
+is still out of scope, as the tools say.
