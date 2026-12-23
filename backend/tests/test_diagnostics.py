@@ -10,6 +10,12 @@ that cannot detect is worse than none.
 
 import asyncio
 import logging
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
 import time
 from dataclasses import replace
 
@@ -20,6 +26,8 @@ import pytest
 from app.connections import ManagedConnection
 from app.diagnostics import (
     CHATTY_LIBRARIES,
+    OWN_CODE,
+    LoopWatch,
     loop_lag_monitor,
     measure_request,
     setup_file_logging,
@@ -256,6 +264,127 @@ async def test_the_monitor_really_catches_a_real_blocking_call(caplog):
                                sleep=blocking_sleep, iterations=1)
 
     assert any("event_loop_blocked" in r.message for r in caplog.records)
+
+
+async def stood_still(caplog, block, loop_seconds: float = 0.05) -> str:
+    """What the log says when `block` runs on the loop beside the heartbeat."""
+    with caplog.at_level(logging.WARNING, logger="manifold.diagnostics"):
+        heart = asyncio.create_task(loop_lag_monitor(interval_seconds=loop_seconds))
+        await asyncio.sleep(loop_seconds * 3)
+        await asyncio.create_task(block())
+        async with asyncio.timeout(PATIENCE_SECONDS):
+            while not caplog.records:
+                await asyncio.sleep(0.01)
+        heart.cancel()
+    [record] = caplog.records
+    return record.getMessage()
+
+
+async def test_it_says_which_line_held_the_loop(caplog):
+    """In December the app stood still 16 times in ten days, once for eight
+    seconds, and the log said nothing but that."""
+    code = "def slow_step(wait):\n    wait()\n\nasync def route(wait):\n    slow_step(wait)\n"
+    ours: dict = {}
+    exec(compile(code, os.path.join(OWN_CODE, "a_route.py"), "exec"), ours)
+
+    def a_library_waits(secret="not-for-the-log"):
+        time.sleep(1.6)
+    said = await stood_still(caplog, lambda: ours["route"](a_library_waits))
+    assert re.search(r"window\. seen at tests/test_diagnostics\.py:\d+ a_library_waits < "
+                     r"app/a_route\.py:2 slow_step < app/a_route\.py:5 route\. "
+                     r"processor time used: \d\.\ds$", said), said
+    assert "not-for-the-log" not in said
+
+
+async def test_it_says_when_the_loop_was_busy_working(caplog):
+    async def busy():
+        until = time.monotonic() + 1.5
+        while time.monotonic() < until:
+            pass
+    said = await stood_still(caplog, busy)
+    used = float(re.search(r"processor time used: ([\d.]+)s", said)[1])
+    assert " busy" in said and used >= 0.5
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="no SIGSTOP here")
+@pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
+def test_it_says_when_the_computer_stopped_the_whole_app(loop):
+    """No line of ours is to blame for that, and none may be named."""
+    pytest.importorskip(loop)
+    child = subprocess.Popen([sys.executable, "-u", "-c", (
+        "import asyncio, logging, sys\n"
+        f"import {loop} as kind\n"
+        "from app.diagnostics import loop_lag_monitor\n"
+        "logging.basicConfig(level=logging.WARNING, stream=sys.stdout)\n"
+        "async def main():\n"
+        "    beat = asyncio.create_task(loop_lag_monitor(interval_seconds=0.2))\n"
+        "    await asyncio.sleep(0.5)\n"
+        "    print('ready')\n"
+        "    await beat\n"
+        "loop = kind.new_event_loop()\n"
+        "loop.run_until_complete(main())\n")], stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline() == "ready\n"
+        child.send_signal(signal.SIGSTOP)
+        time.sleep(2.2)
+        child.send_signal(signal.SIGCONT)
+        said = child.stdout.readline()
+    finally:
+        child.kill()
+        child.communicate()
+    assert "event_loop_blocked" in said and "The whole app stood still for" in said, said
+    assert "seen at" not in said, said
+
+
+@pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
+def test_a_loop_that_waits_is_not_taken_for_code_that_runs(loop):
+    """The heartbeat is late and nothing holds the loop: the lines that wait
+    for work, and those that started the loop, are not what went wrong."""
+    async def nobody_beats():
+        watch = LoopWatch(0.01)
+        try:
+            await asyncio.sleep(0.9)
+            return watch.beat()
+        finally:
+            watch.stop()
+    kind = pytest.importorskip(loop).new_event_loop()
+    try:
+        said = kind.run_until_complete(nobody_beats())
+    finally:
+        kind.close()
+    assert said.startswith("no code was running, the loop was waiting to be woken. "), said
+
+
+async def test_what_was_seen_belongs_to_one_standstill(caplog):
+    """One too short to be told is not blamed for the next."""
+    async def short():
+        time.sleep(0.8)
+
+    async def long():
+        time.sleep(1.4)
+    with caplog.at_level(logging.WARNING, logger="manifold.diagnostics"):
+        heart = asyncio.create_task(loop_lag_monitor(interval_seconds=0.05))
+        for block in (short, long):
+            await asyncio.sleep(0.2)
+            await asyncio.create_task(block())
+        await asyncio.sleep(0.2)
+        heart.cancel()
+    said = caplog.records[-1].getMessage()
+    assert " long" in said and " short" not in said
+
+
+async def test_the_watching_thread_ends_with_the_heartbeat():
+    def watching():
+        return [t for t in threading.enumerate() if t.name == "loop-watch"]
+    before = set(watching())
+    heart = asyncio.create_task(loop_lag_monitor(interval_seconds=0.05))
+    await asyncio.sleep(0.1)
+    [mine] = set(watching()) - before
+    assert mine.daemon                          # it never holds up a quit
+    heart.cancel()
+    async with asyncio.timeout(PATIENCE_SECONDS):
+        while mine.is_alive():
+            await asyncio.sleep(0.01)
 
 
 def test_diagnostics_settings_have_usable_defaults():

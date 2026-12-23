@@ -357,7 +357,8 @@ diagnostics:
   # Log when the event loop oversleeps by this much. `await sleep(1)`
   # returning after 9 seconds means something synchronous held the loop for
   # 8 - the one condition that makes EVERY endpoint slow at once while each
-  # handler still looks innocent. 0 disables the heartbeat.
+  # handler still looks innocent. The line also says what was running
+  # (file, line and function, never a value). 0 disables the heartbeat.
   loop_lag_seconds: 1.0
 
 telemetry:

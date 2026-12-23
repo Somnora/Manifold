@@ -17969,3 +17969,28 @@ answers, nothing is "unsaved", and the instance goes with the three files.
 **Not changed:** an instance nobody can reach is still terminated ("Safety hook
 is evidence, not a lock"). Refusing would let it bill for ever. The home folder
 is still out of scope, as the tools say.
+
+## 2026-12-23 - Phase 150: a standstill says what it was
+
+**Found:** in ten days of the owner's log the whole app stood still 16 times
+for more than a second, once for almost eight, and each line said only that.
+What it was could not be found out afterwards. On a copy of the owner's
+database no page holds the event loop for even 40 ms, and Google's library
+runs in threads already.
+
+**Decided:** a thread looks at the event loop while it is late, because when
+the loop runs again, what held it is over. The log line now ends in one of:
+- the line that ran, and the lines of Manifold's own code that led there;
+- the whole app stood still, when the thread was woken late as well: the
+  computer gave the app no time, or one long step of compiled code ran;
+- nothing ran, the loop was not woken.
+
+With it comes the processor time used meanwhile: a second of waiting (a disk,
+a lock) and a second of work look the same otherwise. Only file names, line
+numbers and function names are written, never a value.
+
+**What it costs:** the thread wakes once a second and compares two numbers. It
+reads the stack only when the heartbeat is half a second late.
+
+**How the loop's own lines are left out:** by how deep the loop sits on the
+stack, not by their names. `uvloop` is compiled and has none.

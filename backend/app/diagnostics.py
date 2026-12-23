@@ -35,7 +35,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import logging.handlers
+import os
+import sys
+import threading
 import time
+import traceback
 from pathlib import Path
 
 logger = logging.getLogger("manifold.diagnostics")
@@ -124,6 +128,92 @@ async def measure_request(call_next, request, threshold_seconds: float):
             pass
 
 
+# Where this package's code comes from, as Python names it in a stack: a folder
+# here, just "app" in the packaged app.
+OWN_CODE = os.path.dirname(setup_file_logging.__code__.co_filename)
+
+
+def describe_stack(ran: list[traceback.FrameSummary]) -> str:
+    """What the event loop was running, in one line, the innermost place
+    first: the line that ran, and the last few lines of Manifold's own code
+    that led there. Only names and line numbers, never a value. "" when it ran
+    nothing: it was waiting for something to do."""
+    if not ran:
+        return ""
+
+    def place(frame) -> str:
+        parts = frame.filename.replace("\\", "/").split("/")
+        return f"{'/'.join(parts[-2:])}:{frame.lineno} {frame.name}"
+
+    own = [f for f in ran[:-1] if f.filename.startswith(OWN_CODE + os.sep)
+           and f.filename != __file__ and f.name != "measure_request"]
+    return " < ".join(place(f) for f in [ran[-1], *reversed(own[-4:])])
+
+
+class LoopWatch:
+    """Looks at the event loop from a thread of its own while it is late.
+
+    Only from there can it be seen: when the loop runs again, what held it is
+    over. The thread wakes about once a second, and looks at the stack only
+    when the next beat is half a second late (Phase 150). The coroutine that
+    beats has to make it."""
+
+    LATE_SECONDS = 0.5              # when it begins to look
+    LOOKS = 10                      # at most this often in one standstill
+
+    def __init__(self, interval_seconds: float):
+        self._interval = interval_seconds
+        self._loop_thread = threading.get_ident()
+        # What is below the caller on the stack is the event loop itself, and
+        # whoever started it. That stays, whichever kind of loop it is.
+        self._loop_depth, below = 0, sys._getframe(1).f_back
+        while below is not None:
+            self._loop_depth, below = self._loop_depth + 1, below.f_back
+        self._stop = threading.Event()
+        self._looks: list[str] = []
+        self._paused = 0.0          # how late this thread itself was woken
+        self._beat = time.monotonic()
+        self._look_at = self._beat + interval_seconds + self.LATE_SECONDS
+        self._used = time.process_time()
+        threading.Thread(target=self._run, name="loop-watch", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def beat(self) -> str:
+        """The loop is alive. What was seen since the last beat, in words."""
+        now, used, looks = time.monotonic(), time.process_time(), self._looks
+        # The thread may still be asleep although it should have looked.
+        paused = max(self._paused, now - self._look_at)
+        spent, self._used = used - self._used, used
+        self._looks, self._paused, self._beat = [], 0.0, now
+        said = []
+        if paused >= self.LATE_SECONDS:
+            said.append(f"The whole app stood still for {paused:.1f}s: the computer "
+                        f"gave it no time, or one long step of compiled code ran")
+        places = list(dict.fromkeys(look for look in looks if look))
+        said += [f"seen at {place}" for place in places[:3]]
+        if looks and not places:
+            said.append("no code was running, the loop was waiting to be woken")
+        said.append(f"processor time used: {spent:.1f}s")
+        return ". ".join(said)
+
+    def _run(self) -> None:
+        while not self._stop.wait(max(0.0, self._look_at - time.monotonic())):
+            woken = time.monotonic()
+            self._paused = max(self._paused, woken - max(self._look_at, self._beat))
+            due = self._beat + self._interval + self.LATE_SECONDS
+            if woken < due:                     # it has beaten since
+                self._look_at = due
+                continue
+            frame = sys._current_frames().get(self._loop_thread)
+            if frame is not None and len(self._looks) < self.LOOKS:
+                self._looks.append(describe_stack(
+                    traceback.extract_stack(frame)[self._loop_depth:]))
+            del frame
+            self._look_at = woken + self.LATE_SECONDS
+
+
 async def loop_lag_monitor(threshold_seconds: float = 1.0,
                            interval_seconds: float = 1.0,
                            *, clock=time.monotonic, sleep=asyncio.sleep,
@@ -139,17 +229,22 @@ async def loop_lag_monitor(threshold_seconds: float = 1.0,
     `iterations` bounds the loop for tests; None runs forever.
     """
     count = 0
-    while iterations is None or count < iterations:
-        count += 1
-        before = clock()
-        await sleep(interval_seconds)
-        lag = clock() - before - interval_seconds
-        if lag >= threshold_seconds:
-            # WARNING, not INFO: this is never normal, and it is the line
-            # that says "the backend froze" rather than "a call was slow".
-            logger.warning(
-                "event_loop_blocked for %.1fs (slept %.1fs, expected %.1fs) - "
-                "every request was stalled during this window",
-                lag, lag + interval_seconds, interval_seconds)
-        if count % ALIVE_EVERY == 0:
-            logger.info("alive")
+    watch = LoopWatch(interval_seconds)
+    try:
+        while iterations is None or count < iterations:
+            count += 1
+            before = clock()
+            await sleep(interval_seconds)
+            lag = clock() - before - interval_seconds
+            seen = watch.beat()
+            if lag >= threshold_seconds:
+                # WARNING, not INFO: this is never normal, and it is the line
+                # that says "the backend froze" rather than "a call was slow".
+                logger.warning(
+                    "event_loop_blocked for %.1fs (slept %.1fs, expected %.1fs) - "
+                    "every request was stalled during this window. %s",
+                    lag, lag + interval_seconds, interval_seconds, seen)
+            if count % ALIVE_EVERY == 0:
+                logger.info("alive")
+    finally:
+        watch.stop()
