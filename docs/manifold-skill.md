@@ -103,9 +103,10 @@ that safe, each learned from a real incident:
    only a ceiling stops it. And nothing waits for a bootstrap: a job you
    queue can start while it is still installing, so if both touch apt or the
    same files, put them in order yourself.
-5. `wait_for_launch` with the returned launch id, again until it settles; do
-   not write your own poll loop. Boots take 2 to 10 minutes for PCIe cards
-   and 15 to 40 minutes for SXM/multi-GPU boxes. That is Lambda, not a hang.
+5. `wait_for_launch` with the returned launch id, again until `settled` is
+   true; do not write your own poll loop. Boots take 2 to 10 minutes for
+   PCIe cards and 15 to 40 minutes for SXM/multi-GPU boxes. That is Lambda,
+   not a hang.
 6. Know that a box can legitimately GO AWAY AND COME BACK mid-setup: a
    driver upgrade reboots the instance, SSH drops, and both return on
    their own. A sequence that does not expect this will read a normal
@@ -120,10 +121,10 @@ fit a template - an rsync, a compile, a download - use `run_detached`:
 it returns immediately with a handle, records the exit code, and the
 running pid COUNTS AS ACTIVITY, so the box protects itself from the idle
 sweep with no polling and no keep-alive. `detached_status` with the handle
-gives state and the log tail. Read the states literally: `vanished` means it
-ended and how is unknowable; `unreachable` is a state of the connection,
-not the command - retry rather than concluding it stopped. Do not
-hand-roll `nohup ... &`; that dance is exactly what this replaces. A
+gives state and the log tail, and with `wait_seconds` it waits for the end.
+Read the states literally: `vanished` means it ended and how is unknowable;
+`unreachable` is a state of the connection, not the command - retry rather
+than concluding it stopped. Do not hand-roll `nohup ... &`; that dance is exactly what this replaces. A
 `run_command` that timed out was not stopped on the box: look whether it
 still runs before you start the same work again.
 
@@ -164,7 +165,11 @@ accepts losing the listed files.
 - Before hunting dotfiles or asking the user for an API key, check
   `list_research_keys`; before letting a key die with your session,
   deposit it with `set_research_key`.
-- Prefer `wait_for_launch` and job status over sleep-and-poll loops.
+- To wait, make ONE call and do not sleep: `wait_for_launch` for a launch,
+  `detached_status` with `wait_seconds` for a detached command,
+  `stream_job_logs` for a job. Each answers the moment it is over. If it is
+  not over yet, call again; with `after=next_after` you read only what is
+  new.
 - Check `get_job_logs` before concluding anything about a failure; exit
   codes and the last 50 log lines usually name the real cause.
 - If a readiness check you wrote can exit 0 on timeout, it will, and you
@@ -379,9 +384,9 @@ Use it to hand a long job to an open-weight model on the user's GPU.
 1. `harness_start_session(model, workspace_kind="remote_gpu",
    instance_id=..., message="...")` returns the session `id`; with a message
    the run starts at once.
-2. `harness_wait_events(id)` follows it. Each call waits up to 50 s and
-   comes back sooner when the session stops running. Call it again with
-   `after=next_after` until `done` is true.
+2. `harness_wait_events(id)` follows it. It comes back when the session
+   stops running, and otherwise after 50 s (in Claude Code 25 min). Call it
+   again with `after=next_after` until `done` is true.
 3. When the session is not running, `next_step` in the answer says what to
    do. Good to know beforehand:
    - `completed`: the last `assistant_turn` is the answer;

@@ -348,7 +348,7 @@ async def test_mcp_download_resumes_across_calls(mcp_wired_client, mock_client,
         "/lambda/nfs/manifold-data/outputs/big.glb"] = data
 
     monkeypatch.setattr(mcp_server, "DOWNLOAD_CHUNK_BYTES", 4096)
-    monkeypatch.setattr(mcp_server, "DOWNLOAD_TIME_BUDGET_SECONDS", 0.0)
+    monkeypatch.setattr(mcp_server, "CALL_SECONDS", mcp_server.FILE_MARGIN_SECONDS)
     out = tmp_path / "big.glb"
 
     first = await mcp_server.download_file("outputs/big.glb", str(out))
@@ -359,7 +359,7 @@ async def test_mcp_download_resumes_across_calls(mcp_wired_client, mock_client,
     assert not out.exists()
 
     # Same arguments again: resumes, and with a real budget it finishes.
-    monkeypatch.setattr(mcp_server, "DOWNLOAD_TIME_BUDGET_SECONDS", 40.0)
+    monkeypatch.setattr(mcp_server, "CALL_SECONDS", 50.0)
     second = await mcp_server.download_file("outputs/big.glb", str(out))
     assert second == {"local_path": str(out), "bytes": len(data),
                       "complete": True}

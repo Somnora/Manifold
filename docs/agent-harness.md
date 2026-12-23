@@ -1360,7 +1360,8 @@ or the session id (and the call's `note`), and a refusal is recorded
 without its text, which can name the folder.
 
 The bridge keeps its answers short. `harness_wait_events` waits up to 50
-seconds and leaves out streamed text (`live=true` adds it).
+seconds, in Claude Code up to 25 minutes, and leaves out streamed text
+(`live=true` adds it).
 `harness_get_session` returns the newest 4 turns and says how many it left
 out. In both, texts over 1,000 characters are cut and say so, except what the
 model answered; `harness_get_session` with `turns_after` and `max_turns=1`

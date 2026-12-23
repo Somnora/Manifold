@@ -294,13 +294,13 @@ async def test_a_run_capsules_log_is_cut_the_same_way_unless_all_is_asked_for(
 
 async def test_a_followed_job_ends_with_its_newest_hundred_lines(backend_says):
     lines = [{"task_id": "t-1", "seq": n, "at": "", "line": f"step {n}"}
-             for n in range(5_000)]
-    backend_says({"/tasks/t-1/logs": {"task_id": "t-1", "lines": lines},
-                  "/tasks/t-1": {"id": "t-1", "status": "succeeded"}})
+             for n in range(4_900, 5_000)]
+    backend_says({"/tasks/t-1/logs": {"task_id": "t-1", "settled": True,
+                                      "status": "succeeded", "lines": lines}})
     got = await mcp_server.stream_job_logs("t-1")
     assert [line["line"] for line in got["lines"]] == [
         f"step {n}" for n in range(4_900, 5_000)]
-    assert (got["count"], got["lines_left_out"]) == (5_000, 4_900)
+    assert (got["count"], got["lines_left_out"], got["next_after"]) == (100, 4_900, 4_999)
 
 
 async def test_a_long_folder_is_listed_in_part_and_counted(backend_says):
@@ -338,9 +338,11 @@ async def test_detached_commands_are_listed_without_what_they_run(backend_says):
            "started_at": "2026-12-22T10:00:00+00:00", "exited_at": None}
     backend_says({
         "/instances/i-1/detached": {"detached": [{**row, "command": "export HF_TOKEN=x"}]},
-        "/instances/i-1/detached/det_1": {"handle": "det_1", "state": "running"}})
+        "/instances/i-1/detached/det_1": {
+            "handle": "det_1", "state": "running", "command": "export HF_TOKEN=x"}})
     assert await mcp_server.detached_status("i-1") == {"detached": [row]}
-    assert (await mcp_server.detached_status("i-1", "det_1"))["state"] == "running"
+    assert await mcp_server.detached_status("i-1", "det_1") == {
+        "handle": "det_1", "state": "running"}
 
 
 # == a harness session ===========================================================================

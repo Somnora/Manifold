@@ -104,7 +104,8 @@ class TaskQueue(abc.ABC):
     def append_log(self, task_id: str, line: str) -> None: ...
 
     @abc.abstractmethod
-    def get_logs(self, task_id: str, tail: int | None = None) -> list[dict]: ...
+    def get_logs(self, task_id: str, tail: int | None = None,
+                 after: int = -1) -> list[dict]: ...
 
     @abc.abstractmethod
     def get(self, task_id: str) -> dict | None: ...
@@ -194,8 +195,9 @@ class SQLiteTaskQueue(TaskQueue):
             return   # per-layer pull churn: dropped, never stored
         self._db.append_task_log(task_id, line)
 
-    def get_logs(self, task_id: str, tail: int | None = None) -> list[dict]:
-        return self._db.get_task_logs(task_id, tail)
+    def get_logs(self, task_id: str, tail: int | None = None,
+                 after: int = -1) -> list[dict]:
+        return self._db.get_task_logs(task_id, tail, after)
 
     def get(self, task_id: str) -> dict | None:
         return self._db.get_task(task_id)

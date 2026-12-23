@@ -40,8 +40,10 @@ Four states, honestly distinguished (the truthful-or-absent rule):
 
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
+from typing import NamedTuple
 
 # Everything lives under this directory on the instance. $HOME because the
 # wrapper runs as the login user; ephemeral by design - a terminated box
@@ -64,7 +66,16 @@ START_TIMEOUT_SECONDS = 10.0
 
 # How much log the status endpoint returns. A tail, deliberately: the full
 # log stays on the box and can be fetched with run_command/download_file.
+# In characters too: sixty lines of a program can be megabytes.
 LOG_TAIL_LINES = 60
+LOG_TAIL_CHARS = 8_000
+# How much of the log's end is read from the box to find them.
+LOG_READ_BYTES = 64 * 1024
+
+# While somebody waits for a command to end, the box is asked this often. One
+# short question each time: a box takes ten SSH commands at once, and holding
+# one open for every waiting caller would use them up.
+WAIT_POLL_SECONDS = 2.0
 
 
 def new_handle() -> str:
@@ -113,9 +124,12 @@ def launch_line(handle: str) -> str:
     )
 
 
-def probe_line(handle: str) -> str:
-    """One command that answers: how did/does <handle> stand, plus the log
-    tail. Parsed by parse_probe; the sentinel keeps state and log apart.
+def probe_line(handle: str, after: int = 0) -> str:
+    """One command that answers: how did/does <handle> stand, plus the end of
+    what its log has after byte `after`. Parsed by parse_probe; the sentinel
+    keeps state and log apart, and has the log's size and the first byte that
+    follows. A log that is shorter than `after` was emptied: it is read from
+    its start.
 
     "Is it alive" is asked BEFORE "has it an exit code". The other way
     round, a command that ends between the two questions has no exit file
@@ -125,7 +139,11 @@ def probe_line(handle: str) -> str:
         f'alive=; kill -0 "$(cat {at}.pid 2>/dev/null)" 2>/dev/null && alive=1; '
         f'if [ -f {at}.exit ]; then echo "EXIT $(cat {at}.exit)"; '
         f'elif [ "$alive" ]; then echo RUNNING; else echo VANISHED; fi; '
-        f'echo ---MANIFOLD-LOG---; tail -n {LOG_TAIL_LINES} {at}.log 2>/dev/null'
+        f'size=$(($(wc -c 2>/dev/null <{at}.log || echo 0))); from={int(after)}; '
+        f'[ $from -gt $size ] && from=0; '
+        f'[ $((size - from)) -gt {LOG_READ_BYTES} ] && from=$((size - {LOG_READ_BYTES})); '
+        f'echo "---MANIFOLD-LOG--- $size $from"; '
+        f'tail -c +$((from + 1)) {at}.log 2>/dev/null | head -c $((size - from))'
     )
 
 
@@ -148,25 +166,92 @@ def pids_alive_line(pid_by_handle: dict[str, int]) -> str:
     return "; ".join(checks)
 
 
-def parse_probe(stdout: str) -> tuple[str, int | None, str]:
-    """(state, exit_code, log_tail) out of probe_line's output.
+class Probe(NamedTuple):
+    state: str                      # running | exited | vanished | unknown
+    exit_code: int | None
+    log: str                        # see log_end
+    log_bytes: int | None = None    # the log's size; None: the box did not say
+
+
+def parse_probe(stdout: str, after: int = 0) -> Probe:
+    """What probe_line's output says.
 
     Anything malformed is "unknown" - a parse failure must not be reported
     as any state of the command.
     """
-    head, sep, tail = stdout.partition("---MANIFOLD-LOG---")
-    log = tail.lstrip("\n") if sep else ""
+    head, _, rest = stdout.partition("---MANIFOLD-LOG---")
+    numbers, _, log = rest.partition("\n")
+    size = None
+    left_out = 0
+    if len(parts := numbers.split()) == 2 and all(p.isdigit() for p in parts):
+        size, start = int(parts[0]), int(parts[1])
+        left_out = max(0, start - after)
+    log = log_end(log, left_out if after else None)
     verdict = head.strip().splitlines()[-1].strip() if head.strip() else ""
     if verdict == "RUNNING":
-        return "running", None, log
+        return Probe("running", None, log, size)
     if verdict == "VANISHED":
-        return "vanished", None, log
+        return Probe("vanished", None, log, size)
     if verdict.startswith("EXIT"):
         try:
-            return "exited", int(verdict.split()[1]), log
+            return Probe("exited", int(verdict.split()[1]), log, size)
         except (IndexError, ValueError):
-            return "unknown", None, log
-    return "unknown", None, log
+            pass
+    return Probe("unknown", None, log, size)
+
+
+def log_end(text: str, left_out: int | None = None) -> str:
+    """The newest lines of a log, as a terminal shows them: a progress bar
+    writes its line again and again with a carriage return in between, and
+    only its last state is left.
+
+    `left_out` is given when the reader asked for everything since the last
+    time: how many bytes before `text` were not read. What is missing then is
+    said in the first line."""
+    ending = "\n" if text.endswith("\n") else ""
+    lines = text.removesuffix("\n").split("\n")
+    kept: list[str] = []
+    room, cut = LOG_TAIL_CHARS, 0
+    for n in range(len(lines) - 1, -1, -1):
+        states = [state for state in lines[n].split("\r") if state.strip()]
+        line = states[-1] if states else ""
+        if len(kept) == LOG_TAIL_LINES or (kept and len(line) >= room):
+            cut = sum(len(line.encode()) + 1 for line in lines[:n + 1])
+            break
+        if len(line) > room:
+            cut = len(line) - room
+            line = line[-room:]
+        kept.append(line)
+        room -= len(line) + 1
+    shown = "\n".join(reversed(kept)) + ending
+    if left_out is not None and left_out + cut:
+        shown = (f"[about {left_out + cut:,} bytes of new output before this are "
+                 f"left out; the whole log is on the instance]\n{shown}")
+    return shown
+
+
+async def wait_until_ended(connection, handle: str, pid: int,
+                           seconds: float) -> None:
+    """Return when the command has ended, or after `seconds`.
+
+    `connection()` gives the instance's connection as it is now. One that is
+    down for a moment is waited for; None means that Manifold has none for
+    this instance any more, and there is nothing to wait for."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    while (conn := connection()) is not None:
+        if conn.ssh_connection() is not None:
+            try:
+                _code, stdout, _err = await conn.run(
+                    pids_alive_line({handle: pid}), timeout=START_TIMEOUT_SECONDS)
+                if handle in parse_pids_alive(stdout)[1]:
+                    return
+            except ConnectionError:
+                pass                # asked again while there is time
+        left = deadline - loop.time()
+        if left <= 0:
+            return
+        await asyncio.sleep(min(WAIT_POLL_SECONDS, left))
 
 
 def parse_pids_alive(stdout: str) -> tuple[set[str], dict[str, int | None]]:

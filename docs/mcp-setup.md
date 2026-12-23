@@ -308,7 +308,7 @@ Some clients can also hide single tools themselves: `enabled_tools` and
 | `list_launch_options(provider?)` | Ranked {type, region, filesystem} targets that have capacity NOW, co-located with your data first - call before `launch_gpu`. Targets come from the account's default cloud and every row names it; pass `provider` only to look at another one. `provider="all"` (with optional `model_id` and `persistent`) ranks every configured cloud together and names any cloud it could not read in `unavailable_providers` |
 | `launch_gpu(instance_type, region, filesystem, purpose, name?, max_active_seconds?, provider?, extra_filesystems?, bootstrap?, ...)` | Launch through ALL guards; `purpose` is required (it is what other agents see); returns a launch id. Leave `provider` empty to use the account's default cloud; `extra_filesystems` mounts up to 4 more same-region filesystems alongside the primary, for your own commands and file access (jobs still use the primary). `bootstrap` is a bash script the box runs ONCE when it comes up (the clone, the install, the model pull), started detached so it survives a backend restart and its exit code is recorded; a nonzero exit is reported and never terminates the box. It counts as activity while it runs, so a bootstrap that HANGS holds the box as busy for as long as it hangs and the idle timeout will never fire: `max_active_seconds` / `max_lifetime_seconds` are the ceilings that do stop it |
 | `get_launch_status(launch_id)` | One snapshot: phase + boot countdown while it boots |
-| `wait_for_launch(launch_id, timeout=45)` | Wait up to 50 s for active or failed; call it again while it still boots (slow SXM4 boots) |
+| `wait_for_launch(launch_id, timeout?)` | Wait for active or failed, as long as the client lets a call take ([how long](#how-long-one-call-waits)); call it again while it still boots (slow SXM4 boots) |
 | `list_instances()` | Live instances: SSH state, `created_by`, `purpose`, the idle sweep's `activity` verdict, and the last GPU telemetry sample. `clouds_not_answering` names a cloud that could not be read, with what may be running there |
 | `get_spend()` | What the launches have cost (today / week / month to date / all time) + the current $/hour burn — call it before an expensive launch so the agent can limit itself |
 | `terminate_instance(id, force=false, confirm_owner?)` | force=false saves the files in ephemeral scratch first, and returns their list instead of terminating when some could not be saved; another principal's box is refused unless `confirm_owner` names them |
@@ -317,11 +317,12 @@ Some clients can also hide single tools themselves: `enabled_tools` and
 | `list_templates(name?)` | Job templates and the names of their parameters; with `name`, that one in full: types, defaults, what each parameter means |
 | `run_job(template, parameters)` | Enqueue a job; validated immediately |
 | `get_job_status(id)` / `get_job_logs(id, tail=100)` | Progress and live logs |
+| `stream_job_logs(id, max_seconds?, after?)` | Wait for a job to end and read what it wrote meanwhile; with `after=next_after` only the lines that are new |
 | `list_filesystems()` / `list_persistent_files(prefix)` | Persistent storage; browses over SSH (no S3 keys) when a box is up, else via the S3 Files API |
-| `upload_file(local_path, remote_path, stop=False)` | Push a file of any size from this machine to the instance. A large one answers `complete: false` after 40 seconds and goes on by itself; the same call again waits for it. After a break it goes on where it stopped. The file has its name there only when all of it arrived and its SHA-256 was compared |
+| `upload_file(local_path, remote_path, stop=False)` | Push a file of any size from this machine to the instance. A large one answers `complete: false` after 40 seconds (in Claude Code after 25 minutes) and goes on by itself; the same call again waits for it. After a break it goes on where it stopped. The file has its name there only when all of it arrived and its SHA-256 was compared |
 | `download_file(remote_path, local_path)` | Pull results back to this machine (SFTP) |
 | `run_command(instance_id, command, timeout=45, max_output_chars=20000)` | ONE shell command, capped at 50s, audited with its exit code. From a longer stdout or stderr the middle is left out, and a line there says how much |
-| `run_detached(instance_id, command, purpose)` / `detached_status(id, handle?)` | Long work that outlives the call (and backend restarts); without a handle, the list of what was started on the box, a launch's `bootstrap` included. A running detached pid counts as activity, so the box protects itself from the idle sweep |
+| `run_detached(instance_id, command, purpose)` / `detached_status(id, handle?, wait_seconds?, after?)` | Long work that outlives the call (and backend restarts). `wait_seconds` waits for its end; without a handle, the list of what was started on the box, a launch's `bootstrap` included. A running detached pid counts as activity, so the box protects itself from the idle sweep |
 | `register_endpoint(instance_id, port, model_id)` / `deregister_endpoint(...)` | Adopt a hand-started model server into the OpenAI proxy: routed, listed, and its traffic counts as activity |
 | `load_lora_adapter(instance_id, lora_name, lora_path)` / `unload_lora_adapter(instance_id, lora_name)` | Load a LoRA adapter on a running vllm-serve or sglang-serve server (path inside `/data/outputs/` or `/data/models/`); the adapter is then a model name of its own at the `/v1` gateway |
 | `get_gateway_metrics(limit, protocol)` | What the `/v1` gateway served: per-request protocol, model, tokens, time to first token, tokens per second, tool calls and repairs. A null means "not measured", never zero |
@@ -349,6 +350,23 @@ Every tool takes an optional `note` — one line of intent that lands in the
 audit log. Everything an agent does is visible live on the dashboard's
 **Activity → Audit trail** page (filter: Agent actions), and any job it
 queues appears on the Jobs page with streaming logs.
+
+### How long one call waits
+
+`wait_for_launch`, `detached_status`, `stream_job_logs`,
+`harness_wait_events`, `upload_file` and `download_file` answer as soon as
+what they wait for is over. If it takes longer, they answer in time for the
+client, and the agent calls again:
+
+- **Claude Code**: after 25 minutes at most. It ends a call only after 28
+  hours, or after 30 minutes without a word from the server, and moves one that
+  takes over 2 minutes to the background, so that the agent can go on
+  ([its documentation](https://code.claude.com/docs/en/mcp)). If you set
+  `MCP_TOOL_TIMEOUT` to less, Manifold answers 10 seconds before that. A
+  `timeout` for this one server in `.mcp.json` it cannot see: leave that out,
+  or set it to 1600000 or more.
+- **Every other client**: after 50 seconds, because many end a call at 60
+  (Codex does by default).
 
 ## Worked example
 

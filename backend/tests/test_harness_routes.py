@@ -671,4 +671,4 @@ async def test_the_bridge_drives_a_session_over_http_and_every_call_is_audited(b
     assert "hello" not in json.dumps(by_tool["harness_start_session"]["args"])
     assert by_tool["harness_interrupt"]["result"].startswith("rejected:")
     waits = [d["args"]["wait_seconds"] for a, d in rows if a == "harness_wait_events"]
-    assert max(waits) == mcp_server.HARNESS_WAIT_CAP_SECONDS
+    assert max(waits) == mcp_server.CALL_SECONDS

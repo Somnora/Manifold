@@ -2748,20 +2748,19 @@ class Database:
             )
             self._conn.commit()
 
-    def get_task_logs(self, task_id: str, tail: int | None = None) -> list[dict]:
-        if tail is not None:
-            rows = self._execute(
-                """SELECT * FROM (
-                       SELECT * FROM task_logs WHERE task_id = ?
-                       ORDER BY seq DESC LIMIT ?
-                   ) ORDER BY seq""",
-                (task_id, tail),
-            ).fetchall()
-        else:
-            rows = self._execute(
-                "SELECT * FROM task_logs WHERE task_id = ? ORDER BY seq",
-                (task_id,),
-            ).fetchall()
+    def get_task_logs(self, task_id: str, tail: int | None = None,
+                      after: int = -1) -> list[dict]:
+        """The lines after number `after` (the first line is number 0), the
+        newest `tail` of them."""
+        if tail is None:
+            return self.get_task_logs_after(task_id, after)
+        rows = self._execute(
+            """SELECT * FROM (
+                   SELECT * FROM task_logs WHERE task_id = ? AND seq > ?
+                   ORDER BY seq DESC LIMIT ?
+               ) ORDER BY seq""",
+            (task_id, after, tail),
+        ).fetchall()
         return [dict(r) for r in rows]
 
     def get_task_logs_after(self, task_id: str, after_seq: int = -1) -> list[dict]:

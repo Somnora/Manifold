@@ -282,7 +282,7 @@ async def test_an_upload_goes_on_between_two_calls(box, backend, tmp_path,
     data = os.urandom(20 * MIB)
     local = tmp_path / "big.tar"
     local.write_bytes(data)
-    monkeypatch.setattr(mcp_server, "UPLOAD_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(mcp_server, "CALL_SECONDS", 10.2)
     box.may_write.clear()
 
     first = await mcp_server.upload_file(str(local), "inbox/")
@@ -295,7 +295,7 @@ async def test_an_upload_goes_on_between_two_calls(box, backend, tmp_path,
     box.may_write.set()
     await until(box.path(f"{VOLUME}/inbox/big.tar").exists)
     await until(lambda: not mcp_server._Upload.running)
-    monkeypatch.setattr(mcp_server, "UPLOAD_WAIT_SECONDS", PATIENCE_SECONDS)
+    monkeypatch.setattr(mcp_server, "CALL_SECONDS", PATIENCE_SECONDS)
     last = await mcp_server.upload_file(str(local), "inbox/")
     assert last["complete"] is True
     assert box.written == len(data)
@@ -352,13 +352,13 @@ async def test_a_file_that_changed_is_sent_as_it_is_now(box, backend, tmp_path,
                                                         monkeypatch):
     local = tmp_path / "big.tar"
     local.write_bytes(os.urandom(20 * MIB))
-    monkeypatch.setattr(mcp_server, "UPLOAD_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(mcp_server, "CALL_SECONDS", 10.2)
     box.may_write.clear()
     assert not (await mcp_server.upload_file(str(local), "inbox/"))["complete"]
 
     new = os.urandom(21 * MIB)
     local.write_bytes(new)
-    monkeypatch.setattr(mcp_server, "UPLOAD_WAIT_SECONDS", PATIENCE_SECONDS)
+    monkeypatch.setattr(mcp_server, "CALL_SECONDS", PATIENCE_SECONDS)
     call = asyncio.create_task(mcp_server.upload_file(str(local), "inbox/"))
     await asyncio.sleep(0.2)
     box.may_write.set()
@@ -370,7 +370,7 @@ async def test_a_file_that_changed_is_sent_as_it_is_now(box, backend, tmp_path,
 async def test_an_upload_can_be_stopped(box, backend, tmp_path, monkeypatch):
     local = tmp_path / "big.tar"
     local.write_bytes(os.urandom(20 * MIB))
-    monkeypatch.setattr(mcp_server, "UPLOAD_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(mcp_server, "CALL_SECONDS", 10.2)
     box.may_write.clear()
     await mcp_server.upload_file(str(local), "inbox/")
     assert os.listdir(box.path(f"{VOLUME}/inbox")) == ["big.tar.part"]

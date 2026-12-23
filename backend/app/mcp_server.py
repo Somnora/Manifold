@@ -65,11 +65,11 @@ _UNREACHABLE_HINT = (
 TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     "everyday": (
         "get_skill", "get_work_log", "list_launch_options", "launch_gpu",
-        "wait_for_launch", "get_launch_status", "list_instances",
-        "terminate_instance", "set_keep_alive", "sync_outputs", "get_spend",
-        "run_command", "run_detached", "detached_status", "upload_file",
-        "download_file", "list_persistent_files", "list_filesystems",
-        "list_templates", "run_job", "get_job_status", "get_job_logs",
+        "wait_for_launch", "list_instances", "terminate_instance",
+        "set_keep_alive", "sync_outputs", "get_spend", "run_command",
+        "run_detached", "detached_status", "upload_file", "download_file",
+        "list_persistent_files", "list_filesystems", "list_templates",
+        "run_job", "get_job_status", "get_job_logs", "stream_job_logs",
         "plan_model_deployment", "deploy_model", "get_model_status",
         "get_pending_approvals", "list_research_keys", "get_research_key",
         "set_research_key"),
@@ -278,6 +278,73 @@ def _http() -> httpx.AsyncClient:
     return _client
 
 
+# How long one call may take. Most clients give up on a call after about 60
+# seconds (Codex by default, the Claude desktop app), so an answer has to come
+# before that, and an agent that waits for something longer calls again. Claude
+# Code does not: its documentation gives a call about 28 hours, ends one that
+# is silent for 30 minutes, and moves one that takes over 2 minutes to the
+# background, from where it reports the result. There one call can last as
+# long as what it waits for.
+CALL_SECONDS = 50.0
+PATIENT_CLIENTS = {"claude-code": 1500.0}
+
+
+def _call_seconds() -> float:
+    """How long the client of this session lets one call take."""
+    try:
+        name = mcp.get_context().session.client_params.clientInfo.name
+    except (AttributeError, ValueError):
+        return CALL_SECONDS             # no session: called by a test
+    allowed = PATIENT_CLIENTS.get(name, CALL_SECONDS)
+    try:                                # Claude Code's own setting, in ms
+        limit = float(os.environ.get("MCP_TOOL_TIMEOUT") or "inf") / 1000 - 10
+    except ValueError:
+        return allowed
+    return max(min(allowed, limit), 1.0)
+
+
+def _seconds(asked: float | None, least: float = 0.0) -> float:
+    """How long to wait when an agent asked for `asked` seconds, or did not
+    say: as long as its client lets it."""
+    longest = _call_seconds()
+    if asked is None or asked != asked:
+        return longest
+    return max(least, min(float(asked), longest))
+
+
+# One request of a longer wait. The backend holds it up to 300 seconds.
+PARK_SECONDS = 240.0
+
+
+async def _wait(tool: str, path: str, over, *, note: str, args: dict,
+                seconds: float, params: dict | None = None,
+                called: str = "wait_seconds") -> dict:
+    """Ask the backend for `path` until over(answer), or until `seconds` have
+    passed, and return the last answer. The backend holds each request as long
+    as `called` says. A backend that restarts meanwhile is waited for. One
+    audit row, however many requests it takes."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    said: list[str] = []
+    while True:
+        asked_at = loop.time()
+        part = min(max(deadline - asked_at, 0.0), PARK_SECONDS)
+        answer = await _call(
+            tool, "GET", path, note=note, args=args, audit_to=said,
+            params={**(params or {}), called: part},
+            # Room past that, so that a wait is not taken for a dead backend.
+            request_timeout=part + 15.0)
+        left = deadline - loop.time()
+        # Not `"error" in answer`: a launch has a field of that name.
+        done = not answer.get("unreachable") and (said[-1] != "ok" or over(answer))
+        if done or left <= 0:
+            await _audit(tool, args, note, said[-1])
+            return answer
+        # An answer that came early although nothing is over (an app from
+        # before Phase 140 does not wait here) must not be asked for at once.
+        await asyncio.sleep(max(0.0, min(asked_at + 2.0 - loop.time(), left)))
+
+
 def _writable(value: Any) -> Any:
     """A copy of `value` that strict JSON can carry: a NaN or infinite
     float becomes its repr ("nan", "inf"). JSON-RPC lets an agent send
@@ -328,6 +395,7 @@ async def _call(
     request_timeout: float | None = None,
     text_response: bool = False,
     audit_refusal_text: bool = True,
+    audit_to: list[str] | None = None,
 ) -> dict:
     """One guarded backend call + its audit entry. Backend rejections come
     back as {"error": <the backend's own message>} so the agent sees the
@@ -340,6 +408,9 @@ async def _call(
     whose refusals can name things viewers may not see: a LOCAL harness
     session's folder and the allowed folders (DESIGN 20.6). The
     agent still gets the whole sentence as `error`.
+
+    `audit_to` gets the text of the audit row, which is then not written:
+    _wait writes one for all its requests.
 
     `request_timeout` overrides the client's default 60s ceiling for calls
     that legitimately hold the socket longer (the wait_for_launch long-poll
@@ -357,13 +428,20 @@ async def _call(
     (observed restarts: 24-41s). TIMEOUTS ARE NEVER RETRIED: a timed-out
     request may have landed, and replaying it could launch twice."""
     args = args or {}
+
+    async def record(result: str) -> None:
+        if audit_to is None:
+            await _audit(tool, args, note, result)
+        else:
+            audit_to.append(result)
+
     if body is not None and _unsendable(body):
         # NaN or Infinity (Phase 119 review round 4): JSON cannot carry
         # it, so nothing is sent, and the agent is told so plainly.
         result = {"error": f"{tool}: an argument is NaN or infinite, which "
                            f"cannot be sent as JSON; nothing was sent. Give a "
                            f"finite number, or leave the argument out."}
-        await _audit(tool, args, note, result["error"])
+        await record(result["error"])
         return result
     try:
         deadline = 40.0
@@ -417,7 +495,7 @@ async def _call(
             "unreachable": True,
             "timed_out": True,
         }
-        await _audit(tool, args, note, result["error"])
+        await record(result["error"])
         return result
     except httpx.HTTPError as exc:
         result = {
@@ -425,7 +503,7 @@ async def _call(
                      f"{_UNREACHABLE_HINT}",
             "unreachable": True,
         }
-        await _audit(tool, args, note, result["error"])
+        await record(result["error"])
         return result
     drift = await _version_drift()
     if resp.status_code >= 400:
@@ -440,9 +518,9 @@ async def _call(
             result["bridge_version_note"] = drift
         audited = (f"rejected: {result['error']}" if audit_refusal_text
                    else f"rejected (HTTP {resp.status_code})")
-        await _audit(tool, args, note, audited)
+        await record(audited)
         return result
-    await _audit(tool, args, note, "ok")
+    await record("ok")
     if drift and isinstance(payload, dict):
         payload["bridge_version_note"] = drift
     return payload
@@ -742,49 +820,33 @@ async def get_launch_status(launch_id: str, note: str = "") -> dict:
 
 
 @mcp.tool()
-async def wait_for_launch(launch_id: str, timeout: float = 45,
+async def wait_for_launch(launch_id: str, timeout: float | None = None,
                           note: str = "") -> dict:
-    """Wait (up to `timeout` seconds, max 50) for a launch to settle
-    (active | failed | terminated), then return the same enriched record
-    as get_launch_status. Each call is deliberately bounded to fit inside
-    MCP client request timeouts (~60s): a still-booting result
-    (settled=false, with boot_elapsed/remaining seconds) is NORMAL for big
-    GPUs - just call wait_for_launch again to keep waiting; the wait parks
-    server-side, not in a poll loop. A backend restart mid-wait (dev
-    --reload) is absorbed: the wait reconnects and keeps parking; the
-    launch itself is resumed by the backend and keeps booting either
-    way."""
-    timeout = max(1.0, min(float(timeout), 50.0))
-    loop = asyncio.get_event_loop()
-    deadline = loop.time() + timeout
-    while True:
-        remaining = max(1.0, deadline - loop.time())
-        result = await _call(
-            "wait_for_launch", "GET", f"/launches/{launch_id}/wait",
-            note=note, args={"launch_id": launch_id, "timeout": timeout},
-            params={"timeout": remaining},
-            # The server parks up to `remaining`; give the socket headroom
-            # past that so a legitimate long park is not misread as death.
-            request_timeout=remaining + 15.0,
-        )
-        # A restart mid-park drops the socket. The launch is unharmed (the
-        # backend resumes it on startup), so reconnect and keep waiting
-        # instead of alarming the caller with a transport error.
-        if not result.get("unreachable"):
-            return result
-        if loop.time() >= deadline:
-            return {
-                "status": "unknown",
-                "settled": False,
-                "phase": "backend_restarting",
-                "phase_detail": (
-                    "The Manifold backend was unreachable for the whole wait "
-                    "window (it may be restarting). The launch itself is not "
-                    "affected - the backend resumes in-flight boots on "
-                    "startup. Call wait_for_launch again."
-                ),
-            }
-        await asyncio.sleep(2.0)
+    """Wait for a launch to settle (active | failed | terminated) and return
+    its record; `phase_detail` says where it stands. It answers after 50 s at
+    the latest (most MCP clients end a call at 60), in Claude Code after 25
+    min. settled=false is NORMAL for big GPUs: call it again. Give a `timeout`
+    only to hear earlier. A restart of the backend is waited out."""
+    timeout = _seconds(timeout, least=1.0)
+    result = await _wait(
+        "wait_for_launch", f"/launches/{launch_id}/wait",
+        lambda launch: launch.get("settled"), note=note,
+        args={"launch_id": launch_id, "timeout": timeout},
+        seconds=timeout, called="timeout")
+    if result.get("unreachable"):
+        # The launch is unharmed: no alarm with a transport error.
+        return {
+            "status": "unknown",
+            "settled": False,
+            "phase": "backend_restarting",
+            "phase_detail": (
+                "The Manifold backend was unreachable for the whole wait "
+                "window (it may be restarting). The launch itself is not "
+                "affected - the backend resumes in-flight boots on "
+                "startup. Call wait_for_launch again."
+            ),
+        }
+    return result
 
 
 @mcp.tool()
@@ -1516,15 +1578,16 @@ async def run_command(instance_id: str, command: str, timeout: float = 45,
     and return {exit_code, stdout, stderr}. Full shell parity, but audited:
     every command lands in the user's activity log with its exit code, which
     raw SSH would not. `timeout` is capped at 50s so the response always
-    arrives before an MCP client request timeout (~60s); a command that takes
-    longer is not stopped, only no longer waited for. From an stdout or
-    stderr longer than max_output_chars (at most 65,536) the middle is left
-    out, and a line there says how much (`truncated` is true). Use this for
+    comes before an MCP client gives up (~60s); a command that takes longer
+    is not stopped, only no longer waited for. From an stdout or stderr
+    longer than max_output_chars (at most 65,536) the middle is left out,
+    and a line there says how much (`truncated` is true). Use this for
     the quick real commands in between: inspecting files, checking
     nvidia-smi, preparing directories. Anything longer belongs in a job (run_job
     streams logs and survives restarts) or in run_detached - do NOT
-    hand-roll `nohup ... &` here: run_detached does that properly, records
-    the exit code, and keeps the idle sweep off the box while it runs."""
+    hand-roll `nohup ... &` or `sleep` here: run_detached records the exit
+    code and keeps the idle sweep off the box, and detached_status and
+    stream_job_logs do the waiting."""
     timeout = max(1.0, min(float(timeout), 50.0))
     return await _call(
         "run_command", "POST", f"/instances/{instance_id}/run",
@@ -1553,8 +1616,8 @@ async def run_detached(instance_id: str, command: str, purpose: str = "",
 
     `purpose` is what the work IS, in words - it appears in the activity
     verdict every other agent sees, so a good purpose is how your box
-    avoids being mistaken for a stray. Poll detached_status(handle) for
-    progress and the log tail; the full log is at
+    avoids being mistaken for a stray. To wait for the end, call
+    detached_status(handle, wait_seconds=...); the full log is at
     ~/.manifold/detached/<handle>.log on the instance."""
     body = {"command": command, "note": purpose}
     return await _call(
@@ -1568,6 +1631,7 @@ async def run_detached(instance_id: str, command: str, purpose: str = "",
 
 @mcp.tool()
 async def detached_status(instance_id: str, handle: str = "",
+                          wait_seconds: float = 0, after: int = 0,
                           note: str = "") -> dict:
     """Where a detached command stands: `state` is running | exited (with
     exit_code) | vanished | unreachable. Without a handle, a list of the
@@ -1576,31 +1640,42 @@ async def detached_status(instance_id: str, handle: str = "",
     when it started and ended. exited_at null means it had not ended when
     Manifold last looked.
 
+    To WAIT for the end, set wait_seconds (at most 50, in Claude Code 1500):
+    it answers as soon as the command has ended. `log_tail` is the end of the
+    output, with after=next_after of the last answer only what is new.
+
     Read the states literally. VANISHED means it ended and HOW is not
     knowable (a reboot, an external kill) - it is not a normal exit and not
     an error code. UNREACHABLE is a state of the connection, not the
     command: the work may well still be running; retry rather than
-    concluding it stopped. `log_tail` carries the last lines of output."""
+    concluding it stopped."""
     if not handle:
         answer = await _call("detached_status", "GET",
                              f"/instances/{instance_id}/detached",
                              note=note, args={"instance_id": instance_id})
-        # Without the commands: a setup script can be 16 KB, and it is where
-        # an `export TOKEN=...` line gets written.
         for row in answer.get("detached") or []:
-            row.pop("command", None)
+            _without_command(row)
         return answer
-    return await _call(
-        "detached_status", "GET",
-        f"/instances/{instance_id}/detached/{handle}",
-        note=note, args={"instance_id": instance_id, "handle": handle},
-    )
+    seconds = _seconds(wait_seconds)
+    return _without_command(await _wait(
+        "detached_status", f"/instances/{instance_id}/detached/{handle}",
+        lambda answer: answer.get("state") not in ("running", "unreachable"),
+        note=note, seconds=seconds, params={"after": max(0, int(after))},
+        args={"instance_id": instance_id, "handle": handle, "wait_seconds": seconds}))
+
+
+def _without_command(row: dict) -> dict:
+    """A setup script can be 16 KB, and it is where an `export TOKEN=...`
+    line gets written."""
+    row.pop("command", None)
+    return row
 
 
 @mcp.tool()
 async def get_job_status(task_id: str, note: str = "") -> dict:
     """Job state (queued|running|succeeded|failed|skipped), exit code, and the
-    persistent output paths it writes to."""
+    persistent output paths it writes to. To wait for its end, use
+    stream_job_logs."""
     return await _call(
         "get_job_status", "GET", f"/tasks/{task_id}",
         note=note, args={"task_id": task_id},
@@ -1794,8 +1869,9 @@ async def _pick_instance(instance_id: str | None, tool: str, note: str,
     return connected[0]
 
 
-# upload_file answers after this long. The upload itself goes on.
-UPLOAD_WAIT_SECONDS = 40.0
+# upload_file and download_file answer this long before their client gives up:
+# the piece that is on its way has to end first.
+FILE_MARGIN_SECONDS = 10.0
 # Up to this size there is nothing to go on from: what is sent again after a
 # break is as much (uploads.WRITE_BYTES in the backend).
 UPLOAD_SMALL_BYTES = 8 * 1024 * 1024
@@ -1965,9 +2041,10 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
     complete=true: all of it is there and its SHA-256 was compared, so there
     is no need to split a file or to check it by hand. Until then it is
     `<path>.part` on the instance and nothing has the real name. A large
-    file answers complete=false after 40 seconds and goes on by itself:
-    do something else, and call again with the SAME arguments to wait for
-    it. What broke off goes on where it stopped, in a later session too.
+    file answers complete=false after 40 seconds (in Claude Code only after
+    25 min) and goes on by itself: call again with the SAME arguments to
+    wait for it. What broke off goes on where it stopped, in a later session
+    too.
     stop=true gives an upload up and removes what had arrived.
 
     REFUSED (409) while the persistent filesystem is not mounted: the file
@@ -2005,7 +2082,7 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
         await _audit("upload_file", args, note, result.get("error", "stopped"))
         return result
     upload = upload or _Upload(target, path, local_path, version)
-    await asyncio.wait({upload.task}, timeout=UPLOAD_WAIT_SECONDS)
+    await asyncio.wait({upload.task}, timeout=_call_seconds() - FILE_MARGIN_SECONDS)
     if not upload.task.done():
         await _audit("upload_file", args, note,
                      f"in progress: {upload.sent}/{upload.total} bytes")
@@ -2024,7 +2101,6 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
 # from the .part file automatically). A 127MB batch output used to require
 # manual split/reassemble on the instance; this bakes that pattern in.
 DOWNLOAD_CHUNK_BYTES = 16 * 1024 * 1024
-DOWNLOAD_TIME_BUDGET_SECONDS = 40.0
 
 
 @mcp.tool()
@@ -2087,7 +2163,7 @@ async def download_file(remote_path: str, local_path: str,
                              f"ok: {offset} bytes -> {local_path}")
                 return {"local_path": local_path, "bytes": offset,
                         "complete": True}
-            if loop.time() - started > DOWNLOAD_TIME_BUDGET_SECONDS:
+            if loop.time() - started > _call_seconds() - FILE_MARGIN_SECONDS:
                 await _audit(
                     "download_file", args, note,
                     f"in progress: {offset}/{total} bytes")
@@ -2111,102 +2187,51 @@ async def download_file(remote_path: str, local_path: str,
         return result
 
 
-async def _task_settled(task_id: str) -> bool:
-    """True once the task reached a terminal state. Best-effort: any error
-    (unreachable backend, bad status) reads as 'not settled', leaving the
-    follow loop's own deadline and error handling to decide what to do."""
-    try:
-        resp = await _http().get(f"/tasks/{task_id}", timeout=15.0)
-        if resp.status_code >= 400:
-            return False
-        status = resp.json().get("status")
-    except (httpx.HTTPError, ValueError):
-        return False
-    return status in ("succeeded", "failed", "skipped")
+@mcp.tool()
+async def stream_job_logs(task_id: str, max_seconds: float | None = None,
+                          after: int = -1, note: str = "") -> dict:
+    """WAIT for a job and read what it wrote: answers when the job has ended,
+    or after max_seconds (at most 50, in Claude Code 1500: the default).
+    While `settled` is false, call again with after=next_after for the lines
+    you have not seen, the newest 100 at most; get_job_logs with a larger
+    `tail` has what lines_left_out counts. A model server never ends: ask
+    get_model_status whether it is ready."""
+    after = max(-1, int(after))
+    seconds = _seconds(max_seconds)
+    answer = await _wait(
+        "stream_job_logs", f"/tasks/{task_id}/logs",
+        lambda answer: answer.get("settled"), note=note, seconds=seconds,
+        params={"after": after, "tail": 100},
+        args={"task_id": task_id, "max_seconds": seconds, "after": after})
+    if "lines" in answer:
+        # A job's lines are numbered from 0 without a gap.
+        seqs = [line["seq"] for line in answer["lines"]] or [after + 1]
+        answer["count"] = len(answer["lines"])
+        answer["lines_left_out"] = max(0, seqs[0] - after - 1)
+        answer["next_after"] = max(seqs[-1], after) if answer["lines"] else after
+        answer["lines"] = _log_in_short(answer["lines"])
+    return answer
 
 
 @mcp.tool()
-async def stream_job_logs(task_id: str, max_seconds: float = 1800.0,
-                          note: str = "") -> dict:
-    """Follow a job's logs until it finishes (or max_seconds elapses), then
-    return its newest 100 lines in order. `count` is how many it wrote;
-    get_job_logs with a larger `tail` has the others. Useful for agents
-    tracking long training or fine-tuning runs.
-
-    Poll-based on the log sequence cursor rather than a long-held SSE socket:
-    each HTTP call is short, so a run that goes quiet for minutes between log
-    lines never trips a request timeout (the old SSE version errored after
-    30s of quiet)."""
-    args = {"task_id": task_id, "max_seconds": max_seconds}
-    loop = asyncio.get_event_loop()
-    deadline = loop.time() + max_seconds
-    last_seq = -1
-    lines: list[dict] = []
-    try:
-        while True:
-            resp = await _http().get(f"/tasks/{task_id}/logs", timeout=15.0)
-            if resp.status_code >= 400:
-                body = (resp.text or "").strip()
-                result = {"error": body[:300] or f"HTTP {resp.status_code}"}
-                await _audit("stream_job_logs", args, note,
-                             f"rejected: {result['error']}")
-                return result
-            for line in resp.json().get("lines", []):
-                if line.get("seq", 0) > last_seq:
-                    last_seq = line["seq"]
-                    lines.append(line)
-            if await _task_settled(task_id) or loop.time() >= deadline:
-                break
-            await asyncio.sleep(2.0)
-    except httpx.HTTPError as exc:
-        result = {"error": f"streaming failed: {exc}"}
-        await _audit("stream_job_logs", args, note, result["error"])
-        return result
-    await _audit("stream_job_logs", args, note,
-                 f"ok: {len(lines)} lines streamed")
-    return {"task_id": task_id, "lines": _log_in_short(lines[-100:]), "count": len(lines),
-            "lines_left_out": max(0, len(lines) - 100)}
-
-
-@mcp.tool()
-async def stream_task_events(task_id: str, max_seconds: float = 1800.0,
+async def stream_task_events(task_id: str, max_seconds: float | None = None,
                              note: str = "") -> dict:
-    """Follow a task's lifecycle events (queued -> launched -> started ->
-    finished/failed) until it settles (or max_seconds elapses), then return
-    every event once, in order.
-
-    Poll-based on the event-id cursor rather than a long-held SSE socket:
-    each HTTP call is short, so a training run's long quiet period never
-    trips a request timeout (the old SSE version errored after 30s of
-    quiet)."""
-    args = {"task_id": task_id, "max_seconds": max_seconds}
-    loop = asyncio.get_event_loop()
-    deadline = loop.time() + max_seconds
-    seen_ids: set = set()
-    events: list[dict] = []
-    try:
-        while True:
-            resp = await _http().get(f"/tasks/{task_id}/events", timeout=15.0)
-            if resp.status_code >= 400:
-                body = (resp.text or "").strip()
-                result = {"error": body[:300] or f"HTTP {resp.status_code}"}
-                await _audit("stream_task_events", args, note,
-                             f"rejected: {result['error']}")
-                return result
-            for ev in resp.json().get("events", []):
-                if ev.get("id") not in seen_ids:
-                    seen_ids.add(ev.get("id"))
-                    events.append(ev)
-            if await _task_settled(task_id) or loop.time() >= deadline:
-                break
-            await asyncio.sleep(2.0)
-    except httpx.HTTPError as exc:
-        result = {"error": f"streaming failed: {exc}"}
-        await _audit("stream_task_events", args, note, result["error"])
-        return result
-    await _audit("stream_task_events", args, note,
-                 f"ok: {len(events)} events streamed")
-    return {"task_id": task_id, "events": events, "count": len(events)}
+    """Wait for a job like stream_job_logs, and return its lifecycle events
+    (queued -> launched -> started -> finished/failed) instead of its log:
+    every one, in order, with `settled`."""
+    seconds = _seconds(max_seconds)
+    args = {"task_id": task_id, "max_seconds": seconds}
+    waited = await _wait(
+        "stream_task_events", f"/tasks/{task_id}/logs",
+        lambda answer: answer.get("settled"), note=note, seconds=seconds,
+        params={"tail": 0}, args=args)
+    if "settled" not in waited:
+        return waited                   # refused, or no backend
+    answer = await _call("stream_task_events", "GET", f"/tasks/{task_id}/events",
+                         note=note, args=args, audit_to=[])
+    if "events" in answer:
+        answer |= {"count": len(answer["events"]), "settled": waited["settled"]}
+    return answer
 
 
 @mcp.tool()
@@ -2477,10 +2502,6 @@ async def update_agent_context(
 # backend's. Approvals the session asks for are decided with the existing
 # get_pending_approvals / decide_approval tools.
 
-# The long-poll's server-side wait per call: under the ~60 s an MCP client
-# allows one request, with room for the reply.
-HARNESS_WAIT_CAP_SECONDS = 50.0
-
 # A text in a session's events or turns is cut to LONG_TEXT_CHARS: a model's
 # thinking, a file it writes, what a command printed. What the model answered
 # is never cut. And one reply of harness_wait_events holds about
@@ -2720,12 +2741,13 @@ async def harness_send_message(session_id: str, content: str, note: str = "") ->
 
 
 @mcp.tool()
-async def harness_wait_events(session_id: str, after: int = 0, wait_seconds: float = 45,
+async def harness_wait_events(session_id: str, after: int = 0,
+                              wait_seconds: float | None = None,
                               live: bool = False, note: str = "") -> dict:
     """Follow a harness session: what happened after event `after`. The call
     waits until the session stops running (it is at rest, or a tool call
-    waits for an approval) or wait_seconds pass (at most 50, to fit MCP
-    client timeouts). When it is not running, `next_step` says what to do.
+    waits for an approval) or wait_seconds pass (at most 50, in Claude Code
+    1500: the default). When it is not running, `next_step` says what to do.
     Call it again with after=next_after until `done` is true: the session is
     at rest and you have read everything. `more` is true when there are
     further events already; they did not fit in this reply.
@@ -2746,16 +2768,19 @@ async def harness_wait_events(session_id: str, after: int = 0, wait_seconds: flo
     written (text_delta, reasoning_delta, tool_output_delta). That takes many
     calls and is a lot to read, and every reply arrives whole in its
     assistant_turn anyway: use it only to look inside a long step."""
-    wait = max(0.0, min(float(wait_seconds), HARNESS_WAIT_CAP_SECONDS))
+    wait = _seconds(wait_seconds)
     after = max(0, int(after))
-    answer = await _call(
-        "harness_wait_events", "GET", f"/harness/sessions/{session_id}/events",
+
+    def over(answer: dict) -> bool:
+        busy = (answer["status"] == "running"
+                or answer["status_reason"] == "waiting_for_rollback")
+        return not busy or answer["more"] or (live and bool(answer["events"]))
+
+    answer = await _wait(
+        "harness_wait_events", f"/harness/sessions/{session_id}/events", over,
         note=note, args={"session_id": session_id, "after": after, "wait_seconds": wait},
-        params={"after": after, "stream": "false", "live": "true" if live else "false",
-                "wait_seconds": wait},
-        # The backend parks up to `wait`; headroom past that so a legitimate
-        # wait is not misread as a dead backend.
-        request_timeout=wait + 15.0)
+        params={"after": after, "stream": "false", "live": "true" if live else "false"},
+        seconds=wait)
     if "events" in answer:
         if not live:
             _events_in_short(answer)

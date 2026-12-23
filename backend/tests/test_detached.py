@@ -36,17 +36,17 @@ from tests.test_terminal import launch_connected
 
 
 def test_parse_probe_reads_the_three_states():
-    assert det.parse_probe("RUNNING\n---MANIFOLD-LOG---\nline1\nline2") == (
+    assert det.parse_probe("RUNNING\n---MANIFOLD-LOG---\nline1\nline2")[:3] == (
         "running", None, "line1\nline2")
-    assert det.parse_probe("EXIT 3\n---MANIFOLD-LOG---\n") == ("exited", 3, "")
-    assert det.parse_probe("VANISHED\n---MANIFOLD-LOG---\nx") == (
+    assert det.parse_probe("EXIT 3\n---MANIFOLD-LOG---\n")[:3] == ("exited", 3, "")
+    assert det.parse_probe("VANISHED\n---MANIFOLD-LOG---\nx")[:3] == (
         "vanished", None, "x")
 
 
 def test_garbage_probe_output_is_unknown_not_a_state():
     """A parse failure must not be reported as any state of the command -
     the truthful-or-absent rule, applied to our own plumbing."""
-    state, code, _log = det.parse_probe("Connection reset by peer")
+    state, code, _log, _size = det.parse_probe("Connection reset by peer")
     assert state == "unknown"
     assert code is None
 
@@ -166,7 +166,7 @@ async def ended(conn, handle, seconds=PATIENCE_SECONDS) -> tuple[str, int | None
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         _code, stdout, _err = await conn.run(det.probe_line(handle))
-        state, code, log = det.parse_probe(stdout)
+        state, code, log, _size = det.parse_probe(stdout)
         if state not in ("running", "unknown"):     # unknown: ask again
             return state, code, log
         await asyncio.sleep(0.05)

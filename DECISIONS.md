@@ -17688,3 +17688,54 @@ because the sending thread had not come to it yet.
 never lets anybody else run. If one of the app's own loops wakes up in those
 milliseconds, it goes round for good. With a loop that is always about to wake
 up it hangs every time. The replacement gives the others their turn now.
+
+## 2026-12-23 - Phase 140: waiting for remote work is one call
+
+**Found** in one Mac's records: 346 calls of `wait_for_launch` for 69
+launches, up to 24 in a row, because one call could last 50 seconds. For a
+detached command there was nothing to wait with. Agents slept in
+`run_command` and looked again: 31 chains of three or more such calls, the
+longest 26 calls in 25 minutes. Each of them is a turn in which the agent
+reads its whole context again. The two tools that did wait,
+`stream_job_logs` and `stream_task_events`, waited 30 minutes by default,
+which a client that ends a call after 60 seconds never sees the end of, and
+`stream_job_logs` fetched the whole log every two seconds.
+
+**Decided:** a call lasts as long as its client lets it. A client says its
+name when it connects. For `claude-code` that is 25 minutes: its
+documentation gives a call 28 hours, but ends one that is silent for 30
+minutes. (The name was recorded from version 2.1.355 with a small test
+server.) It also moves a call of over two minutes to the background and
+reports the result, so one call covers a launch and does not block the
+agent. Everybody else keeps 50 seconds. `MCP_TOOL_TIMEOUT` is respected
+when it is lower. This is one function, `_call_seconds`, for every tool that
+waits or moves a file.
+
+**Decided:** waiting ends when the work ends. `detached_status` got
+`wait_seconds`, `stream_job_logs` answers when the job has ended and says so
+(`settled`), and both take `after=next_after`, so that an agent reads each
+line once.
+
+**How:** the bridge asks in requests of at most four minutes and goes on
+through a restart of the backend, with one audit row for the whole wait. For
+a detached command the backend asks the box every two seconds. Holding one
+SSH command open instead would be simpler, but a box takes ten at once, and
+every waiting agent would use one up.
+
+**Decided:** the log of a detached command is shown as a terminal shows it. A
+progress bar writes one line again and again with a carriage return; only its
+last state is left. Sixty "lines" of such a log could be megabytes, now an
+answer has 8,000 characters of it at most.
+
+**Decided:** `detached_status` leaves the command out, as its list did
+already. It can be a setup script of 16 KB with a token in it, and it came
+back with every look.
+
+**Alternatives:** progress messages to keep a call alive: Claude Code does not
+let them extend its limit, and other clients need not read them. A longer
+limit for everybody: a call that its client has given up is an error for the
+agent, and its answer is lost.
+
+**Decided:** `everyday`, the selection for agents that should see few tools,
+has `stream_job_logs` now and `get_launch_status` no longer:
+`wait_for_launch` returns the same record, with `timeout=1` at once.

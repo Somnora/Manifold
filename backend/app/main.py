@@ -365,6 +365,7 @@ FiniteFloat = Annotated[float, Query(allow_inf_nan=False)]
 DbInt = Annotated[int, Query(ge=SQLITE_MIN_INTEGER, le=SQLITE_MAX_INTEGER)]
 ByteCount = Annotated[int, Query(ge=0, le=SQLITE_MAX_INTEGER)]
 OptionalDbInt = Annotated[int | None, Query(ge=SQLITE_MIN_INTEGER, le=SQLITE_MAX_INTEGER)]
+LogPosition = Annotated[int, Query(ge=0, le=SQLITE_MAX_INTEGER)]
 DbIntInPath = Annotated[int, PathParam(ge=SQLITE_MIN_INTEGER, le=SQLITE_MAX_INTEGER)]
 
 
@@ -3115,10 +3116,17 @@ def create_app(
                 "log_path": f"~/.manifold/detached/{handle}.log"}
 
     @app.get("/instances/{instance_id}/detached/{handle}")
-    async def detached_status(instance_id: str, handle: str):
+    async def detached_status(instance_id: str, handle: str,
+                              wait_seconds: FiniteFloat = 0.0,
+                              after: LogPosition = 0):
         """Where a detached command stands: running | exited | vanished |
         unreachable. Unreachable is a state of the CONNECTION, not of the
-        command - a box we cannot probe is never reported as stopped."""
+        command - a box we cannot probe is never reported as stopped.
+
+        `wait_seconds` (at most 300) holds the answer until the command has
+        ended or the time is over. `log_tail` is the end of its log; with
+        `after`, the `next_after` of an earlier answer, of what was written
+        since then."""
         from . import detached as det
         if not det.HANDLE_RE.match(handle):
             raise HTTPException(404, f"no detached command {handle!r}")
@@ -3127,12 +3135,21 @@ def create_app(
             raise HTTPException(404, f"no detached command {handle!r} "
                                      f"on {instance_id}")
 
-        def payload(state: str, exit_code, log_tail):
+        if wait_seconds > 0 and row["exited_at"] is None:
+            await det.wait_until_ended(
+                lambda: orchestrator.connections.get(instance_id), handle,
+                row["pid"], min(float(wait_seconds), 300.0))
+            row = db.get_detached(handle) or row
+
+        def payload(state: str, exit_code, log_tail, log_bytes=None):
             return {
                 "handle": handle, "instance_id": instance_id, "state": state,
                 "exit_code": exit_code, "started_at": row["started_at"],
                 "command": row["command"], "note": row["note"],
                 "created_by": row["created_by"], "log_tail": log_tail,
+                # Where the next call goes on reading: where this one did, as
+                # long as the log cannot be read.
+                "next_after": after if log_bytes is None else log_bytes,
             }
 
         conn = orchestrator.connections.get(instance_id)
@@ -3145,10 +3162,10 @@ def create_app(
             return payload("unreachable", None, None)
         try:
             _code, stdout, _err = await conn.run(
-                det.probe_line(handle), timeout=20.0)
+                det.probe_line(handle, after), timeout=20.0)
         except ConnectionError:
             return payload("unreachable", None, None)
-        state, exit_code, log_tail = det.parse_probe(stdout)
+        state, exit_code, log_tail, log_bytes = det.parse_probe(stdout, after)
         if state == "running":
             dispatcher.touch_activity(instance_id)
         elif state in ("exited", "vanished") and row["exited_at"] is None:
@@ -3169,7 +3186,7 @@ def create_app(
         if state == "unknown" and row["exited_at"] is not None:
             state = "exited" if row["exit_code"] is not None else "vanished"
             exit_code = row["exit_code"]
-        return payload(state, exit_code, log_tail)
+        return payload(state, exit_code, log_tail, log_bytes)
 
     @app.get("/instances/{instance_id}/detached")
     async def list_detached_commands(instance_id: str):
@@ -5074,10 +5091,26 @@ def create_app(
         return task
 
     @app.get("/tasks/{task_id}/logs")
-    async def get_task_logs(task_id: str, tail: OptionalDbInt = None):
-        if queue.get(task_id) is None:
-            raise HTTPException(404, f"task {task_id} not found")
-        return {"task_id": task_id, "lines": queue.get_logs(task_id, tail)}
+    async def get_task_logs(task_id: str, tail: OptionalDbInt = None,
+                            after: DbInt = -1,
+                            wait_seconds: FiniteFloat = 0.0):
+        """The job's log lines after line number `after`, the newest `tail` of
+        them, with where the job stands. `wait_seconds` (at most 300) holds
+        the answer until the job has ended or the time is over."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + min(float(wait_seconds), 300.0)
+        while True:
+            task = queue.get(task_id)
+            if task is None:
+                raise HTTPException(404, f"task {task_id} not found")
+            settled = task["status"] in db.FINISHED_STATUSES
+            left = deadline - loop.time()
+            if settled or left <= 0:
+                break
+            await asyncio.sleep(min(1.0, left))
+        return {"task_id": task_id, "status": task["status"],
+                "exit_code": task.get("exit_code"), "settled": settled,
+                "lines": queue.get_logs(task_id, tail, after)}
 
     @app.get("/tasks/{task_id}/logs/stream")
     async def stream_task_logs(task_id: str, poll_interval: FiniteFloat = 0.2):
