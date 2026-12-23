@@ -1450,17 +1450,6 @@ export const api = {
       (r) => r.presets,
     ),
 
-  approvals: () =>
-    request<{ approvals: Approval[]; timeout_seconds: number }>(
-      "/autopilot/approvals",
-    ),
-
-  decideApproval: (id: string, approve: boolean) =>
-    request<{ approval: Approval }>(`/autopilot/approvals/${id}`, {
-      method: "POST",
-      body: JSON.stringify({ approve }),
-    }),
-
   autopilotRuns: () =>
     request<{ runs: AgentRun[] }>("/autopilot/runs").then((r) => r.runs),
 

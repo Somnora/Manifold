@@ -3,14 +3,15 @@
 // Run against the STATIC EXPORT + a mock backend (zero live spend):
 //   MANIFOLD_MOCK=1 uv run --directory ../backend uvicorn app.main:create_default_app --factory --port 8123
 //   NEXT_PUBLIC_API_URL=http://127.0.0.1:8123 npm run build
-//   npx serve out -l 3123
+//   python3 e2e/serve-export.py 3123
 //   BASE=http://127.0.0.1:3123 npx --yes playwright node e2e/harness-workbench.mjs
 //
 // Checks:
-//   1. Zero uncaught page errors or hydration mismatches across /, /models,
-//      /workbench, /history, and /settings.
+//   1. Zero uncaught page errors or hydration mismatches across /, /autopilot,
+//      /models, /workbench, /history, and /settings.
 //   2. GlobalApprovalBanner chip is present in the header and opens a
-//      portal-mounted drawer on <body> that closes with Escape.
+//      portal-mounted drawer on <body> that closes with Escape. The Autopilot
+//      page draws the same cards, and neither says "none" when it cannot know.
 //   3. /models Model Hub loads live models, opens Deploy Any Model (portalled),
 //      compiles a real serving plan via POST /models/plan, and opens Connect
 //      Any Agent with zero leaked secrets via GET /gateway/client-config.
@@ -80,6 +81,87 @@ await paletteTitle.waitFor({ state: "visible", timeout: 10000 });
 await page.keyboard.press("Escape");
 await paletteTitle.waitFor({ state: "detached", timeout: 5000 });
 ok(true, "Command palette opens portalled and closes on Escape");
+
+// 1c. Approvals on /autopilot. The answers are stubbed, because mock mode has
+// no agent card to show and no way to fail or refuse on demand.
+const approvals = page.locator('[data-testid="autopilot-approvals"]');
+const says = (locator, text) =>
+  locator.filter({ hasText: text }).waitFor({ timeout: 15000 }).then(() => true, () => false);
+const shot = async (name) => {
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
+};
+const now = Date.now();
+const agentCard = {
+  id: "card-agent", run_id: "harness:s1", run_goal: null, seq: 1, status: "pending",
+  action: "harness_shell", created_at: new Date(now).toISOString(),
+  args: {
+    tool: "run_shell", call_id: "c1", expires_at: new Date(now + 170_000).toISOString(),
+    preview: { command: "npm test -- --runInBand", cwd: "/work/demo", sandbox: "host", risk: "mutating" },
+  },
+};
+const autopilotCard = {
+  id: "card-autopilot", run_id: "run-1", run_goal: "train the student", seq: 2, status: "pending",
+  action: "launch_instance", created_at: new Date(now).toISOString(),
+  args: { instance_type: "gpu_1x_a10", region: "us-west-1" },
+};
+const reply = (status, json) =>
+  ({ status, json, headers: { "access-control-allow-origin": "*" } });
+const failing = reply(500, { detail: "stubbed failure" });
+const listing = (...cards) => reply(200, { approvals: cards, timeout_seconds: 600 });
+let answer = failing;
+const decided = [];
+await page.route(/\/approvals\/[^/]+$/, (route) => {
+  const request = route.request();
+  if (request.method() !== "POST") return route.fulfill(answer);
+  decided.push([new URL(request.url()).pathname, request.postDataJSON()]);
+  return route.fulfill(reply(403, { detail: "deciding this needs admin" }));
+});
+
+await page.goto(`${BASE}/autopilot`, { waitUntil: "networkidle" });
+ok(await says(approvals, "cannot be shown yet"), "/autopilot says approvals could not be loaded");
+ok((await approvalChip.innerText()).includes("—"), "the header shows no count it does not have");
+await shot("approvals-1-not-loaded");
+
+answer = listing(agentCard, autopilotCard);
+ok(await says(approvals, "Waiting for your approval (2)"), "/autopilot lists what is waiting");
+const cards = await approvals.innerText();
+ok(cards.includes("$ npm test -- --runInBand"), "an agent's card shows its command");
+ok(!cards.includes('{"'), "no card is raw JSON");
+ok(/auto-denies in 2m/.test(cards), "an agent's card counts down to its own deadline");
+ok(/auto-denies in (9|10)m/.test(cards), "an Autopilot card counts down on Autopilot's clock");
+await shot("approvals-2-waiting");
+
+await approvals.getByRole("button", { name: "Deny" }).first().click();
+ok(await says(approvals, "STILL PENDING"), "a refused decision says the action is still pending");
+ok(
+  JSON.stringify(decided) === JSON.stringify([["/approvals/card-agent", { approve: false }]]),
+  `the click decided that card and nothing else (sent ${JSON.stringify(decided)})`,
+);
+
+answer = failing;
+ok(await says(approvals, "NOT live"), "cards from before a failed poll are marked as not live");
+ok(
+  await approvals.getByRole("button", { name: "Approve" }).first().isDisabled(),
+  "and cannot be decided until the backend answers",
+);
+await shot("approvals-3-not-live");
+
+answer = listing();
+await approvals.waitFor({ state: "detached", timeout: 15000 });
+ok((await approvalChip.innerText()).includes("0"), "nothing waiting: no panel, and a count of 0");
+answer = failing;
+ok(await says(approvals, "Nothing was waiting then"), "after a failed poll, none is only what was true then");
+await approvalChip.click();
+await approvalTitle.waitFor({ timeout: 10000 });
+ok(
+  (await approvalTitle.innerText()).includes("—") &&
+    !(await page.locator('[role="dialog"]').innerText()).includes("No pending approvals"),
+  "the header's list does not say none are pending either",
+);
+await shot("approvals-4-unknown");
+await page.keyboard.press("Escape");
+await approvalTitle.waitFor({ state: "detached", timeout: 5000 });
+await page.unroute(/\/approvals\/[^/]+$/);
 
 // 2. Model Hub (/models): Deploy Any Model + Connect Any Agent + Tabs
 await page.goto(`${BASE}/models`, { waitUntil: "networkidle" });
@@ -169,7 +251,7 @@ ok(true, "/settings renders Shadeform, Gateway Aliases & Auto-Wake, External MCP
 
 ok(
   pageErrors.length === 0,
-  `Zero uncaught page/hydration errors across all 5 routes (saw ${pageErrors.length})`,
+  `Zero uncaught page/hydration errors across all 6 routes (saw ${pageErrors.length})`,
 );
 
 await browser.close();

@@ -16986,6 +16986,28 @@ unasked.
 GitHub installs with. It is stricter than npm 11 about what a lockfile must
 list.
 
+### One approval card, one list, one count
+
+**What.** The Autopilot page's approvals panel shows the header list's cards,
+from the header list's state. It had its own poll and its own card.
+
+**Why.** The copy had fallen behind in four ways. A failed poll looked like
+"nothing is waiting". An agent's card was raw JSON. It counted down on
+Autopilot's clock instead of its own deadline. And a click the backend refused
+because of the person's role looked accepted, while the action stayed pending
+and ran toward its auto-deny.
+
+**A count only when it is known.** The header showed a green 0 after the
+backend stopped answering, because the list was empty the last time it did. An
+empty list from before a failed poll says nothing about now, so the count is
+"—" and the mark is red. Cards already on screen stay, marked as a snapshot,
+with their buttons off. The auto-deny clock is also unknown until the backend
+has sent it; it used to be assumed to be ten minutes.
+
+**Checked by** `e2e/harness-workbench.mjs` with stubbed answers, because mock
+mode cannot fail or refuse on demand. With three of the faults put back, four
+of its checks fail.
+
 ### The browser checks get their own file server
 
 **What.** `dashboard/e2e/serve-export.py` replaces `python3 -m http.server`.
