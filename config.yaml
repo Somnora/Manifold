@@ -243,8 +243,9 @@ preferences:
     # survives. Termination RESCUES first, then re-checks.
     #
     # WHERE the data goes (both may be on):
-    to_filesystem: true    # rsync scratch to the Lambda persistent volume.
-                           # Datacenter-local, so effectively free and total.
+    to_filesystem: true    # rsync scratch to the Lambda persistent volume, into
+                           # ephemeral-backup/<day>-<launch id>/. Everything
+                           # that lies there, logs and scripts included.
     to_local: false        # also pull the files down to THIS machine over the
                            # managed SSH connection. Costs real transfer time
                            # while the GPU bills, so it is off by default and
@@ -254,7 +255,8 @@ preferences:
                            # not fit are SKIPPED and reported, never silently
                            # dropped.
     # WHAT is worth rescuing:
-    #   all      every file the sidecar flags as valuable
+    #   all      every file of a type on the list (VALUABLE_PATTERNS in
+    #            backend/app/data_safety.py): weights, data, images, sound
     #   outputs  only a job's deliverables (outputs/...), leaving multi-GB
     #            checkpoints and caches behind
     scope: all

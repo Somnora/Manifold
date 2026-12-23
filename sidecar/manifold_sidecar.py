@@ -86,7 +86,8 @@ EPHEMERAL_ROOT = Path(os.environ.get("MANIFOLD_EPHEMERAL_ROOT", "/workspace/ephe
 # Files worth warning about before termination. Overridable via env:
 # MANIFOLD_VALUABLE_PATTERNS="*.safetensors,*.pt,*.bin"
 DEFAULT_VALUABLE_PATTERNS = [
-    "*.safetensors", "*.pt", "*.ckpt", "*.bin", "*.gguf",
+    "*.safetensors", "*.pt", "*.pth", "*.ckpt", "*.bin", "*.gguf",
+    "*.npy", "*.npz", "*.parquet", "*.pkl", "*.h5",
     "*.png", "*.jpg", "*.jsonl", "*.csv", "*.srt", "*.wav", "*.mp4",
 ]
 STREAM_INTERVAL_SECONDS = float(os.environ.get("MANIFOLD_STREAM_INTERVAL", "2.0"))

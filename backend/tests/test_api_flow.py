@@ -42,7 +42,7 @@ def test_full_lifecycle_over_http(client):
     # through in ONE call — the user does not have to know about any of it.
     resp = client.delete(f"/instances/{instance_id}")
     assert resp.status_code == 200
-    assert resp.json()["rescue"]["synced_to"].endswith("/ephemeral-backup/")
+    assert "/ephemeral-backup/" in resp.json()["rescue"]["synced_to"]
 
     history = client.get("/launches").json()["launches"]
     row = next(l for l in history if l["id"] == launch["id"])

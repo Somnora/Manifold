@@ -154,7 +154,9 @@ export function InstanceCard({
         setNotice(
           rescue.synced_to
             ? `Saved to ${rescue.synced_to}`
-            : `Saved ${rescue.downloaded.length} file(s) to ${rescue.local_dir}`,
+            : rescue.downloaded.length > 0
+              ? `Saved ${rescue.downloaded.length} file(s) to ${rescue.local_dir}`
+              : "No results are left to save",
         );
         setBlockedFiles(null);
         setBlockedRescue(null);

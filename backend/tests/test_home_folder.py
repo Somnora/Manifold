@@ -33,7 +33,8 @@ def look(home, **environment) -> tuple[dict, int]:
                           capture_output=True, text=True, timeout=60,
                           env={**os.environ, "HOME": str(home), **environment})
     assert done.returncode == 0, done.stderr
-    return data_safety.found_in_home(done.stdout)
+    found, unread = data_safety.what_was_found(done.stdout)
+    return {key: found[key] for key in ("count", "size_bytes", "files")}, unread
 
 
 def put(path, size=1):
@@ -65,9 +66,9 @@ def test_a_disk_mounted_below_it_is_not_the_home_folder(tmp_path):
     """Lambda's persistent filesystem can sit there, and it survives."""
     put(tmp_path / "home" / "manifold-data" / "kept.pt")
     put(tmp_path / "home" / "lost.pt")
-    script = data_safety._LOOK_IN_HOME.replace(
-        "home = os", "os.path.ismount = lambda p: p.endswith('/manifold-data')\nhome = os", 1)
-    done = subprocess.run(["python3", "-c", script, "20", "*.pt"], capture_output=True,
+    script = data_safety._LOOK.replace(
+        "home, root =", "os.path.ismount = lambda p: p.endswith('/manifold-data')\nhome, root =", 1)
+    done = subprocess.run(["python3", "-c", script, "~", "20", "*.pt"], capture_output=True,
                           text=True, timeout=60, env={**os.environ, "HOME": str(tmp_path / "home")})
     assert [f["path"] for f in json.loads(done.stdout)["files"]] == ["~/lost.pt"]
 
@@ -190,7 +191,7 @@ def test_a_look_that_fails_stops_nothing_and_is_said(box, monkeypatch):
 
 def test_what_is_known_is_said_when_the_scratch_disk_is_not(box, monkeypatch):
     async def nobody(instance_id):
-        return None, "no answer"
+        return None, None, "no answer"
 
     monkeypatch.setattr(box.orchestrator, "_look_for_files", nobody)
     assert box.end(lose_home_files="true").status_code == 200
@@ -219,8 +220,8 @@ async def cluster_with_results(tmp_path):
         async def run(command, rank=rank, **options):
             assert command == data_safety.look_in_home_command()
             files = [{"path": "~/a.pt", "size_bytes": rank + 1, "modified": "x"}]
-            return 0, json.dumps({"count": 1, "size_bytes": rank + 1,
-                                  "files": files, "unread": 0}), ""
+            return 0, json.dumps({"count": 1, "size_bytes": rank + 1, "files": files,
+                                  "others": {"count": 0, "size_bytes": 0}, "unread": 0}), ""
         orch.connections[iid].run = run
     return orch, db, client, cluster["id"], ids
 

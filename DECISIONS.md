@@ -18033,3 +18033,38 @@ new argument. It gets the list and the advice to move the files.
 deleting without saving. Both answers now count only as a real `true`. And the
 mock catalog was shared: a test that gave a GPU type capacity gave it to every
 later test, so two others failed or passed depending on the order.
+
+## 2026-12-23 - Phase 152: the scratch disk is saved whole, each machine's apart
+
+**Found,** while looking for what Phase 151 leaves open:
+- Every single instance copied its scratch disk to the same folder,
+  `ephemeral-backup/`. The next instance's `outputs/model.pt` replaced the last
+  one's, and both rescues had said "saved". Phase 118 gave the nodes of a
+  cluster a folder each for that reason and left single instances alone.
+- A disk without a file of a listed type counted as empty. `.pth`, NumPy,
+  pickle, Parquet and HDF5 were not on the list, and logs, scripts and JSON
+  went without a word. Half of the owner's commands on that disk name a log.
+- When the copy timed out or the link broke, the rescue raised although it
+  promises not to. The termination failed, and the idle sweep tried again for
+  ever while the instance billed.
+
+**Decided:**
+- A single instance's files go to `ephemeral-backup/<day>-<launch id>/`. The
+  launch id, because an instance id is a name on GCP and can come back. Files
+  copied before this stay where they are.
+- The five types are on the list: they hold up a termination that cannot save
+  them.
+- Everything else is copied too when there is a persistent filesystem (55 of
+  the owner's 59 instances had one). It never holds up a termination; what is
+  left behind is counted in `other_files` and the audit log. For such files
+  alone, installed packages and `cache/` are not copied: that can take minutes
+  at the price of a GPU.
+- Installed packages are not anybody's results: images and arrays inside
+  `site-packages` no longer hold up a termination.
+- Manifold looks itself, over SSH, and asks the sidecar only when that gives
+  no answer. The sidecar knows the list of the version that launched it.
+- A copy that does not finish means "not saved": results keep the instance
+  running and ring the bell, logs do not.
+
+**Known limits:** a copy may take ten minutes. A single log file keeps nothing
+running, so if it cannot be copied it is lost, and the audit log says so.

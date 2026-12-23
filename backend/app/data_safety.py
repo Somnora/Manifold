@@ -37,124 +37,113 @@ OUTPUTS_PREFIX = "outputs/"
 
 GIB = 1024 ** 3
 
-# The files the sidecar calls valuable, for asking a box without it. The same
-# list as in sidecar/manifold_sidecar.py, which is one file of its own; a test
-# compares what the two find.
+# File types that are somebody's results. While one of these on the scratch disk
+# cannot be saved, no termination goes through. The same list as in
+# sidecar/manifold_sidecar.py, which is one file of its own; a test compares
+# what the two find.
 VALUABLE_PATTERNS = (
-    "*.safetensors", "*.pt", "*.ckpt", "*.bin", "*.gguf",
+    "*.safetensors", "*.pt", "*.pth", "*.ckpt", "*.bin", "*.gguf",
+    "*.npy", "*.npz", "*.parquet", "*.pkl", "*.h5",
     "*.png", "*.jpg", "*.jsonl", "*.csv", "*.srt", "*.wav", "*.mp4",
 )
 
-# Runs on the box with its own Python and nothing installed. A name that is
-# not UTF-8 is reported with a replacement character: it cannot be downloaded
-# under that name, so it counts as not saved unless the volume gets it.
-_LOOK_FOR_FILES = """
+# The home folder dies with the instance too, and nothing in it is saved. What
+# is asked about there. On the scratch disk JSON is one of the other files: it
+# is saved when it can be, and stops nothing.
+HOME_PATTERNS = VALUABLE_PATTERNS + ("*.json",)
+
+# How many files of the home folder are named; all of them are counted.
+HOME_FILES_NAMED = 20
+
+# Runs on the box with its own Python and nothing installed. `files` are those
+# that match a pattern, `others` counts the rest of what somebody put there.
+# - Installed packages are never looked at.
+# - In the home folder hidden names, links and mounted disks (a persistent
+#   filesystem, say) are not either.
+# - `others` leaves out hidden names and the scratch disk's cache folder.
+# A name that is not UTF-8 is reported with a replacement character: it cannot
+# be downloaded under that name, so it counts as not saved unless the volume
+# gets it.
+_LOOK = """
 import datetime, fnmatch, json, os, stat, sys
-root, patterns = sys.argv[1], sys.argv[2:]
-files, unread = [], []
+place, named, patterns = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+home, root = place == "~", os.path.expanduser(place)
+files, others, unread = [], [0, 0], []
 walk = os.walk(root, onerror=lambda e: unread.append(1)) if os.path.isdir(root) else ()
-for folder, _, names in walk:
+for folder, inner, names in walk:
+    skip = {"node_modules", "site-packages"}
+    if "conda-meta" in inner:
+        skip.update(inner)
+    if "pyvenv.cfg" in names:
+        skip.update(("bin", "etc", "include", "lib", "lib64", "share"))
+    inner[:] = [n for n in inner if n not in skip and not (home and (
+        n[0] == "." or os.path.ismount(os.path.join(folder, n))))]
     for name in names:
-        if not any(fnmatch.fnmatch(name, p) for p in patterns):
-            continue
         path = os.path.join(folder, name)
+        inside = os.path.relpath(path, root)
+        parts = inside.split(os.sep)
+        hidden = any(p[0] == "." for p in parts)
+        wanted = any(fnmatch.fnmatch(name, p) for p in patterns) and not (home and hidden)
+        if not wanted and (hidden or parts[0] == "cache"):
+            continue
         try:
-            info = os.stat(path)
+            info = os.stat(path) if wanted and not home else os.lstat(path)
         except OSError:
             continue
-        if stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        if wanted:
             files.append({
-                "path": os.fsencode(os.path.relpath(path, root)).decode("utf-8", "replace"),
+                "path": "~/" * home + os.fsencode(inside).decode("utf-8", "replace"),
                 "size_bytes": info.st_size,
                 "modified": datetime.datetime.fromtimestamp(
                     info.st_mtime, tz=datetime.timezone.utc).isoformat(timespec="seconds")})
+        else:
+            others[0] += 1
+            others[1] += info.st_size
 files.sort(key=lambda f: f["size_bytes"], reverse=True)
-print(json.dumps({"files": files, "unread": len(unread)}))
+print(json.dumps({"count": len(files), "size_bytes": sum(f["size_bytes"] for f in files),
+                  "files": files[:named] if named else files, "unread": len(unread),
+                  "others": {"count": others[0], "size_bytes": others[1]}}))
 """
 
 
 def look_for_files_command(root: str = EPHEMERAL_ROOT) -> str:
-    """What the sidecar's /storage/unpersisted does, as one SSH command."""
-    return shlex.join(["python3", "-c", _LOOK_FOR_FILES, root, *VALUABLE_PATTERNS])
-
-
-def files_found(said: str) -> tuple[list[dict], int]:
-    """The answer to look_for_files_command: the files, and how many folders
-    could not be read. ValueError when it is no such answer."""
-    try:
-        answer = json.loads(said)
-        return list(answer["files"]), int(answer["unread"])
-    except (KeyError, TypeError) as exc:
-        raise ValueError(f"not an answer: {exc}") from exc
-
-
-# The home folder dies with the instance too, and nothing in it is saved. What
-# counts there: the files above, and the other forms results are written in. A
-# file too many costs one question, a file too few costs the file.
-HOME_PATTERNS = VALUABLE_PATTERNS + (
-    "*.json", "*.pth", "*.npy", "*.npz", "*.parquet", "*.pkl", "*.h5")
-
-# How many of them are named; all of them are counted.
-HOME_FILES_NAMED = 20
-
-# Not looked at: hidden names (caches, settings), installed packages, links,
-# and disks mounted below the home folder (a persistent filesystem, say).
-_LOOK_IN_HOME = """
-import datetime, fnmatch, json, os, stat, sys
-named, patterns = int(sys.argv[1]), sys.argv[2:]
-home = os.path.expanduser("~")
-files, unread = [], []
-for folder, inner, names in os.walk(home, onerror=lambda e: unread.append(1)):
-    if "pyvenv.cfg" in names or "conda-meta" in inner:
-        inner[:] = []
-        continue
-    inner[:] = [n for n in inner if n[0] != "." and n not in ("node_modules", "site-packages")
-                and not os.path.ismount(os.path.join(folder, n))]
-    for name in names:
-        if name[0] == "." or not any(fnmatch.fnmatch(name, p) for p in patterns):
-            continue
-        path = os.path.join(folder, name)
-        try:
-            info = os.lstat(path)
-        except OSError:
-            continue
-        if stat.S_ISREG(info.st_mode):
-            files.append({
-                "path": "~/" + os.fsencode(os.path.relpath(path, home)).decode("utf-8", "replace"),
-                "size_bytes": info.st_size,
-                "modified": datetime.datetime.fromtimestamp(
-                    info.st_mtime, tz=datetime.timezone.utc).isoformat(timespec="seconds")})
-files.sort(key=lambda f: f["size_bytes"], reverse=True)
-print(json.dumps({"count": len(files), "size_bytes": sum(f["size_bytes"] for f in files),
-                  "files": files[:named], "unread": len(unread)}))
-"""
+    """What is on the scratch disk, as one SSH command."""
+    return shlex.join(["python3", "-c", _LOOK, root, "0", *VALUABLE_PATTERNS])
 
 
 def look_in_home_command() -> str:
     """What a person would miss from the login user's home folder."""
-    return shlex.join(["python3", "-c", _LOOK_IN_HOME, str(HOME_FILES_NAMED), *HOME_PATTERNS])
+    return shlex.join(["python3", "-c", _LOOK, "~", str(HOME_FILES_NAMED), *HOME_PATTERNS])
 
 
-def found_in_home(said: str) -> tuple[dict, int]:
-    """The answer to look_in_home_command: {"count", "size_bytes", "files"},
-    and how many folders could not be read. ValueError when it is none."""
+def what_was_found(said: str) -> tuple[dict, int]:
+    """The answer to either command: {"count", "size_bytes", "files",
+    "others"}, and how many folders could not be read. ValueError when it is
+    no such answer."""
     try:
         answer = json.loads(said)
+        others = {k: int(answer["others"][k]) for k in ("count", "size_bytes")}
         return ({"count": int(answer["count"]), "size_bytes": int(answer["size_bytes"]),
-                 "files": list(answer["files"])}, int(answer["unread"]))
+                 "files": list(answer["files"]), "others": others}, int(answer["unread"]))
     except (KeyError, TypeError) as exc:
         raise ValueError(f"not an answer: {exc}") from exc
 
 
-def describe_home(home: dict) -> str:
-    """"3 file(s), 3.8 GB, in the home folder", in the page's units (1024)."""
-    size, unit = float(home["size_bytes"]), "bytes"
+def describe_size(size_bytes: int) -> str:
+    """In the page's units (1024)."""
+    size, unit = float(size_bytes), "bytes"
     for bigger in ("KB", "MB", "GB", "TB"):
         if size < 1024:
             break
         size, unit = size / 1024, bigger
-    amount = f"{size:.0f}" if unit == "bytes" else f"{size:.1f}"
-    return f"{home['count']} file(s), {amount} {unit}, in the home folder"
+    return f"{size:.0f} bytes" if unit == "bytes" else f"{size:.1f} {unit}"
+
+
+def describe_home(home: dict) -> str:
+    """"3 file(s), 3.8 GB, in the home folder"."""
+    return f"{home['count']} file(s), {describe_size(home['size_bytes'])}, in the home folder"
 
 
 @dataclass
@@ -315,28 +304,32 @@ BACKUP_DIR = "ephemeral-backup"
 _SAFE_COMPONENT = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
-def backup_destination(filesystem: str, *, cluster_id: str | None = None,
+def backup_destination(filesystem: str, launch: dict | None = None, *,
+                       cluster_id: str | None = None,
                        node_rank: int | None = None) -> str:
-    """The directory a rescue copies scratch into (Phase 118).
+    """The directory a rescue copies scratch into, one for every machine.
 
-    A single instance: /lambda/nfs/<fs>/ephemeral-backup/, byte for byte
-    what it always was. A cluster node:
-    /lambda/nfs/<fs>/ephemeral-backup/<cluster_id>/n<rank>/.
+    A single instance: /lambda/nfs/<fs>/ephemeral-backup/<day>-<launch id>/.
+    A cluster node: /lambda/nfs/<fs>/ephemeral-backup/<cluster_id>/n<rank>/.
 
-    Why the cluster path differs: the nodes of a cluster share one
-    filesystem, and the rescue copies each node's WHOLE scratch dir.
-    Into one shared folder, two nodes holding outputs/model.pt would
-    overwrite each other while both rescues reported success, and the
-    terminate that followed would destroy the copy that lost. One folder
-    per node keeps every node's files.
+    Machines share a filesystem, at the same time or one after the other, and
+    a rescue copies the WHOLE scratch dir. In one shared folder two of them
+    holding outputs/model.pt overwrite each other while both rescues report
+    success, and the terminate that follows destroys the copy that lost.
+    Phase 118 saw that for the nodes of a cluster; single instances shared
+    ephemeral-backup/ itself until Phase 152. The launch id and not the cloud's
+    instance id: on GCP that is a name, and it can come back.
 
-    Raises ValueError for a cluster id or rank that is not plain (the path
-    goes into a shell command); the rescue reports that as a failed sync,
-    which leaves the files counted as unsaved.
+    Raises ValueError for a part that is not plain (the path goes into a
+    shell command); the rescue reports that as a failed sync, which leaves
+    the files counted as unsaved.
     """
     base = f"/lambda/nfs/{filesystem}/{BACKUP_DIR}/"
-    if cluster_id is None and node_rank is None:
-        return base
+    if launch is not None:
+        folder = f"{(launch.get('launched_at') or 'undated')[:10]}-{launch['id']}"
+        if not _SAFE_COMPONENT.match(folder):
+            raise ValueError(f"cannot build a backup path from {folder!r}")
+        return f"{base}{folder}/"
     if (cluster_id is None or node_rank is None
             or not _SAFE_COMPONENT.match(str(cluster_id))
             or isinstance(node_rank, bool) or not isinstance(node_rank, int)
@@ -364,8 +357,13 @@ def summarize(report: dict) -> str:
         parts.append(f"downloaded {saved} file(s), {got / GIB:.2f} GiB")
     if left:
         parts.append(f"{left} file(s) could NOT be saved")
+    others = report.get("other_files")
+    if others and others["count"] and not synced:
+        parts.append(f"{others['count']} other file(s) (logs, scripts and the "
+                     f"like), {describe_size(others['size_bytes'])}, left behind"
+                     + (f": {report['sync_error']}" if report.get("sync_error") else ""))
     cache = len(report.get("cache_not_saved", []))
-    if cache and not synced:
+    if cache:       # empty when the whole disk was copied
         # Said every time, so the record never reads as "nothing was
         # there": files were there, and they were left on purpose.
         parts.append(f"{cache} model-cache file(s) left behind "

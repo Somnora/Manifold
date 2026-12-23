@@ -1108,7 +1108,8 @@ class MockSSHConnection:
                 exit_status = 0
                 stdout = json.dumps({
                     "count": len(files), "size_bytes": sum(f["size_bytes"] for f in files),
-                    "files": files[:HOME_FILES_NAMED], "unread": 0})
+                    "files": files[:HOME_FILES_NAMED], "unread": 0,
+                    "others": {"count": 0, "size_bytes": 0}})
                 stderr = ""
 
             return _Home()

@@ -59,8 +59,6 @@ from .data_safety import (
     HOME_FILES_NAMED,
     backup_destination,
     describe_home,
-    files_found,
-    found_in_home,
     local_path,
     look_for_files_command,
     look_in_home_command,
@@ -68,6 +66,7 @@ from .data_safety import (
     remote_path,
     split_declared_cache,
     summarize,
+    what_was_found,
 )
 from .connections import (
     CONNECTION_MODES,
@@ -4258,21 +4257,20 @@ class Orchestrator:
                 f"saves /workspace/ephemeral, not the home folder.",
                 ref=instance_id)
 
-    async def _ask_over_ssh(self, conn, command: str, read: Callable
-                            ) -> tuple[object | None, str]:
-        """Run `command` on the instance and `read` its answer, which ends in
-        the number of folders it could not look into. (None, why) when there is
-        no answer; never raises, because no termination may hang on it."""
+    async def _ask_over_ssh(self, conn, command: str) -> tuple[dict | None, str]:
+        """What one of data_safety's look commands found, and what went wrong.
+        (None, why) when there is no answer; never raises, because no
+        termination may hang on it."""
         try:
             code, out, err = await conn.run(command, timeout=LOOK_FOR_FILES_SECONDS)
         except Exception as exc:   # noqa: BLE001 - see docstring
             return None, str(exc) or type(exc).__name__
         try:
-            answer, unread = read(out)
+            found, unread = what_was_found(out)
         except ValueError:
             return None, (err.strip()[-200:] or
                           f"the instance gave no usable answer (exit {code})")
-        return answer, (f"{unread} folder(s) could not be read" if unread else "")
+        return found, (f"{unread} folder(s) could not be read" if unread else "")
 
     async def _look_in_home(self, instance_id: str) -> dict:
         """What the home folder holds that would be missed: {"count",
@@ -4280,8 +4278,9 @@ class Orchestrator:
         look."""
         conn = self.connections.get(instance_id)
         found, error = ((None, "there is no connection to the instance") if conn is None
-                        else await self._ask_over_ssh(conn, look_in_home_command(), found_in_home))
-        return {**(found or {"count": None, "size_bytes": None, "files": []}),
+                        else await self._ask_over_ssh(conn, look_in_home_command()))
+        return {**{key: (found or {"files": []}).get(key)
+                   for key in ("count", "size_bytes", "files")},
                 "check_error": error}
 
     async def _look_in_cluster_homes(self, cluster: dict) -> dict:
@@ -4305,22 +4304,27 @@ class Orchestrator:
                                          if home["check_error"])}
 
     async def _look_for_files(self, instance_id: str
-                              ) -> tuple[list[dict] | None, str]:
-        """The files that would be lost with the instance, and what went wrong
-        while looking. None instead of a list when nobody could look.
+                              ) -> tuple[list[dict] | None, dict | None, str]:
+        """The results that would be lost with the scratch disk, how much else
+        is on it ({"count", "size_bytes"}), and what went wrong while looking.
+        None instead of a list when nobody could look.
 
-        The sidecar is asked first. On some machines it never answers (every
-        gpu_1x_rtx6000 in December 2026), so then Manifold looks itself, over
-        the SSH connection (Phase 149)."""
+        Manifold looks itself, over the SSH connection. The sidecar is asked
+        when that gives no answer: it knows the file types of the version that
+        launched the instance, does not count the rest, and on some machines
+        never answers (every gpu_1x_rtx6000 in December 2026)."""
         conn, sidecar = self.connections.get(instance_id), self.sidecar_for(instance_id)
         if conn is None or sidecar is None:
-            return None, "there is no connection to the instance"
+            return None, None, "there is no connection to the instance"
+        found, error = await self._ask_over_ssh(conn, look_for_files_command())
+        if found is not None:
+            return found["files"], found["others"], error
         try:
-            return (await sidecar.unpersisted_files()).get("files", []), ""
-        except Exception as exc:   # noqa: BLE001 - the other way is next
-            logger.info("the sidecar on %s did not say what is unsaved, asking "
-                        "over SSH: %s", instance_id, exc)
-        return await self._ask_over_ssh(conn, look_for_files_command(), files_found)
+            return (await sidecar.unpersisted_files()).get("files", []), None, ""
+        except Exception as exc:   # noqa: BLE001 - rescue() never raises
+            logger.info("the sidecar on %s did not say what is unsaved either: %s",
+                        instance_id, exc)
+        return None, None, error
 
     async def rescue(self, instance_id: str,
                      files: list[dict] | None = None) -> dict:
@@ -4339,6 +4343,9 @@ class Orchestrator:
             "instance_id": instance_id, "attempted": False,
             # None: nobody could look, and check_error says why.
             "files_found": None, "check_error": "",
+            # What else is on the scratch disk, {"count", "size_bytes"}: logs,
+            # scripts, any type that is not on the list. None: not counted.
+            "other_files": None,
             "synced_to": None, "sync_error": "",
             "downloaded": [], "downloaded_bytes": 0, "skipped": [],
             "unsaved": [], "local_dir": None,
@@ -4348,7 +4355,8 @@ class Orchestrator:
         }
 
         if files is None:
-            files, report["check_error"] = await self._look_for_files(instance_id)
+            files, report["other_files"], report["check_error"] = (
+                await self._look_for_files(instance_id))
         if files is None:
             logger.warning("could not look for unsaved files on %s: %s",
                            instance_id, report["check_error"])
@@ -4372,7 +4380,8 @@ class Orchestrator:
         files, cache_files = split_declared_cache(
             files, self._declared_cache_dirs(instance_id))
         report["cache_not_saved"] = cache_files
-        if not files:
+        others = bool(report["other_files"] and report["other_files"]["count"])
+        if not files and not others:
             if cache_files:
                 self.db.record_audit("backend", "data_rescue",
                                      f"{instance_id}: {summarize(report)}")
@@ -4380,11 +4389,13 @@ class Orchestrator:
         report["attempted"] = True
 
         # 1. The persistent volume. An rsync inside the datacenter is fast and
-        #    free, and it copies the WHOLE scratch dir - not just the files the
-        #    sidecar flagged - so a success makes everything safe at once.
+        #    free, and it copies the WHOLE scratch dir - not just the files on
+        #    the list - so a success makes everything safe at once. For logs and
+        #    scripts alone the installed packages and caches stay behind: they
+        #    can take minutes, and the GPU bills meanwhile.
         if prefs.to_filesystem:
             try:
-                synced = await self.sync_ephemeral(instance_id)
+                synced = await self.sync_ephemeral(instance_id, everything=bool(files))
                 report["synced_to"] = synced["synced_to"]
             except LaunchRejected as exc:
                 # No filesystem attached, no connection, or rsync failed. Not
@@ -4395,7 +4406,7 @@ class Orchestrator:
 
         # 2. This machine. Costs real transfer time over the SSH connection
         #    while the GPU bills, so it is budgeted and reported honestly.
-        if prefs.to_local:
+        if prefs.to_local and files:
             # min() before int(): a limit such as 1e300 GiB is float
             # infinity in bytes, and int() of that raised in the middle
             # of a rescue, so the instance could not be terminated. The
@@ -4428,8 +4439,8 @@ class Orchestrator:
         #    it down to this machine.
         if report["synced_to"]:
             report["unsaved"] = []
-            # The rsync took the whole scratch dir, caches included.
-            report["cache_not_saved"] = []
+            if files:       # the rsync took the whole scratch dir, caches included
+                report["cache_not_saved"] = []
         else:
             saved = {d["path"] for d in report["downloaded"]}
             report["unsaved"] = [f for f in files if f["path"] not in saved]
@@ -4491,10 +4502,11 @@ class Orchestrator:
             raise
         return written
 
-    async def sync_ephemeral(self, instance_id: str) -> dict:
+    async def sync_ephemeral(self, instance_id: str, *, everything: bool = True) -> dict:
         """rsync ephemeral scratch to the persistent filesystem, over the
-        managed connection. Destination: <mount>/ephemeral-backup/, or for
-        a cluster node <mount>/ephemeral-backup/<cluster id>/n<rank>/.
+        managed connection, into a folder that is this machine's alone (see
+        backup_destination). everything=False leaves out installed packages
+        and the cache folder.
 
         THE MOUNT ASSERTION IS LOAD-BEARING, and it is why this function can
         be trusted at all. `rescue` sets unsaved=[] the moment synced_to is
@@ -4522,26 +4534,29 @@ class Orchestrator:
             raise LaunchRejected(
                 409, f"no filesystem recorded for {instance_id}; cannot sync"
             )
-        # A cluster node gets a folder of its own (Phase 118): the nodes
-        # share the filesystem, and one shared folder would let a node's
-        # rescue overwrite another's files. A single instance keeps the
-        # path it always had, byte for byte. See backup_destination.
         node = self.db.cluster_node_for_launch(launch["id"]) if launch \
             else None
         try:
             dest = (backup_destination(filesystem,
                                        cluster_id=node["cluster_id"],
                                        node_rank=node["node_index"])
-                    if node else backup_destination(filesystem))
+                    if node else backup_destination(filesystem, launch))
         except ValueError as exc:
             raise LaunchRejected(409, f"cannot sync {instance_id}: {exc}")
         # rsync of scratch can legitimately move a lot of data; bound it
         # generously (10 min) rather than at the default command timeout.
-        exit_status, stdout, stderr = await conn.run(
-            f"{vol.mount_guard(filesystem)} && mkdir -p {dest} && "
-            f"rsync -a --info=stats1 /workspace/ephemeral/ {dest}",
-            timeout=600,
-        )
+        leave_out = "" if everything else ("--exclude=node_modules "
+                                           "--exclude=site-packages --exclude=/cache ")
+        try:
+            exit_status, stdout, stderr = await conn.run(
+                f"{vol.mount_guard(filesystem)} && mkdir -p {dest} && "
+                f"rsync -a --info=stats1 {leave_out}/workspace/ephemeral/ {dest}",
+                timeout=600,
+            )
+        except ConnectionError as exc:      # CommandTimeout is one
+            # Not a crash of the rescue: files that are not known to be there
+            # are not saved, and the caller decides what that means.
+            raise LaunchRejected(504, f"the copy did not finish: {exc}") from exc
         if exit_status == vol.NOT_A_MOUNT_EXIT:
             raise LaunchRejected(
                 409,

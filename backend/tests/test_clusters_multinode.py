@@ -823,7 +823,7 @@ async def test_teardown_passes_the_caller_to_the_ownership_guard(tmp_path):
 async def test_cluster_nodes_back_up_to_their_own_folder(tmp_path):
     """Two nodes of one cluster share a filesystem. Each node's rescue
     rsyncs into ephemeral-backup/<cluster>/n<rank>/, so the same file on
-    two nodes survives twice. A single instance keeps the old path."""
+    two nodes survives twice. A single instance has its launch's folder."""
     orch, db, client = make_orch(tmp_path)
     cluster = await held_cluster(orch, 2)
     ids = await bring_up(orch, client, cluster, connect=False)
@@ -855,11 +855,19 @@ async def test_cluster_nodes_back_up_to_their_own_folder(tmp_path):
     db.update_launch(lone, status="active", lambda_instance_id="i-lone")
     orch.connections["i-lone"] = RecordingConn("i-lone")
     res = await orch.sync_ephemeral("i-lone")
-    assert res["synced_to"] == "/lambda/nfs/manifold-data/ephemeral-backup/"
+    assert res["synced_to"] == (
+        f"/lambda/nfs/manifold-data/ephemeral-backup/undated-{lone}/")
 
 
 def test_backup_destination():
-    assert backup_destination("fs") == "/lambda/nfs/fs/ephemeral-backup/"
+    launch = {"id": "ab12", "launched_at": "2026-12-23T18:00:00+00:00"}
+    assert backup_destination("fs", launch) == \
+        "/lambda/nfs/fs/ephemeral-backup/2026-12-23-ab12/"
+    for bad in ({"id": "a/../b"}, {"id": "a b"}, {"id": "ab", "launched_at": "$(reboot) x"}):
+        with pytest.raises(ValueError):
+            backup_destination("fs", bad)
+    with pytest.raises(ValueError):
+        backup_destination("fs")
     assert backup_destination("fs", cluster_id="abc123", node_rank=2) == \
         "/lambda/nfs/fs/ephemeral-backup/abc123/n2/"
     for bad in ({"cluster_id": "a b", "node_rank": 0},

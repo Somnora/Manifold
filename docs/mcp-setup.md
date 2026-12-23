@@ -312,7 +312,7 @@ Some clients can also hide single tools themselves: `enabled_tools` and
 | `list_instances()` | Live instances: SSH state, `created_by`, `purpose`, the idle sweep's `activity` verdict, and the last GPU telemetry sample. `clouds_not_answering` names a cloud that could not be read, with what may be running there |
 | `get_spend()` | What the launches have cost (today / week / month to date / all time) + the current $/hour burn — call it before an expensive launch so the agent can limit itself |
 | `terminate_instance(id, force=false, confirm_owner?, lose_home_files=false)` | force=false saves the files in ephemeral scratch first, and returns their list instead of terminating when some could not be saved. Results in the home folder are never saved: while there are any it lists them and does nothing, until they are moved or `lose_home_files=true` says that they may go. Another principal's box is refused unless `confirm_owner` names them |
-| `sync_outputs(instance_id)` | rsync ephemeral scratch → persistent filesystem |
+| `sync_outputs(instance_id)` | rsync ephemeral scratch → persistent filesystem, into the instance's own folder (`synced_to` names it) |
 | `get_skill(recipe?)` | How to drive Manifold: the part every session needs and the names of the recipes; with `recipe`, one of them |
 | `list_templates(name?)` | Job templates and the names of their parameters; with `name`, that one in full: types, defaults, what each parameter means |
 | `run_job(template, parameters)` | Enqueue a job; validated immediately |

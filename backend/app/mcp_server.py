@@ -891,11 +891,11 @@ async def terminate_instance(
     instance_id: str, force: bool = False, confirm_owner: str = "",
     lose_home_files: bool = False, note: str = ""
 ) -> dict:
-    """Terminate an instance. With force=false Manifold first saves the
-    unsaved files in ephemeral scratch, the way the user's data-safety
-    settings say. If some could not be saved it returns blocked=true with the
-    file list INSTEAD of terminating (unless those settings say to terminate
-    anyway). Fix what the answer says, usually with sync_outputs, and retry.
+    """Terminate an instance. With force=false Manifold first saves what lies
+    in ephemeral scratch, the way the user's data-safety settings say. If
+    results (weights, data, images; not logs) could not be saved it returns
+    blocked=true with their list INSTEAD of terminating (unless those settings
+    say otherwise). Fix what it says, usually with sync_outputs, and retry.
     force=true saves nothing: only when the user accepts losing the files.
 
     THE HOME FOLDER ($HOME) IS NEVER SAVED. While it holds results (checkpoints, data,
@@ -1067,11 +1067,9 @@ async def set_keep_alive(
 @mcp.tool()
 async def sync_outputs(instance_id: str, note: str = "") -> dict:
     """rsync the instance's ephemeral scratch (/workspace/ephemeral) to
-    the persistent filesystem (ephemeral-backup/), over the managed SSH
-    connection. A node of a cluster, including a one-node GPU workspace,
-    goes to its own folder, ephemeral-backup/<cluster id>/n<rank>/; the
-    reply's synced_to names the folder used. $HOME is NOT in scope -
-    state kept there dies with the box."""
+    the persistent filesystem, over the managed SSH connection. Every machine
+    has its own folder in ephemeral-backup/ there; the reply's synced_to names
+    it. $HOME is NOT in scope - state kept there dies with the box."""
     return await _call(
         "sync_outputs", "POST", f"/instances/{instance_id}/sync",
         note=note, args={"instance_id": instance_id},

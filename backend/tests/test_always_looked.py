@@ -5,6 +5,7 @@ times a termination went ahead with "files_found": 0 although nobody had
 looked at the scratch disk.
 """
 
+import json
 import os
 import subprocess
 
@@ -18,17 +19,26 @@ from tests.conftest import cannot_rescue
 from tests.test_safety_hook import launch_and_wait, wait_connected
 from tests.test_sidecar import sidecar
 
-FILES = '{"files": [{"path": "out/a.pt", "size_bytes": 7, "modified": "x"}], "unread": 0}'
+
+
+def answer(*files, others=(0, 0), unread=0) -> str:
+    return json.dumps({
+        "count": len(files), "size_bytes": 7 * len(files), "unread": unread,
+        "files": [{"path": f, "size_bytes": 7, "modified": "x"} for f in files],
+        "others": {"count": others[0], "size_bytes": others[1]}})
+
+
+FILES = answer("out/a.pt")
 
 
 # -- the command, run for real --------------------------------------------------
 
 
-def look(root) -> tuple[list[dict], int]:
+def look(root) -> tuple[dict, int]:
     done = subprocess.run(["bash", "-c", data_safety.look_for_files_command(str(root))],
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
-    return data_safety.files_found(done.stdout)
+    return data_safety.what_was_found(done.stdout)
 
 
 def test_it_finds_what_the_sidecar_finds(tmp_path):
@@ -43,14 +53,16 @@ def test_it_finds_what_the_sidecar_finds(tmp_path):
     (tmp_path / "broken.csv").symlink_to(tmp_path / "gone")
     with TestClient(sidecar.create_app(ephemeral_root=tmp_path)) as web:
         theirs = web.get("/storage/unpersisted").json()["files"]
-    ours, unread = look(tmp_path)
+    found, unread = look(tmp_path)
+    ours = found["files"]
     assert unread == 0 and len(ours) == len(sidecar.DEFAULT_VALUABLE_PATTERNS) + 2
     by_path = lambda files: sorted(files, key=lambda f: f["path"])   # noqa: E731
     assert by_path(ours) == by_path(theirs)
 
 
 def test_no_scratch_disk_has_no_files(tmp_path):
-    assert look(tmp_path / "nothing here") == ([], 0)
+    assert look(tmp_path / "nothing here") == (
+        {"count": 0, "size_bytes": 0, "files": [], "others": {"count": 0, "size_bytes": 0}}, 0)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
@@ -60,16 +72,16 @@ def test_a_folder_it_may_not_read_is_counted(tmp_path):
     (tmp_path / "a.pt").write_text("x")
     shut.chmod(0)
     try:
-        files, unread = look(tmp_path)
+        found, unread = look(tmp_path)
     finally:
         shut.chmod(0o700)
-    assert [f["path"] for f in files] == ["a.pt"] and unread == 1
+    assert [f["path"] for f in found["files"]] == ["a.pt"] and unread == 1
 
 
 @pytest.mark.parametrize("said", ["", "bash: python3: command not found", "[]", "{}", "3"])
 def test_anything_else_is_no_answer(said):
     with pytest.raises(ValueError):
-        data_safety.files_found(said)
+        data_safety.what_was_found(said)
 
 
 # -- a termination without the sidecar --------------------------------------------
@@ -88,7 +100,7 @@ class Machine:
         conn = orchestrator.connections[self.id]
         run = conn.run
 
-        async def answer(command, **options):
+        async def run_there(command, **options):
             if command != data_safety.look_for_files_command():
                 return await run(command, **options)
             if self.says is None:
@@ -98,7 +110,7 @@ class Machine:
         async def silent():
             raise SidecarError("Server disconnected")
 
-        monkeypatch.setattr(conn, "run", answer)
+        monkeypatch.setattr(conn, "run", run_there)
         monkeypatch.setattr(orchestrator.sidecar_for(self.id), "unpersisted_files", silent)
 
     def end(self, **params):
@@ -128,7 +140,7 @@ def test_files_that_cannot_be_saved_stop_it_without_the_sidecar(
 
 
 def test_a_folder_that_could_not_be_read_is_named(client, monkeypatch):
-    machine = Machine(client, monkeypatch, FILES.replace('"unread": 0', '"unread": 2'))
+    machine = Machine(client, monkeypatch, answer("out/a.pt", unread=2))
     rescue = machine.end().json()["rescue"]
     assert rescue["files_found"] == 1
     assert rescue["check_error"] == "2 folder(s) could not be read"
@@ -163,7 +175,7 @@ def test_files_known_to_be_unsaved_are_not_forgotten_when_the_link_breaks(
     assert [f["path"] for f in again.json()["unpersisted_files"]] == ["out/a.pt"]
     assert again.json()["rescue"]["files_found"] is None
     assert mock_client.instances[machine.id].status == "active"
-    machine.says = '{"files": [], "unread": 0}'         # somebody saved them
+    machine.says = answer()                             # somebody saved them
     rescue = client.post(f"/instances/{machine.id}/rescue").json()["rescue"]
     assert rescue["files_found"] == 0 and rescue["unsaved"] == []
     machine.says = None                                 # the newest look counts

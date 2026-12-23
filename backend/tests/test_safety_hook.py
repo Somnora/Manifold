@@ -7,9 +7,17 @@ Refusing was the right answer with a human watching and the wrong one at 3am,
 when an unattended run would just leave the GPU billing against a 409.
 """
 
+import re
+
 import pytest
 
 from tests.conftest import cannot_rescue, set_data_safety, wait_for_launch_status
+
+
+def own_folder(path: str) -> bool:
+    """The machine's own folder: ephemeral-backup/<day>-<launch id>/"""
+    return bool(re.fullmatch(r"/lambda/nfs/manifold-data/ephemeral-backup/"
+                             r"\d{4}-\d\d-\d\d-[0-9a-f]+/", path))
 
 
 def launch_and_wait(client):
@@ -49,7 +57,7 @@ def test_terminate_rescues_the_data_then_proceeds(client, mock_client, os_pings)
     rescue = resp.json()["rescue"]
     assert rescue["attempted"] is True
     assert rescue["files_found"] == 2
-    assert rescue["synced_to"] == "/lambda/nfs/manifold-data/ephemeral-backup/"
+    assert own_folder(rescue["synced_to"])
     # A successful sync copies the WHOLE scratch dir, so nothing is at risk.
     assert rescue["unsaved"] == []
     assert mock_client.instances[instance_id].status == "terminated"
@@ -239,7 +247,7 @@ def test_sync_then_terminate(client, mock_sidecar, mock_client):
     # Sync runs rsync over the managed connection...
     resp = client.post(f"/instances/{instance_id}/sync")
     assert resp.status_code == 200
-    assert resp.json()["synced_to"] == "/lambda/nfs/manifold-data/ephemeral-backup/"
+    assert own_folder(resp.json()["synced_to"])
 
     # ...after which nothing is left to rescue, so terminate passes even under
     # the strictest policy (nowhere to put files, block if any are at risk).

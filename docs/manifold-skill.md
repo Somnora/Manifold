@@ -138,12 +138,12 @@ same arguments to wait for it.
 `list_persistent_files` lists what is there whenever an instance mounting
 the filesystem is connected, no S3 keys needed.
 
-Outputs you care about belong on the persistent filesystem. Check
-`sync_outputs` before terminating if anything lives in scratch. The rescue
-scope is `/workspace/ephemeral` - NOT the home directory, which dies with
-the box. Work in `/workspace/ephemeral` or on the persistent filesystem, not
-in `~`. `files_found: null` means nobody could look, and `check_error` says
-why.
+Outputs you care about belong on the persistent filesystem. Terminating
+copies what is still in scratch there, logs included, into the folder that
+`synced_to` names. The rescue scope is `/workspace/ephemeral` - NOT the home
+directory, which dies with the box. Work in `/workspace/ephemeral` or on the
+persistent filesystem, not in `~`. `files_found: null` means nobody could
+look, and `check_error` says why.
 
 ## Clean up
 
