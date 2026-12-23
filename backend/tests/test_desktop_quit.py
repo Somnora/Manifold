@@ -83,6 +83,7 @@ class App:
             "MANIFOLD_DATA_DIR": str(self.data), "MANIFOLD_PORT": str(self.port),
             "MANIFOLD_PARENT_WATCHDOG": "1"}
         self.process = None
+        self.model_server = None        # its pid
 
     def start(self):
         self.process = subprocess.Popen(
@@ -111,6 +112,8 @@ def app(tmp_path):
     if app.process is not None:
         app.process.kill()
         app.process.wait()
+    if app.model_server and not _gone(app.model_server):
+        os.kill(app.model_server, signal.SIGKILL)     # the test failed
 
 
 def _quit(process):
@@ -137,13 +140,14 @@ def test_quitting_stops_what_the_app_started(app, end, reason):
     _until("the backend", lambda: app.call("/health"))
     server = app.call("/local-runners/start", {
         "engine": "llamacpp", "model": "tiny.gguf", "port": _free_port()})["runner"]
+    app.model_server = server["pid"]
     _until("the model server", lambda: urllib.request.urlopen(
         f"http://127.0.0.1:{server['port']}/", timeout=5).status == 200)
 
     end(app.process)
 
     assert app.process.wait(PATIENCE_SECONDS) == 0
-    assert _gone(server["pid"])
+    assert _gone(app.model_server)
     markers = app.markers()
     assert [action for action, _ in markers] == ["backend_started", "backend_stopped"]
     assert markers[-1][1] == reason
