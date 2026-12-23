@@ -1,6 +1,6 @@
 // The Job pipeline, measured in a real browser.
 //
-//   npm run build && python3 -m http.server 3000 --directory out
+//   npm run build && python3 e2e/serve-export.py 3000
 //   TOK=<MANIFOLD_API_TOKEN> npx --yes playwright@1.62 node e2e/job-pipeline.mjs
 //
 // Port 3000 specifically: below that the export talks to localhost:8000,

@@ -212,7 +212,7 @@ jobs:
             exit 1
           fi
           cd ../dashboard
-          python3 -m http.server 3000 --bind 127.0.0.1 --directory out \
+          python3 e2e/serve-export.py 3000 \
             >/dev/null 2>&1 &
           # Seed real tasks: MOCK_SEED_DAYS fabricates LAUNCH history, not
           # tasks, so without this the panel renders its empty state and
@@ -292,7 +292,7 @@ jobs:
           # indistinguishable from the bug this check exists to catch.
           # The previous step left a server on 3000; start one only if not.
           if ! curl -sf -o /dev/null http://127.0.0.1:3000/; then
-            python3 -m http.server 3000 --bind 127.0.0.1 --directory out \
+            python3 e2e/serve-export.py 3000 \
               >/dev/null 2>&1 &
           fi
           for i in $(seq 1 30); do
@@ -349,7 +349,7 @@ jobs:
           done
           cd ../dashboard
           if ! curl -sf -o /dev/null http://127.0.0.1:3000/; then
-            python3 -m http.server 3000 --bind 127.0.0.1 --directory out \
+            python3 e2e/serve-export.py 3000 \
               >/dev/null 2>&1 &
           fi
           for i in $(seq 1 30); do
@@ -396,7 +396,7 @@ jobs:
           fi
           cd ../dashboard
           if ! curl -sf -o /dev/null http://127.0.0.1:3000/; then
-            python3 -m http.server 3000 --bind 127.0.0.1 --directory out \
+            python3 e2e/serve-export.py 3000 \
               >/dev/null 2>&1 &
           fi
           for i in $(seq 1 30); do

@@ -4,7 +4,7 @@
 //   MANIFOLD_MOCK=1 MANIFOLD_DATA_DIR=$(mktemp -d) \
 //     uv run uvicorn app.main:create_default_app --factory --port 8022
 //   NEXT_PUBLIC_API_URL=http://127.0.0.1:8022 npm run build
-//   python3 -m http.server 3000 --directory out
+//   python3 e2e/serve-export.py 3000
 //   API=http://127.0.0.1:8022 SITE=http://127.0.0.1:3000 node e2e/agent-connection.mjs
 //
 // Port 3000 exactly, even though NEXT_PUBLIC_API_URL points the export at

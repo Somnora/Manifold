@@ -16985,3 +16985,13 @@ unasked.
 **The lockfile is written with npm 10** (`npx npm@10 install`), the version
 GitHub installs with. It is stricter than npm 11 about what a lockfile must
 list.
+
+### The browser checks get their own file server
+
+**What.** `dashboard/e2e/serve-export.py` replaces `python3 -m http.server`.
+
+**Why.** That server lets five connections wait, and a page opens more than
+that at once. On a Mac the rest are reset: 16 of 36 page loads lost a script
+and never started, which fails every later check without naming a cause. With
+the new one, 0 of 72. Manifold's own backend, which serves these files to
+users, had 0 of 36. The last 60 runs on GitHub have not shown it.

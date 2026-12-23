@@ -3,7 +3,7 @@
 //   MANIFOLD_MOCK=1 MANIFOLD_DATA_DIR=$(mktemp -d) \
 //     uv run uvicorn app.main:create_default_app --factory --port 8033
 //   NEXT_PUBLIC_API_URL=http://localhost:8033 npm run build
-//   python3 -m http.server 3000 --directory out
+//   python3 e2e/serve-export.py 3000
 //   SITE=http://127.0.0.1:3000 node e2e/poll-pileup.mjs
 //
 // No API variable: the backend's address is discovered from the page's own
