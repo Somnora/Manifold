@@ -42,6 +42,7 @@ NOTIFICATION_KINDS = (
     "budget_threshold",     # month-to-date spend crossed a share of the budget
     "terminal_reaped",      # a detached shell was killed after its grace period
     "bootstrap_failed",     # a launch's bootstrap script exited nonzero
+    "update_available",     # there is a newer Manifold
 )
 
 
@@ -108,6 +109,9 @@ class NotificationPrefs:
     # standing between "the setup failed" and an agent later finding half a
     # machine and no explanation.
     bootstrap_failed: bool = True
+    # There is a newer Manifold. Off means that it is not asked for either:
+    # no request leaves this computer (updates.py).
+    update_available: bool = True
     # Also raise an OS notification (macOS Notification Center, libnotify on
     # Linux). In-app notifications are always recorded regardless; this only
     # controls the ping outside the window.

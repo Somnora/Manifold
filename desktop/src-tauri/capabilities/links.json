@@ -1,0 +1,8 @@
+{
+  "identifier": "links",
+  "description": "Lets a link with target=_blank open in the browser. The dashboard comes from the backend on this computer, and Tauri allows such a page nothing by default, so a click did nothing. Only http(s), mailto and tel addresses: no programs, no files.",
+  "windows": ["main"],
+  "local": false,
+  "remote": { "urls": ["http://127.0.0.1:*"] },
+  "permissions": ["shell:allow-open"]
+}

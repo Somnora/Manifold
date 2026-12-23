@@ -140,7 +140,10 @@ server (no Python checkout or `uv` required):
 ## Known limits
 
 - No auto-update yet; Tauri's updater plugin is the follow-up once builds
-  are signed (updates must be signed to be safe).
+  are signed (updates must be signed to be safe). The app does say when there
+  is a newer version, in the bell and under Settings: it asks GitHub for the
+  newest release number once a day. Switch off "There is a newer version of
+  Manifold" under Settings, and it asks nothing.
 - If :8000 is already taken by something that is not Manifold, the app
   window will show that instead; `MANIFOLD_PORT` + a rebuild changes the
   port. A dynamic-port handshake is a v2 nicety.

@@ -990,7 +990,17 @@ export type NotificationKind =
   | "instance_ceiling"
   | "budget_threshold"
   | "terminal_reaped"
-  | "bootstrap_failed";
+  | "bootstrap_failed"
+  | "update_available";
+
+// `newer` and `latest` are null when the newest version is not known.
+export type UpdateState = {
+  current: string;
+  latest: string | null;
+  newer: boolean | null;
+  asks: boolean;
+  page: string;
+};
 
 export type Preferences = {
   approvals: Record<GateableAction, boolean>;
@@ -1552,6 +1562,7 @@ export const api = {
       body: JSON.stringify(patch),
     }).then((r) => r.preferences),
 
+  updates: () => request<UpdateState>("/updates"),
   notifications: (limit = 30) =>
     request<{ notifications: Notification[]; unread: number }>(
       `/notifications?limit=${limit}`,

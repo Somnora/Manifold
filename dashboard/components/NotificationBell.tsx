@@ -25,6 +25,7 @@ const TONE: Record<NotificationKind, string> = {
   // The setup script failed. Red, but the box is still there: nothing was
   // destroyed over it.
   bootstrap_failed: "text-red-400",
+  update_available: "text-sky-400",
 };
 
 const LABEL: Record<NotificationKind, string> = {
@@ -39,6 +40,7 @@ const LABEL: Record<NotificationKind, string> = {
   budget_threshold: "budget",
   terminal_reaped: "terminal",
   bootstrap_failed: "bootstrap",
+  update_available: "update",
 };
 
 export function NotificationBell() {

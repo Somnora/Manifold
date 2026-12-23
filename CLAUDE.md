@@ -91,6 +91,7 @@ npm run dev     # then open http://localhost:3000
   - `preferences.py` — the Settings-page policies (approval gates, notification toggles, data safety). config.yaml holds the DEFAULTS; the user's choices live in SQLite and override them. Never secrets.
   - `policy.py` — the launch policy (policy.yaml): reviewable allowlists/caps per role, enforced in the orchestrator, binding everyone incl. the owner. Missing = permissive; invalid = refuses to boot.
   - `notifications.py` — `NotificationCenter`: in-app bell rows + an OS ping (macOS/Linux). Sender is injected, so tests and mock mode stay silent.
+  - `updates.py` - asks GitHub once a day for the newest release number and says so in the bell and under Settings (Phase 142); downloads nothing, and asks nothing while that notification is off
   - `doctor.py` — `manifold-backend --doctor` / `uv run manifold-doctor`: outside-in wiring checklist (backend up, token accepted, `/v1` gateway + local engines + harness readiness, registered in which agent configs at what scope); exits nonzero when an agent would be blocked
   - `agent_cli.py` — Phase 122 `manifold-agent` interactive terminal coding harness CLI (`uv run manifold-agent`); HTTP/SSE-only thin client (AST-enforced, zero `app.*` imports): interactive REPL, `--auto-gpu`, `--remote`, `--resume`, `-p --json`, inline approvals, slash commands, Ctrl-C interrupt
   - `client_configs.py` — pure one-command external client config generator (`GET /gateway/client-config`) for Claude Code, Codex, OpenCode, Aider, Cursor, and curl; never returns raw secrets

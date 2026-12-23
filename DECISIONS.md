@@ -17776,3 +17776,35 @@ and a restart of the backend loses the command.
 
 **Not changed:** a command that prints without end fills the disk of the box,
 as with `run_detached`.
+
+## 2026-12-23 - Phase 142: the app says that there is a newer version
+
+**Found:** v0.3.2 is installed and has faults that phases 132 to 141 repaired.
+Nothing in the app would ever say that a newer version exists. Somebody who
+does not look at the releases page keeps the faults.
+
+**Decided:** the backend asks GitHub for the newest release once a day, and
+the bell says once per version that there is one. Settings has the version and
+what is known. Nothing is downloaded or installed: an update that installs
+itself has to be signed (docs/desktop-build.md).
+
+**Decided:** it is on by default, with its own switch among the notifications.
+Off, the request is not sent either: a switch that only hid the answer would
+still ask. The request has no token, no id and not even the installed version;
+GitHub sees the address it comes from, as with every visit. It is the only
+request Manifold sends on its own that no cloud, model or brain needs. Mock
+mode and tests ask nobody.
+
+**Found on the way:** in the installed app a click on any web link did nothing.
+The window shows a page from `http://127.0.0.1`, and Tauri allows such a page
+nothing by default, opening the browser included ("shell.open not allowed").
+`desktop/src-tauri/capabilities/links.json` allows that one command and nothing
+else; its own rule lets only http(s), mailto and tel addresses through. Tried
+in a window built here: refused without the file, the browser opened with it.
+
+**Not known is said as such.** Offline, or when GitHub refuses, `newer` is null
+and Settings does not say "newest version". It asks again an hour later.
+
+**Alternatives:** asking from the dashboard: only while a window is open, and
+the notification outside the window comes from the backend. Off by default:
+those who need the news most would never find the switch.

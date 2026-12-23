@@ -116,6 +116,7 @@ export default function SettingsPage() {
           <p className="mt-2 text-xs text-zinc-400">
             Secrets are written to {status.env_path} and never shown again.
           </p>
+          <VersionLine />
         </section>
       )}
 
@@ -287,6 +288,34 @@ function StatusItem({
         <Badge label={ok ? okLabel : badLabel} tone={ok ? "green" : badTone} />
       </dd>
     </div>
+  );
+}
+
+// Which version this is, and whether there is a newer one. "Not known" is
+// said as such: it is not the same as "up to date".
+function VersionLine() {
+  const { data } = usePolling(() => api.updates(), 60_000);
+  if (!data) return null;
+  return (
+    <p className="mt-2 text-xs text-zinc-400">
+      Manifold {data.current}.{" "}
+      {data.newer ? (
+        <a
+          href={data.page}
+          target="_blank"
+          rel="noreferrer"
+          className="text-teal-700 hover:underline"
+        >
+          Version {data.latest} is available
+        </a>
+      ) : data.newer === false ? (
+        "This is the newest version."
+      ) : data.asks ? (
+        "Whether there is a newer version is not known yet."
+      ) : (
+        "It does not ask for newer versions."
+      )}
+    </p>
   );
 }
 

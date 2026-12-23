@@ -1166,6 +1166,7 @@ def create_app(
     mock: bool = False,
     mock_seed_days: int = 0,       # mock mode only: days of fabricated demo history
     policy=None,                   # policy.Policy; None = permissive (tests, mock)
+    latest_release=None,           # async () -> tag; None (tests, mock) asks nobody
 ) -> FastAPI:
     settings = settings or load_settings()
     from .policy import PERMISSIVE
@@ -1348,6 +1349,11 @@ def create_app(
         sender=(notification_sender if notification_sender is not None
                 else ((lambda title, body: None) if mock else os_notify)),
     )
+
+    from .breadcrumb import _version
+    from .updates import UpdateCheck
+    updates = UpdateCheck(_version(), None if mock else latest_release,
+                          db, notifier, prefs)
 
     providers = ProviderRegistry()
     providers.register('lambda', LambdaProvider(lambda_client))
@@ -1596,6 +1602,7 @@ def create_app(
         # were resumed, so a wake a restart interrupted is matched to its
         # launch rather than started again.
         app.state.autowake.start()
+        updates.start()
         # A heartbeat that measures its own oversleep. If a synchronous call
         # ever blocks the event loop, every request stalls at once and each
         # handler still looks innocent on its own; this is the only line
@@ -1641,6 +1648,7 @@ def create_app(
             logger.exception("stopping the agent harness failed; continuing shutdown")
         if lag_task is not None:
             lag_task.cancel()
+        await updates.stop()
         await autopilot.stop()
         await app.state.autowake.stop()
         await dispatcher.stop()
@@ -1874,8 +1882,13 @@ def create_app(
         # spawned before an upgrade) can NOTICE it is behind. Twice, a tool
         # shipped that a running agent provably needed and could not call -
         # and nothing told it a newer surface existed.
-        from .breadcrumb import _version
         return {"status": "ok", "mock": mock, "version": _version()}
+
+    @app.get("/updates")
+    async def newer_version():
+        """This version and the newest release, as far as it is known. `newer`
+        is null when it is not, and `asks` false when nothing is asked."""
+        return updates.state()
 
     @app.get("/skill", response_class=PlainTextResponse)
     async def agent_skill():
@@ -8756,6 +8769,7 @@ def create_default_app() -> FastAPI:
     port = os.environ.get("MANIFOLD_PORT", "8000")
     write_breadcrumb(f"http://127.0.0.1:{port}")
 
+    from .updates import latest_release
     return create_app(mock=mock, lambda_client=lambda_client,
                       mock_seed_days=seed_days if mock else 0,
-                      policy=policy)
+                      policy=policy, latest_release=latest_release)

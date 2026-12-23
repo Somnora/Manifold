@@ -137,6 +137,7 @@ def role_allows(have: str, needed: str) -> bool:
 ROUTE_ROLES: dict[tuple[str, str], str] = {
     # -- open/observe ----------------------------------------------------
     ("GET", "/health"): "viewer",
+    ("GET", "/updates"): "viewer",
     ("GET", "/skill"): "viewer",
     ("GET", "/settings/status"): "viewer",
     ("GET", "/preferences"): "viewer",
