@@ -511,6 +511,8 @@ def storage_plan(template: JobTemplate, filesystem: str | None) -> tuple[str, st
 # ready; this only keeps a check that fails without changing any state
 # from running every second.
 GROUP_HOLD_SECONDS = 30.0
+# How often a job without its log stream is asked about on its box.
+LOOK_AGAIN_SECONDS = 5.0
 
 # Shared memory for a mesh container (Phase 118). NCCL and PyTorch move
 # tensors between the GPU processes of one node through /dev/shm, and
@@ -782,6 +784,121 @@ def wrap_remote_command(docker_cmd: str, remote_log: str, *,
         f"while [ ! -f {exit_q} ]; do sleep 2; done; sleep 1; "
         f"kill $TAILPID 2>/dev/null; rc=$(cat {exit_q}); exit $rc"
     )
+
+
+def job_state_command(task_id: str, exit_file: str) -> str:
+    """The remote command that says how a job is: its exit code once there is
+    one, else docker's word for the state of its container, else `starting`
+    or `gone`.
+
+    `starting`: `docker run` is at work and has not made the container yet.
+    It downloads the image first, which takes minutes, and a job was recorded
+    as failed when the link broke in that time. The pattern is the beginning
+    of docker's own command line, so none of the shells that have the same
+    words in theirs match, this one included.
+
+    -s: the exit file must exist AND be non-empty. The wrapper's
+    `echo $? > file` creates-then-writes, so a bare `cat` racing that write
+    succeeds with empty output - which read as "gone" and failed a task whose
+    container had just finished fine. It is looked at again at the end, for a
+    job that ended between the questions."""
+    name = f"manifold-task-{task_id}"
+    code = f"[ -s {shlex.quote(exit_file)} ] && cat {shlex.quote(exit_file)}"
+    return (f"{{ {code}; }} || "
+            f"docker inspect -f '{{{{.State.Status}}}}' {name} 2>/dev/null || "
+            f"{{ pgrep -f '^docker run --rm --name {name} ' >/dev/null && "
+            f"echo starting; }} || {{ sleep 1; {code}; }} || echo gone")
+
+
+def read_log_command(remote_log: str, after: int, *, follow: bool) -> str:
+    """The remote command that prints a job's log on the box after line
+    number `after`. With `follow` it goes on with what is added, until its
+    stdin closes: that is when nobody reads it any more, on purpose or
+    because the link is gone. Without that it would stay on the box."""
+    tail = f"tail -n +{after + 1}"
+    if not follow:
+        return f"{tail} {shlex.quote(remote_log)} 2>/dev/null"
+    script = f'{tail} -F "$1" 2>/dev/null & t=$!; read -r _; kill $t'
+    return f"bash -c {shlex.quote(script)} _ {shlex.quote(remote_log)}"
+
+
+async def copy_lines(process, queue, task_id: str, after: int) -> list[str]:
+    """Put what a job prints into its log as it comes, from line number
+    `after` + 1. Only whole lines are counted: one that a broken link cut
+    short comes again, whole."""
+    lines = []
+    async for line in process.stdout:
+        if not line:
+            break       # asyncssh gives one of these at the end, not a line
+        after += line.endswith("\n")
+        lines.append(line.rstrip("\n"))
+        queue.append_log(task_id, lines[-1], after)
+        if len(lines) % 100 == 0:
+            await asyncio.sleep(0)      # a long log is not all there is to do
+    return lines
+
+
+class LogCopy:
+    """Goes on copying a running job's log from the box, after the stream
+    that brought it has ended with the link or with the backend."""
+
+    # A job whose log cannot be read has a result all the same.
+    TRIES = 5
+
+    def __init__(self, queue, db, task_id: str, remote_log: str):
+        self._queue = queue
+        self._db = db
+        self._task_id = task_id
+        self.remote_log = remote_log
+        self._reader: asyncio.Task | None = None
+        self._failed = 0
+        self.known = db.last_box_line(task_id) is not None
+
+    def follow(self, conn: ManagedConnection) -> None:
+        """Called again and again while the job runs: reads on after a break."""
+        if self._reader is None or self._reader.done():
+            self._reader = asyncio.create_task(self._follow(conn))
+
+    async def _follow(self, conn: ManagedConnection) -> None:
+        try:
+            await self._read(conn, follow=True)
+        except Exception:   # noqa: BLE001 - the link; the next look reads on
+            logger.debug("following the log of %s", self._task_id, exc_info=True)
+
+    async def _read(self, conn: ManagedConnection, *, follow: bool) -> None:
+        after = self._db.last_box_line(self._task_id)
+        # The simple stand-ins for a connection have no log to read.
+        create = getattr(conn.ssh_connection(), "create_process", None)
+        if after is None or create is None:
+            return
+        process = await create(
+            read_log_command(self.remote_log, after, follow=follow))
+        try:
+            await copy_lines(process, self._queue, self._task_id, after)
+            await process.wait()
+            if process.exit_status is None:
+                raise ConnectionError("the link broke before the log's end")
+        finally:
+            process.close()
+
+    async def finish(self, conn: ManagedConnection) -> bool:
+        """The job has ended: read what is left. False: try again."""
+        await self.stop()
+        try:
+            await self._read(conn, follow=False)
+        except Exception as exc:   # noqa: BLE001
+            self._failed += 1
+            if self._failed < self.TRIES:
+                return False
+            self._queue.append_log(self._task_id, (
+                f"[manifold] the rest of this log could not be read "
+                f"({type(exc).__name__}); it is in {self.remote_log}"))
+        return True
+
+    async def stop(self) -> None:
+        if self._reader is not None:
+            self._reader.cancel()
+            await asyncio.gather(self._reader, return_exceptions=True)
 
 
 def stop_task_command(task_id: str) -> str:
@@ -2820,8 +2937,8 @@ class Dispatcher:
         wrapped command persists the container's exit code to
         task-logs/<id>.exit on the filesystem, so re-adoption is: wait for the
         instance's connection, then poll for that file and finish the task
-        with the real exit code. Live log lines during the gap stay in the
-        archived task-logs/<id>.log (noted in the job log)."""
+        with the real exit code. Its log goes on from the line that came
+        last, read from task-logs/<id>.log on the box (Phase 144)."""
         running = [t for t in self.queue.list() if t["status"] == "running"]
         # The subagent registry is in memory and starts empty, while the
         # servers it should advertise (template servers AND registered
@@ -2860,16 +2977,28 @@ class Dispatcher:
         log_dir = task_log_dir(None if scratch else filesystem)
         remote_log = f"{log_dir}/{task_id}.log"
         exit_file = f"{log_dir}/{task_id}.exit"
-        self.queue.append_log(
-            task_id,
-            f"[manifold] {reason}; reattached (live lines during "
-            f"the gap are in {remote_log})")
         self.db.record_audit("backend", "task_readopt",
                              f"{task_id} on {instance_id}")
         template = self._template_for_task(task)
         outputs = (output_paths_for(template, task["parameters"],
                                     None if scratch else filesystem)
                    if template else [])
+        log = LogCopy(self.queue, self.db, task_id, remote_log)
+        try:
+            await self._settle_from_box(task, reason, launch, template,
+                                        outputs, exit_file, log)
+        finally:
+            await log.stop()
+
+    async def _settle_from_box(self, task: dict, reason: str,
+                               launch: dict | None,
+                               template: JobTemplate | None,
+                               outputs: list[str], exit_file: str,
+                               log: LogCopy) -> None:
+        """Wait for the job's end by asking the box, and copy its log
+        meanwhile. The rest of _readopt_one."""
+        task_id = task["id"]
+        instance_id = task.get("instance_id") or ""
         resynced = False
         while True:
             conn = self.orchestrator.connections.get(instance_id)
@@ -2894,12 +3023,17 @@ class Dispatcher:
                               f"longer running at its provider; the task's "
                               f"result is unknown")
                     return
-                await asyncio.sleep(5.0)
+                await asyncio.sleep(LOOK_AGAIN_SECONDS)
                 continue
             if not resynced:
                 # The box is reachable again: put its server (if this is
                 # one) back in the subagent registry now, not a sweep later.
                 resynced = True
+                self.queue.append_log(task_id, (
+                    f"[manifold] {reason}; reattached"
+                    + ("" if log.known else
+                       " (what it prints from here on is only in its log "
+                       "on the box)")))
                 self.sync_subagent_endpoints()
                 if template and task.get("storage_mode") == "ephemeral_cache":
                     # Restate what the dispatch recorded (a second write
@@ -2911,37 +3045,34 @@ class Dispatcher:
                     self._declare_scratch_caches(task_id, template,
                                                  instance_id)
             try:
-                # -s: the exit file must exist AND be non-empty. The wrapper's
-                # `echo $? > file` creates-then-writes, so a bare `cat` racing
-                # that write succeeds with empty output - which read as "gone"
-                # and failed a task whose container had just finished fine.
                 code, out, _ = await conn.run(
-                    f"[ -s {shlex.quote(exit_file)} ] && "
-                    f"cat {shlex.quote(exit_file)} 2>/dev/null || "
-                    f"docker inspect -f '{{{{.State.Status}}}}' "
-                    f"manifold-task-{task_id} 2>/dev/null || echo gone")
+                    job_state_command(task_id, exit_file))
             except Exception:
-                await asyncio.sleep(5.0)
+                await asyncio.sleep(LOOK_AGAIN_SECONDS)
                 continue
             state = out.strip().splitlines()[-1] if out.strip() else "gone"
+            ended = state in ("gone", "exited") or state.lstrip("-").isdigit()
+            if ended and not await log.finish(conn):
+                await asyncio.sleep(LOOK_AGAIN_SECONDS)
+                continue
             if state.lstrip("-").isdigit():
                 exit_code = int(state)
                 self.queue.append_log(
                     task_id,
                     f"[manifold] exited {exit_code}; log archived at "
-                    f"{remote_log}")
+                    f"{log.remote_log}")
                 self._finish_task(
                     task_id, exit_code=exit_code, output_paths=outputs,
                     error="" if exit_code == 0
                           else f"container exited {exit_code}")
                 return
             if state == "gone":
-                # No exit file and no container: it finished and was removed
-                # before the exit file existed (task predates this fix).
+                # No exit file, no container and no `docker run`: the box was
+                # started again, or somebody ended all of it.
                 self._finish_task(
                     task_id, exit_code=-1, output_paths=outputs,
                     error=f"{reason} mid-task and the container is "
-                          f"gone; result unknown, output log at {remote_log}")
+                          f"gone; result unknown, output log at {log.remote_log}")
                 return
             if state == "exited":
                 # Container exists but stopped, and no exit file (old wrap):
@@ -2958,7 +3089,8 @@ class Dispatcher:
                     error="" if exit_code == 0
                           else f"container exited {exit_code}")
                 return
-            await asyncio.sleep(5.0)   # still running; keep waiting
+            log.follow(conn)
+            await asyncio.sleep(LOOK_AGAIN_SECONDS)   # still running; keep waiting
 
     async def _run_task_guarded(self, task: dict, instance_id: str,
                                 conn: ManagedConnection) -> None:
@@ -3186,7 +3318,8 @@ class Dispatcher:
                 detail=f"storage_mode={storage_mode}")
         if secret_note:
             self.queue.append_log(task_id, f"[manifold] {secret_note}")
-        self.queue.append_log(task_id, f"[manifold] $ {docker_cmd}")
+        # 0: the box's own log begins after this.
+        self.queue.append_log(task_id, f"[manifold] $ {docker_cmd}", 0)
         self.db.record_audit("backend", "task_dispatch",
                              f"{task_id} ({task['template']}) -> {instance_id}")
 
@@ -3330,7 +3463,8 @@ class Dispatcher:
             self.queue.append_log(
                 task_id,
                 "[manifold] the GPU was not visible inside the container "
-                "(boot race); waiting and retrying once")
+                "(boot race); waiting and retrying once",
+                0)      # and here it begins anew
             self._gpu_ready.discard(instance_id)
             await asyncio.sleep(20)
             await self._ensure_gpu_ready(conn, instance_id, task_id)
@@ -3458,11 +3592,7 @@ class Dispatcher:
             return exit_code, stdout, stderr
 
         process = await create_process(command)
-        stdout_lines: list[str] = []
-        async for line in process.stdout:
-            line = line.rstrip("\n")
-            stdout_lines.append(line)
-            self.queue.append_log(task_id, line)
+        stdout_lines = await copy_lines(process, self.queue, task_id, 0)
         stderr = await process.stderr.read()
         await process.wait()
         if process.exit_status is None:

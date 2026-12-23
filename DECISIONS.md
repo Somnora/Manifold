@@ -17833,3 +17833,35 @@ too. Asking for a reload on each click: the old answer still stays when the
 new one fails.
 
 `dashboard/e2e/session-switch.mjs` checks this in a browser.
+
+## 2026-12-23 - Phase 144: a job's log is whole, whatever happens to the link
+
+**Found:** when the link to a box broke, or the backend was started again, the
+job went on and its result was still found, but its log in Manifold ended
+there. The lines that say why a job failed are its last ones, so exactly those
+were missing. And a job whose image was still being downloaded had no
+container yet: it was recorded as "the container is gone", failed, and then it
+started, on a box where no job was known to run any more.
+
+**Decided:** the log goes on from the line that came last. The job writes to a
+file on the box, and the stream only follows that file, so each stored line
+now has its count (`task_logs.box_line`). After a break `tail -n +N -F` brings
+what was missed and then what is new. When the job has ended, the rest is read
+once more to the end before the job is recorded, so whoever waits for a job
+has all of its log. If the rest cannot be read five times in a row, the log
+says so and the result is recorded without it.
+
+**Decided:** "gone" needs more than a missing container. `docker run` itself
+is looked for too: it is there while it downloads the image. The exit code is
+looked at a second time, for a job that ended between the questions.
+
+**Not done:** a job that was started by an older version has no counts. Its
+log says that the lines from here on are only on the box, as before.
+
+**Alternatives:** reading the file again from its start: every line would come
+twice. Counting the stored lines instead of a column: lines of a download's
+progress are not stored, and Manifold's own lines are, so the count is wrong
+in both directions.
+
+`tests/test_job_log_after_break.py` runs the real command of a job on a
+stand-in for a box, over real SSH connections that it breaks.

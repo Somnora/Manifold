@@ -101,7 +101,10 @@ class TaskQueue(abc.ABC):
         on purpose - failed says the job ran and broke."""
 
     @abc.abstractmethod
-    def append_log(self, task_id: str, line: str) -> None: ...
+    def append_log(self, task_id: str, line: str,
+                   box_line: int | None = None) -> None:
+        """`box_line`: how many whole lines of the log on the box are here
+        with this one, None for a line that is not from there."""
 
     @abc.abstractmethod
     def get_logs(self, task_id: str, tail: int | None = None,
@@ -189,11 +192,12 @@ class SQLiteTaskQueue(TaskQueue):
         )
         self._db.finalize_run_capsule(task_id)
 
-    def append_log(self, task_id: str, line: str) -> None:
+    def append_log(self, task_id: str, line: str,
+                   box_line: int | None = None) -> None:
         line = collapse_progress(line)
         if is_docker_pull_noise(line):
             return   # per-layer pull churn: dropped, never stored
-        self._db.append_task_log(task_id, line)
+        self._db.append_task_log(task_id, line, box_line)
 
     def get_logs(self, task_id: str, tail: int | None = None,
                  after: int = -1) -> list[dict]:

@@ -211,6 +211,7 @@ CREATE TABLE IF NOT EXISTS task_logs (
     seq         INTEGER NOT NULL,       -- ordering within a task
     at          TEXT NOT NULL,
     line        TEXT NOT NULL,
+    box_line    INTEGER,                -- whole lines of the box's own log up to here
     PRIMARY KEY (task_id, seq)
 );
 
@@ -1177,6 +1178,8 @@ class Database:
         # above stays as the derived "is anything gated" flag, so old rows and
         # old clients keep working.
         self._ensure_column("agent_runs", "approval_policy", "TEXT")
+        # Phase 144: where to go on reading a job's log after the link broke.
+        self._ensure_column("task_logs", "box_line", "INTEGER")
         self._migrate_clusters_phase118()
         self._summarize_unsummarized_capsule_results()
         self._lock = threading.Lock()
@@ -2745,7 +2748,8 @@ class Database:
 
     # -- task logs ---------------------------------------------------------------
 
-    def append_task_log(self, task_id: str, line: str) -> None:
+    def append_task_log(self, task_id: str, line: str,
+                        box_line: int | None = None) -> None:
         with self._lock:
             cur = self._conn.execute(
                 "SELECT COALESCE(MAX(seq), -1) + 1 AS seq FROM task_logs WHERE task_id = ?",
@@ -2753,10 +2757,20 @@ class Database:
             )
             seq = cur.fetchone()["seq"]
             self._conn.execute(
-                "INSERT INTO task_logs (task_id, seq, at, line) VALUES (?, ?, ?, ?)",
-                (task_id, seq, utcnow(), line),
+                "INSERT INTO task_logs (task_id, seq, at, line, box_line) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (task_id, seq, utcnow(), line, box_line),
             )
             self._conn.commit()
+
+    def last_box_line(self, task_id: str) -> int | None:
+        """How many lines of the box's own log are here; 0 when none came
+        yet, None for a job started before they were counted."""
+        row = self._execute(
+            "SELECT box_line FROM task_logs WHERE task_id = ? "
+            "AND box_line IS NOT NULL ORDER BY seq DESC LIMIT 1",
+            (task_id,)).fetchone()
+        return row["box_line"] if row else None
 
     def get_task_logs(self, task_id: str, tail: int | None = None,
                       after: int = -1) -> list[dict]:
@@ -2766,7 +2780,8 @@ class Database:
             return self.get_task_logs_after(task_id, after)
         rows = self._execute(
             """SELECT * FROM (
-                   SELECT * FROM task_logs WHERE task_id = ? AND seq > ?
+                   SELECT task_id, seq, at, line FROM task_logs
+                   WHERE task_id = ? AND seq > ?
                    ORDER BY seq DESC LIMIT ?
                ) ORDER BY seq""",
             (task_id, after, tail),
@@ -2775,7 +2790,8 @@ class Database:
 
     def get_task_logs_after(self, task_id: str, after_seq: int = -1) -> list[dict]:
         rows = self._execute(
-            "SELECT * FROM task_logs WHERE task_id = ? AND seq > ? ORDER BY seq",
+            "SELECT task_id, seq, at, line FROM task_logs "
+            "WHERE task_id = ? AND seq > ? ORDER BY seq",
             (task_id, after_seq),
         ).fetchall()
         return [dict(r) for r in rows]
