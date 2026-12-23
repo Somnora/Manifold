@@ -51,6 +51,7 @@ from app.harness.workspace import (
     SshExecutor,
 )
 from tests.harness_support import (
+    PATIENCE_SECONDS,
     FakeDockerExecutor,
     LocalBashConnection,
     git_test,
@@ -535,7 +536,7 @@ def test_a_capped_diff_is_cut_at_newlines_only():
 
 def _wrapper_exit(conn: LocalBashConnection, command: str, stdin: bytes) -> int:
     done = subprocess.run(["/bin/bash", "-c", command], env=conn.env(), input=stdin,
-                          capture_output=True, timeout=30)
+                          capture_output=True, timeout=PATIENCE_SECONDS)
     return done.returncode
 
 

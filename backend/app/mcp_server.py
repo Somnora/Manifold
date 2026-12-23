@@ -1508,7 +1508,8 @@ async def run_command(instance_id: str, command: str, timeout: float = 45,
     and return {exit_code, stdout, stderr}. Full shell parity, but audited:
     every command lands in the user's activity log with its exit code, which
     raw SSH would not. `timeout` is capped at 50s so the response always
-    arrives before an MCP client request timeout (~60s). From an stdout or
+    arrives before an MCP client request timeout (~60s); a command that takes
+    longer is not stopped, only no longer waited for. From an stdout or
     stderr longer than max_output_chars (at most 65,536) the middle is left
     out, and a line there says how much (`truncated` is true). Use this for
     the quick real commands in between: inspecting files, checking

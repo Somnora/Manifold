@@ -298,9 +298,11 @@ class LocalBashConnection:
                 yield chunk
 
     async def sftp_write(self, remote_path: str, chunks) -> int:
-        Path(remote_path).parent.mkdir(parents=True, exist_ok=True)
+        # SFTP resolves a relative path against the login user's home.
+        target = self.home / remote_path
+        target.parent.mkdir(parents=True, exist_ok=True)
         written = 0
-        with open(remote_path, "wb") as handle:
+        with open(target, "wb") as handle:
             async for chunk in chunks:
                 handle.write(chunk)
                 written += len(chunk)
@@ -679,11 +681,14 @@ class FakeGateway:
         body = {**payload, "model": attempt.upstream_model,
                 "stream_options": {"include_usage": True}}
         body.pop("stream", None)
+        stream = attempt.client.chat_stream(attempt.port, body)
         try:
-            async for event in attempt.client.chat_stream(attempt.port, body):
+            async for event in stream:
                 yield event
         except ModelClientError as exc:
             raise route_error_from_upstream(exc)
+        finally:
+            await stream.aclose()       # as the real Gateway does
 
     async def chat_completion(self, plan, payload, log=None):
         attempt = plan.attempts[0]

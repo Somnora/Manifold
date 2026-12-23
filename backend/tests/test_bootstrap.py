@@ -35,7 +35,7 @@ from app.connections import ConnectionState
 from app.dispatcher import Dispatcher
 from app.lambda_api import MockLambdaClient
 from tests.conftest import wait_for_launch_status
-from tests.test_detached import ProbeConn
+from tests.test_detached import LosesAnswers, ProbeConn, ended
 from tests.test_idle_matrix import Harness
 
 SCRIPT = (
@@ -165,7 +165,7 @@ def test_the_script_reaches_the_box_as_file_bytes(client):
     row = bootstrap_row(client, launch_id)
     assert row is not None and row["instance_id"] == instance_id
     conn = client.app.state.orchestrator.connections[instance_id]._conn
-    stored = conn.sftp_files[f".manifold/detached/{row['handle']}.sh"]
+    stored = conn.sftp_files[f".manifold/detached/{row['handle']}.new"]
     assert stored.decode() == SCRIPT, "the script did not round-trip"
     for shell_line in conn.commands:
         assert "requirements.txt" not in shell_line, (
@@ -273,6 +273,42 @@ def test_a_bootstrap_never_starts_twice(client):
         restarted._sweep_bootstrap, instance_id,
         client.app.state.orchestrator.connections[instance_id])
     assert [r["handle"] for r in db.list_detached(instance_id)] == [first]
+
+
+async def test_a_start_whose_answer_was_lost_is_found_again_not_doubled(harness, tmp_path):
+    """On real boxes 14 launches ran their setup script 2 to 7 times: each
+    tick took the missing answer for "not started". The box now starts a
+    launch's handle once, so the next tick registers the one that runs."""
+    conn = LosesAnswers(tmp_path / "box", lost=2)       # both asks of the first tick
+    conn.state = ConnectionState.CONNECTED
+    harness.add_instance("i-setup", launch=False)
+    launch_id = harness.db.create_launch(
+        requested_type="gpu_1x_a10", region="us-east-1", filesystem="",
+        connection_mode="direct-ssh", hourly_rate_cents=129,
+        bootstrap='echo run >> "$HOME/runs"; sleep 1; echo set up')
+    harness.db.update_launch(launch_id, status="active", lambda_instance_id="i-setup")
+
+    async def ready(*_args, **_kwargs):
+        return "ready"
+    harness.dispatcher.orchestrator.provisioning_signal = ready
+    harness.dispatcher.orchestrator.boot_script_via_cloud_init = lambda launch: False
+
+    with pytest.raises(det.DetachedStartRejected):
+        await harness.dispatcher._sweep_bootstrap("i-setup", conn)
+    note = boot.note_for(launch_id)
+    assert harness.db.find_detached_by_note(note) is None
+    for _ in range(3):
+        await harness.dispatcher._sweep_bootstrap("i-setup", conn)
+
+    row = harness.db.find_detached_by_note(note)
+    assert row["handle"] == boot.handle_for(launch_id)
+    assert await ended(conn, row["handle"]) == ("exited", 0, "set up\n")
+    assert (conn.home / "runs").read_text() == "run\n"
+
+
+def test_a_launchs_handle_is_always_the_same_and_valid():
+    assert boot.handle_for("abc") == boot.handle_for("abc") != boot.handle_for("abd")
+    assert det.HANDLE_RE.match(boot.handle_for("abc"))
 
 
 def test_a_finished_bootstrap_does_not_start_again(client):

@@ -1257,7 +1257,8 @@ class Dispatcher:
             return
         started = await det.start_detached(
             conn, self.db, instance_id=instance_id, command=script,
-            note=note, created_by=launch.get("created_by"))
+            note=note, created_by=launch.get("created_by"),
+            handle=boot.handle_for(launch["id"]))
         self.touch_activity(instance_id)
         # Its OWN audit action, and deliberately not the run-detached
         # route's line: that one logs the note-or-command, which for a
@@ -4982,8 +4983,8 @@ class Dispatcher:
                 await self._sweep_bootstrap(instance_id, conn)
             except Exception:   # noqa: BLE001 - a bootstrap that could not
                 # start must never break telemetry: the box keeps sampling,
-                # and the next tick tries again (the exactly-once check is a
-                # row, so a retry cannot double a start that did land).
+                # and the next tick tries again under the same handle, which
+                # the box starts once (boot.handle_for).
                 logger.exception("bootstrap sweep failed for %s", instance_id)
             # Detached commands first (Phase 95): work started through
             # Manifold asserts its own liveness. One probe covers every

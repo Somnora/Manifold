@@ -41,6 +41,11 @@ CONNECTION_MODES = ("direct-ssh", "tailscale")
 _USE_DEFAULT_TIMEOUT = object()
 
 
+class CommandTimeout(ConnectionError):
+    """A command outlived the time its caller gave it. The connection is
+    fine as far as anyone knows, and the command may still be running."""
+
+
 class ConnectionState(str, enum.Enum):
     CONNECTING = "connecting"
     CONNECTED = "connected"
@@ -519,11 +524,16 @@ class ManagedConnection:
         """Run a command over the managed connection.
 
         Returns (exit_status, stdout, stderr). Raises ConnectionError when
-        the connection is not up, OR when the command exceeds `timeout`
-        seconds (default: ssh.command_timeout_seconds; pass None to wait
-        indefinitely — job dispatch streams for hours and does so). A
-        timeout fails only THIS command; the supervised connection stays up,
-        and a genuinely dead link is caught separately by keepalive.
+        the connection is not up, and CommandTimeout (one kind of it) when
+        the command exceeds `timeout` seconds (default:
+        ssh.command_timeout_seconds; pass None to wait indefinitely — job
+        dispatch streams for hours and does so). A timeout fails only THIS
+        command; the supervised connection stays up, and a genuinely dead
+        link is caught separately by keepalive.
+
+        A command that timed out is NOT stopped: sshd does not signal it.
+        And it has not ended while anything it left in the background still
+        holds its output.
         """
         if self.state != ConnectionState.CONNECTED or self._conn is None:
             raise ConnectionError(
@@ -540,10 +550,16 @@ class ManagedConnection:
             else:
                 result = await self._conn.run(command)
         except asyncio.TimeoutError:
-            raise ConnectionError(
+            raise CommandTimeout(
                 f"command timed out after {timeout:.0f}s on {self.host} "
                 f"(the connection or a remote mount may be stalled)"
             )
+        except asyncssh.ChannelOpenError as exc:
+            # The link went down and the supervisor has not noticed yet, or
+            # the box has too many commands open on it. No session was
+            # opened either way.
+            raise ConnectionError(
+                f"{self.host} did not take the command, so nothing ran: {exc}")
         return result.exit_status, result.stdout or "", result.stderr or ""
 
     async def sftp_write(self, remote_path: str, chunks) -> int:
@@ -966,7 +982,7 @@ class MockSSHConnection:
         # actually executes, and "still going" keeps the sweep-protection
         # path live in the demo too.
         if ".manifold/detached" in command:
-            if "tee" in command:
+            if "setsid" in command:
                 out = "4242"
             elif "---MANIFOLD-LOG---" in command:
                 out = "RUNNING\n---MANIFOLD-LOG---\n(mock detached log)"

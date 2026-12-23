@@ -19,10 +19,15 @@ not knowable - never dressed as an exit code) | unreachable (a state of
 the connection, never reported as the command having stopped).
 """
 
+import asyncio
+import os
+import time
+
 import pytest
 
 from app import detached as det
 from tests.conftest import wait_for_launch_status
+from tests.harness_support import PATIENCE_SECONDS, LocalBashConnection
 from tests.test_idle_matrix import NOW, TIMEOUT, Harness
 from tests.test_terminal import launch_connected
 
@@ -84,7 +89,7 @@ def test_the_command_travels_as_file_bytes_never_through_a_shell(client):
     assert det.HANDLE_RE.match(handle)
 
     conn = client.app.state.orchestrator.connections[instance_id]._conn
-    stored = conn.sftp_files[f".manifold/detached/{handle}.sh"]
+    stored = conn.sftp_files[f".manifold/detached/{handle}.new"]
     assert stored.decode() == HOSTILE, "the command did not round-trip"
     for shell_line in conn.commands:
         assert "rm -rf" not in shell_line, (
@@ -146,6 +151,143 @@ def test_the_open_handle_cap_refuses_the_next_start(client):
     resp = client.post(f"/instances/{instance_id}/run-detached",
                        json={"command": "one more"})
     assert resp.status_code == 409
+
+
+# -- starting one in a real shell ----------------------------------------------
+#
+# Every test above answers "pid 4242" itself. No test ran the start line, and
+# on real boxes 62 of 72 starts were reported as timed out while the work ran
+# on, unregistered (Phase 136). LocalBashConnection waits like an SSH session:
+# until nothing holds the command's output any more.
+
+
+async def ended(conn, handle, seconds=PATIENCE_SECONDS) -> tuple[str, int | None, str]:
+    """What the status route's probe says once the command is over."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        _code, stdout, _err = await conn.run(det.probe_line(handle))
+        state, code, log = det.parse_probe(stdout)
+        if state not in ("running", "unknown"):     # unknown: ask again
+            return state, code, log
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"{handle} is {state} after {seconds:.0f}s; its log: {log!r}")
+
+
+async def begin(conn, db, command, **kwargs):
+    return await det.start_detached(
+        conn, db, instance_id="i-1", command=command, note="n",
+        created_by="owner", **kwargs)
+
+
+async def test_a_start_answers_while_the_work_goes_on(tmp_path, db):
+    conn = LocalBashConnection(tmp_path)
+    began = time.monotonic()
+    got = await begin(conn, db, "echo begun; sleep 4; echo ended; exit 3")
+    assert time.monotonic() - began < 3, "the start waited for the work"
+    os.kill(got["pid"], 0)                            # it is running right now
+    assert db.get_detached(got["handle"])["pid"] == got["pid"]
+    _code, stdout, _err = await conn.run(det.pids_alive_line({got["handle"]: got["pid"]}))
+    assert det.parse_pids_alive(stdout) == ({got["handle"]}, {})
+    assert await ended(conn, got["handle"]) == ("exited", 3, "begun\nended\n")
+
+
+async def test_one_handle_is_started_once(tmp_path, db):
+    """The second line is what a caller sends when it did not hear the
+    answer to the first. It gets that answer, and what it uploaded does not
+    touch the script that is running."""
+    conn = LocalBashConnection(tmp_path)
+
+    async def send(handle, script):
+        async def chunks():
+            yield script.encode()
+        await conn.sftp_write(det.upload_sftp_path(handle), chunks())
+        return (await conn.run(det.launch_line(handle)))[1].strip()
+
+    handle = det.new_handle()
+    pid = await send(handle, 'echo run >> "$HOME/runs"; sleep 1; echo ended')
+    assert int(pid) and await send(handle, "exit 9") == pid
+    assert await ended(conn, handle) == ("exited", 0, "ended\n")
+    assert await send(handle, "exit 9") == pid          # nor after it ended
+    assert (conn.home / "runs").read_text() == "run\n"
+
+    # Two at the same moment: one of them starts it.
+    handle = det.new_handle()
+    async def chunks():
+        yield b'echo run >> "$HOME/both"'
+    await conn.sftp_write(det.upload_sftp_path(handle), chunks())
+    await asyncio.gather(*(conn.run(det.launch_line(handle)) for _ in range(5)))
+    assert await ended(conn, handle) == ("exited", 0, "")
+    assert (conn.home / "both").read_text() == "run\n"
+
+
+async def test_a_command_that_ends_while_it_is_asked_about_did_not_vanish(tmp_path):
+    """`kill` stands in for the moment: when the probe asks it, the command
+    has just ended and left its exit code. "Vanished" would be stored for
+    good."""
+    conn = LocalBashConnection(tmp_path)
+    handle = det.new_handle()
+    at = f"{det.REMOTE_DIR}/{handle}"
+    ends_now = (f"mkdir -p {det.REMOTE_DIR}; echo 4242 > {at}.pid; rm -f {at}.exit; "
+                f"kill() {{ echo 7 > {at}.exit; return 1; }}; ")
+    _code, stdout, _err = await conn.run(ends_now + det.probe_line(handle))
+    assert det.parse_probe(stdout)[:2] == ("exited", 7)
+    _code, stdout, _err = await conn.run(ends_now + det.pids_alive_line({handle: 4242}))
+    assert det.parse_pids_alive(stdout) == (set(), {handle: 7})
+
+
+class LosesAnswers(LocalBashConnection):
+    """The box does what it is told; the first `lost` answers do not arrive."""
+
+    def __init__(self, workdir, lost):
+        super().__init__(workdir)
+        self.lost = lost
+
+    async def run(self, command, *, timeout=None):
+        answer = await super().run(command, timeout=timeout)
+        if "setsid" in command and self.lost:
+            self.lost -= 1
+            raise ConnectionError("command timed out after 10s")
+        return answer
+
+
+async def test_a_lost_answer_is_asked_for_again(tmp_path, db):
+    conn = LosesAnswers(tmp_path, lost=1)
+    got = await begin(conn, db, 'echo run >> "$HOME/runs"')
+    assert await ended(conn, got["handle"]) == ("exited", 0, "")
+    assert (conn.home / "runs").read_text() == "run\n"
+    assert db.get_detached(got["handle"])["pid"] == got["pid"]
+
+
+async def test_a_start_nobody_confirmed_says_where_to_look(tmp_path, db):
+    """It may be running. The answer must not read as "it failed"."""
+    conn = LosesAnswers(tmp_path, lost=2)
+    with pytest.raises(det.DetachedStartRejected) as refused:
+        await begin(conn, db, "echo hello")
+    said = refused.value.message
+    assert refused.value.status == 502 and "It may be running" in said
+    assert db.list_detached("i-1") == []
+    command = said.split("`")[1]                       # what it says to run
+    await ended(conn, command.split("/")[-1].removesuffix(".log"))
+    code, stdout, _err = await conn.run(command)
+    assert code == 0 and stdout.endswith("hello\n")
+
+
+async def test_a_box_that_cannot_start_it_says_why(tmp_path, db):
+    conn = LocalBashConnection(tmp_path)
+    folder = conn.home / ".manifold" / "detached"
+    write = conn.sftp_write
+
+    async def full(path, chunks):
+        written = await write(path, chunks)
+        folder.chmod(0o500)                            # nothing more fits here
+        return written
+    conn.sftp_write = full
+    try:
+        with pytest.raises(det.DetachedStartRejected) as refused:
+            await begin(conn, db, "echo hello")
+    finally:
+        folder.chmod(0o700)
+    assert "ermission denied" in refused.value.message
 
 
 # -- the liveness half: evidence keeps the sweep away --------------------------

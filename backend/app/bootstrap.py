@@ -62,8 +62,19 @@ def note_for(launch_id: str) -> str:
     restarts, and across all three paths by which a launch becomes active.
     It is a persistent marker rather than an in-memory flag for exactly
     that reason: a flag dies with the process, and the box does not.
+
+    It covers every start that was registered. One that was not (the answer
+    was lost) is covered by handle_for.
     """
     return f"{NOTE_PREFIX}{launch_id}"
+
+
+def handle_for(launch_id: str) -> str:
+    """The handle this launch's bootstrap runs under, the same one at every
+    try. The box starts a handle once (detached.launch_line), so a try whose
+    answer was lost, or that a backend restart cut short before its row was
+    written, is found again by the next one instead of being doubled."""
+    return "d" + hashlib.sha256(note_for(launch_id).encode()).hexdigest()[:11]
 
 
 def is_bootstrap_note(note: str | None) -> bool:

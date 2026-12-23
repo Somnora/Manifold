@@ -1344,8 +1344,8 @@ class Gateway:
                         self._gave_up_on(attempt)
                         continue
                     raise route_error_from_upstream(exc)
-            yield first
             try:
+                yield first
                 async for event in stream:
                     if attempt.instance_id:
                         self._touch(attempt.instance_id)
@@ -1355,6 +1355,10 @@ class Gateway:
                 # things), but it IS an upstream failure and is reported
                 # as one, in the caller's protocol.
                 raise route_error_from_upstream(exc)
+            finally:
+                # A caller that stopped reading ends the model server's
+                # request here, not when the generator is collected.
+                await stream.aclose()
             return
         raise route_error_from_upstream(last)
 

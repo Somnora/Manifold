@@ -8,7 +8,10 @@
 - run_command: SSH parity through the guarded gateway, audited.
 """
 
+import asyncio
 import time
+
+import asyncssh
 
 from tests.conftest import wait_for_launch_status
 from tests.test_safety_hook import launch_and_wait, wait_connected
@@ -277,6 +280,38 @@ def test_run_command_keeps_both_ends_of_a_long_output(client, monkeypatch):
     printed = "all of it"
     got = answer(max_output_chars=1_000)
     assert got["stdout"] == "all of it" and got["truncated"] is False
+
+
+def test_a_command_that_takes_too_long_may_still_be_running(client, monkeypatch):
+    """Nothing stops it on the box, and the answer says so: an agent that
+    reads "it failed" starts the same work a second time."""
+    instance_id = launch_and_wait(client)
+    wait_connected(client, instance_id)
+    ssh = client.app.state.orchestrator.connections[instance_id]._conn
+
+    async def takes_long(command):
+        await asyncio.sleep(30)
+    monkeypatch.setattr(ssh, "run", takes_long)
+    resp = client.post(f"/instances/{instance_id}/run",
+                       json={"command": "make", "timeout": 0.05})
+    assert resp.status_code == 409
+    said = resp.json()["detail"]
+    assert "timed out" in said and "may still be running" in said
+    assert "run_detached" in said
+
+
+def test_a_command_the_box_did_not_take_is_no_crash(client, monkeypatch):
+    instance_id = launch_and_wait(client)
+    wait_connected(client, instance_id)
+    ssh = client.app.state.orchestrator.connections[instance_id]._conn
+
+    async def closed(command):
+        raise asyncssh.ChannelOpenError(2, "SSH connection closed")
+    monkeypatch.setattr(ssh, "run", closed)
+    resp = client.post(f"/instances/{instance_id}/run", json={"command": "ls"})
+    assert resp.status_code == 409
+    assert "nothing ran" in resp.json()["detail"]
+    assert "SSH connection closed" in resp.json()["detail"]
 
 
 def test_run_command_needs_a_connection(client):

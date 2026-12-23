@@ -41,6 +41,7 @@ from fastapi.testclient import TestClient
 from app.db import Database
 from app.harness import runtime as runtime_module
 from tests.harness_support import (
+    PATIENCE_SECONDS,
     Reply,
     ScriptedModel,
     build_harness_app,
@@ -143,7 +144,7 @@ async def _parked_run(tmp_path, runtimes, model, gate: Gate):
     gate.arm()
     created = await runtime.create_session(
         {"model": "m", **local(repo), "message": "go"}, **ADMIN)
-    await asyncio.wait_for(gate.arrived.wait(), 20)
+    await asyncio.wait_for(gate.arrived.wait(), PATIENCE_SECONDS)
     return runtime, created["id"], repo
 
 
@@ -269,7 +270,7 @@ async def test_conf2_a_stop_mark_never_outlives_its_run(tmp_path, runtimes):
     model.hanging.clear()
     first = await runtime.send_message(sid, "next task", **ADMIN)
     assert first["started"] is True
-    await asyncio.wait_for(model.hanging.wait(), 20)
+    await asyncio.wait_for(model.hanging.wait(), PATIENCE_SECONDS)
     steer = await runtime.send_message(sid, "also do X", **ADMIN)
     assert steer == {"queued": True, "started": False, "deferred": False,
                      "inbox_id": steer["inbox_id"]}
@@ -365,13 +366,13 @@ async def test_conf2_no_second_cancel_while_a_rollback_is_running(
     model.push(Reply(tool_calls=[call("git_rollback", {"checkpoint_id": checkpoint["id"]})]),
                Reply(content="never asked"))
     await runtime.send_message(sid, "undo", **ADMIN)
-    await asyncio.wait_for(gated_removal.entered.wait(), 10)
+    await asyncio.wait_for(gated_removal.entered.wait(), PATIENCE_SECONDS)
 
     interrupting = asyncio.create_task(runtime.interrupt(sid, **ADMIN))
     await asyncio.sleep(runtime_module.RECANCEL_SECONDS * 6)
     assert not interrupting.done()         # still waiting for the rollback
     gate.set()
-    stopped = await asyncio.wait_for(interrupting, 30)
+    stopped = await asyncio.wait_for(interrupting, PATIENCE_SECONDS)
 
     assert (stopped["status"], stopped["reason"]) == ("paused", "interrupted_by_user")
     _rollback_checks(runtime, repo, sid, sharer)

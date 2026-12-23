@@ -58,6 +58,10 @@ MAX_OPEN_PER_INSTANCE = 32
 
 MAX_COMMAND_BYTES = 16 * 1024
 
+# How long to wait for a start to be confirmed, twice at most. It takes one
+# round trip: nothing in it waits for the work.
+START_TIMEOUT_SECONDS = 10.0
+
 # How much log the status endpoint returns. A tail, deliberately: the full
 # log stays on the box and can be fetched with run_command/download_file.
 LOG_TAIL_LINES = 60
@@ -67,51 +71,61 @@ def new_handle() -> str:
     return "d" + uuid.uuid4().hex[:11]
 
 
-def script_path(handle: str) -> str:
-    return f"{REMOTE_DIR}/{handle}.sh"
+def upload_sftp_path(handle: str) -> str:
+    """Where the script is uploaded, for SFTP: no shell runs there, so $HOME
+    would be a literal directory name. SFTP resolves relative paths against
+    the login user's home, the same place the shell's $HOME points.
 
-
-def script_sftp_path(handle: str) -> str:
-    """The same file as script_path, for SFTP: no shell runs there, so
-    $HOME would be a literal directory name. SFTP resolves relative paths
-    against the login user's home - the same place the shell's $HOME
-    points, which is what keeps the two views one file."""
-    return f".manifold/detached/{handle}.sh"
-
-
-def log_path(handle: str) -> str:
-    return f"{REMOTE_DIR}/{handle}.log"
+    Not <handle>.sh itself. The start moves it there, so the upload of a
+    second try never touches a script that is already running (bash reads
+    its script as it goes)."""
+    return f".manifold/detached/{handle}.new"
 
 
 def launch_line(handle: str) -> str:
-    """The one shell line that starts a written script detached.
+    """The one shell line that starts an uploaded script detached, once, and
+    prints its pid.
 
-    The user's command is ALREADY on the box as <handle>.sh (sent as raw
-    bytes over SFTP); only the generated handle is interpolated here.
-    setsid detaches from the SSH session so the connection closing cannot
-    kill the work; </dev/null so nothing blocks on stdin; the wrapper
-    writes the exit code to <handle>.exit as its last act, which is the
-    difference between "exited 1" and "vanished" later.
+    The user's command is ALREADY on the box (sent as raw bytes over SFTP);
+    only the generated handle is interpolated here. setsid detaches from the
+    SSH session so the connection closing cannot kill the work; </dev/null so
+    nothing blocks on stdin; the wrapper writes the exit code to
+    <handle>.exit as its last act, which is the difference between "exited 1"
+    and "vanished" later.
+
+    ONLY setsid goes into the background, with all of its output redirected.
+    An SSH command ends when nothing holds its output any more. The line used
+    to read `mkdir ... && setsid ... &`, which puts the whole list in the
+    background: the shell that waited for setsid held the output, so the
+    answer came when the work was done, or not at all (Phase 136).
+
+    ONCE: mkdir makes the .started directory or fails, also when two lines
+    arrive together. Sent again for the same handle, because the answer to
+    the first was lost, the line starts nothing and prints the same pid.
     """
-    d = REMOTE_DIR
+    at = f"{REMOTE_DIR}/{handle}"
     return (
-        f'mkdir -p {d} && '
-        f'setsid bash -c "bash {d}/{handle}.sh; '
-        f'echo \\$? > {d}/{handle}.exit" '
-        f'</dev/null >{d}/{handle}.log 2>&1 & '
-        f'echo $! | tee {d}/{handle}.pid'
+        f'if mkdir {at}.started; then mv {at}.new {at}.sh; '
+        f'setsid bash -c "bash {at}.sh; echo \\$? > {at}.exit" '
+        f'</dev/null >{at}.log 2>&1 & '
+        f'echo $! > {at}.pid; fi; '
+        f'cat {at}.pid'
     )
 
 
 def probe_line(handle: str) -> str:
     """One command that answers: how did/does <handle> stand, plus the log
-    tail. Parsed by parse_probe; the sentinel keeps state and log apart."""
-    d = REMOTE_DIR
+    tail. Parsed by parse_probe; the sentinel keeps state and log apart.
+
+    "Is it alive" is asked BEFORE "has it an exit code". The other way
+    round, a command that ends between the two questions has no exit file
+    at the first and no process at the second, and is called vanished."""
+    at = f"{REMOTE_DIR}/{handle}"
     return (
-        f'if [ -f {d}/{handle}.exit ]; then echo "EXIT $(cat {d}/{handle}.exit)"; '
-        f'elif kill -0 "$(cat {d}/{handle}.pid 2>/dev/null)" 2>/dev/null; '
-        f'then echo RUNNING; else echo VANISHED; fi; '
-        f'echo ---MANIFOLD-LOG---; tail -n {LOG_TAIL_LINES} {d}/{handle}.log 2>/dev/null'
+        f'alive=; kill -0 "$(cat {at}.pid 2>/dev/null)" 2>/dev/null && alive=1; '
+        f'if [ -f {at}.exit ]; then echo "EXIT $(cat {at}.exit)"; '
+        f'elif [ "$alive" ]; then echo RUNNING; else echo VANISHED; fi; '
+        f'echo ---MANIFOLD-LOG---; tail -n {LOG_TAIL_LINES} {at}.log 2>/dev/null'
     )
 
 
@@ -119,14 +133,15 @@ def pids_alive_line(pid_by_handle: dict[str, int]) -> str:
     """One command that echoes the handle of every still-running pid.
 
     Fed to the telemetry loop's probe: N open handles cost one round trip,
-    not N. Exit files are checked first so a finished command reports its
-    real code even if the pid was recycled by something else.
+    not N. An exit file decides, so a finished command reports its real code
+    even if the pid was recycled by something else. The pid is asked first
+    all the same, for the reason in probe_line.
     """
     d = REMOTE_DIR
     checks = [
-        f'if [ ! -f {d}/{h}.exit ] && kill -0 {int(p)} 2>/dev/null; '
-        f'then echo {h}; '
-        f'elif [ -f {d}/{h}.exit ]; then echo "{h} EXIT $(cat {d}/{h}.exit)"; '
+        f'alive=; kill -0 {int(p)} 2>/dev/null && alive=1; '
+        f'if [ -f {d}/{h}.exit ]; then echo "{h} EXIT $(cat {d}/{h}.exit)"; '
+        f'elif [ "$alive" ]; then echo {h}; '
         f'else echo "{h} VANISHED"; fi'
         for h, p in pid_by_handle.items()
     ]
@@ -190,14 +205,16 @@ class DetachedStartRejected(Exception):
 
 
 async def start_detached(conn, db, *, instance_id: str, command: str,
-                         note: str, created_by: str | None) -> dict:
+                         note: str, created_by: str | None,
+                         handle: str | None = None) -> dict:
     """Write the command to the box, launch it detached, register the row.
 
-    Returns {"handle", "pid"}. Raises ConnectionError if the link is down
-    at any step, and DetachedStartRejected when the open-handle cap is
-    reached (409) or the launch line reported no pid (502).
+    Returns {"handle", "pid"}. Raises ConnectionError if the script could not
+    be sent (nothing was started), and DetachedStartRejected when the
+    open-handle cap is reached (409) or the box did not say that it started
+    (502; it may have).
 
-    SHARED ON PURPOSE (Phase 104). Two callers now start detached work: the
+    SHARED ON PURPOSE (Phase 104). Two callers start detached work: the
     run-detached route, and the launch-bootstrap sweep in the dispatcher.
     The sequence - SFTP the script, setsid it, read the pid, insert the row
     - is the same one either way, and a second copy of it is a second place
@@ -210,31 +227,43 @@ async def start_detached(conn, db, *, instance_id: str, command: str,
     Those differ per caller - the bootstrap's audit line may not carry the
     script's content - so each caller writes its own.
 
-    THE CRASH WINDOW, named rather than hidden: between the setsid line
-    landing on the box and create_detached committing, a backend death
-    leaves a live process with no row. Nothing then probes or settles it,
-    and a caller that retries starts a second copy. That window is as old
-    as the feature (the route has always had it) and this extraction
-    neither widens nor closes it.
+    WHEN THE ANSWER IS LOST. The work can be running although nobody heard
+    that it started: the link stalled, or this process died before the row
+    was written. A caller that must not start anything twice passes its own
+    `handle`, the same one each time (bootstrap.handle_for). The box starts
+    a handle once, so trying again registers what is already running.
     """
     if len(db.open_detached(instance_id)) >= MAX_OPEN_PER_INSTANCE:
         raise DetachedStartRejected(
             409, f"{MAX_OPEN_PER_INSTANCE} detached commands are "
                  f"already open on {instance_id}; wait for some to "
                  f"finish or check their status")
-    handle = new_handle()
+    handle = handle or new_handle()
 
     async def script_bytes():
         yield command.encode()
 
-    await conn.sftp_write(script_sftp_path(handle), script_bytes())
-    _code, stdout, stderr = await conn.run(launch_line(handle), timeout=20.0)
-    try:
-        pid = int(stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
+    await conn.sftp_write(upload_sftp_path(handle), script_bytes())
+    pid, problem = None, ""
+    for _ in range(2):              # asked again, a lost answer is there
+        try:
+            _code, stdout, stderr = await conn.run(
+                launch_line(handle), timeout=START_TIMEOUT_SECONDS)
+            pid = int(stdout.strip().splitlines()[-1])
+            break
+        except ConnectionError as exc:
+            problem = str(exc)
+        except (ValueError, IndexError):
+            # The first line of stderr is the cause, the rest follows from it.
+            problem = (f"it printed no pid (stdout {stdout[-200:]!r}, "
+                       f"stderr {stderr[:300]!r})")
+    if pid is None:
+        files = f"~/.manifold/detached/{handle}"
         raise DetachedStartRejected(
-            502, f"detached launch did not report a pid "
-                 f"(stdout {stdout[-200:]!r}, stderr {stderr[-200:]!r})")
+            502, f"{instance_id} did not say whether this started: {problem}. "
+                 f"It may be running, so look before you start it again: "
+                 f"run_command with `cat {files}.pid {files}.log`. No such "
+                 f"file means that it never started.")
     db.create_detached(handle=handle, instance_id=instance_id,
                        command=command, note=note, created_by=created_by,
                        pid=pid)

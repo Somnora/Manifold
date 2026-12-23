@@ -52,7 +52,7 @@ from .safe_json import SafeJSONResponse
 from .sidecar_client import SidecarError
 
 from .config import DATA_ROOT, Settings, load_settings
-from .connections import ConnectionState, MockSSHConnection
+from .connections import CommandTimeout, ConnectionState, MockSSHConnection
 from .db import (LIVE_LAUNCH_STATUSES, SQLITE_MAX_INTEGER, SQLITE_MIN_INTEGER,
                  Database, not_finite, unstorable_json, unstorable_number, utcnow)
 from .config import env_value_problem, update_env_file
@@ -3050,6 +3050,14 @@ def create_app(
         try:
             exit_code, stdout, stderr = await conn.run(
                 req.command, timeout=req.timeout)
+        except CommandTimeout:
+            raise HTTPException(
+                409, f"command timed out after {req.timeout:.0f}s: nobody waits "
+                     f"for it any more, but it may still be running on the box, "
+                     f"so look before you start it again. A command also counts "
+                     f"as running while something it left in the background (&) "
+                     f"holds its output. Long work belongs in run_detached, which "
+                     f"answers at once and records how it ended.")
         except ConnectionError as exc:
             raise HTTPException(409, str(exc))
         db.record_audit(
@@ -3081,6 +3089,9 @@ def create_app(
         conn = orchestrator.connections.get(instance_id)
         if conn is None or conn.ssh_connection() is None:
             raise HTTPException(409, f"no connected instance {instance_id}")
+        # Before the start: when its answer is lost, the work may be running
+        # with nothing registered to protect the box.
+        dispatcher.touch_activity(instance_id)
         # The write-launch-parse-register sequence lives in detached.py, so
         # the launch-bootstrap sweep runs the identical one (Phase 104).
         try:
@@ -3092,7 +3103,6 @@ def create_app(
         except det.DetachedStartRejected as exc:
             raise HTTPException(exc.status, exc.message)
         handle, pid = started["handle"], started["pid"]
-        dispatcher.touch_activity(instance_id)
         db.record_audit(
             current_principal(), "detached_started",
             f"{instance_id}: {handle} pid {pid} "

@@ -867,6 +867,29 @@ async def test_a_failure_after_the_stream_started_is_an_upstream_error():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("read", [1, 2])
+async def test_a_reader_that_stops_has_ended_the_model_servers_request(read):
+    """Ended when aclose() returns, not some loop turns later, when the
+    garbage collector has got to it."""
+    fleet = Fleet({})
+    ended = []
+
+    async def endless(port, payload):
+        try:
+            while True:
+                yield 'data: {"choices":[{"index":0,"delta":{"content":"x"}}]}\n\n'
+        finally:
+            ended.append(True)
+
+    fleet.mocks["i-a"].chat_stream = endless
+    stream = fleet.gateway.chat_stream(await fleet.gateway.plan(BASE), dict(CHAT))
+    for _ in range(read):
+        await stream.__anext__()
+    await stream.aclose()
+    assert ended == [True]
+
+
+@pytest.mark.asyncio
 async def test_lora_on_a_registered_server_keeps_the_servers_own_404():
     fleet = Fleet({"template": None})
     mock = fleet.mocks["i-a"]

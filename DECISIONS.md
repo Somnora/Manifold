@@ -17368,3 +17368,87 @@ have added one a minute.
 
 **Not measured:** whether an agent does its work better with the shorter texts. The
 sizes are measured; no real agent has used them yet.
+
+## 2026-12-23 - Phase 136: a detached command answers when it has started
+
+`run_detached` is there so that long work outlives the call. In the log of one
+Mac, 62 of its 72 calls ended in "command timed out after 20s". The work ran on,
+and Manifold did not know about it: no handle, no exit code, nothing that keeps
+the idle sweep away. A launch's setup script is started by the same code, and a
+start that fails is tried again on the next tick. On 14 of 20 boxes that script
+was started 2 to 7 times.
+
+### Only the work goes into the background
+
+**What.** The start line ended in `mkdir ... && setsid ... &`. Now only `setsid ...`
+goes into the background, with all of its output redirected.
+
+**Why.** `&` after a list puts the whole list in the background, in a shell of its
+own that waits for it. That shell held the output of the SSH command, and an SSH
+command ends when nobody holds its output any more. So the answer came when the
+work was done. Measured on a real OpenSSH server with work of 6 seconds: 6.1
+seconds before, 0.0 now.
+
+### The box starts a handle once
+
+**What.** The start line makes a directory named after the handle, and starts the
+work only if that succeeded. Sent again, it prints the pid of what is running. A
+start that gets no answer is asked for again once. A setup script has the same
+handle at every try, worked out from its launch.
+
+**Why.** The rule "start it only when no row says that it was started" holds only
+if every start is written down, and an answer can be lost at any time: the link
+stalls, or Manifold is closed in that second. The one place that always knows is
+the box.
+
+**When nobody answers twice** the error says that the work may be running and
+which command shows it. It used to read like a failure, so agents started the
+same work again.
+
+**The script is uploaded under another name** and moved into place by the start.
+bash reads a script while it runs it, so an upload over a running one could end it
+early, with exit code 0.
+
+### A command that timed out may still be running
+
+**What.** The answer of `run_command` says so, and names `run_detached`.
+
+**Why.** sshd does not stop a command that nobody waits for. "The connection may be
+stalled" sent the reader looking in the wrong place: 19 of the 40 such answers in
+the log were to `nohup ... &` lines written by hand, most likely because
+`run_detached` did not work.
+
+**Not changed:** Manifold does not stop such a command either. A half finished
+install is worse than one that finishes late.
+
+### First "is it alive", then "how did it end"
+
+**What.** Both probes ask in this order now.
+
+**Why.** The other way round, a command that ended between the two questions had no
+exit code at the first and no process at the second. It was written down as
+"vanished", for good, because the first verdict wins. Asked every 50 ms, that
+happened to 5 of 72 commands; now to none of 346.
+
+### Whoever stops reading a reply ends it there and then
+
+**What.** `Gateway.chat_stream` closes the model server's stream itself when its
+reader stops: a client that hung up, a reply cut at its size limit.
+
+**Why.** The routes and the harness close the gateway's stream for exactly this,
+but the gateway passed it on only when Python collected the inner one, two turns
+of the event loop later. Harmless in practice. It made a test fail on a busy
+computer, and `main` takes only commits whose checks passed.
+
+### Why no test had noticed
+
+The stand-in for a box answered every start with "pid 4242". No test had run the
+line. The new ones run it in a real shell that waits like an SSH session does.
+
+### What this changes for a box
+
+Work started this way now keeps the idle sweep away, as the guide always said.
+That includes a setup script that hangs, so the advice to set a ceiling matters
+more than before.
+
+**Not tried:** a real GPU instance.

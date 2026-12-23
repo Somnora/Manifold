@@ -118,7 +118,9 @@ sweep with no polling and no keep-alive. `detached_status` with the handle
 gives state and the log tail. Read the states literally: `vanished` means it
 ended and how is unknowable; `unreachable` is a state of the connection,
 not the command - retry rather than concluding it stopped. Do not
-hand-roll `nohup ... &`; that dance is exactly what this replaces.
+hand-roll `nohup ... &`; that dance is exactly what this replaces. A
+`run_command` that timed out was not stopped on the box: look whether it
+still runs before you start the same work again.
 
 `upload_file` puts local files on the instance (relative paths land on the
 persistent filesystem) and `download_file` brings results back.
