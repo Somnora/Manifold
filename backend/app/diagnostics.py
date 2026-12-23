@@ -145,8 +145,9 @@ def describe_stack(ran: list[traceback.FrameSummary]) -> str:
         parts = frame.filename.replace("\\", "/").split("/")
         return f"{'/'.join(parts[-2:])}:{frame.lineno} {frame.name}"
 
+    # measure_request, above, is around every request and says nothing.
     own = [f for f in ran[:-1] if f.filename.startswith(OWN_CODE + os.sep)
-           and f.filename != __file__ and f.name != "measure_request"]
+           and f.name != "measure_request"]
     return " < ".join(place(f) for f in [ran[-1], *reversed(own[-4:])])
 
 
