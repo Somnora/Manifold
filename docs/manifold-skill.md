@@ -125,8 +125,10 @@ gives state and the log tail, and with `wait_seconds` it waits for the end.
 Read the states literally: `vanished` means it ended and how is unknowable;
 `unreachable` is a state of the connection, not the command - retry rather
 than concluding it stopped. Do not hand-roll `nohup ... &`; that dance is exactly what this replaces. A
-`run_command` that timed out was not stopped on the box: look whether it
-still runs before you start the same work again.
+`run_command` that takes longer than its `timeout` goes on by itself and
+answers `still_running: true` with a handle: wait for it with
+`detached_status`, and do not start it again. Unlike `run_detached` it does
+not protect the box from the idle sweep.
 
 `upload_file` puts local files on the instance (relative paths land on the
 persistent filesystem) and `download_file` brings results back. Both take a

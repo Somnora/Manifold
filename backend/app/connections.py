@@ -1038,6 +1038,19 @@ class MockSSHConnection:
         # Perpetually-running is the honest mock: nothing in a fixture
         # actually executes, and "still going" keeps the sweep-protection
         # path live in the demo too.
+        if "MANIFOLD-RUN" in command:
+            # detached.run_line: it has ended, and says what was run.
+            import shlex as _shlex
+            *_head, asked, _seconds, handle = _shlex.split(command)
+
+            class _RunResult:
+                exit_status = 0
+                _said = f"mock output of: {asked}"
+                stdout = f"MANIFOLD-RUN {handle} EXIT 0 {len(_said)} 0\n{_said}"
+                stderr = ""
+
+            return _RunResult()
+
         if ".manifold/detached" in command:
             if "setsid" in command:
                 out = "4242"

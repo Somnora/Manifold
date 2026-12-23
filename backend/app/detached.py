@@ -41,7 +41,9 @@ Four states, honestly distinguished (the truthful-or-absent rule):
 from __future__ import annotations
 
 import asyncio
+import math
 import re
+import shlex
 import uuid
 from typing import NamedTuple
 
@@ -139,12 +141,88 @@ def probe_line(handle: str, after: int = 0) -> str:
         f'alive=; kill -0 "$(cat {at}.pid 2>/dev/null)" 2>/dev/null && alive=1; '
         f'if [ -f {at}.exit ]; then echo "EXIT $(cat {at}.exit)"; '
         f'elif [ "$alive" ]; then echo RUNNING; else echo VANISHED; fi; '
+        f'[ -s {at}.err ] && echo ---MANIFOLD-ERR--- && tail -c {LOG_TAIL_CHARS} {at}.err; '
         f'size=$(($(wc -c 2>/dev/null <{at}.log || echo 0))); from={int(after)}; '
         f'[ $from -gt $size ] && from=0; '
         f'[ $((size - from)) -gt {LOG_READ_BYTES} ] && from=$((size - {LOG_READ_BYTES})); '
         f'echo "---MANIFOLD-LOG--- $size $from"; '
         f'tail -c +$((from + 1)) {at}.log 2>/dev/null | head -c $((size - from))'
     )
+
+
+# -- a command somebody waits for (run_command, Phase 141) -------------------
+
+# What is sent back of one stream when it is longer: this much of each end.
+# The answer has at most 65,536 characters of it, of up to 4 bytes each.
+RUN_END_BYTES = 256 * 1024
+# Added to the time a command gets, for the way there and back.
+RUN_LINK_SECONDS = 5.0
+
+# $1 is where its files go, $2 the command, $3 how many seconds to wait, $4
+# the handle. The command runs as it would without all this (bash -c, in the
+# home directory), only that its output goes to files and that it has a
+# session of its own. So it goes on when nobody waits any more, and nobody
+# has to hold an SSH channel open for it.
+#
+# Waiting is reading from a pipe (.end) that the command's wrapper writes to
+# as its last act: an answer comes at once, not at the next look. Both open
+# it for reading and writing (<>), so neither waits for the other to do so.
+#
+# A box without room for the output runs the command directly. That is when
+# somebody has to look what filled the disk.
+_RUN_SCRIPT = r"""
+at=$1
+(umask 077; mkdir -p "${at%/*}" && head -c 65536 /dev/zero >"$at.log" &&
+  : >"$at.log" && : >"$at.err" && mkfifo "$at.end" && command -v setsid) >/dev/null 2>&1 ||
+  { rm -f "$at".* 2>/dev/null; exec bash -c "$2"; }
+exec 3<>"$at.end"
+setsid bash -c 'bash -c "$2" >>"$1.log" 2>>"$1.err"; echo $? >"$1.exit"
+  [ -p "$1.end" ] && echo 1<>"$1.end"' _ "$at" "$2" </dev/null >/dev/null 2>&1 3>&- &
+echo $! >"$at.pid"
+read -t "$3" -u 3
+if [ -f "$at.exit" ]; then state="EXIT $(cat "$at.exit")"; else state="RUNNING $(cat "$at.pid")"; fi
+out=$(($(wc -c <"$at.log"))); err=$(($(wc -c <"$at.err")))
+echo "MANIFOLD-RUN $4 $state $out $err"
+ends() {
+  if [ "$2" -eq 0 ]; then return
+  elif [ "$2" -le $((2 * END)) ]; then head -c "$2" "$1"
+  else head -c END "$1"; head -c "$2" "$1" | tail -c END; fi
+}
+ends "$at.log" "$out"; ends "$at.err" "$err" >&2
+case $state in EXIT*) rm -f "$at".*;; esac
+""".replace("END", str(RUN_END_BYTES))
+
+
+def run_line(handle: str, command: str, seconds: float) -> str:
+    """The shell line that runs a command and waits for it, `seconds` at
+    most. Then it answers either way; what is still running goes on, and is
+    a detached command like the others, with the same files. Of one that
+    ended nothing is left. Its answer is for parse_run."""
+    args = " ".join(shlex.quote(arg) for arg in (
+        command, str(max(1, math.ceil(seconds))), handle))
+    return f'bash -c {shlex.quote(_RUN_SCRIPT)} _ {REMOTE_DIR}/{handle} {args}'
+
+
+class Run(NamedTuple):
+    exit_code: int | None           # None: it is still running
+    pid: int | None                 # only while it is running
+    stdout: str
+    stderr: str
+    stdout_left_out: int = 0        # bytes in the middle that were not sent
+    stderr_left_out: int = 0
+
+
+def parse_run(handle: str, exit_status: int, stdout: str, stderr: str) -> Run:
+    """What run_line's answer says. Without its first line the command was run
+    directly, and the answer is its own."""
+    first, _, rest = stdout.partition("\n")
+    said = first.split()
+    if said[:2] != ["MANIFOLD-RUN", handle] or len(said) != 6:
+        return Run(exit_status, None, stdout, stderr)
+    state, number, out, err = said[2], *map(int, said[3:])
+    ended = state == "EXIT"
+    return Run(number if ended else None, None if ended else number, rest, stderr,
+               max(0, out - 2 * RUN_END_BYTES), max(0, err - 2 * RUN_END_BYTES))
 
 
 def pids_alive_line(pid_by_handle: dict[str, int]) -> str:
@@ -171,6 +249,7 @@ class Probe(NamedTuple):
     exit_code: int | None
     log: str                        # see log_end
     log_bytes: int | None = None    # the log's size; None: the box did not say
+    errors: str = ""                # the end of its stderr, if that is kept apart
 
 
 def parse_probe(stdout: str, after: int = 0) -> Probe:
@@ -187,17 +266,19 @@ def parse_probe(stdout: str, after: int = 0) -> Probe:
         size, start = int(parts[0]), int(parts[1])
         left_out = max(0, start - after)
     log = log_end(log, left_out if after else None)
+    head, _, errors = head.partition("---MANIFOLD-ERR---\n")
+    errors = log_end(errors)
     verdict = head.strip().splitlines()[-1].strip() if head.strip() else ""
     if verdict == "RUNNING":
-        return Probe("running", None, log, size)
+        return Probe("running", None, log, size, errors)
     if verdict == "VANISHED":
-        return Probe("vanished", None, log, size)
+        return Probe("vanished", None, log, size, errors)
     if verdict.startswith("EXIT"):
         try:
-            return Probe("exited", int(verdict.split()[1]), log, size)
+            return Probe("exited", int(verdict.split()[1]), log, size, errors)
         except (IndexError, ValueError):
             pass
-    return Probe("unknown", None, log, size)
+    return Probe("unknown", None, log, size, errors)
 
 
 def log_end(text: str, left_out: int | None = None) -> str:

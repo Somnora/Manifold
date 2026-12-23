@@ -455,7 +455,11 @@ CREATE TABLE IF NOT EXISTS detached_commands (
     started_at   TEXT NOT NULL,
     pid          INTEGER NOT NULL,
     exit_code    INTEGER,
-    exited_at    TEXT
+    exited_at    TEXT,
+    -- 0: a run_command that took longer than somebody waited for it (Phase
+    -- 141). It is not evidence of work: a forgotten `tail -f` must not keep a
+    -- paid box from its idle timeout for good.
+    keeps_awake  INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_detached_instance
     ON detached_commands(instance_id);
@@ -1013,6 +1017,8 @@ class Database:
         # Phase 119 review round 4: the session's pinned repository (see
         # the harness_sessions schema). NULL = rediscover, as before.
         self._ensure_column("harness_sessions", "git_pin_json", "TEXT")
+        self._ensure_column("detached_commands", "keeps_awake",
+                            "INTEGER NOT NULL DEFAULT 1")
         # Phase 129: the image a docker session was given (see the schema).
         self._ensure_column("harness_sessions", "sandbox_image", "TEXT")
         # Phase 134: a helper's copy, as it was last merged, and the work a
@@ -1801,13 +1807,15 @@ class Database:
     # -- detached commands (Phase 95) ---------------------------------------
 
     def create_detached(self, *, handle: str, instance_id: str, command: str,
-                        note: str, created_by: str | None, pid: int) -> None:
+                        note: str, created_by: str | None, pid: int,
+                        keeps_awake: bool = True) -> None:
         self._execute(
             """INSERT INTO detached_commands
                    (handle, instance_id, command, note, created_by,
-                    started_at, pid)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (handle, instance_id, command, note, created_by, utcnow(), pid),
+                    started_at, pid, keeps_awake)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (handle, instance_id, command, note, created_by, utcnow(), pid,
+             int(keeps_awake)),
         )
 
     def finish_detached(self, handle: str, exit_code: int | None) -> None:
@@ -1821,14 +1829,16 @@ class Database:
             (exit_code, utcnow(), handle),
         )
 
-    def open_detached(self, instance_id: str) -> list[dict]:
-        """Handles on this instance that have not settled - what the
-        telemetry loop probes, and what counts as evidence of work."""
+    def open_detached(self, instance_id: str, *, every: bool = False) -> list[dict]:
+        """Handles on this instance that have not settled and count as
+        evidence of work; with `every` also the others (see keeps_awake),
+        which the telemetry loop asks about too."""
         rows = self._execute(
             """SELECT * FROM detached_commands
                 WHERE instance_id = ? AND exited_at IS NULL
+                  AND (keeps_awake OR ?)
                 ORDER BY started_at""",
-            (instance_id,),
+            (instance_id, every),
         ).fetchall()
         return [dict(r) for r in rows]
 

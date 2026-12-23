@@ -228,7 +228,7 @@ async def test_only_what_is_new_in_a_log_is_read(tmp_path, db):
     assert (await read(8)).log == ""
     with log.open("a") as file:
         file.write("three\n")
-    assert (await read(8))[2:] == ("three\n", 14)
+    assert (await read(8))[2:4] == ("three\n", 14)
     # More than an answer has room for: the newest, and how much is missing.
     with log.open("a") as file:
         file.writelines(f"line {n}\n" for n in range(50_000))
@@ -240,7 +240,7 @@ async def test_only_what_is_new_in_a_log_is_read(tmp_path, db):
     assert len((await read(0)).log.splitlines()) == det.LOG_TAIL_LINES
     # Emptied since then: from its start, not nothing for ever.
     log.write_text("again\n")
-    assert (await read(much.log_bytes))[2:] == ("again\n", 6)
+    assert (await read(much.log_bytes))[2:4] == ("again\n", 6)
     log.unlink()
     assert (await read(0))[:3] == ("exited", 0, "")
 

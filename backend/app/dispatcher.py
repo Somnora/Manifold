@@ -1152,7 +1152,7 @@ class Dispatcher:
         records which are still alive. No open handles, no SSH cost."""
         from . import bootstrap as boot
         from . import detached as det
-        open_rows = self.db.open_detached(instance_id)
+        open_rows = self.db.open_detached(instance_id, every=True)
         if not open_rows:
             self._detached_alive.pop(instance_id, None)
             return
@@ -1177,6 +1177,7 @@ class Dispatcher:
             boot.announce_exit(self.notifier, instance_id=instance_id,
                                handle=handle, note=notes.get(handle),
                                exit_code=exit_code)
+        alive &= {r["handle"] for r in open_rows if r["keeps_awake"]}
         if alive:
             self.touch_activity(instance_id)
             self._detached_alive[instance_id] = (self._clock(), sorted(alive))

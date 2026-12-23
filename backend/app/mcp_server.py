@@ -1577,11 +1577,11 @@ async def run_command(instance_id: str, command: str, timeout: float = 45,
     """Run ONE shell command on the instance over the managed SSH connection
     and return {exit_code, stdout, stderr}. Full shell parity, but audited:
     every command lands in the user's activity log with its exit code, which
-    raw SSH would not. `timeout` is capped at 50s so the response always
-    comes before an MCP client gives up (~60s); a command that takes longer
-    is not stopped, only no longer waited for. From an stdout or stderr
-    longer than max_output_chars (at most 65,536) the middle is left out,
-    and a line there says how much (`truncated` is true). Use this for
+    raw SSH would not. `timeout` is at most 50 s. A command that takes longer
+    goes on: `still_running` is true, you get what it printed so far, and
+    detached_status with the `handle` waits for the rest. From an stdout or
+    stderr longer than max_output_chars (at most 65,536) the middle is left
+    out, and a line there says how much (`truncated` is true). Use this for
     the quick real commands in between: inspecting files, checking
     nvidia-smi, preparing directories. Anything longer belongs in a job (run_job
     streams logs and survives restarts) or in run_detached - do NOT

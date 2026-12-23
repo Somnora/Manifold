@@ -762,14 +762,16 @@ class RunCommandRequest(RequestModel):
     max_output_chars: int = Field(default=RUN_OUTPUT_CHARS, ge=200, le=RUN_OUTPUT_CHARS)
 
 
-def both_ends(text: str, keep: int) -> str:
+def both_ends(text: str, keep: int, more: int = 0) -> str:
     """At most `keep` characters of a text: its beginning and its end, and
     between them how many are missing. A file starts at the top, and how a
-    command went is said at the bottom."""
+    command went is said at the bottom. `more` is how much was already
+    missing in the middle, in bytes."""
     if len(text) <= keep:
         return text
     half = keep // 2
-    return (f"{text[:half]}\n[... {len(text) - 2 * half:,} characters left out ...]\n"
+    return (f"{text[:half]}\n[... {'about ' if more else ''}"
+            f"{len(text) - 2 * half + more:,} characters left out ...]\n"
             f"{text[-half:]}")
 
 
@@ -3042,41 +3044,64 @@ def create_app(
 
         This is the SSH-parity endpoint for agents: everything a shell could
         do, but through the guarded gateway, so every command lands in the
-        audit log with its exit code. Bounded by a hard timeout; output is
-        capped so a runaway command cannot flood the response. Long-running
-        work belongs in a job (run_job streams logs and survives restarts) -
-        this is for the quick, real commands in between.
+        audit log with its exit code. Output is capped so a runaway command
+        cannot flood the response. Long-running work belongs in a job (run_job
+        streams logs and survives restarts) - this is for the quick, real
+        commands in between.
+
+        One that has not ended after `timeout` seconds goes on. The answer
+        has what it printed so far, exit_code null, still_running, and a
+        `handle` for GET /instances/{id}/detached/{handle}.
         """
+        from . import detached as det
         conn = orchestrator.connections.get(instance_id)
         if conn is None or conn.ssh_connection() is None:
             raise HTTPException(
                 409, f"no connected instance {instance_id}")
         dispatcher.touch_activity(instance_id)
+        handle = det.new_handle()
+        # The box answers in time whether or not the command has ended.
+        patience = math.ceil(req.timeout) + det.RUN_LINK_SECONDS
         try:
-            exit_code, stdout, stderr = await conn.run(
-                req.command, timeout=req.timeout)
+            got = det.parse_run(handle, *await conn.run(
+                det.run_line(handle, req.command, req.timeout), timeout=patience))
         except CommandTimeout:
             raise HTTPException(
-                409, f"command timed out after {req.timeout:.0f}s: nobody waits "
-                     f"for it any more, but it may still be running on the box, "
-                     f"so look before you start it again. A command also counts "
-                     f"as running while something it left in the background (&) "
-                     f"holds its output. Long work belongs in run_detached, which "
-                     f"answers at once and records how it ended.")
+                409, f"no answer from the box after {patience:.0f}s: the "
+                     f"connection may be stalled. The command may have started "
+                     f"and may still be running, so look before you start it "
+                     f"again.")
         except ConnectionError as exc:
             raise HTTPException(409, str(exc))
+        cap = req.max_output_chars
+        answer = {
+            "instance_id": instance_id,
+            "exit_code": got.exit_code,
+            "stdout": both_ends(got.stdout, cap, got.stdout_left_out),
+            "stderr": both_ends(got.stderr, cap, got.stderr_left_out),
+            "truncated": len(got.stdout) > cap or len(got.stderr) > cap,
+        }
+        how = f"exit {got.exit_code}"
+        if got.exit_code is None:
+            db.create_detached(
+                handle=handle, instance_id=instance_id, command=req.command,
+                note="run_command", created_by=current_principal(),
+                pid=got.pid, keeps_awake=False)
+            how = f"still running, {handle}"
+            answer |= {
+                "still_running": True, "handle": handle, "pid": got.pid,
+                "detail": (
+                    f"The command goes on; this is what it printed so far. Do "
+                    f"not start it again: detached_status with this handle "
+                    f"waits for its end and has the rest. `kill -- -{got.pid}` "
+                    f"stops it. By itself it does not keep the box from its "
+                    f"idle timeout, as run_detached does."),
+            }
         db.record_audit(
             current_principal(), "instance_command",
-            f"{instance_id}: {req.command[:200]!r} -> exit {exit_code}",
+            f"{instance_id}: {req.command[:200]!r} -> {how}",
         )
-        cap = req.max_output_chars
-        return {
-            "instance_id": instance_id,
-            "exit_code": exit_code,
-            "stdout": both_ends(stdout, cap),
-            "stderr": both_ends(stderr, cap),
-            "truncated": len(stdout) > cap or len(stderr) > cap,
-        }
+        return answer
 
     @app.post("/instances/{instance_id}/run-detached", status_code=202)
     async def run_detached_command(instance_id: str, req: RunDetachedRequest):
@@ -3141,7 +3166,7 @@ def create_app(
                 row["pid"], min(float(wait_seconds), 300.0))
             row = db.get_detached(handle) or row
 
-        def payload(state: str, exit_code, log_tail, log_bytes=None):
+        def payload(state: str, exit_code, log_tail, log_bytes=None, errors=""):
             return {
                 "handle": handle, "instance_id": instance_id, "state": state,
                 "exit_code": exit_code, "started_at": row["started_at"],
@@ -3150,6 +3175,8 @@ def create_app(
                 # Where the next call goes on reading: where this one did, as
                 # long as the log cannot be read.
                 "next_after": after if log_bytes is None else log_bytes,
+                # A run_command that took long: its stderr has a file of its own.
+                **({"stderr_tail": errors} if errors else {}),
             }
 
         conn = orchestrator.connections.get(instance_id)
@@ -3165,7 +3192,7 @@ def create_app(
                 det.probe_line(handle, after), timeout=20.0)
         except ConnectionError:
             return payload("unreachable", None, None)
-        state, exit_code, log_tail, log_bytes = det.parse_probe(stdout, after)
+        state, exit_code, log_tail, log_bytes, errors = det.parse_probe(stdout, after)
         if state == "running":
             dispatcher.touch_activity(instance_id)
         elif state in ("exited", "vanished") and row["exited_at"] is None:
@@ -3186,7 +3213,7 @@ def create_app(
         if state == "unknown" and row["exited_at"] is not None:
             state = "exited" if row["exit_code"] is not None else "vanished"
             exit_code = row["exit_code"]
-        return payload(state, exit_code, log_tail, log_bytes)
+        return payload(state, exit_code, log_tail, log_bytes, errors)
 
     @app.get("/instances/{instance_id}/detached")
     async def list_detached_commands(instance_id: str):

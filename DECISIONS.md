@@ -17739,3 +17739,40 @@ agent, and its answer is lost.
 **Decided:** `everyday`, the selection for agents that should see few tools,
 has `stream_job_logs` now and `get_launch_status` no longer:
 `wait_for_launch` returns the same record, with `timeout=1` at once.
+
+## 2026-12-23 - Phase 141: a command that takes too long is not lost
+
+**Found** in one Mac's records: 40 of 870 `run_command` calls ended in "command
+timed out". It is the most frequent refusal that is left. The agent got
+nothing of what the command had printed. The command went on without anybody
+knowing how it would end, and it held one of the ten SSH channels that a box
+allows, so ten of them blocked the connection for everybody.
+
+**Decided:** the box answers in time, whether or not the command has ended.
+Of one that goes on, the answer has what it printed so far, `still_running`
+and a handle, and `detached_status` waits for the rest, as for a command that
+`run_detached` started. The exit code is null then, not a number that stands
+for "unknown".
+
+**How:** one SSH command, as before (`detached.run_line`). It starts the
+agent's command in a session of its own with its output in files, and waits
+for it by reading from a pipe that is written to at the end, so a short
+command is not slower. The files of a command that ended are deleted. A
+command that left something in the background (`server &`) is answered at
+once now; it used to count as running for as long as the server did.
+
+**Decided:** such a command does not count as activity (`keeps_awake` = 0). A
+forgotten `tail -f` would keep a paid box from its idle timeout for good. It
+was not protected before either. Asking about it with `detached_status` does
+count, and `run_detached` still protects the box, which is its promise.
+
+**A full disk** has no room for the output. The command is run directly then,
+as before, because that is when somebody has to look what filled it.
+
+**Alternatives:** stopping the command at the time limit: the work of 50
+seconds is lost, and an agent that chose the limit too low starts over.
+Keeping the SSH channel open in the backend: the ten channels stay the limit,
+and a restart of the backend loses the command.
+
+**Not changed:** a command that prints without end fills the disk of the box,
+as with `run_detached`.
