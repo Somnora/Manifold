@@ -140,10 +140,10 @@ the filesystem is connected, no S3 keys needed.
 
 Outputs you care about belong on the persistent filesystem. Check
 `sync_outputs` before terminating if anything lives in scratch. The rescue
-scope is `/workspace/ephemeral` - NOT the home directory. State in $HOME
-dies with the box, and "files_found: 0" means nothing in scope, not that
-nothing was lost. `files_found: null` means nobody could look, and
-`check_error` says why.
+scope is `/workspace/ephemeral` - NOT the home directory, which dies with
+the box. Work in `/workspace/ephemeral` or on the persistent filesystem, not
+in `~`. `files_found: null` means nobody could look, and `check_error` says
+why.
 
 ## Clean up
 
@@ -152,6 +152,12 @@ first and refuses if something cannot be saved; that refusal is the
 safety system working. Read the reply, fix what it says (usually
 `sync_outputs`), and retry. Use force=true only when the user explicitly
 accepts losing the listed files.
+
+If the listed paths start with `~/`, results lie in the home directory and
+nothing was done yet. Move what matters with `run_command` (`mv ~/results
+/workspace/ephemeral/`) and retry; pass `lose_home_files=true` only when the
+rest may be deleted. Never answer that with force=true: it saves nothing at
+all. Logs, scripts and other file types in `~` are not listed.
 
 ## Habits of a good Manifold agent
 

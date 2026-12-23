@@ -311,7 +311,7 @@ Some clients can also hide single tools themselves: `enabled_tools` and
 | `wait_for_launch(launch_id, timeout?)` | Wait for active or failed, as long as the client lets a call take ([how long](#how-long-one-call-waits)); call it again while it still boots (slow SXM4 boots) |
 | `list_instances()` | Live instances: SSH state, `created_by`, `purpose`, the idle sweep's `activity` verdict, and the last GPU telemetry sample. `clouds_not_answering` names a cloud that could not be read, with what may be running there |
 | `get_spend()` | What the launches have cost (today / week / month to date / all time) + the current $/hour burn — call it before an expensive launch so the agent can limit itself |
-| `terminate_instance(id, force=false, confirm_owner?)` | force=false saves the files in ephemeral scratch first, and returns their list instead of terminating when some could not be saved; another principal's box is refused unless `confirm_owner` names them |
+| `terminate_instance(id, force=false, confirm_owner?, lose_home_files=false)` | force=false saves the files in ephemeral scratch first, and returns their list instead of terminating when some could not be saved. Results in the home folder are never saved: while there are any it lists them and does nothing, until they are moved or `lose_home_files=true` says that they may go. Another principal's box is refused unless `confirm_owner` names them |
 | `sync_outputs(instance_id)` | rsync ephemeral scratch → persistent filesystem |
 | `get_skill(recipe?)` | How to drive Manifold: the part every session needs and the names of the recipes; with `recipe`, one of them |
 | `list_templates(name?)` | Job templates and the names of their parameters; with `name`, that one in full: types, defaults, what each parameter means |
@@ -335,7 +335,7 @@ Some clients can also hide single tools themselves: `enabled_tools` and
 | `get_cluster_mesh_status(cluster_id)` | The mesh as last checked: `mesh_state` (start distributed work only at `ready`), each node's firewall and listener readings, each pair's reachability, and which UDP port to open when a cloud firewall is in the way. A field no check has established is null |
 | `serve_on_cluster(cluster_id, model_id, purpose, ...)` | Serve one model across every node of a mesh-ready cluster that runs nothing else: tensor parallel inside a node, pipeline parallel across nodes, on vLLM or SGLang. The `/v1` gateway then serves it like any model |
 | `run_on_cluster(cluster_id, template, parameters?, purpose?)` | Run `ray-cluster` or `deepspeed-cluster` (or a cluster serving template with your own parameters) as one group across the nodes; the per-node values are filled in by the backend |
-| `terminate_cluster(cluster_id, force=false, confirm_owner?)` | Rescue-first teardown of every node at once, with an outcome per node; a `blocked` node stays up with its unsaved files listed |
+| `terminate_cluster(cluster_id, force=false, confirm_owner?, lose_home_files=false)` | Rescue-first teardown of every node at once, with an outcome per node; a `blocked` node stays up with its unsaved files listed. Results in the nodes' home folders are asked about first, for the whole cluster |
 | `list_run_capsules(limit?, group_id?)` / `get_run_capsule(capsule_id)` | Durable run records; `group_id` lists the members of one cluster group. `get_run_capsule` also reads an Agent Run Capsule (`ac_...`, from `list_agent_capsules`) |
 | `harness_start_session(...)`, `harness_wait_events(id, after?)` and the other `harness_*` tools | Manifold's own coding agent, on any model the gateway serves: [agent-harness.md](agent-harness.md) |
 
@@ -395,8 +395,8 @@ Activity):
    outputs recorded under `<filesystem>/transcripts`.
 7. `terminate_instance(id, note="job done")` → Manifold saves what is still
    in ephemeral scratch, then terminates. Billing stopped. Had a file been
-   impossible to save, the tool would have returned the list instead and left
-   the box running.
+   impossible to save, or had results been in the home folder, the tool would
+   have returned the list instead and left the box running.
 
 ## Do agents get everything SSH would give them?
 

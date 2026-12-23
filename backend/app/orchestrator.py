@@ -56,10 +56,14 @@ from .cloud_init import (BOOT_TIMES_PROBE, DEFAULT_LOGIN_USER, SIDECAR_PROBE, bu
 from .config import CLUSTER_MESH_MODES, Settings
 from .data_safety import (
     GIB,
+    HOME_FILES_NAMED,
     backup_destination,
+    describe_home,
     files_found,
+    found_in_home,
     local_path,
     look_for_files_command,
+    look_in_home_command,
     plan_local_transfer,
     remote_path,
     split_declared_cache,
@@ -168,12 +172,12 @@ CLOUD_INIT_DONE_PROBE = "test -f /var/lib/cloud/instance/boot-finished"
 #    so a box the ACL already repaired answers yes and is not redialled. A
 #    box with no socket at all answers yes too: there is nothing a redial
 #    could fix there (same fail-open rule as the dispatcher's GPU probe).
-# For the walk over an instance's scratch disk that answers "what is unsaved".
-LOOK_FOR_FILES_SECONDS = 120.0
-
 DOCKER_ACCESS_PROBE = (
     "test ! -e /var/run/docker.sock || test -w /var/run/docker.sock"
 )
+
+# For the walk over an instance's disk that answers "what would be lost".
+LOOK_FOR_FILES_SECONDS = 120.0
 
 
 class LaunchRejected(Exception):
@@ -215,6 +219,30 @@ class TerminationBlocked(Exception):
         self.instance_id = instance_id
         self.files = files
         self.report = report or {}
+
+
+class HomeFilesAtRisk(TerminationBlocked):
+    """Termination refused: files in the home folder would be deleted, and the
+    one who asked has not said that they may be.
+
+    Nothing was done yet, the scratch disk included. `files` names the biggest
+    ones, `home` counts them all. Like TerminationRefused it has a key of its
+    own, lose_home_files: with force=true the files on the scratch disk would
+    not be saved either.
+    """
+
+    def __init__(self, instance_id: str, home: dict, kind: str = "Instance"):
+        Exception.__init__(
+            self,
+            f"nothing was terminated: {describe_home(home)} of {instance_id} "
+            f"would be deleted with it, and Manifold does not save that folder. "
+            f"Move what you want to keep to /workspace/ephemeral, which is saved "
+            f"first, or ask again with lose_home_files=true")
+        self.instance_id = instance_id
+        self.files = home["files"]
+        self.report: dict = {}
+        self.home = home
+        self.kind = kind
 
 
 class TerminationRefused(Exception):
@@ -2587,6 +2615,7 @@ class Orchestrator:
                                 force: bool = False,
                                 caller: str | None = None,
                                 confirm_owner: str = "",
+                                lose_home_files: bool | None = None,
                                 reason: str = "",
                                 withdraw_if_all_blocked: bool = False) -> dict:
         """Take a whole cluster down, saving before destroying, node by
@@ -2603,6 +2632,10 @@ class Orchestrator:
         `caller` opts into the ownership guard, like terminate(): the
         cluster's owner is checked ONCE, before any node is touched, so a
         refusal cancels nothing. The idle sweep passes no caller.
+
+        `lose_home_files` is terminate()'s. With False, files in the home
+        folder of any node refuse the whole request the same way: asked once,
+        before the mesh is stopped or a node is touched.
 
         A node whose create call is in flight has its launch task
         cancelled. If its create had not been sent, the launch is closed
@@ -2643,6 +2676,14 @@ class Orchestrator:
                     f"{caller}; refused (pass confirm_owner to override)")
                 raise TerminationRefused(cluster_id, owner, None, caller,
                                          kind="Cluster")
+        if lose_home_files is False and not force:
+            home = await self._look_in_cluster_homes(cluster)
+            if home["count"]:
+                self.db.record_audit(
+                    actor, "terminate_home_files",
+                    f"cluster {cluster_id}: not terminated, {describe_home(home)}")
+                raise HomeFilesAtRisk(cluster_id, home, kind="Cluster")
+            lose_home_files = True      # that was the question, for every node
         asked_before = cluster.get("teardown_requested_at")
         self.db.request_cluster_teardown(cluster_id, actor)
         # The mesh stage stops first and forgets the cluster's keys; it
@@ -2652,7 +2693,8 @@ class Orchestrator:
         reports = list(await asyncio.gather(*(
             self._terminate_cluster_node(
                 cluster_id, node, force=force, caller=caller,
-                confirm_owner=confirm_owner, reason=reason)
+                confirm_owner=confirm_owner, lose_home_files=lose_home_files,
+                reason=reason)
             for node in nodes)))
         if (withdraw_if_all_blocked and not asked_before and reports
                 and all(r["outcome"] == "blocked" for r in reports)):
@@ -2684,6 +2726,7 @@ class Orchestrator:
     async def _terminate_cluster_node(self, cluster_id: str, node: dict, *,
                                       force: bool, caller: str | None,
                                       confirm_owner: str,
+                                      lose_home_files: bool | None,
                                       reason: str) -> dict:
         """Take one node down; never raises (the report says what
         happened). See terminate_cluster for the outcomes."""
@@ -2736,7 +2779,8 @@ class Orchestrator:
             try:
                 res = await self.terminate(
                     instance_id, force=force, caller=caller,
-                    confirm_owner=confirm_owner, reason=node_reason)
+                    confirm_owner=confirm_owner,
+                    lose_home_files=lose_home_files, reason=node_reason)
             except TerminationBlocked as exc:
                 return done("blocked", False, instance_id,
                             error=str(exc), unpersisted_files=exc.files,
@@ -2745,7 +2789,7 @@ class Orchestrator:
                 return done("refused", False, instance_id, error=str(exc),
                             owner=exc.owner)
             return done("terminated", True, instance_id,
-                        rescue=res.get("rescue"))
+                        rescue=res.get("rescue"), home_files=res.get("home_files"))
         except Exception as exc:   # noqa: BLE001 - one node's failure is
             # that node's report, never the end of the others' teardown.
             logger.exception("cluster %s: terminating node %s failed",
@@ -3974,6 +4018,7 @@ class Orchestrator:
     async def terminate(self, instance_id: str, *, force: bool = False,
                         caller: str | None = None,
                         confirm_owner: str = "",
+                        lose_home_files: bool | None = None,
                         reason: str = "") -> dict:
         """Terminate an instance, rescuing its data first.
 
@@ -4010,6 +4055,12 @@ class Orchestrator:
         say so: files_found is None, an audit row, and the bell for an
         instance that was in use (Phase 149). Files an earlier look could not
         save still count. force=true skips all of it: the explicit "burn it".
+
+        The home folder is looked at, never saved (Phase 151). `lose_home_files`
+        is the answer to "its files are deleted too, is that all right?":
+        False refuses while there are any (HomeFilesAtRisk), True was asked and
+        agreed. None is for the backend's own terminations, where there is
+        nobody to ask: they go ahead, and the bell says what was there.
         """
         # Ownership first: refuse before the rescue runs. Rescue talks to the
         # instance over SSH and can take seconds; a call that was never going
@@ -4033,8 +4084,14 @@ class Orchestrator:
                     f"{instance_id}: launched by {owner}, terminated by "
                     f"{caller} with confirm_owner")
 
-        report = None
+        report = home = None
         if not force:
+            home = await self._look_in_home(instance_id)
+            if home["count"] and lose_home_files is False:
+                self.db.record_audit(
+                    caller or "backend", "terminate_home_files",
+                    f"{instance_id}: not terminated, {describe_home(home)}")
+                raise HomeFilesAtRisk(instance_id, home)
             report = await self.rescue(instance_id)
             unsaved = report.get("unsaved", [])
             if unsaved and self._data_safety().if_unsaveable == "block":
@@ -4064,6 +4121,9 @@ class Orchestrator:
         launch = self.db.find_launch_by_instance(instance_id)
         if report is not None and report["files_found"] is None:
             self._say_nobody_looked(instance_id, launch, report)
+        if home is not None and (home["count"] or report["files_found"] is not None):
+            self._say_home_is_gone(instance_id, home,
+                                   asked=lose_home_files is not None)
         if launch:
             self.db.update_launch(
                 launch["id"], status="terminated", terminated_at=utcnow()
@@ -4090,7 +4150,7 @@ class Orchestrator:
         self._blocked_notified.pop(instance_id, None)
         self._not_saved.pop(instance_id, None)
         return {"instance_id": instance_id, "terminated": True,
-                "rescue": report}
+                "rescue": report, "home_files": home}
 
     def _worklog_instance(self, launch: dict, instance_id: str,
                           reason: str) -> None:
@@ -4176,6 +4236,74 @@ class Orchestrator:
             f"{report['check_error']}. Anything on its scratch disk is gone.",
             ref=instance_id)
 
+    def _say_home_is_gone(self, instance_id: str, home: dict, *, asked: bool) -> None:
+        """What was in the home folder of an instance that is gone. The bell
+        rings only when nobody was asked before."""
+        if home["count"] is None:
+            self.db.record_audit(
+                "backend", "terminate_unchecked",
+                f"{instance_id}: could NOT look in the home folder: {home['check_error']}")
+        if not home["count"]:
+            return
+        names = ", ".join(f["path"] for f in home["files"][:5])
+        more = home["count"] - len(home["files"][:5])
+        said = (f"{describe_home(home)} went with it: {names}"
+                + (f" and {more} more" if more else ""))
+        self.db.record_audit("backend", "terminate_home_lost", f"{instance_id}: {said}")
+        if self.notifier is not None and not asked:
+            self.notifier.notify(
+                "data_transferred",
+                f"Files in the home folder of {instance_id[:12]} were deleted",
+                f"The instance was terminated automatically. {said}. Manifold "
+                f"saves /workspace/ephemeral, not the home folder.",
+                ref=instance_id)
+
+    async def _ask_over_ssh(self, conn, command: str, read: Callable
+                            ) -> tuple[object | None, str]:
+        """Run `command` on the instance and `read` its answer, which ends in
+        the number of folders it could not look into. (None, why) when there is
+        no answer; never raises, because no termination may hang on it."""
+        try:
+            code, out, err = await conn.run(command, timeout=LOOK_FOR_FILES_SECONDS)
+        except Exception as exc:   # noqa: BLE001 - see docstring
+            return None, str(exc) or type(exc).__name__
+        try:
+            answer, unread = read(out)
+        except ValueError:
+            return None, (err.strip()[-200:] or
+                          f"the instance gave no usable answer (exit {code})")
+        return answer, (f"{unread} folder(s) could not be read" if unread else "")
+
+    async def _look_in_home(self, instance_id: str) -> dict:
+        """What the home folder holds that would be missed: {"count",
+        "size_bytes", "files", "check_error"}. count is None when nobody could
+        look."""
+        conn = self.connections.get(instance_id)
+        found, error = ((None, "there is no connection to the instance") if conn is None
+                        else await self._ask_over_ssh(conn, look_in_home_command(), found_in_home))
+        return {**(found or {"count": None, "size_bytes": None, "files": []}),
+                "check_error": error}
+
+    async def _look_in_cluster_homes(self, cluster: dict) -> dict:
+        """The home folders of all nodes as one, in _look_in_home's form. A
+        path says its node: "n1:~/results/a.pt"."""
+        ranks, looks = [], []
+        for node in cluster.get("nodes", []):
+            launch = self.db.get_launch(node["instance_id"]) if node.get("instance_id") else None
+            if launch and launch["lambda_instance_id"] and launch["status"] != "terminated":
+                ranks.append(node.get("node_index"))
+                looks.append(self._look_in_home(launch["lambda_instance_id"]))
+        homes = await asyncio.gather(*looks)
+        files = [{**f, "path": f"n{rank}:{f['path']}"}
+                 for rank, home in zip(ranks, homes) for f in home["files"]]
+        files.sort(key=lambda f: f["size_bytes"], reverse=True)
+        return {"count": sum(h["count"] or 0 for h in homes),
+                "size_bytes": sum(h["size_bytes"] or 0 for h in homes),
+                "files": files[:HOME_FILES_NAMED],
+                "check_error": "; ".join(f"n{rank}: {home['check_error']}"
+                                         for rank, home in zip(ranks, homes)
+                                         if home["check_error"])}
+
     async def _look_for_files(self, instance_id: str
                               ) -> tuple[list[dict] | None, str]:
         """The files that would be lost with the instance, and what went wrong
@@ -4192,17 +4320,7 @@ class Orchestrator:
         except Exception as exc:   # noqa: BLE001 - the other way is next
             logger.info("the sidecar on %s did not say what is unsaved, asking "
                         "over SSH: %s", instance_id, exc)
-        try:
-            code, out, err = await conn.run(look_for_files_command(),
-                                            timeout=LOOK_FOR_FILES_SECONDS)
-        except Exception as exc:   # noqa: BLE001 - rescue() never raises
-            return None, str(exc) or type(exc).__name__
-        try:
-            files, unread = files_found(out)
-        except ValueError:
-            return None, (err.strip()[-200:] or
-                          f"the instance gave no usable answer (exit {code})")
-        return files, (f"{unread} folder(s) could not be read" if unread else "")
+        return await self._ask_over_ssh(conn, look_for_files_command(), files_found)
 
     async def rescue(self, instance_id: str,
                      files: list[dict] | None = None) -> dict:

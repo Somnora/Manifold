@@ -105,6 +105,7 @@ from .notifications import NotificationCenter, os_notify
 from .orchestrator import (
     LaunchRejected,
     Orchestrator,
+    HomeFilesAtRisk,
     TerminationBlocked,
     TerminationRefused,
     launch_options,
@@ -1811,16 +1812,21 @@ def create_app(
         # 409 with the evidence: the rescue already ran, so this names the
         # files it could NOT save, and `rescue` says what it did save.
         # Clients show both and offer force=true. Never a silent block.
-        return SafeJSONResponse(
-            status_code=409,
-            content={
-                "detail": str(exc),
-                "blocked": True,
-                "instance_id": exc.instance_id,
-                "unpersisted_files": exc.files,
-                "rescue": exc.report,
-            },
-        )
+        #
+        # With `home_files` it is another question (HomeFilesAtRisk): nothing
+        # was tried yet, and lose_home_files=true is the answer, not force.
+        content = {
+            "detail": str(exc),
+            "blocked": True,
+            "instance_id": exc.instance_id,
+            "unpersisted_files": exc.files,
+            "rescue": exc.report,
+        }
+        if isinstance(exc, HomeFilesAtRisk):
+            content["home_files"] = exc.home
+            if exc.kind == "Cluster":
+                content["cluster_id"] = content.pop("instance_id")
+        return SafeJSONResponse(status_code=409, content=content)
 
     @app.exception_handler(TerminationRefused)
     async def _termination_refused(request, exc: TerminationRefused):
@@ -2997,7 +3003,8 @@ def create_app(
 
     @app.delete("/instances/{instance_id}")
     async def terminate_instance(instance_id: str, force: bool = False,
-                                 confirm_owner: str = ""):
+                                 confirm_owner: str = "",
+                                 lose_home_files: bool = False):
         # caller is passed HERE and not read inside the orchestrator, because
         # the background loops that also call terminate() (idle sweep,
         # ceiling) act for the system rather than a principal and must not be
@@ -3005,7 +3012,7 @@ def create_app(
         return await harness_manifold_ops.finish_if_cancelled(
             orchestrator.terminate(
                 instance_id, force=force, caller=current_principal(),
-                confirm_owner=confirm_owner))
+                confirm_owner=confirm_owner, lose_home_files=lose_home_files))
 
     @app.post("/instances/{instance_id}/sync")
     async def sync_instance(instance_id: str):
@@ -8494,7 +8501,8 @@ def create_app(
 
     @app.post("/clusters/{cluster_id}/terminate")
     async def terminate_cluster_route(cluster_id: str, force: bool = False,
-                                      confirm_owner: str = ""):
+                                      confirm_owner: str = "",
+                                      lose_home_files: bool = False):
         # caller is passed here, as on DELETE /instances/{id}: a request
         # has someone behind it, so the ownership guard applies (Phase
         # 118). A refusal is TerminationRefused, answered 409 with the
@@ -8504,7 +8512,8 @@ def create_app(
             return await harness_manifold_ops.finish_if_cancelled(
                 orchestrator.terminate_cluster(
                     cluster_id, force=force, caller=current_principal(),
-                    confirm_owner=confirm_owner))
+                    confirm_owner=confirm_owner,
+                    lose_home_files=lose_home_files))
         except LaunchRejected as e:
             raise HTTPException(e.status_code, str(e))
 

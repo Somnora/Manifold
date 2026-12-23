@@ -43,6 +43,11 @@ def _wait_for(predicate, timeout=5.0):
     return False
 
 
+def test_capacity_in_one_mock_catalog_stays_there():
+    MockLambdaClient().instance_types["gpu_1x_gh200"].regions_with_capacity.append("us-east-1")
+    assert MockLambdaClient().instance_types["gpu_1x_gh200"].regions_with_capacity == []
+
+
 def test_job_parks_on_no_capacity_then_launches_when_it_appears(tmp_path):
     # gpu_1x_gh200 ships with NO capacity anywhere in the mock catalog.
     sidecar = MockSidecarClient(unpersisted=[])

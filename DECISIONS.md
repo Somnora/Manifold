@@ -17994,3 +17994,42 @@ reads the stack only when the heartbeat is half a second late.
 
 **How the loop's own lines are left out:** by how deep the loop sits on the
 stack, not by their names. `uvloop` is compiled and has none.
+
+## 2026-12-23 - Phase 151: files in the home folder are asked about first
+
+**Found:** 23 of the owner's 25 start-up scripts work in the home folder and
+one uses `/workspace/ephemeral`, the folder Manifold saves. Agents ended 55 of
+about 60 instances, with one call each. That the home folder is deleted
+unsaved stood in the tool's description and never in an answer. What was lost
+that way is not known: nothing recorded it.
+
+**Decided:**
+- Before a termination that a person or an agent asks for, Manifold looks at
+  the home folder. While it holds results, the request is refused with their
+  names and nothing is done. The answer to that is `lose_home_files=true`. It
+  has a key of its own because `force=true` would also skip saving the scratch
+  disk (the same reasoning as `confirm_owner`).
+- What counts are the file types of the scratch disk, and JSON, NumPy, pickle,
+  Parquet, HDF5 and `.pth`. Hidden names, installed packages, links and mounted
+  disks are left out. A question that comes every time is answered without
+  reading, so logs and scripts do not count, and the tools say so.
+- A cluster is asked about once, for all nodes, before its mesh is stopped:
+  after that its keys are gone and "nothing was done" would be wrong.
+- The idle sweep, the ceiling and a finished job go ahead, because there is
+  nobody to ask and an instance must not bill for ever. The bell names what was
+  there, afterwards.
+- When nobody can look, the termination goes ahead and the audit log says so.
+
+**Alternatives:** saving the home folder as well. It would copy whatever lies
+there to storage that is billed by size, and refuse the idle sweep wherever
+there is no filesystem to copy to. That is the owner's decision. Refusing once
+and letting the second try through needs no new argument, but a second agent,
+or one that just repeats its call, would delete files it was never told about.
+
+**Known limits:** an MCP bridge started by an older version does not have the
+new argument. It gets the list and the advice to move the files.
+
+**Found on the way:** Autopilot read `"force": "false"`, in quotes, as a yes to
+deleting without saving. Both answers now count only as a real `true`. And the
+mock catalog was shared: a test that gave a GPU type capacity gave it to every
+later test, so two others failed or passed depending on the order.

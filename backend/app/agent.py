@@ -156,7 +156,7 @@ Actions:
 - get_job_status {"task_id": str} -> queued|running|succeeded|failed|skipped + outputs
 - get_job_logs {"task_id": str, "tail": int} -> recent log lines
 - sync_outputs {"instance_id": str} -> save ephemeral scratch to persistent storage
-- terminate_instance {"instance_id": str, "force": bool} -> stop billing; force=false first RESCUES ephemeral files (saving them to persistent storage), and is blocked only if some file still could not be saved
+- terminate_instance {"instance_id": str, "force": bool, "lose_home_files"?: bool} -> stop billing; force=false first RESCUES ephemeral files (saving them to persistent storage), and is blocked only if some file still could not be saved, or if the home folder holds files: those are never saved, so move what matters to /workspace/ephemeral or pass lose_home_files=true
 - wait {"seconds": number} -> pause before polling again
 - done {"summary": str} -> finish the run; ALWAYS end with this
 
@@ -708,8 +708,11 @@ class Autopilot:
         return await self.orchestrator.sync_ephemeral(str(args["instance_id"]))
 
     async def _act_terminate_instance(self, args: dict) -> dict:
+        # Only a real true: a model that writes "false" in quotes means no, and
+        # both of these delete files.
         return await self.orchestrator.terminate(
-            str(args["instance_id"]), force=bool(args.get("force", False))
+            str(args["instance_id"]), force=args.get("force") is True,
+            lose_home_files=args.get("lose_home_files") is True,
         )
 
     async def _act_wait(self, args: dict) -> dict:

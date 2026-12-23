@@ -88,6 +88,75 @@ def files_found(said: str) -> tuple[list[dict], int]:
         raise ValueError(f"not an answer: {exc}") from exc
 
 
+# The home folder dies with the instance too, and nothing in it is saved. What
+# counts there: the files above, and the other forms results are written in. A
+# file too many costs one question, a file too few costs the file.
+HOME_PATTERNS = VALUABLE_PATTERNS + (
+    "*.json", "*.pth", "*.npy", "*.npz", "*.parquet", "*.pkl", "*.h5")
+
+# How many of them are named; all of them are counted.
+HOME_FILES_NAMED = 20
+
+# Not looked at: hidden names (caches, settings), installed packages, links,
+# and disks mounted below the home folder (a persistent filesystem, say).
+_LOOK_IN_HOME = """
+import datetime, fnmatch, json, os, stat, sys
+named, patterns = int(sys.argv[1]), sys.argv[2:]
+home = os.path.expanduser("~")
+files, unread = [], []
+for folder, inner, names in os.walk(home, onerror=lambda e: unread.append(1)):
+    if "pyvenv.cfg" in names or "conda-meta" in inner:
+        inner[:] = []
+        continue
+    inner[:] = [n for n in inner if n[0] != "." and n not in ("node_modules", "site-packages")
+                and not os.path.ismount(os.path.join(folder, n))]
+    for name in names:
+        if name[0] == "." or not any(fnmatch.fnmatch(name, p) for p in patterns):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            files.append({
+                "path": "~/" + os.fsencode(os.path.relpath(path, home)).decode("utf-8", "replace"),
+                "size_bytes": info.st_size,
+                "modified": datetime.datetime.fromtimestamp(
+                    info.st_mtime, tz=datetime.timezone.utc).isoformat(timespec="seconds")})
+files.sort(key=lambda f: f["size_bytes"], reverse=True)
+print(json.dumps({"count": len(files), "size_bytes": sum(f["size_bytes"] for f in files),
+                  "files": files[:named], "unread": len(unread)}))
+"""
+
+
+def look_in_home_command() -> str:
+    """What a person would miss from the login user's home folder."""
+    return shlex.join(["python3", "-c", _LOOK_IN_HOME, str(HOME_FILES_NAMED), *HOME_PATTERNS])
+
+
+def found_in_home(said: str) -> tuple[dict, int]:
+    """The answer to look_in_home_command: {"count", "size_bytes", "files"},
+    and how many folders could not be read. ValueError when it is none."""
+    try:
+        answer = json.loads(said)
+        return ({"count": int(answer["count"]), "size_bytes": int(answer["size_bytes"]),
+                 "files": list(answer["files"])}, int(answer["unread"]))
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"not an answer: {exc}") from exc
+
+
+def describe_home(home: dict) -> str:
+    """"3 file(s), 3.8 GB, in the home folder", in the page's units (1024)."""
+    size, unit = float(home["size_bytes"]), "bytes"
+    for bigger in ("KB", "MB", "GB", "TB"):
+        if size < 1024:
+            break
+        size, unit = size / 1024, bigger
+    amount = f"{size:.0f}" if unit == "bytes" else f"{size:.1f}"
+    return f"{home['count']} file(s), {amount} {unit}, in the home folder"
+
+
 @dataclass
 class RescuePlan:
     """What a rescue will do, decided before a single byte moves."""

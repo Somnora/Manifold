@@ -15,6 +15,7 @@ API facts verified against the published OpenAPI spec (v1.10.0, July 2026):
 from __future__ import annotations
 
 import abc
+import copy
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -530,7 +531,9 @@ class MockLambdaClient(LambdaClient):
         scripted_launch_errors: list[LambdaAPIError] | None = None,
         polls_until_active: int = 2,
     ):
-        self.instance_types = instance_types or dict(DEFAULT_MOCK_TYPES)
+        # A copy of its own: a test that gives a type capacity used to give it to
+        # every client made after that.
+        self.instance_types = instance_types or copy.deepcopy(DEFAULT_MOCK_TYPES)
         self.filesystems = filesystems if filesystems is not None else default_mock_filesystems()
         self.ssh_keys = ssh_keys if ssh_keys is not None else [
             SSHKeyInfo(id="key1", name="mock-key"),

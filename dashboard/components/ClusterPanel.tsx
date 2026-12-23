@@ -11,7 +11,9 @@ import {
   type InstanceTypeInfo,
   type Region,
   type Filesystem,
+  type HomeFiles,
 } from "@/lib/api";
+import { formatBytes } from "@/lib/format";
 import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
 import { ModalPortal } from "@/components/ModalPortal";
 import { usePolling } from "@/lib/usePolling";
@@ -48,10 +50,13 @@ export function ClusterPanel() {
   // could not save every file, so that node kept running (force helps only
   // here: it skips the rescue). Otherwise a node is not known to be down
   // for another reason (an unconfirmed create, an ownership refusal, an
-  // error), which no force changes. Holds the per-node reasons.
+  // error), which no force changes. homeFiles: nothing was touched, because
+  // home folders, which are never saved, hold files. Holds the per-node
+  // reasons, or those files.
   const [termBlocked, setTermBlocked] = useState<{
     clusterId: string;
     filesUnsaved: boolean;
+    homeFiles: boolean;
     errors: string[];
   } | null>(null);
 
@@ -102,14 +107,15 @@ export function ClusterPanel() {
   // policy), then stops the billing. It only refuses if a file could NOT be
   // saved — and then it says which node and why. force=true is the explicit
   // "lose the files" override, only offered after a blocked rescue.
-  async function handleTerminate(clusterId: string, force = false) {
+  // loseHomeFiles answers the question about the home folder's files.
+  async function handleTerminate(clusterId: string, force = false, loseHomeFiles = false) {
     const retrying = termBlocked?.clusterId === clusterId;
     if (!force && !retrying && !confirm(
       "Terminate this GPU workspace? Its unsaved files are rescued first; termination stops if a file can't be saved.",
     )) return;
     setTermBusy(clusterId);
     try {
-      const res = await api.terminateCluster(clusterId, force);
+      const res = await api.terminateCluster(clusterId, force, loseHomeFiles);
       if (res.terminated) {
         setTermBlocked(null);
       } else {
@@ -120,12 +126,28 @@ export function ClusterPanel() {
         setTermBlocked({
           clusterId,
           filesUnsaved: left.some((r) => r.outcome === "blocked"),
+          homeFiles: false,
           errors: errors.length ? errors : ["A node could not be terminated safely."],
         });
       }
       refresh();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : String(err));
+      const home = err instanceof ApiError
+        ? (err.body?.home_files as HomeFiles | undefined) : undefined;
+      if (home) {
+        const more = home.count - home.files.length;
+        setTermBlocked({
+          clusterId,
+          filesUnsaved: false,
+          homeFiles: true,
+          errors: [
+            ...home.files.map((f) => `${f.path} (${formatBytes(f.size_bytes)})`),
+            ...(more > 0 ? [`and ${more} smaller ones`] : []),
+          ],
+        });
+      } else {
+        alert(err instanceof ApiError ? err.message : String(err));
+      }
     } finally {
       setTermBusy(null);
     }
@@ -356,6 +378,8 @@ export function ClusterPanel() {
                   <p className="text-sm font-medium text-amber-900">
                     {termBlocked.filesUnsaved
                       ? "Kept running: some files could not be saved"
+                      : termBlocked.homeFiles
+                      ? "Still running: files in the home folder would be deleted"
                       : "Not finished: some nodes are not known to be down"}
                   </p>
                   <p className="mt-1 text-xs text-amber-800">
@@ -365,6 +389,12 @@ export function ClusterPanel() {
                         before shutting it down and could not. It is still billing,
                         because losing these files is permanent and an extra billing
                         hour is not.
+                      </>
+                    ) : termBlocked.homeFiles ? (
+                      <>
+                        Manifold does not save the home folder. To keep something,
+                        move it to /workspace/ephemeral on the same node and
+                        terminate again. Every node is still running and billing.
                       </>
                     ) : (
                       <>
@@ -380,17 +410,27 @@ export function ClusterPanel() {
                     ))}
                   </ul>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <button
-                      onClick={() => handleTerminate(c.id)}
-                      disabled={termBusy === c.id}
-                      className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50 transition-colors"
-                    >
-                      {termBusy === c.id
-                        ? (termBlocked.filesUnsaved ? "Saving..." : "Stopping...")
-                        : (termBlocked.filesUnsaved
-                          ? "Try saving them again, then terminate"
-                          : "Run the teardown again")}
-                    </button>
+                    {termBlocked.homeFiles ? (
+                      <button
+                        onClick={() => handleTerminate(c.id, false, true)}
+                        disabled={termBusy === c.id}
+                        className="rounded border border-red-300 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 transition-colors"
+                      >
+                        {termBusy === c.id ? "Stopping..." : "Delete them and terminate"}
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => handleTerminate(c.id)}
+                        disabled={termBusy === c.id}
+                        className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50 transition-colors"
+                      >
+                        {termBusy === c.id
+                          ? (termBlocked.filesUnsaved ? "Saving..." : "Stopping...")
+                          : (termBlocked.filesUnsaved
+                            ? "Try saving them again, then terminate"
+                            : "Run the teardown again")}
+                      </button>
+                    )}
                     {termBlocked.filesUnsaved && (
                       <button
                         onClick={() => handleTerminate(c.id, true)}
@@ -405,7 +445,7 @@ export function ClusterPanel() {
                       disabled={termBusy === c.id}
                       className="rounded border border-zinc-300 px-3 py-1 text-xs text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 transition-colors"
                     >
-                      {termBlocked.filesUnsaved ? "Keep running" : "Dismiss"}
+                      {termBlocked.filesUnsaved || termBlocked.homeFiles ? "Keep running" : "Dismiss"}
                     </button>
                   </div>
                 </div>

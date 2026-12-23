@@ -8,6 +8,7 @@ import {
   type DetachedCommandStatus,
   type Instance,
   type RescueReport,
+  type HomeFiles,
   type UnpersistedFile,
 } from "@/lib/api";
 import { Badge, StatusBadge } from "@/components/Badge";
@@ -70,6 +71,9 @@ export function InstanceCard({
     null,
   );
   const [blockedRescue, setBlockedRescue] = useState<RescueReport | null>(null);
+  // Set when termination stopped to ask: these files are in the home folder,
+  // which is never saved. Nothing was done yet.
+  const [homeFiles, setHomeFiles] = useState<HomeFiles | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [ideInfo, setIdeInfo] = useState<{
@@ -97,15 +101,21 @@ export function InstanceCard({
 
   // Termination saves the instance's scratch files first (per the data-safety
   // policy in Settings), then stops the billing. It only refuses if a file
-  // could NOT be saved — and then it says which, and what it did save.
-  async function terminate(force = false) {
+  // could NOT be saved — and then it says which, and what it did save. Before
+  // any of that it asks about files in the home folder, unless loseHomeFiles.
+  async function terminate(force = false, loseHomeFiles = false) {
     setBusy("terminating");
     setError("");
     try {
-      await api.terminate(instance.id, force);
+      await api.terminate(instance.id, force, loseHomeFiles);
       onChanged();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409 && err.body?.blocked) {
+      setHomeFiles(null);
+      if (err instanceof ApiError && err.status === 409 && err.body?.home_files) {
+        setHomeFiles(err.body.home_files as HomeFiles);
+        setBlockedFiles(null);
+        setConfirming(false);
+      } else if (err instanceof ApiError && err.status === 409 && err.body?.blocked) {
         setBlockedFiles(err.body.unpersisted_files as UnpersistedFile[]);
         setBlockedRescue((err.body.rescue as RescueReport) ?? null);
         setConfirming(false);
@@ -644,6 +654,52 @@ export function InstanceCard({
           above): they survive page navigation there, snap bottom or right,
           and sit side by side with the local shell instead of stretching
           this card. */}
+
+      {homeFiles && (
+        <div className="mt-3 rounded border border-amber-300 bg-amber-50 p-3">
+          <p className="text-sm font-medium text-amber-900">
+            Still running: {homeFiles.count} file
+            {homeFiles.count === 1 ? "" : "s"} in its home folder would be deleted
+          </p>
+          <p className="mt-1 text-xs text-amber-800">
+            Manifold does not save the home folder ({formatBytes(homeFiles.size_bytes)}).
+            To keep something, move it to{" "}
+            <span className="font-mono">/workspace/ephemeral</span> in the terminal
+            and terminate again. The instance is still billing.
+          </p>
+          <ul className="mt-2 max-h-40 overflow-y-auto font-mono text-xs text-amber-900">
+            {homeFiles.files.map((f) => (
+              <li key={f.path} className="flex justify-between gap-4 py-0.5">
+                <span className="truncate">{f.path}</span>
+                <span className="shrink-0 text-amber-700">
+                  {formatBytes(f.size_bytes)}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {homeFiles.count > homeFiles.files.length && (
+            <p className="mt-1 text-xs text-amber-800">
+              and {homeFiles.count - homeFiles.files.length} smaller ones
+            </p>
+          )}
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              onClick={() => terminate(false, true)}
+              disabled={busy !== ""}
+              className="rounded border border-red-300 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+            >
+              {busy === "terminating" ? "Terminating..." : "Delete them and terminate"}
+            </button>
+            <button
+              onClick={() => setHomeFiles(null)}
+              disabled={busy !== ""}
+              className="rounded border border-zinc-300 px-3 py-1 text-xs hover:bg-zinc-50"
+            >
+              Keep running
+            </button>
+          </div>
+        </div>
+      )}
 
       {blockedFiles && (
         <div className="mt-3 rounded border border-amber-300 bg-amber-50 p-3">

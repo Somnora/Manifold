@@ -173,8 +173,9 @@ def test_terminate_names_the_rescue_scope():
     from app import mcp_server
     doc = mcp_server.terminate_instance.__doc__
     assert "/workspace/ephemeral" in doc
-    assert "$HOME" in doc
-    assert "not that nothing was lost" in doc
+    assert "($HOME) IS NEVER SAVED" in doc
+    # Since Phase 151 results there are asked about first. The rest is not.
+    assert "other file types there are not" in doc
 
 
 def test_sync_outputs_names_its_scope_too():

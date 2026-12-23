@@ -33,6 +33,7 @@ import asyncssh
 import httpx
 
 from .config import SSHSettings
+from .data_safety import HOME_FILES_NAMED, look_in_home_command
 from .lambda_api import InstanceInfo
 
 CONNECTION_MODES = ("direct-ssh", "tailscale")
@@ -1031,6 +1032,8 @@ class MockSSHConnection:
         # In-memory remote filesystem shared by all SFTP sessions on this
         # connection: absolute remote path -> bytes.
         self.sftp_files: dict[str, bytes] = {}
+        # What the home folder holds: "~/results/a.pt" -> its size.
+        self.home_files: dict[str, int] = {}
         self.sftp_modes: dict[str, int] = {}
 
     async def start_sftp_client(self) -> MockSFTP:
@@ -1096,6 +1099,19 @@ class MockSSHConnection:
                     process.stdout._feed_eof()
                     process.stderr._feed_eof()
                     process.exit_status = 143
+
+        if command == look_in_home_command():
+            files = [{"path": path, "size_bytes": size, "modified": "2026-01-01T00:00:00+00:00"}
+                     for path, size in self.home_files.items()]
+
+            class _Home:
+                exit_status = 0
+                stdout = json.dumps({
+                    "count": len(files), "size_bytes": sum(f["size_bytes"] for f in files),
+                    "files": files[:HOME_FILES_NAMED], "unread": 0})
+                stderr = ""
+
+            return _Home()
 
         if command.endswith("| sha256sum"):
             # uploads.checksum_line. Its answer decides whether an uploaded

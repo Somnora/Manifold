@@ -55,7 +55,8 @@ from app.harness.tools import (
     session_id,
 )
 from app.lambda_api import LambdaAPIError
-from app.orchestrator import LaunchRejected, TerminationBlocked, TerminationRefused
+from app.orchestrator import (HomeFilesAtRisk, LaunchRejected, TerminationBlocked,
+                              TerminationRefused)
 from app.providers.base import (
     ProviderAuthRefused,
     ProviderCreateUnconfirmed,
@@ -81,7 +82,7 @@ OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool]] = {
     "launch_gpu": (("instance_type", "region", "filesystem"),
                    ("provider", "purpose", "name"), False),
     "get_launch_status": (("launch_id",), (), True),
-    "terminate_instance": (("instance_id",), (), False),
+    "terminate_instance": (("instance_id",), ("lose_home_files",), False),
     "list_templates": ((), (), True),
     "run_job": (("template",), ("parameters", "instance_id"), False),
     "get_job_status": (("task_id",), (), True),
@@ -105,6 +106,8 @@ ARG_PROPERTIES: dict[str, dict] = {
     "name": {"type": "string", "maxLength": 64},
     "launch_id": {"type": "string", "minLength": 1},
     "instance_id": {"type": "string", "minLength": 1},
+    "lose_home_files": {"type": "boolean",
+                        "description": "The files in its home folder may be deleted."},
     "template": {"type": "string", "minLength": 1},
     "parameters": {"type": "object", "description": "Template parameters."},
     "task_id": {"type": "string", "minLength": 1},
@@ -134,7 +137,9 @@ DESCRIPTION = (
     "never swapped for another type: with no capacity the launch fails, and you "
     "may ask for another type\n"
     "- get_launch_status {launch_id}\n"
-    "- terminate_instance {instance_id}: saves the instance's files first\n"
+    "- terminate_instance {instance_id, lose_home_files?}: saves the files in "
+    "/workspace/ephemeral first; refused while the home folder, which is never "
+    "saved, holds files\n"
     "- list_templates {}\n"
     "- run_job {template, parameters?, instance_id?}: queues a job\n"
     "- get_job_status {task_id}\n"
@@ -379,7 +384,8 @@ async def _get_launch_status(ctx, args, principal):
 async def _terminate_instance(ctx, args, principal):
     # force is never passed: termination rescues the instance's files first.
     return await ctx.services.orchestrator.terminate(
-        args["instance_id"], force=False, caller=principal)
+        args["instance_id"], force=False, caller=principal,
+        lose_home_files=args.get("lose_home_files", False))
 
 
 async def _list_templates(ctx, args, principal):
@@ -648,6 +654,8 @@ def _guard_message(exc: Exception) -> str:
     """The guard's own sentence for the model (DESIGN 10.2)."""
     if isinstance(exc, LaunchRejected):
         return exc.detail
+    if isinstance(exc, HomeFilesAtRisk):
+        return f"{exc}. The biggest: " + ", ".join(f["path"] for f in exc.files)
     if isinstance(exc, TerminationBlocked):
         files = [str(f.get("path", f)) if isinstance(f, dict) else str(f)
                  for f in exc.files]

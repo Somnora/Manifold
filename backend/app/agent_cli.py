@@ -1086,6 +1086,7 @@ class AgentCLI:
                 "  /cost                 show session token budget, cache %, and live GPU spend\n"
                 "  /allows [revoke N]    list the commands allowed for this session, or take one back\n"
                 "  /teardown             rescue-first guarded terminate of session GPU instance\n"
+                "                        (add lose-home-files if those may be deleted)\n"
                 "  /clients [name]       print copy-paste wiring for claude-code/codex/opencode/aider/cursor/curl\n"
                 "  /exit                 leave manifold-agent (session remains persisted in SQLite)"
             )
@@ -1248,7 +1249,9 @@ class AgentCLI:
             return "continue"
 
         if cmd == "/teardown":
-            target_iid: str | None = arg or None
+            words = (arg or "").split()
+            lose_home_files = "lose-home-files" in words
+            target_iid: str | None = next((w for w in words if w != "lose-home-files"), None)
             if not target_iid and self.session_id:
                 view = await self._req("GET", f"/harness/sessions/{self.session_id}")
                 target_iid = view.get("instance_id")
@@ -1274,7 +1277,8 @@ class AgentCLI:
             res = await self._req(
                 "DELETE",
                 f"/instances/{target_iid}",
-                params={"force": "false"},
+                params={"force": "false",
+                        **({"lose_home_files": "true"} if lose_home_files else {})},
             )
             self.ui.line(f"Guarded teardown requested for {target_iid}: {json.dumps(res)}")
             return "continue"

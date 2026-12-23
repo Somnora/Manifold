@@ -159,6 +159,15 @@ export type UnpersistedFile = {
   modified: string;
 };
 
+// Files in an instance's home folder, which is never saved. `files` names the
+// biggest ones, `count` counts them all.
+export type HomeFiles = {
+  count: number;
+  size_bytes: number;
+  files: UnpersistedFile[];
+  check_error: string;
+};
+
 export type InstanceTypeInfo = {
   description: string;
   gpu_description: string;
@@ -1167,9 +1176,10 @@ export const api = {
   // volume and/or download here). That can move real bytes, so it gets a far
   // longer leash than an ordinary call - a 30s abort mid-rescue would look
   // like a failure while the transfer was still going fine.
-  terminate: (instanceId: string, force = false) =>
+  // loseHomeFiles is the answer to a 409 with `home_files`.
+  terminate: (instanceId: string, force = false, loseHomeFiles = false) =>
     request<{ terminated: boolean; rescue: RescueReport | null }>(
-      `/instances/${instanceId}${force ? "?force=true" : ""}`,
+      `/instances/${instanceId}?force=${force}&lose_home_files=${loseHomeFiles}`,
       { method: "DELETE", timeoutMs: force ? 30_000 : 15 * 60_000 },
     ),
 
@@ -1732,7 +1742,9 @@ export const api = {
   // persisted node (normally one; old records may contain more). A blocked
   // rescue comes back as terminated=false with the reason in that node's
   // report `error` — the workspace keeps running and billing.
-  terminateCluster: (clusterId: string, force = false) =>
+  // Files in a node's home folder are asked about first, for the whole
+  // workspace: a 409 with `home_files`, answered with loseHomeFiles.
+  terminateCluster: (clusterId: string, force = false, loseHomeFiles = false) =>
     request<{
       cluster_id: string;
       terminated: boolean;
@@ -1746,7 +1758,10 @@ export const api = {
         terminated?: boolean;
         error?: string;
       }[];
-    }>(`/clusters/${clusterId}/terminate?force=${force}`, { method: "POST" }),
+    }>(
+      `/clusters/${clusterId}/terminate?force=${force}&lose_home_files=${loseHomeFiles}`,
+      { method: "POST" },
+    ),
 
   // -- Phase 114-123: Global approvals, Gateway, Model Hub, Harness, Swarm,
   //    Local Runners, Agent Capsules, Shootout Evals, Detached, Worklog ------

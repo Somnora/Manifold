@@ -513,7 +513,8 @@ async def _call(
             files = payload.get("unpersisted_files", [])
             result["blocked"] = True
             result["unpersisted_files"] = files[:50]
-            result["unpersisted_files_left_out"] = max(0, len(files) - 50)
+            there_are = (payload.get("home_files") or {}).get("count") or len(files)
+            result["unpersisted_files_left_out"] = there_are - len(files[:50])
         if drift:
             result["bridge_version_note"] = drift
         audited = (f"rejected: {result['error']}" if audit_refusal_text
@@ -888,7 +889,7 @@ async def list_instances(note: str = "") -> dict:
 @mcp.tool()
 async def terminate_instance(
     instance_id: str, force: bool = False, confirm_owner: str = "",
-    note: str = ""
+    lose_home_files: bool = False, note: str = ""
 ) -> dict:
     """Terminate an instance. With force=false Manifold first saves the
     unsaved files in ephemeral scratch, the way the user's data-safety
@@ -897,12 +898,12 @@ async def terminate_instance(
     anyway). Fix what the answer says, usually with sync_outputs, and retry.
     force=true saves nothing: only when the user accepts losing the files.
 
-    SCOPE, stated plainly: the hook checks /workspace/ephemeral - NOT the
-    home directory. State kept in $HOME (logs, venvs, checkouts) dies with
-    the box and never appears in the file list, so "files_found: 0" means
-    nothing IN SCOPE was found, not that nothing was lost. files_found null:
-    nobody could look (check_error says why), and it was terminated. Keep anything
-    worth keeping in ephemeral scratch or on the persistent filesystem.
+    THE HOME FOLDER ($HOME) IS NEVER SAVED. While it holds results (checkpoints, data,
+    images, JSON) the answer is blocked=true with paths that start with ~/, and
+    nothing was done. Move what matters to /workspace/ephemeral and retry, or
+    pass lose_home_files=true. Logs, scripts and other file types there are not
+    listed. A null files_found or home_files.count: nobody could look
+    (check_error says why), and it was terminated.
 
     ONLY TERMINATE BOXES YOU LAUNCHED. Check `created_by` and `purpose` in
     list_instances first. An instance launched by another principal is
@@ -919,11 +920,13 @@ async def terminate_instance(
     params: dict = {"force": str(force).lower()}
     if confirm_owner:
         params["confirm_owner"] = confirm_owner
+    if lose_home_files:
+        params["lose_home_files"] = "true"
     return await _call(
         "terminate_instance", "DELETE", f"/instances/{instance_id}",
         note=note,
         args={"instance_id": instance_id, "force": force,
-              "confirm_owner": confirm_owner},
+              "confirm_owner": confirm_owner, "lose_home_files": lose_home_files},
         params=params,
     )
 
@@ -2415,7 +2418,8 @@ async def run_on_cluster(cluster_id: str, template: str,
 
 @mcp.tool()
 async def terminate_cluster(cluster_id: str, force: bool = False,
-                            confirm_owner: str = "", note: str = "") -> dict:
+                            confirm_owner: str = "", lose_home_files: bool = False,
+                            note: str = "") -> dict:
     """Safely terminate every node of a cluster, all nodes at once.
 
     With force=false each node's unsaved scratch files are rescued first.
@@ -2427,14 +2431,20 @@ async def terminate_cluster(cluster_id: str, force: bool = False,
     whose machine creation was in flight reports "create_unconfirmed"
     until the backend has found out whether a machine was started.
 
+    While a node's home folder, which is never saved, holds results, the
+    answer is blocked=true with their paths (n1:~/...), and nothing was done:
+    move them to /workspace/ephemeral, or pass lose_home_files=true.
+
     Only terminate clusters you launched: another principal's cluster is
     refused with its owner's name, and confirm_owner=<that name> overrides
     when you are sure."""
     args = {"cluster_id": cluster_id, "force": force,
-            "confirm_owner": confirm_owner}
+            "confirm_owner": confirm_owner, "lose_home_files": lose_home_files}
     params: dict = {"force": str(force).lower()}
     if confirm_owner:
         params["confirm_owner"] = confirm_owner
+    if lose_home_files:
+        params["lose_home_files"] = "true"
     return await _call("terminate_cluster", "POST",
                        f"/clusters/{cluster_id}/terminate", note=note,
                        args=args, params=params)
