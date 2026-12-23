@@ -17808,3 +17808,28 @@ and Settings does not say "newest version". It asks again an hour later.
 **Alternatives:** asking from the dashboard: only while a window is open, and
 the notification outside the window comes from the backend. Off by default:
 those who need the news most would never find the switch.
+
+## 2026-12-23 - Phase 143: the Workbench shows the chosen session, and only it
+
+**Found:** after a click on another session, the conversation before stayed on
+screen until the next poll, up to 3 seconds, and for good if the new session
+could not be loaded. The message box, Interrupt and Rollback already belonged
+to the new one. And while nobody had chosen a session, the page followed the
+newest: a session that an agent started took the place of the one somebody was
+writing to, and the message went there.
+
+**Decided:** `usePolling` takes a `key`, the thing that is asked about. What it
+returns belongs to the current key: nothing until its own answer is there,
+which is asked for at once. A poll for the key before is neither waited for
+nor shown. The Workbench uses it for the session and its helpers, and says
+"Loading" or why it could not load.
+
+**Decided:** the newest session is chosen once, when the page opens, and stays.
+A newer one appears in the list on the left.
+
+**Alternatives:** a React `key` on the page's body, which resets everything
+under it: the draft, the scroll position and the live stream would start over
+too. Asking for a reload on each click: the old answer still stays when the
+new one fails.
+
+`dashboard/e2e/session-switch.mjs` checks this in a browser.

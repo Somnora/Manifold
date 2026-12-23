@@ -6,6 +6,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 // local, payloads are tiny, and polling keeps the dashboard state honest
 // without a websocket layer. `refresh()` forces an immediate reload.
 //
+// `key` names what is asked about, when that can change while the component
+// stays (the chosen session). What is returned always belongs to the current
+// key: after a change that is nothing until its own answer is there, which is
+// asked for at once. Without it the answer about the thing before stays up,
+// for good if the new one cannot be loaded.
+//
 // Two rules keep it from becoming the freeze it was. Both exist because
 // `setInterval` fires on a schedule while a request takes however long it
 // takes, and lib/api.ts waits 30 SECONDS before giving up:
@@ -25,9 +31,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 //     precisely the moment the backend is slowest (stale connections, a
 //     laptop that just resumed). Stepping away used to build the pile-up
 //     that greeted you on return. Coming back polls once, immediately.
+
+type Answer<T> = {
+  key: string | null;
+  data: T | null;
+  error: string;
+  lastSuccess: Date | null;
+};
+
 export function usePolling<T>(
   load: () => Promise<T>,
   intervalMs: number,
+  key: string | null = null,
 ): {
   data: T | null;
   error: string;
@@ -37,39 +52,44 @@ export function usePolling<T>(
   lastSuccess: Date | null;
   refresh: () => void;
 } {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState("");
-  const [lastSuccess, setLastSuccess] = useState<Date | null>(null);
-  const loadRef = useRef(load);
-  loadRef.current = load;
-  const inFlight = useRef(false);
-  const queued = useRef(false);
+  const nothing: Answer<T> = { key, data: null, error: "", lastSuccess: null };
+  const [answer, setAnswer] = useState(nothing);
+  const wanted = useRef({ load, key });
+  wanted.current = { load, key };
+  const inFlight = useRef<{ key: string | null; again: boolean } | null>(null);
 
   const tick = useCallback(async () => {
-    if (inFlight.current) {
+    if (inFlight.current && inFlight.current.key === wanted.current.key) {
       // Someone wants fresh data and a poll is already out. Remember it
       // and run once more when that one lands, rather than dropping the
       // request: refresh() after a mutation must not leave stale state on
       // screen for a whole interval. Interval ticks set the same flag, so
       // at most ONE extra poll is ever owed, however many pile up here.
-      queued.current = true;
+      inFlight.current.again = true;
       return;
     }
-    inFlight.current = true;
-    try {
-      do {
-        queued.current = false;
-        try {
-          setData(await loadRef.current());
-          setError("");
-          setLastSuccess(new Date());
-        } catch (e) {
-          setError(e instanceof Error ? e.message : String(e));
-        }
-      } while (queued.current);
-    } finally {
-      inFlight.current = false;
-    }
+    // A poll for another key may still be out. It is not waited for, and
+    // it ends without a word.
+    const poll = { key: wanted.current.key, again: false };
+    inFlight.current = poll;
+    do {
+      poll.again = false;
+      let change: (old: Answer<T>) => Answer<T>;
+      try {
+        const data = await wanted.current.load();
+        const lastSuccess = new Date();
+        change = () => ({ key: poll.key, data, error: "", lastSuccess });
+      } catch (e) {
+        const error = e instanceof Error ? e.message : String(e);
+        change = (old) =>
+          old.key === poll.key
+            ? { ...old, error }
+            : { key: poll.key, data: null, error, lastSuccess: null };
+      }
+      if (inFlight.current !== poll) return;
+      setAnswer(change);
+    } while (poll.again);
+    inFlight.current = null;
   }, []);
 
   useEffect(() => {
@@ -88,7 +108,8 @@ export function usePolling<T>(
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [tick, intervalMs]);
+  }, [tick, intervalMs, key]);
 
+  const { data, error, lastSuccess } = answer.key === key ? answer : nothing;
   return { data, error, stale: !!(error && data), lastSuccess, refresh: tick };
 }

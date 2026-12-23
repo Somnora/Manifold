@@ -212,14 +212,16 @@ export default function WorkbenchPage() {
   const { data: brains } = usePolling(() => api.brains(), 8000);
   const { data: instances } = usePolling(() => api.instances(), 8000);
 
-  // Derive active session id without a cascading effect: the newest session
-  // that is not some coordinator's helper (a fork has a parent too).
+  // Nobody chose a session: it is the newest one that is not some
+  // coordinator's helper (a fork has a parent too). It stays chosen then. An
+  // agent may start a newer one at any time, and the message somebody is
+  // writing would go there.
   const isHelper = (s: HarnessSessionSummary) =>
     s.parent_session_id != null && s.forked_from_step == null;
-  const activeId =
-    selectedId ??
-    (sessions?.find((s) => !isHelper(s)) ?? sessions?.[0])?.id ??
-    null;
+  const newestId =
+    (sessions?.find((s) => !isHelper(s)) ?? sessions?.[0])?.id ?? null;
+  if (selectedId === null && newestId !== null) setSelectedId(newestId);
+  const activeId = selectedId ?? newestId;
 
   const loadSelected = useCallback(async () => {
     if (!activeId) return null;
@@ -232,7 +234,7 @@ export default function WorkbenchPage() {
     stale: detailStale,
     lastSuccess: detailLast,
     refresh: refreshSession,
-  } = usePolling<HarnessSessionView | null>(loadSelected, 3000);
+  } = usePolling<HarnessSessionView | null>(loadSelected, 3000, activeId);
 
   const loadSwarm = useCallback(async () => {
     if (!activeId) return null;
@@ -243,7 +245,14 @@ export default function WorkbenchPage() {
     data: swarmTree,
     error: swarmErr,
     refresh: refreshSwarm,
-  } = usePolling(loadSwarm, 4000);
+  } = usePolling(loadSwarm, 4000, activeId);
+
+  // What was said about the session before is not about this one.
+  function choose(id: string) {
+    setSelectedId(id);
+    setActionErr("");
+    setActionMsg("");
+  }
 
   // Live SSE reader with strict AbortController cleanup (zero raw setInterval).
   useEffect(() => {
@@ -641,7 +650,7 @@ export default function WorkbenchPage() {
                         <button
                           key={s.id}
                           type="button"
-                          onClick={() => setSelectedId(s.id)}
+                          onClick={() => choose(s.id)}
                           className={`w-full rounded border px-2.5 py-2 text-left text-xs transition-colors ${
                             active
                               ? "border-zinc-900 bg-zinc-900 text-white"
@@ -684,6 +693,7 @@ export default function WorkbenchPage() {
 
             {/* CENTER STREAM: Conversation + Thinking + Tool Cards + Composer */}
             <section
+              data-testid="session-pane"
               className={`flex max-h-[75vh] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white ${
                 showLeft && showRight
                   ? "lg:col-span-6"
@@ -692,7 +702,17 @@ export default function WorkbenchPage() {
                     : "lg:col-span-12"
               }`}
             >
-              {!session ? (
+              {!session && activeId ? (
+                <div className="flex flex-1 items-center justify-center p-10 text-center text-xs">
+                  {detailErr ? (
+                    <p className="break-words text-red-700">
+                      This session could not be loaded: {detailErr}
+                    </p>
+                  ) : (
+                    <p className="text-zinc-500">Loading the session...</p>
+                  )}
+                </div>
+              ) : !session ? (
                 <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
                   <p className="text-sm font-medium text-zinc-700">
                     Select a session or start a new one
@@ -1309,7 +1329,7 @@ export default function WorkbenchPage() {
                       <SwarmTree
                         key={activeId}
                         swarm={swarmTree}
-                        onSelect={setSelectedId}
+                        onSelect={choose}
                         onChanged={() => {
                           refreshSwarm();
                           refreshSession();

@@ -1,0 +1,125 @@
+// Does the Workbench show the session that is chosen, and only that one?
+//
+// Same setup as silent-cloud.mjs (a mock backend that serves the static
+// export, zero spend):
+//   BASE=http://127.0.0.1:8123 node e2e/session-switch.mjs
+// PW_CHANNEL=chrome uses the installed Chrome instead of Playwright's own.
+//
+// The two sessions are made up here, so that one can be slow or fail to load.
+// What is written in the box goes to the chosen session: while another
+// conversation stands above it, a person answers the wrong one.
+import { chromium } from "playwright";
+
+const BASE = (process.env.BASE || "http://127.0.0.1:8123").replace(/\/+$/, "");
+const fail = [];
+const ok = (cond, msg) => {
+  console.log(`${cond ? "PASS" : "FAIL"}  ${msg}`);
+  if (!cond) fail.push(msg);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const session = (id, title) => ({
+  id, title, status: "paused", model_ref: "local:test", workspace_kind: "none",
+  workspace_root: null, parent_session_id: null, forked_from_step: null,
+  sandbox: "none", tool_mode: "native", tool_names: [], running: false,
+  pending_approvals: [], last_error: null,
+  checkpoints: [{ id: `cp-${id}`, step_index: 1, kind: "auto", files_changed: [] }],
+  turns: [{ step_index: 0, role: "user", content: `This is the talk of ${title}.` }],
+});
+const views = { a: session("a", "Alpha"), b: session("b", "Beta"), c: session("c", "Gamma") };
+const delay = { a: 0, b: 0, c: 0 };
+const broken = new Set();
+const asked = [];
+const sentTo = [];
+let newest = null;
+
+const browser = await chromium.launch({ channel: process.env.PW_CHANNEL });
+const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
+await page.route(/\/harness\/sessions(\/|$|\?)/, async (route) => {
+  const [, id, part] = new URL(route.request().url()).pathname
+    .match(/\/harness\/sessions(?:\/([^/]+))?(?:\/([^/]+))?/);
+  const json = (body, status = 200) => route.fulfill({ status, json: body }).catch(() => {});
+  if (!id) {
+    const older = Object.values(views).filter((s) => s !== newest);
+    return json({ sessions: newest ? [newest, ...older] : older });
+  }
+  if (part === "events") return route.fulfill({ contentType: "text/event-stream", body: ": ok\n\n" });
+  if (part === "swarm") return json({ tree: null });
+  if (part) {
+    if (part === "messages") sentTo.push(id);
+    return json({});
+  }
+  asked.push(id);
+  const wait = delay[id], bad = broken.has(id);
+  await sleep(wait);
+  return bad ? json({ detail: "the database is locked" }, 500) : json(views[id]);
+});
+
+const pane = page.getByTestId("session-pane");
+const talk = (title) => page.getByText(`This is the talk of ${title}.`);
+const choose = (title) => page.locator("aside button", { hasText: title }).first().click();
+
+await page.goto(`${BASE}/workbench?session=a`, { waitUntil: "domcontentloaded" });
+await talk("Alpha").waitFor({ timeout: 30000 });
+ok((await page.getByTestId("checkpoint").count()) === 1, "the first session is there");
+
+// 1. The next one takes its time.
+delay.b = 1500;
+await choose("Beta");
+await sleep(400);
+ok(!(await talk("Alpha").isVisible()), "the conversation before is gone at once");
+ok((await page.locator("textarea").count()) === 0, "nothing can be written before it is there");
+ok((await page.getByTestId("checkpoint").count()) === 0, "nor rolled back");
+ok((await pane.innerText()).includes("Loading"), "it says that it is loading");
+await talk("Beta").waitFor({ timeout: 2500 });
+ok(true, "it comes as soon as it is loaded, not at the next poll");
+
+// 2. The one before is slow: it neither holds up the next nor comes back.
+delay.a = 4000;
+await choose("Alpha");
+await sleep(200);
+await choose("Gamma");
+const from = Date.now();
+await talk("Gamma").waitFor({ timeout: 10000 });
+ok(Date.now() - from < 1500, `the slow one is not waited for (${Date.now() - from} ms)`);
+await sleep(4500);
+ok((await talk("Gamma").isVisible()) && !(await talk("Alpha").isVisible()),
+   "and its late answer changes nothing");
+
+// 3. It cannot be loaded.
+delay.a = 0;
+broken.add("a");
+await choose("Alpha");
+await sleep(1000);
+ok(!(await talk("Gamma").isVisible()), "after an error the other conversation is not shown");
+ok((await pane.innerText()).includes("the database is locked"), "the error is");
+broken.clear();
+await talk("Alpha").waitFor({ timeout: 6000 });
+ok(true, "it is asked for again");
+
+// 4. A session that was loaded stays on screen when one poll fails.
+broken.add("a");
+const before = asked.length;
+while (asked.length < before + 2) await sleep(100);
+ok(await talk("Alpha").isVisible(), "a failed poll does not empty the page");
+
+// 5. Nobody chose a session, so the newest one is shown. While somebody
+// writes to it, an agent starts a newer one.
+broken.clear();
+await page.goto(`${BASE}/workbench`, { waitUntil: "domcontentloaded" });
+await talk("Alpha").waitFor({ timeout: 30000 });
+await page.locator("textarea").fill("Go on");
+newest = session("n", "Newest");
+views.n = newest;
+delay.n = 0;
+await page.locator("aside button", { hasText: "Newest" }).waitFor({ timeout: 10000 });
+await sleep(500);
+ok(await talk("Alpha").isVisible(), "a new session does not take the place of the one written to");
+await page.locator("textarea").press("Enter");
+await sleep(500);
+ok(sentTo.join() === "a", `the message goes to it (${sentTo.join()})`);
+
+await browser.close();
+console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");
+process.exit(fail.length ? 1 : 0);
