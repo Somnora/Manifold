@@ -269,10 +269,11 @@ def record_stop(db_path: Path | str, reason: str) -> bool:
     as a suspected crash. With it, the next boot can tell whether the
     previous run ended on purpose.
 
-    Its own short-lived connection, deliberately: this runs from
-    `os._exit(0)` paths where the app's Database may already be torn down,
-    and from a process that must not be delayed. Never raises - a
-    tombstone that could block a shutdown would be worse than no tombstone.
+    Its own short-lived connection, deliberately: desktop.py calls this just
+    before `os._exit`, when a stop hangs and the app's Database may already
+    be closed. Never raises - a tombstone that could block a shutdown would
+    be worse than no tombstone. A stop that works records itself (the
+    lifespan in main.py).
     """
     try:
         conn = sqlite3.connect(str(db_path), timeout=2.0)
@@ -291,7 +292,8 @@ def record_stop(db_path: Path | str, reason: str) -> bool:
 
 
 def previous_run_ended_cleanly(db_path: Path | str) -> bool | None:
-    """Did the run before this one stop on purpose?
+    """Did the run before this one stop on purpose? Ask BEFORE this run
+    records its own start: the newest marker is then the previous run's.
 
     None when there is nothing to compare - a first boot, or a database
     predating the tombstone - because "we cannot tell" and "it crashed" are
@@ -305,20 +307,18 @@ def previous_run_ended_cleanly(db_path: Path | str) -> bool | None:
         return None
     try:
         conn.row_factory = sqlite3.Row
-        rows = conn.execute(
+        row = conn.execute(
             "SELECT action FROM audit_log "
             "WHERE action IN ('backend_started', 'backend_stopped') "
-            "ORDER BY id DESC LIMIT 2"
-        ).fetchall()
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
     except sqlite3.OperationalError:
         return None
     finally:
         conn.close()
-    if not rows or rows[0]["action"] != "backend_started":
+    if row is None:
         return None          # no prior run recorded; nothing to judge
-    if len(rows) < 2:
-        return None          # the very first run to carry a marker
-    return rows[1]["action"] == "backend_stopped"
+    return row["action"] == "backend_stopped"
 
 
 def watch(*, api_url: str, data_root: Path, notify, interval: float = 30.0,

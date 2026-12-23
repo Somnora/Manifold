@@ -359,11 +359,24 @@ async def test_finish_in_flight_waits_for_an_op_and_is_bounded(
     with pytest.raises(asyncio.CancelledError):
         await task
     assert manifold_ops.in_flight_count() == 1
-    # Bounded: a stuck op does not hold shutdown forever.
-    assert await manifold_ops.finish_in_flight(timeout=0.05) == 1
-    release.set()
+    asyncio.get_running_loop().call_later(0.05, release.set)
     assert await manifold_ops.finish_in_flight(timeout=5) == 0
     assert env.rec.audit_rows("harness_op")[-1]["ok"] is True
+
+    # Bounded: a stuck op does not hold shutdown forever. It is stopped, and
+    # what it had done by then is recorded as unknown.
+    entered.clear(), release.clear()
+    prepared = await FULL.prepare(tool_call("manifold_ops", {
+        "op": "sync_outputs", "args": {"instance_id": "i-9"}}), env.ctx)
+    task = asyncio.create_task(FULL.execute(prepared, env.ctx))
+    await asyncio.wait_for(entered.wait(), 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await manifold_ops.finish_in_flight(timeout=0.05) == 1
+    assert manifold_ops.in_flight_count() == 0
+    row = env.rec.audit_rows("harness_op")[-1]
+    assert (row["ok"], row["finished_after_interrupt"]) == (None, False)
 
 
 def test_the_backend_waits_for_in_flight_ops_before_closing_connections(

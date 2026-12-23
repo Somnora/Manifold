@@ -1514,13 +1514,12 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # -- the tombstone (Phase 94c) ---------------------------------------
-        # Ask, before anything else, whether the PREVIOUS run stopped on
-        # purpose. Until this shipped there was no way to tell: a clean quit
-        # bypasses this lifespan via desktop.py's os._exit, so it left the
-        # log ending mid-line with no marker - identical to a crash. A
-        # 331-second quit on 2026-08-16 was chased for hours as a silent
-        # crash for exactly that reason. None means "no prior marker", which
-        # is not the same as "it crashed" and must not be reported as one.
+        # Ask, before anything else (and before this run records its own
+        # start), whether the PREVIOUS run stopped on purpose. Without the
+        # marker a quit and a crash look the same in the log: a 331-second
+        # quit on 2026-08-16 was chased for hours as a silent crash. None
+        # means "no prior marker", which is not the same as "it crashed" and
+        # must not be reported as one.
         from .liveness import previous_run_ended_cleanly
         clean = previous_run_ended_cleanly(settings.db_path)
         if clean is False:
@@ -1577,12 +1576,14 @@ def create_app(
             lag_task = asyncio.create_task(loop_lag_monitor(
                 threshold_seconds=settings.diagnostics.loop_lag_seconds))
         yield
-        # The other half of the tombstone. This runs on a GRACEFUL stop
-        # (uvicorn caught SIGTERM/SIGINT, the test harness exited the
-        # context). It deliberately does NOT run under desktop.py's
-        # os._exit path - that one writes its own row before exiting,
-        # because nothing here would get the chance.
-        db.record_audit("backend", "backend_stopped", "lifespan shutdown")
+        # The other half of the tombstone. This runs on a GRACEFUL stop:
+        # uvicorn caught SIGTERM/SIGINT, the app was quit, or the test
+        # harness exited the context. desktop.py says why the app stopped
+        # and watches `stop_begun`; when a stop hangs, it ends the process
+        # and writes this row itself.
+        app.state.stop_begun = True
+        db.record_audit("backend", "backend_stopped",
+                        getattr(app.state, "stop_reason", "lifespan shutdown"))
         # Phase 119: harness sessions stop FIRST. Each running session is
         # cancelled and writes paused/interrupted_by_restart itself, and its
         # running command is killed; that needs the SSH connections and
@@ -1598,12 +1599,14 @@ def create_app(
             await app.state.harness.stop()
             await app.state.harness_mcp.close()
             # A manifold op an interrupted session left running (say, a
-            # termination past its rescue) finishes while the connections
-            # it needs still exist. Bounded.
+            # termination past its rescue), or a termination whose request
+            # ended with the quit, finishes while the connections it needs
+            # still exist. Bounded.
             left = await harness_manifold_ops.finish_in_flight(
                 timeout=HARNESS_OPS_SHUTDOWN_WAIT_SECONDS)
             if left:
-                logger.warning("%d harness manifold op(s) still running at shutdown", left)
+                logger.warning("%d GPU operation(s) did not finish in time and "
+                               "were stopped", left)
         except Exception:
             logger.exception("stopping the agent harness failed; continuing shutdown")
         if lag_task is not None:
@@ -2955,9 +2958,10 @@ def create_app(
         # the background loops that also call terminate() (idle sweep,
         # ceiling) act for the system rather than a principal and must not be
         # ownership-checked. A request, by definition, has someone behind it.
-        return await orchestrator.terminate(
-            instance_id, force=force, caller=current_principal(),
-            confirm_owner=confirm_owner)
+        return await harness_manifold_ops.finish_if_cancelled(
+            orchestrator.terminate(
+                instance_id, force=force, caller=current_principal(),
+                confirm_owner=confirm_owner))
 
     @app.post("/instances/{instance_id}/sync")
     async def sync_instance(instance_id: str):
@@ -8305,9 +8309,10 @@ def create_app(
         # owner by its exception handler. A node blocked on unsaved files
         # is NOT an error: it is in the per-node report, with its files.
         try:
-            return await orchestrator.terminate_cluster(
-                cluster_id, force=force, caller=current_principal(),
-                confirm_owner=confirm_owner)
+            return await harness_manifold_ops.finish_if_cancelled(
+                orchestrator.terminate_cluster(
+                    cluster_id, force=force, caller=current_principal(),
+                    confirm_owner=confirm_owner))
         except LaunchRejected as e:
             raise HTTPException(e.status_code, str(e))
 

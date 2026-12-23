@@ -195,39 +195,29 @@ def test_recording_a_stop_never_raises(tmp_path):
     assert record_stop(tmp_path / "does-not-exist" / "x.db", "quit") is False
 
 
-def test_a_clean_previous_run_is_recognised(tmp_path):
-    path = _audit_db(tmp_path)
+def _markers(path, *actions):
     import sqlite3
     conn = sqlite3.connect(path)
-    conn.execute("INSERT INTO audit_log (at, actor, action) "
-                 "VALUES ('t1','backend','backend_started')")
-    conn.execute("INSERT INTO audit_log (at, actor, action) "
-                 "VALUES ('t2','backend','backend_stopped')")
+    conn.executemany("INSERT INTO audit_log (at, actor, action) "
+                     "VALUES ('t','backend',?)", [(a,) for a in actions])
     conn.commit()
     conn.close()
-    # A started row is written by the CURRENT boot before the check in real
-    # life; here the newest row is the stop, so the previous run is clean.
-    conn = sqlite3.connect(path)
-    conn.execute("INSERT INTO audit_log (at, actor, action) "
-                 "VALUES ('t3','backend','backend_started')")
-    conn.commit()
-    conn.close()
+    return path
+
+
+def test_a_clean_previous_run_is_recognised(tmp_path):
+    path = _markers(_audit_db(tmp_path), "backend_started", "backend_stopped")
     assert previous_run_ended_cleanly(path) is True
 
 
-def test_a_run_that_vanished_is_recognised(tmp_path):
-    """Two starts in a row with no stop between them: the first run died
-    without recording anything. THIS is the signal that was missing on
-    2026-08-16."""
-    path = _audit_db(tmp_path)
-    import sqlite3
-    conn = sqlite3.connect(path)
-    conn.execute("INSERT INTO audit_log (at, actor, action) "
-                 "VALUES ('t1','backend','backend_started')")
-    conn.execute("INSERT INTO audit_log (at, actor, action) "
-                 "VALUES ('t2','backend','backend_started')")
-    conn.commit()
-    conn.close()
+@pytest.mark.parametrize("before", [
+    (), ("backend_started", "backend_stopped"), ("backend_started",)])
+def test_a_run_that_vanished_is_recognised(tmp_path, before):
+    """The newest marker is a start: that run ended without recording
+    anything. THIS is the signal that was missing on 2026-08-16. What the
+    runs before it did is no evidence: asking for two starts in a row missed
+    every crash that followed a clean quit."""
+    path = _markers(_audit_db(tmp_path), *before, "backend_started")
     assert previous_run_ended_cleanly(path) is False
 
 

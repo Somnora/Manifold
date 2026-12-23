@@ -104,8 +104,19 @@ jobs:
           echo
           version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
           curl -sf http://127.0.0.1:8000/health | grep -F "\"version\":\"$version\""
-          pgrep -x manifold-desktop    # the window's own program is still up
-          pkill -x manifold-desktop
+          window=$(pgrep -x manifold-desktop)    # its own program is still up
+          pgrep -x manifold-backend
+          # Quit it as a user does. Its backend has to stop too, and say why.
+          osascript -l JavaScript -e "ObjC.import('AppKit');
+            $.NSRunningApplication.runningApplicationWithProcessIdentifier($window).terminate"
+          for _ in $(seq 30); do
+            pgrep -x 'manifold-(desktop|backend)' || break
+            sleep 1
+          done
+          ! pgrep -lx 'manifold-(desktop|backend)' || exit 1
+          sqlite3 "$HOME/Library/Application Support/Manifold/manifold.db" \
+            "SELECT detail FROM audit_log WHERE action = 'backend_stopped'" |
+            grep -Fx 'the app was quit'
 
       - uses: actions/upload-artifact@v4
         with:

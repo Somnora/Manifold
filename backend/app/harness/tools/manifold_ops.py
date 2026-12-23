@@ -502,8 +502,8 @@ REFUSALS = (LaunchRejected, TerminationBlocked, TerminationRefused, ToolProblem,
 # launch row. run_job and sync_outputs make no cloud call.
 CLOUD_WRITE_OPS = frozenset({"terminate_instance"})
 
-# Shielded ops still running after their caller stopped waiting. Held here
-# so finish_in_flight() can wait for them before the backend closes its
+# Shielded ops that may still run after their caller stopped waiting. Held
+# here so finish_in_flight() can wait for them before the backend closes its
 # connections, and so a task is never garbage-collected mid-flight (the
 # event loop keeps only a weak reference to a task).
 _IN_FLIGHT: set[asyncio.Task] = set()
@@ -519,15 +519,36 @@ def in_flight_count() -> int:
     return len(_this_loops_in_flight())
 
 
+async def finish_if_cancelled(work: Awaitable[Any]) -> Any:
+    """Await `work`. If the caller is cancelled meanwhile (the app quits, so
+    its open requests end), `work` runs on and finish_in_flight() waits for
+    it. For the routes that shut a GPU down: the quit would otherwise leave
+    the instance running, and billing."""
+    task = asyncio.ensure_future(work)
+    _IN_FLIGHT.add(task)
+    task.add_done_callback(_IN_FLIGHT.discard)
+    return await asyncio.shield(task)
+
+
 async def finish_in_flight(timeout: float) -> int:
-    """Wait up to `timeout` seconds for interrupted ops to finish. The
-    lifespan shutdown calls this after stopping the harness and before
-    the orchestrator closes its connections. Returns how many are still
-    running when it stops waiting."""
+    """Wait up to `timeout` seconds for interrupted ops to finish, then stop
+    the rest. Returns how many it stopped.
+
+    The lifespan shutdown calls this after stopping the harness and before
+    the orchestrator closes its connections. That order protects files: a
+    termination that is still saving them takes a closed connection for a
+    machine nobody can reach, and deletes the instance without them."""
     pending = _this_loops_in_flight()
     if pending:
         await asyncio.wait(pending, timeout=timeout)
-    return in_flight_count()
+    left = _this_loops_in_flight()
+    for task in left:
+        # Again until it is done: Python 3.11 can drop a cancel (see
+        # Dispatcher.stop).
+        while not task.done():
+            task.cancel()
+            await asyncio.wait([task], timeout=1)
+    return len(left)
 
 
 def _start_as_principal(principal: str | None,
@@ -637,7 +658,7 @@ def _leave_to_finish(task: asyncio.Task, op: str,
     def finished(done: asyncio.Task) -> None:
         _IN_FLIGHT.discard(done)
         if done.cancelled():
-            # Only the event loop itself shutting down cancels it.
+            # Only a backend that stops cancels it (finish_in_flight).
             audit(None, finished_after_interrupt=False)
             return
         exc = done.exception()

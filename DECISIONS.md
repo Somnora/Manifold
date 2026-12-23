@@ -17017,3 +17017,58 @@ that at once. On a Mac the rest are reset: 16 of 36 page loads lost a script
 and never started, which fails every later check without naming a cause. With
 the new one, 0 of 72. Manifold's own backend, which serves these files to
 users, had 0 of 36. The last 60 runs on GitHub have not shown it.
+
+## 2026-12-22 - Phase 132: quitting the app stops what it started, and says so
+
+### Ask, then wait
+
+**What.** On quit the app writes one byte to its backend's stdin and waits for
+it to end. The backend then stops as on SIGTERM: running sessions are paused,
+and the commands, terminals and model servers it started are ended. The audit
+log says "the app was quit". If the app itself crashes or is killed, the pipe
+closes instead. The backend does the same and says "the app went away without
+quitting".
+
+**Why.** The app used to kill its backend. Until Phase 109 that ended only
+PyInstaller's bootloader, and the backend, seeing the pipe close, still wrote
+its record. Since then it is one program, so every normal quit was a forced
+one. A local model server ran on with nothing left that knew about it, holding
+gigabytes of memory. The log called each quit a death: 12 starts in a row, from
+23 August to 21 December, reported one. The closed-pipe path did not clean up
+either, and in demo mode wrote its record into a second, empty database.
+
+**A byte, not a signal.** Windows has no SIGTERM to send, and the pipe was
+already there. The backend moves the pipe away from stdin first, because a
+child process that inherits stdin could read the byte before it does.
+
+**How long.** A normal quit takes about 0.4 s, or 1.4 s with a live session
+page open, because open requests get one second. A clean-up that hangs is cut
+off after 90 s (15 s if it never began): model servers are killed, the log says
+so, and the process ends. A backend that lived on would hold the port, and the
+next launch would attach to it. The window is hidden during the wait. On a Mac
+that takes a few extra turns of the event loop, since a quit runs inside the
+last one. A single extra turn was not enough: AppKit cuts most of them short,
+and in about one quit in ten the window stayed.
+
+### A GPU shutdown finishes when you quit
+
+**What.** Pressing Terminate and then quitting completes the termination, for
+up to 60 s. What is still running then is stopped before the connections close.
+
+**Why.** A quit used to cut it, and the instance kept billing. The limit needs
+that order: a termination whose connection closes takes the machine for
+unreachable and deletes it without saving its files.
+
+### The start-up check looks at one marker
+
+**What.** A run that ends without a stop record is reported at the next start.
+
+**Why.** The check wanted two starts in a row, as if the new run had already
+written its own. It asks before that, so the first crash after a clean quit was
+never reported.
+
+**Checked by** `tests/test_desktop_quit.py`, which quits a real backend process
+that has a model server running. Ten parts of the change were taken out, one at
+a time, and a test failed every time. The Mac app was quit 20 times at random
+moments while it loaded: all clean, 0.4 s at most. The release build now quits
+the app it made and reads the log. Not tried: Windows.

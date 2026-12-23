@@ -529,3 +529,13 @@ class LocalRunnerManager:
         for runner in list(self._runners.values()):
             if runner.status == "running":
                 await self._terminate_proc(runner)
+
+    def kill_all(self) -> None:
+        """End every runner now, without waiting. For a stop that hangs
+        (backend/desktop.py), from a thread outside the event loop."""
+        for runner in list(self._runners.values()):
+            if runner.status == "running":
+                try:
+                    runner.proc.kill()
+                except Exception:   # noqa: BLE001 - it ended by itself
+                    pass

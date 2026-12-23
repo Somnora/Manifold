@@ -28,9 +28,11 @@ be demoed with zero credentials and zero spend.
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import threading
+import time
 
 # DELIBERATELY NOT IMPORTED HERE: uvicorn and app.main. The --mcp bridge
 # and --doctor pay for every module-scope import in this file, and the
@@ -43,43 +45,68 @@ import threading
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("MANIFOLD_PORT", "8000"))
 
+# How long quitting the app may take. The shell waits a little longer than the
+# last of these before it ends us by force (STOP_WAIT in main.rs).
+STREAM_SECONDS = 1      # then open requests end; a live page never would
+REACT_SECONDS = 15      # by then the clean-up has begun, or we are stuck
+STOP_SECONDS = 90       # all of it: a GPU shutdown alone may take 60
 
-def _watch_parent() -> None:
-    """Exit when the shell that spawned us dies.
 
-    PyInstaller --onefile runs as bootloader -> real process; the Tauri
-    shell can only kill the bootloader, which would orphan this process
-    and leave :8000 held forever (found live at the Phase 28 gate). Our
-    stdin is a pipe from the shell, so EOF on it means the shell is gone
-    - the reliable cross-platform death signal. Opt-in via env so a
-    terminal run (stdin may be closed or a TTY) never self-terminates.
+def _take_stdin() -> int:
+    """The shell's pipe, moved to where no child process can read it.
+
+    A child started without a stdin of its own inherits ours, and the shell's
+    byte goes to whoever reads first. Children get /dev/null instead."""
+    pipe = os.dup(0)
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    return pipe
+
+
+def _watch_parent(running: dict) -> None:
+    """Stop when the app that started us quits, or is gone.
+
+    Our stdin is a pipe from the shell. A quit writes a byte to it and waits
+    for us to end; a shell that crashed or was killed just closes it. Either
+    way we stop as on SIGTERM, so the model servers, commands and terminals we
+    started stop too, and the audit log says that we stopped and why.
+
+    `running` gets "app" and "server" from main() once they exist. Opt-in via
+    env, so that a terminal run (stdin closed, or a TTY) never stops itself.
     """
+    try:
+        pipe = _take_stdin()
+    except OSError:
+        pipe = -1               # no stdin at all: nobody is there
+
     def watch() -> None:
         try:
-            sys.stdin.buffer.read()   # blocks until the pipe closes
-        except Exception:
-            pass
-        # Leave a tombstone BEFORE os._exit, which bypasses the FastAPI
-        # lifespan, atexit and every finally in the process. Without this
-        # line a normal Cmd-Q is indistinguishable from a crash in the
-        # record - which is exactly how a 331-second quit on 2026-08-16
-        # was investigated for hours as a silent crash. Best-effort and
-        # never raises: a tombstone must not be able to wedge a shutdown.
-        try:
-            from app.config import DATA_ROOT
+            asked = os.read(pipe, 1)        # blocks until the byte or the end
+        except OSError:
+            asked = b""
+        reason = ("the app was quit" if asked
+                  else "the app went away without quitting")
+        logging.getLogger("manifold.desktop").info("stopping: %s", reason)
+        begin = time.monotonic()
+        while True:
+            app, server = running.get("app"), running.get("server")
+            if server is not None:
+                app.state.stop_reason = reason
+                server.should_exit = True
+            begun = app is not None and getattr(app.state, "stop_begun", False)
+            waited = time.monotonic() - begin
+            if waited > (STOP_SECONDS if begun else REACT_SECONDS):
+                break
+            time.sleep(0.05)    # the process normally ends in here
+        # A step hangs, or the event loop is stuck. Leaving anyway: a backend
+        # that lives on holds the port, and the next launch would attach to it.
+        if app is not None:
             from app.liveness import record_stop
-            record_stop(DATA_ROOT / "manifold.db", "shell gone (app quit)")
-        except Exception:   # noqa: BLE001
-            pass
-        # The shell held the other end of our stdout too, so by now this line
-        # usually has nowhere to go and raises BrokenPipeError. Unguarded,
-        # that ended this thread one line before the exit, and the backend
-        # lived on, holding :8000 (found live on 2026-12-22).
-        try:
-            print("manifold: shell gone (stdin EOF); shutting down", flush=True)
-        except Exception:   # noqa: BLE001
-            pass
-        os._exit(0)
+            app.state.local_runners.kill_all()
+            record_stop(app.state.settings.db_path,
+                        f"{reason}; clean-up cut off after {waited:.0f} s")
+        os._exit(1)
 
     threading.Thread(target=watch, daemon=True).start()
 
@@ -169,15 +196,22 @@ def main() -> None:
         from app import doctor
         doctor.main()
         return
+    running: dict = {}
     if os.environ.get("MANIFOLD_PARENT_WATCHDOG") == "1":
-        _watch_parent()
+        _watch_parent(running)
     import uvicorn
 
     from app.main import create_default_app
     app = create_default_app()
+    server = uvicorn.Server(uvicorn.Config(
+        app, host=HOST, port=PORT, log_level="info",
+        timeout_graceful_shutdown=STREAM_SECONDS))
+    running.update(app=app, server=server)
     print(f"manifold: serving on http://{HOST}:{PORT}", flush=True)
     try:
-        uvicorn.run(app, host=HOST, port=PORT, log_level="info")
+        server.run()
+        if not server.started:
+            sys.exit(3)         # the app's own start-up failed (it is logged)
     except SystemExit:
         raise
     except OSError as exc:

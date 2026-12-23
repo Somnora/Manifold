@@ -8,6 +8,8 @@ startup banner (writes stdout) must never run there.
 
 import os
 
+import pytest
+
 import desktop
 from app import mcp_server
 
@@ -18,7 +20,7 @@ def test_mcp_flag_routes_to_bridge(monkeypatch):
     # uvicorn is imported lazily inside main()'s server branch (Phase
     # 106), so patch it at the source module - the late import resolves
     # to the same patched attribute.
-    monkeypatch.setattr("uvicorn.run",
+    monkeypatch.setattr("uvicorn.Server.run",
                         lambda *a, **k: called.append("uvicorn"))
     monkeypatch.setattr(desktop.sys, "argv", ["manifold-backend", "--mcp"])
     # Phase 78: run_mcp falls back to reading MANIFOLD_API_TOKEN from the
@@ -37,7 +39,7 @@ def test_mcp_mode_skips_the_stdin_watchdog(monkeypatch):
     monkeypatch.setattr(mcp_server, "main", lambda: None)
     watchdog = []
     monkeypatch.setattr(
-        desktop, "_watch_parent", lambda: watchdog.append(True))
+        desktop, "_watch_parent", lambda running: watchdog.append(True))
     monkeypatch.setattr(desktop.sys, "argv", ["manifold-backend", "--mcp"])
 
     desktop.main()
@@ -61,15 +63,29 @@ def test_mcp_mode_points_bridge_at_the_app_port(monkeypatch):
 
 def test_default_mode_still_serves(monkeypatch):
     served = []
-    monkeypatch.setattr("uvicorn.run",
-                        lambda *a, **k: served.append(True))
+
+    def serve(server):
+        server.started = True
+        served.append((server.config.host, server.config.port))
+    monkeypatch.setattr("uvicorn.Server.run", serve)
     monkeypatch.setattr(desktop.sys, "argv", ["manifold-backend"])
     # Stub the factory: this test pins the DISPATCH (default mode serves),
     # not app construction - and since Phase 78 a real create_default_app
     # would generate an API token into the developer's own .env.
     monkeypatch.setattr("app.main.create_default_app", lambda: object())
     desktop.main()
-    assert served == [True]
+    assert served == [("127.0.0.1", desktop.PORT)]
+
+
+def test_a_backend_that_could_not_start_says_so(monkeypatch):
+    """uvicorn returns normally when the app's own start-up fails (an invalid
+    policy.yaml, say); the exit code is all a script gets to see."""
+    monkeypatch.setattr("uvicorn.Server.run", lambda server: None)
+    monkeypatch.setattr(desktop.sys, "argv", ["manifold-backend"])
+    monkeypatch.setattr("app.main.create_default_app", lambda: object())
+    with pytest.raises(SystemExit) as stopped:
+        desktop.main()
+    assert stopped.value.code == 3
 
 
 # -- Phase 106: the bridge stays thin at the ENTRY layer too ------------------
@@ -123,12 +139,12 @@ def test_agent_flag_routes_to_agent_cli_with_forwarded_args(monkeypatch):
 
     seen = []
     monkeypatch.setattr(agent_cli, "main", lambda argv=None: seen.append(argv))
-    monkeypatch.setattr("uvicorn.run", lambda *a, **k: seen.append("uvicorn"))
+    monkeypatch.setattr("uvicorn.Server.run", lambda *a, **k: seen.append("uvicorn"))
     monkeypatch.delenv("MANIFOLD_API_URL", raising=False)
     monkeypatch.setenv("MANIFOLD_API_TOKEN", "test-token-not-real")
     monkeypatch.setenv("MANIFOLD_PARENT_WATCHDOG", "1")
     watchdog = []
-    monkeypatch.setattr(desktop, "_watch_parent", lambda: watchdog.append(True))
+    monkeypatch.setattr(desktop, "_watch_parent", lambda running: watchdog.append(True))
     monkeypatch.setattr(
         desktop.sys,
         "argv",
@@ -154,41 +170,3 @@ def test_bridge_parent_watch_stays_quiet_while_parent_lives():
     )
     time.sleep(0.1)
     assert calls == []
-
-
-def test_the_backend_exits_when_its_shell_dies(tmp_path):
-    """A real process with real pipes. A shell that dies closes both ends at
-    once: our stdin reports it, and our stdout has nobody left to read it.
-    The goodbye line then fails to print, and that failure used to end the
-    watchdog before it reached the exit: the backend kept running and kept
-    port 8000, so the next launch of the app attached to the old version."""
-    import sqlite3
-    import subprocess
-    import sys
-    from pathlib import Path
-
-    with sqlite3.connect(tmp_path / "manifold.db") as conn:
-        conn.execute("CREATE TABLE audit_log (id INTEGER PRIMARY KEY, at TEXT, "
-                     "actor TEXT, action TEXT, detail TEXT)")
-    conn.close()
-    backend = subprocess.Popen(
-        [sys.executable, "-c",
-         "import time, desktop\n"
-         "desktop._watch_parent()\n"
-         "print('ready', flush=True)\n"
-         "time.sleep(60)\n"],
-        cwd=Path(desktop.__file__).parent, stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        env={**os.environ, "MANIFOLD_DATA_DIR": str(tmp_path)})
-    try:
-        assert backend.stdout.readline().strip() == b"ready"
-        backend.stdout.close()
-        backend.stdin.close()
-        assert backend.wait(timeout=30) == 0
-    finally:
-        backend.kill()
-        backend.wait()
-    conn = sqlite3.connect(tmp_path / "manifold.db")
-    rows = conn.execute("SELECT action, detail FROM audit_log").fetchall()
-    conn.close()
-    assert rows == [("backend_stopped", "shell gone (app quit)")]

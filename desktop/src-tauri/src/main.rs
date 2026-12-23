@@ -5,15 +5,16 @@
 //    logic lives there; this window is just chrome around localhost.
 // 2. Show the splash until the backend's port answers, then navigate the
 //    window to it.
-// 3. Kill the backend when the window closes, so nothing keeps running
-//    (and billing awareness stays honest) after the app quits.
+// 3. On quit, ask the backend to stop and wait for it, so nothing it
+//    started on this computer keeps running after the app is gone.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{Manager, RunEvent};
 use tauri_plugin_shell::process::CommandChild;
@@ -21,7 +22,41 @@ use tauri_plugin_shell::ShellExt;
 
 const PORT: u16 = 8000;
 
-struct Backend(Mutex<Option<CommandChild>>);
+// How long a quit waits before it ends the backend by force. The backend
+// gives itself less (STOP_SECONDS in backend/desktop.py), so this is reached
+// only when it cannot act at all.
+const STOP_WAIT: Duration = Duration::from_secs(100);
+
+struct Backend {
+    child: CommandChild,
+    // Nothing is sent on it: it closes when the backend has ended.
+    ended: Receiver<()>,
+}
+
+struct Running(Mutex<Option<Backend>>);
+
+// Cmd-Q leaves the window up until this program ends, and that can take a
+// while. macOS takes a hidden window away at the end of a turn of its event
+// loop, but a quit runs inside the last turn, so this adds some. It keeps
+// going for a moment because AppKit cuts most of them short.
+fn hide_windows(app: &tauri::AppHandle) {
+    for window in app.webview_windows().values() {
+        let _ = window.hide();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::c_void;
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            static kCFRunLoopDefaultMode: *const c_void;
+            fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, one_source: u8) -> i32;
+        }
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(100) {
+            unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0) };
+        }
+    }
+}
 
 fn port_open(port: u16) -> bool {
     TcpStream::connect_timeout(
@@ -91,11 +126,10 @@ fn main() {
             // would fail to bind anyway.
             if !port_open(PORT) {
                 // MANIFOLD_PARENT_WATCHDOG: the backend watches its stdin
-                // pipe and self-terminates on EOF - i.e. whenever this shell
-                // exits, however it exits. Killing the CommandChild alone is
-                // not enough: PyInstaller --onefile is bootloader -> real
-                // process, and only the bootloader dies from kill().
-                let (_rx, child) = app
+                // pipe and stops when a byte arrives (on quit, below) or when
+                // the pipe closes, which is what it sees if this program
+                // crashes or is killed.
+                let (mut events, child) = app
                     .shell()
                     .sidecar("manifold-backend")
                     .expect("sidecar binary missing from bundle")
@@ -103,7 +137,14 @@ fn main() {
                     .env("MANIFOLD_PARENT_WATCHDOG", "1")
                     .spawn()
                     .expect("failed to spawn manifold-backend");
-                app.manage(Backend(Mutex::new(Some(child))));
+                let (alive, ended) = channel::<()>();
+                tauri::async_runtime::spawn(async move {
+                    // Its output arrives here too, and has to be taken: a
+                    // full channel would block the backend.
+                    while events.recv().await.is_some() {}
+                    drop(alive);
+                });
+                app.manage(Running(Mutex::new(Some(Backend { child, ended }))));
             }
 
             let handle = app.handle().clone();
@@ -135,13 +176,20 @@ fn main() {
         .expect("error while building manifold")
         .run(|app, event| {
             if let RunEvent::Exit = event {
-                // Take the child out and kill it; instances on Lambda keep
-                // running (that is backend policy), but the local process
-                // must not outlive its window.
-                if let Some(backend) = app.try_state::<Backend>() {
-                    if let Some(child) = backend.0.lock().unwrap().take() {
-                        let _ = child.kill();
-                    }
+                // Instances in the cloud keep running (that is backend
+                // policy), but nothing on this computer outlives its window.
+                let backend = app
+                    .try_state::<Running>()
+                    .and_then(|running| running.0.lock().unwrap().take());
+                if let Some(mut backend) = backend {
+                    // Ask first. kill() alone ends the backend on the spot,
+                    // and then the model servers and commands it started run
+                    // on, and its log says it died.
+                    let _ = backend.child.write(b"q");
+                    hide_windows(app);
+                    let _ = backend.ended.recv_timeout(STOP_WAIT);
+                    // Does nothing to a process that has already ended.
+                    let _ = backend.child.kill();
                 }
             }
         });
