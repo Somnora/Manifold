@@ -17072,3 +17072,14 @@ that has a model server running. Ten parts of the change were taken out, one at
 a time, and a test failed every time. The Mac app was quit 20 times at random
 moments while it loaded: all clean, 0.4 s at most. The release build now quits
 the app it made and reads the log. Not tried: Windows.
+
+### Rust packages with known issues
+
+**What.** `cookie` 0.18.3, `serde_json` 1.0.157, `tokio` 1.53.3 and `url` 2.5.9
+(with its `form_urlencoded`), only in `Cargo.lock`. Seven of the nine advisories
+that have a fixed version are gone.
+
+**The other two are one bug in `glib` 0.18.** Tauri uses it on Linux only, and
+pins that version. The Mac and Windows apps do not contain it. Seven more
+packages, which come with Tauri, are listed as unmaintained. That is a notice,
+not a bug, and there is no version to update to.
