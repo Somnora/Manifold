@@ -78,8 +78,13 @@ const EXPLAINED = new Set([
   "no_answer",
   "access_revoked",
 ]);
+// A backend older than Phase 134 did not write a sentence for these two, so
+// what is there may be about an older stop. The newer one names the limit.
+const LIMIT_SENTENCE = /^The (token budget|spend limit) of .* is used up /;
 
-export function describeStop(session: HarnessSessionView): SessionStop | null {
+export function describeStop(
+  session: Pick<HarnessSessionView, "status" | "status_reason" | "last_error" | "running">,
+): SessionStop | null {
   if (session.running) return null;
   const reason = session.status_reason ?? "";
   if (session.status === "failed") {
@@ -100,9 +105,10 @@ export function describeStop(session: HarnessSessionView): SessionStop | null {
       next: "Resume continues from here, or send a message.",
     };
   }
-  return {
-    ...known,
-    tone: "amber",
-    detail: EXPLAINED.has(reason) ? (session.last_error ?? null) : null,
-  };
+  const sentence = session.last_error ?? null;
+  const isAboutThis =
+    EXPLAINED.has(reason) ||
+    ((reason === "token_budget_reached" || reason === "spend_limit_reached") &&
+      LIMIT_SENTENCE.test(sentence ?? ""));
+  return { ...known, tone: "amber", detail: isAboutThis ? sentence : null };
 }

@@ -2019,27 +2019,27 @@ export const api = {
       { method: "POST", body: JSON.stringify(body) },
     ),
 
-  integrateSubagentDiff: (
-    subagentId: string,
-    strategy = "apply_check",
-    cleanupAfter = false,
-  ) =>
-    request<{
-      applied: boolean;
-      files_changed?: { status: string; path: string }[];
-      checkpoint_id?: string | null;
-      conflicts?: string[];
-      detail?: string;
-    }>(`/harness/subagents/${subagentId}/integrate`, {
+  // A conflict arrives as an ApiError (409) whose body is a SubagentMerge.
+  // Both calls copy files, on a GPU instance over SSH: they may take longer
+  // than other requests, and the backend finishes them either way.
+  integrateSubagentDiff: (subagentId: string) =>
+    request<SubagentMerge>(`/harness/subagents/${subagentId}/integrate`, {
       method: "POST",
-      body: JSON.stringify({ strategy, cleanup_after: cleanupAfter }),
+      body: "{}",
+      timeoutMs: 180_000,
     }),
 
   cancelHarnessSubagent: (subagentId: string, cleanupWorktree = true) =>
-    request<Record<string, unknown>>(
-      `/harness/subagents/${subagentId}/cancel`,
-      { method: "POST", body: JSON.stringify({ cleanup_worktree: cleanupWorktree }) },
-    ),
+    request<{
+      subagent_id: string;
+      status: string;
+      cancelled_sessions: string[];
+      copies: SubagentCopy[];
+    }>(`/harness/subagents/${subagentId}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ cleanup_worktree: cleanupWorktree }),
+      timeoutMs: 180_000,
+    }),
 
   getTierPolicy: (sessionId: string) =>
     request<{
@@ -2123,7 +2123,13 @@ export const api = {
     workspace_root: string;
     source_capsule_ids?: string[];
     tasks?: { task_id?: string; goal: string; verification_command?: string; base_commit?: string }[];
-    candidates: { label: string; model_ref: string; lora_name?: string; system_prompt_override?: string }[];
+    candidates: {
+      label: string;
+      model_ref: string;
+      lora_name?: string;
+      lora_path?: string;
+      system_prompt_override?: string;
+    }[];
     max_steps_per_task?: number;
     budget_usd_cap?: number;
   }) =>
@@ -2558,6 +2564,9 @@ export type HarnessSessionView = HarnessSessionSummary & {
   tokens_used?: number | null;
   // Truthy once any call's count was estimated (the server reported no usage).
   tokens_estimated?: boolean | number | null;
+  // tokens_used plus those of every helper below this session: what its
+  // token_budget covers. Absent from a backend older than Phase 134.
+  tokens_used_with_helpers?: number | null;
   context?: {
     tokens: number | null;
     exact: boolean;
@@ -2614,23 +2623,59 @@ export type SwarmNode = {
   model_ref: string;
   lora_name?: string | null;
   status: string;
+  status_reason?: string | null;
+  last_error?: string | null;
   workspace_mode?: string;
+  // none | active | integrated | conflict | cleaned: what became of the
+  // helper's private copy at the last merge.
   worktree_state?: string;
-  worktree_path?: string | null;
   diff_stat?: string | null;
-  files_changed_count?: number | null;
-  turns?: number | null;
+  // How many files a merge would bring over now. Null: the helper has no
+  // copy, or it could not be read, and then diff_error says why.
+  unmerged_files?: number | null;
+  diff_error?: string | null;
+  // The commit that keeps work which was never merged, once the copy is gone.
+  saved_commit?: string | null;
   tokens_used?: number | null;
   observed_tok_per_sec?: number | null;
-  spend_usd?: number | null;
+  // What the helper's own launches cost. Null: it launched nothing, or the
+  // price is not known.
   estimated_cost_usd?: number | null;
   children?: SwarmNode[];
 };
 
 export type SwarmTreeResponse = {
   root_session_id: string;
+  queried_session_id?: string;
   active_subagents?: number;
+  total_subagents?: number;
+  max_concurrent_subagents?: number;
+  // The coordinator and every helper together, which its budget covers.
+  tokens_used_total?: number | null;
+  tokens_estimated?: boolean;
+  token_budget?: number | null;
   tree: SwarmNode;
+};
+
+export type SubagentMerge = {
+  subagent_id: string;
+  applied: boolean;
+  // done | nothing | conflict | unchanged | partial | unknown
+  outcome: string;
+  files_changed_count: number;
+  checkpoint_id: string | null;
+  conflicts: string[];
+  conflict_diff: string | null;
+  // What happened, in sentences, one per line.
+  detail: string;
+};
+
+export type SubagentCopy = {
+  subagent_id: string;
+  copy: "deleted" | "kept";
+  saved_commit: string | null;
+  // Why it was kept.
+  reason: string | null;
 };
 
 export type AgentCapsule = {
@@ -2666,6 +2711,10 @@ export type AgentCapsule = {
     tool_call_error_rate?: number | null;
     wall_seconds?: number | null;
     estimated_cost_usd?: number | null;
+    // Why a check that ran gives no verdict (files changed after it, ...).
+    verification_note?: string | null;
+    // True: the check already passed before the model did anything.
+    baseline_passed?: boolean | null;
   };
   capsule_sha256: string;
   integrity_ok: boolean;
@@ -2681,6 +2730,9 @@ export type EvalScorecardRow = {
   verified_count: number;
   failed_count: number;
   unverified_count: number;
+  // Runs whose check passed, but had passed before any work too. They are
+  // in neither verified_count nor pass_rate.
+  already_passing_count?: number;
   pass_rate: number | null;
   tool_validity_rate: number | null;
   median_turns: number | null;
@@ -2707,6 +2759,10 @@ export type EvalRunRow = {
   wall_seconds: number | null;
   estimated_cost_usd: number | null;
   error: string | null;
+  // The check's own output, its end when it was long.
+  check_output?: string | null;
+  // Whether the task's check passed before any model worked on it.
+  baseline_passed?: boolean | null;
 };
 
 export type HarnessEval = {
@@ -2723,6 +2779,14 @@ export type HarnessEval = {
   candidates: { label: string; model_ref: string; lora_name?: string | null }[];
   runs: EvalRunRow[];
   scorecard: EvalScorecardRow[];
+  // The commit every run started from: the folder as it was at the start,
+  // unsaved work included.
+  base_commit?: string | null;
+  // Files that start does not hold, each with the reason.
+  not_copied?: { path: string; reason: string }[];
+  // Each task's check, run once before any model worked. passed is null when
+  // it gave no verdict.
+  baselines?: { task_index: number; passed: boolean | null; output: string | null }[];
   error?: string | null;
   finished_at?: string | null;
 };

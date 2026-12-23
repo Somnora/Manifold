@@ -6,6 +6,7 @@ import {
   ApiError,
   type AgentCapsule,
   type DatasetExportResponse,
+  type EvalRunRow,
   type HarnessEval,
   type Instance,
 } from "@/lib/api";
@@ -22,6 +23,68 @@ function fmtPct(v: number | null | undefined): string {
 function fmtNum(v: number | null | undefined, suffix = "", digits = 1): string {
   if (v == null || !Number.isFinite(v)) return "—";
   return `${v.toFixed(digits)}${suffix}`;
+}
+
+// A model's whole share of a shootout is often less than a cent, and two
+// candidates at "$0.00" could not be told apart.
+function fmtCost(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return "—";
+  return v > 0 && v < 1 ? `$${v.toFixed(4)}` : formatMoney(v);
+}
+
+function CheckVerdict({ run, checked }: { run: EvalRunRow; checked: boolean }) {
+  if (run.verification_passed === false) {
+    return <span className="text-red-700">failed</span>;
+  }
+  if (run.verification_passed === true) {
+    return run.baseline_passed === true ? (
+      <span className="text-amber-700">passed, as it did before any work</span>
+    ) : (
+      <span className="text-emerald-700">passed</span>
+    );
+  }
+  return <span className="text-zinc-500">{checked ? "no verdict" : "no check"}</span>;
+}
+
+// What happened in each run: the scorecard's figures say who won, not why a
+// candidate has no figure at all.
+function ShootoutRuns({ ev }: { ev: HarnessEval }) {
+  const broken = ev.runs.filter((r) => r.error).length;
+  return (
+    <details className="mt-3 text-xs" data-testid="shootout-runs">
+      <summary className="cursor-pointer font-medium text-zinc-700">
+        Every run ({ev.runs.length}
+        {broken > 0 ? `, ${broken} with an error` : ""})
+      </summary>
+      <div className="mt-2 space-y-2">
+        {ev.runs.map((run) => (
+          <div key={run.id} className="rounded border border-zinc-200 bg-zinc-50 p-2.5">
+            <p className="text-zinc-800">
+              <span className="font-medium">{run.candidate_label}</span>
+              {" · "}
+              <span className="font-mono text-[11px]">{run.task_id}</span>
+              {" · "}
+              {run.status}
+              {" · check: "}
+              <CheckVerdict
+                run={run}
+                checked={Boolean(ev.tasks[run.task_index]?.verification_command)}
+              />
+              {run.estimated_cost_usd != null && ` · ${fmtCost(run.estimated_cost_usd)}`}
+            </p>
+            {run.error && (
+              <p className="mt-1 break-words text-red-700">{run.error}</p>
+            )}
+            {run.check_output && (
+              <pre className="mt-1.5 max-h-40 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-2 font-mono text-[11px] text-zinc-800">
+                {run.check_output}
+              </pre>
+            )}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
 }
 
 export function ShootoutCapsulesPanel() {
@@ -136,8 +199,9 @@ export function ShootoutCapsulesPanel() {
                 No model shootouts yet
               </p>
               <p className="mt-1 text-xs text-zinc-500">
-                Pit any 2+ local or cloud models head-to-head in isolated git
-                worktrees and compare pass@1, tok/s, cache hit %, and $/solved.
+                Give two or more local or cloud models the same tasks, each on
+                its own copy of a folder, and compare how many they solve, how
+                fast, and at what cost.
               </p>
             </div>
           )}
@@ -174,7 +238,17 @@ export function ShootoutCapsulesPanel() {
                     {ev.budget_usd_cap != null
                       ? ` · cap ${formatMoney(ev.budget_usd_cap)}`
                       : ""}
+                    {ev.base_commit ? ` · start ${ev.base_commit.slice(0, 12)}` : ""}
                   </p>
+                  {ev.error && (
+                    <p className="mt-1 break-words text-xs text-red-700">{ev.error}</p>
+                  )}
+                  {(ev.not_copied?.length ?? 0) > 0 && (
+                    <p className="mt-1 break-words text-xs text-amber-700">
+                      Missing from every copy:{" "}
+                      {ev.not_copied!.map((f) => `${f.path} (${f.reason})`).join("; ")}
+                    </p>
+                  )}
                 </div>
                 {ev.running && (
                   <button
@@ -212,6 +286,9 @@ export function ShootoutCapsulesPanel() {
                         Cache Hit
                       </th>
                       <th className="px-3 py-2 text-right font-medium">
+                        Cost
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">
                         $/Solved
                       </th>
                     </tr>
@@ -245,15 +322,23 @@ export function ShootoutCapsulesPanel() {
                           {fmtPct(row.cache_hit_ratio)}
                         </td>
                         <td className="px-3 py-2 text-right">
-                          {row.cost_per_solved_task != null
-                            ? formatMoney(row.cost_per_solved_task)
-                            : "—"}
+                          {fmtCost(row.total_cost_usd)}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          {fmtCost(row.cost_per_solved_task)}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+              {ev.scorecard.some((row) => (row.already_passing_count ?? 0) > 0) && (
+                <p className="mt-2 text-xs text-amber-700">
+                  Not counted as solved: runs whose check had passed before any
+                  model worked. Use a check that fails until the task is done.
+                </p>
+              )}
+              <ShootoutRuns ev={ev} />
             </section>
           ))}
         </div>
@@ -318,16 +403,26 @@ export function ShootoutCapsulesPanel() {
                       </td>
                       <td className="px-3 py-2">
                         {c.verification_passed === true ? (
-                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800">
-                            PASSED
+                          <span
+                            className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800"
+                            title={
+                              c.metrics?.baseline_passed
+                                ? "It had passed before the model did anything."
+                                : undefined
+                            }
+                          >
+                            {c.metrics?.baseline_passed ? "PASSED BEFORE TOO" : "PASSED"}
                           </span>
                         ) : c.verification_passed === false ? (
                           <span className="rounded bg-red-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-red-800">
                             FAILED
                           </span>
                         ) : (
-                          <span className="font-mono text-[10px] text-zinc-400">
-                            not run
+                          <span
+                            className="font-mono text-[10px] text-zinc-400"
+                            title={c.metrics?.verification_note ?? undefined}
+                          >
+                            {c.verification_command ? "no verdict" : "not run"}
                           </span>
                         )}
                       </td>
@@ -466,8 +561,8 @@ function NewShootoutModal({
   const [workspaceRoot, setWorkspaceRoot] = useState("");
   const [goal, setGoal] = useState("");
   const [verifyCmd, setVerifyCmd] = useState("pytest -q");
-  const [candA, setCandA] = useState({ label: "candidate-a", model_ref: "" });
-  const [candB, setCandB] = useState({ label: "candidate-b", model_ref: "" });
+  const [candA, setCandA] = useState({ label: "candidate-a", model_ref: "", lora_name: "" });
+  const [candB, setCandB] = useState({ label: "candidate-b", model_ref: "", lora_name: "" });
   const [budgetCap, setBudgetCap] = useState("2.0");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -489,10 +584,11 @@ function NewShootoutModal({
               },
             ]
           : [],
-        candidates: [
-          { label: candA.label.trim(), model_ref: candA.model_ref.trim() },
-          { label: candB.label.trim(), model_ref: candB.model_ref.trim() },
-        ],
+        candidates: [candA, candB].map((c) => ({
+          label: c.label.trim(),
+          model_ref: c.model_ref.trim(),
+          lora_name: c.lora_name.trim() || undefined,
+        })),
         budget_usd_cap: budgetCap ? Number(budgetCap) : undefined,
       });
       onCreated();
@@ -540,7 +636,9 @@ function NewShootoutModal({
             />
           </label>
           <label className="space-y-1">
-            <span className="font-medium text-zinc-700">Budget cap (USD)</span>
+            <span className="font-medium text-zinc-700">
+              Stop at this cost (USD, empty: no limit)
+            </span>
             <input
               type="number"
               step="0.1"
@@ -563,6 +661,10 @@ function NewShootoutModal({
             onChange={(e) => setWorkspaceRoot(e.target.value)}
             className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
           />
+          <span className="block text-zinc-500">
+            Every run starts from the folder as it is now, unsaved work
+            included, and changes only its own copy.
+          </span>
         </label>
 
         {selectedCaps.length > 0 && (
@@ -588,7 +690,8 @@ function NewShootoutModal({
 
         <label className="block space-y-1 text-xs">
           <span className="font-medium text-zinc-700">
-            Verification Command (runs inside each isolated worktree)
+            Check Command (run in each copy: once before the model works, once
+            after)
           </span>
           <input
             value={verifyCmd}
@@ -616,6 +719,12 @@ function NewShootoutModal({
               }
               className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
             />
+            <input
+              placeholder="LoRA adapter (optional)"
+              value={candA.lora_name}
+              onChange={(e) => setCandA({ ...candA, lora_name: e.target.value })}
+              className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
+            />
           </div>
           <div className="space-y-1.5 rounded border border-zinc-200 bg-zinc-50 p-2.5">
             <p className="font-semibold text-zinc-700">Candidate B</p>
@@ -633,6 +742,12 @@ function NewShootoutModal({
               onChange={(e) =>
                 setCandB({ ...candB, model_ref: e.target.value })
               }
+              className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
+            />
+            <input
+              placeholder="LoRA adapter (optional)"
+              value={candB.lora_name}
+              onChange={(e) => setCandB({ ...candB, lora_name: e.target.value })}
               className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
             />
           </div>

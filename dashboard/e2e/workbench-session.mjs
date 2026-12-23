@@ -10,59 +10,20 @@
 //   cd dashboard && npm run build    # the backend serves out/
 //   npm i --no-save playwright && node e2e/workbench-session.mjs
 //
-// Nothing outside a temporary folder is read or written, and nothing can be
-// spent: the backend gets a home folder of its own and an environment
-// holding only what is listed in startBackend(), so it sees no cloud keys.
-// The model is a scripted server on a free loopback port. Docker is a script
-// that only says whether it is running, so the run is the same with or
-// without a real one (tests/test_harness_docker_real.py runs that).
+// What it starts, and why nothing can be spent or touched outside a temporary
+// folder, is in support/live-session.mjs. The model is a scripted server on a
+// free loopback port. Docker is a script that only says whether it is
+// running, so the run is the same with or without a real one
+// (tests/test_harness_docker_real.py runs that).
 //
 // Set SHOTS=<folder> to keep screenshots, CHROME_BIN to choose the browser.
-import { chromium } from "playwright";
-import { execFileSync, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
-import net from "node:net";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { check, ok, squash, until } from "./support/live-session.mjs";
 
-const BACKEND = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../backend",
-);
-const TOKEN = randomBytes(24).toString("hex");
 const MODEL = "scripted-coder";
 const BUG = "return a - b";
 const CHECK = "sh check.sh";
-
-const failed = [];
-const ok = (cond, msg, extra = "") => {
-  console.log(`${cond ? "PASS" : "FAIL"}  ${msg}${cond || !extra ? "" : `\n      got: ${extra}`}`);
-  if (!cond) failed.push(msg);
-};
-const squash = (text) => text.replace(/\s+/g, " ").trim();
-
-async function until(what, probe, ms = 20000) {
-  const end = Date.now() + ms;
-  for (;;) {
-    const value = await probe();
-    if (value) return value;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
-
-const freePort = () =>
-  new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
 
 // -- the scripted model ------------------------------------------------------------
 
@@ -84,9 +45,8 @@ const SCRIPTS = {
   // request, so the model sends the same text again.
   "Look again": ['read_file {"path": "calc.py"}', "calc.py holds one function, add()."],
 };
-const requests = [];
 
-function nextStep(messages) {
+function answer({ messages }) {
   const said = (m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content));
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role !== "user") continue;
@@ -98,150 +58,20 @@ function nextStep(messages) {
   return "Hello.";
 }
 
-function startModel(port) {
-  const server = http.createServer((req, res) => {
-    if (req.method === "GET") {
-      res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ object: "list", data: [{ id: MODEL, object: "model" }] }));
-      return;
-    }
-    let raw = "";
-    req.on("data", (part) => (raw += part));
-    req.on("end", () => {
-      const body = JSON.parse(raw);
-      requests.push(body);
-      const step = nextStep(body.messages);
-      const isText = typeof step === "string";
-      const delta = isText
-        ? { role: "assistant", content: step }
-        : {
-            role: "assistant",
-            tool_calls: [{
-              index: 0,
-              id: `call_${requests.length}`,
-              type: "function",
-              function: { name: step[0], arguments: JSON.stringify(step[1]) },
-            }],
-          };
-      // A believable count: the harness compares it with its own estimate.
-      const prompt = Math.ceil(raw.length / 4);
-      const chunk = (choice, usage) =>
-        `data: ${JSON.stringify({
-          id: "x", object: "chat.completion.chunk", model: MODEL,
-          choices: [{ index: 0, ...choice }], ...(usage ? { usage } : {}),
-        })}\n\n`;
-      res.setHeader("content-type", "text/event-stream");
-      res.write(chunk({ delta, finish_reason: null }));
-      res.write(chunk(
-        { delta: {}, finish_reason: isText ? "stop" : "tool_calls" },
-        { prompt_tokens: prompt, completion_tokens: 20, total_tokens: prompt + 20 },
-      ));
-      res.end("data: [DONE]\n\n");
-    });
-  });
-  return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));
-}
-
-// -- the backend --------------------------------------------------------------------
-
-// A `docker` whose daemon runs once the file `running` exists beside it.
-function fakeDocker(home) {
-  const bin = path.join(home, "bin");
-  fs.mkdirSync(bin);
-  fs.writeFileSync(
-    path.join(bin, "docker"),
-    '#!/bin/sh\n[ "$1" = info ] && [ -e "${0%/*}/running" ]\n',
-    { mode: 0o755 },
-  );
-  return bin;
-}
-
-function startBackend(port, modelPort, home) {
-  const data = path.join(home, "manifold-data");
-  fs.mkdirSync(data);
-  fs.writeFileSync(path.join(data, "config.yaml"), [
-    "hub:",
-    "  local_endpoints:",
-    `    - { name: e2e, base_url: "http://127.0.0.1:${modelPort}/v1" }`,
-    "",
-  ].join("\n"));
-  const log = fs.openSync(path.join(home, "backend.log"), "w");
-  return spawn(
-    path.join(BACKEND, ".venv/bin/python"),
-    ["-m", "uvicorn", "app.main:create_default_app", "--factory",
-     "--host", "127.0.0.1", "--port", String(port), "--log-level", "warning"],
-    {
-      cwd: BACKEND,
-      stdio: ["ignore", log, log],
-      env: {
-        PATH: `${path.join(home, "bin")}:${process.env.PATH}`,
-        TMPDIR: process.env.TMPDIR ?? "/tmp",
-        LANG: process.env.LANG ?? "C.UTF-8",
-        HOME: home,
-        MANIFOLD_DATA_DIR: data,
-        MANIFOLD_API_TOKEN: TOKEN,
-        MANIFOLD_NO_BREADCRUMB: "1",
-        MANIFOLD_PORT: String(port),
-      },
-    },
-  );
-}
-
-function makeRepo(home) {
-  const repo = path.join(home, "code", "calc");
-  fs.mkdirSync(repo, { recursive: true });
-  fs.writeFileSync(path.join(repo, "calc.py"), `def add(a, b):\n    ${BUG}\n`);
-  fs.writeFileSync(path.join(repo, "check.sh"), 'grep "a + b" calc.py && echo "check passed"\n');
-  const git = (...args) => execFileSync("git", ["-C", repo, ...args], { stdio: "ignore" });
-  git("init", "-q");
-  git("add", ".");
-  git("-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid",
-      "-c", "commit.gpgsign=false", "commit", "-qm", "start");
-  return repo;
-}
-
 // -- the run ----------------------------------------------------------------------------
 
-const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "manifold-e2e-")));
-const repo = makeRepo(home);
-const dockerBin = fakeDocker(home);
-const [port, modelPort] = [await freePort(), await freePort()];
-const BASE = `http://127.0.0.1:${port}`;
-const model = await startModel(modelPort);
-const backend = startBackend(port, modelPort, home);
-let browser = null;
-let page = null;
-const pageErrors = [];
-
-const call = async (method, url, body) => {
-  const res = await fetch(BASE + url, {
-    method,
-    headers: { Authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  return { status: res.status, body: await res.json() };
-};
-const shot = async (name) => {
-  if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`) });
+// A `docker` whose daemon runs once the file `running` exists beside it.
+const docker = '#!/bin/sh\n[ "$1" = info ] && [ -e "${0%/*}/running" ]\n';
+const files = {
+  "calc.py": `def add(a, b):\n    ${BUG}\n`,
+  "check.sh": 'grep "a + b" calc.py && echo "check passed"\n',
 };
 
-async function run() {
-  await until("the backend", async () => {
-    if (backend.exitCode !== null) throw new Error("the backend exited before it was up");
-    return fetch(`${BASE}/health`).then((r) => r.ok, () => false);
-  }, 60000);
-  try {
-    browser = await chromium.launch(
-      process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {});
-  } catch {
-    browser = await chromium.launch({ channel: "chrome" });
-  }
-  page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
-  page.setDefaultTimeout(15000);
-  page.on("pageerror", (e) => pageErrors.push(e.message));
+await check({ files, models: [MODEL], answer, docker }, async (place) => {
+  const { home, repo, bin, base, token, page, requests, call, shot } = place;
 
   // 1. A folder nobody allowed: refused, and the form says how to allow it.
-  await page.goto(`${BASE}/workbench/?token=${TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/workbench/?token=${token}`, { waitUntil: "domcontentloaded" });
   await page.getByTestId("new-workbench-session-btn").click();
   const form = page.getByRole("dialog");
   await form.getByLabel("Model Ref / Alias").fill(`local:e2e/${MODEL}`);
@@ -257,7 +87,7 @@ async function run() {
   ok(await inDocker.isDisabled() && await onThisComputer.isChecked(),
      "without Docker, commands run on this computer");
   await shot("0-no-docker");
-  fs.writeFileSync(path.join(dockerBin, "running"), "");
+  fs.writeFileSync(path.join(bin, "running"), "");
   await form.getByRole("button", { name: "Check again" }).click();
   const image = form.getByLabel(/^Docker image/);
   await image.waitFor();
@@ -354,7 +184,7 @@ async function run() {
   await shot("6-call-as-text");
 
   // 7. Settings lists the folder; removing it closes the session's folder.
-  await page.goto(`${BASE}/settings/`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/settings/`, { waitUntil: "domcontentloaded" });
   const card = page.locator("#local-folders");
   await card.getByText(repo, { exact: true }).waitFor();
   await card.scrollIntoViewIfNeeded();
@@ -362,7 +192,7 @@ async function run() {
   await card.getByRole("button", { name: `Stop allowing ${repo}` }).click();
   await card.getByText("No folder is allowed yet").waitFor();
   ok(true, "Settings lists the folder and removes it");
-  await page.goto(`${BASE}/workbench/`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/workbench/`, { waitUntil: "domcontentloaded" });
   await page.getByText(session.title).first().click();
   await composer.fill("Fix the bug again");
   await composer.press("Enter");
@@ -371,7 +201,7 @@ async function run() {
   await shot("7-removed-folder");
 
   // 8. And back, typed in Settings this time.
-  await page.goto(`${BASE}/settings/`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/settings/`, { waitUntil: "domcontentloaded" });
   await card.getByLabel("Folder to allow").fill(home);
   await card.getByRole("button", { name: "Allow folder" }).click();
   await card.getByText("can never be a workspace").waitFor();
@@ -382,7 +212,7 @@ async function run() {
   ok(true, "a folder typed in Settings is allowed");
 
   // 9. A session in Docker with an image of its own, remembered for the next.
-  await page.goto(`${BASE}/workbench/`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/workbench/`, { waitUntil: "domcontentloaded" });
   const newSession = page.getByTestId("new-workbench-session-btn");
   await newSession.click();
   ok(await until("the last choice", () => onThisComputer.isChecked()),
@@ -414,27 +244,4 @@ async function run() {
   await image.waitFor();
   ok(await inDocker.isChecked() && (await image.inputValue()) === "node:22",
      "the form remembers the image");
-}
-
-try {
-  await run();
-} catch (err) {
-  ok(false, `the script ran to the end: ${err.message.split("\n")[0]}`);
-  if (page) await shot("error");
-  const log = fs.readFileSync(path.join(home, "backend.log"), "utf8").trim();
-  if (log) console.log(`--- the backend's log, last lines ---\n${log.split("\n").slice(-30).join("\n")}`);
-} finally {
-  await browser?.close();
-  if (backend.exitCode === null) {
-    const gone = new Promise((resolve) => backend.once("exit", resolve));
-    backend.kill("SIGTERM");
-    await Promise.race([gone, new Promise((r) => setTimeout(r, 10000))]);
-    if (backend.exitCode === null) backend.kill("SIGKILL");
-  }
-  model.close();
-  model.closeAllConnections();
-  fs.rmSync(home, { recursive: true, force: true });
-}
-ok(pageErrors.length === 0, "no page errors", pageErrors.join(" | "));
-console.log(failed.length ? `\n${failed.length} check(s) failed` : "\nall checks passed");
-process.exit(failed.length ? 1 : 0);
+});

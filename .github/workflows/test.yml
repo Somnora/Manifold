@@ -205,6 +205,12 @@ jobs:
         working-directory: dashboard
         run: node e2e/workbench-session.mjs
 
+      # The same setup with a coordinator and two helpers: merge, conflict,
+      # undo, deleting a copy, and a comparison of two models.
+      - name: Run a real swarm and a model comparison
+        working-directory: dashboard
+        run: node e2e/swarm-session.mjs
+
       # The job pipeline needs a backend with tasks in it, so it runs
       # against mock mode on the port the export expects (3000). Seeded
       # demo history gives the graph something to lay out.

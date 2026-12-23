@@ -11,7 +11,6 @@ import {
   type HarnessSessionView,
   type HarnessTurn,
   type Instance,
-  type SwarmNode,
 } from "@/lib/api";
 import { authHeaders } from "@/lib/token";
 import { usePolling } from "@/lib/usePolling";
@@ -24,6 +23,7 @@ import {
   type SandboxId,
 } from "@/components/SandboxField";
 import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
+import { SwarmTree } from "@/components/SwarmTree";
 import {
   ApprovalCountdown,
   ApprovalDetails,
@@ -57,6 +57,13 @@ function renderDiffLines(diff: string) {
       </div>
     );
   });
+}
+
+// The end of a long path is the part that tells two folders apart, and the
+// part a narrow column cut off.
+function pathEnd(folder: string): string {
+  const parts = folder.split("/");
+  return parts.length > 4 ? `.../${parts.slice(-2).join("/")}` : folder;
 }
 
 function FencedCodeBlock({ lang, code }: { lang: string; code: string }) {
@@ -205,8 +212,14 @@ export default function WorkbenchPage() {
   const { data: brains } = usePolling(() => api.brains(), 8000);
   const { data: instances } = usePolling(() => api.instances(), 8000);
 
-  // Derive active session id without a cascading effect.
-  const activeId = selectedId ?? sessions?.[0]?.id ?? null;
+  // Derive active session id without a cascading effect: the newest session
+  // that is not some coordinator's helper (a fork has a parent too).
+  const isHelper = (s: HarnessSessionSummary) =>
+    s.parent_session_id != null && s.forked_from_step == null;
+  const activeId =
+    selectedId ??
+    (sessions?.find((s) => !isHelper(s)) ?? sessions?.[0])?.id ??
+    null;
 
   const loadSelected = useCallback(async () => {
     if (!activeId) return null;
@@ -223,14 +236,14 @@ export default function WorkbenchPage() {
 
   const loadSwarm = useCallback(async () => {
     if (!activeId) return null;
-    try {
-      return await api.harnessSwarm(activeId);
-    } catch {
-      return null;
-    }
+    return api.harnessSwarm(activeId);
   }, [activeId]);
 
-  const { data: swarmTree, refresh: refreshSwarm } = usePolling(loadSwarm, 4000);
+  const {
+    data: swarmTree,
+    error: swarmErr,
+    refresh: refreshSwarm,
+  } = usePolling(loadSwarm, 4000);
 
   // Live SSE reader with strict AbortController cleanup (zero raw setInterval).
   useEffect(() => {
@@ -284,7 +297,10 @@ export default function WorkbenchPage() {
                 kind === "tool_result" ||
                 kind === "session_status" ||
                 kind === "checkpoint_created" ||
-                kind === "tier_escalated"
+                kind === "tier_escalated" ||
+                kind === "subagent_spawned" ||
+                kind === "subagent_integrated" ||
+                kind === "subagent_cancelled"
               ) {
                 setLiveToolOutput("");
                 refreshSession();
@@ -468,15 +484,27 @@ export default function WorkbenchPage() {
     }
   }
 
-  // Group sessions by workspace for the left rail.
+  // Group sessions by workspace for the left rail. A helper works in a
+  // private copy with a path of its own, which says nothing to a person: it
+  // is listed after its coordinator, under the coordinator's folder. Forks
+  // follow the session they came from the same way.
   const grouped: Record<string, HarnessSessionSummary[]> = {};
-  for (const s of sessions ?? []) {
-    const key =
-      s.workspace_root ||
-      (s.workspace_kind === "remote_gpu"
-        ? `remote:${s.instance_id || "?"}`
-        : "No workspace");
+  const listed = new Set((sessions ?? []).map((s) => s.id));
+  const below = (id: string) =>
+    (sessions ?? []).filter((s) => s.parent_session_id === id);
+  const place = (s: HarnessSessionSummary, key: string) => {
     (grouped[key] ??= []).push(s);
+    below(s.id).forEach((child) => place(child, key));
+  };
+  for (const s of sessions ?? []) {
+    if (s.parent_session_id && listed.has(s.parent_session_id)) continue;
+    place(
+      s,
+      s.workspace_root ||
+        (s.workspace_kind === "remote_gpu"
+          ? `remote:${s.instance_id || "?"}`
+          : "No workspace"),
+    );
   }
 
   const cacheHitPct =
@@ -600,12 +628,12 @@ export default function WorkbenchPage() {
                 )}
 
                 {Object.entries(grouped).map(([ws, list]) => (
-                  <div key={ws} className="space-y-1">
+                  <div key={ws} className="space-y-1" data-testid="session-group">
                     <p
                       title={ws}
-                      className="truncate font-mono text-[10px] font-semibold uppercase tracking-wide text-zinc-400"
+                      className="truncate font-mono text-[10px] font-semibold text-zinc-400"
                     >
-                      {ws}
+                      {pathEnd(ws)}
                     </p>
                     {list.map((s) => {
                       const active = s.id === activeId;
@@ -1207,6 +1235,23 @@ export default function WorkbenchPage() {
                             : "—"}
                         </dd>
                       </div>
+                      {session.tokens_used_with_helpers != null &&
+                        session.tokens_used_with_helpers !== session.tokens_used && (
+                          <div className="flex justify-between">
+                            <dt className="text-zinc-500">With Its Helpers</dt>
+                            <dd data-testid="workbench-tokens-with-helpers">
+                              {session.tokens_used_with_helpers.toLocaleString()}
+                            </dd>
+                          </div>
+                        )}
+                      {session.token_budget != null && (
+                        <div className="flex justify-between">
+                          <dt className="text-zinc-500">Token Budget</dt>
+                          <dd title="Covers this session and every helper it starts.">
+                            {session.token_budget.toLocaleString()}
+                          </dd>
+                        </div>
+                      )}
                     </dl>
                   )}
                 </div>
@@ -1247,45 +1292,31 @@ export default function WorkbenchPage() {
                     Swarm Topology
                   </h2>
                   {!swarmTree?.tree ? (
-                    <p className="mt-1 text-zinc-400">No subagents spawned.</p>
+                    <p
+                      className={`mt-1 ${swarmErr ? "text-red-700" : "text-zinc-400"}`}
+                    >
+                      {swarmErr
+                        ? `The helpers could not be loaded: ${swarmErr}`
+                        : "Loading..."}
+                    </p>
                   ) : (
-                    <div className="mt-2 space-y-2">
-                      <SwarmNodeCard
-                        node={swarmTree.tree}
+                    <>
+                      {swarmErr && (
+                        <p className="mt-1 text-red-700">
+                          Not live: the helpers could not be reloaded ({swarmErr}).
+                        </p>
+                      )}
+                      <SwarmTree
+                        key={activeId}
+                        swarm={swarmTree}
                         onSelect={setSelectedId}
-                        onIntegrate={(id) =>
-                          api
-                            .integrateSubagentDiff(id)
-                            .then((res) => {
-                              setActionMsg(
-                                res.applied
-                                  ? `Integrated diff from ${id}`
-                                  : `Conflict: ${res.detail || "refused"}`,
-                              );
-                              refreshSwarm();
-                              refreshSession();
-                            })
-                            .catch((e) =>
-                              setActionErr(
-                                e instanceof ApiError ? e.message : String(e),
-                              ),
-                            )
-                        }
-                        onCancel={(id) =>
-                          api
-                            .cancelHarnessSubagent(id)
-                            .then(() => {
-                              refreshSwarm();
-                              refreshSessions();
-                            })
-                            .catch((e) =>
-                              setActionErr(
-                                e instanceof ApiError ? e.message : String(e),
-                              ),
-                            )
-                        }
+                        onChanged={() => {
+                          refreshSwarm();
+                          refreshSession();
+                          refreshSessions();
+                        }}
                       />
-                    </div>
+                    </>
                   )}
                 </div>
 
@@ -1341,6 +1372,7 @@ export default function WorkbenchPage() {
                     {(session?.checkpoints ?? []).map((cp) => (
                       <div
                         key={cp.id}
+                        data-testid="checkpoint"
                         className="flex items-center justify-between gap-2 rounded border border-zinc-200 bg-zinc-50 px-2 py-1.5 font-mono text-[10px]"
                       >
                         <div className="min-w-0">
@@ -1382,82 +1414,6 @@ export default function WorkbenchPage() {
           }}
         />
       )}
-    </div>
-  );
-}
-
-function SwarmNodeCard({
-  node,
-  onSelect,
-  onIntegrate,
-  onCancel,
-  depth = 0,
-}: {
-  node: SwarmNode;
-  onSelect: (id: string) => void;
-  onIntegrate: (id: string) => void;
-  onCancel: (id: string) => void;
-  depth?: number;
-}) {
-  return (
-    <div style={{ marginLeft: depth * 8 }} className="space-y-1.5">
-      <div className="rounded border border-zinc-200 bg-zinc-50 p-2">
-        <div className="flex items-center justify-between gap-1">
-          <button
-            type="button"
-            onClick={() => onSelect(node.session_id)}
-            className="truncate text-left font-mono text-[11px] font-semibold text-zinc-900 hover:underline"
-          >
-            [{node.role}] {node.session_id}
-          </button>
-          <span className="rounded bg-zinc-200 px-1 py-0.5 font-mono text-[9px]">
-            {node.status}
-          </span>
-        </div>
-        <p className="mt-0.5 truncate font-mono text-[10px] text-zinc-500">
-          {node.model_ref}
-          {node.lora_name ? ` +${node.lora_name}` : ""}
-          {node.observed_tok_per_sec != null
-            ? ` · ${node.observed_tok_per_sec} tok/s`
-            : ""}
-          {node.tokens_used != null ? ` · ${node.tokens_used} tok` : ""}
-          {(node.estimated_cost_usd ?? node.spend_usd) != null
-            ? ` · ${formatMoney((node.estimated_cost_usd ?? node.spend_usd)!)}`
-            : ""}
-        </p>
-        {depth > 0 && (
-          <div className="mt-1.5 flex gap-1.5">
-            {node.worktree_state === "active" && node.status === "completed" && (
-              <button
-                type="button"
-                onClick={() => onIntegrate(node.session_id)}
-                className="rounded bg-teal-600 px-1.5 py-0.5 text-[10px] text-white"
-              >
-                Integrate Diff
-              </button>
-            )}
-            {(node.status === "running" || node.status === "waiting_approval") && (
-              <button
-                type="button"
-                onClick={() => onCancel(node.session_id)}
-                className="rounded border border-red-300 bg-white px-1.5 py-0.5 text-[10px] text-red-700"
-              >
-                Cancel
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-      {(node.children ?? []).map((ch) => (
-        <SwarmNodeCard
-          key={ch.session_id}
-          node={ch}
-          depth={depth + 1}
-          onSelect={onSelect}
-          onIntegrate={onIntegrate}
-          onCancel={onCancel}
-        />
-      ))}
     </div>
   );
 }
@@ -1760,7 +1716,10 @@ function NewSessionModal({
             checked={swarm}
             onChange={(e) => setSwarm(e.target.checked)}
           />
-          <span>Enable Coordinator Swarm tools (parallel git-worktree subagents)</span>
+          <span>
+            Let it start helpers: more agents that work at the same time, each on
+            its own copy of the folder
+          </span>
         </label>
 
         <div className="flex justify-end gap-2 pt-2">
