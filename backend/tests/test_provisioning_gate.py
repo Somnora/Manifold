@@ -24,10 +24,12 @@ we were asking.
 """
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from app import bootstrap as boot
+from app.cloud_init import BOOT_TIMES_PROBE, describe_boot
 from app.config import LaunchPolicy
 from app.connections import ConnectionState, MockSSHConnection
 from app.db import utcnow
@@ -55,7 +57,8 @@ class Box:
     box finishes provisioning while we are watching."""
 
     def __init__(self, *, init_done=False, cloud_init_done=False,
-                 docker_ok=True):
+                 docker_ok=True, boot_times=""):
+        self.boot_times = boot_times            # the answer to BOOT_TIMES_PROBE
         self.init_done = init_done              # /var/lib/manifold/init-done
         self.cloud_init_done = cloud_init_done  # cloud-init's own marker
         self.docker_ok = docker_ok              # this session can use docker
@@ -82,13 +85,18 @@ class ScriptedSSH(MockSSHConnection):
 
     async def run(self, command: str):
         code = self._probe_code(command)
+        said = ""
+        if command == BOOT_TIMES_PROBE:
+            if self.box.boot_times is None:
+                raise ConnectionError("the link broke")
+            code, said = 0, self.box.boot_times
         if code is None:
             return await super().run(command)
         self.commands.append(command)
 
         class _Result:
             exit_status = code
-            stdout = ""
+            stdout = said
             stderr = ""
 
         return _Result()
@@ -660,3 +668,42 @@ async def test_two_sweeps_at_once_redial_only_once(tmp_path, db):
 
     assert len(gate.audits("connection_redialled")) == 1
     assert gate.launch()["status"] == "active"
+
+
+# -- where the boot time went (Phase 147) -------------------------------------
+
+BOOTED = ("1000 driver\n1002 docker\n1062 docker test\n1182 sidecar\n1212 claude\n"
+          "1236 end\n1536 now 660\n")
+
+
+async def test_the_audit_log_says_where_the_boot_time_went(tmp_path, db):
+    gate = await Gate(tmp_path, db, Box(init_done=True, boot_times=BOOTED)).connect()
+    db.update_launch(gate.launch_id, launched_at=(
+        datetime.now(timezone.utc) - timedelta(minutes=12)).isoformat())
+    await gate.sweep()
+    await gate.sweep()
+    [row] = [r for r in db.list_audit(limit=50) if r["action"] == "boot_times"]
+    assert row["detail"] == (
+        "i-gce: first connection 12.0 min after the launch. The machine started "
+        "after 1.0 min; Manifold's setup ran from 3.1 to 7.0 min (driver 2 s, "
+        "docker 60 s, docker test 120 s, sidecar 30 s, claude 24 s)")
+
+
+@pytest.mark.parametrize("said", [None, "", "1000 now 5\n", "what\n"])
+async def test_a_launch_does_not_need_to_know_its_boot_times(tmp_path, db, said):
+    gate = await Gate(tmp_path, db, Box(init_done=True, boot_times=said)).connect()
+    await gate.sweep()
+    assert gate.launch()["status"] == "active"
+    assert "boot_times" not in [r["action"] for r in db.list_audit(limit=50)]
+
+
+def test_boot_times_that_make_no_sense_are_not_told():
+    def told(answer):
+        return describe_boot(answer, until_answer=720, until_connected=720)
+    assert told(BOOTED).startswith("first connection 12.0 min")
+    assert told(BOOTED.replace("1062 docker test", "9000 docker test")) is None
+    assert told(BOOTED.replace("1536 now 660", "1100 now 660")) is None
+    assert told(BOOTED.replace("now 660", "now")) is None
+    stopped = told(BOOTED.replace("1212 claude\n1236 end\n", ""))
+    assert stopped.endswith(
+        "Manifold's setup began after 3.1 min and did not get past: sidecar")

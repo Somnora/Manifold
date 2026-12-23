@@ -51,7 +51,8 @@ from . import cluster_mesh
 from .cloud_listing import ANSWER_SECONDS, CloudListing
 from . import mesh_stage
 from . import templates as templates_mod
-from .cloud_init import DEFAULT_LOGIN_USER, build_user_data
+from .cloud_init import (BOOT_TIMES_PROBE, DEFAULT_LOGIN_USER, build_user_data,
+                         describe_boot)
 from .config import CLUSTER_MESH_MODES, Settings
 from .data_safety import (
     GIB,
@@ -5595,6 +5596,25 @@ class Orchestrator:
                 f"active with cloud-init finished and Manifold's init marker "
                 f"absent - the box is up, its setup is not proven")
         self.db.update_launch(launch_id, **fields)
+        await self._record_boot_times(launch, instance_id, connected_at, conn)
+
+    async def _record_boot_times(self, launch: dict, instance_id: str,
+                                 connected_at: str, conn) -> None:
+        """Say in the audit log where the boot time went. The launch is active
+        already: whatever goes wrong here, it only means no such line."""
+        try:
+            _code, out, _err = await conn.run(BOOT_TIMES_PROBE, timeout=10.0)
+        except (ConnectionError, OSError):
+            return
+        since = launch.get("launched_at") or ""
+        until_answer = _interval_seconds(since, utcnow())
+        until_connected = _interval_seconds(since, connected_at)
+        if until_answer is None or until_connected is None:
+            return
+        text = describe_boot(out, until_answer=until_answer,
+                             until_connected=until_connected)
+        if text is not None:
+            self.db.record_audit("backend", "boot_times", f"{instance_id}: {text}")
 
     def _fail_provisioning(self, launch_id: str, detail: str, *,
                            ssh_never_answered: bool = False) -> None:

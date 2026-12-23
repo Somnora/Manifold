@@ -38,6 +38,10 @@ exec > /var/log/manifold-init.log 2>&1
 
 export DEBIAN_FRONTEND=noninteractive
 {cluster_block}
+# When each part below began, by this machine's clock. Manifold reads it once
+# the machine is ready and says where the boot time went (Phase 147).
+began() {{ {{ install -d /var/lib/manifold && echo "$(date +%s) $1" >> /var/lib/manifold/init-times; }} || true; }}
+began driver
 # --- NVIDIA driver (Phase 87) ---------------------------------------------
 # Lambda images ship the driver, so this whole block no-ops there - the
 # `command -v` guard is the provider switch, not a template flag. Stock GCE
@@ -71,6 +75,7 @@ if ! command -v nvidia-smi >/dev/null; then
 fi
 
 # --- Docker + NVIDIA Container Toolkit (Lambda images ship the driver) ----
+began docker
 if ! command -v docker >/dev/null; then
   curl -fsSL https://get.docker.com | sh
 fi
@@ -111,6 +116,7 @@ setfacl -m u:{login_user}:rw /var/run/docker.sock || echo "manifold: WARNING set
 # Boot-time proof that GPU containers work, recorded in this init log (view
 # it from the in-app Terminal: cat /var/log/manifold-init.log). Also warms
 # the base image gpu-smoke uses.
+began "docker test"
 if docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi -L; then
   echo "manifold: docker --gpus all OK"
 else
@@ -118,6 +124,7 @@ else
 fi
 
 # --- Workspace layout ------------------------------------------------------
+began sidecar
 mkdir -p /workspace/ephemeral
 chown {login_user}:{login_user} /workspace/ephemeral
 
@@ -156,6 +163,7 @@ systemctl daemon-reload
 systemctl enable --now manifold-sidecar
 
 # --- Claude Code CLI (auth is manual/interactive on first use) -------------
+began claude
 curl -fsSL https://claude.ai/install.sh | HOME=/home/{login_user} bash || true
 chown -R {login_user}:{login_user} /home/{login_user}/.local || true
 # The installer drops the binary in ~/.local/bin but does not put it on PATH,
@@ -179,11 +187,13 @@ chown {login_user}:{login_user} /home/{login_user}/.bashrc || true
 # mid-setup would erase the marker while cloud-init's per-instance stage
 # never runs again - and the backend would wait for a file that can no
 # longer appear.
+began end
 install -d /var/lib/manifold
 touch /var/lib/manifold/init-done
 """
 
 _TAILSCALE_BLOCK = """
+began tailscale
 # --- Tailscale (this launch requested tailscale mode) -----------------------
 # Joins the tailnet so the orchestrator AND other machines on the tailnet
 # can SSH in. Not outbound-only: tailscaled binds UDP 41641 on every
@@ -204,6 +214,48 @@ _LISTENERS_TAILSCALE = ("Public listeners: sshd, and tailscaled's UDP "
                         "port.")
 _LISTENERS_CLUSTER = ("Cluster node: public network gets sshd and mesh "
                       "UDP {port} only.")
+
+
+# What the script wrote down with `began`, then this machine's clock and for
+# how long it has been running.
+BOOT_TIMES_PROBE = ("cat /var/lib/manifold/init-times 2>/dev/null; "
+                    'echo "$(date +%s) now $(cut -d. -f1 /proc/uptime)"')
+
+
+def describe_boot(answer: str, *, until_answer: float,
+                  until_connected: float) -> str | None:
+    """Where the time from the launch to a ready machine went, from the answer
+    to BOOT_TIMES_PROBE. None when it does not say, or makes no sense.
+
+    Both arguments are seconds since the launch: when the answer came, and
+    when the first SSH connection was there. The machine's clock is only
+    compared with itself."""
+    steps: list[tuple[int, str]] = []
+    try:
+        for line in answer.strip().splitlines():
+            at, name = line.split(maxsplit=1)
+            steps.append((int(at), name))
+        now, last = steps.pop()
+        uptime = int(last.removeprefix("now "))
+    except (ValueError, IndexError):
+        return None
+    if not steps or [*steps, (now, "")] != sorted([*steps, (now, "")],
+                                                  key=lambda step: step[0]):
+        return None                 # the clock was set while the script ran
+
+    def after(at: int) -> str:
+        return f"{(until_answer - (now - at)) / 60:.1f}"
+
+    parts = ", ".join(
+        f"{name} {end - at} s"
+        for (at, name), (end, _) in zip(steps, steps[1:]))
+    started, (ended, last_step) = steps[0][0], steps[-1]
+    setup = (f"Manifold's setup ran from {after(started)} to {after(ended)} min "
+             f"({parts})" if last_step == "end" else
+             f"Manifold's setup began after {after(started)} min and did not get "
+             f"past: {last_step}")
+    return (f"first connection {until_connected / 60:.1f} min after the launch. "
+            f"The machine started after {after(now - uptime)} min; {setup}")
 
 
 # The account the script sets up when the caller names none: the user

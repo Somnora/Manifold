@@ -17890,3 +17890,30 @@ list of errors. The dashboard made a sentence of it. The MCP bridge and
 in the dashboard's form. The function is in each of the two files, because
 both may only speak HTTP and import nothing of the app. The backend's answer
 is unchanged.
+
+## 2026-12-23 - Phase 147: a machine says where its boot time went
+
+**Found:** in the records of December a machine on Lambda took 3 to 23 minutes
+from the launch to the first connection, 13 in the middle, often a third to
+half of the whole rental. Manifold connects when Lambda calls the machine
+active. The first try worked each time, and in all 23 launches our own setup
+was finished by then. So Lambda may wait for cloud-init, and with it for our
+boot script, before it says active. Then each minute of that script is a
+minute of waiting. Nobody had measured it, and nothing on the machine or in
+the records said how long the script takes.
+
+**Decided:** measure first. The boot script writes down when each of its parts
+began. Once the launch is active, Manifold reads that one time and writes one
+line in the audit log (`boot_times`): when the machine started, from when to
+when our setup ran, and the seconds of each part. The times are compared by
+the machine's own clock only. If they cannot be read or make no sense, there
+is no line.
+
+**Not done, until there are numbers from real launches:**
+
+- Moving the parts that nothing waits for (the Docker test image, the Claude
+  CLI) behind the init signal. If Lambda does not wait for the script, that
+  gains nothing and only makes a machine "ready" before it is complete.
+- Connecting before Lambda says active. Whether its API gives the address of a
+  machine that is still booting is not documented, and a host key that
+  cloud-init replaces after our first connection would lock Manifold out.

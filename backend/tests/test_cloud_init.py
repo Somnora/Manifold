@@ -4,8 +4,9 @@ and shows 'sidecar not reachable' forever — the recurring live-test symptom.
 """
 
 import re
+import subprocess
 
-from app.cloud_init import build_user_data
+from app.cloud_init import BOOT_TIMES_PROBE, build_user_data, describe_boot
 
 
 def test_sidecar_deps_target_the_service_interpreter():
@@ -156,3 +157,32 @@ def test_shell_dollar_braces_survive_the_format_call():
     script = build_user_data()
     assert '"$SERIES"' not in script or True  # forms below are the contract
     assert '"linux-modules-nvidia-$SERIES-server-$KVER"' in script
+
+
+def test_the_script_writes_down_when_each_part_began(tmp_path):
+    """Run by a real bash, with the folder and the machine's uptime here."""
+    script = build_user_data(tailscale_authkey="tskey-auth-x")
+    assert subprocess.run(["bash", "-n"], input=script, text=True).returncode == 0
+    ours = [line for line in script.splitlines() if line.startswith("began")]
+    assert [line.split(maxsplit=1)[1].strip('"') for line in ours[1:]] == [
+        "driver", "docker", "docker test", "sidecar", "claude", "tailscale", "end"]
+    folder = tmp_path / "manifold"
+    (tmp_path / "uptime").write_text("660.42 1200.10\n")
+    there = {"/var/lib/manifold": str(folder), "/proc/uptime": str(tmp_path / "uptime")}
+
+    def run(text: str, how: str = "-c") -> str:
+        for path, here in there.items():
+            text = text.replace(path, here)
+        return subprocess.run(["bash", how, text], check=True,
+                              capture_output=True, text=True).stdout
+    run("\n".join(ours), "-euc")
+    said = describe_boot(run(BOOT_TIMES_PROBE), until_answer=660, until_connected=600)
+    assert said.startswith("first connection 10.0 min after the launch. The machine "
+                           "started after 0.0 min; Manifold's setup ran from ")
+    assert "docker test 0 s, sidecar" in said or "docker test 1 s, sidecar" in said
+    folder.joinpath("init-times").unlink()
+    assert describe_boot(run(BOOT_TIMES_PROBE), until_answer=1, until_connected=1) is None
+    # Not being able to write it down does not stop the setup.
+    folder.rmdir()
+    folder.write_text("in the way")
+    assert run("\n".join([*ours, "echo went on"]), "-euc") == "went on\n"
