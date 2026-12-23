@@ -12,6 +12,7 @@ from app.connections import MockSSHConnection
 from app.db import Database
 from app.lambda_api import MockLambdaClient
 from app.main import create_app
+from app.notifications import NotificationCenter
 from app.orchestrator import Orchestrator
 from app.storage import MockStorage
 
@@ -93,8 +94,12 @@ def os_pings() -> list[tuple[str, str]]:
 
 @pytest.fixture
 def client(settings, mock_client, mock_storage, mock_sidecar, mock_model,
-           os_pings):
+           os_pings, monkeypatch):
     """TestClient over the real app wiring, with mocks injected."""
+    # The app sends from a thread. Here a ping is there when the call that
+    # caused it has returned, so a test can count them.
+    monkeypatch.setattr(NotificationCenter, "_ping",
+                        lambda self, title, body: self._sender(title, body))
     from app.image_checker import MockImageChecker
     app = create_app(
         settings,
