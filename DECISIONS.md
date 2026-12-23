@@ -17625,3 +17625,66 @@ connection the app uses.
 **Checked in** Chromium (`e2e/upload.mjs`, in CI too), and once by hand in macOS's own
 WebKit view, which the desktop app uses, with a file from disk. **Not tried:** a real
 GPU instance.
+
+## 2026-12-23 - Phase 139: one odd byte does not cut a connection
+
+**Found:** asyncssh decodes what a command prints as strict UTF-8. One byte
+that is not UTF-8 is a protocol error to it, and it closes the whole SSH
+connection: every running command, job log, terminal and upload on that
+instance breaks off. It does not take a binary file. `tail -c 2000` on the log
+of a progress bar is enough when it cuts a bar character in half.
+
+Against a real OpenSSH server, the command that printed the byte came back
+with the exit code None and no output, another command on the same connection
+the same way, and the next one was refused. Against asyncssh's own server it
+even came back as "exit 0, no output". In one Mac's records 5 of 826 commands
+ended with no exit code; two of the five used `tail -c`.
+
+**Decided:** `errors="replace"` where the app opens its connection
+(`ManagedConnection._default_connect`), so that it holds for everything that
+is started over it. An odd byte is shown as the replacement character.
+
+**Decided:** a command that has no exit status has no result.
+`ManagedConnection.run` raises a ConnectionError that says so ("its result is
+unknown. It may still be running there"). It used to return None as the exit
+code beside an empty output. A command that a signal ended is not this case:
+asyncssh reports -1 for it. A job whose log stream ends without a status is
+picked up again by the exit file poller, as after any other lost connection.
+It used to be recorded as failed while its container was running.
+
+**The stand-in connection was kinder than the real one:** when it closed, a
+process that was still running got the exit code 0, so a job on a terminated
+mock instance "succeeded". It has no status now, as in reality.
+
+**Alternatives:** reading every command as bytes and decoding here: the same
+result, with a change in every place that starts a command.
+
+**Not changed:** half a character at the very end of an output is left out
+without a sign; asyncssh drops it. When the connection is lost for another
+reason, a job's live log still ends there; the whole log is on the instance.
+
+### A notification that never ends
+
+**Found** by the test suite, which stood still after this Mac was restarted:
+macOS did not let `osascript` finish. It had done its work, and then stayed in
+the state "exiting" for minutes, killed or not. `os_notify` gives it 5
+seconds, but `subprocess.run` waits without a limit after it has killed a
+process that took too long. Every notification kept a thread for good, and
+quitting the app waits for those threads.
+
+**Decided:** `Popen`, 5 seconds, a kill, and no waiting after that.
+
+**Tests sent real notifications.** 45 test files build the app without naming a
+sender, and so got the real one, on the developer's screen. `conftest.py` takes
+it away for all of them. The `client` fixture also sends in the calling thread:
+a test that counted notifications right after the call failed on GitHub
+because the sending thread had not come to it yet.
+
+### A test that could go round for good
+
+**Found** in the same run: one test process was busy for ten minutes in
+`test_refused_calls_retry_through_a_restart`. The test replaces
+`asyncio.sleep`, for the whole process, with one that returns at once and
+never lets anybody else run. If one of the app's own loops wakes up in those
+milliseconds, it goes round for good. With a loop that is always about to wake
+up it hangs every time. The replacement gives the others their turn now.

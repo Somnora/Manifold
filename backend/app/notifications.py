@@ -59,10 +59,16 @@ def os_notify(title: str, body: str) -> None:
             argv = ["notify-send", f"Manifold: {title}", body]
         else:
             return   # Windows/unsupported: the in-app toast still fires
-        subprocess.run(
-            argv, timeout=OS_NOTIFY_TIMEOUT_SECONDS,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
-        )
+        helper = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            helper.wait(OS_NOTIFY_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            # Not subprocess.run: after the kill it waits without a limit.
+            # macOS can hold a process that is ending for many minutes, and
+            # with it this thread and everything that quits after it.
+            helper.kill()
     except Exception:   # noqa: BLE001 - a ping must never break the work
         logger.debug("OS notification failed", exc_info=True)
 

@@ -7,6 +7,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from app import main
 from app.config import Guardrails, LaunchPolicy, Settings, SSHSettings
 from app.connections import MockSSHConnection
 from app.db import Database
@@ -85,10 +86,15 @@ def mock_model():
     return MockModelClient()
 
 
+# A test suite must never spray the developer's Notification Center. Most
+# tests that build the app themselves name no sender, so the app's own is
+# taken away here for all of them.
+main.os_notify = lambda title, body: None
+
+
 @pytest.fixture
 def os_pings() -> list[tuple[str, str]]:
-    """Records OS-level notifications instead of raising them. A test suite
-    must never spray the developer's Notification Center."""
+    """Records OS-level notifications instead of raising them."""
     return []
 
 

@@ -460,6 +460,11 @@ class ManagedConnection:
                 # supervisor reconnects, instead of the OS taking ~15 min.
                 keepalive_interval=self._ssh.keepalive_interval_seconds,
                 keepalive_count_max=self._ssh.keepalive_count_max,
+                # For everything a command, a job or a terminal prints. With
+                # asyncssh's default, one byte that is not UTF-8 (a binary
+                # file, a character cut in half by `tail -c`) ends the whole
+                # connection and everything else that runs over it.
+                errors="replace",
             )
         except asyncssh.HostKeyNotVerifiable as exc:
             raise ConnectionError(
@@ -533,7 +538,7 @@ class ManagedConnection:
         """Run a command over the managed connection.
 
         Returns (exit_status, stdout, stderr). Raises ConnectionError when
-        the connection is not up, and CommandTimeout (one kind of it) when
+        the connection is not up or goes down meanwhile, and CommandTimeout (one kind of it) when
         the command exceeds `timeout` seconds (default:
         ssh.command_timeout_seconds; pass None to wait indefinitely — job
         dispatch streams for hours and does so). A timeout fails only THIS
@@ -569,6 +574,13 @@ class ManagedConnection:
             # opened either way.
             raise ConnectionError(
                 f"{self.host} did not take the command, so nothing ran: {exc}")
+        if result.exit_status is None:
+            # A command that ended has a status, or -1 for a signal. asyncssh
+            # does not raise when the link goes down in the middle of one.
+            raise ConnectionError(
+                f"the connection to {self.host} was lost before the command "
+                f"ended, so its result is unknown. It may still be running "
+                f"there.")
         return result.exit_status, result.stdout or "", result.stderr or ""
 
     @contextlib.asynccontextmanager
@@ -834,6 +846,7 @@ class MockSSHProcess:
         self.stdout = _MockStream()
         self.stderr = _MockStream()
         self.exit_status: int | None = None
+        self.cut_off = False        # its connection closed before it ended
         self._line = ""
         if command is not None:
             self.stdout._feed(f"mock output of: {command}\n")
@@ -896,7 +909,7 @@ class MockSSHProcess:
 
     async def wait(self):
         # Command mode finishes instantly; shell mode waits for exit.
-        while self.exit_status is None:
+        while self.exit_status is None and not self.cut_off:
             await asyncio.sleep(0.01)
         return self
 
@@ -1104,12 +1117,13 @@ class MockSSHConnection:
 
     def _finish_open_processes(self) -> None:
         """End any still-streaming processes (mock servers): a real SSH
-        connection closing ends its channels, so readers must not hang."""
+        connection closing ends its channels, so readers must not hang. As
+        there, a process that had not ended has no exit status."""
         for process in self.processes:
             if process.exit_status is None:
                 process.stdout._feed_eof()
                 process.stderr._feed_eof()
-                process.exit_status = 0
+                process.cut_off = True
 
     def close(self) -> None:
         self._finish_open_processes()

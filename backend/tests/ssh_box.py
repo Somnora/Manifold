@@ -23,6 +23,7 @@ class Box:
         self.written = 0                       # bytes that came in over SFTP
         self.may_write = asyncio.Event()
         self.may_write.set()
+        self.says: dict[str, bytes] = {}       # what a command prints
         self.fail_at = None                    # the write of this byte fails, once
         self.rate = 0                          # bytes a second, 0: no limit
         self._free_at = 0.0
@@ -57,7 +58,7 @@ class Box:
 
         self.server = await asyncssh.listen(
             "127.0.0.1", 0, server_factory=Login, server_host_keys=[self.key],
-            process_factory=self._run, sftp_factory=Files)
+            process_factory=self._run, sftp_factory=Files, encoding=None)
         self.port = self.server.sockets[0].getsockname()[1]
         return self
 
@@ -68,6 +69,12 @@ class Box:
     async def _run(self, process):
         """Only checksums are worked out. The app also sends lines that are
         for a GPU box and must not run on this machine."""
+        if process.command in (None, "sleep forever"):    # None: a terminal
+            await asyncio.Event().wait()
+        if process.command in self.says:
+            process.stdout.write(self.says[process.command])
+            process.exit(0)
+            return
         if not process.command.startswith("head -c "):
             unmounted = (process.command.startswith("mountpoint -q")
                          and not self.mounted)
@@ -77,8 +84,8 @@ class Box:
             process.command.replace("/lambda/nfs", f"{self.root}/lambda/nfs"),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         out, err = await done.communicate()
-        process.stdout.write(out.decode())
-        process.stderr.write(err.decode())
+        process.stdout.write(out)
+        process.stderr.write(err)
         process.exit(done.returncode)
 
     async def connect(self, *_args, **_kwargs):

@@ -17,6 +17,7 @@ config.yaml, in its own block, never folded into the launch totals - and
 None, not $0, when switched off or unreadable.
 """
 
+import asyncio
 import httpx
 import pytest
 
@@ -74,8 +75,14 @@ class _RefusingClient:
         return await self._inner.post(*a, **k)
 
 
+_real_sleep = asyncio.sleep
+
+
 async def _instant(_s):
-    return None
+    # No time passes, but the others get their turn. This replaces the sleep
+    # of the app's own loops too, and one of those, waking up meanwhile, would
+    # otherwise go round for good.
+    await _real_sleep(0)
 
 
 async def test_refused_calls_retry_through_a_restart(mcp_wired, monkeypatch):

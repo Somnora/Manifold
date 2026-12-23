@@ -2879,8 +2879,8 @@ class Dispatcher:
                         "status") == "terminated":
                     self._finish_task(
                         task_id, exit_code=-1, output_paths=[],
-                        error="instance terminated while the task was "
-                              "detached from a backend restart")
+                        error=f"{reason}, and the instance was terminated "
+                              f"before the task ended")
                     return
                 # An adopted box has no row to flip. The cloud sweep is the
                 # only witness that it is gone, and only a sweep that was
@@ -3464,8 +3464,11 @@ class Dispatcher:
             self.queue.append_log(task_id, line)
         stderr = await process.stderr.read()
         await process.wait()
-        exit_code = process.exit_status if process.exit_status is not None else -1
-        return exit_code, "\n".join(stdout_lines), stderr or ""
+        if process.exit_status is None:
+            # The stream ended and nobody said how the job did: the link is
+            # gone and the container runs on. See ManagedConnection.run.
+            raise ConnectionError("the log stream ended without an exit code")
+        return process.exit_status, "\n".join(stdout_lines), stderr or ""
 
     # -- idle loop -----------------------------------------------------------------
 
