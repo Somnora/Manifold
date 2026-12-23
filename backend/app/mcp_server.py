@@ -507,7 +507,7 @@ async def _call(
         return result
     drift = await _version_drift()
     if resp.status_code >= 400:
-        result = {"error": payload.get("detail", f"HTTP {resp.status_code}")}
+        result = {"error": _refusal(payload.get("detail", f"HTTP {resp.status_code}"))}
         # Termination safety hook: return the evidence, not just the error.
         if payload.get("blocked"):
             files = payload.get("unpersisted_files", [])
@@ -524,6 +524,20 @@ async def _call(
     if drift and isinstance(payload, dict):
         payload["bridge_version_note"] = drift
     return payload
+
+
+def _refusal(detail: Any) -> Any:
+    """A refusal as a sentence. For arguments that a route does not take,
+    FastAPI's `detail` is a list of {loc, msg, ...}."""
+    if not (isinstance(detail, list) and detail
+            and all(isinstance(e, dict) and "msg" in e for e in detail)):
+        return detail
+    return "; ".join(
+        ": ".join(filter(None, (
+            ".".join(str(part) for part in e.get("loc", ())
+                     if part not in ("body", "query", "path")),
+            str(e["msg"]))))
+        for e in detail)
 
 
 # A text that is not what was asked for itself (a log line, a model's

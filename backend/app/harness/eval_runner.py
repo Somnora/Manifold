@@ -38,7 +38,6 @@ from pathlib import Path
 from typing import Any, Awaitable
 
 from app.agent_capsules import (
-    attach_integrity,
     seal_session_capsule,
     verify_agent_capsule_integrity,
 )
@@ -139,7 +138,7 @@ def _how_it_ended(session: dict[str, Any]) -> tuple[str, str | None, bool]:
 def compute_scorecard(
     candidates: list[dict[str, Any]],
     runs: list[dict[str, Any]],
-    capsules_by_id: dict[str, dict[str, Any]],
+    metrics_by_capsule: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Pure, 100% truthful comparative scorecard per candidate.
 
@@ -185,9 +184,7 @@ def compute_scorecard(
             elif r.get("session_id"):
                 cost_unknown = True         # the model worked, at a price nobody knows
 
-            cid = r.get("capsule_id")
-            cap = capsules_by_id.get(cid) if cid else None
-            metrics = (cap or {}).get("metrics") or {}
+            metrics = metrics_by_capsule.get(r.get("capsule_id")) or {}
             if isinstance(metrics.get("avg_ttft_ms"), (int, float)):
                 ttft_samples.append(float(metrics["avg_ttft_ms"]))
             if isinstance(metrics.get("avg_tok_per_sec"), (int, float)):
@@ -776,9 +773,8 @@ class EvalRunner:
             runs = [{**run, "estimated_cost_usd": None,
                      "verification_passed": run["verification_passed"] if run["turns"] else None}
                     for run in runs]
-        capsules = self.db.list_agent_capsules(eval_id=eval_id, include_local=True, limit=500)
-        by_id = {c["id"]: attach_integrity(c) for c in capsules}
-        scorecard = compute_scorecard(ev["candidates"], runs, by_id)
+        scorecard = compute_scorecard(ev["candidates"], runs,
+                                      self.db.agent_capsule_metrics(eval_id))
         return {
             **ev,
             "running": eval_id in self._tasks and not self._tasks[eval_id].done(),

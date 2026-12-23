@@ -17865,3 +17865,28 @@ in both directions.
 
 `tests/test_job_log_after_break.py` runs the real command of a job on a
 stand-in for a box, over real SSH connections that it breaks.
+
+## 2026-12-23 - Phase 145: the capsules page does not stop the app, and a refused argument is a sentence
+
+**Found:** the page with the comparisons and capsules asks for both lists every
+few seconds. Each time, every capsule was read, parsed and hashed whole,
+between two requests. With 100 capsules of 300,000 characters everything else
+in the app stood still for about half a second, live answers included.
+
+**Decided:** the list still checks every capsule each time it is asked for,
+because that check is what a capsule is for. It reads them one after the other
+in a thread: the longest standstill went from about 450 ms to 4 ms. A scorecard
+needs three figures of a capsule and never looked at the result of the check,
+so it reads only those.
+
+**Alternatives:** remembering that a capsule was checked: a change to the file
+of the database after that would not be noticed until the next start.
+
+**Found:** arguments that a route does not take are answered with FastAPI's
+list of errors. The dashboard made a sentence of it. The MCP bridge and
+`manifold-agent` handed on the list, with the input repeated in it.
+
+**Decided:** both say `max_lifetime_seconds: Input should be a valid number`,
+in the dashboard's form. The function is in each of the two files, because
+both may only speak HTTP and import nothing of the app. The backend's answer
+is unchanged.

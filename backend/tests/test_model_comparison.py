@@ -315,6 +315,31 @@ def test_figures_an_older_version_made_up_are_not_shown(tmp_path):
         (1.0, None), (None, None)]
 
 
+def test_the_scorecard_has_the_speeds_without_reading_the_work(tmp_path, monkeypatch):
+    """The page asks for every comparison every few seconds, and each capsule
+    of each one was read and hashed for these three figures."""
+    evals = build_harness_app(tmp_path).state.eval_runner
+    db = evals.db
+    db.create_harness_eval({"id": "ev_1", "name": "n", "status": "completed",
+                            "workspace_root": str(tmp_path), "tasks": [{"goal": "g"}],
+                            "candidates": [{"label": "a", "model_ref": "a"}]})
+    for n, ttft in enumerate((100.0, 300.0, None)):
+        db.insert_agent_capsule({
+            "id": f"ac_{n}", "created_at": "2026-12-23T00:00:00+00:00", "eval_id": "ev_1",
+            "session_id": f"hs_{n}", "goal_prompt": "g", "model_ref": "a",
+            "metrics": {"avg_ttft_ms": ttft, "avg_tok_per_sec": 20.0},
+            "capsule_sha256": "x"})
+        db.create_harness_eval_run({
+            "id": f"er_{n}", "eval_id": "ev_1", "task_index": n, "task_id": "t",
+            "candidate_label": "a", "model_ref": "a", "status": "completed",
+            "session_id": f"hs_{n}", "capsule_id": f"ac_{n}"})
+    monkeypatch.setattr(db, "_agent_capsule_row", None)     # reads a whole one
+    [listed] = evals.list_evals(role="admin")
+    [row] = listed["scorecard"]
+    assert (row["avg_ttft_ms"], row["avg_tok_per_sec"], row["cache_hit_ratio"]) == (
+        200.0, 20.0, None)
+
+
 def test_one_unknown_cost_makes_the_total_unknown():
     cand = [{"label": "a", "model_ref": "m"}]
     run = {"candidate_label": "a", "session_id": "hs_1", "status": "completed"}

@@ -4786,14 +4786,24 @@ class Database:
         ).fetchone()
         return self._agent_capsule_row(row)
 
-    def list_agent_capsules(
+    def agent_capsule_metrics(self, eval_id: str) -> dict[str, dict]:
+        """What was measured in each run of a comparison, by capsule id.
+        Without the trajectories, which are nearly all of a capsule."""
+        rows = self._execute(
+            "SELECT id, metrics_json FROM agent_capsules WHERE eval_id = ?",
+            (eval_id,)).fetchall()
+        return {r["id"]: json.loads(r["metrics_json"] or "{}") for r in rows}
+
+    def list_agent_capsule_ids(
         self,
         *,
         session_id: str | None = None,
         eval_id: str | None = None,
         include_local: bool = True,
         limit: int = 100,
-    ) -> list[dict]:
+    ) -> list[str]:
+        """Newest first. Only the ids: a capsule can be megabytes, so whoever
+        needs many of them reads one after the other."""
         clauses: list[str] = []
         params: list = []
         if session_id is not None:
@@ -4804,13 +4814,12 @@ class Database:
             params.append(eval_id)
         if not include_local:
             clauses.append("workspace_kind != 'local'")
-        sql = "SELECT * FROM agent_capsules"
+        sql = "SELECT id FROM agent_capsules"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
         params.append(max(1, min(int(limit), 500)))
-        rows = self._execute(sql, tuple(params)).fetchall()
-        return [self._agent_capsule_row(r) for r in rows]
+        return [r["id"] for r in self._execute(sql, tuple(params)).fetchall()]
 
     @staticmethod
     def _eval_row(row: sqlite3.Row | None) -> dict | None:

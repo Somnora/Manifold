@@ -14,12 +14,13 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 from pathlib import Path
 
 import httpx
 import pytest
 
-from app import mcp_server
+from app import agent_cli, mcp_server
 from tests.harness_support import Reply, call
 from tests.test_harness_routes import bridge  # noqa: F401 - a fixture
 from tests.test_mcp import mcp_wired, wired_app  # noqa: F401 - fixtures
@@ -471,6 +472,54 @@ async def test_a_sealed_session_can_be_read_over_the_bridge(bridge):  # noqa: F8
     assert capsule["trajectory"][-1]["content"] == "All done."
     exported = await mcp_server.export_run_capsule(sealed["id"])
     assert len(json.loads(exported["content"])["trajectory"]) == 10
+
+
+async def test_reading_the_capsules_does_not_stop_the_app(bridge, monkeypatch):  # noqa: F811
+    """Each is read and hashed whole. That was done between two requests, so
+    with a hundred of them everything else stood still for half a second."""
+    from app import agent_capsules
+    bridge.push(Reply(content="Done."))
+    started = await mcp_server.harness_start_session(model="m", message="go")
+    await follow(started["id"])
+    checking, app_is_alive, checked = threading.Event(), threading.Event(), []
+    real = agent_capsules.attach_integrity
+
+    def slow(capsule):
+        checking.set()
+        checked.append(app_is_alive.wait(10))
+        return real(capsule)
+    monkeypatch.setattr(agent_capsules, "attach_integrity", slow)
+    listing = asyncio.create_task(mcp_server.list_agent_capsules())
+    while not checking.is_set():
+        await asyncio.sleep(0.01)
+    app_is_alive.set()
+    [capsule] = (await listing)["capsules"]
+    assert checked == [True] and capsule["integrity_ok"] is True
+
+
+async def test_a_refused_argument_is_a_sentence(mcp_wired):  # noqa: F811
+    """It was FastAPI's list, with braces, types and the input repeated."""
+    refused = await mcp_server.launch_gpu(
+        instance_type="gpu_1x_a10", region="us-east-1", filesystem="", purpose="t",
+        max_lifetime_seconds="two hours")
+    assert refused["error"] == ("max_lifetime_seconds: Input should be a valid number, "
+                                "unable to parse string as a number")
+
+
+@pytest.mark.parametrize("refusal", [mcp_server._refusal, agent_cli._refusal])
+def test_every_refused_argument_is_named(refusal):
+    assert refusal([{"loc": ["body", "tasks", 0, "goal"], "msg": "Field required", "input": {}},
+                    {"loc": ["query", "limit"], "msg": "too big"},
+                    {"loc": ["body"], "msg": "JSON decode error"}]) == (
+        "tasks.0.goal: Field required; limit: too big; JSON decode error")
+    for said in ("no such instance", None, [], {"a": 1}, ["x"], [{"file": "a"}]):
+        assert refusal(said) == said
+
+
+def test_the_terminal_says_which_argument_was_refused():
+    answer = httpx.Response(422, json={"detail": [
+        {"type": "missing", "loc": ["body", "model"], "msg": "Field required", "input": {}}]})
+    assert agent_cli._extract_error(answer) == "model: Field required"
 
 
 def test_every_way_a_session_stops_comes_with_what_to_do():

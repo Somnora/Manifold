@@ -537,12 +537,27 @@ class CliHttpError(Exception):
         super().__init__(f"HTTP {status}: {detail}")
 
 
+def _refusal(detail: Any) -> Any:
+    """A refusal as a sentence. For arguments that a route does not take,
+    FastAPI's `detail` is a list of {loc, msg, ...}."""
+    if not (isinstance(detail, list) and detail
+            and all(isinstance(e, dict) and "msg" in e for e in detail)):
+        return detail
+    return "; ".join(
+        ": ".join(filter(None, (
+            ".".join(str(part) for part in e.get("loc", ())
+                     if part not in ("body", "query", "path")),
+            str(e["msg"]))))
+        for e in detail)
+
+
 def _extract_error(resp: httpx.Response) -> str:
     try:
         body = resp.json()
         if isinstance(body, dict):
-            if isinstance(body.get("detail"), str):
-                return body["detail"]
+            detail = _refusal(body.get("detail"))
+            if isinstance(detail, str):
+                return detail
             if isinstance(body.get("error"), dict) and isinstance(body["error"].get("message"), str):
                 return body["error"]["message"]
             if isinstance(body.get("error"), str):

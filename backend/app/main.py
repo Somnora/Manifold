@@ -6365,15 +6365,19 @@ def create_app(
         read. Each is a summary: GET /agent-capsules/{id} adds the
         trajectory and the patch."""
         from . import agent_capsules
-        include_local = current_role() == "admin"
-        rows = db.list_agent_capsules(
+        ids = db.list_agent_capsule_ids(
             session_id=session_id,
             eval_id=eval_id,
-            include_local=include_local,
+            include_local=current_role() == "admin",
             limit=max(1, min(int(limit), 500)),
         )
-        return {"capsules": [agent_capsules.summary(agent_capsules.attach_integrity(r))
-                             for r in rows]}
+
+        def read() -> list[dict]:
+            return [agent_capsules.summary(agent_capsules.attach_integrity(
+                        db.get_agent_capsule(capsule_id))) for capsule_id in ids]
+        # In a thread: each one is read and hashed whole, and with a hundred
+        # of them everything else stood still for half a second (Phase 145).
+        return {"capsules": await asyncio.to_thread(read)}
 
     @app.post("/agent-capsules/export-dataset")
     async def export_agent_capsules_dataset_route(req: ExportDatasetRequest):
