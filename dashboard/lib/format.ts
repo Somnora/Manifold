@@ -26,6 +26,17 @@ export function formatDuration(seconds: number): string {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
+const CLOUD_NAMES: Record<string, string> = {
+  lambda: "Lambda AI",
+  gcp: "Google Cloud",
+  shadeform: "Shadeform",
+};
+
+// The name of a cloud, as Settings and the launch form write it.
+export function cloudName(provider: string): string {
+  return CLOUD_NAMES[provider] ?? provider;
+}
+
 // There is deliberately no cost formula in this file. Spend is accounting,
 // not formatting: the backend owns the single implementation (see
 // /spend/summary and backend/app/spend.py), because a launch whose instance

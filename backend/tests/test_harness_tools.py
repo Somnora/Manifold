@@ -1223,9 +1223,9 @@ async def test_ops_bind_the_session_principal_without_leaking_it(ops, monkeypatc
 
     async def spy(*args, **kwargs):
         seen.append(current_principal())
-        return []
+        return {"instances": []}
 
-    monkeypatch.setattr(ops.orchestrator, "instances_with_state", spy)
+    monkeypatch.setattr(ops.orchestrator, "fleet", spy)
     await op(ops, "list_instances")
     assert seen == ["tester"]
     assert current_principal() == "someone-else"

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, ApiError, type Preferences } from "@/lib/api";
+import { cloudName } from "@/lib/format";
 
 // The account's default cloud (Phase 102): where a launch goes when nobody
 // names a provider. Agents over MCP, the bridge, and the launch form on
@@ -11,11 +12,6 @@ import { api, ApiError, type Preferences } from "@/lib/api";
 // It is deliberately the owner's switch and has no MCP tool: an agent
 // quietly redirecting where the money goes is not a setting, it is a
 // footgun. Agents can still override per launch.
-const LABELS: Record<string, string> = {
-  lambda: "Lambda AI",
-  gcp: "Google Cloud",
-};
-
 export function DefaultProviderPanel({
   lambdaConfigured,
   gcpConfigured,
@@ -110,7 +106,7 @@ export function DefaultProviderPanel({
               />
               <span className="min-w-0">
                 <span className="text-sm text-zinc-800">
-                  {LABELS[name] ?? name}
+                  {cloudName(name)}
                 </span>
                 {ready === false && (
                   <span className="ml-1.5 text-xs text-amber-700">

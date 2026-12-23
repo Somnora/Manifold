@@ -522,6 +522,36 @@ def test_agent_cli_slash_commands_undo_clients_and_guarded_teardown(tmp_path, mo
     asyncio.run(_run())
 
 
+def test_agent_cli_names_a_cloud_that_did_not_answer():
+    """"none running" said nothing about the cloud that had not been read."""
+    fleet = {"instances": [], "clouds_not_answering": []}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/instances":
+            return httpx.Response(200, json=fleet)
+        return httpx.Response(200, json={"runners": []})
+
+    async def said(command: str) -> str:
+        out: list[str] = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                                     base_url="http://test") as http:
+            cli = agent_cli.AgentCLI(api_url="http://test", client=http,
+                                     output_fn=out.append, use_color=False)
+            assert await cli.handle_slash_command(command) == "continue"
+        return "".join(out)
+
+    assert "none running" in asyncio.run(said("/gpu"))
+    fleet["clouds_not_answering"] = [{
+        "provider": "gcp", "problem": "Your Google login has expired",
+        "last_answer_at": None, "on_record": [{"id": "box"}]}]
+    for command in ("/gpu", "/teardown"):
+        text = asyncio.run(said(command))
+        assert "none running" not in text
+        assert "gcp did not say what is running there" in text
+        assert "Your Google login has expired" in text
+        assert "1 launch(es) there may be running and billing" in text
+
+
 def test_agent_cli_auto_gpu_plan_confirm_and_deploy():
     """Verify --auto-gpu calls /models/plan, displays cost/VRAM, respects 'n'
     abort (zero deploys), and calls /models/deploy when confirmed with 'y'."""

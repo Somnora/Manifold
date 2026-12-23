@@ -6,6 +6,7 @@ import { api, type Launch } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { LaunchForm } from "@/components/LaunchForm";
 import { InstanceCard } from "@/components/InstanceCard";
+import { SilentClouds } from "@/components/SilentClouds";
 import { StatusBadge } from "@/components/Badge";
 import { WatchPanel } from "@/components/WatchPanel";
 import { ClusterPanel } from "@/components/ClusterPanel";
@@ -17,6 +18,7 @@ import {
   OrphanedSpendAlert,
   SpendTotalLink,
 } from "@/components/SpendSummary";
+import { knownBurn } from "@/lib/fleet";
 import { formatMoney } from "@/lib/format";
 
 const IN_FLIGHT = ["launching", "retrying", "booting"];
@@ -26,11 +28,8 @@ export default function InstancesPage() {
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
 
   const { data, error, stale, lastSuccess, refresh } = usePolling(async () => {
-    const [instances, launches] = await Promise.all([
-      api.instances(),
-      api.launches(),
-    ]);
-    return { instances, launches };
+    const [fleet, launches] = await Promise.all([api.fleet(), api.launches()]);
+    return { ...fleet, launches };
   }, 2000);
 
   const { data: setup } = usePolling(() => api.settingsStatus(), 10000);
@@ -42,6 +41,7 @@ export default function InstancesPage() {
   const { data: taskList } = usePolling(api.tasks, 8000);
 
   const instances = data?.instances ?? [];
+  const silentClouds = data?.clouds_not_answering ?? [];
   const launches = data?.launches ?? [];
 
   // First run: no key, nothing ever launched, and the walkthrough not yet
@@ -86,11 +86,6 @@ export default function InstancesPage() {
       Date.now() - new Date(l.created_at).getTime() < RECENT_FAILURE_WINDOW_MS,
   );
 
-  // What the instances listed right now cost per hour. The historical total
-  // beside it is NOT derived here: it comes from /spend/summary, which is the
-  // only place the cost formula lives.
-  const hourlyBurn = instances.reduce((sum, i) => sum + i.hourly_rate_usd, 0);
-
   return (
     <div className="space-y-6">
       {firstRun && setup && (
@@ -126,9 +121,11 @@ export default function InstancesPage() {
       {spend && <OrphanedSpendAlert summary={spend} linkToInstances={false} />}
       <div className="flex flex-wrap items-start justify-end gap-x-6 gap-y-2 text-sm">
         <span className="text-zinc-500">
-          Current burn:{" "}
+          {/* The historical total beside it is NOT derived here: it comes
+              from /spend/summary, the only place the cost formula lives. */}
+          {silentClouds.length > 0 ? "Known burn" : "Current burn"}:{" "}
           <span className="font-medium tabular-nums text-zinc-900">
-            {formatMoney(hourlyBurn)}/hr
+            {data ? `${formatMoney(knownBurn(data))}/hr` : ""}
           </span>
         </span>
         {/* Nothing while the backend has not answered: a reassuring $0 that
@@ -179,9 +176,17 @@ export default function InstancesPage() {
         <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
           Running instances
         </h2>
+        {data && <SilentClouds fleet={data} />}
         {instances.length === 0 ? (
           <p className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-sm text-zinc-500">
-            No instances running. Nothing is billing.
+            {/* "Nothing is billing" only when every cloud has said so. */}
+            {!data
+              ? error
+                ? "Not known: the backend has not answered yet."
+                : "Asking the clouds what is running..."
+              : silentClouds.length > 0
+                ? "Nothing else is known to be running."
+                : "No instances running. Nothing is billing."}
           </p>
         ) : (
           // Stale = the backend stopped answering: grey the cards and block

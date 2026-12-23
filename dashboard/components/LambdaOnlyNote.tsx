@@ -2,12 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, LAMBDA_PROVIDER } from "@/lib/api";
-
-// Same names the launch form's toggle and Settings use.
-const LABELS: Record<string, string> = {
-  lambda: "Lambda AI",
-  gcp: "Google Cloud",
-};
+import { cloudName } from "@/lib/format";
 
 // One line saying which cloud a Lambda-only form works with.
 //
@@ -41,18 +36,18 @@ export function LambdaOnlyNote({ className = "" }: { className?: string }) {
 
   const other =
     defaultProvider && defaultProvider !== LAMBDA_PROVIDER
-      ? (LABELS[defaultProvider] ?? defaultProvider)
+      ? cloudName(defaultProvider)
       : null;
 
   return (
     <p className={`text-xs text-zinc-500 ${className}`}>
       {other ? (
         <>
-          Works with {LABELS[LAMBDA_PROVIDER]} only. Your default cloud is{" "}
+          Works with {cloudName(LAMBDA_PROVIDER)} only. Your default cloud is{" "}
           {other}, which this form does not use.
         </>
       ) : (
-        <>Works with {LABELS[LAMBDA_PROVIDER]}.</>
+        <>Works with {cloudName(LAMBDA_PROVIDER)}.</>
       )}
     </p>
   );

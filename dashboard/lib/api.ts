@@ -290,7 +290,30 @@ export type Volume = {
   fstype?: string | null;
 };
 
+// A cloud that did not say what it is running. Its boxes in the list are the
+// ones it listed last, and on_record are launches there that may be running
+// as well. Neither may be read as "nothing is running".
+export type SilentCloud = {
+  provider: string;
+  problem: string;
+  last_answer_at: string | null; // null: not since Manifold started
+  on_record: {
+    id: string;
+    instance_type: string;
+    region: string;
+    hourly_rate_usd: number | null;
+    launch_id: string;
+  }[];
+};
+
+export type Fleet = {
+  instances: Instance[];
+  clouds_not_answering: SilentCloud[];
+};
+
 export type Instance = {
+  // Only on a box whose cloud did not answer: when that cloud last listed it.
+  as_of?: string;
   id: string;
   provider?: string;
   name: string;
@@ -1114,8 +1137,11 @@ export const api = {
   sshKeys: () =>
     request<{ ssh_keys: string[]; default: string }>("/ssh-keys"),
 
-  instances: () =>
-    request<{ instances: Instance[] }>("/instances").then((r) => r.instances),
+  fleet: () => request<Fleet>("/instances"),
+
+  // For a list to choose from. Anything that says how much runs or bills
+  // needs fleet(): it names the clouds that did not answer.
+  instances: () => request<Fleet>("/instances").then((r) => r.instances),
 
   launches: () =>
     request<{ launches: Launch[] }>("/launches").then((r) => r.launches),

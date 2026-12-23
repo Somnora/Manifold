@@ -48,6 +48,7 @@ import httpx
 
 from . import cluster_firewall
 from . import cluster_mesh
+from .cloud_listing import ANSWER_SECONDS, CloudListing
 from . import mesh_stage
 from . import templates as templates_mod
 from .cloud_init import DEFAULT_LOGIN_USER, build_user_data
@@ -1037,6 +1038,10 @@ class Orchestrator:
                 reg.register('lambda', LambdaProvider(providers))
                 providers = reg
         self.providers = providers
+        self.clouds = CloudListing(providers)
+        # Instances whose cloud has been told to end them and has not
+        # answered yet.
+        self._ending: set[str] = set()
         lambda_prov = providers.get_provider('lambda')
         self.client = getattr(lambda_prov, 'client', None)
         self.db = db
@@ -1933,9 +1938,12 @@ class Orchestrator:
             failure = None
             if not unconfigured:
                 try:
-                    listed = await provider.list_instances(fresh=True)
+                    async with asyncio.timeout(ANSWER_SECONDS):
+                        listed = await provider.list_instances(fresh=True)
                     live.extend(i for i in listed if i.is_running)
                     continue
+                except TimeoutError:
+                    failure = f"no answer within {ANSWER_SECONDS:g} seconds"
                 except Exception as exc:   # noqa: BLE001 - see docstring
                     # The Lambda client without a key raises its own
                     # "not configured" error rather than exposing a
@@ -4035,8 +4043,14 @@ class Orchestrator:
             # key; keeping the pin would wrongly reject that instance.
             self.host_keys.forget(_pin_name(conn))
         launch = self.db.find_launch_by_instance(instance_id)
-        provider_name = launch['provider'] if launch else 'lambda'
-        await self.providers.get_provider(provider_name).terminate_instance(instance_id)
+        provider_name = (launch['provider'] if launch
+                         else self.clouds.cloud_of(instance_id) or 'lambda')
+        self._ending.add(instance_id)
+        try:
+            await self.providers.get_provider(provider_name).terminate_instance(instance_id)
+            self.clouds.changed(provider_name, ended=instance_id)
+        finally:
+            self._ending.discard(instance_id)
         launch = self.db.find_launch_by_instance(instance_id)
         if launch:
             self.db.update_launch(
@@ -4365,7 +4379,18 @@ class Orchestrator:
                 "rsync_stats": stdout.strip()[:500]}
 
     async def instances_with_state(self) -> list[dict]:
-        """Live cloud instances joined with connection state + launch info.
+        """fleet()'s instances, for a caller that only needs those."""
+        return (await self.fleet())["instances"]
+
+    async def fleet(self) -> dict:
+        """Live cloud instances joined with connection state + launch info,
+        and the clouds that did not say what they are running:
+        {"instances": [...], "clouds_not_answering": [...]}.
+
+        A silent cloud's instances are the ones it listed last, each with
+        the time of that in `as_of`. What Manifold started there and has
+        never seen listed since it runs is `on_record` in the cloud's entry.
+        Neither is evidence of anything: only `listed_providers` is.
 
         Also the reconcile point with the cloud's truth: instances that were
         terminated out-of-band (Lambda console, API) are dropped from the
@@ -4376,22 +4401,16 @@ class Orchestrator:
         listed = []
         listed_providers: set[str] = set()
         unavailable_providers: set[str] = set()
-        for name, p in self.providers.items():
-            try:
-                listed.extend(await p.list_instances())
-                listed_providers.add(name)
-            except ProviderUnreachable as exc:
-                # Set up, and gave no usable answer THIS time (a timeout, a
-                # 5xx, a key it now refuses). It may be running our boxes:
-                # a revoked key stops no machine. So it joins neither set
-                # and keeps blocking conclusions, exactly like the generic
-                # failure below. Its own branch only because it is a
-                # subclass of ProviderUnavailable, and falling into the
-                # branch under this one would read it as "runs nothing of
-                # ours".
-                logger.debug("instances view: provider %r did not answer: %s",
-                             name, exc)
-            except ProviderUnavailable as exc:
+        silent = []
+        for cloud in await self.clouds.ask():
+            if cloud.answered:
+                listed.extend(cloud.instances)
+                listed_providers.add(cloud.provider)
+                continue
+            if cloud.set_up:
+                silent.append(cloud)
+            if (isinstance(cloud.error, ProviderUnavailable)
+                    and not isinstance(cloud.error, ProviderUnreachable)):
                 # The provider is not set up (no key, no project), so it
                 # could not be READ at all. An empty answer from
                 # it is not evidence of anything, so it stays OUT of
@@ -4400,19 +4419,13 @@ class Orchestrator:
                 # provider that cannot list also cannot be RUNNING anything
                 # for us: no launch of ours ever reached it. See
                 # _may_conclude for why that difference matters.
-                # Debug, not warning: a not-yet-wired provider is a known
-                # state, and this runs on a poll.
-                unavailable_providers.add(name)
-                logger.debug("instances view: provider %r unavailable: %s",
-                             name, exc)
-            except Exception as exc:   # noqa: BLE001 - one bad provider must
-                # never blank the whole view. Skip it, keep the others.
-                # Deliberately NOT unavailable_providers: this provider works
-                # in general and just failed this call, so it may well be
-                # running one of our instances. It has to keep blocking
-                # conclusions.
-                logger.warning(
-                    "instances view: skipping provider %r: %s", name, exc)
+                #
+                # Any other failure joins neither set: the provider is set
+                # up and gave no usable answer THIS time (a timeout, a 5xx,
+                # a key it now refuses). It may be running our boxes, since
+                # a revoked key stops no machine, so it has to keep
+                # blocking conclusions.
+                unavailable_providers.add(cloud.provider)
         gone_statuses = ("terminated", "terminating")
         live = {i.id: i for i in listed if i.status not in gone_statuses}
         live_ids = set(live)
@@ -4424,30 +4437,38 @@ class Orchestrator:
         # bound on how long it billed (see spend.py "unresolved").
         self.db.mark_launches_seen(list(live_ids))
 
+        self._reconcile_launches(
+            live, listed_providers,
+            {i.id: i for i in listed if i.status in gone_statuses})
+
         # Reap connections to instances the cloud no longer runs, so a
         # supervisor stops reconnect-looping at a dead host. Scoped the same
         # way as the row reconcile: an incomplete snapshot must not reap a
         # healthy connection just because its instance is missing from a
-        # partial list.
+        # partial list. After the rows, because closing one can take a while
+        # and a launch may get its instance meanwhile, which `live` lacks.
         for instance_id in list(self.connections):
             if instance_id in live_ids:
                 continue
             launch = self.db.find_launch_by_instance(instance_id)
             if not self._may_conclude(launch, listed_providers,
-                                      unavailable_providers):
+                                      unavailable_providers,
+                                      self.clouds.cloud_of(instance_id)):
                 continue
-            conn = self.connections.pop(instance_id)
+            conn = self.connections.pop(instance_id, None)
+            if conn is None:
+                continue      # another sweep took it while this one waited
             await conn.close()
             self.host_keys.forget(_pin_name(conn))   # IP may be recycled
             # The box is gone, and its scratch disk with it. An ADOPTED box
-            # has no launch row for the reconcile pass below to clean up
+            # has no launch row for the reconcile pass above to clean up
             # after, so its declared caches are forgotten here: left
             # behind, they would exempt files on a later box that came
             # back under the same id (GCP names) and declared nothing.
             self.db.forget_scratch_caches(instance_id)
             if launch is None:
                 # An adopted instance has no launch row for the reconcile pass
-                # below to close, so its disappearance would otherwise leave no
+                # above to close, so its disappearance would otherwise leave no
                 # trace at all. Rows are audited there, exactly once.
                 self.db.record_audit(
                     "backend", "external_termination_detected",
@@ -4456,53 +4477,72 @@ class Orchestrator:
                     f"close)",
                 )
 
-        self._reconcile_launches(
-            live, listed_providers,
-            {i.id: i for i in listed if i.status in gone_statuses})
-
-        result = []
         # User display names overlay Lambda's launch-time names (which
         # cannot be changed after launch).
         aliases = self.db.instance_names()
-        for inst in listed:
-            if inst.status in gone_statuses:
-                continue   # Lambda can report these for a while; not a card
-            conn = self.connections.get(inst.id)
-            launch = self.db.find_launch_by_instance(inst.id)
-            result.append({
-                "id": inst.id,
-                # Which cloud runs this box. The launch row is the primary
-                # source; an ADOPTED instance has no row, so the provider
-                # object's own stamp is the fallback, and only then lambda
-                # (the sole provider that predates the field). A mixed fleet
-                # without this is ambiguous exactly when it matters - the
-                # 2026-08-15 GCE gate had to infer it from the id shape.
-                "provider": ((launch.get("provider") if launch else None)
-                             or getattr(inst, "provider", None) or "lambda"),
-                "name": aliases.get(inst.id) or inst.name,
-                "status": inst.status,
-                "ip": inst.ip,
-                "region": inst.region,
-                "instance_type": inst.instance_type,
-                "gpu_description": inst.gpu_description,
-                "hourly_rate_usd": inst.hourly_rate_cents / 100,
-                "filesystems": inst.file_system_names,
-                "connection_mode": launch["connection_mode"] if launch else None,
-                "connection_state": conn.state.value if conn else "disconnected",
-                "connection_error": conn.last_error if conn else "",
-                "launch_id": launch["id"] if launch else None,
-                # WHOSE box, and WHAT FOR (Phase 94). Several agents share
-                # one account, and this list was their only view of it: it
-                # carried launch_id and nothing that said who was behind it,
-                # so an instance another session was mid-way through using
-                # read as "unexplained" and got terminated. Both fields are
-                # None for an adopted box (no launch row) and for anything
-                # launched before this shipped - rendered as unattributed,
-                # never guessed.
-                "created_by": (launch.get("created_by") if launch else None),
-                "purpose": (launch.get("purpose") if launch else None),
-            })
-        return result
+        # Lambda can report a gone instance for a while; that is not a card.
+        result = [self._fleet_row(inst, aliases) for inst in listed
+                  if inst.status not in gone_statuses]
+        for cloud in silent:
+            for inst in cloud.instances:
+                if inst.status in gone_statuses:
+                    continue
+                result.append({**self._fleet_row(inst, aliases),
+                               "as_of": cloud.listed_at})
+        shown = {row["id"] for row in result}
+        return {"instances": result, "clouds_not_answering": [{
+            "provider": cloud.provider,
+            "problem": cloud.problem,
+            "last_answer_at": cloud.listed_at,
+            "on_record": [{
+                "id": launch["lambda_instance_id"],
+                "instance_type": (launch.get("launched_type")
+                                  or launch["requested_type"]),
+                "region": launch["region"],
+                "hourly_rate_usd": (
+                    None if launch["hourly_rate_cents"] is None
+                    else launch["hourly_rate_cents"] / 100),
+                "launch_id": launch["id"],
+            } for launch in self.db.tracked_live_launches(cloud.provider)
+                if launch["lambda_instance_id"] not in shown],
+        } for cloud in silent]}
+
+    def _fleet_row(self, inst, aliases: dict) -> dict:
+        conn = self.connections.get(inst.id)
+        launch = self.db.find_launch_by_instance(inst.id)
+        return {
+            "id": inst.id,
+            # Which cloud runs this box. The launch row is the primary
+            # source; an ADOPTED instance has no row, so the provider
+            # object's own stamp is the fallback, and only then lambda
+            # (the sole provider that predates the field). A mixed fleet
+            # without this is ambiguous exactly when it matters - the
+            # 2026-08-15 GCE gate had to infer it from the id shape.
+            "provider": ((launch.get("provider") if launch else None)
+                         or getattr(inst, "provider", None) or "lambda"),
+            "name": aliases.get(inst.id) or inst.name,
+            "status": inst.status,
+            "ip": inst.ip,
+            "region": inst.region,
+            "instance_type": inst.instance_type,
+            "gpu_description": inst.gpu_description,
+            "hourly_rate_usd": inst.hourly_rate_cents / 100,
+            "filesystems": inst.file_system_names,
+            "connection_mode": launch["connection_mode"] if launch else None,
+            "connection_state": conn.state.value if conn else "disconnected",
+            "connection_error": conn.last_error if conn else "",
+            "launch_id": launch["id"] if launch else None,
+            # WHOSE box, and WHAT FOR (Phase 94). Several agents share
+            # one account, and this list was their only view of it: it
+            # carried launch_id and nothing that said who was behind it,
+            # so an instance another session was mid-way through using
+            # read as "unexplained" and got terminated. Both fields are
+            # None for an adopted box (no launch row) and for anything
+            # launched before this shipped - rendered as unattributed,
+            # never guessed.
+            "created_by": (launch.get("created_by") if launch else None),
+            "purpose": (launch.get("purpose") if launch else None),
+        }
 
     def last_cloud_snapshot(self) -> tuple[set[str] | None, set[str] | None]:
         """What the most recent instances_with_state() sweep saw: the ids the
@@ -4533,11 +4573,13 @@ class Orchestrator:
             return False
         return self._may_conclude(
             self.db.find_launch_by_instance(instance_id),
-            self._listed_providers or set(), self._unavailable_providers)
+            self._listed_providers or set(), self._unavailable_providers,
+            self.clouds.cloud_of(instance_id))
 
     def _may_conclude(
         self, launch: dict | None, listed_providers: set[str],
         unavailable_providers: frozenset[str] | set[str] = frozenset(),
+        adopted_on: str | None = None,
     ) -> bool:
         """May this sweep draw conclusions about `launch` from the live list?
 
@@ -4546,8 +4588,9 @@ class Orchestrator:
         while Lambda is unreachable would otherwise write off every Lambda row
         as gone.
 
-        An ADOPTED connection has no launch row, so no known provider, and
-        takes the strict rule: nobody may still owe us an answer. Two ways to
+        An ADOPTED connection has no launch row. The cloud that listed it
+        (`adopted_on`) is its provider. Where even that is not known, the
+        strict rule holds: nobody may still owe us an answer. Two ways to
         not owe one, and conflating them is a bug we have already shipped:
 
         - the provider LISTED, so its answer is in hand;
@@ -4566,10 +4609,12 @@ class Orchestrator:
         that provider works in general, so it might be running the very
         instance we are about to write off.
         """
-        if launch is None:
-            return all(name in listed_providers or name in unavailable_providers
-                       for name, _ in self.providers.items())
-        return (launch.get("provider") or "lambda") in listed_providers
+        if launch is not None:
+            return (launch.get("provider") or "lambda") in listed_providers
+        if adopted_on is not None:
+            return adopted_on in listed_providers
+        return all(name in listed_providers or name in unavailable_providers
+                   for name, _ in self.providers.items())
 
     def _reconcile_launches(self, live: dict,
                             listed_providers: set[str],
@@ -4599,6 +4644,11 @@ class Orchestrator:
                         and not launch.get("resolved_at")
                         and self._may_conclude(launch, listed_providers)):
                     self._settle_unconfirmed_create(launch, live, gone)
+                continue
+            if instance_id in self._ending:
+                # terminate() is at it and writes down how it ended. 11 of 19
+                # "terminated outside Manifold" records were its own work,
+                # seen here before the cloud had answered it.
                 continue
             if not self._may_conclude(launch, listed_providers):
                 continue
@@ -4906,6 +4956,7 @@ class Orchestrator:
         for conn in list(self.connections.values()):
             await conn.close()
         self.connections.clear()
+        await self.clouds.close()
 
     # -- launch pipeline ---------------------------------------------------------
 
@@ -5114,6 +5165,7 @@ class Orchestrator:
                         f"the create call ended in {type(err).__name__}",
                         sent_at=sent_at)
                     return None
+                self.clouds.changed(p_name)
                 self.db.update_launch(
                     plan.launch_id,
                     status="booting",
@@ -5966,37 +6018,18 @@ class Orchestrator:
         instance we can't classify, must not stop the backend from starting.
         Returns the number of instances adopted.
         """
-        # Each provider is swept in its own try/except so one that is
-        # unconfigured, unreachable, or not-yet-implemented is skipped while
-        # the others (Lambda) still adopt. A broken provider must never
-        # silently disable adoption for the working ones.
-        instances = []
-        for name, p in self.providers.items():
-            try:
-                instances.extend(await p.list_instances())
-            except LambdaAPIError as exc:
-                # info at startup, debug on the 30s sweep so an unconfigured
-                # API key does not fill the log with the same line forever.
-                log = logger.info if startup else logger.debug
-                log("skip %s adoption: %s", name, exc.message)
-            except ProviderUnavailable as exc:
-                # A provider that cannot be read is a known state, not a
-                # crash: debug, and never a stack trace on the sweep.
-                logger.debug("skip %s adoption: %s", name, exc)
-            except Exception:
-                if startup:
-                    logger.exception(
-                        "skip %s adoption: could not list instances", name)
-                else:
-                    logger.debug(
-                        "skip %s adoption sweep: could not list instances",
-                        name, exc_info=True)
+        # A provider that is unconfigured, unreachable or broken is skipped
+        # (CloudListing logs it) and never disables adoption for the others.
+        # What a silent one listed last is not used: only a box that is seen
+        # running now is connected to.
+        instances = [inst for cloud in await self.clouds.ask()
+                     if cloud.answered for inst in cloud.instances]
 
         adopted = 0
         for inst in instances:
             if inst.status != "active" or not inst.ip:
                 continue
-            if inst.id in self.connections:
+            if inst.id in self.connections or inst.id in self._ending:
                 continue
             launch = self.db.find_launch_by_instance(inst.id)
             # Fall back to the default mode for instances launched outside

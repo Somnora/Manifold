@@ -15,7 +15,7 @@ import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { TelemetryChart } from "@/components/TelemetryChart";
 import { useTerminalDock } from "@/components/TerminalDock";
-import { formatBytes, formatDate, formatMoney } from "@/lib/format";
+import { cloudName, formatBytes, formatDate, formatMoney } from "@/lib/format";
 import { usePolling } from "@/lib/usePolling";
 import { motion } from "framer-motion";
 import { Terminal, MessageSquare, FolderOpen, Globe, Power, Edit2, Play, Pause, Save, X, Settings2, CheckCircle2 } from "lucide-react";
@@ -207,7 +207,7 @@ export function InstanceCard({
               <>
                 <div className="flex items-center gap-2">
                   <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 border border-zinc-200 tracking-wider">
-                    {instance.provider === "gcp" ? "Google Cloud" : "Lambda"}
+                    {cloudName(instance.provider ?? "lambda")}
                   </span>
                   <h3 className="font-medium">{instance.name || instance.id}</h3>
                 </div>
@@ -224,6 +224,11 @@ export function InstanceCard({
               </>
             )}
             <StatusBadge status={instance.status} />
+            {instance.as_of && (
+              <span className="text-xs text-amber-700">
+                as of {formatDate(instance.as_of)}
+              </span>
+            )}
           </div>
           <p className="mt-1 text-sm text-zinc-500">
             {instance.gpu_description || instance.instance_type} in{" "}

@@ -44,6 +44,11 @@ that safe, each learned from a real incident:
   `busy` carry the idle sweep's own verdict, in words. `busy: null` means
   "could not tell" - never treat it as false. A model loading weights has
   no visible processes, writes nothing, and is sixty seconds from serving.
+- **An empty list is not always "nothing runs".** `clouds_not_answering` in
+  `list_instances` names a cloud that could not be read. Its boxes are the
+  last ones it listed (`as_of`), and `on_record` names launches there that
+  may be running too. Until it is empty, start no replacement and do not
+  report that nothing is billing.
 
 ## Mental model, 60 seconds
 

@@ -17452,3 +17452,100 @@ That includes a setup script that hangs, so the advice to set a ceiling matters
 more than before.
 
 **Not tried:** a real GPU instance.
+
+## 2026-12-23 - Phase 137: a silent cloud is named, and an old list decides nothing
+
+Manifold asks every cloud what is running: for the Fleet page every two seconds,
+for the cost in the header, for agents and in two background loops. The log and
+the records of one Mac showed three faults in it:
+
+- `GET /instances` took 16 seconds or more in half of its 26 slow answers, once
+  185. The clouds were asked one after the other, without a limit.
+- A cloud that failed was left out without a word. The page then said "No instances
+  running. Nothing is billing.", and an agent got an empty list, while a GPU may
+  have been running there.
+- On 2026-12-16 a launch was closed as "disappeared from the provider" in the
+  second its instance was made. The instance booted and billed on. The agent read
+  "failed" and looked for a machine to try again on.
+
+### All clouds are asked at once, and nobody waits long for one
+
+**What.** `cloud_listing.py`. A cloud has 8 seconds, and 1 while it is silent. One
+question at a time is open per cloud and everybody waits for that one. A late
+answer still counts for the next reader. After 15 seconds a question is given up
+and asked again.
+
+**Why 15.** After the Mac woke up, Lambda's list once took 30.4 seconds: the request
+had gone out on a connection that no longer existed. A new request gets a new one.
+
+**Not chosen:** a loop that keeps a copy of the fleet for everyone to read. Every
+answer would be older than the question, and a launch would have to wait for the
+next round to be seen.
+
+### A silent cloud is named, and its boxes stay on the list
+
+**What.** `GET /instances` always has `clouds_not_answering`: the cloud, the reason,
+when it last answered, and what was launched there and not seen to end. Its last
+list stays in `instances`, each box with `as_of`. The page says "Nothing is
+billing" only when every cloud has said so, and not before the first answer.
+
+**What did not change:** a launch is closed only on an answer that came in time.
+The last list of a silent cloud is for showing.
+
+**An expired Google login is a silent cloud,** no longer one that is not set up. An
+expired login stops no machine. The note on the page is loud only when something
+is known to run there, because a login can stay expired for weeks.
+
+### Nothing is concluded from a list older than Manifold's own last step
+
+**What happened on 2026-12-16.** Lambda's list arrived at 17:08:39.364. The launch got
+its instance at 17:08:39.484. Then Google answered, and the new launch was judged by
+Lambda's list from before. The longer one cloud takes, the older the lists of the
+others get.
+
+**What.** When Manifold started or ended an instance while it was asking, it asks
+again before anyone gets an answer. While `terminate()` waits for its cloud, the
+sweep leaves that instance alone.
+
+**Why the second part.** Lambda lists an instance as ending before it has answered the
+call that ends it. A poll in between wrote "terminated outside Manifold". 11 of the
+19 such records were Manifold's own work, which makes the record useless for the
+one question it is there for.
+
+**Not chosen:** a grace period after a launch. It hides a box that really vanished,
+and no length is right: that list was a tenth of a second too old, but it can be as
+old as the slowest cloud. Lambda showed the new instance to the next read 0.2
+seconds after it was made, so nothing points to lists that are asked for later and
+still miss it.
+
+### A box Manifold did not launch belongs to the cloud that listed it
+
+**What.** It has no launch row to name its cloud. Now the cloud that listed it is
+remembered, in memory only.
+
+**Why.** All clouds had to answer before the connection to such a box was let go. With
+an expired login counted as silent, that would have kept Manifold dialing dead
+Lambda boxes for as long as the Google login is expired. It also ends a fault:
+terminating an adopted box asked Lambda, whatever cloud it was on.
+
+### Google is read in threads of its own
+
+**What.** Reads run in a daemon thread each, with a limit of 20 seconds. Creating and
+deleting stay in the shared pool with their own 180 seconds, because giving up on
+those leaves an unknown machine. The library is loaded in a thread as well.
+
+**Why.** The library tries again for minutes when there is no network. A few such
+calls can take every thread of the pool that the whole app shares, and quitting
+waits for them. Loading the library takes 2 seconds, in which nothing else was
+answered.
+
+### Smaller
+
+- A silent cloud is logged once per 10 minutes. It was once per question: 14,136
+  equal lines in four days, in a log that keeps 20 MB.
+- `GET /spend/summary` waits at most 5 seconds for the list of filesystems. The
+  storage estimate is absent then, as before when it could not be read.
+- Connecting to Lambda is given up after 10 seconds instead of 30.
+
+**Not tried:** a real outage while a real GPU runs, and Google's real API (the login
+on this Mac has expired). Both were tried with stand-ins only.

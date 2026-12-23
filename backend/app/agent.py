@@ -590,12 +590,12 @@ class Autopilot:
         }}
 
     async def _act_list_instances(self, args: dict) -> dict:
-        instances = await self.orchestrator.instances_with_state()
-        return {"instances": [
+        fleet = await self.orchestrator.fleet()
+        return {**fleet, "instances": [
             {k: i[k] for k in ("id", "name", "status", "region",
                                "instance_type", "hourly_rate_usd",
-                               "connection_state")}
-            for i in instances
+                               "connection_state", "as_of") if k in i}
+            for i in fleet["instances"]
         ]}
 
     async def _act_launch_gpu(self, args: dict) -> dict:

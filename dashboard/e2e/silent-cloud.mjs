@@ -1,0 +1,139 @@
+// Does the Fleet page stay honest while a cloud does not answer?
+//
+// Same setup as harness-workbench.mjs (a mock backend that serves the static
+// export, zero spend):
+//   BASE=http://127.0.0.1:8123 node e2e/silent-cloud.mjs
+//
+// A real box is started in mock mode, and the check then changes only what
+// GET /instances says about its cloud. In a real outage that answer took up to
+// three minutes and left the cloud out without a word, so the page said "No
+// instances running. Nothing is billing." while a GPU was.
+import { chromium } from "playwright";
+
+const BASE = (process.env.BASE || "http://127.0.0.1:8123").replace(/\/+$/, "");
+const fail = [];
+const ok = (cond, msg) => {
+  console.log(`${cond ? "PASS" : "FAIL"}  ${msg}`);
+  if (!cond) fail.push(msg);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// One running box, exactly as this backend describes it.
+const started = await fetch(`${BASE}/instances`, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({
+    instance_type: "gpu_1x_a10",
+    region: "us-east-1",
+    filesystem: "manifold-data",
+  }),
+});
+if (!started.ok) throw new Error(`launch: ${started.status} ${await started.text()}`);
+let box;
+for (let i = 0; i < 120 && !box; i++) {
+  const fleet = await (await fetch(`${BASE}/instances`)).json();
+  box = fleet.instances.find((x) => x.connection_state === "connected");
+  if (!box) await sleep(500);
+}
+if (!box) throw new Error("the mock box never came up");
+const rate = `$${box.hourly_rate_usd.toFixed(2)}/hr`;
+
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
+
+let answer = null; // null: the backend takes its time
+await page.route(`${BASE}/instances`, async (route) => {
+  if (route.request().method() !== "GET") return route.continue();
+  while (!answer) await sleep(50);
+  return route.fulfill({ json: { mock: true, ...answer } }).catch(() => {});
+});
+
+const body = page.locator("body");
+const chip = page.getByTestId("burn-chip");
+const notes = page.getByTestId("silent-cloud");
+const NOTHING = "Nothing is billing";
+const open = async () => {
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "Running instances" }).waitFor({ timeout: 30000 });
+};
+const shot = async (name) => {
+  if (!process.env.SHOTS) return;
+  await sleep(1000); // the card fades in
+  await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
+};
+
+// 1. Before the first answer the page knows nothing, and says so.
+await open();
+await page.getByText(new RegExp(`Asking the clouds|${NOTHING}`)).first()
+  .waitFor({ timeout: 30000 });
+ok(!(await body.innerText()).includes(NOTHING),
+   `"${NOTHING}" is not said before there is an answer`);
+ok((await chip.count()) === 0, "no cost in the header before there is an answer");
+
+// 2. The box's cloud is silent. The box stays, with the time it was last seen.
+const seen = "2026-12-21T14:41:07+00:00";
+answer = {
+  instances: [{ ...box, as_of: seen }],
+  clouds_not_answering: [{
+    provider: box.provider,
+    problem: "no answer after 8 seconds",
+    last_answer_at: seen,
+    on_record: [{ id: "another", instance_type: "gpu_1x_h100_sxm5",
+                  region: "us-west-1", hourly_rate_usd: 4.29, launch_id: "l" }],
+  }],
+};
+await notes.first().waitFor({ timeout: 30000 });
+await chip.waitFor({ timeout: 30000 });
+const note = await notes.first().innerText();
+ok(note.includes("Lambda AI did not say what is running there"), "the silent cloud is named");
+ok(note.includes("no answer after 8 seconds"), "and what went wrong");
+ok(note.includes("gpu_1x_h100_sxm5 in us-west-1 at $4.29/hr"),
+   "a launch that no list has shown yet is named with its price");
+ok(/as of /.test(await body.innerText()), "the box's card says how old it is");
+const total = `$${(box.hourly_rate_usd + 4.29).toFixed(2)}/hr`;
+ok((await chip.innerText()).trim() === `${total} + ?`,
+   `the header counts both and says that it may not be all (${await chip.innerText()})`);
+ok((await chip.getAttribute("title")).startsWith("Lambda AI did not say what is running there."),
+   "and why, on hover");
+ok((await body.innerText()).includes(`Known burn: ${total}`), "so does the page");
+ok(!(await body.innerText()).includes(NOTHING), `"${NOTHING}" is not said`);
+await shot("silent-with-box");
+
+// 3. Another cloud is silent, and nothing is known to run there.
+answer = {
+  instances: [],
+  clouds_not_answering: [{
+    provider: "gcp",
+    problem: "Your Google login has expired. Run `gcloud auth application-default login`.",
+    last_answer_at: null,
+    on_record: [],
+  }],
+};
+await open();
+await page.getByText("Google Cloud did not say what is running there").waitFor({ timeout: 30000 });
+await chip.waitFor({ timeout: 30000 });
+const text = await body.innerText();
+ok(text.includes("gcloud auth application-default login"), "the way to fix it is shown");
+ok(text.includes("Nothing else is known to be running."), "the empty list says what is known");
+ok(!text.includes(NOTHING), `"${NOTHING}" is not said`);
+ok((await chip.innerText()).trim() === "$0.00/hr + ?", "the header does not claim $0");
+await shot("silent-nothing-known");
+
+// 4. Everybody answered: now it may be said.
+answer = { instances: [], clouds_not_answering: [] };
+await open();
+await page.getByText(`No instances running. ${NOTHING}.`).waitFor({ timeout: 30000 });
+await chip.waitFor({ timeout: 30000 });
+ok((await chip.innerText()).trim() === "$0.00/hr", "and the header says $0.00/hr");
+ok((await notes.count()) === 0, "no cloud is named");
+
+answer = { instances: [box], clouds_not_answering: [] };
+await open();
+await page.getByText(`Current burn: ${rate}`).waitFor({ timeout: 30000 });
+ok(!/as of /.test(await body.innerText()), "a box that was just listed carries no date");
+await shot("all-answered");
+
+await browser.close();
+console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");
+process.exit(fail.length ? 1 : 0);

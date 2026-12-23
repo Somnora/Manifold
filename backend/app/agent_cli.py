@@ -1038,6 +1038,17 @@ class AgentCLI:
 
     # -- REPL slash commands ---------------------------------------------------
 
+    def _name_silent_clouds(self, fleet: dict) -> None:
+        """Say which clouds did not answer: "none running" about the others
+        must not be read as being about them."""
+        for cloud in fleet.get("clouds_not_answering") or []:
+            on_record = len(cloud.get("on_record") or [])
+            self.ui.warn(
+                f"{cloud.get('provider')} did not say what is running there "
+                f"({cloud.get('problem')})."
+                + (f" {on_record} launch(es) there may be running and billing."
+                   if on_record else ""))
+
     async def handle_slash_command(self, raw: str) -> str:
         """Execute one REPL slash command. Returns 'exit' to leave the REPL,
         or 'continue' to stay in the loop."""
@@ -1097,9 +1108,11 @@ class AgentCLI:
                     iid = inst.get("id")
                     rate = inst.get("hourly_rate_usd")
                     rate_s = f" ${float(rate):.2f}/hr" if rate is not None else ""
-                    self.ui.line(f"  - {iid}  {inst.get('instance_type', '?')}  ({inst.get('status')}){rate_s}")
-            else:
+                    seen = f"  as of {inst['as_of']}" if inst.get("as_of") else ""
+                    self.ui.line(f"  - {iid}  {inst.get('instance_type', '?')}  ({inst.get('status')}){rate_s}{seen}")
+            elif not insts.get("clouds_not_answering"):
                 self.ui.line("Cloud GPU instances: none running")
+            self._name_silent_clouds(insts)
             try:
                 lr = await self._req("GET", "/local-runners")
                 runners = lr.get("runners") or []
@@ -1226,6 +1239,7 @@ class AgentCLI:
                 target_iid = view.get("instance_id")
             if not target_iid:
                 insts = await self._req("GET", "/instances")
+                self._name_silent_clouds(insts)
                 active = [
                     i for i in (insts.get("instances") or [])
                     if isinstance(i, dict) and i.get("status") == "active"

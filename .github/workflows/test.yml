@@ -193,6 +193,7 @@ jobs:
           fi
           cd ../dashboard
           BASE=http://127.0.0.1:8123 node e2e/harness-workbench.mjs
+          BASE=http://127.0.0.1:8123 node e2e/silent-cloud.mjs
           kill "$backend" 2>/dev/null || true
           wait "$backend" 2>/dev/null || true
 

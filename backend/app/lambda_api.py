@@ -280,7 +280,9 @@ class RealLambdaClient(LambdaClient):
         self._http = httpx.AsyncClient(
             base_url=base_url,
             headers={"Authorization": f"Bearer {api_key}"},
-            timeout=30.0,
+            # Reaching Lambda takes well under a second. 30 of them were
+            # spent on every call while the network was down.
+            timeout=httpx.Timeout(30.0, connect=10.0),
         )
 
     async def close(self) -> None:

@@ -1,17 +1,52 @@
+import asyncio
 import logging
+import threading
 import uuid
 from typing import List, Optional, Dict
 from datetime import datetime, timezone
 from app.providers.base import (
-    CloudProvider,
-    CloudInstanceTypeSpec,
     CloudInstanceInfo,
+    CloudInstanceTypeSpec,
+    CloudProvider,
+    ProviderAuthRefused,
     ProviderError,
     ProviderUnavailable,
     ProviderUnreachable,
 )
 
 logger = logging.getLogger("manifold.providers.gcp")
+
+# How long a read may take before Google counts as silent.
+READ_SECONDS = 20.0
+
+
+async def _in_own_thread(fn):
+    """fn's result, from a thread of its own that nobody has to wait for.
+
+    asyncio.to_thread borrows from one small pool that the whole app shares,
+    and a process that quits waits for that pool. A read of Google can hang
+    for minutes when the network is gone, so a few of them held up everything
+    else that needs a thread, and quitting too."""
+    loop = asyncio.get_running_loop()
+    answer = loop.create_future()
+
+    def settle(give, value):
+        if not answer.done():           # the caller may have given up
+            give(value)
+
+    def work():
+        try:
+            outcome = (answer.set_result, fn())
+        except BaseException as exc:   # noqa: BLE001 - handed to the caller
+            outcome = (answer.set_exception, exc)
+        try:
+            loop.call_soon_threadsafe(settle, *outcome)
+        except RuntimeError:
+            pass                        # the loop is closed: nobody is left
+
+    threading.Thread(target=work, name="google-read", daemon=True).start()
+    return await answer
+
 
 class GCPProvider(CloudProvider):
     # This serves as the base for Real/Mock GCP providers
@@ -273,12 +308,22 @@ class RealGCPProvider(GCPProvider):
                 "backend/ to add it") from exc
         return compute_v1
 
-    async def _run(self, fn, *args, **kwargs):
+    async def _read(self, fn):
+        """_run for a call that only reads: it may be given up on. Without
+        a network the SDK tries again for minutes before it says so."""
+        try:
+            async with asyncio.timeout(READ_SECONDS):
+                return await self._run(fn, in_thread=_in_own_thread)
+        except TimeoutError as exc:
+            raise ProviderUnreachable(
+                f"Google did not answer within {READ_SECONDS:g} seconds."
+            ) from exc
+
+    async def _run(self, fn, *, in_thread=asyncio.to_thread):
         """Run one sync SDK call off the event loop, translating auth
         failures into the sentence that fixes them."""
-        import asyncio
         try:
-            return await asyncio.to_thread(fn, *args, **kwargs)
+            return await in_thread(fn)
         except ProviderError:
             raise
         except Exception as exc:
@@ -291,7 +336,8 @@ class RealGCPProvider(GCPProvider):
             # 2026-08-15 gate when a 21-day-old ADC token expired.
             if ("reauthentication" in lower
                     or type(exc).__name__ == "RefreshError"):
-                raise ProviderUnavailable(
+                # Set up, and refused: what it runs goes on running.
+                raise ProviderAuthRefused(
                     "Your Google login has expired (ADC refresh tokens "
                     "age out). Run `gcloud auth application-default login` "
                     "to sign in again; nothing else needs changing."
@@ -309,7 +355,7 @@ class RealGCPProvider(GCPProvider):
     async def _accelerator_zones(self) -> Dict[str, List[str]]:
         """accelerator-type id -> zones Google offers it in. ONE aggregated
         call covers the whole shelf."""
-        compute = self._compute()
+        compute = await asyncio.to_thread(self._compute)
 
         def fetch():
             client = compute.AcceleratorTypesClient()
@@ -331,7 +377,7 @@ class RealGCPProvider(GCPProvider):
                     out.setdefault(acc.name, []).append(zone)
             return out
 
-        return await self._run(fetch)
+        return await self._read(fetch)
 
     async def list_instance_types(self) -> List[CloudInstanceTypeSpec]:
         if not self.project_id:
@@ -405,7 +451,7 @@ class RealGCPProvider(GCPProvider):
     async def _find(self, instance_id: str):
         """(instance, zone) for a manifold-labelled instance, else None.
         Aggregated by name so restarts need no zone memory."""
-        compute = self._compute()
+        compute = await asyncio.to_thread(self._compute)
 
         def fetch():
             client = compute.InstancesClient()
@@ -417,12 +463,12 @@ class RealGCPProvider(GCPProvider):
                         return inst, zone_path.rsplit("/", 1)[-1]
             return None
 
-        return await self._run(fetch)
+        return await self._read(fetch)
 
     async def list_instances(self, *, fresh: bool = False) -> List[CloudInstanceInfo]:
         if not self.project_id:
             return []
-        compute = self._compute()
+        compute = await asyncio.to_thread(self._compute)
 
         def fetch():
             client = compute.InstancesClient()
@@ -436,7 +482,7 @@ class RealGCPProvider(GCPProvider):
                     found.append((inst, zone))
             return found
 
-        pairs = await self._run(fetch)
+        pairs = await self._read(fetch)
         return [self._to_info(i, z) for i, z in pairs
                 if i.status != "TERMINATED"]
 
@@ -480,7 +526,7 @@ class RealGCPProvider(GCPProvider):
                 "in instance metadata (not a registered name); ensure "
                 "ssh.private_key_path in config.yaml points at a readable "
                 "key pair.")
-        compute = self._compute()
+        compute = await asyncio.to_thread(self._compute)
         instance_name = name or f"manifold-{uuid.uuid4().hex[:10]}"
 
         def create():
@@ -588,7 +634,7 @@ class RealGCPProvider(GCPProvider):
             # Idempotent like Lambda's terminate: already gone is success.
             return True
         _inst, zone = pair
-        compute = self._compute()
+        compute = await asyncio.to_thread(self._compute)
 
         def delete():
             op = compute.InstancesClient().delete(
@@ -636,7 +682,7 @@ class RealGCPProvider(GCPProvider):
         """
         if not self.project_id:
             return []
-        compute = self._compute()
+        compute = await asyncio.to_thread(self._compute)
 
         def fetch():
             client = compute.DisksClient()
@@ -650,7 +696,7 @@ class RealGCPProvider(GCPProvider):
                     found.append((disk, zone))
             return found
 
-        pairs = await self._run(fetch)
+        pairs = await self._read(fetch)
         return [self._disk_dict(d, z) for d, z in pairs]
 
     async def find_volume(self, name: str) -> Optional[Dict]:
@@ -664,7 +710,7 @@ class RealGCPProvider(GCPProvider):
         """
         if not self.project_id:
             return None
-        compute = self._compute()
+        compute = await asyncio.to_thread(self._compute)
 
         def fetch():
             client = compute.DisksClient()
@@ -676,7 +722,7 @@ class RealGCPProvider(GCPProvider):
                         return disk, zone_path.rsplit("/", 1)[-1]
             return None
 
-        pair = await self._run(fetch)
+        pair = await self._read(fetch)
         return self._disk_dict(*pair) if pair else None
 
     async def create_volume(self, *, name: str, zone: str,
@@ -690,7 +736,7 @@ class RealGCPProvider(GCPProvider):
         """
         if not self.project_id:
             raise ProviderError("No GCP project configured.")
-        compute = self._compute()
+        compute = await asyncio.to_thread(self._compute)
 
         def create():
             disk = compute.Disk()
@@ -732,7 +778,7 @@ class RealGCPProvider(GCPProvider):
     async def delete_volume(self, name: str, *, zone: str) -> bool:
         if not self.project_id:
             raise ProviderError("No GCP project configured.")
-        compute = self._compute()
+        compute = await asyncio.to_thread(self._compute)
 
         def delete():
             op = compute.DisksClient().delete(
@@ -753,7 +799,7 @@ class RealGCPProvider(GCPProvider):
         """
         if not self.project_id:
             return []
-        compute = self._compute()
+        compute = await asyncio.to_thread(self._compute)
 
         def fetch():
             rows = []
@@ -770,4 +816,4 @@ class RealGCPProvider(GCPProvider):
                                  "usage": q.usage, "scope": region})
             return rows
 
-        return await self._run(fetch)
+        return await self._read(fetch)

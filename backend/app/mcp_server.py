@@ -797,7 +797,13 @@ async def list_instances(note: str = "") -> dict:
     idle_countdown | unreachable | unknown), a `busy` flag, and the reason
     in words. Read those three before acting on anyone's instance but your
     own. busy=null means the sweep could not tell, which is not the same as
-    false and must not be treated as one."""
+    false and must not be treated as one.
+
+    `clouds_not_answering` names a cloud that did not say what it is running.
+    Its instances are the ones it listed last (`as_of` says when), and
+    `on_record` are launches there that may be running too. While it is not
+    empty, an instance missing here has not stopped, and an empty list does
+    not mean that nothing bills."""
     return await _call("list_instances", "GET", "/instances", note=note)
 
 

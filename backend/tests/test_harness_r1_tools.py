@@ -230,7 +230,7 @@ async def test_a_state_changing_op_that_dies_unexpectedly_is_unknown_not_failed(
         raise RuntimeError("bug")
 
     # A READ op that breaks changed nothing: that is a plain failure.
-    monkeypatch.setattr(orchestrator, "instances_with_state", broken_read)
+    monkeypatch.setattr(orchestrator, "fleet", broken_read)
     _, listed = await run_tool(env.ctx, "manifold_ops", {"op": "list_instances"})
     assert listed.ok is False
     assert env.rec.audit_rows("harness_op")[-1]["ok"] is False
@@ -327,7 +327,7 @@ async def test_a_read_op_is_still_cancelled_at_once(tmp_path, orchestrator, db, 
         finished.append(True)
         return []
 
-    monkeypatch.setattr(orchestrator, "instances_with_state", slow_list)
+    monkeypatch.setattr(orchestrator, "fleet", slow_list)
     prepared = await FULL.prepare(tool_call("manifold_ops", {"op": "list_instances"}),
                                   env.ctx)
     task = asyncio.create_task(FULL.execute(prepared, env.ctx))

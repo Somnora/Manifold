@@ -2905,7 +2905,8 @@ def create_app(
     @app.get("/instances")
     async def list_instances():
         from . import bootstrap as boot
-        instances = await orchestrator.instances_with_state()
+        fleet = await orchestrator.fleet()
+        instances = fleet["instances"]
         # Hoisted: ONE query for the whole fleet, not one per instance inside
         # the loop. This route is the hottest in the app (the home page polls
         # it every 2s), and an N+1 here would put a query per box behind every
@@ -2958,7 +2959,7 @@ def create_app(
                     inst["bootstrap"] = report
         # Agents act on this data: fixture state must be self-identifying
         # (an agent once had to spot a TEST-NET IP to detect mock mode).
-        return {"instances": instances, "mock": mock}
+        return {**fleet, "mock": mock}
 
     @app.post("/instances/{instance_id}/keep-alive")
     async def set_keep_alive(instance_id: str, req: KeepAliveRequest):
@@ -8018,7 +8019,10 @@ def create_app(
         rate = settings.storage.rate_usd_per_gb_month
         if rate > 0:
             try:
-                fs_list = await lambda_client.list_filesystems()
+                # The estimate is an extra: while Lambda is silent, the
+                # known totals do not wait for it.
+                async with asyncio.timeout(5):
+                    fs_list = await lambda_client.list_filesystems()
                 # The dollars are computed FROM the displayed GB, so the
                 # block can never contradict itself - a reader multiplying
                 # the two shown numbers must land on the shown estimate.

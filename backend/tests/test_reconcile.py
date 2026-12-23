@@ -8,16 +8,22 @@ gets terminated_at, an inferred one only ever gets resolved_at, and no row is
 judged at all unless its own provider answered.
 """
 
+import asyncio
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 import pytest
 
 from app.connections import ConnectionState
 from app.orchestrator import Orchestrator
+from app.providers.base import CloudInstanceInfo, ProviderAuthRefused
 from app.providers.gcp_provider import MockGCPProvider, RealGCPProvider
 from app.providers.lambda_provider import LambdaProvider
 from app.providers.registry import ProviderRegistry
 from tests.conftest import mock_connect_fn, wait_for_launch_status
+from tests.harness_support import PATIENCE_SECONDS
 
 
 def launch_connected(client, timeout=5.0):
@@ -474,3 +480,161 @@ def test_a_second_tick_invents_nothing(client, mock_client):
     detections = [e for e in audit
                   if e["action"] == "external_termination_detected"]
     assert len(detections) == 1, detections
+
+
+# -- Phase 137: conclusions only from a list that is new enough -------------------
+
+
+def external_ends(client) -> list[str]:
+    return [e["detail"] for e in client.get("/audit").json()["entries"]
+            if e["action"] == "external_termination_detected"]
+
+
+class _HeldCloud(MockGCPProvider):
+    """A second cloud that is asked and answers when the test says so."""
+
+    def __init__(self):
+        super().__init__()
+        self.asked, self.answer = threading.Event(), threading.Event()
+
+    async def list_instances(self, *, fresh: bool = False):
+        if not fresh:                    # the launch guards ask fresh
+            self.asked.set()
+            await asyncio.to_thread(self.answer.wait, PATIENCE_SECONDS)
+        return []
+
+
+def test_a_new_instance_is_not_judged_by_an_older_list(client):
+    """It happened on 2026-12-16. Lambda had sent its list, then a launch got
+    its instance, and Google was still being waited for. The new instance was
+    not on that list, so it was "no longer running": the launch was closed as
+    failed in the second it was made, while the instance booted and billed."""
+    orch = client.app.state.orchestrator
+    google = _HeldCloud()
+    orch.providers.register("gcp", google)
+    with ThreadPoolExecutor(1) as pool:
+        poll = pool.submit(client.get, "/instances")
+        try:
+            assert google.asked.wait(PATIENCE_SECONDS)
+            launch_id = client.post("/instances", json={
+                "instance_type": "gpu_1x_a10", "region": "us-east-1",
+                "filesystem": "manifold-data"}).json()["launch"]["id"]
+            deadline = time.monotonic() + PATIENCE_SECONDS
+            while not orch.db.get_launch(launch_id)["lambda_instance_id"]:
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+        finally:
+            google.answer.set()
+        listed = poll.result(PATIENCE_SECONDS).json()["instances"]
+    launch = orch.db.get_launch(launch_id)
+    assert launch["status"] in ("booting", "active"), launch["error"]
+    assert external_ends(client) == []
+    assert [i["id"] for i in listed] == [launch["lambda_instance_id"]]
+
+
+def test_manifolds_own_termination_is_not_someone_elses(
+        client, mock_client, monkeypatch):
+    """The cloud lists an instance as ending before it has answered the call
+    that ends it. A poll in between wrote "terminated outside Manifold": 11 of
+    the 19 such records in a real audit log were Manifold's own work."""
+    launch_id, instance_id = launch_connected(client)
+    ending, answer = threading.Event(), threading.Event()
+    terminate = mock_client.terminate_instance
+
+    async def slow(the_id):
+        result = await terminate(the_id)
+        ending.set()
+        await asyncio.to_thread(answer.wait, PATIENCE_SECONDS)
+        return result
+    monkeypatch.setattr(mock_client, "terminate_instance", slow)
+
+    with ThreadPoolExecutor(1) as pool:
+        ended = pool.submit(client.delete, f"/instances/{instance_id}?force=true")
+        try:
+            assert ending.wait(PATIENCE_SECONDS)
+            assert client.get("/instances").json()["instances"] == []
+            row = client.get(f"/launches/{launch_id}").json()
+            assert row["status"] == "active"      # nobody knows better yet
+        finally:
+            answer.set()
+        assert ended.result(PATIENCE_SECONDS).status_code == 200
+    assert client.get(f"/launches/{launch_id}").json()["status"] == "terminated"
+    assert client.get("/instances").json()["instances"] == []
+    assert external_ends(client) == []
+
+
+async def test_a_termination_that_failed_is_judged_again(
+        settings, db, mock_client, monkeypatch):
+    instance_id = await _live_instance(mock_client)
+    launch_id = _seed(db, instance_id, "active")
+    orch = _orchestrator(settings, db, mock_client)
+
+    async def refuses(the_id):
+        raise RuntimeError("no answer")
+    monkeypatch.setattr(mock_client, "terminate_instance", refuses)
+    with pytest.raises(RuntimeError):
+        await orch.terminate(instance_id, force=True)
+    del mock_client.instances[instance_id]
+    await orch.instances_with_state()
+    assert db.get_launch(launch_id)["status"] == "terminated"
+
+
+async def test_sweeps_at_the_same_time_reap_each_connection_once(
+        settings, db, mock_client):
+    """The page, the cost chip and two background loops ask at once. Two
+    vanished instances made one of them fail on a connection that another had
+    already taken."""
+    orch = _orchestrator(settings, db, mock_client)
+    closed = []
+
+    class Connection:
+        def __init__(self, name):
+            self.name = self.host = name
+
+        async def close(self):
+            await asyncio.sleep(0.01)
+            closed.append(self.name)
+
+    for name in ("gone-1", "gone-2", "gone-3"):
+        orch.connections[name] = Connection(name)
+    await asyncio.gather(*(orch.instances_with_state() for _ in range(4)))
+    assert sorted(closed) == ["gone-1", "gone-2", "gone-3"]
+    assert orch.connections == {}
+
+
+async def test_an_adopted_box_is_judged_by_the_cloud_that_listed_it(
+        settings, db, mock_client):
+    """It has no launch row to name its cloud. Every cloud had to answer
+    before it was let go, so an expired login at one kept Manifold dialing
+    dead boxes of another; and to end it, Lambda was asked whatever cloud it
+    was on."""
+    class Google(MockGCPProvider):
+        listed, error, ended = [], None, []
+
+        async def list_instances(self, *, fresh: bool = False):
+            if self.error:
+                raise self.error
+            return self.listed
+
+        async def terminate_instance(self, instance_id):
+            self.ended.append(instance_id)
+            return True
+
+    google = Google()
+    google.listed = [CloudInstanceInfo(
+        id="google-box", name="g", status="active", ip_address="10.0.0.9",
+        region="us-central1-a", instance_type="n1-t4", provider="gcp",
+        price_cents_per_hour=73, created_at=datetime.now(timezone.utc))]
+    orch = _orchestrator(settings, db, mock_client, extra=[("gcp", google)])
+    lambda_box = await _live_instance(mock_client)
+    assert await orch.adopt_running_instances(startup=False) == 2
+
+    google.error = ProviderAuthRefused("Your Google login has expired")
+    del mock_client.instances[lambda_box]
+    await orch.instances_with_state()
+    assert set(orch.connections) == {"google-box"}
+    assert not orch.instance_known_gone("google-box")
+    assert orch.instance_known_gone(lambda_box)
+
+    await orch.terminate("google-box", force=True)
+    assert google.ended == ["google-box"]
