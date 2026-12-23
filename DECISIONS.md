@@ -16959,3 +16959,29 @@ one way to read it. `/v1` clients get the same repair.
 every client: the gateway cannot ask the model anything, so it would have to
 guess. *Teaching native mode the text format*: rejected before (it breaks
 models whose own format works), and it would not have helped this one.
+
+## 2026-12-22 - Phase 131: dashboard packages, and approvals that do not guess
+
+### Next.js 16.5.3, and a dev server only this computer reaches
+
+**What.** `next` and `eslint-config-next` go from 16.3.1 to 16.5.3, and
+`npm audit fix` updates sharp, semver, source-map-js and
+baseline-browser-mapping. `npm audit` went from five findings, one of them
+critical, to none. `npm run dev` now listens on 127.0.0.1.
+
+**Why.** The critical ones let a request run code inside a Next.js server. The
+app is not exposed: it ships static files that our backend serves. A person
+running `npm run dev` was: the server listened on every network interface, and
+this Mac's network address answered. It now refuses.
+
+**`agentUpgrade: false`.** Since 16.5, `next dev` adds a section to
+`dashboard/AGENTS.md` that tells coding agents to follow the upgrade notices
+its commands print, and it stops a build that an agent started to show one. A
+build should not stop for a notice, and what agents follow here is decided in
+this repository. The cost is that nothing announces the next security release.
+`npm audit` answers when asked; Dependabot alerts, off today, would say it
+unasked.
+
+**The lockfile is written with npm 10** (`npx npm@10 install`), the version
+GitHub installs with. It is stricter than npm 11 about what a lockfile must
+list.
