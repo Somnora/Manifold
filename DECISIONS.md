@@ -17083,3 +17083,24 @@ that have a fixed version are gone.
 pins that version. The Mac and Windows apps do not contain it. Seven more
 packages, which come with Tauri, are listed as unmaintained. That is a notice,
 not a bug, and there is no version to update to.
+
+## 2026-12-22 - Phase 133: the backend checks run in eight parts
+
+**What.** GitHub runs the backend tests on eight machines at once. A last job,
+named `backend`, passes only if all eight did.
+
+**Why.** In one piece they took 21 minutes, and `main` accepts only commits
+whose checks passed, so every merge waited that long. By this Mac's timings the
+slowest part should take about 4 minutes. The browser checks take 3.
+
+**Eight.** The files are dealt out by size, and a few slow ones decide the
+total: with four or six parts the slowest would take about 6 minutes, and with
+twelve it would take no less than with eight.
+
+**The last job always runs.** When a part fails, GitHub skips the jobs that
+need it, and it counts a skipped check as passed. A failing test would then
+open `main` instead of blocking it.
+
+**Checked by** reading the workflow file with a script: each of the 230 test
+files is in exactly one part, and the last job fails if the parts failed, were
+cancelled or were skipped. GitHub itself has not run it yet.

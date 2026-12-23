@@ -20,16 +20,19 @@ on:
   pull_request:
 
 jobs:
-  backend:
+  backend-tests:
+    name: backend ${{ matrix.part }} of 8
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false      # so that one run names every failure
+      matrix: { part: [1, 2, 3, 4, 5, 6, 7, 8] }
     # Every job here finishes in minutes when healthy. Without a ceiling, a
     # wedged step runs until GitHub's 6-hour kill: the modal job's browser
     # install hung twice on 2026-08-18, and the second hang held a release
     # commit's run open for exactly 6h00m before the platform cancelled it.
-    # These limits are ~2.5x the observed runtime, so they only ever fire
-    # on a wedge - and then within an hour, not 6h. Raised to 60m after
-    # Phases 114-124 expanded the backend suite past 9,000 tests (~24m local).
-    timeout-minutes: 60
+    # These limits are well above the observed runtime, so they only ever
+    # fire on a wedge - and then within minutes, not 6h.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -39,8 +42,21 @@ jobs:
       - name: Test
         working-directory: backend
         # Mocks only, no network, no spend. -q keeps the log readable; the
-        # exit code is what gates the job.
-        run: uv run pytest -q
+        # exit code is what gates the job. The files are dealt out in turn,
+        # largest first, so each one is in exactly one part, and a new file
+        # needs no change here.
+        run: uv run pytest -q $(ls -S tests/test_*.py | awk 'NR % 8 == ${{ matrix.part }} - 1')
+
+  backend:
+    # The rule that protects `main` waits for a check with this name.
+    # always(): a failed part would otherwise skip this job, and GitHub
+    # counts a skipped check as passed.
+    needs: backend-tests
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.backend-tests.result }}" = success
 
   docker:
     # The agent harness runs a local session's commands in Docker wherever
