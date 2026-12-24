@@ -266,7 +266,6 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/instances/{instance_id}/files/archive"): "operator",
     ("DELETE", "/instances/{instance_id}/files"): "operator",
     # diagnose is a GET that RUNS commands on the instance - work.
-    ("GET", "/instances/{instance_id}/sidecar/diagnose"): "operator",
     ("POST", "/templates/custom"): "operator",
     ("DELETE", "/templates/custom/{name}"): "operator",
     ("POST", "/templates/{name}/render"): "operator",

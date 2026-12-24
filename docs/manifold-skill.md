@@ -166,7 +166,7 @@ all. Logs, scripts and other file types in `~` are not listed.
   costs, output locations - so you build on their work instead of
   redoing it.
 - Pass a short `note` on every MCP call. It lands in the audit log the
-  user reads; "probing why the sidecar is down" beats a blank.
+  user reads; "checking why the job writes nothing" beats a blank.
 - If the manifold tools vanish from your tool list mid-session, the MCP
   bridge process died (backend restarts do NOT cause this - the bridge
   reports "backend unreachable" instead). Ask the user to reconnect the

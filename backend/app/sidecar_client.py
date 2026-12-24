@@ -1,14 +1,9 @@
-"""Backend-side access to the sidecar running on an instance.
+"""What Manifold asks a GPU machine about itself: its GPUs and its files.
 
-The sidecar binds to 127.0.0.1 on the instance, so the only road in is the
-managed SSH connection: `RealSidecarClient` opens an SSH local port forward
-(loopback on this machine -> loopback on the instance) and speaks HTTP/WS
-across it. The telemetry path end to end:
-
-    pynvml -> sidecar (127.0.0.1:9411 on instance)
-           -> SSH local port forward (managed connection)
-           -> backend relay
-           -> browser WebSocket (dashboard chart)
+`RealSidecarClient` runs sidecar/manifold_sidecar.py on the machine, over the
+managed SSH connection, once for each question. Nothing is installed there and
+nothing listens, so it answers on every machine that SSH reaches, also on one
+that Manifold did not launch, and it is always the version of this backend.
 
 `MockSidecarClient` serves canned metrics and unpersisted files for tests
 and mock mode — including the termination-interception demo.
@@ -18,22 +13,44 @@ from __future__ import annotations
 
 import abc
 import asyncio
+import functools
+import json
 import math
+import shlex
 from typing import AsyncIterator
 
-import httpx
+from .config import RESOURCE_ROOT
 
-SIDECAR_PORT = 9411
+
+EVERY = 3.0         # seconds between two readings of the live chart
+GRACE = 5           # seconds that the program outlives the wait for its answer
 
 
 class SidecarError(Exception):
-    """Sidecar unreachable or returned an error."""
+    """The machine did not answer."""
+
+
+class SidecarRefused(SidecarError):
+    """It answered, and the answer is no: not there, not allowed."""
+
+
+@functools.lru_cache(maxsize=1)
+def program() -> str:
+    return (RESOURCE_ROOT / "sidecar" / "manifold_sidecar.py").read_text()
+
+
+def question(ask: str, *, seconds: int, **details) -> str:
+    """One question as an SSH command. The program ends itself soon after
+    `seconds`: a command nobody waits for any more is not stopped by sshd."""
+    return shlex.join(["python3", "-c", program(),
+                       json.dumps({"ask": ask, "seconds": seconds + GRACE, **details})])
 
 
 class SidecarClient(abc.ABC):
-    @abc.abstractmethod
     async def unpersisted_files(self) -> dict:
-        """The sidecar's /storage/unpersisted payload."""
+        """The files a mock machine says are on its scratch disk. On a real
+        one the orchestrator looks itself (data_safety)."""
+        raise SidecarError("nothing but a look at the disk can say that")
 
     @abc.abstractmethod
     async def recent_files(self, *, hours: float = 24, limit: int = 50) -> dict:
@@ -59,102 +76,54 @@ class SidecarClient(abc.ABC):
     @abc.abstractmethod
     async def delete_path(self, root_name: str, path: str,
                           recursive: bool) -> dict:
-        """Delete a file/directory. Raises SidecarError with the sidecar's
-        message on refusal (root delete, non-recursive dir, missing)."""
+        """Delete a file/directory. Raises SidecarRefused with the reason
+        on refusal (root delete, non-recursive dir, missing)."""
 
 
 class RealSidecarClient(SidecarClient):
-    """Talks to the sidecar through an SSH local port forward.
-
-    The forward is created lazily per call and closed after; the managed
-    connection itself stays up. asyncssh returns a listener whose
-    get_port() gives the ephemeral local port.
-    """
-
     def __init__(self, managed_connection):
         self._mc = managed_connection
 
-    async def _forward(self):
-        conn = self._mc.ssh_connection()
-        if conn is None:
-            raise SidecarError(
-                f"no SSH connection to {self._mc.host} "
-                f"(state: {self._mc.state.value})"
-            )
+    async def _ask(self, ask: str, *, seconds: int, **details) -> dict:
         try:
-            return await conn.forward_local_port(
-                "127.0.0.1", 0, "127.0.0.1", SIDECAR_PORT
-            )
-        except Exception as exc:
-            raise SidecarError(f"could not forward sidecar port: {exc}") from exc
-
-    async def _request(self, method: str, path: str, *,
-                       params: dict | None = None,
-                       json_body: dict | None = None,
-                       timeout: float = 10.0) -> dict:
-        listener = await self._forward()
+            code, out, err = await self._mc.run(
+                question(ask, seconds=seconds, **details), timeout=seconds)
+        except ConnectionError as exc:
+            raise SidecarError(str(exc)) from exc
         try:
-            port = listener.get_port()
-            async with httpx.AsyncClient(timeout=timeout) as http:
-                resp = await http.request(
-                    method, f"http://127.0.0.1:{port}{path}",
-                    params=params, json=json_body,
-                )
-                if resp.status_code >= 400:
-                    # Surface the sidecar's own message (jail refusals,
-                    # non-recursive dir deletes) instead of a bare status.
-                    try:
-                        detail = resp.json().get("detail", resp.text)
-                    except Exception:
-                        detail = resp.text
-                    raise SidecarError(str(detail)[:300])
-                return resp.json()
-        except httpx.HTTPError as exc:
-            raise SidecarError(f"sidecar request {path} failed: {exc}") from exc
-        finally:
-            listener.close()
-
-    async def _get(self, path: str) -> dict:
-        return await self._request("GET", path)
-
-    async def unpersisted_files(self) -> dict:
-        return await self._get("/storage/unpersisted")
+            said = json.loads(out)
+            if "refused" not in said:
+                return said["answer"]
+        except (ValueError, KeyError, TypeError):
+            last = (err.strip().splitlines() or [f"exit {code}"])[-1]
+            raise SidecarError(f"{self._mc.host} gave no usable answer: "
+                               f"{last[:200]}") from None
+        raise SidecarRefused(said["refused"][:300])
 
     async def recent_files(self, *, hours: float = 24, limit: int = 50) -> dict:
-        return await self._get(f"/storage/recent?hours={hours}&limit={limit}")
+        return await self._ask("recent", seconds=30, hours=hours, limit=limit)
 
     async def metrics(self) -> dict:
-        return await self._get("/metrics")
+        # nvidia-smi takes seconds on a machine that keeps no driver loaded.
+        return await self._ask("metrics", seconds=20)
 
     async def metrics_stream(self) -> AsyncIterator[dict]:
-        # Poll GET /metrics over the forward at the sidecar's own cadence.
-        # (The sidecar offers a WS, but polling over the forward is
-        # equivalent data at the same rate with far less plumbing; the
-        # browser-facing side is still a real WebSocket.)
         while True:
             yield await self.metrics()
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(EVERY)
+
+    # Metadata on a network disk is slow, and so is deleting a large tree.
 
     async def list_dir(self, root_name: str, path: str) -> dict:
-        return await self._request(
-            "GET", "/fs/list", params={"root_name": root_name, "path": path},
-            timeout=30.0,   # NFS metadata can be slow on big directories
-        )
+        return await self._ask("list", seconds=30, root_name=root_name, path=path)
 
     async def usage(self, root_name: str, path: str) -> dict:
-        return await self._request(
-            "GET", "/fs/usage", params={"root_name": root_name, "path": path},
-            timeout=120.0,  # a bounded recursive walk, but still a walk
-        )
+        return await self._ask("usage", seconds=120, root_name=root_name, path=path)
 
     async def delete_path(self, root_name: str, path: str,
                           recursive: bool) -> dict:
-        return await self._request(
-            "POST", "/fs/delete",
-            json_body={"root_name": root_name, "path": path,
-                       "recursive": recursive},
-            timeout=120.0,  # recursive rmtree on NFS takes time
-        )
+        return await self._ask("delete", seconds=120, root_name=root_name, path=path,
+                               recursive=recursive)
 
 
 class MockSidecarClient(SidecarClient):
@@ -247,15 +216,15 @@ class MockSidecarClient(SidecarClient):
 
     def _node(self, root_name: str, path: str):
         if root_name not in self.tree:
-            raise SidecarError(f"unknown root '{root_name}'; "
-                               f"use ephemeral or persistent")
+            raise SidecarRefused(f"unknown root '{root_name}'; "
+                                 f"use ephemeral or persistent")
         node = self.tree[root_name]
         parts = [p for p in path.strip("/").split("/") if p and p != "."]
         if any(p == ".." for p in parts):
-            raise SidecarError(f"path escapes the {root_name} root")
+            raise SidecarRefused(f"path escapes the {root_name} root")
         for part in parts:
             if not isinstance(node, dict) or part not in node:
-                raise SidecarError(f"{root_name}:{path} not found")
+                raise SidecarRefused(f"{root_name}:{path} not found")
             node = node[part]
         return node, parts
 
@@ -273,7 +242,7 @@ class MockSidecarClient(SidecarClient):
     async def list_dir(self, root_name: str, path: str) -> dict:
         node, _ = self._node(root_name, path)
         if isinstance(node, int):
-            raise SidecarError(f"{root_name}:{path} is a file, not a directory")
+            raise SidecarRefused(f"{root_name}:{path} is a file, not a directory")
         entries = [
             {"name": name, "is_dir": isinstance(child, dict),
              "size_bytes": 0 if isinstance(child, dict) else child,
@@ -286,7 +255,7 @@ class MockSidecarClient(SidecarClient):
     async def usage(self, root_name: str, path: str) -> dict:
         node, _ = self._node(root_name, path)
         if isinstance(node, int):
-            raise SidecarError(f"{root_name}:{path} is not a directory")
+            raise SidecarRefused(f"{root_name}:{path} is not a directory")
         children = []
         for name, child in node.items():
             size, count = self._tree_size(child)
@@ -300,9 +269,9 @@ class MockSidecarClient(SidecarClient):
                           recursive: bool) -> dict:
         node, parts = self._node(root_name, path)
         if not parts:
-            raise SidecarError("refusing to delete a filesystem root")
+            raise SidecarRefused("refusing to delete a filesystem root")
         if isinstance(node, dict) and not recursive:
-            raise SidecarError(
+            raise SidecarRefused(
                 f"{path} is a directory; pass recursive=true to delete it "
                 f"and everything inside")
         parent, _ = self._node(root_name, "/".join(parts[:-1]))

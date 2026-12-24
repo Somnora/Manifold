@@ -1,6 +1,5 @@
-"""Sidecar-free GPU telemetry: instances launched outside Manifold never
-got our cloud-init, so no sidecar runs on them - metrics fall back to
-nvidia-smi over the managed SSH connection."""
+"""GPU telemetry when the sidecar's program gives no answer (no Python
+there): nvidia-smi alone, over the managed SSH connection."""
 
 from app.config import TelemetrySettings
 from app.connections import ConnectionState

@@ -28,7 +28,7 @@ launch:
   # The SECOND window, and a separate budget on purpose. The one above ends
   # when the provider says the instance is RUNNING; this one covers what
   # happens next - SSH comes up, then cloud-init installs the NVIDIA driver,
-  # Docker, the container runtime and the sidecar. On a stock-Ubuntu GCE T4
+  # Docker and the container runtime. On a stock-Ubuntu GCE T4
   # that is RUNNING at ~36s, sshd at ~90s and provisioned at ~7 minutes, so
   # a launch marked "ready" at 36s handed out a machine that could not run a
   # single job. Folding this tail into boot_timeout_seconds instead would
@@ -36,8 +36,7 @@ launch:
   #
   # Measured from the first moment SSH answers (connected_at on the launch
   # row). When it runs out the launch FAILS and says so - the instance is
-  # never destroyed, because a box whose sidecar never came up is a box
-  # nothing can be rescued from.
+  # never destroyed, because nobody has seen what is on it.
   provisioning_timeout_seconds: 1200
   # How often to sweep for active instances with no managed connection
   # (launched from the Lambda console, a raw API script, or while the
@@ -59,9 +58,9 @@ ssh:
   # the OS takes to notice a dead TCP path.
   keepalive_interval_seconds: 15
   keepalive_count_max: 3
-  # Ceiling on a single remote command (sidecar-less shell calls: diagnose,
-  # etc.). A stalled NFS mount can't wedge a request forever. Sync/archive
-  # pass their own longer bounds; job dispatch streams unbounded by design.
+  # Ceiling on a single remote command. A stalled NFS mount can't wedge a
+  # request forever. Sync/archive pass their own longer bounds; job dispatch
+  # streams unbounded by design.
   command_timeout_seconds: 120
 
 connection:
@@ -366,8 +365,8 @@ diagnostics:
 telemetry:
   # How often the dispatcher records one GPU telemetry sample per connected
   # instance (peak VRAM, avg util). Backs the post-run utilization verdict
-  # and right-size hint on the History page. Advisory only; reads the
-  # sidecar over the existing managed connection, never the launch path.
+  # and right-size hint on the History page. Advisory only; asks
+  # over the existing managed connection, never in the launch path.
   sample_seconds: 30
 
 server:

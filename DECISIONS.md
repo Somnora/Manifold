@@ -18089,3 +18089,57 @@ running, so if it cannot be copied it is lost, and the audit log says so.
 - Every machine's copy stays on the persistent filesystem until somebody
   deletes it, and that storage is billed by size. Before Phase 152 the copies
   overwrote each other instead.
+
+## 2026-12-23 - Phase 154: Manifold installs nothing of its own on a machine
+
+**Found:**
+- The sidecar was a web server that the boot script installed with pip and
+  kept running with systemd. On the owner's nine `gpu_1x_rtx6000` it hung up
+  without an answer whenever it was asked, so the Files panel did not work and
+  an open editor did not hold off the idle shutdown. GPU readings came through:
+  they fell back to `nvidia-smi` over SSH. The program itself starts and
+  answers under Python 3.8 to 3.14 with fresh packages. What broke it there is
+  still not known: the packages already on that image, or the GPU library.
+- The "Diagnose" button that should have told has failed since 2026-08-16.
+  Another module was written over the file its function was in.
+- The version that launched a machine stayed on it. Every change to the
+  program reached new machines only.
+
+**Decided:** the program is sent over the SSH connection with each question,
+runs with the machine's own Python, prints its answer and ends. It uses the
+standard library only.
+- No packages, no service, no port. What broke on that image cannot break any
+  more, and pip no longer runs while the boot script does.
+- It works on every machine SSH reaches, launched by Manifold or not, and it is
+  always the version of this backend.
+- When a machine does not answer, its own last error line is in the message
+  (502). The button and its route are gone.
+- `nvidia-smi` on its own stays as the fallback for a machine without Python.
+
+**Two traps, both tested:**
+- The program looks through the machine's processes for editors, and is in that
+  list itself, with its whole source. Taken for an editor, it would keep every
+  machine from counting as idle. Only a program's name and first argument
+  count, and the names it looks for are not written out in it.
+- sshd does not stop a command that nobody waits for any more. The program ends
+  itself when its time is up, except while it deletes.
+
+**Also fixed:** deleting a link in the Files panel deleted what it pointed to.
+A reading the driver does not know ("[N/A]") is shown as unknown; the page used
+to break on it. When a folder could not be read, the panel kept the rows of the
+folder before, under the new folder's name and with their Delete buttons, or
+said "Empty directory". Now it says that it does not know. An answer about an
+earlier folder that comes late is dropped. `e2e/files-panel.mjs` checks all of
+this with the program running over a real SSH connection.
+
+**Alternatives:** repairing the service on that image needs a real machine to
+find the cause, and the next image can break it again. A virtual environment
+would keep the packages apart, but it still installs something at every boot and
+leaves a service that can fail in silence.
+
+**Costs:** every question starts Python, a few hundredths of a second, and sends
+about 10 KB. sshd allows ten commands at a time on a connection by default, and
+a question is one of them while it runs. Machines that are running keep the old
+service, which nobody asks any more, until they end.
+
+**Not tried:** a real GPU machine.

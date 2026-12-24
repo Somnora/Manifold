@@ -50,7 +50,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .safe_json import SafeJSONResponse
-from .sidecar_client import SidecarError
+from .sidecar_client import SidecarError, SidecarRefused
 
 from .config import DATA_ROOT, Settings, load_settings
 from .connections import CommandTimeout, ConnectionState, MockSSHConnection
@@ -3307,13 +3307,13 @@ def create_app(
             raise HTTPException(409, f"no managed connection to {instance_id}")
         try:
             return await sidecar.metrics()
-        except SidecarError:
-            # No sidecar on this box (launched outside Manifold): same
-            # payload from nvidia-smi over the managed SSH connection.
+        except SidecarError as exc:
+            # The program gives no answer there: the same payload from
+            # nvidia-smi alone.
             payload = await orchestrator.gpu_metrics_via_ssh(instance_id)
-            if payload is not None:
-                return payload
-            raise
+            if payload is None:
+                raise _sidecar_error_to_http(exc)
+            return payload
 
     async def _drive_terminal(
         ws: WebSocket,
@@ -4428,6 +4428,8 @@ def create_app(
 
     def _sidecar_error_to_http(exc: SidecarError):
         message = str(exc)
+        if not isinstance(exc, SidecarRefused):
+            return HTTPException(502, message)
         if "not found" in message:
             return HTTPException(404, message)
         if "recursive" in message:
@@ -4437,7 +4439,7 @@ def create_app(
     @app.get("/instances/{instance_id}/files/list")
     async def fs_list(instance_id: str, root_name: str = "persistent",
                       path: str = ""):
-        """One directory level, served by the sidecar (local disk speed).
+        """One directory level, read on the machine (local disk speed).
 
         Under the persistent root the volume's mount is asserted first: an
         instance's `filesystems` list means ATTACHED on GCP, not mounted, so
@@ -4568,21 +4570,16 @@ def create_app(
     async def instance_recent_files(instance_id: str, hours: FiniteFloat = 24,
                                     limit: DbInt = 50):
         """Recently changed files on the instance (ephemeral + persistent),
-        relayed from the sidecar — the 'what is my job producing?' view."""
-        sidecar = orchestrator.sidecar_for(instance_id)
-        if sidecar is None:
-            raise HTTPException(409, f"no managed connection to {instance_id}")
-        return await sidecar.recent_files(hours=hours, limit=limit)
-
-    @app.get("/instances/{instance_id}/sidecar/diagnose")
-    async def diagnose_sidecar(instance_id: str):
-        """Why is the sidecar not answering? Probe the instance over the
-        managed SSH connection and return an actionable cause + evidence."""
-        return await orchestrator.diagnose_sidecar(instance_id)
+        read on the machine — the 'what is my job producing?' view."""
+        try:
+            return await _sidecar_or_409(instance_id).recent_files(
+                hours=hours, limit=limit)
+        except SidecarError as exc:
+            raise _sidecar_error_to_http(exc)
 
     @app.websocket("/instances/{instance_id}/metrics/stream")
     async def instance_metrics_stream(ws: WebSocket, instance_id: str):
-        """Relay: sidecar (via SSH forward) -> this WS -> browser chart."""
+        """Relay: the machine (over SSH) -> this WS -> browser chart."""
         await ws.accept()
         sidecar = orchestrator.sidecar_for(instance_id)
         if sidecar is None:
@@ -4595,8 +4592,8 @@ def create_app(
         except WebSocketDisconnect:
             pass
         except SidecarError:
-            # No sidecar (externally-launched box): poll nvidia-smi over
-            # the managed SSH connection instead, same payload shape.
+            # The program gives no answer there: nvidia-smi alone, in the same
+            # payload shape.
             try:
                 while True:
                     payload = await orchestrator.gpu_metrics_via_ssh(

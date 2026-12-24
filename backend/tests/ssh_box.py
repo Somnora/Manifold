@@ -6,10 +6,13 @@ so what a rename, a hole in a file or a lost connection does is real.
 """
 
 import asyncio
+import sys
 
 import asyncssh
 
 VOLUME = "/lambda/nfs/manifold-data"
+SCRATCH = "/workspace/ephemeral"
+HOME = "/home/ubuntu"
 
 
 class Box:
@@ -100,3 +103,45 @@ class Box:
 
     def path(self, remote: str):
         return self.root / remote.lstrip("/")
+
+
+class GpuBox(Box):
+    """A box where the Python that Manifold sends really runs, with the box's
+    folders in place of the machine's. `tools` comes first on its PATH: what a
+    test machine lacks, such as nvidia-smi, is a small script there."""
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.tools = root / "tools"
+        self.tools.mkdir()
+        for folder in (SCRATCH, HOME):
+            self.path(folder).mkdir(parents=True)
+        self.tool("python3", f'exec {sys.executable} "$@"')
+        self.asked: list[str] = []             # the commands that ran
+        self.ended = None                      # the last one's exit code
+
+    def tool(self, name: str, script: str) -> None:
+        (self.tools / name).write_text(f"#!/bin/bash\n{script}\n")
+        (self.tools / name).chmod(0o755)
+
+    def runs(self, command: str) -> bool:
+        return command.startswith("python3 -c ")
+
+    async def _run(self, process):
+        command = process.command or ""
+        if not self.runs(command):
+            return await super()._run(process)
+        self.asked.append(command)
+        for folder in (SCRATCH, "/lambda/nfs"):
+            command = command.replace(folder, str(self.path(folder)))
+        done = await asyncio.create_subprocess_shell(
+            command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            env={"HOME": str(self.path(HOME)), "PATH": f"{self.tools}:/usr/bin:/bin"})
+        out, err = await done.communicate()
+        self.ended = done.returncode
+        try:
+            process.stdout.write(out)
+            process.stderr.write(err)
+            process.exit(done.returncode)
+        except BrokenPipeError:
+            pass                               # nobody waited for the answer

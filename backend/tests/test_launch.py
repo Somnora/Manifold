@@ -61,14 +61,17 @@ async def test_launch_with_explicit_ssh_key(orchestrator, mock_client):
     assert mock_client.launch_calls[0]["ssh_key_names"] == ["mock-key"]
 
 
-async def test_user_data_installs_sidecar_not_tailscale(orchestrator, mock_client):
+async def test_user_data_installs_nothing_that_listens(orchestrator, mock_client):
     launch = await orchestrator.request_launch(
         instance_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data",
     )
     await orchestrator.wait_for_launch(launch["id"])
     user_data = mock_client.launch_calls[0]["user_data"]
-    assert "manifold_sidecar" in user_data
-    assert 'host="127.0.0.1"' in user_data          # loopback-only sidecar
+    # What Manifold asks a machine, it asks over SSH: no service, no packages.
+    assert "manifold_sidecar" not in user_data and ".service <<" not in user_data
+    assert "pip install" not in user_data
+    # People's own start-up scripts use pip, and not every image has it.
+    assert "apt-get install -y -qq python3-pip" in user_data
     assert "tailscale" not in user_data.lower()     # direct-ssh: no tailscale
     # Claude Code CLI is installed for agent-on-box (Phase 5); auth stays
     # manual/interactive — no credentials in user-data.

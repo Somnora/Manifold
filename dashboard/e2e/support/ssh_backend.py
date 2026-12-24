@@ -1,14 +1,17 @@
-"""The backend that e2e/upload.mjs drives: mock clouds and one instance, whose
-SSH server is a real one with a slow line (backend/tests/ssh_box.py). Nothing
-is read or written outside the folder it is given, and nothing can be spent.
+"""A backend with mock clouds and one instance whose SSH server is a real one
+with a slow line (backend/tests/ssh_box.py), for e2e/upload.mjs and
+e2e/files-panel.mjs. Nothing is read or written outside the folder it is given,
+and nothing can be spent.
 
-    python upload_backend.py <port> <folder>       (from backend/)
+    python ssh_backend.py <port> <folder>       (from backend/)
 
 It prints "ready <instance id>". After that it obeys one word a line:
 "break" cuts the instance's connections, "refuse" keeps new ones from coming
-up, "accept" lets them in again.
+up, "accept" lets them in again. "silent" breaks the instance's Python, "answer"
+repairs it.
 """
 import asyncio
+import logging
 import sys
 from pathlib import Path
 
@@ -18,18 +21,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "backend"))
 
 from app.lambda_api import MockLambdaClient                  # noqa: E402
 from app.main import create_app                              # noqa: E402
-from app.sidecar_client import MockSidecarClient             # noqa: E402
+from app.sidecar_client import RealSidecarClient             # noqa: E402
 from app.storage import MockStorage                          # noqa: E402
 from tests.conftest import make_settings                     # noqa: E402
-from tests.ssh_box import Box                                # noqa: E402
+from tests.ssh_box import GpuBox                             # noqa: E402
 from tests.test_files import _launch_connected_async         # noqa: E402
 
 LINE = 12_000_000            # bytes a second
+logging.getLogger("asyncssh").setLevel(logging.WARNING)    # it writes down every command
 
 
 async def main(port: int, folder: Path) -> None:
-    async with Box(folder / "box") as box:
+    async with GpuBox(folder / "box") as box:
         box.rate = LINE
+        python = (box.tools / "python3").read_text()
+        box.tool("ps", "")
+        box.tool("nvidia-smi", 'echo "0, NVIDIA A10, 8192, 24576, 87, 71"; '
+                               'echo "1, NVIDIA GH200, 512, 97871, [N/A], [N/A]"')
         accepting = True
 
         async def dial():
@@ -41,7 +49,7 @@ async def main(port: int, folder: Path) -> None:
         app = create_app(
             make_settings(folder), lambda_client=clouds, connect_fn=lambda host: dial,
             storage_factory=lambda fs: MockStorage(),
-            sidecar_factory=lambda conn: MockSidecarClient())
+            sidecar_factory=RealSidecarClient)
         server = uvicorn.Server(
             uvicorn.Config(app, port=port, log_level="warning"))
         serving = asyncio.create_task(server.serve())
@@ -55,6 +63,10 @@ async def main(port: int, folder: Path) -> None:
         while line := (await words.readline()).decode().strip():
             if line == "break":
                 box.break_links()
+            elif line == "silent":
+                box.tool("python3", "echo python3: broken >&2; exit 1")
+            elif line == "answer":
+                (box.tools / "python3").write_text(python)
             else:
                 accepting = line == "accept"
         server.should_exit = True              # stdin was closed

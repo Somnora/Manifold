@@ -509,8 +509,8 @@ CREATE TABLE IF NOT EXISTS watches (
 --   vram_used_mib / util_pct  the MAX across the box's GPUs
 --   util_pct_mean             the MEAN across the box's GPUs
 --   gpu_count                 how many GPUs that sample covered
--- Every metric column is nullable on purpose. A sidecar frozen into an
--- already-running instance can omit a field, and NULL ("this sample did not
+-- Every metric column is nullable on purpose. A GPU's driver may not
+-- know a reading, and NULL ("this sample did not
 -- say") must never be stored as 0 ("the GPUs were doing nothing").
 CREATE TABLE IF NOT EXISTS telemetry_samples (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,

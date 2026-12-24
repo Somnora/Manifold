@@ -18,31 +18,20 @@ from app.orchestrator import HomeFilesAtRisk, TerminationBlocked
 from app.sidecar_client import MockSidecarClient
 from app.storage import MockStorage
 from tests.conftest import make_settings
-from tests.ssh_box import VOLUME, Box
+from tests.ssh_box import HOME, SCRATCH, VOLUME, GpuBox
 from tests.test_files import _launch_connected_async
 from tests.test_uploads import until
 
 pytestmark = pytest.mark.skipif(shutil.which("rsync") is None, reason="needs rsync")
 
-SCRATCH = "/workspace/ephemeral"
-HOME = "/home/ubuntu"
 
-
-class GpuBox(Box):
+class RescueBox(GpuBox):
     """Runs what a termination sends, and nothing else."""
 
     def __init__(self, root):
         super().__init__(root)
-        self.tools = root / "tools"
-        for folder in (SCRATCH, HOME):
-            self.path(folder).mkdir(parents=True)
-        self.tools.mkdir()
         self.rsync()
         self.copying = asyncio.Event()
-
-    def tool(self, name: str, script: str) -> None:
-        (self.tools / name).write_text(f"#!/bin/bash\n{script}\n")
-        (self.tools / name).chmod(0o755)
 
     def rsync(self, first: str = "", then: str = "") -> None:
         """The machine's own rsync, with something before or after it. The one
@@ -50,22 +39,11 @@ class GpuBox(Box):
         known = '"${@/#--info=*/--stats}"' if sys.platform == "darwin" else '"$@"'
         self.tool("rsync", f"{first}\n{shutil.which('rsync')} {known} || exit\n{then}")
 
-    async def _run(self, process):
-        command = process.command or ""
-        if not (command.startswith("python3 -c") or "rsync -a" in command):
-            return await super()._run(process)
+    def runs(self, command: str) -> bool:
         self.tool("mountpoint", f"exit {0 if self.mounted else 1}")
-        for folder in (SCRATCH, "/lambda/nfs"):
-            command = command.replace(folder, str(self.path(folder)))
-        done = await asyncio.create_subprocess_shell(
-            command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            env={"HOME": str(self.path(HOME)), "PATH": f"{self.tools}:/usr/bin:/bin"})
         if "rsync -a" in command:
             self.copying.set()
-        out, err = await done.communicate()
-        process.stdout.write(out)
-        process.stderr.write(err)
-        process.exit(done.returncode)
+        return super().runs(command) or "rsync -a" in command
 
     def put(self, path: str, data: bytes = b"12345") -> None:
         self.path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -79,7 +57,7 @@ class GpuBox(Box):
 
 @pytest.fixture
 async def box(tmp_path):
-    async with GpuBox(tmp_path / "box") as box:
+    async with RescueBox(tmp_path / "box") as box:
         box.clouds = MockLambdaClient()
         app = create_app(
             make_settings(tmp_path), lambda_client=box.clouds,

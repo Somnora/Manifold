@@ -261,7 +261,7 @@ def members_update_command(member_ips: Iterable[str]) -> str:
 def boot_block(*, mesh_mode: str, mesh_port: int) -> str:
     """The cloud-init shell block for a node of a multi-node cluster.
 
-    Runs FIRST in the boot script, before the driver, Docker, the sidecar
+    Runs FIRST in the boot script, before the driver, Docker
     or anything else that might listen. Under the script's `set -e`, a
     firewall that cannot be loaded stops the script there: the box never
     writes its init marker, nothing else gets installed on a host with no

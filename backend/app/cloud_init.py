@@ -1,9 +1,8 @@
 """cloud-init user-data generation.
 
-The script installs Docker + NVIDIA Container Toolkit, the sidecar
-(loopback-only), and the Claude Code CLI. If and only if the launch carries
-a Tailscale auth key, it also installs and joins Tailscale with SSH enabled.
-The sidecar binds to 127.0.0.1 and Docker jobs are published to 127.0.0.1
+The script installs Docker + NVIDIA Container Toolkit and the Claude Code
+CLI. If and only if the launch carries a Tailscale auth key, it also installs
+and joins Tailscale with SSH enabled. Docker jobs are published to 127.0.0.1
 by the dispatcher. sshd is the only TCP listener on the public network;
 with Tailscale, tailscaled also binds a UDP port (41641) on every interface
 and takes the tailnet's TCP 22 and a peer API on the tailnet address (see
@@ -15,24 +14,18 @@ network only sshd and the mesh's UDP port get in (cluster_firewall.py).
 Single instances and one-node clusters get no such block, and their script
 is byte for byte what it was.
 
-The sidecar source is embedded verbatim into the user-data (it is a single
-file well under Lambda's 1 MB limit), so instances need no fetch-from-
-somewhere step and no extra credentials.
+Nothing of Manifold's own is installed: what it wants to know about the
+machine, it asks over SSH (sidecar_client.py).
 """
 
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 from . import cluster_firewall
-from .config import RESOURCE_ROOT
-
-SIDECAR_PATH = RESOURCE_ROOT / "sidecar" / "manifold_sidecar.py"
 
 _TEMPLATE = """#!/bin/bash
-# Manifold cloud-init: Docker + NVIDIA toolkit, sidecar (127.0.0.1 only),
-# Claude Code CLI{tailscale_note}. {listener_note}
+# Manifold cloud-init: Docker + NVIDIA toolkit, Claude Code CLI{tailscale_note}. {listener_note}
 set -euxo pipefail
 exec > /var/log/manifold-init.log 2>&1
 
@@ -124,43 +117,11 @@ else
 fi
 
 # --- Workspace layout ------------------------------------------------------
-began sidecar
+began workspace
 mkdir -p /workspace/ephemeral
 chown {login_user}:{login_user} /workspace/ephemeral
-
-# --- Sidecar: single file, loopback only, systemd-supervised ---------------
-# Install deps into the SAME interpreter systemd runs (/usr/bin/python3).
-# On Lambda ML images `python3` in root's PATH is often conda's, so a bare
-# `python3 -m pip install` lands the packages where /usr/bin/python3 cannot
-# import them and the service crash-loops on every boot ("sidecar not
-# reachable"). --break-system-packages covers PEP 668 (Ubuntu 23.04+); the
-# bare-retry covers older pip that rejects the flag. Non-fatal: a telemetry
-# sidecar that fails to install must not brick an otherwise usable GPU box.
-apt-get install -y -qq python3-pip || /usr/bin/python3 -m ensurepip || true
-/usr/bin/python3 -m pip install --quiet --break-system-packages 'fastapi>=0.115' 'uvicorn>=0.30' pynvml \
-  || /usr/bin/python3 -m pip install --quiet 'fastapi>=0.115' 'uvicorn>=0.30' pynvml \
-  || echo "WARNING: sidecar deps failed to install; telemetry/files disabled"
-install -d /opt/manifold
-cat > /opt/manifold/manifold_sidecar.py <<'MANIFOLD_SIDECAR_EOF'
-{sidecar_source}
-MANIFOLD_SIDECAR_EOF
-
-cat > /etc/systemd/system/manifold-sidecar.service <<'UNIT'
-[Unit]
-Description=Manifold GPU sidecar (loopback only)
-After=network.target
-
-[Service]
-ExecStart=/usr/bin/python3 /opt/manifold/manifold_sidecar.py
-Restart=always
-RestartSec=2
-User={login_user}
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-systemctl daemon-reload
-systemctl enable --now manifold-sidecar
+# People's own scripts expect pip. Not every image has it.
+apt-get install -y -qq python3-pip || true
 
 # --- Claude Code CLI (auth is manual/interactive on first use) -------------
 began claude
@@ -222,19 +183,6 @@ BOOT_TIMES_PROBE = ("cat /var/lib/manifold/init-times 2>/dev/null; "
                     'echo "$(date +%s) now $(cut -d. -f1 /proc/uptime)"')
 
 
-# Why the sidecar does not answer: is the service up, how often did it start
-# again, which Python runs it, and the last error of each: the install, the
-# service. Only our own program's lines are read.
-SIDECAR_PROBE = """
-echo "service $(systemctl is-active manifold-sidecar)"
-echo "restarts $(systemctl show -p NRestarts --value manifold-sidecar)"
-/usr/bin/python3 --version 2>&1
-grep -hE '^(ERROR|WARNING: sidecar)' /var/log/manifold-init.log | tail -n 2
-sudo -n journalctl -u manifold-sidecar -n 60 -o cat --no-pager 2>/dev/null \\
-  | grep -E '^[A-Za-z_.]+(Error|Exception)|status=|address already in use' | tail -n 2
-"""
-
-
 def describe_boot(answer: str, *, until_answer: float,
                   until_connected: float) -> str | None:
     """Where the time from the launch to a ready machine went, from the answer
@@ -292,13 +240,12 @@ def build_user_data(*, tailscale_authkey: str = "", hostname: str = "",
                     login_user: str = DEFAULT_LOGIN_USER,
                     cluster_mesh_mode: str | None = None,
                     cluster_mesh_port: int | None = None) -> str:
-    """Render the cloud-init script; embeds the sidecar source.
+    """Render the cloud-init script.
 
     login_user (Phase 117) is the account Manifold's SSH connection logs in
     as on this cloud's images, and so the account that must reach Docker,
-    own /workspace/ephemeral, run the sidecar and find `claude` on its
-    PATH. It is "ubuntu" on Lambda and GCP and "shadeform" on Shadeform;
-    its home is taken to be /home/<login_user>. With the default the script
+    own /workspace/ephemeral and find `claude` on its PATH. It is "ubuntu"
+    on Lambda and GCP and "shadeform" on Shadeform; its home is taken to be /home/<login_user>. With the default the script
     is byte-for-byte what it was before the parameter existed.
 
     The script does not create the account. On an image without it,
@@ -315,9 +262,6 @@ def build_user_data(*, tailscale_authkey: str = "", hostname: str = "",
         raise ValueError(
             f"login_user must be a plain Linux account name, got "
             f"{login_user!r}")
-    sidecar_source = SIDECAR_PATH.read_text()
-    if "MANIFOLD_SIDECAR_EOF" in sidecar_source:
-        raise ValueError("sidecar source must not contain the heredoc marker")
     if tailscale_authkey:
         if not _AUTHKEY_RE.match(tailscale_authkey):
             # Never quoted back: it is a secret.
@@ -336,8 +280,8 @@ def build_user_data(*, tailscale_authkey: str = "", hostname: str = "",
         listeners = _LISTENERS_PLAIN
     if cluster_mesh_mode:
         # Phase 118: a node of a cluster with more than one node. The
-        # firewall goes in first, before the driver, Docker, the sidecar or
-        # Tailscale: nothing that listens is ever up without it.
+        # firewall goes in first, before the driver, Docker or Tailscale:
+        # nothing that listens is ever up without it.
         port = cluster_firewall.mesh_port_for(
             cluster_mesh_mode, cluster_mesh_port
             if cluster_mesh_port is not None else 0)
@@ -347,7 +291,6 @@ def build_user_data(*, tailscale_authkey: str = "", hostname: str = "",
     else:
         cluster_block = ""
     return _TEMPLATE.format(
-        sidecar_source=sidecar_source,
         tailscale_block=ts_block,
         tailscale_note=note,
         listener_note=listeners,

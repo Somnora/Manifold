@@ -1471,11 +1471,10 @@ class Dispatcher:
         WHAT THIS DOES NOT COVER, stated so nobody trusts it further than it
         goes: a CPU-bound phase - CUDA extension builds, weights streaming
         off NFS - shows little or no GPU utilization, so a long setup is NOT
-        protected by this. Neither is a box whose telemetry is broken or
-        whose sidecar never came up, where there are no samples at all. In
-        both cases the sweep behaves exactly as it did before. This only
-        ever ADDS protection on positive evidence of work; it never removes
-        any, and it is not a substitute for keep-alive or an idle timeout
+        protected by this. Neither is a box that gives no readings, where
+        there are no samples at all. In both cases the sweep behaves exactly
+        as it did before. This only ever ADDS protection on positive evidence
+        of work; it never removes any, and it is not a substitute for keep-alive or an idle timeout
         that matches the job.
         """
         threshold = getattr(self.settings.idle, "busy_util_pct", 0)
@@ -3758,8 +3757,7 @@ class Dispatcher:
                     # this box is CONNECTED and doing nothing Manifold can
                     # see - and the per-launch idle floor is 300s, shorter
                     # than a ~7 minute GCE provision. Judging it here would
-                    # reap a machine mid-setup, with nothing rescuable
-                    # because its sidecar is not up yet. The boot and
+                    # reap a machine mid-setup. The boot and
                     # provisioning budgets own this window; the idle clock
                     # starts when the box becomes usable.
                     self._note_activity(
@@ -4470,7 +4468,7 @@ class Dispatcher:
         self.notifier.notify("instance_ceiling", title, body, ref=instance_id)
 
     # F7b: a blocked termination is retried by this loop forever, and every
-    # retry re-runs the FULL rescue (sidecar walk, whole-scratch rsync,
+    # retry re-runs the FULL rescue (a look, whole-scratch rsync,
     # per-file SSH downloads) against files that have not moved. At the 15s
     # idle poll that is four full rescues a minute, indefinitely. Back off
     # per instance instead: 15s -> 30s -> 60s -> ... -> 15 minutes.
@@ -5050,10 +5048,9 @@ class Dispatcher:
         report it.
 
         ABSENT IS NOT ZERO, and that is why this exists rather than an inline
-        `.get(key, 0)`. A sidecar is frozen into an instance at launch, so a
-        box running since before a field existed simply omits it; defaulting
-        that to 0 would record "the GPUs were doing nothing" for a box we
-        know nothing about, and idle-spend accounting would then bill its
+        `.get(key, 0)`. Some drivers do not know a reading; defaulting that
+        to 0 would record "the GPUs were doing nothing" for a box we know
+        nothing about, and idle-spend accounting would then bill its
         whole lifetime as idle. An empty list becomes a NULL column, which
         every reader treats as "not measured".
         """
@@ -5141,10 +5138,9 @@ class Dispatcher:
                     if metrics.get("active_ide_processes"):
                         self.touch_activity(instance_id)
                 except Exception:
-                    gpus = None   # sidecar not up yet / not installed
+                    gpus = None   # no answer
             if not gpus:
-                # Externally-launched boxes have no sidecar (our cloud-init
-                # never ran there): nvidia-smi over the managed connection.
+                # nvidia-smi alone, should the program give no answer.
                 payload = await self.orchestrator.gpu_metrics_via_ssh(
                     instance_id)
                 gpus = (payload or {}).get("gpus")

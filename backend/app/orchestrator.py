@@ -24,7 +24,7 @@ Control flow for a launch:
               only mode-specific step) and start a ManagedConnection, which
               keeps itself alive with reconnect+backoff from then on.
 7. PROVISION  the launch stays "booting" until the box says its own setup
-              finished (cloud-init: driver, Docker, runtime, sidecar). Only
+              finished (cloud-init: driver, Docker, runtime). Only
               then does it become "active". SSH answering is not the same
               fact as the machine being usable - see sweep_provisioning.
 """
@@ -51,7 +51,7 @@ from . import cluster_mesh
 from .cloud_listing import ANSWER_SECONDS, CloudListing
 from . import mesh_stage
 from . import templates as templates_mod
-from .cloud_init import (BOOT_TIMES_PROBE, DEFAULT_LOGIN_USER, SIDECAR_PROBE, build_user_data,
+from .cloud_init import (BOOT_TIMES_PROBE, DEFAULT_LOGIN_USER, build_user_data,
                          describe_boot)
 from .config import CLUSTER_MESH_MODES, Settings
 from .data_safety import (
@@ -121,7 +121,7 @@ OBSERVED_STOP_STATUSES = ("terminated", "terminating", "preempted")
 # launch fail minutes later at the API with something opaque.
 MAX_EXTRA_FILESYSTEMS = 4
 
-# Sidecar-free GPU sampling (gpu_metrics_via_ssh): one CSV line per GPU.
+# GPU sampling without the sidecar's program (gpu_metrics_via_ssh): one CSV line per GPU.
 NVIDIA_SMI_METRICS = (
     "nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu "
     "--format=csv,noheader,nounits"
@@ -148,8 +148,8 @@ CREATE_IN_FLIGHT_STATUSES = ("launching", "retrying")
 #
 # "The provider says RUNNING" is not "the machine is ready". On Lambda the two
 # nearly coincide; on a stock-Ubuntu GCE image sshd answers minutes before
-# cloud-init has finished building the NVIDIA driver, installing Docker and
-# starting the sidecar. These are the cheapest questions that tell the
+# cloud-init has finished building the NVIDIA driver and installing Docker.
+# These are the cheapest questions that tell the
 # difference, asked over the managed connection.
 
 # 1. Did OUR cloud-init run to completion? The script sets -e, so the marker
@@ -3960,10 +3960,8 @@ class Orchestrator:
         return self._sidecar_factory(conn)
 
     async def gpu_metrics_via_ssh(self, instance_id: str) -> dict | None:
-        """GPU metrics without a sidecar, same payload shape as the
-        sidecar's /metrics. Instances launched outside Manifold never got
-        our cloud-init, so no sidecar runs on them - but the managed SSH
-        connection is there, and nvidia-smi answers over it. Returns None
+        """GPU metrics from nvidia-smi alone, in the sidecar's shape, for
+        when its program gives no answer (no Python there). Returns None
         when the connection is down or the box has no working nvidia-smi.
         """
         conn = self.connections.get(instance_id)
@@ -3992,21 +3990,6 @@ class Orchestrator:
         if not gpus:
             return None
         return {"available": True, "gpus": gpus, "source": "ssh"}
-
-    async def diagnose_sidecar(self, instance_id: str) -> dict:
-        """Ask the instance directly why its sidecar is not answering, over
-        the managed SSH connection (which is known-good when we get here)."""
-        conn = self.connections.get(instance_id)
-        if conn is None:
-            raise LaunchRejected(409, f"no managed connection to {instance_id}")
-        if conn.state != ConnectionState.CONNECTED:
-            raise LaunchRejected(
-                409,
-                f"SSH is not connected to {instance_id} "
-                f"(state: {conn.state.value}); cannot probe the instance",
-            )
-        from .diagnostics import diagnose_sidecar as _diagnose
-        return await _diagnose(conn.run)
 
     def model_client_for(self, instance_id: str) -> ModelClient | None:
         conn = self.connections.get(instance_id)
@@ -4043,7 +4026,7 @@ class Orchestrator:
         confirm_owner reflexively.
 
         Unless force=true:
-        1. Ask the sidecar what valuable files sit in ephemeral scratch (the
+        1. Look what valuable files sit in ephemeral scratch (the
            disk that dies with the box).
         2. RESCUE them per the data-safety policy: rsync the whole scratch
            dir to the persistent volume (cheap, datacenter-local) and/or pull
@@ -4199,7 +4182,7 @@ class Orchestrator:
         """Identity of an unsaved file set, for notification dedupe.
 
         Paths only: sizes and error strings jitter between rescue attempts
-        (a partial download, a different sidecar error) and would make an
+        (a partial download, a different error) and would make an
         unchanged situation look new on every retry.
         """
         return frozenset(
@@ -4313,10 +4296,9 @@ class Orchestrator:
         is on it ({"count", "size_bytes"}), and what went wrong while looking.
         None instead of a list when nobody could look.
 
-        Manifold looks itself, over the SSH connection. The sidecar is asked
-        when that gives no answer: it knows the file types of the version that
-        launched the instance, does not count the rest, and on some machines
-        never answers (every gpu_1x_rtx6000 in December 2026)."""
+        Manifold looks itself, over the SSH connection. When that gives no
+        answer, the sidecar client is asked: a mock one names files, a real
+        one has no other way to look."""
         conn, sidecar = self.connections.get(instance_id), self.sidecar_for(instance_id)
         if conn is None or sidecar is None:
             return None, None, "there is no connection to the instance"
@@ -4340,7 +4322,7 @@ class Orchestrator:
 
         Never raises: a rescue failure becomes evidence in the report, which
         the caller (terminate) then weighs against the policy. Raising here
-        would mean a broken sidecar could wedge every termination.
+        would mean one broken machine could wedge every termination.
         """
         prefs = self._data_safety()
         report: dict = {
@@ -5686,9 +5668,8 @@ class Orchestrator:
              failure recorded: waiting forever on a billing box is worse
              than an active box carrying a warning;
           5. absent and the budget is spent -> fail the row, and never
-             terminate. A box whose sidecar never came up is a box a rescue
-             cannot save anything from, so destroying it here would destroy
-             data to tidy up a status field.
+             terminate. Nobody has seen what is on that box, so destroying
+             it here could destroy data to tidy up a status field.
 
         A launch carrying a GCP data volume (Phase 112) has one extra step
         between 3 and the promotion, and it INVERTS the trade in 4: the
@@ -5736,7 +5717,7 @@ class Orchestrator:
                 # log / look at why the session died).
                 detail = (
                     f"answered SSH but did not finish provisioning within "
-                    f"{budget:.0f}s (the driver, Docker and the sidecar are "
+                    f"{budget:.0f}s (the driver and Docker are "
                     f"installed by Manifold's boot script after first "
                     f"boot; see /var/log/manifold-init.log on the box)"
                     if signal == "pending" else
@@ -5787,7 +5768,7 @@ class Orchestrator:
         if signal == "incomplete":
             fields["error"] = (
                 "cloud-init finished but Manifold's setup did not complete: "
-                "the driver, Docker, the NVIDIA runtime or the sidecar may "
+                "the driver, Docker or the NVIDIA runtime may "
                 "be missing. Jobs may fail; /var/log/manifold-init.log on "
                 "the instance says which step it was.")
             self.db.record_audit(
@@ -5800,24 +5781,18 @@ class Orchestrator:
         await self._record_silent_sidecar(instance_id, conn)
 
     async def _record_silent_sidecar(self, instance_id: str, conn) -> None:
-        """If the sidecar does not answer on a machine that is ready, write
-        down what the machine says about it (Phase 149). It stayed silent on
-        every gpu_1x_rtx6000 for a week and nothing recorded why."""
+        """If a machine that is ready does not answer, write down why (Phase
+        149): on every gpu_1x_rtx6000 it was silent for a week, and nothing
+        recorded that."""
         try:
             await self._sidecar_factory(conn).metrics()
             return
-        except Exception:   # noqa: BLE001 - the launch is active already
-            pass
-        try:
-            _code, out, _err = await conn.run(SIDECAR_PROBE, timeout=20.0)
-        except (ConnectionError, OSError):
-            return                          # the link broke: that is no answer
-        said = "; ".join(line.strip() for line in out.splitlines() if line.strip())
+        except Exception as exc:   # noqa: BLE001 - the launch is active already
+            why = str(exc) or type(exc).__name__
         self.db.record_audit(
             "backend", "sidecar_silent",
-            f"{instance_id}: the machine is ready and its sidecar does not "
-            f"answer, so Manifold has no file browser there. The machine says: "
-            f"{said[:600] or 'nothing about it'}")
+            f"{instance_id}: the machine is ready and does not answer Manifold's "
+            f"questions, so there is no file browser: {why[:600]}")
 
     async def _record_boot_times(self, launch: dict, instance_id: str,
                                  connected_at: str, conn) -> None:

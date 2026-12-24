@@ -96,10 +96,6 @@ def test_viewer_cannot_spend_or_act(viewer):
                                        "parameters": {}}).status_code == 403
     assert viewer.post("/downloads/token").status_code == 403
     assert viewer.delete("/tasks/finished").status_code == 403
-    # diagnose is a GET that executes commands on the box - work, not
-    # observation.
-    assert viewer.get(
-        "/instances/i-x/sidecar/diagnose").status_code == 403
 
 
 def test_capsule_reads_are_viewer_and_replay_is_operator(owner, viewer,

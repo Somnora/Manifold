@@ -1,48 +1,9 @@
-"""cloud-init user-data invariants. The sidecar's dependencies must install
-into the SAME interpreter its systemd unit runs, or it crash-loops on boot
-and shows 'sidecar not reachable' forever — the recurring live-test symptom.
-"""
+"""cloud-init user-data invariants."""
 
 import re
 import subprocess
 
 from app.cloud_init import BOOT_TIMES_PROBE, build_user_data, describe_boot
-
-
-def test_sidecar_deps_target_the_service_interpreter():
-    ud = build_user_data()
-
-    # The service runs the system interpreter explicitly.
-    assert "ExecStart=/usr/bin/python3 /opt/manifold/manifold_sidecar.py" in ud
-
-    # Its deps are installed with that SAME interpreter (not a bare `python3`
-    # that might resolve to conda on Lambda ML images).
-    install = next(
-        l for l in ud.splitlines()
-        if "pip install" in l and "fastapi" in l
-    )
-    assert install.startswith("/usr/bin/python3 -m pip install")
-    assert "uvicorn" in install and "pynvml" in install
-
-    # PEP 668 handled, with a fallback for older pip, and non-fatal so a
-    # dep failure cannot brick an otherwise usable GPU box.
-    assert "--break-system-packages" in ud
-    assert "sidecar deps failed to install" in ud
-
-
-def test_no_bare_python3_pip_install_for_sidecar_deps():
-    """Guard against regressing to `python3 -m pip install fastapi ...`, which
-    is the exact line that put the deps on the wrong interpreter."""
-    ud = build_user_data()
-    for line in ud.splitlines():
-        if "pip install" in line and "fastapi" in line:
-            assert not re.match(r"\s*python3 -m pip install", line), line
-
-
-def test_sidecar_binds_loopback_only():
-    ud = build_user_data()
-    # Belt-and-suspenders: the embedded sidecar still serves 127.0.0.1 only.
-    assert '127.0.0.1", port=9411' in ud
 
 
 def test_claude_cli_on_path():
@@ -165,7 +126,7 @@ def test_the_script_writes_down_when_each_part_began(tmp_path):
     assert subprocess.run(["bash", "-n"], input=script, text=True).returncode == 0
     ours = [line for line in script.splitlines() if line.startswith("began")]
     assert [line.split(maxsplit=1)[1].strip('"') for line in ours[1:]] == [
-        "driver", "docker", "docker test", "sidecar", "claude", "tailscale", "end"]
+        "driver", "docker", "docker test", "workspace", "claude", "tailscale", "end"]
     folder = tmp_path / "manifold"
     (tmp_path / "uptime").write_text("660.42 1200.10\n")
     there = {"/var/lib/manifold": str(folder), "/proc/uptime": str(tmp_path / "uptime")}
@@ -179,7 +140,7 @@ def test_the_script_writes_down_when_each_part_began(tmp_path):
     said = describe_boot(run(BOOT_TIMES_PROBE), until_answer=660, until_connected=600)
     assert said.startswith("first connection 10.0 min after the launch. The machine "
                            "started after 0.0 min; Manifold's setup ran from ")
-    assert "docker test 0 s, sidecar" in said or "docker test 1 s, sidecar" in said
+    assert "docker test 0 s, workspace" in said or "docker test 1 s, workspace" in said
     folder.joinpath("init-times").unlink()
     assert describe_boot(run(BOOT_TIMES_PROBE), until_answer=1, until_connected=1) is None
     # Not being able to write it down does not stop the setup.

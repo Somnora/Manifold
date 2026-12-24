@@ -1,347 +1,390 @@
-"""Sidecar unit tests with mocked pynvml and a temp ephemeral root.
+"""The program that answers questions about a GPU machine (Phase 154).
 
-The sidecar lives outside the backend package (it ships to the instance),
-so we import it by path.
+First its answers, called as a function on folders made here. Then the same
+over a real SSH connection, the way Manifold asks: nvidia-smi and ps are
+stand-ins there, Python and the files are real.
 """
 
 import importlib.util
+import json
+import os
+import shlex
+import subprocess
 import sys
+import time
 from pathlib import Path
 
-from fastapi.testclient import TestClient
+import pytest
 
-SIDECAR_PATH = (
-    Path(__file__).resolve().parent.parent.parent / "sidecar" / "manifold_sidecar.py"
+from app import sidecar_client
+from app.connections import ManagedConnection
+from app.sidecar_client import (
+    RealSidecarClient,
+    SidecarError,
+    SidecarRefused,
+    question,
 )
-spec = importlib.util.spec_from_file_location("manifold_sidecar", SIDECAR_PATH)
+from tests.conftest import make_settings
+from tests.ssh_box import GpuBox
+from tests.test_reconcile import launch_connected
+from tests.test_uploads import until
+
+PROGRAM = Path(__file__).resolve().parents[2] / "sidecar" / "manifold_sidecar.py"
+spec = importlib.util.spec_from_file_location("manifold_sidecar", PROGRAM)
 sidecar = importlib.util.module_from_spec(spec)
-sys.modules["manifold_sidecar"] = sidecar
 spec.loader.exec_module(sidecar)
 
 
-class FakeMemory:
-    used = 8 * 1024**3
-    total = 24 * 1024**3
+class Disks:
+    """The two disks of a machine, and what the program says about them."""
+
+    def __init__(self, folder):
+        self.scratch, self.volume = folder / "ephemeral", folder / "nfs"
+        self.scratch.mkdir()
+        self.volume.mkdir()
+
+    def put(self, path: str, size: int = 1) -> Path:
+        file = self.volume / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"x" * size)
+        return file
+
+    def ask(self, what: str, path: str = "", root_name="persistent", **more) -> dict:
+        return sidecar.reply({"ask": what, "root_name": root_name, "path": path, **more},
+                             {"ephemeral": self.scratch, "persistent": self.volume})
 
 
-class FakeUtil:
-    gpu = 87
+@pytest.fixture
+def disks(tmp_path):
+    return Disks(tmp_path)
 
 
-class FakeNvml:
-    """Duck-typed pynvml: one GPU, fixed readings."""
-
-    NVML_TEMPERATURE_GPU = 0
-
-    def __init__(self, fail_init=False):
-        self.fail_init = fail_init
-        self.init_calls = 0
-
-    def nvmlInit(self):
-        self.init_calls += 1
-        if self.fail_init:
-            raise RuntimeError("NVML: driver not loaded")
-
-    def nvmlDeviceGetCount(self):
-        return 1
-
-    def nvmlDeviceGetHandleByIndex(self, i):
-        return f"handle-{i}"
-
-    def nvmlDeviceGetMemoryInfo(self, handle):
-        return FakeMemory()
-
-    def nvmlDeviceGetUtilizationRates(self, handle):
-        return FakeUtil()
-
-    def nvmlDeviceGetTemperature(self, handle, kind):
-        return 71
-
-    def nvmlDeviceGetName(self, handle):
-        return b"NVIDIA A10"
+# -- the files ---------------------------------------------------------------------
 
 
-def make_client(tmp_path, nvml=None):
-    app = sidecar.create_app(
-        nvml=nvml or FakeNvml(),
-        ephemeral_root=tmp_path / "ephemeral",
-        persistent_root=tmp_path / "nfs",
-    )
-    return TestClient(app)
+def test_a_folder_is_listed_folders_first(disks):
+    disks.put("data/raw/day1.wav", 100)
+    disks.put("data/Zebra.txt", 42)
+    disks.put("data/apple.txt")
+    (disks.volume / "data" / "link").symlink_to(disks.volume / "data" / "raw")
+    said = disks.ask("list", "/data")["answer"]
+    assert [(e["name"], e["is_dir"]) for e in said["entries"]] == [
+        ("raw", True), ("apple.txt", False), ("link", False), ("Zebra.txt", False)]
+    assert said["entries"][3]["size_bytes"] == 42 and said["entries"][0]["size_bytes"] == 0
+    assert said["entries"][3]["modified"].endswith("+00:00")
 
 
-def test_metrics_reads_gpu_via_pynvml(tmp_path):
-    client = make_client(tmp_path)
-    body = client.get("/metrics").json()
-    assert body["available"] is True
-    gpu = body["gpus"][0]
-    assert gpu == {
-        "index": 0,
-        "name": "NVIDIA A10",
-        "vram_used_mib": 8192,
-        "vram_total_mib": 24576,
-        "utilization_pct": 87,
-        "temperature_c": 71,
-    }
+def test_a_name_that_is_not_utf8_can_be_sent():
+    assert sidecar.readable(os.fsdecode(b"gr\xf6sse.pt")) == "gr\ufffdsse.pt"
 
 
-def test_metrics_degrades_without_driver(tmp_path):
-    client = make_client(tmp_path, nvml=FakeNvml(fail_init=True))
-    body = client.get("/metrics").json()
-    assert body["available"] is False
-    assert body["gpus"] == []
+@pytest.mark.parametrize("what", ["list", "usage", "delete"])
+def test_what_is_outside_or_not_there_is_refused(disks, what):
+    disks.put("a.txt")
+    assert "escapes" in disks.ask(what, "../../etc")["refused"]
+    assert "escapes" in disks.ask(what, "../ephemeral")["refused"]
+    assert "unknown root" in disks.ask(what, "", root_name="home")["refused"]
+    assert "not found" in disks.ask(what, "nope")["refused"]
 
 
-def test_nvml_initialized_once(tmp_path):
-    nvml = FakeNvml()
-    client = make_client(tmp_path, nvml=nvml)
-    client.get("/metrics")
-    client.get("/metrics")
-    assert nvml.init_calls == 1
+def test_a_link_out_of_the_disk_is_not_followed(disks, tmp_path):
+    (tmp_path / "private").mkdir()
+    (tmp_path / "private" / "key").write_text("x")
+    (disks.volume / "way-out").symlink_to(tmp_path / "private")
+    assert "escapes" in disks.ask("list", "way-out")["refused"]
+    assert "escapes" in disks.ask("delete", "way-out/key")["refused"]
+    assert (tmp_path / "private" / "key").exists()
 
 
-def test_metrics_stream_websocket(tmp_path):
-    client = make_client(tmp_path)
-    with client.websocket_connect("/metrics/stream") as ws:
-        payload = ws.receive_json()
-    assert payload["available"] is True
-    assert payload["gpus"][0]["utilization_pct"] == 87
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+def test_a_folder_that_may_not_be_read_says_so(disks):
+    disks.put("shut/a.txt")
+    (disks.volume / "shut").chmod(0)
+    try:
+        assert "Permission denied" in disks.ask("list", "shut")["refused"]
+    finally:
+        (disks.volume / "shut").chmod(0o700)
 
 
-def test_unpersisted_finds_valuable_files(tmp_path):
-    root = tmp_path / "ephemeral"
-    (root / "checkpoints").mkdir(parents=True)
-    big = root / "checkpoints" / "model.safetensors"
-    big.write_bytes(b"x" * 2048)
-    (root / "notes.txt").write_text("not valuable")          # not matched
-    (root / "sample.png").write_bytes(b"y" * 100)
-
-    client = make_client(tmp_path)
-    body = client.get("/storage/unpersisted").json()
-    paths = [f["path"] for f in body["files"]]
-    assert paths == ["checkpoints/model.safetensors", "sample.png"]  # size desc
-    assert body["files"][0]["size_bytes"] == 2048
-
-
-def test_unpersisted_empty_when_no_root(tmp_path):
-    client = make_client(tmp_path)          # ephemeral dir never created
-    body = client.get("/storage/unpersisted").json()
-    assert body["files"] == []
+def test_usage_counts_all_that_is_inside_heaviest_first(disks):
+    disks.put("fs/research/scrapes/dump.jsonl", 5000)
+    disks.put("fs/research/notes.txt", 100)
+    disks.put("fs/small/tiny.txt", 10)
+    disks.put("fs/loose.bin", 300)
+    (disks.volume / "fs" / "again").symlink_to(disks.volume / "fs" / "research")
+    said = disks.ask("usage", "fs")["answer"]
+    assert [(c["name"], c["is_dir"], c["total_bytes"], c["file_count"])
+            for c in said["children"]] == [
+        ("research", True, 5100, 2), ("loose.bin", False, 300, 1),
+        ("small", True, 10, 1), ("again", False, 0, 0)]
+    assert said["truncated"] is False
 
 
-def test_fs_list_one_level_dirs_first(tmp_path):
-    nfs = tmp_path / "nfs" / "manifold-data"
-    (nfs / "datasets" / "raw").mkdir(parents=True)
-    (nfs / "outputs").mkdir()
-    (nfs / "zebra.txt").write_bytes(b"z" * 42)
-    (nfs / "datasets" / "raw" / "day1.wav").write_bytes(b"w" * 100)
-
-    client = make_client(tmp_path)
-    body = client.get("/fs/list", params={
-        "root_name": "persistent", "path": "manifold-data",
-    }).json()
-    names = [(e["name"], e["is_dir"]) for e in body["entries"]]
-    # Directories first, alphabetical; files after.
-    assert names == [("datasets", True), ("outputs", True), ("zebra.txt", False)]
-    zebra = body["entries"][2]
-    assert zebra["size_bytes"] == 42
-    # Descend one level.
-    body = client.get("/fs/list", params={
-        "root_name": "persistent", "path": "manifold-data/datasets",
-    }).json()
-    assert [e["name"] for e in body["entries"]] == ["raw"]
+def test_a_walk_that_was_cut_short_says_so(disks, monkeypatch):
+    for number in range(20):
+        disks.put(f"fs/{number}/a.txt")
+    monkeypatch.setattr(sidecar, "MAX_SCAN_ENTRIES", 5)
+    said = disks.ask("usage", "fs")["answer"]
+    assert said["truncated"] is True and sum(c["file_count"] for c in said["children"]) < 5
+    assert sidecar.recent({"persistent": disks.volume}, 24, 50)["truncated"] is True
 
 
-def test_fs_list_errors(tmp_path):
-    (tmp_path / "nfs").mkdir()
-    client = make_client(tmp_path)
-    assert client.get("/fs/list", params={
-        "root_name": "persistent", "path": "nope",
-    }).status_code == 404
-    assert client.get("/fs/list", params={
-        "root_name": "bogus", "path": "",
-    }).status_code == 400
-    # Traversal out of the root is refused.
-    assert client.get("/fs/list", params={
-        "root_name": "persistent", "path": "../../etc",
-    }).status_code == 400
+def test_recent_files_of_both_disks_newest_first(disks):
+    old = disks.put("outputs/old.bin")
+    os.utime(old, (time.time() - 90_000,) * 2)
+    hour = disks.put("outputs/result.srt", 20)
+    os.utime(hour, (time.time() - 3600,) * 2)
+    (disks.scratch / "scratch.pt").write_bytes(b"y" * 10)
+
+    def recent(hours=24, limit=50):
+        said = sidecar.reply({"ask": "recent", "hours": hours, "limit": limit}, {
+            "ephemeral": disks.scratch, "persistent": disks.volume})["answer"]
+        assert said["truncated"] is False and said["hours"] == hours
+        return [(f["root"], f["path"], f["size_bytes"]) for f in said["files"]]
+    assert recent() == [("ephemeral", "scratch.pt", 10),
+                        ("persistent", "outputs/result.srt", 20)]
+    assert recent(limit=1) == [("ephemeral", "scratch.pt", 10)]
+    assert recent(hours=48)[2] == ("persistent", "outputs/old.bin", 1)
 
 
-def test_fs_usage_recursive_sizes_heaviest_first(tmp_path):
-    nfs = tmp_path / "nfs" / "fs"
-    (nfs / "research" / "scrapes").mkdir(parents=True)
-    (nfs / "small").mkdir()
-    (nfs / "research" / "scrapes" / "dump1.jsonl").write_bytes(b"x" * 5000)
-    (nfs / "research" / "notes.txt").write_bytes(b"n" * 100)
-    (nfs / "small" / "tiny.txt").write_bytes(b"t" * 10)
-    (nfs / "loose.bin").write_bytes(b"l" * 300)
-
-    client = make_client(tmp_path)
-    body = client.get("/fs/usage", params={
-        "root_name": "persistent", "path": "fs",
-    }).json()
-    by_name = {c["name"]: c for c in body["children"]}
-    assert by_name["research"]["total_bytes"] == 5100    # recursive
-    assert by_name["research"]["file_count"] == 2
-    assert by_name["loose.bin"]["total_bytes"] == 300
-    assert by_name["small"]["total_bytes"] == 10
-    # Heaviest first — the cleanup view.
-    assert [c["name"] for c in body["children"]] == [
-        "research", "loose.bin", "small",
-    ]
-    assert body["truncated"] is False
+# -- deleting -----------------------------------------------------------------------
 
 
-def test_fs_delete_file_and_dir(tmp_path):
-    nfs = tmp_path / "nfs" / "fs"
-    (nfs / "old-scrapes").mkdir(parents=True)
-    (nfs / "old-scrapes" / "dump.jsonl").write_bytes(b"x" * 10)
-    (nfs / "keep.txt").write_bytes(b"k")
-
-    client = make_client(tmp_path)
-    # Directory without recursive: refused with guidance.
-    resp = client.post("/fs/delete", json={
-        "root_name": "persistent", "path": "fs/old-scrapes",
-    })
-    assert resp.status_code == 409
-    assert "recursive" in resp.json()["detail"]
-    # With recursive: gone.
-    resp = client.post("/fs/delete", json={
-        "root_name": "persistent", "path": "fs/old-scrapes", "recursive": True,
-    })
-    assert resp.status_code == 200
-    assert not (nfs / "old-scrapes").exists()
-    assert (nfs / "keep.txt").exists()          # neighbors untouched
-    # Plain file delete.
-    client.post("/fs/delete", json={
-        "root_name": "persistent", "path": "fs/keep.txt",
-    })
-    assert not (nfs / "keep.txt").exists()
+def test_a_folder_goes_only_when_that_is_said(disks):
+    disks.put("fs/old/dump.jsonl")
+    keep = disks.put("fs/keep.txt")
+    assert "recursive=true" in disks.ask("delete", "fs/old")["refused"]
+    assert (disks.volume / "fs/old/dump.jsonl").exists()
+    assert disks.ask("delete", "fs/old/", recursive=True) == {
+        "answer": {"deleted": "persistent:fs/old/"}}
+    assert not (disks.volume / "fs/old").exists() and keep.exists()
+    disks.ask("delete", "fs/keep.txt")
+    assert not keep.exists()
 
 
-def test_fs_delete_falls_back_to_sudo_when_unlink_is_denied(tmp_path, monkeypatch):
-    # Job outputs are root-owned; the ubuntu sidecar's plain remove is denied.
-    nfs = tmp_path / "nfs" / "outputs"
-    (nfs / "job-out").mkdir(parents=True)
-    (nfs / "job-out" / "model.bin").write_bytes(b"x")
-
-    def denied(*a, **k):
-        raise PermissionError("Operation not permitted")
-    monkeypatch.setattr(sidecar.shutil, "rmtree", denied)
-
-    calls = {}
-
-    def fake_run(argv, **k):
-        calls["argv"] = argv
-        return type("R", (), {"returncode": 0, "stderr": ""})()
-    monkeypatch.setattr(sidecar.subprocess, "run", fake_run)
-
-    client = make_client(tmp_path)
-    resp = client.post("/fs/delete", json={
-        "root_name": "persistent", "path": "outputs/job-out", "recursive": True,
-    })
-    assert resp.status_code == 200
-    # Escalated via a jail-confined, shell-free sudo rm.
-    assert calls["argv"][:4] == ["sudo", "-n", "rm", "-rf"]
-    assert calls["argv"][-2] == "--"                       # stops option parsing
-    assert calls["argv"][-1] == str((nfs / "job-out").resolve())
+@pytest.mark.parametrize("path", ["", "/", ".", "fs/.."])
+def test_a_whole_disk_is_not_deleted(disks, path):
+    disks.put("fs/a.txt")
+    assert "filesystem root" in disks.ask("delete", path, recursive=True)["refused"]
+    assert (disks.volume / "fs/a.txt").exists()
 
 
-def test_fs_delete_reports_when_even_sudo_cannot_remove(tmp_path, monkeypatch):
-    nfs = tmp_path / "nfs" / "outputs"
-    (nfs / "stuck").mkdir(parents=True)
-    monkeypatch.setattr(sidecar.shutil, "rmtree",
-                        lambda *a, **k: (_ for _ in ()).throw(PermissionError()))
-    monkeypatch.setattr(sidecar.subprocess, "run",
-                        lambda *a, **k: type("R", (), {
-                            "returncode": 1, "stderr": "rm: cannot remove"})())
-    client = make_client(tmp_path)
-    resp = client.post("/fs/delete", json={
-        "root_name": "persistent", "path": "outputs/stuck", "recursive": True,
-    })
-    assert resp.status_code == 500
-    assert "elevated privileges" in resp.json()["detail"]
+def test_deleting_a_link_leaves_what_it_points_to(disks, tmp_path):
+    """A Hugging Face cache is full of them."""
+    disks.put("blobs/abc", 9)
+    for name, target in (("file", disks.volume / "blobs/abc"), ("folder", disks.volume / "blobs"),
+                         ("outside", tmp_path), ("broken", tmp_path / "gone")):
+        (disks.volume / name).symlink_to(target)
+        assert "answer" in disks.ask("delete", name), name
+        assert not (disks.volume / name).is_symlink()
+    assert (disks.volume / "blobs/abc").stat().st_size == 9
 
 
-def test_fs_delete_explains_nfs_busy_instead_of_directory_not_empty(
-        tmp_path, monkeypatch):
-    # Real case: a running job holds the HF cache open, NFS leaves hidden
-    # .nfs* placeholders, and rm reports a baffling "Directory not empty".
-    nfs = tmp_path / "nfs" / "cache"
-    nfs.mkdir(parents=True)
-    monkeypatch.setattr(sidecar.shutil, "rmtree",
-                        lambda *a, **k: (_ for _ in ()).throw(PermissionError()))
-    monkeypatch.setattr(sidecar.subprocess, "run",
-                        lambda *a, **k: type("R", (), {
-                            "returncode": 1,
-                            "stderr": "rm: cannot remove "
-                                      "'/lambda/nfs/x/cache/xet/logs': "
-                                      "Directory not empty"})())
-    client = make_client(tmp_path)
-    resp = client.post("/fs/delete", json={
-        "root_name": "persistent", "path": "cache", "recursive": True,
-    })
-    assert resp.status_code == 409                 # a conflict, not a crash
-    detail = resp.json()["detail"]
-    assert "still has these files open" in detail  # says what's really wrong
-    assert "Stop the job" in detail                # and what to do about it
+class Sudo:
+    """The plain delete is denied; this is what `sudo rm` does instead."""
+
+    def __init__(self, monkeypatch, says: str | None):
+        def denied(*_args):
+            raise PermissionError("Operation not permitted")
+
+        def run(argv, **_kwargs):
+            self.argv = argv
+            return subprocess.CompletedProcess(argv, 1 if says else 0, "", says or "")
+        monkeypatch.setattr(sidecar.shutil, "rmtree", denied)
+        monkeypatch.setattr(sidecar.subprocess, "run", run)
 
 
-def test_fs_delete_busy_hint_on_the_unprivileged_path(tmp_path, monkeypatch):
-    # Same shape when the plain remove (not sudo) hits it: OSError, not
-    # PermissionError, so it must not escape as a generic 500.
-    (tmp_path / "nfs" / "cache").mkdir(parents=True)
-    monkeypatch.setattr(
-        sidecar.shutil, "rmtree",
-        lambda *a, **k: (_ for _ in ()).throw(
-            OSError("[Errno 39] Directory not empty: 'xet/logs'")))
-    client = make_client(tmp_path)
-    resp = client.post("/fs/delete", json={
-        "root_name": "persistent", "path": "cache", "recursive": True,
-    })
-    assert resp.status_code == 409
-    assert "still has these files open" in resp.json()["detail"]
+def test_what_a_job_wrote_as_root_goes_with_sudo(disks, monkeypatch):
+    disks.put("outputs/job; rm x/model.bin")
+    sudo = Sudo(monkeypatch, None)
+    assert "answer" in disks.ask("delete", "outputs/job; rm x", recursive=True)
+    assert sudo.argv == ["sudo", "-n", "rm", "-rf", "--",
+                         str((disks.volume / "outputs/job; rm x").resolve())]
 
 
-def test_fs_delete_refuses_roots_and_escapes(tmp_path):
-    (tmp_path / "nfs").mkdir()
-    (tmp_path / "ephemeral").mkdir()
-    client = make_client(tmp_path)
-    for path in ("", "/", "."):
-        resp = client.post("/fs/delete", json={
-            "root_name": "persistent", "path": path, "recursive": True,
-        })
-        assert resp.status_code == 400, f"root delete allowed via {path!r}"
-    resp = client.post("/fs/delete", json={
-        "root_name": "ephemeral", "path": "../nfs", "recursive": True,
-    })
-    assert resp.status_code == 400
-    assert (tmp_path / "nfs").exists()
+def test_it_says_when_not_even_sudo_can(disks, monkeypatch):
+    disks.put("outputs/stuck/a")
+    Sudo(monkeypatch, "rm: cannot remove\n")
+    refused = disks.ask("delete", "outputs/stuck", recursive=True)["refused"]
+    assert refused == ("could not delete stuck: even with elevated privileges: "
+                       "rm: cannot remove")
 
 
-def test_recent_walks_both_roots_newest_first(tmp_path):
-    import os
-    import time as time_module
+@pytest.mark.parametrize("with_sudo", [True, False])
+def test_a_file_that_a_job_has_open_is_explained(disks, monkeypatch, with_sudo):
+    """A real case: a running job had the model cache open, and all it said
+    was "Directory not empty"."""
+    disks.put("cache/a")
+    Sudo(monkeypatch, "rm: cannot remove 'xet/logs': Directory not empty")
+    if not with_sudo:
+        def busy(*_args):
+            raise OSError(39, "Directory not empty")
+        monkeypatch.setattr(sidecar.shutil, "rmtree", busy)
+    refused = disks.ask("delete", "cache", recursive=True)["refused"]
+    assert "still has these files open" in refused and "Stop the job" in refused
 
-    eph = tmp_path / "ephemeral" / "run"
-    nfs = tmp_path / "nfs" / "manifold-data" / "outputs"
-    eph.mkdir(parents=True)
-    nfs.mkdir(parents=True)
-    old = nfs / "old.bin"
-    old.write_bytes(b"x")
-    os.utime(old, (time_module.time() - 90000,) * 2)   # >24h old
-    (eph / "scratch.pt").write_bytes(b"y" * 10)
-    (nfs / "result.srt").write_bytes(b"z" * 20)
 
-    client = make_client(tmp_path)
-    body = client.get("/storage/recent").json()
-    paths = {(f["root"], f["path"]) for f in body["files"]}
-    assert ("ephemeral", "run/scratch.pt") in paths
-    assert ("persistent", "manifold-data/outputs/result.srt") in paths
-    # The >24h-old file is excluded by the default window.
-    assert not any(f["path"].endswith("old.bin") for f in body["files"])
-    assert body["truncated"] is False
+# -- who is there ---------------------------------------------------------------------
 
-    # A wider window includes it.
-    body = client.get("/storage/recent", params={"hours": 48}).json()
-    assert any(f["path"].endswith("old.bin") for f in body["files"])
+
+@pytest.mark.parametrize("line,who", [
+    ("/home/ubuntu/.vscode-server/cli/servers/Stable-1/server/node /home/ubuntu/x.js", ["vscode"]),
+    ("sh /home/ubuntu/.vscode-server/bin/code-server --start-server", ["vscode"]),
+    ("/home/ubuntu/.cursor-server/node a b", ["cursor"]),
+    ("sshd: ubuntu@pts/0", ["ssh"]),
+    ("sshd-session: ubuntu@pts/1", ["ssh"]),
+    ("sshd: ubuntu@notty", []),
+    ("sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups", []),
+    ("python3 train.py --note vscode-server", []),
+    ("", []),
+])
+def test_who_is_at_the_machine(line, who):
+    assert sidecar.who_is_there(f"ARGS\n{line}\n{line}\n") == who
+
+
+def test_it_does_not_take_itself_for_an_editor():
+    """The question itself is in the list of processes while it is answered,
+    with this whole program in it. Taken for an editor, it would keep every
+    machine from ever counting as idle, and running up its bill."""
+    asked = question("metrics", seconds=20)
+    program = " ".join(shlex.split(asked))
+    # As `ps` shows it: line ends as they are, or escaped, or as spaces.
+    for shown in (program, program.replace("\n", "\\n"), program.replace("\n", " ")):
+        assert sidecar.who_is_there(f"{shown}\nbash -c {shown}\nsh -c {asked}\n") == []
+
+
+# -- over SSH ------------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def machine(tmp_path):
+    async with GpuBox(tmp_path / "box") as machine:
+        machine.tool("ps", 'echo "sshd: ubuntu@pts/0"')
+        machine.tool("nvidia-smi", 'echo "0, NVIDIA A10, 8192, 24576, 87, 71"')
+        link = ManagedConnection(
+            "10.0.0.9", make_settings(tmp_path).ssh, connect_fn=machine.connect)
+        link.start()
+        await until(lambda: link.state.value == "connected")
+        machine.link = link
+        machine.client = RealSidecarClient(link)
+        yield machine
+        await link.close()
+
+
+async def test_the_gpus_are_read_over_ssh(machine):
+    said = await machine.client.metrics()
+    assert said.pop("at").startswith("20")
+    assert said == {"available": True, "active_ide_processes": ["ssh"], "gpus": [{
+        "index": 0, "name": "NVIDIA A10", "vram_used_mib": 8192, "vram_total_mib": 24576,
+        "utilization_pct": 87, "temperature_c": 71}]}
+
+
+async def test_what_the_driver_does_not_know_stays_unknown(machine):
+    machine.tool("nvidia-smi", 'echo "0, NVIDIA GH200, 512, 97871, [N/A], [N/A]"')
+    [gpu] = (await machine.client.metrics())["gpus"]
+    assert gpu["utilization_pct"] is None and gpu["temperature_c"] is None
+    assert gpu["vram_used_mib"] == 512
+
+
+@pytest.mark.parametrize("script", [None, 'echo "No devices were found"; exit 6'])
+async def test_a_machine_without_a_gpu_says_who_is_there(machine, script):
+    if script is None:
+        (machine.tools / "nvidia-smi").unlink()
+    else:
+        machine.tool("nvidia-smi", script)
+    said = await machine.client.metrics()
+    assert (said["available"], said["gpus"], said["active_ide_processes"]) == (False, [], ["ssh"])
+
+
+async def test_the_files_are_read_and_deleted_over_ssh(machine):
+    strange = "it's \"größe\" $HOME; ls"
+    for path in ("/lambda/nfs/fs/" + strange, "/workspace/ephemeral/a.pt"):
+        machine.path(path).parent.mkdir(parents=True, exist_ok=True)
+        machine.path(path).write_bytes(b"12345")
+    client = machine.client
+    [entry] = (await client.list_dir("persistent", "fs"))["entries"]
+    assert (entry["name"], entry["size_bytes"]) == (strange, 5)
+    [child] = (await client.usage("ephemeral", ""))["children"]
+    assert (child["name"], child["total_bytes"]) == ("a.pt", 5)
+    assert {f["path"] for f in (await client.recent_files())["files"]} == {f"fs/{strange}", "a.pt"}
+    with pytest.raises(SidecarRefused, match="recursive=true"):
+        await client.delete_path("persistent", "fs", False)
+    await client.delete_path("persistent", f"fs/{strange}", False)
+    assert not machine.path("/lambda/nfs/fs/" + strange).exists()
+
+
+async def test_a_machine_without_python_did_not_answer(machine):
+    machine.tool("python3", "echo python3: command not found >&2; exit 127")
+    with pytest.raises(SidecarError, match="10.0.0.9 gave no usable answer: .*not found") as no:
+        await machine.client.metrics()
+    assert not isinstance(no.value, SidecarRefused)
+
+
+async def test_no_connection_is_no_answer(machine):
+    await machine.link.close()
+    with pytest.raises(SidecarError, match="no SSH connection"):
+        await machine.client.metrics()
+
+
+async def test_the_program_does_not_outlive_the_question(machine, monkeypatch):
+    """sshd does not stop a command that nobody waits for any more."""
+    machine.tool("nvidia-smi", "sleep 30")
+    monkeypatch.setattr(sidecar_client, "GRACE", 1)
+    with pytest.raises(SidecarError, match="timed out after 1s"):
+        await machine.client._ask("metrics", seconds=1)
+    await until(lambda: machine.ended is not None)
+    assert machine.ended in (-14, 142)                           # SIGALRM
+
+
+async def test_the_chart_asks_again_and_again(machine, monkeypatch):
+    monkeypatch.setattr(sidecar_client, "EVERY", 0.01)
+    seen = []
+    async for said in machine.client.metrics_stream():
+        seen.append(said["available"])
+        if len(seen) == 3:
+            break
+    assert seen == [True] * 3 and len(machine.asked) == 3
+
+
+def test_the_program_has_a_time_limit_but_not_for_deleting(tmp_path):
+    """A large folder that is half deleted helps nobody."""
+    def limit(ask: str) -> str:
+        program = PROGRAM.read_text().replace(
+            "signal.alarm(seconds)", "print('limit', seconds)")
+        done = subprocess.run(
+            [sys.executable, "-c", program, json.dumps({
+                "ask": ask, "seconds": 9, "root_name": "persistent", "path": "../x"})],
+            capture_output=True, text=True, check=True)
+        return done.stdout.splitlines()[0]
+    assert limit("usage") == "limit 9" and limit("delete").startswith("{")
+
+
+def test_a_question_fits_into_one_command():
+    """Linux takes no argument over 128 KB, and sshd passes one on as one."""
+    assert len(question("usage", seconds=120, root_name="persistent", path="x" * 4096)) < 60_000
+
+
+# -- the routes ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", [
+    "metrics", "files/recent", "files/list?root_name=ephemeral",
+    "files/usage?root_name=ephemeral"])
+def test_a_silent_machine_is_told_from_a_refusal(client, monkeypatch, route):
+    """502: nobody answered. A file that is not there is a 404."""
+    _, instance_id = launch_connected(client)
+    orch = client.app.state.orchestrator
+    monkeypatch.setattr(orch, "_sidecar_factory", RealSidecarClient)
+    link = orch.connections[instance_id]
+
+    async def silent(*_args, **_kwargs):
+        return 127, "", "bash: python3: command not found\n"
+    monkeypatch.setattr(link, "run", silent)
+    resp = client.get(f"/instances/{instance_id}/{route}")
+    assert resp.status_code == 502
+    assert "gave no usable answer: bash: python3: command not found" in resp.json()["detail"]
+
+    async def refuses(*_args, **_kwargs):
+        return 0, '{"refused": "ephemeral:x not found"}\n', ""
+    monkeypatch.setattr(link, "run", refuses)
+    assert client.get(f"/instances/{instance_id}/{route}").status_code == 404

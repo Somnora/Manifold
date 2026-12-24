@@ -10,8 +10,6 @@ When you launch an instance from the Instances page, Manifold provisions it
 automatically (via cloud-init, before you ever touch it):
 
 - **Docker + NVIDIA Container Toolkit** — job templates run in containers
-- **The Manifold sidecar** — reports GPU telemetry and file activity to the
-  dashboard; listens only on the instance's loopback, never the internet
 - **Claude Code CLI** — an AI agent you can run on the box itself
 - **Two kinds of disk:**
   - `/workspace/ephemeral` — scratch space. Dies with the instance.
@@ -111,7 +109,8 @@ cluster mesh's UDP port, behind a host firewall: see DECISIONS.md, "the
 mesh comes up behind a host firewall"). The dashboard terminal is
 xterm.js in your browser talking to the local backend, which owns an SSH
 connection to the instance — there is no web terminal service (ttyd, gotty,
-etc.) on the box. The sidecar binds to 127.0.0.1 and is reachable only
-through an SSH port forward. Shell access therefore exists exactly two
+etc.) on the box. GPU readings and the file browser use the same SSH
+connection: Manifold runs a small program there for each question (it needs
+Python 3.8 or later), and installs or starts nothing for it. Shell access therefore exists exactly two
 ways: through the backend's managed connection, or through your own SSH
 client with your own key (plus tailnet SSH if you enabled tailscale mode).

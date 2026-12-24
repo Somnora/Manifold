@@ -453,8 +453,8 @@ async def test_an_oversize_boot_script_is_refused_before_anything_is_sent():
 
 
 def test_manifolds_real_boot_script_fits_shadeforms_limit():
-    """With room to spare, Tailscale block included. If the sidecar grows
-    past the limit this fails here, not at a launch."""
+    """With room to spare, Tailscale block included. If it grows past the
+    limit this fails here, not at a launch."""
     script = build_user_data(login_user=LOGIN_USER,
                              tailscale_authkey="tskey-auth-" + "k" * 60,
                              hostname="manifold-" + "a" * 32)
@@ -1205,14 +1205,11 @@ def test_the_boot_script_sets_up_the_login_user_it_is_given():
     for line in ("usermod -aG docker shadeform",
                  "setfacl -m u:shadeform:rw /var/run/docker.sock",
                  "chown shadeform:shadeform /workspace/ephemeral",
-                 "User=shadeform",
                  "HOME=/home/shadeform bash",
                  "/home/shadeform/.bashrc"):
         assert line in shade, line
-    # Outside the embedded sidecar, the only 'ubuntu' left is the docker
-    # image tag.
-    head, _sidecar, tail = shade.split("MANIFOLD_SIDECAR_EOF")
-    for line in (head + tail).splitlines():
+    # The only 'ubuntu' left is the docker image tag.
+    for line in shade.splitlines():
         if "ubuntu" in line and not line.lstrip().startswith("#"):
             assert "base-ubuntu22.04" in line, line
     # And the default script is the Shadeform one with the user swapped
@@ -1286,7 +1283,7 @@ def test_a_shadeform_launch_goes_through_the_guards_and_dials_as_shadeform(
 
     # The boot script was built for the shadeform account...
     assert len(mock.scripts) == 1
-    assert "User=shadeform" in mock.scripts[0]
+    assert "usermod -aG docker shadeform" in mock.scripts[0]
     assert "User=ubuntu" not in mock.scripts[0]
     # ...and the managed connection logs in as the user the instance
     # reported.

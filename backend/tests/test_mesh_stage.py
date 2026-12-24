@@ -586,7 +586,7 @@ def test_the_boot_block_comes_first_and_masks_nftables_service():
                              tailscale_authkey="tskey-auth-test",
                              hostname="manifold-c-abc-n0")
     fw_at = script.index("Cluster host firewall")
-    for later in ("NVIDIA driver", "get.docker.com", "manifold-sidecar",
+    for later in ("NVIDIA driver", "get.docker.com",
                   "claude.ai/install.sh", "tailscale.com/install.sh",
                   "init-done"):
         assert fw_at < script.index(later), later

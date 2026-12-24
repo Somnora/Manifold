@@ -84,7 +84,7 @@ class LaunchPolicy:
     # Phase 110: the SECOND window, and deliberately not part of the one
     # above. boot_timeout_seconds covers "the provider says RUNNING"; this
     # covers "SSH answers" -> "cloud-init finished installing the driver,
-    # Docker, the NVIDIA runtime and the sidecar", anchored at connected_at.
+    # Docker and the NVIDIA runtime", anchored at connected_at.
     # Observed on a stock-Ubuntu GCE T4: RUNNING at ~36s, sshd at ~90s,
     # cloud-init done at ~7 min. 1200s leaves room for a DKMS driver build
     # without folding that tail into the boot budget - doing that would make

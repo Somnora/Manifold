@@ -13,7 +13,7 @@ export class ApiError extends Error {
   }
 }
 
-// Requests that ride the SSH connection to an instance (sidecar calls,
+// Requests that ride the SSH connection to an instance (GPU readings,
 // file listings) can be slow when the instance is struggling; a timeout
 // turns a silent hang into an honest error that names the real culprit.
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -61,12 +61,12 @@ async function request<T>(
     } catch {
       if (ctrl.signal.aborted) {
         // The backend accepted the connection but did not answer in time:
-        // usually the instance/sidecar side of the call, not the backend.
+        // usually the instance's side of the call, not the backend.
         throw new ApiError(
           0,
           `No answer after ${Math.round(timeoutMs / 1000)}s (${path}). ` +
-            "The backend is likely up but the instance or its sidecar is " +
-            "slow or unreachable.",
+            "The backend is likely up but the instance is slow or " +
+            "unreachable.",
         );
       }
       // Name the address it actually tried, not a hardcoded ":8000": with
@@ -252,13 +252,6 @@ export type ModelPreset = {
   // Extra vllm-serve parameters the preset needs (e.g. tensor_parallel: 8
   // for models that shard across all GPUs in one 8-GPU node).
   parameters?: Record<string, unknown>;
-};
-
-export type SidecarDiagnosis = {
-  cause: string;
-  summary: string;
-  port: number;
-  checks: { label: string; command: string; output: string }[];
 };
 
 export type Filesystem = {
@@ -1234,9 +1227,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ max_lifetime_seconds: maxLifetimeSeconds }),
     }),
-
-  diagnoseSidecar: (instanceId: string) =>
-    request<SidecarDiagnosis>(`/instances/${instanceId}/sidecar/diagnose`),
 
   templates: () =>
     request<{ templates: Template[]; errors: Record<string, string> }>(

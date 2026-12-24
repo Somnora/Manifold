@@ -10,14 +10,16 @@ import { uploadFile } from "@/lib/uploads";
 type Entry = { name: string; is_dir: boolean; size_bytes: number; modified: string };
 type UsageChild = { name: string; is_dir: boolean; total_bytes: number; file_count: number };
 
-// Full file browser for the instance, served by the sidecar over the
-// managed SSH connection (every region, no S3 keys). Two lenses on the
+// Full file browser for the instance, read over the managed
+// SSH connection (every region, no S3 keys). Two lenses on the
 // same directory: Browse (names, dirs first) and Sizes (recursive totals,
 // heaviest first — the "what is eating my filesystem" cleanup view).
 export function FileNavigator({ instanceId }: { instanceId: string }) {
   const [rootName, setRootName] = useState<"persistent" | "ephemeral">("persistent");
   const [path, setPath] = useState("");
-  const [entries, setEntries] = useState<Entry[]>([]);
+  // What the machine said, and about which folder. Never shown under another
+  // folder's name: these rows have a Delete button.
+  const [listing, setListing] = useState<{ of: string; entries: Entry[] } | null>(null);
   const [usage, setUsage] = useState<UsageChild[] | null>(null);
   const [usageTruncated, setUsageTruncated] = useState(false);
   const [mode, setMode] = useState<"browse" | "sizes">("browse");
@@ -39,26 +41,35 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
     [rootName, path],
   );
 
+  const here = `${rootName}:${path}`;
+  const entries = listing?.of === here ? listing.entries : null;
+
   // The last path that listed successfully: when a navigation lands on a
   // missing path (stale rows clicked mid-load once stacked the folder name
   // three deep), we bounce back here instead of stranding the user.
   const lastGood = useRef("");
+  // The newest request. An older one that answers late is not listened to.
+  const newest = useRef(0);
 
   const load = useCallback(async () => {
+    const mine = ++newest.current;
+    const late = () => mine !== newest.current;
     setLoading(true);
     setError("");
+    setUsage(null);
     try {
-      const listing = await api.listDir(instanceId, rootName, path);
-      setEntries(listing.entries);
+      const said = await api.listDir(instanceId, rootName, path);
+      if (late()) return;
+      setListing({ of: `${rootName}:${path}`, entries: said.entries });
       lastGood.current = path;
       if (mode === "sizes") {
         const u = await api.dirUsage(instanceId, rootName, path);
+        if (late()) return;
         setUsage(u.children);
         setUsageTruncated(u.truncated);
-      } else {
-        setUsage(null);
       }
     } catch (err) {
+      if (late()) return;
       if (
         err instanceof ApiError &&
         err.status === 404 &&
@@ -72,7 +83,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
       }
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (!late()) setLoading(false);
     }
   }, [instanceId, rootName, path, mode]);
 
@@ -143,7 +154,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
 
   const usageByName = new Map((usage ?? []).map((u) => [u.name, u]));
   const rows =
-    mode === "sizes" && usage
+    entries && mode === "sizes" && usage
       ? [...entries].sort(
           (a, b) =>
             (usageByName.get(b.name)?.total_bytes ?? 0) -
@@ -251,8 +262,15 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
 
       {/* listing — drag the bottom edge to resize, like the terminal */}
       <div className="h-96 min-h-40 max-h-[85vh] resize-y overflow-auto">
-        {loading && entries.length === 0 ? (
-          <p className="p-4 text-center text-xs text-zinc-400">Loading…</p>
+        {rows === null ? (
+          <p className="p-4 text-center text-xs text-zinc-400">
+            {loading ? "Loading…" : "What is in this folder is not known. "}
+            {!loading && (
+              <button onClick={load} className="underline hover:text-zinc-700">
+                Try again
+              </button>
+            )}
+          </p>
         ) : rows.length === 0 ? (
           <p className="p-4 text-center text-xs text-zinc-400">Empty directory.</p>
         ) : (

@@ -222,6 +222,13 @@ jobs:
         working-directory: dashboard
         run: node e2e/upload.mjs
 
+      # The same kind of instance: the GPU chart and the file browser with
+      # Manifold's program really running there, and what they show when it
+      # does not answer.
+      - name: Read a machine's GPUs and files over SSH
+        working-directory: dashboard
+        run: node e2e/files-panel.mjs
+
       # The job pipeline needs a backend with tasks in it, so it runs
       # against mock mode on the port the export expects (3000). Seeded
       # demo history gives the graph something to lay out.

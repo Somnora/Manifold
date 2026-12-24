@@ -1803,7 +1803,7 @@ async def list_persistent_files(
     """Browse one directory level of a persistent filesystem.
 
     Prefers a RUNNING instance: if one is connected and mounts the target
-    filesystem, this browses over its SSH connection (via the sidecar, at
+    filesystem, this browses over its SSH connection (at
     local-disk speed and needing NO S3 keys) — the same path the dashboard's
     per-instance Files panel uses. It returns {source, filesystem, root, path,
     entries:[{name, is_dir, size_bytes, modified}]}. `prefix` is relative to
@@ -1821,7 +1821,7 @@ async def list_persistent_files(
     hit = await _connected_instance_for_fs(filesystem)
     if hit is not None:
         instance_id, fs_name = hit
-        # The sidecar's persistent root is /lambda/nfs (the filesystem's
+        # The persistent root there is /lambda/nfs (the filesystem's
         # PARENT), so its first path segment is the filesystem name; prepend
         # it to keep `prefix` filesystem-relative like the S3 path.
         sub = "/".join(p for p in [fs_name, prefix.strip("/")] if p)

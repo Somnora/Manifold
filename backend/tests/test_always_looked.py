@@ -10,15 +10,11 @@ import os
 import subprocess
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app import data_safety
-from app.cloud_init import SIDECAR_PROBE
 from app.sidecar_client import SidecarError
 from tests.conftest import cannot_rescue
 from tests.test_safety_hook import launch_and_wait, wait_connected
-from tests.test_sidecar import sidecar
-
 
 
 def answer(*files, others=(0, 0), unread=0) -> str:
@@ -41,23 +37,22 @@ def look(root) -> tuple[dict, int]:
     return data_safety.what_was_found(done.stdout)
 
 
-def test_it_finds_what_the_sidecar_finds(tmp_path):
+def test_it_finds_every_type_and_every_name(tmp_path):
     (tmp_path / "out" / "it's a \"run\"").mkdir(parents=True)
     (tmp_path / "folder.pt").mkdir()
-    for number, pattern in enumerate(sidecar.DEFAULT_VALUABLE_PATTERNS):
+    for number, pattern in enumerate(data_safety.VALUABLE_PATTERNS):
         (tmp_path / "out" / f"n{pattern[1:]}").write_bytes(b"x" * (number + 1))
     (tmp_path / "out" / "it's a \"run\"" / "größe $HOME.bin").write_bytes(b"y" * 50)
     (tmp_path / "notes.txt").write_text("not on the list")
     (tmp_path / "UPPER.PT").write_text("nor is this")
     (tmp_path / "link.csv").symlink_to(tmp_path / "out" / "n.pt")
     (tmp_path / "broken.csv").symlink_to(tmp_path / "gone")
-    with TestClient(sidecar.create_app(ephemeral_root=tmp_path)) as web:
-        theirs = web.get("/storage/unpersisted").json()["files"]
     found, unread = look(tmp_path)
-    ours = found["files"]
-    assert unread == 0 and len(ours) == len(sidecar.DEFAULT_VALUABLE_PATTERNS) + 2
-    by_path = lambda files: sorted(files, key=lambda f: f["path"])   # noqa: E731
-    assert by_path(ours) == by_path(theirs)
+    sizes = {f["path"]: f["size_bytes"] for f in found["files"]}
+    assert unread == 0 and sizes == {
+        **{f"out/n{p[1:]}": i + 1 for i, p in enumerate(data_safety.VALUABLE_PATTERNS)},
+        "out/it's a \"run\"/größe $HOME.bin": 50, "link.csv": sizes["out/n.pt"]}
+    assert [f["size_bytes"] for f in found["files"]] == sorted(sizes.values(), reverse=True)
 
 
 def test_no_scratch_disk_has_no_files(tmp_path):
@@ -208,11 +203,3 @@ def test_an_instance_that_never_got_ready_does_not_ring(client, os_pings, monkey
     os_pings.clear()
     assert machine.end().status_code == 200
     assert os_pings == [] and machine.rows("terminate_unchecked")
-
-
-# -- why the sidecar is silent ------------------------------------------------------
-
-
-def test_the_question_to_the_machine_is_a_script_bash_accepts():
-    done = subprocess.run(["bash", "-n", "-c", SIDECAR_PROBE], capture_output=True, text=True)
-    assert (done.returncode, done.stderr) == (0, "")

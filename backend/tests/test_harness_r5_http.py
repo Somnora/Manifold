@@ -1232,13 +1232,10 @@ def test_route_sweep_no_poison_answers_500_or_is_stored_on_a_refusal(owner, no_n
                     strict_json(resp.content)
         return statuses
 
-    # Two views do not answer 2xx in this app before any poison is sent,
-    # and neither has to do with it: /gcp/quota says 503 "not configured",
-    # and /instances/{id}/sidecar/diagnose is broken on main (it imports a
-    # function that no longer exists; reported, not part of this round).
+    # One view does not answer 2xx in this app before any poison is sent:
+    # /gcp/quota says 503 "not configured".
     views_before = shared_views()
-    assert sorted(path for path, status in views_before.items() if status >= 500) == [
-        "/gcp/quota", "/instances/{instance_id}/sidecar/diagnose"]
+    assert [path for path, status in views_before.items() if status >= 500] == ["/gcp/quota"]
 
     failures: list[str] = []
     sent = 0

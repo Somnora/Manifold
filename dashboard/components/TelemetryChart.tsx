@@ -1,17 +1,26 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api, ApiError, type SidecarDiagnosis } from "@/lib/api";
 import { wsBase } from "@/lib/backend";
 import { getToken } from "@/lib/token";
 
 type GpuSample = {
   name: string;
-  vram_used_mib: number;
-  vram_total_mib: number;
-  utilization_pct: number;
-  temperature_c: number;
+  // null or absent: the machine does not know.
+  vram_used_mib: number | null;
+  vram_total_mib: number | null;
+  utilization_pct: number | null;
+  temperature_c?: number | null;
 };
+
+const vramPercent = (gpu: GpuSample) =>
+  gpu.vram_used_mib !== null && gpu.vram_total_mib
+    ? (gpu.vram_used_mib / gpu.vram_total_mib) * 100
+    : null;
+const percent = (value: number | null) => (value === null ? "unknown" : `${value.toFixed(1)}%`);
+const gib = (mib: number | null) => (mib === null ? "?" : (mib / 1024).toFixed(1));
+const add = (values: number[], value: number | null) =>
+  value === null ? values : [...values, value].slice(-HISTORY);
 
 const HISTORY = 60;
 
@@ -20,21 +29,6 @@ export function TelemetryChart({ instanceId }: { instanceId: string }) {
   const [history, setHistory] = useState<Record<number, { util: number[]; vram: number[] }>>({});
   const [state, setState] = useState<"connecting" | "live" | "unavailable">("connecting");
   const wsRef = useRef<WebSocket | null>(null);
-  const [diag, setDiag] = useState<SidecarDiagnosis | null>(null);
-  const [diagBusy, setDiagBusy] = useState(false);
-  const [diagErr, setDiagErr] = useState("");
-
-  async function runDiagnose() {
-    setDiagBusy(true);
-    setDiagErr("");
-    try {
-      setDiag(await api.diagnoseSidecar(instanceId));
-    } catch (e) {
-      setDiagErr(e instanceof ApiError ? e.message : String(e));
-    } finally {
-      setDiagBusy(false);
-    }
-  }
 
   useEffect(() => {
     // A falsy id means "no instance to stream" (e.g. a node still booting).
@@ -47,8 +41,6 @@ export function TelemetryChart({ instanceId }: { instanceId: string }) {
     setGpus([]);
     setHistory({});
     setState("connecting");
-    setDiag(null);
-    setDiagErr("");
 
     let closed = false;
     // Browser WebSockets cannot set headers; the API token rides as ?token=.
@@ -75,8 +67,8 @@ export function TelemetryChart({ instanceId }: { instanceId: string }) {
         gpusData.forEach((gpu, i) => {
           if (!next[i]) next[i] = { util: [], vram: [] };
           next[i] = {
-            util: [...next[i].util, gpu.utilization_pct].slice(-HISTORY),
-            vram: [...next[i].vram, (gpu.vram_used_mib / gpu.vram_total_mib) * 100].slice(-HISTORY)
+            util: add(next[i].util, gpu.utilization_pct),
+            vram: add(next[i].vram, vramPercent(gpu)),
           };
         });
         return next;
@@ -90,33 +82,7 @@ export function TelemetryChart({ instanceId }: { instanceId: string }) {
   if (state === "unavailable") {
     return (
       <div className="mt-4 text-xs text-zinc-500">
-        <div className="flex items-center gap-2">
-          <span>Telemetry unavailable (sidecar not reachable).</span>
-          <button
-            onClick={runDiagnose}
-            disabled={diagBusy}
-            className="rounded border border-zinc-300 px-2 py-0.5 text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
-          >
-            {diagBusy ? "Diagnosing..." : "Diagnose"}
-          </button>
-        </div>
-        {diagErr && <p className="mt-2 text-red-700">{diagErr}</p>}
-        {diag && (
-          <div className="mt-2 rounded border border-zinc-200 bg-zinc-50 p-3 text-zinc-600">
-            <p className="font-medium text-zinc-900">{diag.summary}</p>
-            <p className="mt-1 font-mono text-[11px] text-zinc-500">cause: {diag.cause}</p>
-            <div className="mt-2 space-y-2">
-              {diag.checks.map((c) => (
-                <div key={c.label}>
-                  <p className="font-medium text-zinc-500">{c.label}</p>
-                  <pre className="mt-0.5 overflow-x-auto whitespace-pre-wrap rounded bg-zinc-950 border border-zinc-200 p-2 text-[11px] leading-relaxed text-zinc-600">
-                    {c.output || "(no output)"}
-                  </pre>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        No GPU readings from this machine.
       </div>
     );
   }
@@ -136,7 +102,7 @@ export function TelemetryChart({ instanceId }: { instanceId: string }) {
     <div className="mt-4 grid gap-4 grid-cols-[repeat(auto-fit,minmax(min(400px,100%),1fr))]">
       {gpus.map((gpu, i) => {
         const hist = history[i] || { util: [], vram: [] };
-        const vramPct = (gpu.vram_used_mib / gpu.vram_total_mib) * 100;
+        const vramPct = vramPercent(gpu);
 
         return (
           <div key={i} className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 relative overflow-hidden shadow-sm">
@@ -150,7 +116,7 @@ export function TelemetryChart({ instanceId }: { instanceId: string }) {
                 <svg className="w-3 h-3 text-red-700" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 18.657A8 8 0 016.343 7.343S7 9 9 10c0-2 .5-5 2.986-7C14 5 16.09 5.777 17.656 7.343A7.975 7.975 0 0120 13a7.975 7.975 0 01-2.343 5.657z" />
                 </svg>
-                {gpu.temperature_c}°C
+                {gpu.temperature_c == null ? "unknown" : `${gpu.temperature_c}°C`}
               </span>
             </div>
 
@@ -158,23 +124,23 @@ export function TelemetryChart({ instanceId }: { instanceId: string }) {
               <div className="space-y-1">
                 <div className="flex justify-between text-[10px] uppercase tracking-wider text-zinc-500">
                   <span>VRAM Usage</span>
-                  <span className="font-mono text-indigo-400">{vramPct.toFixed(1)}%</span>
+                  <span className="font-mono text-indigo-400">{percent(vramPct)}</span>
                 </div>
                 <div className="w-full bg-zinc-100 rounded-full h-1.5 overflow-hidden">
-                  <div className="bg-indigo-500 h-1.5 rounded-full transition-all duration-300" style={{ width: `${vramPct}%` }} />
+                  <div className="bg-indigo-500 h-1.5 rounded-full transition-all duration-300" style={{ width: `${vramPct ?? 0}%` }} />
                 </div>
                 <div className="text-[10px] font-mono text-zinc-500 text-right">
-                  {(gpu.vram_used_mib / 1024).toFixed(1)} / {(gpu.vram_total_mib / 1024).toFixed(1)} GiB
+                  {gib(gpu.vram_used_mib)} / {gib(gpu.vram_total_mib)} GiB
                 </div>
               </div>
 
               <div className="space-y-1">
                 <div className="flex justify-between text-[10px] uppercase tracking-wider text-zinc-500">
                   <span>Compute</span>
-                  <span className="font-mono text-sky-400">{gpu.utilization_pct.toFixed(1)}%</span>
+                  <span className="font-mono text-sky-400">{percent(gpu.utilization_pct)}</span>
                 </div>
                 <div className="w-full bg-zinc-100 rounded-full h-1.5 overflow-hidden">
-                  <div className="bg-sky-500 h-1.5 rounded-full transition-all duration-300" style={{ width: `${gpu.utilization_pct}%` }} />
+                  <div className="bg-sky-500 h-1.5 rounded-full transition-all duration-300" style={{ width: `${gpu.utilization_pct ?? 0}%` }} />
                 </div>
                 <div className="text-[10px] font-mono text-zinc-500 text-right">
                   Utilization

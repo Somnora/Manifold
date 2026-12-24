@@ -475,7 +475,7 @@ def idle_window(row: dict, *, now_iso: str) -> dict | None:
       rather than fabricating a boot it never observed. Anchoring on it
       would therefore drop exactly the abandoned instances this accounting
       exists to find. Boot time lands in the window as UNMEASURED time,
-      which is what it is: no sidecar is answering yet.
+      which is what it is: nobody is answering yet.
       END prefers an observed stop, then the sweep that concluded the
       instance was gone, and only then the clock — a running instance is the
       one case where "now" is the honest end.
@@ -584,9 +584,8 @@ def idle_spend(row: dict, samples: list[dict], *, now_iso: str,
        unmonitorable and then reports the penalty as money.
 
     3. NO EVIDENCE IS NOT ZERO IDLE. Zero rows is the NORMAL case for an
-       adopted instance whose sidecar never came up and whose ssh fallback
-       failed, and so is a window of samples that all predate `util_pct_mean`
-       (an old sidecar frozen into a running box reports no such field).
+       adopted instance that gives no readings, and so is a window of samples that all predate `util_pct_mean`
+       (an older Manifold did not record that).
        Both return `idle_seconds=None` with `unknown_seconds` covering the
        whole window, so a UI can say "not measured" and can never say
        "$0.00 idle" about an instance nothing was ever known about.
@@ -622,7 +621,7 @@ def idle_spend(row: dict, samples: list[dict], *, now_iso: str,
         try:
             # None stays None: "this sample did not report utilization" is
             # not "the GPUs were doing nothing". A float() of it would be
-            # the exact old-sidecar bug this whole column exists to avoid.
+            # the exact bug this whole column exists to avoid.
             points.append((at, None if raw is None else float(raw)))
         except (TypeError, ValueError):
             points.append((at, None))

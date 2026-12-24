@@ -1,8 +1,8 @@
 """Data safety: deciding what to save off an instance before it dies.
 
 An instance's scratch disk (/workspace/ephemeral) is destroyed with the
-instance. The persistent filesystem (/lambda/nfs/<name>) survives. The
-sidecar reports which ephemeral files look valuable — model weights,
+instance. The persistent filesystem (/lambda/nfs/<name>) survives. A
+look over SSH says which ephemeral files look valuable — model weights,
 datasets, images, transcripts — and Manifold has always REFUSED to terminate
 while any exist (the Phase 3 safety hook).
 
@@ -26,8 +26,8 @@ import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# Where the sidecar's relative paths are rooted on the instance. Mirrors the
-# sidecar's EPHEMERAL_ROOT; both would have to change together.
+# Where the relative paths are rooted on the instance. The same folder as in
+# sidecar/manifold_sidecar.py; both would have to change together.
 EPHEMERAL_ROOT = "/workspace/ephemeral"
 
 # The "deliverable" convention: templates write what a job PRODUCED under
@@ -38,9 +38,7 @@ OUTPUTS_PREFIX = "outputs/"
 GIB = 1024 ** 3
 
 # File types that are somebody's results. While one of these on the scratch disk
-# cannot be saved, no termination goes through. The same list as in
-# sidecar/manifold_sidecar.py, which is one file of its own; a test compares
-# what the two find.
+# cannot be saved, no termination goes through.
 VALUABLE_PATTERNS = (
     "*.safetensors", "*.pt", "*.pth", "*.ckpt", "*.bin", "*.gguf",
     "*.npy", "*.npz", "*.parquet", "*.pkl", "*.h5",
@@ -168,7 +166,7 @@ class RescuePlan:
 def in_scope(file: dict, scope: str) -> bool:
     """Does this unpersisted file fall inside the rescue scope?
 
-    "all"     everything the sidecar flagged as valuable.
+    "all"     everything the look found valuable.
     "outputs" only a job's deliverables (outputs/...), so a 40 GB checkpoint
               does not get dragged over a home internet connection just
               because a run finished.
@@ -228,7 +226,7 @@ def split_declared_cache(files: list[dict], cache_dirs: list[str]
     `cache_dirs` are absolute directories on the instance that a template
     DECLARED a re-downloadable cache and that landed on scratch because the
     box has no filesystem (a serve template's HuggingFace cache: the mount
-    marked fallback_ephemeral). The sidecar flags the weights in there as
+    marked fallback_ephemeral). The look finds the weights in there
     valuable, which they are not: a cache is the one thing on scratch that
     is rebuilt by running the job again. Counting them as unsaved made
     every scratch serving box unreapable - nothing could save 40 GB of
@@ -267,9 +265,9 @@ def split_declared_cache(files: list[dict], cache_dirs: list[str]
 
 
 def remote_path(rel_path: str) -> str:
-    """Absolute path on the instance for a sidecar-reported file.
+    """Absolute path on the instance for a file the look reported.
 
-    The sidecar reports paths relative to its ephemeral root; a hostile or
+    The machine reports paths relative to its scratch folder; a hostile or
     buggy one must not be able to make us read /etc/shadow, so the result is
     normalized and confined back under the root.
     """
