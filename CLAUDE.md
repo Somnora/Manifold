@@ -96,6 +96,7 @@ npm run dev     # then open http://localhost:3000
   - `agent_cli.py` — Phase 122 `manifold-agent` interactive terminal coding harness CLI (`uv run manifold-agent`); HTTP/SSE-only thin client (AST-enforced, zero `app.*` imports): interactive REPL, `--auto-gpu`, `--remote`, `--resume`, `-p --json`, inline approvals, slash commands, Ctrl-C interrupt
   - `client_configs.py` — pure one-command external client config generator (`GET /gateway/client-config`) for Claude Code, Codex, OpenCode, Aider, Cursor, and curl; never returns raw secrets
   - `breadcrumb.py` — writes `~/.config/manifold/manifold.json` on boot (best-effort, no secrets) so agents discover the running product by probing the filesystem
+  - `disk.py` - writing to this computer's disk, which can be full (Phase 161): `disk_is_full`, `keep_room` (long copies leave 0.5 GiB free), `replace_file` (a file written again is never emptied first)
   - `data_safety.py` — pure rescue decisions: what is in scope, what fits the transfer budget, path confinement, the folder each machine's files are copied to (Phase 152), and the commands that look over SSH at the scratch disk and at the home folder, which is never saved (Phases 149 and 151). No I/O; the transport lives in the orchestrator.
   - `db.py` — SQLite schema and queries
   - `main.py` — app factory + routes only; no business logic in routes

@@ -18343,3 +18343,58 @@ time, for something that has not been seen to happen.
 **Not done:** a job that was ended as "the instance was terminated before the
 task ended" stays ended when the machine comes back. Its log and its files are
 on the machine or its filesystem.
+
+## 2026-12-23 - Phase 161: a full disk does not keep a machine running
+
+Rescued files, downloads, model pulls and the database are all on the
+computer that Manifold runs on. A copy of one trained model can fill its
+disk. Tried on a real full disk (a 40 MB APFS image, mock cloud), the code
+before did this:
+
+- GET /instances answered 500, because looking also writes down when each
+  machine was last seen. The Fleet page was empty while machines ran.
+- Ending a machine answered 500 after the machine had ended, and its row
+  stayed "active".
+- An idle machine was not ended: the idle check writes its note first, and
+  that error stopped it. This is the case that costs money with nobody there.
+- A job that ended meanwhile stayed "running" for good, also after there was
+  room again, and a running batch job keeps its machine.
+- Manifold did not start at all.
+
+**What.** A note about something is not the thing. On the ways to see and to
+end a machine, a note that cannot be written goes to the log
+(`Database.note`, `going_on`), and the work goes on. How a machine ended is
+kept in memory and written by the idle check when there is room
+(`write_what_is_left`); if Manifold stops before that, the sweep concludes
+the end from the cloud's list, as for a machine ended elsewhere. A job is
+taken up again as after a restart, so its result and the rest of its log come
+from the box. At a start, what the backend before left open (launches in
+mid-boot, Autopilot runs, sessions, comparisons) waits until there is room.
+It then leaves alone what this backend has started itself.
+
+What needs a row first is still refused, and nothing is created: a launch, a
+job, a name. The answer is 507 with a sentence that says the disk is full. It
+also says to look before trying again, because a route may have done its work
+before the write that failed.
+
+**Not filling it.** A rescue and a model pull (from a machine or from
+Hugging Face) stop while 0.5 GiB is still free. The machine stays, as with any file that could not be saved,
+and the reason names the disk. A pull keeps what has arrived and goes on
+there.
+
+**Files written again.** `~/.ssh/config`, the seeded and migrated config.yaml
+and custom templates are written like .env: a new file, then a rename.
+Opening the ssh config for writing emptied it first. On a full HFS+ image, 10
+of 30 tries left it at 0 bytes; on APFS, which Macs use now, 30 of 30 kept it.
+
+**Alternatives.** Keeping room for the database with a file that is deleted
+in need: more to explain, and it runs out too. Refusing to end machines until
+there is room: that is the one thing that must always work. Warning in the
+app before the disk is full: useful, not done.
+
+**Not covered.** A download through the browser is written by the browser.
+A saved chat is refused with the sentence. An agent session whose last write
+fails can go on saying "running" with nothing behind it, as before; that keeps
+no machine (the idle check asks what really runs), and stopping the session
+puts it right. The home of the database on a network
+disk was not tried, nor a full disk on Windows or Linux.

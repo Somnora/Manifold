@@ -40,6 +40,7 @@ from .auth import current_principal
 from .config import Settings
 from .connections import ConnectionState, ManagedConnection
 from .db import LIVE_LAUNCH_STATUSES, NOT_FINITE, Database, not_finite, utcnow
+from .disk import disk_is_full
 from .image_checker import ImageChecker
 from .lambda_api import LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
@@ -887,6 +888,8 @@ class LogCopy:
         try:
             await self._read(conn, follow=False)
         except Exception as exc:   # noqa: BLE001
+            if disk_is_full(exc):
+                return False        # this computer's, not the log's fault
             self._failed += 1
             if self._failed < self.TRIES:
                 return False
@@ -2947,7 +2950,22 @@ class Dispatcher:
         self.sync_subagent_endpoints()
         if not running:
             return
-        await asyncio.gather(*(self._readopt_one(t) for t in running))
+        await asyncio.gather(*(self._readopt(t) for t in running))
+
+    async def _readopt(self, task: dict, *,
+                       reason: str = "backend restarted") -> None:
+        """_readopt_one, begun again for as long as this computer's disk is
+        full. How the job ended is on its machine; a job that is given up
+        because nothing can be written stays "running" for good, and its
+        machine with it."""
+        while True:
+            try:
+                return await self._readopt_one(task, reason=reason)
+            except Exception as exc:
+                if not disk_is_full(exc):
+                    raise
+                logger.warning("job %s waits: %s", task["id"], exc)
+            await asyncio.sleep(LOOK_AGAIN_SECONDS)
 
     async def _readopt_one(self, task: dict, *,
                            reason: str = "backend restarted") -> None:
@@ -3102,6 +3120,12 @@ class Dispatcher:
         except Exception as exc:
             logger.exception("dispatched task %s crashed", task["id"])
             current = self.queue.get(task["id"])
+            if disk_is_full(exc):
+                # One that is still queued is picked again by itself.
+                if current and current["status"] == "running":
+                    await self._readopt(
+                        current, reason="this computer's disk was full")
+                return
             if current and current["status"] in ("queued", "running"):
                 self._finish_task(
                     task["id"], exit_code=-1, output_paths=[],
@@ -3653,6 +3677,7 @@ class Dispatcher:
         project refuses to make - the same reasoning the ceiling uses.
         auto_owned and keep-alive are untouched escape hatches.
         """
+        self.orchestrator.write_what_is_left()
         now = self._clock()
         # Instances an auto-managed job owns are governed by that job's
         # lifecycle, which owns teardown (sync -> terminate). The idle loop
@@ -3891,7 +3916,7 @@ class Dispatcher:
                     self.touch_activity(instance_id)
                     if self._gpu_busy_noted.get(instance_id) != busy:
                         self._gpu_busy_noted[instance_id] = busy
-                        self.db.record_audit(
+                        self.db.note(
                             "backend", "idle_deferred_gpu_busy",
                             f"{instance_id}: {busy}")
                     continue
@@ -4232,8 +4257,8 @@ class Dispatcher:
             return
         logger.info("cluster %s: %s termination requested (%s)",
                     cluster_id, kind, detail)
-        self.db.record_audit("backend", f"{kind}_termination",
-                             f"cluster {cluster_id}: {detail}")
+        self.db.note("backend", f"{kind}_termination",
+                     f"cluster {cluster_id}: {detail}")
         try:
             res = await self.orchestrator.terminate_cluster(
                 cluster_id, force=False, reason=f"{kind}: {detail}",
@@ -4252,7 +4277,7 @@ class Dispatcher:
             left = [f"n{r.get('node_rank')} {r.get('outcome')}"
                     for r in res.get("reports", [])
                     if r.get("outcome") not in CLUSTER_NODE_GONE_OUTCOMES]
-            self.db.record_audit(
+            self.db.note(
                 "backend", f"{kind}_termination_blocked",
                 f"cluster {cluster_id}: not every node could be taken down "
                 f"({', '.join(left) or res.get('error') or 'unknown'}); "
@@ -4391,7 +4416,7 @@ class Dispatcher:
         if self._ceiling_notes.get(instance_id) == why:
             return                      # already recorded; do not re-flood
         self._ceiling_notes[instance_id] = why
-        self.db.record_audit(
+        self.db.note(
             "backend", "ceiling_deferred",
             f"{instance_id} is past its max lifetime but {why}; "
             f"not terminating")
@@ -4401,7 +4426,7 @@ class Dispatcher:
         self._ceiling_deferred[instance_id] = "instance unreachable"
         if self._ceiling_notes.get(instance_id) != "unreachable":
             self._ceiling_notes[instance_id] = "unreachable"
-            self.db.record_audit(
+            self.db.note(
                 "backend", "ceiling_unreachable",
                 f"{instance_id} is past its max lifetime but is not "
                 f"reachable over SSH; its files cannot be saved, so it was "
@@ -4498,8 +4523,8 @@ class Dispatcher:
             return                          # still backing off from a block
         logger.info("instance %s: %s termination requested (%s)",
                     instance_id, kind, detail)
-        self.db.record_audit("backend", f"{kind}_termination",
-                             f"{instance_id} {detail}")
+        self.db.note("backend", f"{kind}_termination",
+                     f"{instance_id} {detail}")
         try:
             await self.orchestrator.terminate(
                 instance_id, force=False, reason=f"{kind}: {detail}")
@@ -4514,7 +4539,7 @@ class Dispatcher:
             logger.warning(
                 "%s termination of %s refused: %d file(s) unsaveable; "
                 "retrying in %.0fs", kind, instance_id, len(exc.files), delay)
-            self.db.record_audit(
+            self.db.note(
                 "backend", f"{kind}_termination_blocked",
                 f"{instance_id}: {len(exc.files)} file(s) could not be "
                 f"saved; instance left running",

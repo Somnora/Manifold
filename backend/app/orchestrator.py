@@ -39,6 +39,7 @@ import logging
 import math
 import uuid
 import re
+import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -81,6 +82,7 @@ from .connections import (
     backoff_delay,
 )
 from .db import Database, node_status_from_launch, utcnow
+from .disk import disk_is_full, keep_room
 from .lambda_api import (
     FilesystemInfo,
     InstanceInfo,
@@ -670,6 +672,17 @@ def cluster_hostname(cluster_id: str, rank: int) -> str:
     return f"manifold-c-{short}-n{int(rank)}"[:63]
 
 
+@contextlib.contextmanager
+def going_on(what: str):
+    """For notes about something that has been done on a cloud already. When
+    this computer's disk is full they cannot be written; raising then would
+    stop the rest, or report a machine that has ended as one that has not."""
+    try:
+        yield
+    except (OSError, sqlite3.OperationalError, UnicodeError) as exc:
+        logger.warning("could not %s: %s", what, exc)
+
+
 def launch_gone(launch: dict | None) -> bool:
     """Is the machine behind this launch row known not to be running?
 
@@ -1084,6 +1097,10 @@ class Orchestrator:
         # Instances whose cloud has been told to end them and has not
         # answered yet.
         self._ending: set[str] = set()
+        # How launches ended that could not be written down, by launch id
+        # (a full disk). fleet() and the idle loop write it as soon as that
+        # works again (write_what_is_left).
+        self._unwritten: dict[str, dict] = {}
         lambda_prov = providers.get_provider('lambda')
         self.client = getattr(lambda_prov, 'client', None)
         self.db = db
@@ -4082,7 +4099,7 @@ class Orchestrator:
         if not force:
             home = await self._look_in_home(instance_id)
             if home["count"] and lose_home_files is False:
-                self.db.record_audit(
+                self.db.note(
                     caller or "backend", "terminate_home_files",
                     f"{instance_id}: not terminated, {describe_home(home)}")
                 raise HomeFilesAtRisk(instance_id, home)
@@ -4092,7 +4109,7 @@ class Orchestrator:
                 self._notify_blocked(instance_id, report)
                 raise TerminationBlocked(instance_id, unsaved, report)
             if unsaved:
-                self.db.record_audit(
+                self.db.note(
                     "backend", "terminate_data_lost",
                     f"{instance_id}: terminating with {len(unsaved)} unsaved "
                     f"file(s) (data_safety.if_unsaveable=terminate)")
@@ -4102,7 +4119,8 @@ class Orchestrator:
             await conn.close()
             # The IP may be recycled to a future instance with a new host
             # key; keeping the pin would wrongly reject that instance.
-            self.host_keys.forget(_pin_name(conn))
+            with going_on("forget its host key"):
+                self.host_keys.forget(_pin_name(conn))
         launch = self.db.find_launch_by_instance(instance_id)
         provider_name = (launch['provider'] if launch
                          else self.clouds.cloud_of(instance_id) or 'lambda')
@@ -4122,10 +4140,10 @@ class Orchestrator:
             # No resolved_at: that marks an end the sweep concluded from a
             # list, which it takes back if the machine is listed again. The
             # cloud can list a machine for a while after it was ended here.
-            self.db.update_launch(
-                launch["id"], status="terminated", terminated_at=utcnow(),
-                resolved_at=None,
-            )
+            self._unwritten[launch["id"]] = {
+                "status": "terminated", "terminated_at": utcnow(),
+                "resolved_at": None}
+            self.write_what_is_left()
             # Phase 97: an instance LIFETIME is work worth a worklog entry.
             # get_work_log answered "what happened on this account" with
             # jobs and autopilot runs only, so days of raw GPU sessions -
@@ -4138,17 +4156,29 @@ class Orchestrator:
         # A terminated box's registered endpoints die with it: a route to a
         # gone instance that still looks like a served model is exactly the
         # kind of stale fact this codebase exists to not have.
-        self.db.delete_endpoints_for_instance(instance_id)
+        with going_on("forget its endpoints"):
+            self.db.delete_endpoints_for_instance(instance_id)
         # So do its declared scratch caches. They described a disk that no
         # longer exists, and an instance id can come back (GCP names).
-        self.db.forget_scratch_caches(instance_id)
-        remove_ssh_config_block(instance_id)
+        with going_on("forget its caches"):
+            self.db.forget_scratch_caches(instance_id)
+        with going_on("take it out of ~/.ssh/config"):
+            remove_ssh_config_block(instance_id)
         # The box is gone: forget its blocked-notification state so a future
         # instance id collision (or a re-adopted box) can ping again.
         self._blocked_notified.pop(instance_id, None)
         self._not_saved.pop(instance_id, None)
         return {"instance_id": instance_id, "terminated": True,
                 "rescue": report, "home_files": home}
+
+    def write_what_is_left(self) -> None:
+        """Write down the ends of launches, those included that could not be
+        written before. The idle loop asks for it too, because fleet() runs
+        only while somebody looks."""
+        with going_on("write down how a launch ended"):
+            for launch_id, fields in list(self._unwritten.items()):
+                self.db.update_launch(launch_id, **fields)
+                del self._unwritten[launch_id]
 
     def _worklog_instance(self, launch: dict, instance_id: str,
                           reason: str) -> None:
@@ -4223,8 +4253,8 @@ class Orchestrator:
         not stop a termination (see terminate), but it is never kept quiet.
         The bell only rings for one that was in use, not for one that never
         got to the end of its boot."""
-        self.db.record_audit("backend", "terminate_unchecked",
-                             f"{instance_id}: {summarize(report)}")
+        self.db.note("backend", "terminate_unchecked",
+                     f"{instance_id}: {summarize(report)}")
         if self.notifier is None or (launch and launch["status"] != "active"):
             return
         self.notifier.notify(
@@ -4238,7 +4268,7 @@ class Orchestrator:
         """What was in the home folder of an instance that is gone. The bell
         rings only when nobody was asked before."""
         if home["count"] is None:
-            self.db.record_audit(
+            self.db.note(
                 "backend", "terminate_unchecked",
                 f"{instance_id}: could NOT look in the home folder: {home['check_error']}")
         if not home["count"]:
@@ -4247,7 +4277,7 @@ class Orchestrator:
         more = home["count"] - len(home["files"][:5])
         said = (f"{describe_home(home)} went with it: {names}"
                 + (f" and {more} more" if more else ""))
-        self.db.record_audit("backend", "terminate_home_lost", f"{instance_id}: {said}")
+        self.db.note("backend", "terminate_home_lost", f"{instance_id}: {said}")
         if self.notifier is not None and not asked:
             self.notifier.notify(
                 "data_transferred",
@@ -4384,8 +4414,8 @@ class Orchestrator:
         others = bool(report["other_files"] and report["other_files"]["count"])
         if not files and not others:
             if cache_files:
-                self.db.record_audit("backend", "data_rescue",
-                                     f"{instance_id}: {summarize(report)}")
+                self.db.note("backend", "data_rescue",
+                             f"{instance_id}: {summarize(report)}")
             return report
         report["attempted"] = True
 
@@ -4423,14 +4453,21 @@ class Orchestrator:
                            if budget_bytes >= 0 else 0))
             report["local_dir"] = str(
                 Path(prefs.local_dir).expanduser() / instance_id)
+            full = ""
             for f in plan.download:
+                if full:            # and this one is no smaller
+                    plan.skipped.append({**f, "reason": full})
+                    continue
                 try:
                     written = await self._download_to_local(
                         instance_id, f["path"], prefs.local_dir)
                 except Exception as exc:   # noqa: BLE001 - report, never raise
                     logger.warning("rescue: could not download %s from %s: %s",
                                    f["path"], instance_id, exc)
-                    plan.skipped.append({**f, "reason": f"download failed: {exc}"})
+                    reason = f"download failed: {exc}"
+                    if disk_is_full(exc):
+                        reason = full = f"no room for it: {exc.strerror}"
+                    plan.skipped.append({**f, "reason": reason})
                     continue
                 report["downloaded"].append({**f, "bytes_written": written})
                 report["downloaded_bytes"] += written
@@ -4450,7 +4487,7 @@ class Orchestrator:
             self._not_saved[instance_id] = report["unsaved"]
 
         detail = summarize(report)
-        self.db.record_audit("backend", "data_rescue", f"{instance_id}: {detail}")
+        self.db.note("backend", "data_rescue", f"{instance_id}: {detail}")
         if self.notifier is not None and (report["downloaded"] or report["synced_to"]):
             self.notifier.notify(
                 "data_transferred",
@@ -4474,7 +4511,8 @@ class Orchestrator:
         size = read_copies_size(out) if code == 0 else None
         if size is None:
             return None
-        self.db.record_saved_copies(filesystem, size)
+        with going_on("keep the size of the saved copies"):
+            self.db.record_saved_copies(filesystem, size)
         return {"filesystem": filesystem, "size_bytes": size}
 
     def _declared_cache_dirs(self, instance_id: str) -> list[str]:
@@ -4512,6 +4550,7 @@ class Orchestrator:
         try:
             with partial.open("wb") as fh:
                 async for chunk in conn.sftp_read(remote):
+                    keep_room(partial.parent)
                     fh.write(chunk)
                     written += len(chunk)
             partial.replace(target)
@@ -4589,7 +4628,7 @@ class Orchestrator:
                 502, f"sync failed (rsync exit {exit_status}): {stderr[:300]}"
             )
         self._not_saved.pop(instance_id, None)      # the whole scratch disk is there
-        self.db.record_audit("backend", "sync_ephemeral", f"{instance_id} -> {dest}")
+        self.db.note("backend", "sync_ephemeral", f"{instance_id} -> {dest}")
         return {"instance_id": instance_id, "synced_to": dest,
                 "rsync_stats": stdout.strip()[:500]}
 
@@ -4647,14 +4686,18 @@ class Orchestrator:
         self._live_ids, self._listed_providers = live_ids, listed_providers
         self._unavailable_providers = unavailable_providers
 
-        # Evidence first: stamp every live instance's launch row. When one of
-        # them later stops unobserved, last_seen_at is the only honest LOWER
-        # bound on how long it billed (see spend.py "unresolved").
-        self.db.mark_launches_seen(list(live_ids))
+        # What the clouds run is shown whether or not it can be written down.
+        self.write_what_is_left()
+        with going_on("write down what the clouds run"):
+            # Evidence first: stamp every live instance's launch row. When
+            # one of them later stops unobserved, last_seen_at is the only
+            # honest LOWER bound on how long it billed (see spend.py
+            # "unresolved").
+            self.db.mark_launches_seen(list(live_ids))
 
-        self._reconcile_launches(
-            live, listed_providers,
-            {i.id: i for i in listed if i.status in gone_statuses})
+            self._reconcile_launches(
+                live, listed_providers,
+                {i.id: i for i in listed if i.status in gone_statuses})
 
         # Reap connections to instances the cloud no longer runs, so a
         # supervisor stops reconnect-looping at a dead host. Scoped the same
@@ -4674,18 +4717,20 @@ class Orchestrator:
             if conn is None:
                 continue      # another sweep took it while this one waited
             await conn.close()
-            self.host_keys.forget(_pin_name(conn))   # IP may be recycled
+            with going_on("forget its host key"):    # IP may be recycled
+                self.host_keys.forget(_pin_name(conn))
             # The box is gone, and its scratch disk with it. An ADOPTED box
             # has no launch row for the reconcile pass above to clean up
             # after, so its declared caches are forgotten here: left
             # behind, they would exempt files on a later box that came
             # back under the same id (GCP names) and declared nothing.
-            self.db.forget_scratch_caches(instance_id)
+            with going_on("forget its caches"):
+                self.db.forget_scratch_caches(instance_id)
             if launch is None:
                 # An adopted instance has no launch row for the reconcile pass
                 # above to close, so its disappearance would otherwise leave no
                 # trace at all. Rows are audited there, exactly once.
-                self.db.record_audit(
+                self.db.note(
                     "backend", "external_termination_detected",
                     f"{instance_id} is no longer running; connection reaped "
                     f"(adopted instance, so there is no launch history to "
@@ -6341,13 +6386,13 @@ class Orchestrator:
                 logger.exception("failed to reconnect to instance %s", inst.id)
         if adopted:
             if startup:
-                self.db.record_audit(
+                self.db.note(
                     "backend", "reconnect_on_startup",
                     f"re-established connections to {adopted} "
                     f"running instance(s)",
                 )
             else:
-                self.db.record_audit(
+                self.db.note(
                     "backend", "instance_adopted",
                     f"connected to {adopted} running instance(s) "
                     f"launched outside Manifold",
@@ -6432,7 +6477,7 @@ class Orchestrator:
                 self._resume_launch(plan, instance_id))
             resumed += 1
         if resumed:
-            self.db.record_audit(
+            self.db.note(
                 "backend", "resume_pending_launches",
                 f"resumed {resumed} launch(es) left mid-boot by a restart",
             )

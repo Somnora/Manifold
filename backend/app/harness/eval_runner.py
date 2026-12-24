@@ -728,6 +728,8 @@ class EvalRunner:
         backend left running, and delete left copies in the background."""
         stopped = []
         for ev in self.db.running_harness_evals():
+            if ev["id"] in self._tasks:
+                continue            # this backend's own
             for run in self.db.list_harness_eval_runs(ev["id"]):
                 if run["status"] == "running" and run["session_id"]:
                     # Its folder, the copy, is about to go: it cannot go on.

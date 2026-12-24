@@ -14,8 +14,6 @@ import logging
 import math
 import os
 import re
-import secrets
-import stat
 import sys
 import unicodedata
 from dataclasses import dataclass, field
@@ -25,6 +23,7 @@ import yaml
 from dotenv import dotenv_values, load_dotenv
 from dotenv.parser import parse_stream
 
+from .disk import replace_file
 from .preferences import Preferences, preferences_from_dict
 
 logger = logging.getLogger("manifold.config")
@@ -968,7 +967,7 @@ def update_env_file(path: Path, updates: dict[str, str]) -> None:
             f"{', '.join(updates)}: saving would change how other settings in "
             f".env are read (an unclosed quote earlier in the file?); "
             f"nothing was saved")
-    _replace_file(path, new_text)
+    replace_file(path, new_text)
 
 
 def _read_values(text: str) -> dict:
@@ -981,49 +980,6 @@ def _read_values(text: str) -> dict:
         return dict(dotenv_values(stream=io.StringIO(text), interpolate=False))
     finally:
         logger.disabled = was_disabled
-
-
-def _replace_file(path: Path, text: str) -> None:
-    """Write `text` to `path` in one step: a temporary file in the same
-    folder, then os.replace. A write that fails part way (a full disk)
-    leaves the old .env whole: writing in place would already have emptied
-    it, and with it the API token every agent config uses.
-
-    - The temporary file is created with the old file's permissions (0600
-      for a new file) from the first byte: .env holds secrets, and a file
-      created with the umask's 0644 and narrowed afterwards was readable by
-      other users for a moment.
-    - A symlinked .env keeps its link: the file it points to is replaced.
-    - When no file can be created next to .env (a read-only folder holding
-      a writable .env), it is written in place, as before round 8."""
-    target = Path(os.path.realpath(path))
-    try:
-        mode = stat.S_IMODE(target.stat().st_mode)
-    except FileNotFoundError:
-        mode = 0o600
-    data = text.encode("utf-8")
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(tmp, flags, mode)      # the umask can only narrow `mode`
-    except PermissionError:
-        with open(target, "wb") as handle:
-            handle.write(data)
-        return
-    try:
-        if hasattr(os, "fchmod"):
-            os.fchmod(fd, mode)             # exactly the old file's mode
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, target)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except FileNotFoundError:
-            pass
-        raise
 
 
 # Migrations for SHIPPED DEFAULTS that later proved wrong in the field. The
@@ -1077,7 +1033,7 @@ def load_settings(
         # bundled default so tunables are discoverable and editable.
         bundled = RESOURCE_ROOT / "config.yaml"
         if bundled.exists():
-            path.write_text(bundled.read_text())
+            replace_file(path, bundled.read_text())
     if path.exists():
         text = path.read_text()
         text, applied = apply_config_migrations(text)
@@ -1086,7 +1042,7 @@ def load_settings(
             # when they open the file. Best-effort: a read-only file still
             # gets the migrated values for THIS run via `text` below.
             try:
-                path.write_text(text)
+                replace_file(path, text)
             except OSError:
                 logger.warning("could not persist config migrations to %s",
                                path)

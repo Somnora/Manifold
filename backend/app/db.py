@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import sqlite3
 import threading
@@ -96,6 +97,8 @@ def unstorable_number(value: Any) -> str | None:
 
 # Launch rows in any of these states may have a REAL instance attached (or
 # about to attach). Everything else is settled history.
+logger = logging.getLogger("manifold.db")
+
 LIVE_LAUNCH_STATUSES = ("launching", "retrying", "booting", "active")
 
 
@@ -2166,6 +2169,15 @@ class Database:
             (utcnow(), actor, action, detail),
         )
 
+    def note(self, actor: str, action: str, detail: str = "") -> None:
+        """record_audit for work that goes on when it cannot be written down:
+        a full disk must not keep a machine running. The log says it then."""
+        try:
+            self.record_audit(actor, action, detail)
+        except sqlite3.Error as exc:
+            logger.warning("not in the audit log (%s): %s %s %s",
+                           exc, actor, action, detail)
+
     def list_audit(self, actor: str | None = None, limit: int = 200) -> list[dict]:
         if actor:
             rows = self._execute(
@@ -2976,17 +2988,18 @@ class Database:
             steps.append(step)
         return steps
 
-    def fail_orphaned_agent_runs(self) -> int:
+    def fail_orphaned_agent_runs(self, until: str | None = None) -> int:
         """Mark runs left 'running' by a dead process as failed. Called at
         startup: an in-memory agent loop cannot survive a restart, and a
-        row that claims to be running forever would be a lie."""
+        row that claims to be running forever would be a lie. `until`: when
+        this process started, for a call that comes later than that."""
         with self._lock:
             cur = self._conn.execute(
                 """UPDATE agent_runs
                    SET status = 'failed', finished_at = ?,
                        error = 'backend restarted mid-run'
-                   WHERE status = 'running'""",
-                (utcnow(),),
+                   WHERE status = 'running' AND created_at <= ?""",
+                (utcnow(), until or utcnow()),
             )
             self._conn.commit()
             return cur.rowcount

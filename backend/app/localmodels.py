@@ -30,6 +30,8 @@ from typing import Any, AsyncIterator, Callable
 
 import httpx
 
+from .disk import disk_is_full, keep_room
+
 logger = logging.getLogger("manifold.localmodels")
 
 LIBRARY_DIRNAME = "models"
@@ -42,6 +44,14 @@ _OLLAMA_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
 _HF_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 _MODELFILE_UNSAFE = ("\n", "\r", '"')
+
+
+def _why(exc: Exception) -> str:
+    if disk_is_full(exc):
+        return (f"stopped: {exc.strerror}. What has arrived is kept, as a "
+                f".partial file in the library: free some space, then start "
+                f"the same pull again and it goes on there.")
+    return str(exc)
 
 
 class LocalModelError(Exception):
@@ -338,6 +348,7 @@ class PullManager:
                 mode = "ab" if offset > 0 else "wb"
                 with open(partial, mode) as handle:
                     async for chunk in conn.sftp_read(remote_path, offset=offset):
+                        keep_room(partial.parent)
                         handle.write(chunk)
                         hasher.update(chunk)
                         job.bytes_done += len(chunk)
@@ -374,7 +385,7 @@ class PullManager:
             # Keep `.partial` on transient connection/short drops so a retry
             # resumes instead of re-transferring gigabytes.
             job.status = "failed"
-            job.error = str(exc)
+            job.error = _why(exc)
             job.finished_at = _utcnow()
             raise
 
@@ -433,6 +444,7 @@ class PullManager:
                 mode = "ab" if (status_code == 206 and offset > 0) else "wb"
                 with open(partial, mode) as handle:
                     async for chunk in chunks:
+                        keep_room(partial.parent)
                         handle.write(chunk)
                         hasher.update(chunk)
                         job.bytes_done += len(chunk)
@@ -455,6 +467,7 @@ class PullManager:
                                 job.total_bytes = int(cl)
                             with open(partial, "wb") as handle:
                                 async for chunk in resp.aiter_bytes(262_144):
+                                    keep_room(partial.parent)
                                     handle.write(chunk)
                                     hasher.update(chunk)
                                     job.bytes_done += len(chunk)
@@ -466,6 +479,7 @@ class PullManager:
                                 job.total_bytes = int(m.group(1))
                             with open(partial, "ab") as handle:
                                 async for chunk in resp.aiter_bytes(262_144):
+                                    keep_room(partial.parent)
                                     handle.write(chunk)
                                     hasher.update(chunk)
                                     job.bytes_done += len(chunk)
@@ -501,7 +515,7 @@ class PullManager:
             raise
         except Exception as exc:
             job.status = "failed"
-            job.error = str(exc)
+            job.error = _why(exc)
             job.finished_at = _utcnow()
             raise
 

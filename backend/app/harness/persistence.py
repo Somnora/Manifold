@@ -24,7 +24,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
-from typing import Callable
+from typing import Callable, Collection
 
 from app.db import Database
 from app.harness.approvals import audit_writer
@@ -214,7 +214,8 @@ class HarnessStore:
     # -- restart recovery --------------------------------------------------------
 
     def recover_after_restart(self, *, reason: str = RESTART_CAUSE,
-                              publish: Publish | None = None) -> list[str]:
+                              publish: Publish | None = None,
+                              alive: Collection[str] = ()) -> list[str]:
         """Put every session a dead process left running or waiting into
         `paused` with `reason`, so a person can resume it. For each one:
         expire its pending approval cards, each with its audit row (no run
@@ -222,7 +223,8 @@ class HarnessStore:
         unfinished tool call an honest result, and emit the events a
         watching client needs. A session at rest whose run was waiting for
         a rollback (WAITING_FOR_ROLLBACK_REASON) is paused with `reason`
-        too. Returns the session ids.
+        too. Returns the session ids. `alive`: sessions this process runs,
+        which are left alone (it can come late, see close_what_was_left).
 
         Called once at startup, after fail_orphaned_agent_runs. Never
         raises for one session's bad history: the session is still paused
@@ -234,7 +236,7 @@ class HarnessStore:
             limit=None, statuses=("running", "waiting_approval"))
         for session in stuck:
             sid = session["id"]
-            if not self.db.set_harness_status(
+            if sid in alive or not self.db.set_harness_status(
                     sid, "paused", reason,
                     only_if=("running", "waiting_approval")):
                 continue          # something else moved it meanwhile
@@ -257,9 +259,9 @@ class HarnessStore:
         # instead of leaving a reason that promises a run (conf1).
         at_rest = ("idle", "completed", "paused", "failed")
         for session in self.db.list_harness_sessions(limit=None, statuses=at_rest):
-            if session.get("status_reason") != WAITING_FOR_ROLLBACK_REASON:
-                continue
             sid = session["id"]
+            if session.get("status_reason") != WAITING_FOR_ROLLBACK_REASON or sid in alive:
+                continue
             if self.db.set_harness_status(sid, "paused", reason,
                                           only_if=(session["status"],)):
                 recovered.append(sid)

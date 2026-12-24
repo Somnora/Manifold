@@ -1,5 +1,8 @@
 import os
 import re
+from pathlib import Path
+
+from .disk import replace_file
 
 SSH_CONFIG_PATH = os.path.expanduser("~/.ssh/config")
 
@@ -44,9 +47,7 @@ Host manifold-{instance_id}
     os.makedirs(os.path.dirname(SSH_CONFIG_PATH), exist_ok=True)
     
     if not os.path.exists(SSH_CONFIG_PATH):
-        with open(SSH_CONFIG_PATH, "w", encoding="utf-8") as f:
-            f.write(block)
-        os.chmod(SSH_CONFIG_PATH, 0o600)
+        replace_file(Path(SSH_CONFIG_PATH), block)
         return
         
     with open(SSH_CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -58,8 +59,7 @@ Host manifold-{instance_id}
     else:
         new_content = content.rstrip() + "\n\n" + block
         
-    with open(SSH_CONFIG_PATH, "w", encoding="utf-8") as f:
-        f.write(new_content)
+    replace_file(Path(SSH_CONFIG_PATH), new_content)
     os.chmod(SSH_CONFIG_PATH, 0o600)
 
 def remove_ssh_config_block(instance_id: str):
@@ -73,8 +73,7 @@ def remove_ssh_config_block(instance_id: str):
     pattern = re.compile(rf"{re.escape(start)}.*?{re.escape(end)}\n?", re.DOTALL)
     if pattern.search(content):
         new_content = pattern.sub("", content)
-        with open(SSH_CONFIG_PATH, "w", encoding="utf-8") as f:
-            f.write(new_content)
+        replace_file(Path(SSH_CONFIG_PATH), new_content)
 
 def get_ide_urls(instance_id: str):
     alias = f"manifold-{instance_id}"

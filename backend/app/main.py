@@ -22,6 +22,7 @@ import math
 import os
 import secrets
 import shlex
+import sqlite3
 import time
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
@@ -59,6 +60,7 @@ from .connections import CommandTimeout, ConnectionState, MockSSHConnection
 from .db import (LIVE_LAUNCH_STATUSES, SQLITE_MAX_INTEGER, SQLITE_MIN_INTEGER,
                  Database, not_finite, unstorable_json, unstorable_number, utcnow)
 from .config import env_value_problem, update_env_file
+from .disk import DISK_FULL, disk_is_full, replace_file
 from .lambda_api import (
     FilesystemInfo,
     InstanceTypeInfo,
@@ -173,6 +175,10 @@ HARNESS_SSE_KEEPALIVE_SECONDS = 15.0
 # cloud call; a GCP delete still running after this is left to the
 # reconcile sweep at the next start, as any outside termination is.
 HARNESS_OPS_SHUTDOWN_WAIT_SECONDS = 60.0
+
+# Started on a full disk: how often what the previous backend left open is
+# tried again.
+LEFT_OPEN_SECONDS = 5.0
 
 # Phase 119: what an MCP bridge audit row says instead of the backend's
 # refusal text when the call was about a LOCAL harness session. Refusals
@@ -1483,7 +1489,7 @@ def create_app(
         template = parse_template(yaml_text, source="custom",
                                   author_role=author_role)
         custom_dir.mkdir(parents=True, exist_ok=True)
-        (custom_dir / f"{template.name}.yaml").write_text(yaml_text)
+        replace_file(custom_dir / f"{template.name}.yaml", yaml_text)
         reload_templates()
         return templates[template.name]
 
@@ -1563,10 +1569,11 @@ def create_app(
                 "the previous backend run stopped without recording a "
                 "shutdown - it was killed or it crashed, rather than being "
                 "quit. See the log directory for what it was doing.")
-            db.record_audit("backend", "backend_died_unrecorded",
-                            "the previous run left no shutdown marker")
-        db.record_audit("backend", "backend_started",
-                        f"pid {os.getpid()}")
+            db.note("backend", "backend_died_unrecorded",
+                    "the previous run left no shutdown marker")
+        # A full disk does not keep Manifold from starting (Phase 161): a
+        # machine that runs has to be seen, and ended, all the same.
+        db.note("backend", "backend_started", f"pid {os.getpid()}")
         # Re-attach to instances still running on Lambda (e.g. after a
         # backend restart) before starting the loops, so the dispatcher and
         # idle watcher see them immediately. Best-effort; never blocks boot.
@@ -1577,31 +1584,64 @@ def create_app(
         # real instance still booting on Lambda; resume its wait so it does not
         # hang in 'booting' forever while it bills. Runs after adopt so already-
         # active launches are just settled, not re-dialed.
-        resumed = await orchestrator.resume_pending_launches()
-        if resumed:
-            logger.info("resumed %d launch(es) left mid-boot", resumed)
+        async def resume_launches():
+            resumed = await orchestrator.resume_pending_launches()
+            if resumed:
+                logger.info("resumed %d launch(es) left mid-boot", resumed)
+
         # An agent loop is in-memory; a run left 'running' by a previous
         # process is dead. Say so instead of showing it running forever.
-        orphaned = db.fail_orphaned_agent_runs()
-        if orphaned:
-            logger.info("marked %d orphaned autopilot run(s) failed", orphaned)
+        started_at = utcnow()
+
+        async def close_autopilot_runs():
+            orphaned = db.fail_orphaned_agent_runs(started_at)
+            if orphaned:
+                logger.info("marked %d orphaned autopilot run(s) failed", orphaned)
+
         # Phase 119: agent-harness sessions are durable, so a session the
         # previous process left running or waiting for approval is PAUSED
         # (interrupted_by_restart), not failed: its approval cards expire,
         # each unfinished tool call gets a result saying what is known
         # about it, and a person can resume it.
-        recovered = app.state.harness.recover_after_restart()
-        if recovered:
-            logger.info("paused %d agent harness session(s) left running by "
-                        "the previous backend", len(recovered))
-            db.record_audit("backend", "harness_sessions_recovered", json.dumps(
-                {"sessions": recovered, "reason": "interrupted_by_restart"}))
+        async def pause_sessions():
+            recovered = app.state.harness.recover_after_restart()
+            if recovered:
+                logger.info("paused %d agent harness session(s) left running by "
+                            "the previous backend", len(recovered))
+                db.note("backend", "harness_sessions_recovered", json.dumps(
+                    {"sessions": recovered, "reason": "interrupted_by_restart"}))
+
         # Phase 134: a model comparison is not resumed. After the sessions
         # above, whose rows it closes.
-        stopped = app.state.eval_runner.recover()
-        if stopped:
-            logger.info("closed %d model comparison(s) left running by the "
-                        "previous backend", len(stopped))
+        async def close_comparisons():
+            stopped = app.state.eval_runner.recover()
+            if stopped:
+                logger.info("closed %d model comparison(s) left running by the "
+                            "previous backend", len(stopped))
+
+        left_open = [resume_launches, close_autopilot_runs, pause_sessions,
+                     close_comparisons]
+
+        async def close_what_was_left() -> bool:
+            """In this order, before any request. False: this computer's disk
+            is full, and the rest is for later. None of them touches what this
+            backend has started itself."""
+            try:
+                while left_open:
+                    await left_open[0]()
+                    del left_open[0]
+            except (OSError, sqlite3.OperationalError) as exc:
+                if not disk_is_full(exc):
+                    raise
+                logger.warning("what the previous backend left open waits: %s", exc)
+            return not left_open
+
+        async def close_it_later():
+            while not await close_what_was_left():
+                await asyncio.sleep(LEFT_OPEN_SECONDS)
+
+        closing = (None if await close_what_was_left()
+                   else asyncio.create_task(close_it_later()))
         dispatcher.start()
         term_sessions.start()
         # Phase 117: the autowake reconciler. After the launches above
@@ -1625,8 +1665,10 @@ def create_app(
         # and watches `stop_begun`; when a stop hangs, it ends the process
         # and writes this row itself.
         app.state.stop_begun = True
-        db.record_audit("backend", "backend_stopped",
-                        getattr(app.state, "stop_reason", "lifespan shutdown"))
+        db.note("backend", "backend_stopped",
+                getattr(app.state, "stop_reason", "lifespan shutdown"))
+        if closing is not None:
+            closing.cancel()
         # Phase 119: harness sessions stop FIRST. Each running session is
         # cancelled and writes paused/interrupted_by_restart itself, and its
         # running command is killed; that needs the SSH connections and
@@ -1864,6 +1906,13 @@ def create_app(
             content={"detail": f"Lambda API: {exc.message}",
                      "code": exc.code, "suggestion": exc.suggestion},
         )
+
+    @app.exception_handler(sqlite3.OperationalError)
+    @app.exception_handler(OSError)
+    async def _disk_full(request, exc: Exception):
+        if not disk_is_full(exc):
+            raise exc               # a 500, as without this handler
+        return SafeJSONResponse(status_code=507, content={"detail": DISK_FULL})
 
     @app.exception_handler(VaultFileError)
     async def _vault_file_error(request, exc: VaultFileError):

@@ -1104,7 +1104,8 @@ class HarnessRuntime:
         """Lifespan startup, after fail_orphaned_agent_runs: pause every
         session a dead backend left running, with honest results for its
         unfinished tool calls. Idempotent."""
-        return self.store.recover_after_restart(publish=self.events.publish)
+        return self.store.recover_after_restart(
+            publish=self.events.publish, alive={*self._tasks, *self._deferred_starts})
 
     async def stop(self, timeout: float = STOP_WAIT_SECONDS) -> None:
         """Lifespan shutdown (DESIGN 20.13): cancel every run and wait for
