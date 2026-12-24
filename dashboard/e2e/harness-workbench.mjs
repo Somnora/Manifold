@@ -221,6 +221,8 @@ ok(true, "/models Shootouts & Capsules tab + Launch Shootout modal work cleanly"
 await page.goto(`${BASE}/workbench`, { waitUntil: "networkidle" });
 await page.getByRole("heading", { name: /Agent Workbench/i }).waitFor({ timeout: 15000 });
 ok(true, "/workbench 3-pane cockpit heading renders");
+ok(!(await page.locator("main").innerText()).includes("Loading"),
+   "with no session open, nothing is said to be loading");
 
 await page.getByRole("button", { name: /\+ New Session/i }).click();
 const newSessionHeading = page.locator("#new-session-title");

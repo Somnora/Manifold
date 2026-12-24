@@ -14,6 +14,7 @@ import {
 } from "@/lib/api";
 import { authHeaders } from "@/lib/token";
 import { usePolling } from "@/lib/usePolling";
+import { useFollow } from "@/lib/useFollow";
 import { LocalFolderField } from "@/components/LocalFolders";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -167,10 +168,7 @@ export default function WorkbenchPage() {
   const [sseConnected, setSseConnected] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [expandedThink, setExpandedThink] = useState<Record<number, boolean>>({});
-  const [stickToBottom, setStickToBottom] = useState(true);
-  const streamContainerRef = useRef<HTMLDivElement | null>(null);
-  const streamEndRef = useRef<HTMLDivElement | null>(null);
-  const lastScrollTop = useRef(0);
+  const { box, onScroll, follow, following } = useFollow();
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const {
     pending: allPendingApprovals,
@@ -342,40 +340,6 @@ export default function WorkbenchPage() {
     };
   }, [activeId, refreshSession, refreshSessions, refreshSwarm]);
 
-  useEffect(() => {
-    if (stickToBottom) {
-      streamEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [session?.turns?.length, liveText, stickToBottom]);
-
-  // An approval card or a stop message takes its height from the
-  // conversation, which would leave the newest turns hidden below it, just
-  // when a person needs them to decide.
-  const streamShown = Boolean(session);
-  useEffect(() => {
-    const el = streamContainerRef.current;
-    if (!el || !stickToBottom) return;
-    const watcher = new ResizeObserver(() => {
-      el.scrollTop = el.scrollHeight;
-    });
-    watcher.observe(el);
-    return () => watcher.disconnect();
-  }, [streamShown, stickToBottom]);
-
-  // Follow the newest turn until the person scrolls UP. Distance alone
-  // cannot tell: the smooth scroll above passes through positions far from
-  // the end, and that used to switch following off whenever a turn arrived
-  // while it was still moving.
-  function onStreamScroll() {
-    const el = streamContainerRef.current;
-    if (!el) return;
-    const movedUp = el.scrollTop < lastScrollTop.current;
-    lastScrollTop.current = el.scrollTop;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distance < 80) setStickToBottom(true);
-    else if (movedUp) setStickToBottom(false);
-  }
-
   function resizeComposer(el: HTMLTextAreaElement | null) {
     if (!el) return;
     el.style.height = "auto";
@@ -391,7 +355,7 @@ export default function WorkbenchPage() {
       await api.sendHarnessMessage(activeId, composer.trim());
       setComposer("");
       if (composerRef.current) composerRef.current.style.height = "auto";
-      setStickToBottom(true);
+      follow();
       refreshSession();
       refreshSessions();
     } catch (ex) {
@@ -800,233 +764,229 @@ export default function WorkbenchPage() {
                   )}
 
                   <div
-                    ref={streamContainerRef}
+                    ref={box}
                     data-testid="session-stream"
-                    onScroll={onStreamScroll}
-                    className="relative flex-1 space-y-3 overflow-y-auto p-4"
+                    onScroll={onScroll}
+                    className="relative flex-1 overflow-y-auto p-4"
                   >
-                    {(session.turns ?? []).map((t: HarnessTurn, idx: number) => {
-                      if (t.role === "user") {
-                        // Manifold writes to the model in the user's place
-                        // when a reply could not be used. Those are not the
-                        // user's words.
-                        const note = !!t.meta?.synthetic;
-                        return (
-                          <div
-                            key={`${t.step_index}-${idx}`}
-                            className={`ml-8 rounded-lg border border-zinc-200 bg-zinc-50 p-3 ${
-                              note ? "border-dashed" : ""
-                            }`}
-                          >
-                            <div className="mb-1 flex items-center justify-between text-[10px] text-zinc-400">
-                              <span className="font-mono uppercase">
-                                {note ? "note from Manifold to the model" : "user"} · step{" "}
-                                {t.step_index}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => forkAt(t.step_index)}
-                                className="hover:text-zinc-800 hover:underline"
-                              >
-                                Fork from here
-                              </button>
-                            </div>
-                            <p className="whitespace-pre-wrap text-sm text-zinc-900">
-                              {t.content}
-                            </p>
-                          </div>
-                        );
-                      }
-
-                      if (t.role === "tool") {
-                        const toolKey = `${t.step_index}-${t.tool_call_id || idx}`;
-                        const isOpen = !!expandedTools[toolKey];
-                        const ok = t.meta?.ok;
-                        const diff =
-                          typeof (t.meta?.data as Record<string, unknown> | undefined)
-                            ?.diff === "string"
-                            ? String(
-                                (t.meta?.data as Record<string, unknown>).diff,
-                              )
-                            : null;
-                        return (
-                          <div
-                            key={toolKey}
-                            className="rounded-lg border border-zinc-200 bg-zinc-50/70 text-xs"
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedTools((prev) => ({
-                                  ...prev,
-                                  [toolKey]: !prev[toolKey],
-                                }))
-                              }
-                              className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-zinc-100/70"
+                    <div className="space-y-3">
+                      {(session.turns ?? []).map((t: HarnessTurn, idx: number) => {
+                        if (t.role === "user") {
+                          // Manifold writes to the model in the user's place
+                          // when a reply could not be used. Those are not the
+                          // user's words.
+                          const note = !!t.meta?.synthetic;
+                          return (
+                            <div
+                              key={`${t.step_index}-${idx}`}
+                              className={`ml-8 rounded-lg border border-zinc-200 bg-zinc-50 p-3 ${
+                                note ? "border-dashed" : ""
+                              }`}
                             >
-                              <div className="flex items-center gap-2 font-mono">
-                                <span className="font-semibold text-zinc-800">
-                                  {t.tool_name || "tool"}
+                              <div className="mb-1 flex items-center justify-between text-[10px] text-zinc-400">
+                                <span className="font-mono uppercase">
+                                  {note ? "note from Manifold to the model" : "user"} · step{" "}
+                                  {t.step_index}
                                 </span>
-                                {ok === true ? (
-                                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] text-emerald-800">
-                                    passed
-                                  </span>
-                                ) : ok === false ? (
-                                  <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] text-red-800">
-                                    failed
-                                  </span>
-                                ) : (
-                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">
-                                    unknown
-                                  </span>
-                                )}
-                                {t.meta?.approval === "session_allow" && (
-                                  <span
-                                    data-testid="workbench-not-asked"
-                                    className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] text-sky-800"
-                                  >
-                                    not asked: allowed for session
-                                  </span>
-                                )}
-                              </div>
-                              <span className="text-[10px] text-zinc-400">
-                                {isOpen ? "Hide" : "Expand"}
-                              </span>
-                            </button>
-                            {isOpen && (
-                              <div className="space-y-2 border-t border-zinc-200 p-3">
-                                {diff && (
-                                  <div className="max-h-64 overflow-auto rounded border border-zinc-200 bg-zinc-950 py-1 font-mono text-[11px]">
-                                    {renderDiffLines(diff)}
-                                  </div>
-                                )}
-                                <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded border border-zinc-200 bg-white p-2 font-mono text-[11px] text-zinc-700">
-                                  {t.content || "(empty output)"}
-                                </pre>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      }
-
-                      if (t.role === "assistant") {
-                        const thinkOpen = !!expandedThink[t.step_index];
-                        const tier = t.meta?.tier as string | undefined;
-                        return (
-                          <div
-                            key={`${t.step_index}-${idx}`}
-                            className="space-y-2 rounded-lg border border-zinc-200 bg-white p-3.5"
-                          >
-                            <div className="flex items-center justify-between text-[10px] text-zinc-400">
-                              <div className="flex items-center gap-2 font-mono">
-                                <span>assistant · step {t.step_index}</span>
-                                {tier === "deep" && (
-                                  <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-indigo-800">
-                                    deep tier ({String(t.meta?.escalated_model || "")})
-                                  </span>
-                                )}
-                                {t.latency_ms != null && (
-                                  <span>{t.latency_ms}ms</span>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => forkAt(t.step_index)}
-                                className="hover:text-zinc-800 hover:underline"
-                              >
-                                Fork from here
-                              </button>
-                            </div>
-
-                            {t.reasoning_content && (
-                              <div className="rounded border border-zinc-200 bg-zinc-50 text-xs">
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setExpandedThink((prev) => ({
-                                      ...prev,
-                                      [t.step_index]: !prev[t.step_index],
-                                    }))
-                                  }
-                                  className="flex w-full items-center justify-between px-2.5 py-1.5 text-left font-mono text-[11px] text-zinc-500"
+                                  onClick={() => forkAt(t.step_index)}
+                                  className="hover:text-zinc-800 hover:underline"
                                 >
-                                  <span>Thinking trace</span>
-                                  <span>{thinkOpen ? "Hide" : "Show"}</span>
+                                  Fork from here
                                 </button>
-                                {thinkOpen && (
-                                  <pre className="whitespace-pre-wrap border-t border-zinc-200 p-2.5 font-mono text-[11px] text-zinc-600">
-                                    {t.reasoning_content}
-                                  </pre>
-                                )}
                               </div>
-                            )}
+                              <p className="whitespace-pre-wrap text-sm text-zinc-900">
+                                {t.content}
+                              </p>
+                            </div>
+                          );
+                        }
 
-                            {t.content && <RichMessageText text={t.content} />}
-
-                            {t.tool_calls && t.tool_calls.length > 0 && (
-                              <div className="space-y-1 pt-1">
-                                {t.tool_calls.map((tc) => (
-                                  <div
-                                    key={tc.id}
-                                    className="rounded border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 font-mono text-[11px] text-zinc-700"
-                                  >
-                                    <span className="font-semibold text-teal-700">
-                                      → {tc.name}
-                                    </span>{" "}
-                                    <span className="text-zinc-500">
-                                      {String(tc.arguments).slice(0, 180)}
+                        if (t.role === "tool") {
+                          const toolKey = `${t.step_index}-${t.tool_call_id || idx}`;
+                          const isOpen = !!expandedTools[toolKey];
+                          const ok = t.meta?.ok;
+                          const diff =
+                            typeof (t.meta?.data as Record<string, unknown> | undefined)
+                              ?.diff === "string"
+                              ? String(
+                                  (t.meta?.data as Record<string, unknown>).diff,
+                                )
+                              : null;
+                          return (
+                            <div
+                              key={toolKey}
+                              className="rounded-lg border border-zinc-200 bg-zinc-50/70 text-xs"
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedTools((prev) => ({
+                                    ...prev,
+                                    [toolKey]: !prev[toolKey],
+                                  }))
+                                }
+                                className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-zinc-100/70"
+                              >
+                                <div className="flex items-center gap-2 font-mono">
+                                  <span className="font-semibold text-zinc-800">
+                                    {t.tool_name || "tool"}
+                                  </span>
+                                  {ok === true ? (
+                                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] text-emerald-800">
+                                      passed
                                     </span>
-                                  </div>
-                                ))}
+                                  ) : ok === false ? (
+                                    <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] text-red-800">
+                                      failed
+                                    </span>
+                                  ) : (
+                                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">
+                                      unknown
+                                    </span>
+                                  )}
+                                  {t.meta?.approval === "session_allow" && (
+                                    <span
+                                      data-testid="workbench-not-asked"
+                                      className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] text-sky-800"
+                                    >
+                                      not asked: allowed for session
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[10px] text-zinc-400">
+                                  {isOpen ? "Hide" : "Expand"}
+                                </span>
+                              </button>
+                              {isOpen && (
+                                <div className="space-y-2 border-t border-zinc-200 p-3">
+                                  {diff && (
+                                    <div className="max-h-64 overflow-auto rounded border border-zinc-200 bg-zinc-950 py-1 font-mono text-[11px]">
+                                      {renderDiffLines(diff)}
+                                    </div>
+                                  )}
+                                  <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded border border-zinc-200 bg-white p-2 font-mono text-[11px] text-zinc-700">
+                                    {t.content || "(empty output)"}
+                                  </pre>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        }
+
+                        if (t.role === "assistant") {
+                          const thinkOpen = !!expandedThink[t.step_index];
+                          const tier = t.meta?.tier as string | undefined;
+                          return (
+                            <div
+                              key={`${t.step_index}-${idx}`}
+                              className="space-y-2 rounded-lg border border-zinc-200 bg-white p-3.5"
+                            >
+                              <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                                <div className="flex items-center gap-2 font-mono">
+                                  <span>assistant · step {t.step_index}</span>
+                                  {tier === "deep" && (
+                                    <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-indigo-800">
+                                      deep tier ({String(t.meta?.escalated_model || "")})
+                                    </span>
+                                  )}
+                                  {t.latency_ms != null && (
+                                    <span>{t.latency_ms}ms</span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => forkAt(t.step_index)}
+                                  className="hover:text-zinc-800 hover:underline"
+                                >
+                                  Fork from here
+                                </button>
                               </div>
-                            )}
+
+                              {t.reasoning_content && (
+                                <div className="rounded border border-zinc-200 bg-zinc-50 text-xs">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedThink((prev) => ({
+                                        ...prev,
+                                        [t.step_index]: !prev[t.step_index],
+                                      }))
+                                    }
+                                    className="flex w-full items-center justify-between px-2.5 py-1.5 text-left font-mono text-[11px] text-zinc-500"
+                                  >
+                                    <span>Thinking trace</span>
+                                    <span>{thinkOpen ? "Hide" : "Show"}</span>
+                                  </button>
+                                  {thinkOpen && (
+                                    <pre className="whitespace-pre-wrap border-t border-zinc-200 p-2.5 font-mono text-[11px] text-zinc-600">
+                                      {t.reasoning_content}
+                                    </pre>
+                                  )}
+                                </div>
+                              )}
+
+                              {t.content && <RichMessageText text={t.content} />}
+
+                              {t.tool_calls && t.tool_calls.length > 0 && (
+                                <div className="space-y-1 pt-1">
+                                  {t.tool_calls.map((tc) => (
+                                    <div
+                                      key={tc.id}
+                                      className="rounded border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 font-mono text-[11px] text-zinc-700"
+                                    >
+                                      <span className="font-semibold text-teal-700">
+                                        → {tc.name}
+                                      </span>{" "}
+                                      <span className="text-zinc-500">
+                                        {String(tc.arguments).slice(0, 180)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div
+                            key={`${t.step_index}-${idx}`}
+                            className="rounded border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800"
+                          >
+                            Context compacted at step {t.step_index}
                           </div>
                         );
-                      }
+                      })}
 
-                      return (
-                        <div
-                          key={`${t.step_index}-${idx}`}
-                          className="rounded border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800"
-                        >
-                          Context compacted at step {t.step_index}
+                      {/* Live SSE streaming buffer */}
+                      {(liveThinking || liveText || liveToolOutput) && (
+                        <div className="space-y-2 rounded-lg border border-teal-300 bg-teal-50/70 p-3.5">
+                          <p className="font-mono text-[10px] font-semibold uppercase text-teal-800">
+                            Streaming live...
+                          </p>
+                          {liveThinking && (
+                            <pre className="whitespace-pre-wrap rounded border border-zinc-200 bg-zinc-100 p-2 font-mono text-[11px] text-zinc-600">
+                              {liveThinking}
+                            </pre>
+                          )}
+                          {liveText && <RichMessageText text={liveText} />}
+                          {liveToolOutput && (
+                            <pre className="max-h-36 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-2 font-mono text-[11px] text-zinc-800">
+                              {liveToolOutput}
+                            </pre>
+                          )}
                         </div>
-                      );
-                    })}
-
-                    {/* Live SSE streaming buffer */}
-                    {(liveThinking || liveText || liveToolOutput) && (
-                      <div className="space-y-2 rounded-lg border border-teal-300 bg-teal-50/70 p-3.5">
-                        <p className="font-mono text-[10px] font-semibold uppercase text-teal-800">
-                          Streaming live...
-                        </p>
-                        {liveThinking && (
-                          <pre className="whitespace-pre-wrap rounded border border-zinc-200 bg-zinc-100 p-2 font-mono text-[11px] text-zinc-600">
-                            {liveThinking}
-                          </pre>
-                        )}
-                        {liveText && <RichMessageText text={liveText} />}
-                        {liveToolOutput && (
-                          <pre className="max-h-36 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-2 font-mono text-[11px] text-zinc-800">
-                            {liveToolOutput}
-                          </pre>
-                        )}
-                      </div>
-                    )}
-                    <div ref={streamEndRef} />
+                      )}
+                    </div>
                   </div>
 
-                  {!stickToBottom && (
+                  {!following && (
                     <div className="flex justify-center border-t border-zinc-100 bg-zinc-50/80 py-1">
                       <button
                         type="button"
-                        onClick={() => {
-                          setStickToBottom(true);
-                          streamEndRef.current?.scrollIntoView({
-                            behavior: "smooth",
-                          });
-                        }}
+                        onClick={follow}
                         className="rounded-full border border-zinc-300 bg-white px-2.5 py-0.5 font-mono text-[10px] text-zinc-700 hover:bg-zinc-100"
                       >
                         Jump to latest ↓
@@ -1317,7 +1277,9 @@ export default function WorkbenchPage() {
                     >
                       {swarmErr
                         ? `The helpers could not be loaded: ${swarmErr}`
-                        : "Loading..."}
+                        : activeId
+                          ? "Loading..."
+                          : "—"}
                     </p>
                   ) : (
                     <>

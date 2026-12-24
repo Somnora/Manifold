@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { API_BASE } from "@/lib/backend";
 import { authHeaders } from "@/lib/token";
 import { usePolling } from "@/lib/usePolling";
+import { useFollow } from "@/lib/useFollow";
 
 
 // OpenAI content parts, so vision models can receive images.
@@ -50,13 +51,9 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
   const [tools, setTools] = useState(true);
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState("");
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const { box, onScroll, follow } = useFollow();
   const abortRef = useRef<AbortController | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
-  }, [messages]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -103,6 +100,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
     const history: Message[] = [...messages, sent];
     setMessages([...history, { kind: "chat", role: "assistant", content: "" }]);
     setStreaming(true);
+    follow();
 
     const abort = new AbortController();
     abortRef.current = abort;
@@ -299,56 +297,59 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
 
       {/* resize-y: drag the bottom edge to stretch the conversation area. */}
       <div
-        ref={scrollRef}
-        className="h-96 min-h-40 resize-y space-y-3 overflow-y-auto p-3"
+        ref={box}
+        onScroll={onScroll}
+        className="h-96 min-h-40 resize-y overflow-y-auto p-3"
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
           addImageFiles(e.dataTransfer.files);
         }}
       >
-        {messages.length === 0 && (
-          <p className="text-sm text-zinc-400">
-            Say something — tokens are generated on this GPU and streamed back
-            over the managed SSH connection. With Tools on, the model can list
-            and read files on the instance&apos;s filesystems and queue jobs.
-            Drag an image in to send it (vision models only).
-          </p>
-        )}
-        {messages.map((m, i) =>
-          m.kind === "tool" ? (
-            <p key={i} className="text-xs text-zinc-400">
-              <span className="font-mono">
-                tool: {m.action} {m.ok ? "ok" : `failed${m.error ? `: ${m.error}` : ""}`}
-              </span>
+        <div className="space-y-3">
+          {messages.length === 0 && (
+            <p className="text-sm text-zinc-400">
+              Say something — tokens are generated on this GPU and streamed back
+              over the managed SSH connection. With Tools on, the model can list
+              and read files on the instance&apos;s filesystems and queue jobs.
+              Drag an image in to send it (vision models only).
             </p>
-          ) : (
-            <div
-              key={i}
-              className={m.role === "user" ? "flex justify-end" : "flex"}
-            >
+          )}
+          {messages.map((m, i) =>
+            m.kind === "tool" ? (
+              <p key={i} className="text-xs text-zinc-400">
+                <span className="font-mono">
+                  tool: {m.action} {m.ok ? "ok" : `failed${m.error ? `: ${m.error}` : ""}`}
+                </span>
+              </p>
+            ) : (
               <div
-                className={
-                  m.role === "user"
-                    ? "max-w-[80%] rounded-lg bg-zinc-900 px-3 py-2 text-sm text-white"
-                    : "max-w-[80%] whitespace-pre-wrap rounded-lg bg-zinc-100 px-3 py-2 text-sm text-zinc-800"
-                }
+                key={i}
+                className={m.role === "user" ? "flex justify-end" : "flex"}
               >
-                {m.images?.map((url, j) => (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    key={j}
-                    src={url}
-                    alt="attached"
-                    className="mb-2 max-h-48 rounded"
-                  />
-                ))}
-                {m.content ||
-                  (streaming && i === messages.length - 1 ? "…" : "")}
+                <div
+                  className={
+                    m.role === "user"
+                      ? "max-w-[80%] rounded-lg bg-zinc-900 px-3 py-2 text-sm text-white"
+                      : "max-w-[80%] whitespace-pre-wrap rounded-lg bg-zinc-100 px-3 py-2 text-sm text-zinc-800"
+                  }
+                >
+                  {m.images?.map((url, j) => (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      key={j}
+                      src={url}
+                      alt="attached"
+                      className="mb-2 max-h-48 rounded"
+                    />
+                  ))}
+                  {m.content ||
+                    (streaming && i === messages.length - 1 ? "…" : "")}
+                </div>
               </div>
-            </div>
-          ),
-        )}
+            ),
+          )}
+        </div>
       </div>
 
       {error && (
