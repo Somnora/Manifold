@@ -32,6 +32,7 @@ from functools import lru_cache
 from typing import NamedTuple
 
 from app.gateway_middleware import missing_required, repair_arguments
+from app.harness.loose_json import read_call
 
 
 class StrayCalls(NamedTuple):
@@ -77,6 +78,7 @@ _MARKS = re.compile(
     r"|</?\|?/?(?:tool_calls?|tools?|function_calls?|function|invoke|action|python_tag"
     r"|im_end|eom_id|eot_id|end_of_turn|endoftext)\|?>)*")
 
+_SURPLUS = re.compile(r"\s{0,20}\}?")        # one closing brace too many
 _JSON = json.JSONDecoder(strict=False)       # a raw line break in a string is just that
 _DOUBLED = re.compile(r"\{\s*(?=\{)")
 _PARAMETER = re.compile(r"<parameter(?:=| name=\")([\w-]{1,60})\"?>")
@@ -164,7 +166,8 @@ def _json_calls(text: str, at: int, declared, broken_tool) -> _Read:
             name = broken_tool(at) if not calls else None
             if name is None:
                 break
-            return _broken_call(text, at, name, exc, lambda value: _calls_in(value, declared))
+            return _broken_call(text, at, name, exc, declared,
+                                lambda value: _calls_in(value, declared))
         found = _calls_in(value, declared)
         if not calls and not found:
             return _Read(stop)
@@ -192,7 +195,7 @@ def _named_call(text: str, name: str, at: int, declared) -> _Read:
     try:
         value, end = _json_at(text, follow.end())
     except (ValueError, RecursionError) as exc:
-        return _broken_call(text, follow.end(), name, exc, arguments_in)
+        return _broken_call(text, follow.end(), name, exc, declared, arguments_in, bare=True)
     calls = arguments_in(value)
     return _Read(end, [name] if calls else [], calls)
 
@@ -268,15 +271,31 @@ def _json_at(text: str, at: int) -> tuple[object, int]:
     return value, end
 
 
-def _broken_call(text: str, at: int, name: str, error: Exception, calls_in) -> _Read:
+def _broken_call(text: str, at: int, name: str, error: Exception, declared, calls_in,
+                 *, bare: bool = False) -> _Read:
     """A call to `name` whose JSON does not parse: read with the gateway's
-    own repairs (a trailing comma) when it is the last thing in the reply,
-    else named with what is wrong with it. Nothing after it can be trusted."""
+    own repairs (a trailing comma) when it is the last thing in the reply, or
+    when only its quotes are wrong and it can be read in one way
+    (loose_json.py); else named with what is wrong with it. Nothing after it
+    can be trusted then. bare: the arguments alone."""
     end = text.rfind("}") + 1
     value, _, _ = repair_arguments(text[at:end]) if end > at else (None, "", False)
     calls = calls_in(value) if value is not None else []
     if calls:
         return _Read(end, [name], calls)
+
+    def ends(at: int) -> bool:
+        """Only marks follow, or another call on a line of its own."""
+        after = _MARKS.match(text, _SURPLUS.match(text, at).end()).end()
+        return after == len(text) or ("\n" in text[at:after]
+                                      and _CALL_OPENING.match(text, after) is not None)
+
+    read = read_call(text, at, name, declared[name], ends=ends,
+                     name_keys=() if bare else _NAME_KEYS,
+                     argument_keys=() if bare else _ARGUMENT_KEYS)
+    if read is not None:
+        arguments, end = read
+        return _Read(_SURPLUS.match(text, end).end(), [name], [(name, arguments)])
     why = "its JSON is not valid"
     if isinstance(error, json.JSONDecodeError):
         near = " ".join(text[max(at, error.pos - 30):error.pos].split())

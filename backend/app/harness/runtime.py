@@ -73,7 +73,6 @@ import json
 import logging
 import math
 import os
-import re
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -4459,9 +4458,9 @@ class HarnessRuntime:
     async def _after_reply(self, run: _Run, reply: _Reply) -> str:
         sid = run.sid
         session = self._session_or_404(sid)
-        # Some models begin by copying the status block of the newest turn.
-        reply.content = re.sub(
-            r"^\s*<harness_status>[\s\S]*?</harness_status>\s*", "", reply.content or "")
+        # Small models copy the status block of the newest turn, or write the
+        # next one themselves, which kept the call before it from running.
+        reply.content = ce.without_reminders(reply.content or "")
         stray, text_calls = self._take_text_calls(run, reply)
         calls, synthesized = self._stored_calls(sid, reply)
         finish = reply.finish
@@ -4594,7 +4593,13 @@ class HarnessRuntime:
             if cut_off and stray.problem not in (TEXT_AFTER, TEXT_BETWEEN):
                 message = prompts.native_repair_message(cut_off=True, max_tokens=reply.max_tokens)
             else:
-                message = prompts.text_call_message(stray.tools, stray.problem, native=native)
+                # Nothing after a call that cannot be read is looked at, so it
+                # is the last one named.
+                unreadable = ({} if stray.problem in (None, TEXT_AFTER, TEXT_BETWEEN) else
+                              {name: schema for name, schema in run.registry.declared().items()
+                               if name == stray.tools[-1]})
+                message = prompts.text_call_message(stray.tools, stray.problem, native=native,
+                                                    unreadable=unreadable)
         elif not reply.content.strip():
             # Neither an answer nor a call: a small model that stopped at
             # once, or one whose thinking took the whole output limit.

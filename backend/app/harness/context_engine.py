@@ -800,6 +800,16 @@ def render_reminder(text: str) -> str:
     return f"{REMINDER_OPEN}\n{text}\n{REMINDER_CLOSE}"
 
 
+def without_reminders(text: str) -> str:
+    """A model's reply without the reminder blocks it copied or made up at
+    its start and its end. One inside the reply is left: it is quoted there."""
+    while (start := text.lstrip()).startswith(REMINDER_OPEN) and REMINDER_CLOSE in start:
+        text = start[start.index(REMINDER_CLOSE) + len(REMINDER_CLOSE):].lstrip()
+    while (end := text.rstrip()).endswith(REMINDER_CLOSE) and REMINDER_OPEN in end:
+        text = end[:end.rindex(REMINDER_OPEN)].rstrip()
+    return text
+
+
 def with_reminder(content: str, reminder: str | None) -> str:
     """content + "\\n\\n<harness_status>\\n" + reminder +
     "\\n</harness_status>" (DESIGN 4.3), or content unchanged."""

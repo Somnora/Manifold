@@ -19211,3 +19211,54 @@ indentation of the new lines.
 **Not tried:** larger models. They fail here less often, and the message is about as long
 as before for them. Left as it is: a call written as text whose JSON is broken by quotes
 inside the code, which ended all tries of one of the five cases.
+
+## 2026-12-24 - Phase 187: calls with broken quotes are read when there is one way
+
+**Context.** Small models write their tool calls as text (Phase 130). Of 96 replies of a
+real model (Qwen2.5-Coder 3B) to six small tasks whose answers hold quotes, 17 held a call
+that Manifold could not use: 14 had broken JSON (quotes not escaped, or the text in single
+quotes), 3 were followed by a copy of Manifold's own `<harness_status>` block. The model
+was told what was wrong and sent the same call again, letter for letter, until the session
+paused.
+
+**Decided.**
+- `harness/loose_json.py` tries every quote that could end a text: one after which another
+  parameter or the end of the call follows. The call is read when exactly one way through it
+  works. This replaces "a call whose JSON is broken never runs" (Phase 130) for that case.
+  All else stays: the first such reply runs nothing, and approvals apply.
+- A way that ends in an unknown parameter, in a text that could mean two things, or in the
+  middle of the reply is **not** left out. It counts, and then nothing is read. The first
+  version left such ways out. Then a wrong way could be the only one left, and
+  `"content": "say "hi"", "mode": "w"` would have written `"mode"` into the file.
+  Only a way without a required parameter is left out: a path can always be taken to
+  swallow the parameters after it.
+- Mixed forms are unclear, too: `\"` beside a plain `"`, `\n` beside a real line break, and
+  three quotes where four belong.
+- A copied status block is dropped from the end of a reply as well, not only its start.
+- When a call cannot be read, the note shows the same call without JSON
+  (`<function=...><parameter=...>`, which Manifold already read). In native mode, too: the
+  rule that native sessions are not taught a text form was made for models that call tools
+  properly, and this one has just shown that it does not.
+
+**Measured** on those 17 replies, four next replies each, with the note Manifold sends:
+
+| | before | after |
+| --- | --- | --- |
+| a call that can be run | 12 of 68 | 67 of 68 |
+| the task is then done | 11 of 68 | 36 of 68 |
+
+The four tries of one reply are nearly the same, so this is 17 cases rather than 68. For
+the four replies that stay unclear, the note alone led to a usable call in 1 of 20 tries, a
+sentence on how to escape quotes also in 1 of 20, and the form without JSON in 20 of 20.
+What is left are the model's own mistakes, such as a new text equal to the old one.
+
+**The guard against wrong readings.** 2.2 million random calls, full of what separates one
+parameter from the next, with their quotes broken in the ways seen: 1.1 million were read,
+none of them wrongly. A smaller run of it is in the tests.
+
+**Not done.** Two calls in a row whose first has broken quotes in its last text are
+refused: that text could also hold the second call. Reading the first one would be right
+most times, and would run the examples in a file that is about tool calls.
+
+**Not tried:** other model families, and whole sessions; on this Mac those are too slow to
+compare.

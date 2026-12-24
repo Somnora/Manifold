@@ -180,9 +180,15 @@ same text can also be an example, so Manifold does not run it on sight:
 2. A call it sends again after that runs, with the same checks and
    approvals as any other call. From then on in that session, a reply that
    ends with such a call is taken as the call.
-3. A call with other text after it, or whose JSON is broken, never runs. The
+3. A call with other text after it, or that cannot be read, never runs. The
    model is told what is wrong with it, at most twice in a row. Then the
    session pauses with `tool_call_not_run`.
+
+JSON that is broken only by its quotes (`"old_text": "<a href="/">"`, or a
+text in single quotes) is read when there is exactly one way to read it. When
+it could mean two things, nothing is guessed: the model is told, and shown a
+form of the same call that needs no JSON. A `<harness_status>` block that the
+model copied to the start or the end of its reply is dropped.
 
 An answer that tells of a file edit the session already made is left alone,
 and the edit is not made again. An empty reply is treated like a call in

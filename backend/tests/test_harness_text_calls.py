@@ -110,9 +110,9 @@ def test_the_text_before_the_call_is_kept_without_its_fence():
 @pytest.mark.parametrize("text, problem", [
     (f"{READ_JSON}\n\nThe file defines add.", TEXT_AFTER),
     (f"{READ_JSON}\nThen:\n{STATUS_JSON}", TEXT_BETWEEN),
-    ('{"name": "write_file", "arguments": {"path": "a.py", "content": "print("hi")"}}',
+    ('{"name": "write_file", "arguments": {"path": "a.py", "content": "print(\\"a" + "b")"}}',
      "its JSON is not valid (Expecting ',' delimiter after"),
-    ('{"arguments": {"path": "a.py", "content": "print("hi")"}, "name": "write_file"}',
+    ('{"arguments": {"path": "a.py", "content": "print(\\"a" + "b")"}, "name": "write_file"}',
      "its JSON is not valid (Expecting ',' delimiter after"),
     ('write_file {"path": "a.py", "content": "one', "its JSON is not valid (Unterminated string"),
     ('write_file(path="a.py", content="print("hi")")', "its arguments could not be read"),
@@ -247,10 +247,17 @@ async def test_text_after_a_call_keeps_it_from_running(tmp_path, repo, runtimes)
 
 
 async def test_a_call_that_is_not_json_is_told_where_it_breaks(tmp_path, repo, runtimes):  # noqa: F811
-    broken = 'write_file {"path": "a.py", "content": "print("hi")"}'
+    broken = 'write_file {"path": "a.py", "content": "print(\\"a" + "b")"}'
     runtime, sid, _, _ = await run(tmp_path, repo, runtimes,
                                    [Reply(content=broken), Reply(content="I cannot.")])
-    assert "its JSON is not valid (Expecting ',' delimiter" in repair_turns(runtime, sid)[0]["content"]
+    note = repair_turns(runtime, sid)[0]["content"]
+    assert "its JSON is not valid (Expecting ',' delimiter" in note
+    # and shown a form that needs no JSON, which is read when it comes
+    form = note.split("without escaping anything:\n")[1]
+    assert form == ("<function=write_file>\n<parameter=path>\n(the path)\n</parameter>\n"
+                    "<parameter=content>\n(the content)\n</parameter>\n</function>")
+    assert find_stray_calls(form, DECLARED).calls == [
+        ("write_file", {"path": "(the path)", "content": "(the content)"})]
 
 
 async def test_a_call_cut_at_the_token_limit_never_runs(tmp_path, repo, runtimes):  # noqa: F811

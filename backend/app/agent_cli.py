@@ -141,9 +141,10 @@ def parse_sse_blocks(lines: Iterator[str]) -> Iterator[tuple[int | None, dict]]:
 
 # -- what to print (pure) ------------------------------------------------------
 
-# The same pattern the backend strips from the front of a saved reply
-# (harness/runtime.py): a small model sometimes echoes the status block.
+# The backend takes these from both ends of a saved reply (context_engine.
+# without_reminders): a small model sometimes echoes the status block.
 _STATUS_ECHO = re.compile(r"^\s*<harness_status>[\s\S]*?</harness_status>\s*")
+_STATUS_AT_END = "</harness_status>"
 
 # The argument that says most about a tool call, in the order to look.
 _HEADLINE_ARGUMENTS = ("command", "path", "pattern", "goal", "op", "checkpoint_id",
@@ -165,9 +166,12 @@ def unshown_reply_text(shown: str, content: str | None) -> str:
         return ""
     if not shown:
         return content
-    for seen in (shown, _STATUS_ECHO.sub("", shown)):
+    plain = _STATUS_ECHO.sub("", shown)
+    for seen in (shown, plain):
         if content.startswith(seen):
             return content[len(seen):]
+    if plain.rstrip().endswith(_STATUS_AT_END) and plain.startswith(content):
+        return ""                       # what else was shown is only the echo
     return "\n" + content
 
 

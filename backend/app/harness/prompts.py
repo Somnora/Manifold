@@ -24,6 +24,8 @@ into the system prompt; or produce different text for the same arguments.
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Mapping
 
 from app.harness.loop_guard import HINT_AFTER, Repeat
 
@@ -171,19 +173,39 @@ def native_repair_message(*, cut_off: bool, max_tokens: int) -> str:
             "this note.")
 
 
-def text_call_message(tools: list[str], problem: str | None, *, native: bool) -> str:
+def _without_json(tool: str, schema) -> str:
+    """The form of a call that needs no JSON (stray_calls._tag_call reads it),
+    with the parameters `tool` requires; "" when it cannot be shown."""
+    required = schema.get("required") if isinstance(schema, dict) else None
+    if not isinstance(required, list) or not 1 <= len(required) <= 8 or not all(
+            isinstance(key, str) and re.fullmatch(r"[\w-]{1,60}", key) for key in required):
+        return ""
+    parameters = "".join(f"<parameter={key}>\n(the {key.replace('_', ' ')})\n</parameter>\n"
+                         for key in required)
+    return ("\nOr write it like this, without JSON and without escaping anything:\n"
+            f"<function={tool}>\n{parameters}</function>")
+
+
+def text_call_message(tools: list[str], problem: str | None, *, native: bool,
+                      unreadable: Mapping[str, dict] | None = None) -> str:
     """The user turn added when a reply holds a tool call as plain text, in
     a form Manifold does not run (harness/stray_calls.py). It may have been
     an example, so both ways on are named. A call sent again after this
     runs in whatever form it comes, so the form is asked for, not demanded.
-    problem: what else is wrong with it, or None."""
+    problem: what else is wrong with it, or None.
+
+    unreadable: {tool: its parameters} of the call whose arguments could not
+    be read. Asked again, a small model repeats it letter for letter: of 20
+    tries with a real 3B model 1 could be used. Shown a form without JSON as
+    well, all 20 could (DECISIONS.md, Phase 187)."""
     names = list(dict.fromkeys(tools))
     calls = f"a call to {names[0]}" if len(tools) == 1 else f"calls to {', '.join(names[:5])}"
     how = ("make the call again with your tool-calling interface" if native
            else "send it again as a <tool_call>{...}</tool_call> block")
     return (f"Nothing in your last reply was run. It holds {calls} written as text"
             f"{f', and {problem}' if problem else ''}. If you want it to run, {how}, "
-            "with nothing after it. If it was only an example, answer again without it.")
+            "with nothing after it. If it was only an example, answer again without it."
+            + "".join(_without_json(tool, schema) for tool, schema in (unreadable or {}).items()))
 
 
 def empty_reply_message(*, cut_off: bool, max_tokens: int) -> str:

@@ -73,6 +73,7 @@ npm run dev     # then open http://localhost:3000
     - `loop_guard.py` - pure: counts how often one call failed with nothing changed in between; the runtime hints from the third and pauses at `max_repeated_failures` (Phase 127)
     - `run_record.py` - pure: what a run did, read from its tool results (files written, edits that failed, commands), said as `did` beside the model's own answer (Phase 185)
     - `stray_calls.py` - pure: finds tool calls a model wrote as plain text, in the forms open models use; the runtime tells the model that nothing ran, then runs a call it sends again (Phase 130)
+    - `loose_json.py` - pure: reads such a call when its JSON is broken only by its quotes and there is exactly one way to read it; anything else counts as unclear, never as a guess (Phase 187)
     - `local_folders.py` - the folders local sessions may open: config.yaml's `harness.local_roots` plus the ones an admin allowed from the app (kept in the database, admin-only, added only from this machine; Phase 127)
     - `context_engine.py` - pure: message building under the KV prefix-cache rule (frozen system prompt and tools, reminders only on the newest turn), token accounting, spill, compaction planning
     - `prompts.py` - pure: the system prompt, the fallback tool-call protocol, the compaction prompt, the per-turn `<harness_status>` reminder
