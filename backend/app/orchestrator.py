@@ -62,6 +62,7 @@ from .data_safety import (
     GIB,
     HOME_FILES_NAMED,
     backup_destination,
+    copy_command,
     describe_home,
     in_scope,
     local_path,
@@ -71,7 +72,6 @@ from .data_safety import (
     plan_local_transfer,
     read_copies_size,
     remote_path,
-    rsync_exclude,
     split_declared_cache,
     summarize,
     version,
@@ -4772,13 +4772,10 @@ class Orchestrator:
             raise LaunchRejected(409, f"cannot sync {instance_id}: {exc}")
         # rsync of scratch can legitimately move a lot of data; bound it
         # generously (10 min) rather than at the default command timeout.
-        leave_out = "" if everything else ("--exclude=node_modules "
-                                           "--exclude=site-packages --exclude=/cache ")
-        leave_out += "".join(rsync_exclude(path) + " " for path in leave)
         try:
             exit_status, stdout, stderr = await conn.run(
                 f"{vol.mount_guard(filesystem)} && mkdir -p {dest} && "
-                f"rsync -a --info=stats1 {leave_out}/workspace/ephemeral/ {dest}",
+                + copy_command(dest, everything=everything, leave=leave),
                 timeout=600,
             )
         except ConnectionError as exc:      # CommandTimeout is one

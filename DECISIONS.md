@@ -18924,3 +18924,39 @@ upload ends and names it, as with a single file.
 **Also fixed.** Whoever opened another folder in the file browser while an upload was
 running read "What is in this folder is not known" when it ended. The upload had
 listed the folder in which it had begun.
+
+## 2026-12-24 - Phase 179: what a link on the scratch disk leads to is saved
+
+**Found.** With `outputs/best.pt -> /home/ubuntu/run/best.pt` on the scratch disk, a
+termination said one file found, none unsaved, and ended the machine. The copy held
+the link, and the file was gone. A folder behind a link (`outputs -> /mnt/run`) was not
+even looked at. Phase 153 had written this down as a limit; it is a loss that is called
+"saved", which the hard rules forbid.
+
+**What.** The look and the copy use the same walk (`_WALK` in `data_safety.py`), which
+follows links that lead off the scratch disk. rsync copies the disk without those
+links, and a second rsync puts the files behind them in their place, under the names
+that they have on the scratch disk. A copy to this computer reads through the links.
+
+**What is not followed.** A link to something that outlives the machine (a mounted
+persistent filesystem, a network disk): nothing is lost there, and copying it would
+put the volume into itself. Such files no longer count as unsaved. A link to a folder
+of the system (`/`, `/usr`, `/etc`). Links in `cache/` and with hidden names. Each folder
+is followed once, because links can lead in circles. Links within the scratch disk are
+copied as links, as before: HuggingFace's cache is made of them.
+
+**Why not an option of rsync.** `--copy-links` follows every link, `--copy-unsafe-links`
+every absolute one: both would copy the persistent filesystem, with all older
+copies, and HuggingFace's files twice.
+
+**The lists go through stdin.** A dataset can be a folder of many thousand links, and a
+command line on Linux ends at 128 KB. Names in the list begin with `./`: rsync takes a
+name that begins with `#` for a comment, leaves it out and reports success.
+
+**Checked** with rsync 3.2.7 and with the one that comes with macOS. 30,000 links take
+the look 2.4 seconds here.
+
+**Known limits.** Two links to one folder: the second stays a link in the copy. When a
+link leads into the home folder, the question about the home folder still names the
+file, although it is saved. A network disk of a kind that is not on the list is
+copied, which costs time and storage and loses nothing.

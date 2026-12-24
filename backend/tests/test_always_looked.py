@@ -14,6 +14,7 @@ import pytest
 from app import data_safety
 from app.sidecar_client import SidecarError
 from tests.conftest import cannot_rescue
+from tests.ssh_box import rsync_script
 from tests.test_safety_hook import launch_and_wait, wait_connected
 
 
@@ -35,6 +36,17 @@ def look(root) -> tuple[dict, int]:
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     return data_safety.what_was_found(done.stdout)
+
+
+def copy(root, there, tools, **options) -> None:
+    """The copy of a rescue, with this machine's rsync."""
+    tools.mkdir(exist_ok=True)
+    (tools / "rsync").write_text("#!/bin/bash\n" + rsync_script())
+    (tools / "rsync").chmod(0o755)
+    command = data_safety.copy_command(str(there), root=str(root), **options)
+    done = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"})
+    assert done.returncode == 0, done.stderr
 
 
 def test_it_finds_every_type_and_every_name(tmp_path):

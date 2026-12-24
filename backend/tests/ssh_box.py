@@ -8,6 +8,7 @@ so what a rename, a hole in a file or a lost connection does is real.
 import asyncio
 import contextlib
 import math
+import shutil
 import sys
 
 import asyncssh
@@ -130,6 +131,26 @@ class Box:
 
     def path(self, remote: str):
         return self.root / remote.lstrip("/")
+
+
+def rsync_script(first: str = "", then: str = "") -> str:
+    """This machine's own rsync as a script, with something before or after it.
+    The one that comes with macOS does not know every option."""
+    return f"""real={shutil.which('rsync')}
+[[ " $* " == *" --server "* ]] && exec $real "$@"     # started by itself
+{first}
+if [[ $($real --version) == openrsync* ]]; then
+    for said; do
+        shift
+        case $said in
+            --info=*) set -- "$@" --stats ;;
+            --ignore-missing-args) ;;
+            *) set -- "$@" "$said" ;;
+        esac
+    done
+fi
+$real "$@" || exit
+{then}"""
 
 
 class GpuBox(Box):

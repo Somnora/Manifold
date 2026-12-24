@@ -16,7 +16,7 @@ import pytest
 from app import data_safety
 from app.connections import CommandTimeout
 from tests.conftest import set_data_safety
-from tests.test_always_looked import answer, look
+from tests.test_always_looked import answer, copy, look
 from tests.test_safety_hook import launch_and_wait, own_folder, wait_connected
 
 LOGS = answer(others=(3, 5_000_000))
@@ -53,6 +53,11 @@ def _box(client, mock_client, monkeypatch, says=LOGS):
     return this
 
 
+def copies_to(place: str, command: str, *, everything: bool) -> bool:
+    return command.endswith(f" && mkdir -p {place} && "
+                            + data_safety.copy_command(place, everything=everything))
+
+
 def without_a_disk(client, box):
     client.app.state.orchestrator.db._execute(
         "UPDATE launches SET filesystem = NULL WHERE lambda_instance_id = ?", (box.id,))
@@ -66,7 +71,7 @@ def test_two_instances_do_not_overwrite_each_others_files(client, mock_client, m
     for _ in range(2):
         box = _box(client, mock_client, monkeypatch, says=answer("outputs/model.pt"))
         places.append(box.end().json()["rescue"]["synced_to"])
-        assert box.copies[0].endswith(f"/workspace/ephemeral/ {places[-1]}")
+        assert copies_to(places[-1], box.copies[0], everything=True)
     assert places[0] != places[1] and all(map(own_folder, places))
 
 
@@ -78,14 +83,14 @@ def test_other_files_are_saved_too(box):
     assert rescue["files_found"] == 0
     assert rescue["other_files"] == {"count": 3, "size_bytes": 5_000_000}
     assert own_folder(rescue["synced_to"]) and box.status() == "terminated"
-    assert "--exclude=site-packages" in box.copies[0]
+    assert copies_to(rescue["synced_to"], box.copies[0], everything=False)
     assert "left behind" not in box.rows("data_rescue")[0]
 
 
 def test_results_are_copied_with_everything_around_them(box):
     box.says = answer("outputs/model.pt", others=(3, 5_000_000))
-    assert box.end().json()["rescue"]["synced_to"]
-    assert "--exclude" not in box.copies[0]
+    place = box.end().json()["rescue"]["synced_to"]
+    assert copies_to(place, box.copies[0], everything=True)
 
 
 def test_a_model_cache_that_stays_behind_is_said(client, box):
@@ -93,7 +98,8 @@ def test_a_model_cache_that_stays_behind_is_said(client, box):
     client.app.state.orchestrator.declared_cache_dirs = lambda iid: ["/workspace/ephemeral/cache/hf"]
     box.says = answer("cache/hf/model.safetensors", others=(1, 10))
     rescue = box.end().json()["rescue"]
-    assert own_folder(rescue["synced_to"]) and "--exclude=/cache" in box.copies[0]
+    assert own_folder(rescue["synced_to"])
+    assert copies_to(rescue["synced_to"], box.copies[0], everything=False)
     assert [f["path"] for f in rescue["cache_not_saved"]] == ["cache/hf/model.safetensors"]
     assert "1 model-cache file(s) left behind" in box.rows("data_rescue")[0]
 
@@ -178,12 +184,9 @@ def test_results_and_other_files_are_told_apart(disk):
 
 
 @pytest.mark.skipif(shutil.which("rsync") is None, reason="needs rsync")
-def test_the_copy_leaves_out_packages_and_caches(client, box, disk, tmp_path):
-    box.end()
-    words = box.copies[0].split("rsync ", 1)[1].split()
-    kept = [w for w in words if w == "-a" or w.startswith("--exclude")]
+def test_the_copy_leaves_out_packages_and_caches(disk, tmp_path):
     there = tmp_path / "there"
-    subprocess.run(["rsync", *kept, f"{disk}/", f"{there}/"], check=True, timeout=60)
+    copy(disk, there, tmp_path / "tools", everything=False)
     copied = {str(p.relative_to(there)) for p in there.rglob("*") if p.is_file()}
     assert {"run/train.log", "run/config.json", "train.py", "venv/out/kept.npz",
             ".git/HEAD"} <= copied

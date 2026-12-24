@@ -32,7 +32,7 @@ from fastapi.testclient import TestClient
 import app.mcp_server as mcp_server
 from app.config import ClusterSettings, Guardrails, IdleSettings, LaunchPolicy
 from app.connections import ConnectionState
-from app.data_safety import backup_destination
+from app.data_safety import backup_destination, copy_command
 from app.db import Database, utcnow
 from app.dispatcher import Dispatcher
 from app.lambda_api import InstanceInfo, MockLambdaClient
@@ -845,8 +845,7 @@ async def test_cluster_nodes_back_up_to_their_own_folder(tmp_path):
         want = (f"/lambda/nfs/manifold-data/ephemeral-backup/"
                 f"{cluster['id']}/n{rank}/")
         assert res["synced_to"] == want
-        assert f"mkdir -p {want} &&" in commands[iid]
-        assert commands[iid].endswith(f"/workspace/ephemeral/ {want}")
+        assert commands[iid].endswith(f" && mkdir -p {want} && {copy_command(want)}")
 
     lone = db.create_launch(requested_type="gpu_1x_a10", region="us-east-1",
                             filesystem="manifold-data",

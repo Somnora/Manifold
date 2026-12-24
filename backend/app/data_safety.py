@@ -23,6 +23,7 @@ import json
 import posixpath
 import re
 import shlex
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -53,59 +54,151 @@ HOME_PATTERNS = VALUABLE_PATTERNS + ("*.json",)
 # How many files of the home folder are named; all of them are counted.
 HOME_FILES_NAMED = 20
 
-# Runs on the box with its own Python and nothing installed. `files` are those
-# that match a pattern, `others` counts the rest of what somebody put there.
-# - Installed packages are never looked at.
-# - In the home folder hidden names, links and mounted disks (a persistent
-#   filesystem, say) are not either.
-# - `others` leaves out hidden names and the scratch disk's cache folder.
-# - A file that changed in the last seconds is `fresh`: somebody may be writing it.
-# A name that is not UTF-8 is reported with a replacement character: it cannot
-# be downloaded under that name, so it counts as not saved unless the volume
-# gets it.
-_LOOK = """
-import datetime, fnmatch, json, os, stat, sys, time
+# The next three run on the box with its own Python and nothing installed.
+#
+# _WALK finds the files that die with the machine, for the look and for the
+# copy, so that both mean the same ones.
+# - Installed packages are left out, and hidden names and the scratch disk's
+#   cache folder unless a pattern asks for them.
+# - In the home folder all hidden names, links and mounted disks (a persistent
+#   filesystem, say) are left out.
+# - A link on the scratch disk may lead to a file or folder elsewhere on the
+#   machine. rsync copies the link alone, so what it leads to is walked here.
+#   Not when it stays (a persistent filesystem, a network disk), and no folder
+#   of the system. Each folder once: links can lead in circles.
+_WALK = """
+import datetime, fnmatch, functools, json, os, stat, subprocess, sys, time
+
+SYSTEM = "bin boot dev etc lib lib32 lib64 libx32 proc run sbin snap sys usr var".split()
+NETWORK = "nfs nfs4 cifs smb3 lustre ceph fuse.sshfs fuse.s3fs fuse.gcsfuse fuse.rclone".split()
+try:
+    with open("/proc/mounts", errors="replace") as table:
+        DISKS = dict(line.split()[1:3] for line in table)
+except OSError:
+    DISKS = {}
+
+@functools.lru_cache(None)
+def stays(folder):
+    while not os.path.ismount(folder):
+        folder = os.path.dirname(folder)
+    return folder.startswith("/lambda/nfs/") or DISKS.get(folder) in NETWORK
+
+def of_the_system(place):
+    return (place.split("/")[1] in ["", *SYSTEM]
+            and not place.startswith(("/dev/shm/", "/var/tmp/")))
+
+def walk(root, home, patterns, unread):
+    # Yields each file's name below root, its stat, whether a pattern asks for
+    # it, and the link on the scratch disk that it is behind, or "".
+    disk = os.path.realpath(root)
+    places, seen = [(root, "", "")] if os.path.isdir(root) else [], {disk}
+    for top, shown, behind in places:           # which grows meanwhile
+        away = home or behind
+        for folder, inner, names in os.walk(top, onerror=unread.append):
+            below = os.path.normpath(os.path.join(shown, os.path.relpath(folder, top)))
+            skip = {"node_modules", "site-packages"}
+            if "conda-meta" in inner:
+                skip.update(inner)
+            if "pyvenv.cfg" in names:
+                skip.update(("bin", "etc", "include", "lib", "lib64", "share"))
+            inner[:] = [n for n in inner if n not in skip and not (away and n[0] == ".")]
+            for name in list(inner):
+                path = os.path.join(folder, name)
+                if away and (path == disk or os.path.ismount(path) and (home or stays(path))):
+                    inner.remove(name)
+                elif not home and os.path.islink(path):
+                    target = os.path.realpath(path)
+                    inside = os.path.normpath(os.path.join(below, name))
+                    parts = inside.split(os.sep)
+                    if not (target in seen or target.startswith(disk + os.sep)
+                            or parts[0] == "cache" or any(p[0] == "." for p in parts)
+                            or of_the_system(target) or stays(target)):
+                        seen.add(target)
+                        places.append((target, inside, behind or inside))
+            for name in names:
+                path = os.path.join(folder, name)
+                inside = os.path.normpath(os.path.join(below, name))
+                parts = inside.split(os.sep)
+                hidden = any(p[0] == "." for p in parts)
+                wanted = (any(fnmatch.fnmatch(name, p) for p in patterns)
+                          and not (away and hidden))
+                if not wanted and (hidden or parts[0] == "cache"):
+                    continue
+                link = behind
+                try:
+                    info = os.lstat(path)
+                    if stat.S_ISLNK(info.st_mode) and not home:
+                        target = os.path.realpath(path)
+                        if target.startswith(disk + os.sep):
+                            if not wanted:
+                                continue
+                        elif stays(os.path.dirname(target)) or of_the_system(target) and not wanted:
+                            continue
+                        else:
+                            link = behind or inside
+                        info = os.stat(path)
+                except OSError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    yield inside, info, wanted, link
+"""
+
+# What is there. `files` are those that match a pattern, `others` counts the
+# rest of what somebody put there. A file that changed in the last seconds is
+# `fresh`: somebody may be writing it. A name that is not UTF-8 is reported with
+# a replacement character: it cannot be downloaded under that name, so it counts
+# as not saved unless the volume gets it.
+_LOOK = _WALK + """
 place, named, patterns = sys.argv[1], int(sys.argv[2]), sys.argv[4:]
 fresh_since = time.time() - float(sys.argv[3])
 home, root = place == "~", os.path.expanduser(place)
 files, others, unread = [], [0, 0], []
-walk = os.walk(root, onerror=lambda e: unread.append(1)) if os.path.isdir(root) else ()
-for folder, inner, names in walk:
-    skip = {"node_modules", "site-packages"}
-    if "conda-meta" in inner:
-        skip.update(inner)
-    if "pyvenv.cfg" in names:
-        skip.update(("bin", "etc", "include", "lib", "lib64", "share"))
-    inner[:] = [n for n in inner if n not in skip and not (home and (
-        n[0] == "." or os.path.ismount(os.path.join(folder, n))))]
-    for name in names:
-        path = os.path.join(folder, name)
-        inside = os.path.relpath(path, root)
-        parts = inside.split(os.sep)
-        hidden = any(p[0] == "." for p in parts)
-        wanted = any(fnmatch.fnmatch(name, p) for p in patterns) and not (home and hidden)
-        if not wanted and (hidden or parts[0] == "cache"):
-            continue
-        try:
-            info = os.stat(path) if wanted and not home else os.lstat(path)
-        except OSError:
-            continue
-        if not stat.S_ISREG(info.st_mode):
-            continue
-        if wanted:
-            files.append({
-                "path": "~/" * home + os.fsencode(inside).decode("utf-8", "replace"),
-                "size_bytes": info.st_size,
-                "modified": datetime.datetime.fromtimestamp(
-                    info.st_mtime, tz=datetime.timezone.utc).isoformat(timespec="milliseconds"),
-                **({"fresh": True} if info.st_mtime > fresh_since else {})})
-        else:
-            others[0] += 1
-            others[1] += info.st_size
+for inside, info, wanted, link in walk(root, home, patterns, unread):
+    if wanted:
+        files.append({
+            "path": "~/" * home + os.fsencode(inside).decode("utf-8", "replace"),
+            "size_bytes": info.st_size,
+            "modified": datetime.datetime.fromtimestamp(
+                info.st_mtime, tz=datetime.timezone.utc).isoformat(timespec="milliseconds"),
+            **({"fresh": True} if info.st_mtime > fresh_since else {})})
+    else:
+        others[0] += 1
+        others[1] += info.st_size
 files.sort(key=lambda f: f["size_bytes"], reverse=True)
 print(json.dumps({"count": len(files), "size_bytes": sum(f["size_bytes"] for f in files),
                   "files": files[:named] if named else files, "unread": len(unread),
                   "others": {"count": others[0], "size_bytes": others[1]}}))
+"""
+
+# Copies the scratch disk. rsync does it as it is; the links that lead off the
+# disk are left out there, and a second rsync puts the files behind them in
+# their place, under the names they have on the scratch disk. Ends with rsync's
+# exit code. The lists go to rsync's stdin, because a folder can hold more links
+# than a command line has room for.
+_COPY = _WALK + """
+root, there, said = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+
+def rsync(names, *options):
+    given = b"".join(os.fsencode(n) + bytes(1) for n in names)
+    try:
+        return subprocess.run(["rsync", "--from0", *options, root + "/", there + "/"],
+                              input=given).returncode
+    except FileNotFoundError:
+        sys.exit("rsync is not installed there")
+
+def only(name):             # rsync takes some signs for wildcards
+    if any(c in name for c in "*?["):
+        name = "".join(chr(92) * (c in "*?[" + chr(92)) + c for c in name)
+    return "/" + name
+
+behind = [(name, link) for name, _, _, link in walk(root, False, said["patterns"], []) if link]
+code = rsync({*said["leave_out"], *map(only, said["leave"]), *(only(link) for _, link in behind)},
+             "-a", "--info=stats1", "--exclude-from=-")
+# A name that begins with # would be a comment.
+follow = ["./" + name for name, _ in behind if name not in said["leave"]]
+if follow and code in (0, 24):
+    code = rsync(follow, "-aL", "--ignore-missing-args", "--files-from=-") or code
+sys.exit(code)
 """
 
 
@@ -119,6 +212,16 @@ def look_for_files_command(root: str = EPHEMERAL_ROOT) -> str:
                        *VALUABLE_PATTERNS])
 
 
+def copy_command(there: str, *, everything: bool = True, leave: Collection[str] = (),
+                 root: str = EPHEMERAL_ROOT) -> str:
+    """Copies the scratch disk to the folder `there`, as one SSH command.
+    everything=False leaves out installed packages and the cache folder.
+    `leave` names files whose copy stays as it is."""
+    return shlex.join(["python3", "-c", _COPY, root, there, json.dumps({
+        "patterns": VALUABLE_PATTERNS, "leave": sorted(leave),
+        "leave_out": [] if everything else ["node_modules", "site-packages", "/cache"]})])
+
+
 def look_in_home_command() -> str:
     """What a person would miss from the login user's home folder."""
     return shlex.join(["python3", "-c", _LOOK, "~", str(HOME_FILES_NAMED),
@@ -128,13 +231,6 @@ def look_in_home_command() -> str:
 def version(file: dict) -> tuple:
     """Two looks that say the same here saw the same content."""
     return file.get("size_bytes"), file.get("modified")
-
-
-def rsync_exclude(rel_path: str) -> str:
-    """The option that makes rsync pass over this one file of the scratch disk."""
-    if any(c in rel_path for c in "*?["):       # a pattern then, for rsync
-        rel_path = re.sub(r"([\\*?\[])", r"\\\1", rel_path)
-    return shlex.quote(f"--exclude=/{rel_path}")
 
 
 def what_was_found(said: str) -> tuple[dict, int]:

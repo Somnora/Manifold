@@ -22,7 +22,7 @@ from app.orchestrator import HomeFilesAtRisk, TerminationBlocked
 from app.sidecar_client import RealSidecarClient
 from app.storage import MockStorage
 from tests.conftest import make_settings
-from tests.ssh_box import HOME, SCRATCH, VOLUME, GpuBox
+from tests.ssh_box import HOME, SCRATCH, VOLUME, GpuBox, rsync_script
 from tests.test_files import _launch_connected_async
 from tests.test_uploads import until
 
@@ -39,20 +39,14 @@ class RescueBox(GpuBox):
         self.copying = asyncio.Event()
 
     def rsync(self, first: str = "", then: str = "") -> None:
-        """The machine's own rsync, with something before or after it. The one
-        that comes with macOS does not know --info."""
-        known = '"${@/#--info=*/--stats}"' if sys.platform == "darwin" else '"$@"'
-        self.tool("rsync", f"""real={shutil.which('rsync')}
-[[ " $* " == *" --server "* ]] && exec $real "$@"     # started by itself
-{first}
-$real {known} || exit
-{then}""")
+        self.tool("rsync", rsync_script(first, then))
 
     def runs(self, command: str) -> bool:
         self.tool("mountpoint", f"exit {0 if self.mounted else 1}")
-        if "rsync -a" in command:
+        copies = "--files-from=-" in command
+        if copies:
             self.copying.set()
-        return (super().runs(command) or "rsync -a" in command
+        return (super().runs(command) or copies
                 or command.startswith(("du -sk ", "head -c ")))
 
     def put(self, path: str, data: bytes = b"12345") -> None:
