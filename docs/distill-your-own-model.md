@@ -378,7 +378,9 @@ Q4; F16 skips quantization entirely.
 It comes down the managed SSH connection into your library at
 `<data dir>/models`, written to a `.partial` and renamed only when the last
 byte lands, so an interrupted transfer never leaves a half file that looks
-like a model.
+like a model. Start the same pull again and it goes on where it stopped, after
+making sure that the file on the instance is still the same one. Manifold says
+so before it starts when the model does not fit on this computer.
 
 > **Pull before you terminate.** The persistent filesystem is only reachable
 > through a running instance. Once the box is gone the file is still on the

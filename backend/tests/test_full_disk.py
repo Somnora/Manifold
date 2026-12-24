@@ -6,6 +6,7 @@ its error is the one it gives on a full disk. For files, "no room" is made up.
 
 import asyncio
 import errno
+import json
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -208,14 +209,18 @@ def test_a_rescue_stops_before_the_disk_is_full(client, box, tmp_path, monkeypat
     files = client.app.state.orchestrator.connections[box.id].ssh_connection().sftp_files
     files["/workspace/ephemeral/a.pt"] = small
     files["/workspace/ephemeral/b.pt"] = files["/workspace/ephemeral/c.pt"] = big
-    box.says = answer("a.pt", "b.pt", "c.pt")
+    says = json.loads(answer("a.pt", "b.pt", "c.pt"))
+    for file, size in zip(says["files"], (10, 1000, 1000)):
+        file["size_bytes"] = size
+    box.says = json.dumps(says)
     set_data_safety(client, to_filesystem=False, to_local=True, local_dir=str(tmp_path / "here"))
     asked = []
 
-    def room(folder):
-        asked.append(folder)
-        if len(asked) > 1:
-            raise OSError(errno.ENOSPC, "less than 0.5 GiB is free on this computer")
+    def room(folder, coming=0):
+        if coming:
+            asked.append(coming)
+        if coming > 500:
+            raise OSError(errno.ENOSPC, "1000 bytes more would have to fit")
 
     monkeypatch.setattr("app.orchestrator.keep_room", room)
     refused = box.end()
@@ -224,8 +229,8 @@ def test_a_rescue_stops_before_the_disk_is_full(client, box, tmp_path, monkeypat
     assert [f["path"] for f in rescue["downloaded"]] == ["a.pt"]
     assert [f["path"] for f in rescue["unsaved"]] == ["b.pt", "c.pt"]
     assert {f["reason"] for f in rescue["skipped"]} == {
-        "no room for it: less than 0.5 GiB is free on this computer"}
-    assert len(asked) == 2                      # c.pt was not begun
+        "no room for it: 1000 bytes more would have to fit"}
+    assert asked == [10, 1000]                  # c.pt was not begun
     here = [p.name for p in (tmp_path / "here").rglob("*") if p.is_file()]
     assert here == ["a.pt"]
 
@@ -242,7 +247,7 @@ def test_a_model_pull_stops_before_the_disk_is_full(client, tmp_path, monkeypatc
         client.post("/models/pull", json=pull)
         job = client.get("/models/pulls").json()["pulls"][0]
         assert job["status"] == "failed"
-        assert "less than 0.5 GiB is free on this computer. What has arrived is kept" in job["error"]
+        assert job["error"].startswith("not started: less than 0.5 GB is free on this computer")
         assert not (library / "m.gguf").exists()
     assert client.post("/models/pull", json=pull).status_code == 200
     assert (library / "m.gguf").read_bytes() == b"GGUF" * 1000

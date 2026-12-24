@@ -1914,6 +1914,10 @@ def create_app(
             raise exc               # a 500, as without this handler
         return SafeJSONResponse(status_code=507, content={"detail": DISK_FULL})
 
+    @app.exception_handler(localmodels.LocalModelError)
+    async def _local_model_error(request, exc: localmodels.LocalModelError):
+        return SafeJSONResponse(status_code=exc.status, content={"detail": str(exc)})
+
     @app.exception_handler(VaultFileError)
     async def _vault_file_error(request, exc: VaultFileError):
         # The research-key file cannot be read (not UTF-8, unreadable). A
@@ -5673,8 +5677,8 @@ def create_app(
                 )
             except ConnectionError as exc:
                 raise HTTPException(409, str(exc))
-            except localmodels.LocalModelError as exc:
-                raise HTTPException(502, str(exc))
+            except localmodels.LocalModelError:
+                raise               # _local_model_error
             except Exception as exc:
                 raise HTTPException(502, f"pull failed: {exc}")
 
@@ -5734,8 +5738,8 @@ def create_app(
                 hf_filename=hf_filename, hf_token=hf_token,
                 expected_sha256=expected_sha,
             )
-        except localmodels.LocalModelError as exc:
-            raise HTTPException(502, str(exc))
+        except localmodels.LocalModelError:
+            raise                   # _local_model_error
         except Exception as exc:
             raise HTTPException(502, f"HuggingFace pull failed: {exc}")
 
@@ -5759,7 +5763,7 @@ def create_app(
 
     @app.post("/models/pulls/{pull_id}/cancel")
     async def cancel_model_pull(pull_id: str, req: PullCancelRequest | None = None):
-        """Cancel an in-flight background pull (keeps .partial for resume unless
+        """Cancel an in-flight pull (keeps .partial for resume unless
         discard_partial=true)."""
         body = req or PullCancelRequest()
         try:

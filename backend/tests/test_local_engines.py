@@ -439,26 +439,27 @@ def test_resumable_huggingface_pull_sha256_and_token_secrecy(tmp_path, monkeypat
 
     attempt = {"n": 0}
 
-    async def fake_hf_stream(url, *, headers, offset):
-        recorded_headers.append(dict(headers))
+    def hub(request):
+        headers = request.headers
+        recorded_headers.append(headers)
         attempt["n"] += 1
         if attempt["n"] == 1:
             async def first_chunks():
                 yield payload[:4400]
                 raise RuntimeError("transient TLS reset")
-            return 200, len(payload), first_chunks()
+            return httpx.Response(200, content=first_chunks(),
+                                  headers={"content-length": str(len(payload))})
         if attempt["n"] == 2:
             # Resumed with Range header -> 206 Partial Content.
             assert headers.get("Range") == "bytes=4400-"
             async def rest_chunks():
                 yield payload[4400:]
-            return 206, len(payload), rest_chunks()
+            return httpx.Response(206, content=rest_chunks(), headers={
+                "content-range": f"bytes 4400-{len(payload) - 1}/{len(payload)}"})
         # Attempt 3: server ignores Range (returns 200) -> client restarts cleanly.
-        async def full_chunks():
-            yield payload
-        return 200, len(payload), full_chunks()
+        return httpx.Response(200, content=payload)
 
-    app.state.pull_manager._http_stream_fn = fake_hf_stream
+    app.state.pull_manager.http_transport = httpx.MockTransport(hub)
 
     with TestClient(app) as client:
         # 1) Interrupted pull leaves .partial at 4400 bytes.
@@ -511,14 +512,14 @@ def test_background_pull_cancel_and_delete_local_model_guard(tmp_path):
 
     gate = asyncio.Event()
 
-    async def slow_hf_stream(url, *, headers, offset):
+    def slow_hub(request):
         async def chunks():
             yield b"PART" * 25
             await gate.wait()
             yield b"REST" * 25
-        return 200, 200, chunks()
+        return httpx.Response(200, content=chunks(), headers={"content-length": "200"})
 
-    app.state.pull_manager._http_stream_fn = slow_hf_stream
+    app.state.pull_manager.http_transport = httpx.MockTransport(slow_hub)
 
     with TestClient(app) as client:
         # Delete an idle local model cleanly.

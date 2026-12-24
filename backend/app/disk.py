@@ -14,6 +14,8 @@ import sqlite3
 import stat
 from pathlib import Path
 
+from .data_safety import describe_size
+
 # What a long copy to this computer leaves free. macOS itself, and Manifold's
 # own database, need some room to go on.
 KEEP_FREE_BYTES = 512 * 1024 * 1024
@@ -32,11 +34,17 @@ def disk_is_full(exc: BaseException) -> bool:
             and exc.errno in (errno.ENOSPC, errno.EDQUOT))
 
 
-def keep_room(folder: Path) -> None:
-    """Call between two pieces of a long copy into `folder`: raises, as a full
-    disk does, while there is still a little room."""
-    if shutil.disk_usage(folder).free < KEEP_FREE_BYTES:
-        raise OSError(errno.ENOSPC, "less than 0.5 GiB is free on this computer")
+def keep_room(folder: Path, coming: int = 0) -> None:
+    """Call before a long copy into `folder` with the bytes that are coming,
+    and between two pieces of it: raises, as a full disk does, while there is
+    still a little room."""
+    can_be_used = shutil.disk_usage(folder).free - KEEP_FREE_BYTES
+    if can_be_used < 0:
+        raise OSError(errno.ENOSPC, "less than 0.5 GB is free on this computer")
+    if coming > can_be_used:
+        raise OSError(errno.ENOSPC, (
+            f"{describe_size(coming)} more would have to fit on this computer, "
+            f"and {describe_size(can_be_used)} can be used"))
 
 
 def replace_file(path: Path, text: str) -> None:

@@ -8,6 +8,9 @@ Phase 85 + Phase 121 upgrades:
   instances (SFTP byte-offset resume, touching GPU idle activity every 32 MiB)
   AND HuggingFace Hub (HTTP Range resume, optional `HF_TOKEN` never logged),
   with SHA-256 verification, live progress tracking, cancel, and safe delete.
+- Phase 162: a pull that succeeded has the right file. One pull at a time
+  writes a model; one that goes on first makes sure that the file is still the
+  same; the Hub's own SHA-256 is compared.
 
 PATH CONFINEMENT IS THE JOB. Every file written or deleted in DATA_ROOT/models
 is validated as a bare filename ending in `.gguf` and re-checked against the
@@ -17,6 +20,7 @@ resolved library root.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import math
@@ -26,11 +30,13 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncContextManager, AsyncIterator, Callable
 
 import httpx
 
+from .connections import CommandTimeout
 from .disk import disk_is_full, keep_room
+from .uploads import UploadRefused, sha256_there
 
 logger = logging.getLogger("manifold.localmodels")
 
@@ -46,16 +52,38 @@ _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 _MODELFILE_UNSAFE = ("\n", "\r", '"')
 
 
-def _why(exc: Exception) -> str:
-    if disk_is_full(exc):
-        return (f"stopped: {exc.strerror}. What has arrived is kept, as a "
-                f".partial file in the library: free some space, then start "
-                f"the same pull again and it goes on there.")
-    return str(exc)
+CANCELLED = "cancelled by caller (.partial kept for resume)"
 
 
 class LocalModelError(Exception):
-    """A name, path, or parameter this module will not act on."""
+    """A name, path, or parameter this module will not act on, or a pull that
+    did not work. `status` is what a pull's route answers."""
+
+    status = 502
+
+
+class AlreadyPulling(LocalModelError):
+    status = 409
+
+
+class PullCancelled(LocalModelError):
+    status = 409
+
+
+class NoRoom(LocalModelError):
+    status = 507
+
+
+# Opens the file to copy, given how many bytes of it are here already and their
+# SHA-256: (where it goes on, its size, its SHA-256, its chunks from there).
+# Size and SHA-256 are None when the source does not say.
+Source = Callable[[int, str], AsyncContextManager[
+    tuple[int, int | None, str | None, AsyncIterator[bytes]]]]
+
+
+async def nothing() -> AsyncIterator[bytes]:
+    return
+    yield b""
 
 
 def _utcnow() -> str:
@@ -226,16 +254,14 @@ def is_installed(name: str, installed: list[str]) -> bool:
 
 
 def _hash_existing_file(path: Path) -> tuple[Any, int]:
-    """Hash an existing partial file in chunks; returns (hasher, size)."""
+    """Hash what has arrived already, in chunks; returns (hasher, size)."""
     hasher = hashlib.sha256()
     size = 0
-    with open(path, "rb") as handle:
-        while True:
-            chunk = handle.read(1024 * 1024)
-            if not chunk:
-                break
-            hasher.update(chunk)
-            size += len(chunk)
+    if path.is_file():
+        with open(path, "rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                hasher.update(chunk)
+                size += len(chunk)
     return hasher, size
 
 
@@ -266,6 +292,11 @@ class PullJob:
         if elapsed > 0.05 and transferred > 0:
             self.speed_mbps = round((transferred / (1024 * 1024)) / elapsed, 2)
 
+    def stop(self, status: str, error: str) -> None:
+        """The first word on how it ended is the one that stays."""
+        if self.status == "running":
+            self.status, self.error, self.finished_at = status, error, _utcnow()
+
     def to_dict(self) -> dict:
         return {
             "pull_id": self.pull_id,
@@ -285,12 +316,27 @@ class PullJob:
         }
 
 
+def _still_wanted(job: PullJob) -> None:
+    if job.status != "running":
+        raise PullCancelled(CANCELLED)
+
+
+def _why(exc: Exception, job: PullJob) -> str:
+    if not disk_is_full(exc):
+        return str(exc) or type(exc).__name__       # a timeout has no words
+    if not job.bytes_done:
+        return f"not started: {exc.strerror}. Free some space, then start it again."
+    return (f"stopped: {exc.strerror}. What has arrived is kept, as a .partial "
+            f"file in the library: free some space, then start the same pull "
+            f"again and it goes on there.")
+
+
 class PullManager:
     """Tracks sync & background resumable model pulls and guards deletes."""
 
-    def __init__(self, *, http_stream_fn: Callable[..., Any] | None = None):
+    def __init__(self) -> None:
         self._jobs: dict[str, PullJob] = {}
-        self._http_stream_fn = http_stream_fn
+        self.http_transport: httpx.AsyncBaseTransport | None = None     # for tests
 
     def list_pulls(self) -> list[dict]:
         return [j.to_dict() for j in reversed(list(self._jobs.values()))]
@@ -299,11 +345,88 @@ class PullManager:
         job = self._jobs.get(pull_id)
         return job.to_dict() if job else None
 
+    def running(self, name: str) -> PullJob | None:
+        """The pull that is writing this model now. In any case of its
+        letters: on a Mac M.gguf and m.gguf are one file."""
+        return next((j for j in self._jobs.values() if j.status == "running"
+                     and j.name.casefold() == name.casefold()), None)
+
     def is_pulling_name(self, name: str) -> bool:
-        return any(
-            j.name == name and j.status == "running"
-            for j in self._jobs.values()
-        )
+        return self.running(name) is not None
+
+    def _begin(self, job: PullJob) -> None:
+        """One pull at a time writes a model. Two of them mixed up one
+        .partial, and the first still found its checksum right, because that
+        is of the bytes that came and not of the file (Phase 162)."""
+        other = self.running(job.name)
+        if other is not None and other is not job:
+            raise AlreadyPulling(
+                f"'{job.name}' is being copied to this computer already "
+                f"({other.pull_id}). Wait for it, or cancel it first.")
+        self._jobs[job.pull_id] = job
+
+    async def _pull(self, job: PullJob, final: Path, source: Source, *,
+                    expected_sha256: str | None = None,
+                    progress: Callable[[int], None] = lambda done: None) -> dict:
+        """Copy one file to `final`, going on where an earlier try stopped.
+        What has arrived stays as `.partial` when it breaks off, and the file
+        gets its name when it is whole."""
+        self._begin(job)
+        partial = partial_path(final)
+        try:
+            final.parent.mkdir(parents=True, exist_ok=True)
+            hasher, there = await asyncio.to_thread(_hash_existing_file, partial)
+            async with source(there, hasher.hexdigest()) as (start, total, sha256, chunks):
+                if total is not None and start > total:
+                    partial.unlink(missing_ok=True)
+                    raise LocalModelError(
+                        f"what had arrived of {job.name} was longer than the "
+                        f"file, so it was deleted. Start the pull again.")
+                if not start:
+                    hasher = hashlib.sha256()
+                job.resumed_from_bytes = job.bytes_done = start
+                job.total_bytes = total
+                if total is not None:
+                    keep_room(partial.parent, total - there)
+                progress(start)
+                with open(partial, "ab" if start else "wb") as handle:
+                    async for chunk in chunks:
+                        _still_wanted(job)
+                        keep_room(partial.parent)
+                        handle.write(chunk)
+                        handle.flush()      # nothing of it comes after a cancel
+                        hasher.update(chunk)
+                        job.bytes_done += len(chunk)
+                        job._update_speed()
+                        progress(job.bytes_done)
+            _still_wanted(job)
+            size = partial.stat().st_size
+            if size != (job.bytes_done if total is None else total):
+                raise LocalModelError(
+                    f"pull is short: {size} of {total} bytes arrived "
+                    f"(.partial kept for resume)")
+            digest = hasher.hexdigest()
+            for right in (expected_sha256, sha256):
+                if right and digest != right:
+                    partial.unlink(missing_ok=True)
+                    raise LocalModelError(
+                        f"SHA-256 mismatch for {job.name}: expected {right}, "
+                        f"got {digest} (.partial discarded)")
+            partial.replace(final)
+            job.sha256 = digest
+            job.path = str(final)
+            job.status = "succeeded"
+            job.finished_at = _utcnow()
+            job._update_speed()
+            return job.to_dict()
+        except asyncio.CancelledError:
+            job.stop("cancelled", CANCELLED)
+            raise
+        except Exception as exc:
+            job.stop("failed", _why(exc, job))
+            if disk_is_full(exc):
+                raise NoRoom(job.error) from exc
+            raise
 
     async def pull_sftp(
         self,
@@ -318,76 +441,37 @@ class PullManager:
         expected_sha256: str | None = None,
         job: PullJob | None = None,
     ) -> dict:
-        """Resumable chunked SFTP pull. Preserves `.partial` on transient drops
-        so retrying resumes from the exact landed byte offset."""
-        partial = partial_path(final)
-        final.parent.mkdir(parents=True, exist_ok=True)
-        job = job or PullJob(
-            pull_id=f"pull_{uuid.uuid4().hex[:8]}",
-            name=name,
-            source="sftp",
-            total_bytes=total,
-        )
-        job.total_bytes = total
-        self._jobs[job.pull_id] = job
+        """From a machine, over its SSH connection."""
+        next_touch = 0
 
-        offset = 0
-        hasher = hashlib.sha256()
-        if partial.is_file():
-            existing = partial.stat().st_size
-            if 0 < existing <= total:
-                hasher, offset = _hash_existing_file(partial)
-                job.resumed_from_bytes = offset
-                job.bytes_done = offset
-            else:
-                partial.unlink(missing_ok=True)
+        def progress(done: int) -> None:
+            nonlocal next_touch
+            if done >= next_touch:
+                touch_activity(instance_id)
+                next_touch = done + TOUCH_EVERY_BYTES
 
-        next_touch = offset + TOUCH_EVERY_BYTES
-        try:
-            if offset < total:
-                mode = "ab" if offset > 0 else "wb"
-                with open(partial, mode) as handle:
-                    async for chunk in conn.sftp_read(remote_path, offset=offset):
-                        keep_room(partial.parent)
-                        handle.write(chunk)
-                        hasher.update(chunk)
-                        job.bytes_done += len(chunk)
-                        job._update_speed()
-                        if job.bytes_done >= next_touch:
-                            touch_activity(instance_id)
-                            next_touch = job.bytes_done + TOUCH_EVERY_BYTES
-            if job.bytes_done != total:
-                raise LocalModelError(
-                    f"pull is short: {job.bytes_done} of {total} bytes arrived "
-                    f"(.partial kept for resume)"
-                )
-            digest = hasher.hexdigest()
-            if expected_sha256 and digest != expected_sha256:
-                partial.unlink(missing_ok=True)
-                raise LocalModelError(
-                    f"SHA-256 mismatch for {name}: expected {expected_sha256}, "
-                    f"got {digest} (.partial discarded)"
-                )
-            partial.replace(final)
-            touch_activity(instance_id)
-            job.sha256 = digest
-            job.path = str(final)
-            job.status = "succeeded"
-            job.finished_at = _utcnow()
-            job._update_speed()
-            return job.to_dict()
-        except asyncio.CancelledError:
-            job.status = "cancelled"
-            job.error = "cancelled by caller (.partial kept for resume)"
-            job.finished_at = _utcnow()
-            raise
-        except Exception as exc:
-            # Keep `.partial` on transient connection/short drops so a retry
-            # resumes instead of re-transferring gigabytes.
-            job.status = "failed"
-            job.error = _why(exc)
-            job.finished_at = _utcnow()
-            raise
+        @contextlib.asynccontextmanager
+        async def source(there: int, digest: str):
+            start = there if there <= total else 0
+            if start:
+                # The model may have been made again since, under its old name.
+                touch_activity(instance_id)
+                try:
+                    if await sha256_there(conn, remote_path, start) != digest:
+                        start = 0
+                except (UploadRefused, CommandTimeout) as exc:
+                    raise LocalModelError(
+                        f"could not compare what has arrived with the file on "
+                        f"the instance ({exc}). It is kept; try again.") from exc
+            yield (start, total, None,
+                   conn.sftp_read(remote_path, offset=start) if start < total else nothing())
+
+        res = await self._pull(
+            job or PullJob(pull_id=new_pull_id(), name=name, source="sftp",
+                           total_bytes=total),
+            final, source, expected_sha256=expected_sha256, progress=progress)
+        touch_activity(instance_id)
+        return res
 
     async def pull_huggingface(
         self,
@@ -400,127 +484,53 @@ class PullManager:
         expected_sha256: str | None = None,
         job: PullJob | None = None,
     ) -> dict:
-        """Resumable HTTP Range pull directly from HuggingFace Hub.
-        `hf_token` is passed only in the request header and never recorded."""
-        partial = partial_path(final)
-        final.parent.mkdir(parents=True, exist_ok=True)
+        """From the HuggingFace Hub. `hf_token` is passed only in the request
+        header and never recorded."""
         url = f"https://huggingface.co/{hf_repo}/resolve/main/{hf_filename}"
-        job = job or PullJob(
-            pull_id=f"pull_{uuid.uuid4().hex[:8]}",
-            name=name,
-            source="huggingface",
-        )
-        self._jobs[job.pull_id] = job
 
-        offset = 0
-        hasher = hashlib.sha256()
-        if partial.is_file():
-            existing = partial.stat().st_size
-            if existing > 0:
-                hasher, offset = _hash_existing_file(partial)
-                job.resumed_from_bytes = offset
-                job.bytes_done = offset
+        @contextlib.asynccontextmanager
+        async def source(there: int, digest: str):
+            headers = {"Accept-Encoding": "identity"}
+            if hf_token:
+                headers["Authorization"] = f"Bearer {hf_token}"
+            if there:
+                headers["Range"] = f"bytes={there}-"
+            timeout = httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=15.0)
+            async with (httpx.AsyncClient(timeout=timeout, follow_redirects=True,
+                                          transport=self.http_transport) as client,
+                        client.stream("GET", url, headers=headers) as resp):
+                # The Hub names a large file's size and SHA-256 in the
+                # redirect to where it is kept.
+                said: dict[str, str] = {}
+                for hop in (*resp.history, resp):
+                    said.update(hop.headers)
+                sha256 = said.get("x-linked-etag", "").strip('"').lower()
+                total = said.get("x-linked-size", "")
+                if resp.status_code == 200:         # all of it, asked or not
+                    start, total = 0, total or resp.headers.get("content-length", "")
+                elif resp.status_code == 206:
+                    start = there
+                    total = total or resp.headers.get("content-range", "").rpartition("/")[2]
+                elif resp.status_code == 416 and there:     # nothing is left
+                    start, total = there, total or str(there)
+                else:
+                    raise LocalModelError(
+                        f"HuggingFace returned HTTP {resp.status_code} for "
+                        f"{hf_repo}/{hf_filename}")
+                yield (start, int(total) if total.isdigit() else None,
+                       sha256 if _SHA256_RE.match(sha256) else None,
+                       nothing() if resp.status_code == 416 else resp.aiter_bytes())
 
-        headers: dict[str, str] = {}
-        if hf_token:
-            headers["Authorization"] = f"Bearer {hf_token}"
-        if offset > 0:
-            headers["Range"] = f"bytes={offset}-"
-
-        try:
-            if self._http_stream_fn is not None:
-                status_code, total_bytes, chunks = await self._http_stream_fn(
-                    url, headers=headers, offset=offset
-                )
-                if status_code == 200 and offset > 0:
-                    # Server ignored Range: restart cleanly from byte 0.
-                    offset = 0
-                    job.resumed_from_bytes = 0
-                    job.bytes_done = 0
-                    hasher = hashlib.sha256()
-                elif status_code not in (200, 206):
-                    raise LocalModelError(f"HuggingFace returned HTTP {status_code}")
-                job.total_bytes = total_bytes
-                mode = "ab" if (status_code == 206 and offset > 0) else "wb"
-                with open(partial, mode) as handle:
-                    async for chunk in chunks:
-                        keep_room(partial.parent)
-                        handle.write(chunk)
-                        hasher.update(chunk)
-                        job.bytes_done += len(chunk)
-                        job._update_speed()
-            else:
-                timeout = httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=15.0)
-                async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-                    async with client.stream("GET", url, headers=headers) as resp:
-                        if resp.status_code == 416 and offset > 0:
-                            # Already complete at exact file size.
-                            job.total_bytes = offset
-                        elif resp.status_code == 200:
-                            if offset > 0:
-                                offset = 0
-                                job.resumed_from_bytes = 0
-                                job.bytes_done = 0
-                                hasher = hashlib.sha256()
-                            cl = resp.headers.get("content-length")
-                            if cl and cl.isdigit():
-                                job.total_bytes = int(cl)
-                            with open(partial, "wb") as handle:
-                                async for chunk in resp.aiter_bytes(262_144):
-                                    keep_room(partial.parent)
-                                    handle.write(chunk)
-                                    hasher.update(chunk)
-                                    job.bytes_done += len(chunk)
-                                    job._update_speed()
-                        elif resp.status_code == 206:
-                            cr = resp.headers.get("content-range", "")
-                            m = re.search(r"/(\d+)$", cr)
-                            if m:
-                                job.total_bytes = int(m.group(1))
-                            with open(partial, "ab") as handle:
-                                async for chunk in resp.aiter_bytes(262_144):
-                                    keep_room(partial.parent)
-                                    handle.write(chunk)
-                                    hasher.update(chunk)
-                                    job.bytes_done += len(chunk)
-                                    job._update_speed()
-                        else:
-                            raise LocalModelError(
-                                f"HuggingFace returned HTTP {resp.status_code} for {hf_repo}/{hf_filename}"
-                            )
-
-            if job.total_bytes is not None and job.bytes_done != job.total_bytes:
-                raise LocalModelError(
-                    f"pull is short: {job.bytes_done} of {job.total_bytes} bytes "
-                    f"arrived (.partial kept for resume)"
-                )
-            digest = hasher.hexdigest()
-            if expected_sha256 and digest != expected_sha256:
-                partial.unlink(missing_ok=True)
-                raise LocalModelError(
-                    f"SHA-256 mismatch for {name}: expected {expected_sha256}, "
-                    f"got {digest} (.partial discarded)"
-                )
-            partial.replace(final)
-            job.sha256 = digest
-            job.path = str(final)
-            job.status = "succeeded"
-            job.finished_at = _utcnow()
-            job._update_speed()
-            return job.to_dict()
-        except asyncio.CancelledError:
-            job.status = "cancelled"
-            job.error = "cancelled by caller (.partial kept for resume)"
-            job.finished_at = _utcnow()
-            raise
-        except Exception as exc:
-            job.status = "failed"
-            job.error = _why(exc)
-            job.finished_at = _utcnow()
-            raise
+        return await self._pull(
+            job or PullJob(pull_id=new_pull_id(), name=name, source="huggingface"),
+            final, source, expected_sha256=expected_sha256)
 
     def start_background(self, job: PullJob, coro) -> dict:
-        self._jobs[job.pull_id] = job
+        try:
+            self._begin(job)
+        except LocalModelError:
+            coro.close()
+            raise
 
         async def _run():
             try:
@@ -542,9 +552,9 @@ class PullManager:
                 await job._task
             except (asyncio.CancelledError, Exception):
                 pass
-        if job.status == "running":
-            job.status = "cancelled"
-            job.finished_at = _utcnow()
+        # One without a task of its own runs in the request that waits for it,
+        # and stops before it writes again (_still_wanted).
+        job.stop("cancelled", CANCELLED)
         if discard_partial and library is not None:
             try:
                 partial_path(destination(library, job.name)).unlink(missing_ok=True)

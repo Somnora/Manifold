@@ -521,6 +521,11 @@ export default function ModelsHubPage() {
                         Cancel
                       </button>
                     )}
+                    {p.status === "failed" && p.error && (
+                      <p className="w-full break-words font-sans text-red-700">
+                        {p.error}
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>

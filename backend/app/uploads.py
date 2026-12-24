@@ -59,10 +59,10 @@ async def arrived(conn, path: str, total: int, *, checksums: bool = False) -> di
     result = {"path": path, "arrived_bytes": max(0, size - WRITE_BYTES)}
     if checksums:
         if result["arrived_bytes"]:
-            result["arrived_sha256"] = await _sha256(
+            result["arrived_sha256"] = await sha256_there(
                 conn, path + PART, result["arrived_bytes"])
         if finished is not None and finished.size == total:
-            result["file_sha256"] = await _sha256(conn, path, total)
+            result["file_sha256"] = await sha256_there(conn, path, total)
     return result
 
 
@@ -149,7 +149,7 @@ async def _finish(conn, sftp, path: str, total: int, sha256: str | None) -> None
     wrong = ""
     if there is None or there.size != total:
         wrong = f"it has {there.size if there else 0} bytes instead of {total}"
-    elif sha256 is not None and await _sha256(conn, part, total) != sha256:
+    elif sha256 is not None and await sha256_there(conn, part, total) != sha256:
         wrong = "its SHA-256 is another one"
     if wrong:
         if there is not None:
@@ -196,7 +196,8 @@ def checksum_line(path: str, size: int) -> str:
     return f"head -c {size} -- {shlex.quote(path)} | sha256sum"
 
 
-async def _sha256(conn, path: str, size: int) -> str:
+async def sha256_there(conn, path: str, size: int) -> str:
+    """The SHA-256 of the first `size` bytes of a file on the instance."""
     # Generous (10 MB/s): a slow disk must not turn a good upload into a
     # failed one, and a dead link is noticed without this limit.
     _code, out, err = await conn.run(checksum_line(path, size),

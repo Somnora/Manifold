@@ -18398,3 +18398,49 @@ fails can go on saying "running" with nothing behind it, as before; that keeps
 no machine (the idle check asks what really runs), and stopping the session
 puts it right. The home of the database on a network
 disk was not tried, nor a full disk on Windows or Linux.
+
+## 2026-12-24 - Phase 162: a pull that succeeded has the right model
+
+Copying a model to this computer could end with "succeeded" and a wrong file.
+Each of these was reproduced on the code before, the Hub ones with a real
+1 MB model from huggingface.co:
+
+- **Two pulls of one model at once.** Both wrote to one `.partial`. The first
+  still reported the right SHA-256, because that is of the bytes that came,
+  not of the file. It takes little: the page waits four hours for a pull from
+  an instance, a 7B model takes about two, and a page that is loaded again
+  does not know that one is running.
+- **A model made again under its old name.** A pull that went on put the end
+  of the new file behind the beginning of the old one.
+- **A `.partial` that is longer than the file.** The Hub answers 416, which
+  was read as "all of it is here".
+- **A damaged or foreign `.partial` from the Hub.** Nothing was compared
+  unless the caller gave a checksum.
+- **A cancelled pull that a request waits for** went on, and turned from
+  "cancelled" into "succeeded".
+
+**What.** One pull at a time writes a model; the second is refused (409) with
+the id of the first. Names are compared without case, because on a Mac
+M.gguf and m.gguf are one file. Before a pull from an instance goes on, the
+instance is asked for the SHA-256 of as many bytes as are here (what uploads
+do since Phase 138); if they differ, it starts again. If the instance cannot
+say, the pull fails and keeps what has arrived: starting again could cost
+hours. The Hub names the SHA-256 and size of each large file in its redirect
+(`x-linked-etag`, `x-linked-size`), and they are compared every time.
+
+The two pulls had three copies of the copying loop. There is one now
+(`PullManager._pull`), and a source only says where it goes on, how large the
+file is and what comes. The tests of the Hub used a hook that went around the
+request itself; they go through it now (an httpx transport).
+
+**Room.** A pull whose size is known does not start when it cannot fit, and
+says how much is needed and how much there is (507). A rescue checks each file
+the same way before it copies it. Free space is what `shutil.disk_usage`
+says; on the Mac this was written on, macOS offers no more than that.
+
+The page shows why a pull failed. It said only "failed".
+
+**Not done.** A Hub file that was replaced between two tries is noticed only
+at the end, by its SHA-256. Two Manifold backends on one data folder can still
+write one `.partial`; the file's size is compared at the end, which catches
+some of it.

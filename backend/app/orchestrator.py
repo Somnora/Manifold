@@ -4460,7 +4460,8 @@ class Orchestrator:
                     continue
                 try:
                     written = await self._download_to_local(
-                        instance_id, f["path"], prefs.local_dir)
+                        instance_id, f["path"], prefs.local_dir,
+                        int(f.get("size_bytes", 0) or 0))
                 except Exception as exc:   # noqa: BLE001 - report, never raise
                     logger.warning("rescue: could not download %s from %s: %s",
                                    f["path"], instance_id, exc)
@@ -4533,7 +4534,7 @@ class Orchestrator:
             return []
 
     async def _download_to_local(self, instance_id: str, rel_path: str,
-                                 local_dir: str) -> int:
+                                 local_dir: str, size: int) -> int:
         """Stream one ephemeral file down to this machine over SFTP.
 
         Written to a .part file and renamed on completion, so an interrupted
@@ -4546,6 +4547,7 @@ class Orchestrator:
         target = local_path(local_dir, instance_id, rel_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ".part")
+        keep_room(partial.parent, size)
         written = 0
         try:
             with partial.open("wb") as fh:
