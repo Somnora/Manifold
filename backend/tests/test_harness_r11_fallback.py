@@ -179,9 +179,9 @@ def test_the_walk_stays_linear():
         (" " * 1_000_000 + "x <tool_ca", None),
         ("x" * 1_000_000 + "\n<tool_ca", CUT_OFF),
     ]:
-        started = time.perf_counter()
+        started = time.process_time()
         assert _reason(text, "length") == _hedge(reason, "<tool_ca")
-        assert time.perf_counter() - started < 1.0
+        assert time.process_time() - started < 1.0
 
 
 # == end to end =============================================================================

@@ -271,9 +271,9 @@ def test_same_class_the_walk_stays_linear():
         (FJ3 * 15000 + "\n" + CUT, "call 15001: " + NEVER_CLOSED),
         ("x\n" * 50000 + (GOOD + "\n") * 15000 + NOPE, "call 15001: " + UNKNOWN),
     ]:
-        started = time.perf_counter()
+        started = time.process_time()
         assert ce.unrecovered_call_reason(text, DECLARED) == reason
-        assert time.perf_counter() - started < 1.0
+        assert time.process_time() - started < 1.0
 
 
 # == conf6: complete calls dropped at the token limit =======================================

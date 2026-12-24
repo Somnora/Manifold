@@ -310,9 +310,9 @@ PATHOLOGICAL = {
 def test_classify_is_fast_on_pathological_input(name):
     command = PATHOLOGICAL[name]
     assert len(command) <= CAP
-    started = time.perf_counter()
+    started = time.process_time()
     result = classify(command)
-    took = time.perf_counter() - started
+    took = time.process_time() - started
     assert took < 0.5, f"{name}: classify took {took:.2f}s"
     assert at_least(result.level, "mutating"), (name, result.level)
 

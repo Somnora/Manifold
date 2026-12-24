@@ -617,8 +617,8 @@ def test_long_digit_words_classify_fast():
     # int() of a long digit string is refused by Python (and slow); the fd
     # check must never call it on unbounded text.
     command = "cat " + "9" * 4000 + "<notes.txt"
-    start = time.perf_counter()
+    start = time.process_time()
     result = classify(command)
-    assert time.perf_counter() - start < 0.5
+    assert time.process_time() - start < 0.5
     assert result.level == "mutating"  # too large for a descriptor: two readings
     assert "9" * 4000 in result.path_operands

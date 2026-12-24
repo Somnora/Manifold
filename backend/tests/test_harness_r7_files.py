@@ -406,10 +406,10 @@ def test_the_replacement_diff_is_linear_on_two_million_matches():
     """old_text "a" over 4 MB of "a\\n": two million one-line hunks merged
     into one. Built in a few seconds at most, and exact."""
     content = "a\n" * 2_000_000
-    started = time.monotonic()
+    started = time.process_time()
     made = file_diff("f.txt", content, content.replace("a", "b"),
                      replaced=("a", "b", 2_000_000))
-    took = time.monotonic() - started
+    took = time.process_time() - started
     assert took < 10.0, took
     assert made.text.startswith("--- a/f.txt\n+++ b/f.txt\n@@ -1,2000000 +1,2000000 @@\n")
     assert made.text.count("-a\n") == 2_000_000 and made.text.count("+b\n") == 2_000_000

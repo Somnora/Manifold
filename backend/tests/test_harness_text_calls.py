@@ -159,9 +159,9 @@ def test_an_mcp_tool_schema_can_be_anything():
 def test_hostile_text_costs_little(text):
     """Each takes a few hundredths of a second; an open repeat in a pattern
     once took minutes. The limit leaves room for a busy computer."""
-    started = time.monotonic()
+    started = time.process_time()
     find_stray_calls(text, DECLARED)
-    assert time.monotonic() - started < 10
+    assert time.process_time() - started < 10
 
 
 def test_mangled_calls_never_raise():

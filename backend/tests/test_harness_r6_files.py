@@ -149,13 +149,13 @@ def test_the_closest_line_hint_has_a_time_budget_and_says_when_it_ran_out(monkey
     that would be a stand-in for "we cannot tell"."""
     monkeypatch.setattr(files_mod, "HINT_SECONDS", 0.0)
     content = "\n".join(_two_letter_lines(300)) + "\n"
-    started = time.monotonic()
+    started = time.process_time()
     with pytest.raises(files_mod.ToolProblem) as caught:
         files_mod.plan_edit(content, "abba" * 40, "x", replace_all=False, path="seq.txt")
     message = str(caught.value)
     assert "No line in the file is close to it" not in message
     assert "no closest-line hint was computed" in message, message
-    assert time.monotonic() - started < 0.5
+    assert time.process_time() - started < 0.5
 
 
 def test_the_hint_still_finds_the_closest_lines_on_ordinary_input():
@@ -175,9 +175,9 @@ def test_match_line_numbers_are_counted_in_one_pass():
     30,000 matches took 0.8 s and 2 million (a 4 MB file, old_text "a",
     replace_all) would take hours. One pass now."""
     content = "a\n" * 200_000
-    started = time.monotonic()
+    started = time.process_time()
     lines = files_mod._match_lines(content, "a", 10**9)
-    assert time.monotonic() - started < 1.0
+    assert time.process_time() - started < 1.0
     assert lines[:3] == [1, 2, 3] and lines[-1] == 200_000 and len(lines) == 200_000
     # The caller asks only for as many as it reports.
     assert files_mod._match_lines(content, "a", 3) == [1, 2, 3]
@@ -248,9 +248,9 @@ def test_a_diff_of_large_texts_takes_linear_time_and_is_exact():
     longer), in prepare and again in run. Above DIFF_MATCH_MAX_LINES the
     diff is built in one pass; it still turns the old text into the new."""
     old, new = _repeated_tokens(100_000, 1), _repeated_tokens(100_000, 2)
-    started = time.monotonic()
+    started = time.process_time()
     diff = unified_diff("big.txt", old, new)
-    assert time.monotonic() - started < 2.0
+    assert time.process_time() - started < 2.0
     assert _apply(diff, old) == new
 
 

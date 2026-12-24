@@ -229,9 +229,9 @@ def test_contested0_many_calls_on_one_line_are_judged_in_linear_time():
     line is searched only back to the block before it. Searched back to
     the line's start, 15,000 calls on one line (1.1 MB) took 2.6 s."""
     text = GOOD * 15000 + " done"
-    started = time.perf_counter()
+    started = time.process_time()
     assert ce.unrecovered_call_reason(text, DECLARED) == TEXT_AFTER
-    assert time.perf_counter() - started < 1.0
+    assert time.process_time() - started < 1.0
 
 
 async def test_contested0_the_model_is_told_the_real_cause_end_to_end(

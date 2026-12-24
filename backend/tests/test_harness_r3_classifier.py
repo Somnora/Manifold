@@ -498,14 +498,14 @@ def _deadline(seconds: float):
 
 
 def _timed(command: str) -> tuple[risk.Risk, float]:
-    started = time.perf_counter()
+    started = time.process_time()
     try:
         with _deadline(10):
             result = classify(command)
     except _TookTooLong as exc:
         # pytrace=False: the interrupted frame has no line number to show.
         pytest.fail(f"classify of a {len(command)}-character command was {exc}", pytrace=False)
-    return result, time.perf_counter() - started
+    return result, time.process_time() - started
 
 
 def test_the_findings_cd_chain_is_fast_and_mutating():

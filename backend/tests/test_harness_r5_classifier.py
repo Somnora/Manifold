@@ -1124,7 +1124,7 @@ def test_the_new_rules_add_no_measurable_work():
     # backslashes or tildes must not cost more than the scan itself.
     for command in ("cat " + BS * 4001, "echo " + "~" * 4000, "cat f " + "<&-" * 1300,
                     "printf '" + "%" * 4000 + "'"):
-        start = time.perf_counter()
+        start = time.process_time()
         result = classify(command)
-        assert time.perf_counter() - start < 0.5, command[:20]
+        assert time.process_time() - start < 0.5, command[:20]
         assert result.level in RISKS

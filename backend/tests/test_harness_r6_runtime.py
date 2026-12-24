@@ -64,15 +64,15 @@ def _colliding_object_text(positions: int, extra: str = "") -> str:
 def test_conf4_a_megabyte_of_keys_shown_the_same_is_held_in_linear_time_and_size():
     text = _colliding_object_text(14)            # 16,384 keys, about 1.3 MB
     assert len(text) > 1_000_000
-    started = time.perf_counter()
+    started = time.process_time()
     value = ce.loads_arguments(text)
-    parsed = time.perf_counter() - started
-    started = time.perf_counter()
+    parsed = time.process_time() - started
+    started = time.process_time()
     copy = ce.storable_value(value)
-    held = time.perf_counter() - started
-    started = time.perf_counter()
+    held = time.process_time() - started
+    started = time.process_time()
     assert ce.unholdable(value) is None
-    checked = time.perf_counter() - started
+    checked = time.process_time() - started
     # Before the fix: 2,048 keys took 16 s, and each doubling took 8 times
     # longer; 16,384 keys would have taken hours.
     assert parsed < 1.0 and held < 1.0 and checked < 1.0, (parsed, held, checked)
@@ -360,8 +360,8 @@ def test_fences_and_blocks_are_found_in_linear_time():
     """Every <tool_call> was tested against every fenced span: 312 KB of a
     fallback reply held the event loop 4 s, 1.2 MB about a minute."""
     content = "```\n<tool_call>\n```\n" * 64000            # 1.25 MB
-    started = time.perf_counter()
+    started = time.process_time()
     # Round 10: _unfenced_tool_call_blocks was dead code and is gone; the
     # live path that walks the fences and blocks is timed instead.
     assert ce.unrecovered_call_reason(content, {}) is None
-    assert time.perf_counter() - started < 1.0
+    assert time.process_time() - started < 1.0

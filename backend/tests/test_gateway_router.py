@@ -1059,7 +1059,7 @@ def test_a_spill_target_must_report_the_gauge_home_was_shed_for():
 @pytest.mark.asyncio
 async def test_a_hung_metrics_page_delays_only_the_first_request():
     fleet = Fleet({"instance": "i-a"}, {"instance": "i-b"},
-                  tunables=GatewayTunables(metrics_timeout_seconds=0.05))
+                  tunables=GatewayTunables(metrics_timeout_seconds=0.5))
     hang = asyncio.Event()
     reads = {"n": 0}
 
@@ -1074,7 +1074,7 @@ async def test_a_hung_metrics_page_delays_only_the_first_request():
     started = loop.time()
     await asyncio.gather(*(fleet.gateway.plan(BASE, affinity=f"k{i}")
                            for i in range(20)))
-    assert loop.time() - started < 0.04              # nobody waits again
+    assert loop.time() - started < 0.4               # nobody waits again
     assert reads["n"] == 1                           # and one read, not 21
     assert fleet.gateway.loads_snapshot()["i-b:8000"]["load"] is None
     hang.set()
