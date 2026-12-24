@@ -35,8 +35,8 @@ class Box:
         self.may_write = asyncio.Event()
         self.may_write.set()
         self.says: dict[str, bytes] = {}       # what a command prints
-        self.unpacked: list[str] = []          # the tar commands that ran
-        self.tar_fails = b""                   # what they say when they fail
+        self.unpacked: list[str] = []          # the commands that unpacked
+        self.unpacking_fails = b""             # what they say when they fail
         self.fail_at = None                    # the write of this byte fails, once
         self.rate = 0                          # bytes a second, 0: no limit
         self._free_at = 0.0
@@ -100,19 +100,21 @@ class Box:
             process.stdout.write(self.says[process.command])
             process.exit(0)
             return
-        if process.command.startswith("tar -xf "):
-            self.unpacked.append(process.command)
-            if self.tar_fails:
-                process.stderr.write(self.tar_fails)
-                process.exit(2)
+        command = process.command
+        if command.startswith("python3 -c ") and "tarfile" in command:
+            self.unpacked.append(command)
+            if self.unpacking_fails:
+                process.stderr.write(self.unpacking_fails)
+                process.exit(1)
                 return
+            command = command.replace("python3", sys.executable, 1)
         elif not process.command.startswith("head -c "):
             unmounted = (process.command.startswith("mountpoint -q")
                          and not self.mounted)
             process.exit(78 if unmounted else 0)
             return
         done = await asyncio.create_subprocess_shell(
-            process.command.replace("/lambda/nfs", f"{self.root}/lambda/nfs"),
+            command.replace("/lambda/nfs", f"{self.root}/lambda/nfs"),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         out, err = await done.communicate()
         process.stdout.write(out)

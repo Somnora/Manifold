@@ -179,6 +179,11 @@ def test_who_holds_a_gpu(monkeypatch, pids, used, exit_code, held):
 
 async def test_it_is_asked_over_ssh(machine):   # noqa: F811
     if sys.platform == "linux":
+        # The driver says that memory is in use, and does not name by whom.
+        with pytest.raises(SidecarError, match="which programs use the GPUs"):
+            await machine.client.programs()
+        machine.tool("nvidia-smi", '[[ $* == *compute-apps* ]] && echo 4711 || '
+                                   'echo "0, NVIDIA A10, 8192, 24576, 87, 71"')
         assert set(await machine.client.programs()) == {"programs", "count"}
     else:
         with pytest.raises(SidecarError, match="does not say what is running"):

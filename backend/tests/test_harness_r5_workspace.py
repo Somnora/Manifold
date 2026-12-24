@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -371,6 +372,10 @@ async def test_a_remote_root_that_is_or_lies_inside_a_git_directory_is_refused(t
                                          allowed_roots=(str(box),)) == str(repo)
 
 
+@pytest.mark.skipif(
+    tuple(map(int, re.findall(r"\d+", subprocess.run(
+        ["git", "--version"], capture_output=True, text=True).stdout)[:2])) < (2, 38),
+    reason="older git has no safe.bareRepository; Manifold uses no git there either way")
 async def test_git_saying_it_will_not_use_a_bare_repository_is_reported_as_that(tmp_path):
     """The stored reason came out as "not a git repository" for a bare
     repository git refused under safe.bareRepository=explicit."""

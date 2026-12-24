@@ -197,9 +197,80 @@ async def _unpack(conn, sftp, part: str, size: int) -> None:
     await sftp.remove(part)
 
 
+# Runs on the instance with its own Python. Its tar does not do: since its
+# security updates of 2026 Ubuntu's writes nothing into a folder that is a link
+# to another disk, and code/data -> /workspace/ephemeral/data is common. (With
+# -P it does, and then takes names like /etc/x and ../x as well.)
+# - A name that leads out of the folder is refused. The archive's own links come
+#   last, so that nothing is written through one of them.
+# - A file gets its name when all of it is there.
+# - What fails is said at the end, and the rest is unpacked. A full disk ends it.
+_UNPACK = """
+import errno, os, shutil, sys, tarfile
+
+archive, root = sys.argv[1:]
+umask = os.umask(0o077)
+os.umask(umask)
+failed, links = [], []
+
+def leads_out(name):
+    return name.startswith("/") or os.path.normpath(name).split("/")[0] == ".."
+
+def put(member):
+    if leads_out(member.name) or ".." in member.name.split("/"):
+        raise OSError("its name leads out of the folder")
+    target = os.path.join(root, member.name)
+    if member.isdir():
+        return os.makedirs(target, exist_ok=True)
+    folder = os.path.dirname(target)
+    os.makedirs(folder, exist_ok=True)
+    new = os.path.join(folder, ".manifold-%d.part" % os.getpid())
+    try:
+        if member.issym():
+            if leads_out(os.path.join(os.path.dirname(member.name), member.linkname)):
+                raise OSError("it is a link that leads out of the folder")
+            os.symlink(member.linkname, new)
+        elif member.isreg():
+            with open(new, "wb") as file:
+                shutil.copyfileobj(tar.extractfile(member), file, 1 << 20)
+            os.chmod(new, member.mode & 0o777 & ~umask)
+            os.utime(new, (member.mtime, member.mtime))
+        else:
+            raise OSError("it is no file, folder or link")
+        os.replace(new, target)
+    finally:
+        if os.path.lexists(new):
+            os.remove(new)
+
+def attempt(member):
+    try:
+        put(member)
+    except OSError as exc:
+        failed.append("%s: %s" % (member.name, exc.strerror or exc))
+        return exc.errno not in (errno.ENOSPC, errno.EDQUOT)
+    return True
+
+with tarfile.open(archive, "r:") as tar:
+    while True:
+        member = tar.next()
+        if member is None:
+            break
+        tar.members = []                    # it would keep all of them
+        if member.issym():
+            links.append(member)
+        elif not attempt(member):
+            links = []
+            break
+for member in links:
+    attempt(member)
+if failed:
+    more = "; and %d more" % (len(failed) - 3) if len(failed) > 3 else ""
+    sys.exit("; ".join(said[-120:] for said in failed[:3]) + more)
+"""
+
+
 def unpack_line(part: str) -> str:
-    return (f"tar -xf {shlex.quote(part)} "
-            f"-C {shlex.quote(posixpath.dirname(part))}")
+    return shlex.join(["python3", "-c", _UNPACK, part, posixpath.dirname(part)])
 
 
 async def _blocks(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:

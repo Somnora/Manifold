@@ -95,6 +95,23 @@ def upload_sftp_path(handle: str) -> str:
     return f".manifold/detached/{handle}.new"
 
 
+# How work leaves its exit code on the instance. A full disk takes no new byte,
+# and the work that filled it is the work whose end matters: a file made at the
+# end was there and empty, and a job that had failed was recorded as succeeded
+# (Phase 188). So the room is taken before the work starts (ROOM_FOR_CODE) and
+# written over at its end, which needs none. The file gets the name that others
+# look for when the code is in it, so nobody finds it half written. Whoever
+# reads it with $(cat) or strip() loses the newlines that are left.
+ROOM_FOR_CODE = r"printf '\n\n\n\n' >"            # and then the .code file
+
+
+def keep_code(code_file: str, exit_file: str) -> str:
+    """Shell for right after the work: $code is its exit code, and is kept in
+    `exit_file`. Without the file nobody knows it, and that is not 0."""
+    return (f"code=$?; echo $code 1<>{code_file} && "
+            f"mv -f {code_file} {exit_file}")
+
+
 def launch_line(handle: str) -> str:
     """The one shell line that starts an uploaded script detached, once, and
     prints its pid.
@@ -117,9 +134,11 @@ def launch_line(handle: str) -> str:
     the first was lost, the line starts nothing and prints the same pid.
     """
     at = f"{REMOTE_DIR}/{handle}"
+    work = f"bash {at}.sh; {keep_code(f'{at}.code', f'{at}.exit')}"
     return (
         f'if mkdir {at}.started; then mv {at}.new {at}.sh; '
-        f'setsid bash -c "bash {at}.sh; echo \\$? > {at}.exit" '
+        f'{ROOM_FOR_CODE}{at}.code; '
+        f"setsid bash -c '{work}' "
         f'</dev/null >{at}.log 2>&1 & '
         f'echo $! > {at}.pid; fi; '
         f'cat {at}.pid'
@@ -139,7 +158,7 @@ def probe_line(handle: str, after: int = 0) -> str:
     at = f"{REMOTE_DIR}/{handle}"
     return (
         f'alive=; kill -0 "$(cat {at}.pid 2>/dev/null)" 2>/dev/null && alive=1; '
-        f'if [ -f {at}.exit ]; then echo "EXIT $(cat {at}.exit)"; '
+        f'if [ -s {at}.exit ]; then echo "EXIT $(cat {at}.exit)"; '
         f'elif [ "$alive" ]; then echo RUNNING; else echo VANISHED; fi; '
         f'[ -s {at}.err ] && echo ---MANIFOLD-ERR--- && tail -c {LOG_TAIL_CHARS} {at}.err; '
         f'size=$(($(wc -c 2>/dev/null <{at}.log || echo 0))); from={int(after)}; '
@@ -173,14 +192,15 @@ RUN_LINK_SECONDS = 5.0
 _RUN_SCRIPT = r"""
 at=$1
 (umask 077; mkdir -p "${at%/*}" && head -c 65536 /dev/zero >"$at.log" &&
-  : >"$at.log" && : >"$at.err" && mkfifo "$at.end" && command -v setsid) >/dev/null 2>&1 ||
+  : >"$at.log" && : >"$at.err" && ROOM"$at.code" &&
+  mkfifo "$at.end" && command -v setsid) >/dev/null 2>&1 ||
   { rm -f "$at".* 2>/dev/null; exec bash -c "$2"; }
 exec 3<>"$at.end"
-setsid bash -c 'bash -c "$2" >>"$1.log" 2>>"$1.err"; echo $? >"$1.exit"
+setsid bash -c 'bash -c "$2" >>"$1.log" 2>>"$1.err"; KEEP
   [ -p "$1.end" ] && echo 1<>"$1.end"' _ "$at" "$2" </dev/null >/dev/null 2>&1 3>&- &
 echo $! >"$at.pid"
 read -t "$3" -u 3
-if [ -f "$at.exit" ]; then state="EXIT $(cat "$at.exit")"; else state="RUNNING $(cat "$at.pid")"; fi
+if [ -s "$at.exit" ]; then state="EXIT $(cat "$at.exit")"; else state="RUNNING $(cat "$at.pid")"; fi
 out=$(($(wc -c <"$at.log"))); err=$(($(wc -c <"$at.err")))
 echo "MANIFOLD-RUN $4 $state $out $err"
 ends() {
@@ -190,7 +210,8 @@ ends() {
 }
 ends "$at.log" "$out"; ends "$at.err" "$err" >&2
 case $state in EXIT*) rm -f "$at".*;; esac
-""".replace("END", str(RUN_END_BYTES))
+""".replace("END", str(RUN_END_BYTES)).replace("ROOM", ROOM_FOR_CODE).replace(
+    "KEEP", keep_code('"$1.code"', '"$1.exit"'))
 
 
 def run_line(handle: str, command: str, seconds: float) -> str:
@@ -236,7 +257,7 @@ def pids_alive_line(pid_by_handle: dict[str, int]) -> str:
     d = REMOTE_DIR
     checks = [
         f'alive=; kill -0 {int(p)} 2>/dev/null && alive=1; '
-        f'if [ -f {d}/{h}.exit ]; then echo "{h} EXIT $(cat {d}/{h}.exit)"; '
+        f'if [ -s {d}/{h}.exit ]; then echo "{h} EXIT $(cat {d}/{h}.exit)"; '
         f'elif [ "$alive" ]; then echo {h}; '
         f'else echo "{h} VANISHED"; fi'
         for h, p in pid_by_handle.items()

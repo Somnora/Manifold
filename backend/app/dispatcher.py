@@ -47,6 +47,7 @@ from .model_client import ModelClientError, engine_hint, served_models
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
                            Orchestrator, TerminationBlocked, launch_gone,
                            nodes_are_separate_machines)
+from . import detached as det
 from . import instance_disks, serving
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
@@ -684,6 +685,12 @@ def render_docker_command(
     return " ".join(parts)
 
 
+# The wrapper could not make the job's log, so it did not start the job. Said on
+# its stderr, where no container can write: one may exit with this number too.
+CANNOT_LOG_EXIT = 73
+CANNOT_LOG = "manifold: the log of this job cannot be written; nothing ran"
+
+
 def wrap_remote_command(docker_cmd: str, remote_log: str, *,
                         ensure_dirs: list[str],
                         require_mount: str | None,
@@ -728,7 +735,9 @@ def wrap_remote_command(docker_cmd: str, remote_log: str, *,
     # macOS too, so the wrapper tests can execute it in a real shell.
     log_q = shlex.quote(remote_log)
     exit_q = shlex.quote(remote_log.rsplit(".", 1)[0] + ".exit")
-    runner = f"({docker_cmd}) > {log_q} 2>&1; echo $? > {exit_q}"
+    code_q = shlex.quote(remote_log.rsplit(".", 1)[0] + ".code")
+    runner = (f"({docker_cmd}) > {log_q} 2>&1; "
+              f"{det.keep_code(code_q, exit_q)}; exit $code")
     if secret_file:
         # The env-file must outlive `docker run` reading it and nothing
         # more. docker reads --env-file while parsing flags, before any
@@ -748,14 +757,17 @@ def wrap_remote_command(docker_cmd: str, remote_log: str, *,
                    f"[ -f {exit_q} ] && break; "
                    f"i=$((i+1)); sleep 1; done; rm -f {sq} ) &")
         runner = f"trap 'rm -f {sq}' EXIT; {watcher} {runner}"
-    # The guard is its OWN list, ended with `;` and never joined with `&&`.
-    # Everything below is one AND-OR list ending in `&`, and `&` binds the
-    # whole list - so `guard && mkdir ... &` backgrounds the guard too, its
-    # `exit` leaves only the background subshell, and the outer shell sails
-    # on into the `while [ ! -f <exit file> ]` wait that nothing will ever
-    # satisfy: a hung SSH command instead of a refusal. Caught by the
-    # real-shell test, which hangs when this is a `&&`.
+    # The guard is its OWN list, ended with `;` and never joined with `&&`,
+    # and so is what makes the folder and the log. `&` binds a whole list: with
+    # `guard && mkdir ... && nohup ... &` their `exit` left only the background
+    # subshell, and the outer shell waited for an exit file that nothing would
+    # ever write. The job was "running", and its machine billed, for as long as
+    # nobody looked. For the guard the real-shell test caught that; for a
+    # folder that cannot be written it was found on a real Linux (Phase 188).
     guard = f"{volumes.mount_guard(require_mount)}; " if require_mount else ""
+    prepare = (f"{{ mkdir -p {mkdirs} && rm -f {exit_q} && : > {log_q} && "
+               f"{det.ROOM_FOR_CODE}{code_q}; }} || "
+               f"{{ echo '{CANNOT_LOG}' >&2; exit {CANNOT_LOG_EXIT}; }}; ")
     # The tail holds the SSH session's stdout, and sshd keeps a session's
     # channel open until every holder of that stdout has closed it. This
     # shell kills its tail at its normal end, but a stop (stop_task_command)
@@ -781,14 +793,17 @@ def wrap_remote_command(docker_cmd: str, remote_log: str, *,
                "trap 'kill $TAILPID 2>/dev/null; "
                "[ -s \"$exitf\" ] && exit \"$(cat \"$exitf\")\"; "
                "exit 143' TERM; ")
+    # The runner's own exit code is the container's too. It is asked for when
+    # there is no exit file although the runner has ended (the disk took not
+    # even the renamed file): an empty answer would be `exit`, which is 0.
     return (
-        f"{guard}"
-        f"mkdir -p {mkdirs} && rm -f {exit_q} && : > {log_q} && "
+        f"{guard}{prepare}"
         f"nohup bash -c {shlex.quote(runner)} < /dev/null > /dev/null 2>&1 & "
-        f"{on_term}"
+        f"JOBPID=$!; {on_term}"
         f"tail -n +1 -F {log_q} 2>/dev/null & TAILPID=$!; "
-        f"while [ ! -f {exit_q} ]; do sleep 2; done; sleep 1; "
-        f"kill $TAILPID 2>/dev/null; rc=$(cat {exit_q}); exit $rc"
+        f"while [ ! -f {exit_q} ] && kill -0 $JOBPID 2>/dev/null; do sleep 2; done; "
+        f"sleep 1; kill $TAILPID 2>/dev/null; rc=$(cat {exit_q} 2>/dev/null); "
+        f"[ \"$rc\" ] || {{ wait $JOBPID; rc=$?; }}; exit $rc"
     )
 
 
@@ -1282,7 +1297,6 @@ class Dispatcher:
         """One SSH round trip that settles finished detached commands and
         records which are still alive. No open handles, no SSH cost."""
         from . import bootstrap as boot
-        from . import detached as det
         open_rows = self.db.open_detached(instance_id, every=True)
         if not open_rows:
             self._detached_alive.pop(instance_id, None)
@@ -1361,7 +1375,6 @@ class Dispatcher:
         question is this function's.
         """
         from . import bootstrap as boot
-        from . import detached as det
         launch = self.db.find_launch_by_instance(instance_id)
         if launch is None or launch.get("status") != "active":
             return
@@ -3625,7 +3638,15 @@ class Dispatcher:
 
         for line in stderr.splitlines():
             self.queue.append_log(task_id, f"[stderr] {line}")
-        if exit_code == volumes.NOT_A_MOUNT_EXIT:
+        if exit_code == CANNOT_LOG_EXIT and CANNOT_LOG in stderr:
+            why = stderr.strip().splitlines()[0]
+            self._finish_task(
+                task_id, exit_code=exit_code, output_paths=[],
+                error=(f"The job did not run: {remote_log} cannot be written on "
+                       f"{instance_id} ({why}). Make room there, or check who "
+                       f"owns the folder, and queue it again."))
+            return
+        if exit_code == volumes.NOT_A_MOUNT_EXIT and volumes.NOT_MOUNTED in stderr:
             # The mount guard refused before the container ever started, so
             # NOTHING ran and nothing was written. Said in the job's own
             # words rather than as "container exited 78", because the

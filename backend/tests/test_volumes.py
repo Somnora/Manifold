@@ -34,7 +34,7 @@ import pytest
 
 from app import volumes as vol
 from app.config import LaunchPolicy
-from app.connections import MockSSHConnection
+from app.connections import MockSSHConnection, _MockStream
 from app.db import utcnow
 from app.dispatcher import wrap_remote_command
 from app.lambda_api import MockLambdaClient
@@ -275,7 +275,7 @@ def test_the_wrapper_guards_the_mount_before_it_mkdirs(tmp_path):
     # by the trailing `&` that backgrounds the container, its `exit` would
     # leave only that subshell, and the outer shell would hang forever on
     # the exit-file wait. The real-shell tests below are the regression.
-    assert f"exit {vol.NOT_A_MOUNT_EXIT}; }}; mkdir -p" in wrapped
+    assert f"exit {vol.NOT_A_MOUNT_EXIT}; }}; {{ mkdir -p" in wrapped
 
 
 def test_the_wrapper_refuses_in_a_real_shell_and_creates_nothing(tmp_path):
@@ -338,6 +338,9 @@ class UnmountedSSH(MockSSHConnection):
         process = await super().create_process(command, **kwargs)
         if command and command.startswith("mountpoint -q"):
             process.exit_status = vol.NOT_A_MOUNT_EXIT
+            process.stderr = _MockStream()
+            process.stderr._feed(f"manifold: /lambda/nfs/x {vol.NOT_MOUNTED}\n")
+            process.stderr._feed_eof()
         return process
 
 

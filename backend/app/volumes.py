@@ -79,6 +79,7 @@ PRICE_BASIS = (
 # Distinct from anything rsync, docker or a job is likely to return, so a
 # caller can tell "we refused to write" apart from "the write failed".
 NOT_A_MOUNT_EXIT = 78
+NOT_MOUNTED = "is not a mounted filesystem"     # the guard's words, on stderr
 
 # Exit codes the format/mount probe uses to report what it found. Values,
 # not prose, because the caller has to branch on them.
@@ -185,7 +186,7 @@ def mount_guard(name: str) -> str:
     """
     path = shlex.quote(mount_path(name))
     message = shlex.quote(
-        f"manifold: {mount_path(name)} is not a mounted filesystem; "
+        f"manifold: {mount_path(name)} {NOT_MOUNTED}; "
         f"refusing to write to it (an unmounted path here is the boot disk, "
         f"which is deleted with the instance)")
     return (f"mountpoint -q {path} || "

@@ -3,9 +3,11 @@
 owner's records, 271 came in groups of three or more."""
 
 import asyncio
+import io
 import os
 import stat
 import subprocess
+import sys
 import tarfile
 import unicodedata
 
@@ -119,17 +121,101 @@ async def test_it_is_merged_into_what_is_there(box, backend, project):   # noqa:
     assert (there / "src/deep/er/model.py").read_text() == "x = 1\n"
 
 
-@pytest.mark.skipif(
-    b"GNU tar" not in subprocess.run(["tar", "--version"], capture_output=True).stdout,
-    reason="a Mac's tar does not write through a link; a GPU box has GNU tar")
 async def test_a_folder_there_that_is_a_link_stays_one(box, backend, project):   # noqa: F811
-    there, disk = box.path(f"{VOLUME}/code"), box.path(f"{VOLUME}/disk")
+    """Phase 188: Ubuntu's tar writes nothing through such a link."""
+    there, disk = box.path(f"{VOLUME}/code"), box.path("/workspace/ephemeral/src")
     disk.mkdir(parents=True)
-    there.mkdir()
+    there.mkdir(parents=True)
     (there / "src").symlink_to(disk)
-    await mcp_server.upload_file(str(project), "code")
+    result = await mcp_server.upload_file(str(project), "code")
+    assert result["complete"], result
     assert (there / "src").is_symlink()
     assert (disk / "deep/er/model.py").read_text() == "x = 1\n"
+
+
+# -- the program that unpacks ------------------------------------------------------
+
+
+def unpack(tmp_path, *members):
+    """(exit code, what it said, the folder) for an archive of these."""
+    folder = tmp_path / "there"
+    folder.mkdir(exist_ok=True)
+    part = folder / "a.tar.part"
+    with tarfile.open(part, "w") as tar:
+        for name, content, *more in members:
+            info = tarfile.TarInfo(name)
+            info.mode, info.mtime = 0o755, 1_700_000_000
+            if content is None:
+                info.type, info.linkname = more
+                tar.addfile(info)
+            else:
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+    done = subprocess.run(["bash", "-c", uploads.unpack_line(str(part)).replace(
+        "python3", sys.executable, 1)], capture_output=True, text=True, umask=0o022)
+    return done.returncode, done.stderr.strip(), folder
+
+
+def test_files_arrive_with_their_mode_and_time(tmp_path):
+    (tmp_path / "there").mkdir()
+    (tmp_path / "else").write_text("not to be touched")
+    (tmp_path / "there/link.txt").symlink_to(tmp_path / "else")
+    code, said, there = unpack(tmp_path, ("a/run.sh", b"#!"), ("link.txt", b"new"),
+                               ("empty", None, tarfile.DIRTYPE, ""),
+                               ("latest", None, tarfile.SYMTYPE, "a/run.sh"))
+    assert (code, said) == (0, "")
+    now = (there / "a/run.sh").stat()
+    assert (stat.S_IMODE(now.st_mode), now.st_mtime) == (0o755, 1_700_000_000)
+    assert (there / "latest").read_text() == "#!" and (there / "empty").is_dir()
+    # A file that is a link there is replaced, and what it led to is not.
+    assert (there / "link.txt").read_text() == "new" and not (there / "link.txt").is_symlink()
+    assert (tmp_path / "else").read_text() == "not to be touched"
+    assert sorted(p.name for p in there.iterdir()) == [
+        "a", "a.tar.part", "empty", "latest", "link.txt"]
+
+
+@pytest.mark.parametrize("member", [
+    ("/tmp/manifold-out.txt", b"x"), ("../out.txt", b"x"), ("a/../../out.txt", b"x"),
+    ("a/../b.txt", b"x"), ("l", None, tarfile.SYMTYPE, "/etc"),
+    ("a/l", None, tarfile.SYMTYPE, "../../out"), ("l", None, tarfile.LNKTYPE, "../out"),
+    ("pipe", None, tarfile.FIFOTYPE, "")])
+def test_nothing_gets_out_of_the_folder(tmp_path, member):
+    code, said, there = unpack(tmp_path, member, ("fine.txt", b"y"))
+    assert code == 1 and said.startswith(member[0] + ": it"), said
+    assert (there / "fine.txt").read_text() == "y", "the rest is unpacked"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["there"]
+    assert not list(there.rglob("*.part"))[1:]
+
+
+def test_nothing_is_written_through_a_link_of_the_archive(tmp_path):
+    code, said, there = unpack(
+        tmp_path, ("b", None, tarfile.SYMTYPE, "a"), ("b/x.txt", b"x"))
+    assert "b:" in said and (there / "b/x.txt").read_text() == "x"
+    assert not (there / "b").is_symlink() and not (there / "a").exists()
+
+
+def test_what_cannot_be_written_is_named_and_the_rest_comes(tmp_path):
+    (tmp_path / "there/taken.txt/x").mkdir(parents=True)
+    code, said, there = unpack(tmp_path, ("taken.txt", b"x"), ("fine.txt", b"y"))
+    assert code == 1 and said == "taken.txt: Is a directory"
+    assert (there / "fine.txt").read_text() == "y"
+    for i in range(5):
+        (there / f"d{i}").mkdir()
+    code, said, _ = unpack(tmp_path, *[(f"d{i}", b"x") for i in range(5)])
+    assert said.endswith("d2: Is a directory; and 2 more")
+
+
+def test_an_archive_that_is_cut_short_is_an_error(tmp_path):
+    part = tmp_path / "a.tar.part"
+    with tarfile.open(part, "w") as tar:
+        info = tarfile.TarInfo("a.bin")
+        info.size = 5000
+        tar.addfile(info, io.BytesIO(bytes(5000)))
+    part.write_bytes(part.read_bytes()[:3000])
+    done = subprocess.run(["bash", "-c", uploads.unpack_line(str(part)).replace(
+        "python3", sys.executable, 1)], capture_output=True, text=True)
+    assert done.returncode and "end of data" in done.stderr
+    assert os.listdir(tmp_path) == ["a.tar.part"]
 
 
 async def test_what_was_left_out_can_be_sent_by_its_name(box, backend, project):   # noqa: F811
@@ -211,13 +297,13 @@ async def test_a_folder_that_changed_since_is_sent(box, backend, project,   # no
 async def test_a_disk_that_is_full_is_said_and_nothing_is_lost(
         box, backend, project, size):   # noqa: F811
     (project / "a.bin").write_bytes(os.urandom(size))
-    box.tar_fails = b"tar: train.py: Cannot write: No space left on device"
+    box.unpacking_fails = b"train.py: No space left on device"
     result = await mcp_server.upload_file(str(project), "code")
     assert len(box.unpacked) == 1, "trying again does not make room"
     assert "No space left on device" in result["error"]
     assert "may be old or missing" in result["error"]
     assert audit(backend, "file_upload") == []
-    box.tar_fails = b""
+    box.unpacking_fails = b""
     sent = box.written
     assert (await mcp_server.upload_file(str(project), "code"))["complete"]
     assert box.written - sent < 14 * MIB, "it began again"

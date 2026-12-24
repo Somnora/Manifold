@@ -19262,3 +19262,49 @@ most times, and would run the examples in a file that is about tool calls.
 
 **Not tried:** other model families, and whole sessions; on this Mac those are too slow to
 compare.
+
+## 2026-12-24 - Phase 188: what only a real Linux shows
+
+**Why.** Phases 170 to 187 were built and tested on a Mac. Before they are released, the
+whole backend suite ran on a real Ubuntu 22.04 (a virtual machine on this Mac), and the
+changed parts were used over a real SSH connection to it. Three mistakes came out.
+
+**1. A job that filled the disk and failed was "succeeded".** The wrapper wrote the exit code
+into a new file at the end. On a full disk that file is made and stays empty, and
+`rc=$(cat file); exit $rc` is then `exit`, which is 0. The same was true of a command that
+somebody waits for (`run_command`). An install or a training run that fills the disk is just the
+work whose failure matters.
+- The room is taken before the work starts (`ROOM_FOR_CODE`: a `.code` file with four
+  newlines), written over in place at the end, and only then renamed to `.exit`. Neither
+  step needs new room, and nobody can find the file half written.
+- An empty exit file is no exit code: a command is then `vanished` (it ended, and how is
+  not known). A job's wrapper asks its runner, whose own exit code is the container's.
+
+**2. A job whose log could not be written was "running" for good.** Making the folder and the
+log was part of the list that goes into the background, so its failure ended only that part,
+and the shell waited for an exit file that nothing would write. The machine was billed
+meanwhile. It is now done first, and the job fails at once with "The job did not run", the
+file and the reason.
+- So a job does not start on a disk that has no room for its log. Before, it ran without
+  one. `run_command` still works there, for whoever has to look what filled the disk.
+- That Manifold refused is read from its own words on stderr, where no container can
+  write, and no longer from the exit code alone. A container that exited 78 was described as
+  "not mounted, nothing ran".
+
+**3. A folder could not be uploaded over a folder that is a link to another disk**
+(`code/data -> /workspace/ephemeral/data`). Ubuntu's tar, since its security update of
+June 2026, refuses to write through such a link: "Invalid cross-device link". The test for it was
+skipped on a Mac. `uploads._UNPACK`, a small program for the instance's own Python,
+unpacks instead.
+- *`tar -P`*: writes through the link, and then also takes `/etc/x` and `../x` from an archive.
+- *`tar --keep-directory-symlink`*: made no difference.
+- *`tarfile.extractall`*: its safe filter refuses such links as well, and older Pythons have none.
+- The archive's own links are made last, so nothing is written through one of them. Names and
+  links that lead out of the folder are refused, and the rest is unpacked.
+
+**In the tests only:** the stand-in `nvidia-smi` did not name a program, which Linux asks for;
+git before 2.38 has no `safe.bareRepository` and gives another reason for the same refusal.
+
+**Not tried:** the corrected wrapper on a disk that is really full (the mistake was seen on
+one; the tests show that the room is taken beforehand), jobs with real Docker, an NFS
+volume, the boot script and the firewall on this machine, and a real GPU.
