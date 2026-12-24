@@ -41,10 +41,11 @@ import os
 import uuid
 import re
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Collection
 
 import httpx
 
@@ -57,10 +58,12 @@ from .cloud_init import (BOOT_TIMES_PROBE, DEFAULT_LOGIN_USER, build_user_data,
                          describe_boot)
 from .config import CLUSTER_MESH_MODES, Settings
 from .data_safety import (
+    FRESH_SECONDS,
     GIB,
     HOME_FILES_NAMED,
     backup_destination,
     describe_home,
+    in_scope,
     local_path,
     look_for_files_command,
     look_in_home_command,
@@ -68,8 +71,10 @@ from .data_safety import (
     plan_local_transfer,
     read_copies_size,
     remote_path,
+    rsync_exclude,
     split_declared_cache,
     summarize,
+    version,
     what_was_found,
 )
 from .connections import (
@@ -187,6 +192,11 @@ DOCKER_ACCESS_PROBE = (
 
 # For the walk over an instance's disk that answers "what would be lost".
 LOOK_FOR_FILES_SECONDS = 120.0
+
+# How often a rescue saves what was made while it saved the rest, and how long
+# its last round may take when something is new even then.
+RESCUE_ROUNDS = 4
+SHORT_ROUND_SECONDS = 30.0
 
 # rsync ends with this when files were gone by the time it came to them: a job
 # that still runs deletes its temporary files. Everything else was copied.
@@ -4417,7 +4427,6 @@ class Orchestrator:
                                 lambda: self._rescue(instance_id))
 
     async def _rescue(self, instance_id: str) -> dict:
-        prefs = self._data_safety()
         report: dict = {
             "instance_id": instance_id, "attempted": False,
             # None: nobody could look, and check_error says why.
@@ -4432,12 +4441,14 @@ class Orchestrator:
             "downloaded": [], "downloaded_bytes": 0, "skipped": [],
             "unsaved": [], "local_dir": None,
             # Flagged files left on the box on purpose: they sit in a cache
-            # their template declared re-downloadable (see below).
+            # their template declared re-downloadable (see _look_into).
             "cache_not_saved": [],
+            # Made or changed while the last of it was saved, by something
+            # that still runs. The copy has an older version, or none.
+            "too_late": [],
         }
 
-        files, report["other_files"], report["check_error"] = (
-            await self._look_for_files(instance_id))
+        files = await self._look_into(instance_id, report)
         if files is None:
             logger.warning("could not look for unsaved files on %s: %s",
                            instance_id, report["check_error"])
@@ -4447,94 +4458,24 @@ class Orchestrator:
             report["unsaved"] = list(self._not_saved.get(instance_id, ()))
             return report
         self._not_saved.pop(instance_id, None)
-        report["files_found"] = len(files)
-        # A model cache that a serve template put on scratch (the box has
-        # no filesystem) is the one flagged thing that is NOT at risk: it
-        # is re-downloaded by starting the server again. Treating it as
-        # unsaveable data made every scratch serving box unreapable - there
-        # is no filesystem to sync to, so the idle sweep and the ceiling
-        # were refused forever and the GPU kept billing. Those files are
-        # set aside here, named in the report, and neither downloaded nor
-        # counted as unsaved. Everything else is rescued exactly as before:
-        # the split only recognizes directories a template declared a
-        # cache (data_safety.split_declared_cache).
-        files, cache_files = split_declared_cache(
-            files, self._declared_cache_dirs(instance_id))
-        report["cache_not_saved"] = cache_files
         others = bool(report["other_files"] and report["other_files"]["count"])
         if not files and not others:
-            if cache_files:
+            if report["cache_not_saved"]:
                 self.db.note("backend", "data_rescue",
                              f"{instance_id}: {summarize(report)}")
             return report
         report["attempted"] = True
 
-        # 1. The persistent volume. An rsync inside the datacenter is fast and
-        #    free, and it copies the WHOLE scratch dir - not just the files on
-        #    the list - so a success makes everything safe at once. For logs and
-        #    scripts alone the installed packages and caches stay behind: they
-        #    can take minutes, and the GPU bills meanwhile.
-        if prefs.to_filesystem:
-            try:
-                synced = await self.sync_ephemeral(instance_id, everything=bool(files))
-                report["synced_to"] = synced["synced_to"]
-                report["saved_copies"] = await self._measure_copies(instance_id)
-            except LaunchRejected as exc:
-                # No filesystem attached, no connection, or rsync failed. Not
-                # fatal: the local download below may still save the data.
-                report["sync_error"] = exc.detail
-                logger.warning("rescue: sync failed for %s: %s",
-                               instance_id, exc.detail)
-
-        # 2. This machine. Costs real transfer time over the SSH connection
-        #    while the GPU bills, so it is budgeted and reported honestly.
-        if prefs.to_local and files:
-            # min() before int(): a limit such as 1e300 GiB is float
-            # infinity in bytes, and int() of that raised in the middle
-            # of a rescue, so the instance could not be terminated. The
-            # plan only compares totals with this number, and no total
-            # reaches 2**63 bytes. NaN (only a `.nan` in config.yaml can
-            # give it) fails the `>= 0` test and counts as no budget: the
-            # files are then reported as not saved, the cautious answer.
-            budget_bytes = prefs.max_local_gib * GIB
-            plan = plan_local_transfer(
-                files, scope=prefs.scope,
-                max_bytes=(int(min(budget_bytes, 2.0 ** 63))
-                           if budget_bytes >= 0 else 0))
-            report["local_dir"] = str(
-                Path(prefs.local_dir).expanduser() / instance_id)
-            full = ""
-            for f in plan.download:
-                if full:            # and this one is no smaller
-                    plan.skipped.append({**f, "reason": full})
-                    continue
-                try:
-                    written = await self._download_to_local(
-                        instance_id, f["path"], prefs.local_dir)
-                except Exception as exc:   # noqa: BLE001 - report, never raise
-                    logger.warning("rescue: could not download %s from %s: %s",
-                                   f["path"], instance_id, exc)
-                    reason = f"download failed: {exc}"
-                    if disk_is_full(exc):
-                        reason = full = f"no room for it: {exc.strerror}"
-                    plan.skipped.append({**f, "reason": reason})
-                    continue
-                report["downloaded"].append({**f, "bytes_written": written})
-                report["downloaded_bytes"] += written
-            report["skipped"] = plan.skipped
-
-        # 3. What is STILL at risk? A successful filesystem sync copied
-        #    everything, so nothing is. Otherwise it is whatever did not make
-        #    it down to this machine.
-        if report["synced_to"]:
-            report["unsaved"] = []
-            if files:       # the rsync took the whole scratch dir, caches included
-                report["cache_not_saved"] = []
-        else:
-            saved = {d["path"] for d in report["downloaded"]}
-            report["unsaved"] = [f for f in files if f["path"] not in saved]
+        safe: dict[str, tuple] = {}         # path -> the version that is saved
+        files, report["too_late"] = await self._save_until_nothing_is_new(
+            instance_id, files, report, safe)
+        late = {f["path"] for f in report["too_late"]}
+        report["unsaved"] = [f for f in files if f["path"] not in late
+                             and safe.get(f["path"]) != version(f)]
         if report["unsaved"]:
             self._not_saved[instance_id] = report["unsaved"]
+        if report["synced_to"] and files:
+            report["cache_not_saved"] = []      # rsync took them along
 
         detail = summarize(report)
         self.db.note("backend", "data_rescue", f"{instance_id}: {detail}")
@@ -4547,6 +4488,144 @@ class Orchestrator:
                 ref=instance_id,
             )
         return report
+
+    async def _look_into(self, instance_id: str, report: dict) -> list[dict] | None:
+        """The files on the scratch disk that have to be saved. None when
+        nobody could look; `check_error` in the report says why.
+
+        A model cache that a serve template put on scratch (the box has
+        no filesystem) is the one flagged thing that is NOT at risk: it
+        is re-downloaded by starting the server again. Treating it as
+        unsaveable data made every scratch serving box unreapable - there
+        is no filesystem to sync to, so the idle sweep and the ceiling
+        were refused forever and the GPU kept billing. Those files are
+        set aside here, named in the report, and neither downloaded nor
+        counted as unsaved. Everything else is rescued exactly as before:
+        the split only recognizes directories a template declared a
+        cache (data_safety.split_declared_cache).
+        """
+        found, others, report["check_error"] = await self._look_for_files(instance_id)
+        if found is None:
+            return None
+        report["files_found"], report["other_files"] = len(found), others
+        files, report["cache_not_saved"] = split_declared_cache(
+            found, self._declared_cache_dirs(instance_id))
+        return files
+
+    async def _save_until_nothing_is_new(self, instance_id: str, files: list[dict],
+                                         report: dict, safe: dict[str, tuple]
+                                         ) -> tuple[list[dict], list[dict]]:
+        """Save `files`, then look again: a job that still runs finished its
+        next checkpoint while the last one was copied, and the machine was
+        ended with it (Phase 169). What is new is saved as well, and that takes
+        less time than the round before. Returns the files as they are at the
+        end, and those of them that came too late.
+
+        A file that is being written is waited for once, and not for long: a
+        log that grows all the time must not keep a GPU billing. The copy that
+        there is of it is not replaced by half of a new one.
+        """
+        written_now: set[str] = set()       # and there is a copy of it
+        for rounds_left in reversed(range(RESCUE_ROUNDS)):
+            began = time.monotonic()
+            await self._save(instance_id, files, report, safe, leave=written_now)
+            took = time.monotonic() - began
+            tried = {f["path"]: version(f) for f in files if f["path"] not in written_now}
+            for wait in (FRESH_SECONDS + 0.5, None):
+                now = await self._look_into(instance_id, report)
+                if now is None:         # the link went down; this is what is known
+                    return files, [f for f in files if f["path"] in written_now]
+                new = [f for f in now if tried.get(f["path"]) != version(f)]
+                complete = [f for f in new if not f.get("fresh")]
+                if complete or not new or wait is None:
+                    break
+                await asyncio.sleep(wait)
+            files = now
+            if not complete or not rounds_left:
+                break
+            written_now = {f["path"] for f in new if f.get("fresh")} & safe.keys()
+
+        # What a short last round missed is as if the machine had been ended
+        # those seconds earlier. When even the last round took long, files are
+        # made faster than they can be saved, and those are not saved. Nor is
+        # anything that a machine has where saving does not work or that the
+        # policy does not save: "too late" is no way around a refusal.
+        synced = report["synced_to"] and not report["sync_error"]
+        works = (synced or tried) and all(
+            safe.get(f["path"]) == version(f) for f in files if f not in new)
+        scope = self._data_safety().scope
+        return files, [f for f in new if works
+                       and (f.get("fresh") or took < SHORT_ROUND_SECONDS)
+                       and (synced or in_scope(f, scope))]
+
+    async def _save(self, instance_id: str, files: list[dict], report: dict,
+                    safe: dict[str, tuple], *, leave: set[str]) -> None:
+        """One round of a rescue: copy what the policy says, write into `safe`
+        which version of a file is somewhere else now. `leave` names files that
+        have a copy which stays as it is."""
+        prefs = self._data_safety()
+        files = [f for f in files if f["path"] not in leave]
+        # 1. The persistent volume. An rsync inside the datacenter is fast and
+        #    free, and it copies the WHOLE scratch dir - not just the files on
+        #    the list - so a success makes everything safe at once. For logs and
+        #    scripts alone the installed packages and caches stay behind: they
+        #    can take minutes, and the GPU bills meanwhile.
+        if prefs.to_filesystem:
+            try:
+                synced = await self.sync_ephemeral(
+                    instance_id, everything=bool(files or leave), leave=leave)
+                report["synced_to"], report["sync_error"] = synced["synced_to"], ""
+                report["saved_copies"] = await self._measure_copies(instance_id)
+                safe.update({f["path"]: version(f) for f in files})
+            except LaunchRejected as exc:
+                # No filesystem attached, no connection, or rsync failed. Not
+                # fatal: the local download below may still save the data.
+                report["sync_error"] = exc.detail
+                logger.warning("rescue: sync failed for %s: %s",
+                               instance_id, exc.detail)
+
+        # 2. This machine. Costs real transfer time over the SSH connection
+        #    while the GPU bills, so it is budgeted and reported honestly.
+        if not (prefs.to_local and files):
+            return
+        # min() before int(): a limit such as 1e300 GiB is float
+        # infinity in bytes, and int() of that raised in the middle
+        # of a rescue, so the instance could not be terminated. The
+        # plan only compares totals with this number, and no total
+        # reaches 2**63 bytes. NaN (only a `.nan` in config.yaml can
+        # give it) fails the `>= 0` test and counts as no budget: the
+        # files are then reported as not saved, the cautious answer.
+        budget_bytes = prefs.max_local_gib * GIB
+        plan = plan_local_transfer(
+            files, scope=prefs.scope,
+            max_bytes=(int(min(budget_bytes, 2.0 ** 63))
+                       if budget_bytes >= 0 else 0))
+        report["local_dir"] = str(
+            Path(prefs.local_dir).expanduser() / instance_id)
+        here = {f["path"]: f for f in report["downloaded"]}
+        full = ""
+        for f in plan.download:
+            if f["path"] in here and version(here[f["path"]]) == version(f):
+                continue            # from an earlier round
+            if full:                # and this one is no smaller
+                plan.skipped.append({**f, "reason": full})
+                continue
+            try:
+                written = await self._download_to_local(
+                    instance_id, f["path"], prefs.local_dir)
+            except Exception as exc:   # noqa: BLE001 - report, never raise
+                logger.warning("rescue: could not download %s from %s: %s",
+                               f["path"], instance_id, exc)
+                reason = f"download failed: {exc}"
+                if disk_is_full(exc):
+                    reason = full = f"no room for it: {exc.strerror}"
+                plan.skipped.append({**f, "reason": reason})
+                continue
+            here[f["path"]] = {**f, "bytes_written": written}
+            safe[f["path"]] = version(f)
+        report["downloaded"] = list(here.values())
+        report["downloaded_bytes"] = sum(f["bytes_written"] for f in here.values())
+        report["skipped"] = plan.skipped
 
     async def _measure_copies(self, instance_id: str) -> dict | None:
         """How much storage the copies of all ended machines take, asked of a
@@ -4642,11 +4721,12 @@ class Orchestrator:
         for left in folder.rglob("*" + ARRIVING):
             left.unlink()
 
-    async def sync_ephemeral(self, instance_id: str, *, everything: bool = True) -> dict:
+    async def sync_ephemeral(self, instance_id: str, *, everything: bool = True,
+                             leave: Collection[str] = ()) -> dict:
         """rsync ephemeral scratch to the persistent filesystem, over the
         managed connection, into a folder that is this machine's alone (see
         backup_destination). everything=False leaves out installed packages
-        and the cache folder.
+        and the cache folder. `leave` names files whose copy stays as it is.
 
         THE MOUNT ASSERTION IS LOAD-BEARING, and it is why this function can
         be trusted at all. `rescue` sets unsaved=[] the moment synced_to is
@@ -4687,6 +4767,7 @@ class Orchestrator:
         # generously (10 min) rather than at the default command timeout.
         leave_out = "" if everything else ("--exclude=node_modules "
                                            "--exclude=site-packages --exclude=/cache ")
+        leave_out += "".join(rsync_exclude(path) + " " for path in leave)
         try:
             exit_status, stdout, stderr = await conn.run(
                 f"{vol.mount_guard(filesystem)} && mkdir -p {dest} && "

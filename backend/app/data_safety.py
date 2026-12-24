@@ -59,12 +59,14 @@ HOME_FILES_NAMED = 20
 # - In the home folder hidden names, links and mounted disks (a persistent
 #   filesystem, say) are not either.
 # - `others` leaves out hidden names and the scratch disk's cache folder.
+# - A file that changed in the last seconds is `fresh`: somebody may be writing it.
 # A name that is not UTF-8 is reported with a replacement character: it cannot
 # be downloaded under that name, so it counts as not saved unless the volume
 # gets it.
 _LOOK = """
-import datetime, fnmatch, json, os, stat, sys
-place, named, patterns = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+import datetime, fnmatch, json, os, stat, sys, time
+place, named, patterns = sys.argv[1], int(sys.argv[2]), sys.argv[4:]
+fresh_since = time.time() - float(sys.argv[3])
 home, root = place == "~", os.path.expanduser(place)
 files, others, unread = [], [0, 0], []
 walk = os.walk(root, onerror=lambda e: unread.append(1)) if os.path.isdir(root) else ()
@@ -95,7 +97,8 @@ for folder, inner, names in walk:
                 "path": "~/" * home + os.fsencode(inside).decode("utf-8", "replace"),
                 "size_bytes": info.st_size,
                 "modified": datetime.datetime.fromtimestamp(
-                    info.st_mtime, tz=datetime.timezone.utc).isoformat(timespec="seconds")})
+                    info.st_mtime, tz=datetime.timezone.utc).isoformat(timespec="milliseconds"),
+                **({"fresh": True} if info.st_mtime > fresh_since else {})})
         else:
             others[0] += 1
             others[1] += info.st_size
@@ -106,14 +109,32 @@ print(json.dumps({"count": len(files), "size_bytes": sum(f["size_bytes"] for f i
 """
 
 
+# A file that did not change for this long is taken for complete.
+FRESH_SECONDS = 5.0
+
+
 def look_for_files_command(root: str = EPHEMERAL_ROOT) -> str:
     """What is on the scratch disk, as one SSH command."""
-    return shlex.join(["python3", "-c", _LOOK, root, "0", *VALUABLE_PATTERNS])
+    return shlex.join(["python3", "-c", _LOOK, root, "0", str(FRESH_SECONDS),
+                       *VALUABLE_PATTERNS])
 
 
 def look_in_home_command() -> str:
     """What a person would miss from the login user's home folder."""
-    return shlex.join(["python3", "-c", _LOOK, "~", str(HOME_FILES_NAMED), *HOME_PATTERNS])
+    return shlex.join(["python3", "-c", _LOOK, "~", str(HOME_FILES_NAMED),
+                       str(FRESH_SECONDS), *HOME_PATTERNS])
+
+
+def version(file: dict) -> tuple:
+    """Two looks that say the same here saw the same content."""
+    return file.get("size_bytes"), file.get("modified")
+
+
+def rsync_exclude(rel_path: str) -> str:
+    """The option that makes rsync pass over this one file of the scratch disk."""
+    if any(c in rel_path for c in "*?["):       # a pattern then, for rsync
+        rel_path = re.sub(r"([\\*?\[])", r"\\\1", rel_path)
+    return shlex.quote(f"--exclude=/{rel_path}")
 
 
 def what_was_found(said: str) -> tuple[dict, int]:
@@ -370,6 +391,12 @@ def summarize(report: dict) -> str:
         parts.append(f"downloaded {saved} file(s), {got / GIB:.2f} GiB")
     if left:
         parts.append(f"{left} file(s) could NOT be saved")
+    late = report.get("too_late", [])
+    if late:
+        parts.append(f"{len(late)} file(s) that were made or changed in the last "
+                     f"seconds are not in the copy as they were at the end: "
+                     + ", ".join(f["path"] for f in late[:5])
+                     + (f" and {len(late) - 5} more" if len(late) > 5 else ""))
     others = report.get("other_files")
     if others and others["count"] and not synced:
         parts.append(f"{others['count']} other file(s) (logs, scripts and the "

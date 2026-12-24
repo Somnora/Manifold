@@ -68,7 +68,7 @@ def test_a_disk_mounted_below_it_is_not_the_home_folder(tmp_path):
     put(tmp_path / "home" / "lost.pt")
     script = data_safety._LOOK.replace(
         "home, root =", "os.path.ismount = lambda p: p.endswith('/manifold-data')\nhome, root =", 1)
-    done = subprocess.run(["python3", "-c", script, "~", "20", "*.pt"], capture_output=True,
+    done = subprocess.run(["python3", "-c", script, "~", "20", "5", "*.pt"], capture_output=True,
                           text=True, timeout=60, env={**os.environ, "HOME": str(tmp_path / "home")})
     assert [f["path"] for f in json.loads(done.stdout)["files"]] == ["~/lost.pt"]
 

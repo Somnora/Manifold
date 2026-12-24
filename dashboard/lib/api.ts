@@ -1082,6 +1082,8 @@ export type RescueReport = {
   downloaded_bytes: number;
   skipped: { path: string; size_bytes: number; reason: string }[];
   unsaved: UnpersistedFile[];
+  // Made or changed in the last seconds by something that still ran.
+  too_late: UnpersistedFile[];
   local_dir: string | null;
 };
 

@@ -7,6 +7,7 @@ folder. Only `mountpoint` is a stand-in, because nothing can be mounted here.
 """
 
 import asyncio
+import os
 import random
 import re
 import shutil
@@ -18,7 +19,7 @@ from app import orchestrator
 from app.lambda_api import MockLambdaClient
 from app.main import create_app
 from app.orchestrator import HomeFilesAtRisk, TerminationBlocked
-from app.sidecar_client import MockSidecarClient
+from app.sidecar_client import RealSidecarClient
 from app.storage import MockStorage
 from tests.conftest import make_settings
 from tests.ssh_box import HOME, SCRATCH, VOLUME, GpuBox
@@ -41,7 +42,11 @@ class RescueBox(GpuBox):
         """The machine's own rsync, with something before or after it. The one
         that comes with macOS does not know --info."""
         known = '"${@/#--info=*/--stats}"' if sys.platform == "darwin" else '"$@"'
-        self.tool("rsync", f"{first}\n{shutil.which('rsync')} {known} || exit\n{then}")
+        self.tool("rsync", f"""real={shutil.which('rsync')}
+[[ " $* " == *" --server "* ]] && exec $real "$@"     # started by itself
+{first}
+$real {known} || exit
+{then}""")
 
     def runs(self, command: str) -> bool:
         self.tool("mountpoint", f"exit {0 if self.mounted else 1}")
@@ -68,7 +73,7 @@ async def box(tmp_path):
             make_settings(tmp_path), lambda_client=box.clouds,
             connect_fn=lambda host: box.connect,
             storage_factory=lambda fs: MockStorage(),
-            sidecar_factory=lambda conn: MockSidecarClient())
+            sidecar_factory=RealSidecarClient)
         box.orch = app.state.orchestrator
         box.launch = lambda: _launch_connected_async(app, box.clouds)
         yield box
@@ -221,3 +226,152 @@ async def test_a_size_that_is_not_known_is_not_told_and_stops_nothing(box, du, m
     assert result["terminated"] and result["rescue"]["synced_to"]
     assert result["rescue"]["saved_copies"] is None
     assert box.orch.db.saved_copies() == {}
+
+
+# -- a job that still runs while its machine is ended (Phase 169) ----------------
+
+
+OUT = f"{SCRATCH}/outputs"
+
+
+def meanwhile(box, *commands: str, before: bool = False) -> None:
+    """The first copy runs the first of these commands, the second copy the
+    second. They run in outputs/, after it unless `before`."""
+    cases = "\n".join(f"{n}) {command};;" for n, command in enumerate(commands, 1))
+    step = (f'cd "{box.path(OUT)}"; n=$(($(cat "{box.root}/copies" 2>/dev/null) + 1)); '
+            f'echo $n > "{box.root}/copies"; case $n in\n{cases}\nesac; cd /')
+    box.rsync(**{"first" if before else "then": step})
+
+
+OLD = "touch -t 202601010000"       # so nobody has to wait for it to be complete
+
+
+async def test_what_a_job_finished_during_the_copy_is_saved_too(box):
+    """It was deleted with the machine, and nothing said so."""
+    iid = await box.launch()
+    box.put(f"{OUT}/step_1.pt")
+    meanwhile(box, f"echo two > step_2.pt; {OLD} step_2.pt",
+              f"echo three > step_3.pt; {OLD} step_3.pt")
+    rescue = (await box.orch.terminate(iid))["rescue"]
+    assert box.saved(rescue["synced_to"]) == {
+        "outputs/step_1.pt": b"12345", "outputs/step_2.pt": b"two\n",
+        "outputs/step_3.pt": b"three\n"}
+    assert (rescue["files_found"], rescue["unsaved"], rescue["too_late"]) == (3, [], [])
+    assert len(box.orch.db.list_notifications()) == 1
+
+
+async def test_a_checkpoint_that_was_copied_half_written_is_copied_again(box, monkeypatch):
+    monkeypatch.setattr(orchestrator, "FRESH_SECONDS", 5.0)
+    iid = await box.launch()
+    box.put(f"{OUT}/model.pt", b"ha")
+    meanwhile(box, "printf lf-and-half >> model.pt")
+    rescue = (await box.orch.terminate(iid))["rescue"]     # waits until it is complete
+    assert box.saved(rescue["synced_to"]) == {"outputs/model.pt": b"half-and-half"}
+    assert rescue["too_late"] == []
+
+
+async def test_a_good_copy_is_not_replaced_by_half_of_a_new_one(box, monkeypatch):
+    """last.pt is written over in place. The machine ends, and it stays told
+    that there was a newer one."""
+    monkeypatch.setattr(orchestrator, "FRESH_SECONDS", 0.0)
+    name = "la[s]t it's.pt"
+    iid = await box.launch()
+    box.put(f"{OUT}/{name}", b"complete")
+    keep_writing = f"echo half > \"{name}\"; touch -t 203001010000 \"{name}\""
+    meanwhile(box, f"echo two > step_2.pt; {OLD} step_2.pt; {keep_writing}", keep_writing)
+    rescue = (await box.orch.terminate(iid))["rescue"]
+    assert box.saved(rescue["synced_to"]) == {
+        f"outputs/{name}": b"complete", "outputs/step_2.pt": b"two\n"}
+    assert [f["path"] for f in rescue["too_late"]] == [f"outputs/{name}"]
+    [told] = box.orch.db.list_notifications()
+    assert "1 file(s) that were made or changed in the last seconds" in told["body"]
+    assert name in told["body"]
+
+
+async def test_a_log_that_grows_all_the_time_keeps_no_machine(box, monkeypatch):
+    monkeypatch.setattr(orchestrator, "FRESH_SECONDS", 0.0)
+    iid = await box.launch()
+    box.put(f"{OUT}/metrics.jsonl")
+    writing = asyncio.create_task(grow(box.path(f"{OUT}/metrics.jsonl")))
+    rescue = (await box.orch.terminate(iid))["rescue"]
+    writing.cancel()
+    assert box.saved(rescue["synced_to"])["outputs/metrics.jsonl"].startswith(b"12345")
+    assert [f["path"] for f in rescue["too_late"]] == ["outputs/metrics.jsonl"]
+
+
+async def grow(path) -> None:
+    while True:
+        with path.open("ab") as fh:
+            fh.write(b"{}\n")
+        await asyncio.sleep(0.01)
+
+
+async def test_files_that_are_made_faster_than_saved_are_not_saved(box, monkeypatch):
+    monkeypatch.setattr(orchestrator, "SHORT_ROUND_SECONDS", 0.0)
+    iid = await box.launch()
+    box.put(f"{OUT}/0.pt")
+    meanwhile(box, *(f"echo x > {n}.pt; {OLD} {n}.pt" for n in range(1, 9)))
+    with pytest.raises(TerminationBlocked) as refused:
+        await box.orch.terminate(iid)
+    assert [f["path"] for f in refused.value.files] == [f"outputs/{orchestrator.RESCUE_ROUNDS}.pt"]
+    # The next try saves that one, and a last short round is as good as none.
+    monkeypatch.setattr(orchestrator, "SHORT_ROUND_SECONDS", 30.0)
+    rescue = (await box.orch.terminate(iid))["rescue"]
+    assert f"outputs/{orchestrator.RESCUE_ROUNDS}.pt" in box.saved(rescue["synced_to"])
+
+
+async def test_where_nothing_can_be_saved_a_file_being_written_counts(box, monkeypatch):
+    monkeypatch.setattr(orchestrator, "FRESH_SECONDS", 0.0)
+    iid = await box.launch()
+    box.put(f"{SCRATCH}/run/train.log")
+    box.rsync(first=f'mkdir -p "{box.path(OUT)}"; echo x > "{box.path(OUT)}/new.pt"; '
+                    f'touch -t 203001010000 "{box.path(OUT)}/new.pt"; exit 1')
+    with pytest.raises(TerminationBlocked) as refused:
+        await box.orch.terminate(iid)
+    assert [f["path"] for f in refused.value.files] == ["outputs/new.pt"]
+
+
+@pytest.mark.parametrize("both", [False, True])
+async def test_it_is_the_same_for_copies_to_this_computer(box, tmp_path, monkeypatch, both):
+    box.orch.prefs.update({"data_safety": {
+        "to_filesystem": both, "to_local": True, "local_dir": str(tmp_path / "here")}})
+    iid = await box.launch()
+    box.put(f"{OUT}/a.pt")
+    box.put(f"{OUT}/old.pt", b"longer than the other")
+    real, copied = box.orch._download_to_local, []
+
+    async def download(instance_id, path, folder):
+        copied.append(path)
+        if len(copied) == 1:            # the job goes on, and tidies up
+            box.path(f"{OUT}/old.pt").unlink()
+            box.put(f"{OUT}/new.pt", b"new")
+            os.utime(box.path(f"{OUT}/new.pt"), (1, 1))
+        return await real(instance_id, path, folder)
+
+    monkeypatch.setattr(box.orch, "_download_to_local", download)
+    rescue = (await box.orch.terminate(iid))["rescue"]
+    here = tmp_path / "here" / iid / "outputs"
+    assert {p.name: p.read_bytes() for p in here.iterdir()} == {"a.pt": b"12345", "new.pt": b"new"}
+    assert copied == ["outputs/a.pt", "outputs/old.pt", "outputs/new.pt"]
+    assert rescue["unsaved"] == [] and rescue["downloaded_bytes"] == 8
+    if both:
+        assert box.saved(rescue["synced_to"])["outputs/new.pt"] == b"new"
+
+
+async def test_a_link_that_goes_down_before_the_second_look(box):
+    """What was known to be there is saved. That is said, and is no reason to
+    keep the machine."""
+    iid = await box.launch()
+    box.put(f"{OUT}/model.pt")
+    real = box.orch._look_for_files
+    answers = [real, lambda _iid: _nobody_answers()]
+    box.orch._look_for_files = lambda iid: answers.pop(0)(iid)
+    result = await box.orch.terminate(iid)
+    assert result["terminated"] and result["rescue"]["unsaved"] == []
+    assert box.saved(result["rescue"]["synced_to"]) == {"outputs/model.pt": b"12345"}
+    [told] = box.orch.db.list_notifications()
+    assert "could not look everywhere: gone" in told["body"]
+
+
+async def _nobody_answers():
+    return None, None, "gone"

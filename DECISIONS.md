@@ -18635,3 +18635,44 @@ script told that it is on an Intel one and may not take the published
 `cryptography`. The packed backend started, answered its tools and named no
 OpenSSL outside itself. OpenSSL was also compiled for Intel, but not run. Only
 GitHub can make the real app.
+
+## 2026-12-24 - Phase 169: a rescue looks again at the end
+
+**Found.** A termination looked once what is on the scratch disk, saved that,
+and ended the machine. Saving takes time: 5 GB to this computer about nine
+minutes. A job that still ran (a machine at its time limit, or one that is ended
+by hand) finished its next checkpoint meanwhile, and that was deleted with the
+machine. Nothing said so. A checkpoint that was half written when it was copied
+stayed half in the copy, and the copy was called saved.
+
+**What.** After it has saved, a rescue looks again, and saves what is new or has
+changed. That takes less time than the round before, so little can be made while
+it runs. It ends when nothing is new, or after four rounds.
+
+- *A file that is being written* (it changed in the last five seconds) is waited
+  for once, for five seconds. A log that grows all the time must not keep a GPU
+  billing.
+- *The copy of a file that is being written over stays as it is.* Half of a new
+  `last.pt` in the place of a complete older one would be worse than no second
+  look.
+- *What the last round missed* is named in the report (`too_late`), the bell and
+  the audit log, and does not stop the termination: it is as if the machine had
+  been ended some seconds earlier. When even the fourth round took longer than
+  30 seconds, files are made faster than they can be saved. Those count as not
+  saved, and the policy decides, as for any other file.
+- Where saving does not work at all, nothing is "too late": the termination is
+  refused, as before.
+
+A file that the job deleted before its turn came (old checkpoints are) is not
+missed any more. It used to stop the termination.
+
+**Alternatives.** Stopping the containers first: when the termination is refused
+afterwards, somebody's training was stopped for nothing, and what runs outside
+Docker would go on anyway. Pausing them: the same gap for everything outside
+Docker, and a file stays half written.
+
+**Costs.** One more look at the disk for each termination that saved something,
+and five seconds more when a file is being written.
+
+**Not done.** The home folder is looked at once, before the rescue. Nothing in
+it is saved, so there is only a question to ask, and that was answered.
