@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api, ApiError, type Region, type Volume } from "@/lib/api";
+import { api, ApiError, type Volume } from "@/lib/api";
+import { ONCE, usePolling } from "@/lib/usePolling";
 
 // GCP data volumes: create, see, delete. Deliberately NOT a browser.
 //
@@ -37,9 +38,15 @@ export function VolumesPanel() {
   // "you have none".
   const [loadError, setLoadError] = useState("");
   const [loaded, setLoaded] = useState(false);
-  const [zones, setZones] = useState<Region[]>([]);
   const [newName, setNewName] = useState("");
-  const [newZone, setNewZone] = useState("");
+  const [pickedZone, setPickedZone] = useState("");
+  // The zone list is the GCP catalog's own: a volume in a zone with no GPUs on
+  // the shelf is data you cannot reach from a GPU.
+  const { data: zones, error: zonesError } = usePolling(
+    () => api.regions("gcp"),
+    ONCE,
+  );
+  const newZone = pickedZone || (zones?.[0]?.code ?? "");
   const [newSize, setNewSize] = useState(String(DEFAULT_SIZE_GB));
   const [creating, setCreating] = useState(false);
   const [note, setNote] = useState("");
@@ -61,15 +68,6 @@ export function VolumesPanel() {
 
   useEffect(() => {
     reload();
-    // The zone list is the GCP catalog's own: a volume in a zone with no
-    // GPUs on the shelf is data you cannot reach from a GPU.
-    api
-      .regions("gcp")
-      .then((rs) => {
-        setZones(rs);
-        setNewZone((v) => v || (rs[0]?.code ?? ""));
-      })
-      .catch(() => {});
   }, []);
 
   async function create(e: React.FormEvent) {
@@ -244,10 +242,15 @@ export function VolumesPanel() {
           <select
             className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
             value={newZone}
-            onChange={(e) => setNewZone(e.target.value)}
+            onChange={(e) => setPickedZone(e.target.value)}
           >
-            {zones.length === 0 && <option value="">No zones available</option>}
-            {zones.map((z) => (
+            {!zones && (
+              <option value="">
+                {zonesError ? "Zones not loaded" : "Loading zones..."}
+              </option>
+            )}
+            {zones?.length === 0 && <option value="">No zones available</option>}
+            {zones?.map((z) => (
               <option key={z.code} value={z.code}>
                 {z.code}
               </option>

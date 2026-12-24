@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   api,
   launchRegions,
@@ -8,6 +8,9 @@ import {
   type InstanceTypeInfo,
 } from "@/lib/api";
 import { formatMoney } from "@/lib/format";
+import { ONCE, usePolling } from "@/lib/usePolling";
+
+const NO_TYPES: Record<string, InstanceTypeInfo> = {};
 
 // Pre-launch cost/runtime estimate for a template on a chosen GPU. Advisory:
 // it never changes anything, it just tells you what a run is likely to cost.
@@ -30,42 +33,14 @@ export function EstimateWidget({
   instanceType?: string;
   provider: string;
 }) {
-  const [types, setTypes] = useState<Record<string, InstanceTypeInfo>>({});
   const [pickedGpu, setPickedGpu] = useState("");
-  const [est, setEst] = useState<Estimate | null>(null);
-  const [loading, setLoading] = useState(false);
-  const gpu = instanceType || pickedGpu;
   const controlled = !!instanceType;
-
-  useEffect(() => {
-    api
-      .instanceTypes(provider)
-      .then((t) => {
-        setTypes(t);
-        const withCap = Object.entries(t)
-          .filter(([, i]) => launchRegions(i).length > 0)
-          .sort((a, b) => a[1].price_usd_per_hour - b[1].price_usd_per_hour);
-        setPickedGpu(
-          (v) => v || withCap[0]?.[0] || Object.keys(t)[0] || "gpu_1x_a10",
-        );
-      })
-      .catch(() => {});
-  }, [provider]);
-
-  useEffect(() => {
-    if (!template || !gpu) return;
-    let cancelled = false;
-    setLoading(true);
-    api
-      .estimate(template, gpu, provider)
-      .then((e) => !cancelled && setEst(e))
-      .catch(() => !cancelled && setEst(null))
-      .finally(() => !cancelled && setLoading(false));
-    return () => {
-      cancelled = true;
-    };
-  }, [template, gpu, provider]);
-
+  const { data: offered, error: typesError } = usePolling(
+    () => api.instanceTypes(provider),
+    ONCE,
+    provider,
+  );
+  const types = offered ?? NO_TYPES;
   const options = useMemo(
     () =>
       Object.entries(types).sort(
@@ -73,6 +48,18 @@ export function EstimateWidget({
       ),
     [types],
   );
+  // The cheapest that can be launched, until another is chosen.
+  const gpu =
+    instanceType ||
+    (types[pickedGpu] ? pickedGpu : "") ||
+    (options.find(([, t]) => launchRegions(t).length > 0) ?? options[0])?.[0] ||
+    "";
+  const { data: est, error: estError } = usePolling(
+    async () => (template && gpu ? api.estimate(template, gpu, provider) : null),
+    ONCE,
+    `${provider} ${gpu} ${template}`,
+  );
+  const failure = est ? "" : estError || (gpu ? "" : typesError);
   const rate = types[gpu]?.price_usd_per_hour;
 
   return (
@@ -106,7 +93,9 @@ export function EstimateWidget({
       )}
 
       <div className="mt-1.5 text-indigo-900" title={est?.basis}>
-        {loading || !est ? (
+        {failure ? (
+          <span className="text-red-700">No estimate: {failure}</span>
+        ) : !est ? (
           <span className="text-indigo-400">estimating…</span>
         ) : est.confidence === "none" ? (
           <span>

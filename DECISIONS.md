@@ -18960,3 +18960,36 @@ the look 2.4 seconds here.
 link leads into the home folder, the question about the home folder still names the
 file, although it is saved. A network disk of a kind that is not on the list is
 copied, which costs time and storage and loses nothing.
+
+## 2026-12-24 - Phase 180: a page shows and sends only what the backend said
+
+**Found** while going through the dashboard's lint findings. Several things were asked
+for once, when a page opened. While the answer was missing, or for good when the
+request failed, the page went on with a guess:
+- **Autopilot, approvals.** The list of gates came from Settings. Until it was there a
+  run was started with an empty list, which means "ask me nothing", and after a failed
+  request with "ask before a launch" only, whatever Settings said.
+- **Autopilot, project brief.** The field was empty until the saved brief came, and
+  leaving the field saved it. Whoever clicked through it too early deleted the brief.
+- **GPU Workspace form.** Three machines, the region "US East 1" and a filesystem called
+  "manifold-data" stood in for the answer and could be launched. The proposed
+  filesystem could also be in another region than the proposed region.
+- **Deploy Any Model.** Without the list of filesystems a model went to the scratch disk
+  without a word.
+- **Spend history.** One failed request took away the buttons too, until a reload.
+- **Estimated cost.** A failed estimate said "estimating..." for ever.
+
+**Decided.**
+- `usePolling(load, ONCE)` is for what hardly changes: it asks every ten seconds until
+  there is an answer, and then only through `refresh()`. A page needs no reload after
+  the backend was restarted.
+- Choices are derived while rendering: what was picked, as long as it is offered, and
+  otherwise the first that is. No effect corrects them afterwards, so what a form
+  shows is what it sends.
+- A run without known gates sends no list. The backend then goes by Settings, which it
+  has always done for callers that name none.
+- `e2e/not-loaded.mjs` refuses these requests in a browser. With the pages before this
+  phase 16 of its checks fail.
+
+**Alternative.** Blocking "Start run" until Settings are there: safe too, but the
+backend knows Settings better than the page does.

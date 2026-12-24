@@ -1,0 +1,233 @@
+// What does a page do with what it could not load?
+//
+// Same setup as harness-workbench.mjs (a mock backend that serves the static
+// export, zero spend):
+//   BASE=http://127.0.0.1:8123 node e2e/not-loaded.mjs
+// PW_CHANNEL=chrome uses the installed Chrome instead of Playwright's own.
+//
+// A request that was made once and failed, or was still on its way, left a
+// guess on the page: an Autopilot run that asks nobody, an empty project brief
+// that was saved over the real one, a filesystem that does not exist. The page
+// has to say that it does not know, ask again, and send no guess.
+import { chromium } from "playwright";
+
+const BASE = (process.env.BASE || "http://127.0.0.1:8123").replace(/\/+$/, "");
+const fail = [];
+const ok = (cond, msg) => {
+  console.log(`${cond ? "PASS" : "FAIL"}  ${msg}`);
+  if (!cond) fail.push(msg);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (test, ms = 5000) => {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(50))
+    if (await test()) return true;
+  return false;
+};
+
+const browser = await chromium.launch({ channel: process.env.PW_CHANNEL });
+const newPage = async () => {
+  const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+  page.setDefaultTimeout(10000);
+  page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
+  await page.clock.install();         // so that ten seconds need not be waited for
+  return page;
+};
+// Refuses requests of one method to `path` until open() is called.
+const refuse = async (page, path, { method = "GET", detail = "The cloud did not answer." } = {}) => {
+  let open = false;
+  let asked = 0;
+  await page.route((url) => url.pathname === path, (route) => {
+    if (route.request().method() !== method || route.request().resourceType() === "document")
+      return route.fallback();
+    asked += 1;
+    return open
+      ? route.fallback()
+      : route.fulfill({ status: 503, json: { detail } });
+  });
+  return { open: () => (open = true), asked: () => asked };
+};
+// Answers `path` itself and keeps what was sent there.
+const record = async (page, path, method, json) => {
+  const sent = [];
+  await page.route((url) => url.pathname === path, (route) => {
+    if (route.request().method() !== method) return route.fallback();
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ json });
+  });
+  return sent;
+};
+const says = (page, text) => page.getByText(text).first().waitFor().then(() => true, () => false);
+
+const autopilot = async (page) => {
+  await page.route(`${BASE}/brains`, (route) => route.fulfill({ json: { brains: [
+    { ref: "api:test", kind: "api", label: "Test brain", model: "test", ready: true },
+  ] } }));
+  const runs = await record(page, "/autopilot/runs", "POST", { run: { id: "r1" } });
+  return { runs, start: async () => {
+    const before = runs.length;
+    await page.locator("form textarea").first().fill("Do something");
+    await page.getByRole("button", { name: "Start run" }).click();
+    await until(() => runs.length > before);
+    return runs.at(-1);
+  } };
+};
+
+async function approvals() {
+  const page = await newPage();
+  const { start } = await autopilot(page);
+  const settings = await refuse(page, "/preferences");
+  await page.goto(`${BASE}/autopilot`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Start run" }).waitFor();
+  await until(() => settings.asked() > 0);
+  const boxes = page.getByText("Ask me before the agent").locator("..").getByRole("checkbox");
+  await sleep(300);
+  const unknown = await start();
+  ok(unknown && !("approve_actions" in unknown),
+     `without Settings a run names no gates, so that Settings decide (${JSON.stringify(unknown?.approve_actions)})`);
+  ok(await boxes.first().isDisabled(), "and the page does not show gates that it does not know");
+
+  settings.open();
+  await page.clock.fastForward(11000);
+  ok(await until(() => boxes.first().isEnabled(), 3000), "Settings are asked for again without a reload");
+  const saved = await page.evaluate(() => fetch("/preferences").then((r) => r.json()));
+  const gated = saved.gateable_actions.filter((a) => saved.preferences.approvals[a]);
+  const known = await start();
+  ok(gated.length > 0 && JSON.stringify(known?.approve_actions) === JSON.stringify(gated),
+     `then a run asks as they say (${JSON.stringify(known?.approve_actions)})`);
+  await boxes.last().click();
+  ok((await start()).approve_actions.length !== gated.length, "and a choice for this run counts");
+  await page.close();
+}
+
+async function brief() {
+  const page = await newPage();
+  await autopilot(page);
+  let content = "Written last week.";
+  let answers = false;
+  const saves = [];
+  await page.route(`${BASE}/project-brief`, (route) => {
+    if (route.request().method() === "PUT") {
+      saves.push(route.request().postDataJSON().content);
+      if (saves.at(-1).includes("too much"))
+        return route.fulfill({ status: 503, json: { detail: "The disk is full." } });
+      content = saves.at(-1);
+    } else if (!answers) {
+      return route.fulfill({ status: 503, json: { detail: "Not now." } });
+    }
+    return route.fulfill({ json: { content, updated_at: null } });
+  });
+  await page.goto(`${BASE}/autopilot`, { waitUntil: "domcontentloaded" });
+  const field = page.locator("form textarea").nth(1);
+  await field.waitFor();
+  await sleep(300);
+  for (const at of [0, 1, 0]) await page.locator("form textarea").nth(at).focus({ timeout: 500 }).catch(() => {});
+  await sleep(300);
+  ok(saves.length === 0, `a brief that is not loaded is not saved over (${JSON.stringify(saves)})`);
+  answers = true;
+  await page.clock.fastForward(11000);
+  ok(await until(async () => (await field.inputValue()) === "Written last week.", 3000),
+     "it is asked for again");
+  await field.focus();
+  await page.locator("form textarea").first().focus();
+  await sleep(300);
+  ok(saves.length === 0, "leaving it unchanged saves nothing");
+  await field.fill("New words.");
+  await page.locator("form textarea").first().focus();
+  ok(await until(() => saves.at(-1) === "New words."), "a change is saved");
+  await field.fill("too much");
+  await page.locator("form textarea").first().focus();
+  ok(await says(page, "not saved: The disk is full."), "and the page says when it was not");
+  await page.close();
+}
+
+async function cluster() {
+  const page = await newPage();
+  const sent = await record(page, "/clusters/launch", "POST", {});
+  const storage = await refuse(page, "/filesystems");
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "+ Launch Workspace" }).click();
+  const form = page.locator("form", { has: page.getByPlaceholder("e.g. inference-workspace-01") });
+  const launch = form.getByRole("button", { name: "Launch Workspace" });
+  await until(() => storage.asked() > 0);
+  await sleep(300);
+  const values = await form.locator("option").evaluateAll((all) => all.map((o) => o.value));
+  ok(!values.some((v) => /manifold-data|gpu_|us-/.test(v)),
+     `nothing is offered that nobody said (${values.filter(Boolean).join(", ")})`);
+  ok(await launch.isDisabled(), "and nothing can be launched");
+  ok(await says(page, /could not be loaded: The cloud did not answer/), "the reason is there");
+
+  storage.open();
+  await page.clock.fastForward(11000);
+  ok(await until(() => launch.isEnabled(), 3000), "Lambda is asked again without a reload");
+  const [region, disk] = [1, 3].map((i) => form.locator("select").nth(i));
+  const here = await disk.locator("option:checked").innerText();
+  ok(here.includes(await region.inputValue()), `the filesystem is one of the region (${here})`);
+  const asked = storage.asked();
+  await page.clock.fastForward(60000);
+  await sleep(300);
+  ok(storage.asked() === asked, "what is loaded is not asked for over and over");
+  await disk.selectOption("");
+  await launch.click();
+  await until(() => sent.length > 0);
+  ok(sent[0]?.filesystem === "" && sent[0]?.region === (await region.inputValue().catch(() => sent[0]?.region)),
+     `"None" is sent as none (${JSON.stringify(sent[0])})`);
+  await page.close();
+}
+
+async function spendHistory() {
+  const page = await newPage();
+  const refused = (url) => url.pathname === "/spend/breakdown" && url.searchParams.get("days") === "90";
+  await page.route(refused, (route) => route.fulfill({ status: 503, json: { detail: "Busy." } }));
+  await page.goto(`${BASE}/history`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "90 days" }).click();
+  ok(await says(page, /Could not load the spend history: Busy/), "a period that cannot be loaded says why");
+  const other = page.getByRole("button", { name: "7 days" });
+  const there = await other.count();
+  ok(there === 1, "another one can still be chosen");
+  if (there) {
+    await other.click();
+    ok(await until(async () => !(await page.getByText(/Could not load the spend history/).count())),
+       "and is shown");
+  }
+  await page.close();
+}
+
+async function estimate() {
+  const page = await newPage();
+  const answer = await refuse(page, "/estimate", { detail: "No prices." });
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  ok(await says(page, "No estimate: No prices."), "an estimate that failed is not \"estimating\" for ever");
+  answer.open();
+  await page.clock.fastForward(11000);
+  ok(await until(async () => !(await page.getByText(/No estimate|estimating/).count()), 3000), "it is asked for again");
+  await page.close();
+}
+
+async function deployment() {
+  const page = await newPage();
+  const storage = await refuse(page, "/filesystems");
+  await page.goto(`${BASE}/models`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
+  const cloud = page.getByRole("dialog").locator('select:has(option[value="shadeform"])');
+  await cloud.selectOption("lambda");
+  await page.getByTestId("compile-plan-btn").click();
+  const disk = page.getByLabel(/Lambda Persistent Filesystem/);
+  await disk.waitFor();
+  ok(await says(page, /Your filesystems could not be loaded: The cloud did not answer/),
+     "a model is not deployed to the scratch disk without a word");
+  storage.open();
+  await page.clock.fastForward(11000);
+  ok(await until(async () => (await disk.inputValue()) !== "", 3000),
+     `then one of the region is proposed (${await disk.inputValue()})`);
+  await page.close();
+}
+
+const checks = [approvals, brief, cluster, spendHistory, estimate, deployment];
+await Promise.all(checks.map((check) =>
+  check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
+await browser.close();
+if (fail.length) {
+  console.error(`\n${fail.length} check(s) failed`);
+  process.exit(1);
+}
+console.log("\nall good");

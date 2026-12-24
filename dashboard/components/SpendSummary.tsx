@@ -1,14 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   api,
-  type SpendBreakdownRow,
-  type SpendBucket,
   type SpendSummary,
 } from "@/lib/api";
-import { usePolling } from "@/lib/usePolling";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { formatMoney } from "@/lib/format";
 import { BudgetBurndown } from "@/components/BudgetBurndown";
 import { SpendChart } from "@/components/SpendChart";
@@ -229,9 +227,9 @@ export function SpendSummaryPanel() {
   );
 }
 
-// The chart and the breakdown, fetched once on mount rather than polled:
-// spend history is not a live number, and the summary above already refreshes
-// on its own slower cadence.
+// The chart and the breakdown, asked for once rather than polled: spend
+// history is not a live number, and the summary above already refreshes on its
+// own slower cadence.
 function SpendTrend({ tzOffsetMinutes }: { tzOffsetMinutes: number }) {
   const [days, setDays] = useState(30);
   // Phase 81: group by hardware or by principal. "created_by" answers
@@ -239,37 +237,17 @@ function SpendTrend({ tzOffsetMinutes }: { tzOffsetMinutes: number }) {
   const [groupBy, setGroupBy] = useState<"instance_type" | "created_by">(
     "instance_type",
   );
-  const [series, setSeries] = useState<SpendBucket[] | null>(null);
-  const [rows, setRows] = useState<SpendBreakdownRow[] | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    Promise.all([
-      api.spendSeries(tzOffsetMinutes, "day", days),
-      api.spendBreakdown(tzOffsetMinutes, groupBy, days),
-    ])
-      .then(([s, b]) => {
-        if (cancelled) return;
-        setSeries(s.series);
-        setRows(b.breakdown);
-      })
-      .catch(() => !cancelled && setFailed(true));
-    return () => {
-      cancelled = true;
-    };
-  }, [tzOffsetMinutes, days, groupBy]);
-
-  if (failed) {
-    return (
-      <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-        Could not load the spend history.
-      </p>
-    );
-  }
-  if (!series || !rows) return null;
-
+  const { data, error } = usePolling(
+    () =>
+      Promise.all([
+        api.spendSeries(tzOffsetMinutes, "day", days),
+        api.spendBreakdown(tzOffsetMinutes, groupBy, days),
+      ]),
+    ONCE,
+    `${tzOffsetMinutes} ${days} ${groupBy}`,
+  );
+  const series = data?.[0].series;
+  const rows = data?.[1].breakdown ?? [];
   const total = rows.reduce((sum, r) => sum + r.usd, 0);
 
   return (
@@ -290,7 +268,16 @@ function SpendTrend({ tzOffsetMinutes }: { tzOffsetMinutes: number }) {
         ))}
       </div>
 
-      <SpendChart series={series} />
+      {series ? (
+        <SpendChart series={series} />
+      ) : error ? (
+        <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+          Could not load the spend history: {error} It is asked for again every
+          few seconds.
+        </p>
+      ) : (
+        <p className="text-sm text-zinc-500">Loading the spend history...</p>
+      )}
 
       {rows.length > 0 && (
         <div className="rounded-lg border border-zinc-200 bg-white p-4">

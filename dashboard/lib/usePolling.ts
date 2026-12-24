@@ -12,6 +12,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 // asked for at once. Without it the answer about the thing before stays up,
 // for good if the new one cannot be loaded.
 //
+// ONCE instead of an interval is for what hardly changes: the machines that a
+// cloud offers, a setting. It is asked for until there is an answer, and then
+// only by refresh(). A request that is made once and fails leaves the page
+// wrong until somebody reloads it.
+//
 // Two rules keep it from becoming the freeze it was. Both exist because
 // `setInterval` fires on a schedule while a request takes however long it
 // takes, and lib/api.ts waits 30 SECONDS before giving up:
@@ -31,6 +36,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 //     precisely the moment the backend is slowest (stale connections, a
 //     laptop that just resumed). Stepping away used to build the pile-up
 //     that greeted you on return. Coming back polls once, immediately.
+
+export const ONCE = 0;
+const ASK_AGAIN_MS = 10_000;
 
 type Answer<T> = {
   key: string | null;
@@ -55,8 +63,11 @@ export function usePolling<T>(
   const nothing: Answer<T> = { key, data: null, error: "", lastSuccess: null };
   const [answer, setAnswer] = useState(nothing);
   const wanted = useRef({ load, key });
-  wanted.current = { load, key };
+  useEffect(() => {
+    wanted.current = { load, key };       // before the effect that asks
+  });
   const inFlight = useRef<{ key: string | null; again: boolean } | null>(null);
+  const answered = useRef<{ key: string | null } | null>(null);
 
   const tick = useCallback(async () => {
     if (inFlight.current && inFlight.current.key === wanted.current.key) {
@@ -79,6 +90,7 @@ export function usePolling<T>(
         const data = await wanted.current.load();
         const lastSuccess = new Date();
         change = () => ({ key: poll.key, data, error: "", lastSuccess });
+        if (inFlight.current === poll) answered.current = { key: poll.key };
       } catch (e) {
         const error = e instanceof Error ? e.message : String(e);
         change = (old) =>
@@ -94,14 +106,16 @@ export function usePolling<T>(
 
   useEffect(() => {
     tick();
+    const done = () =>
+      intervalMs === ONCE && answered.current?.key === wanted.current.key;
     const id = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
-      tick();
-    }, intervalMs);
+      if (!done()) tick();
+    }, intervalMs || ASK_AGAIN_MS);
     // Back from another tab, another app, or a sleeping laptop: reload now
     // instead of showing whatever was true when the window was hidden.
     const onVisible = () => {
-      if (!document.hidden) tick();
+      if (!document.hidden && !done()) tick();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {

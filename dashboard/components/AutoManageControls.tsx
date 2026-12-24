@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import {
   api,
   LAMBDA_PROVIDER,
@@ -10,6 +10,7 @@ import {
   type Region,
 } from "@/lib/api";
 import { formatMoney } from "@/lib/format";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
 
 // The cloud every option in this form comes from, and so the cloud the
@@ -22,6 +23,8 @@ import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
 // POST /tasks resolves the account default, and on a GCP-default account
 // every GPU this form offered was refused.
 export const AUTO_MANAGE_PROVIDER = LAMBDA_PROVIDER;
+
+const NOTHING: [Record<string, InstanceTypeInfo>, Region[], Filesystem[]] = [{}, [], []];
 
 export type AutoManageState = {
   enabled: boolean;
@@ -43,24 +46,16 @@ export function AutoManageControls({
   value: AutoManageState;
   onChange: (next: AutoManageState) => void;
 }) {
-  const [types, setTypes] = useState<Record<string, InstanceTypeInfo>>({});
-  const [regions, setRegions] = useState<Region[]>([]);
-  const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
-  const [loadError, setLoadError] = useState("");
-
-  useEffect(() => {
-    Promise.all([
-      api.instanceTypes(AUTO_MANAGE_PROVIDER),
-      api.regions(AUTO_MANAGE_PROVIDER),
-      api.filesystems(),
-    ])
-      .then(([t, r, fs]) => {
-        setTypes(t);
-        setRegions(r);
-        setFilesystems(fs);
-      })
-      .catch((e) => setLoadError(e.message));
-  }, []);
+  const { data: offer, error: loadError } = usePolling(
+    () =>
+      Promise.all([
+        api.instanceTypes(AUTO_MANAGE_PROVIDER),
+        api.regions(AUTO_MANAGE_PROVIDER),
+        api.filesystems(),
+      ]),
+    ONCE,
+  );
+  const [types, regions, filesystems] = offer ?? NOTHING;
 
   const set = (patch: Partial<AutoManageState>) =>
     onChange({ ...value, ...patch });

@@ -8,14 +8,13 @@ import {
   type Brain,
   type ExternalClientConfig,
   type ExternalClientName,
-  type Filesystem,
   type GatewaySummaryRow,
   type Instance,
   type ModelPlanCandidate,
   type ModelPlanResponse,
   type ModelPreset,
 } from "@/lib/api";
-import { usePolling } from "@/lib/usePolling";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { OwnItLocallyPanel } from "@/components/OwnItLocallyPanel";
@@ -610,27 +609,30 @@ function DeployModelWizard({
     null,
   );
   const [pickedRegion, setPickedRegion] = useState("");
-  const [pickedFs, setPickedFs] = useState("");
-  const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
+  // null: nothing chosen, so one of the region is used if there is one.
+  const [pickedFs, setPickedFs] = useState<string | null>(null);
+  const { data: filesystems, error: filesystemsError } = usePolling(
+    () => api.filesystems(),
+    ONCE,
+  );
+  const storageHere =
+    selectedCand?.provider === "lambda"
+      ? (filesystems ?? []).filter(
+          (fs) => !pickedRegion || fs.region === pickedRegion,
+        )
+      : [];
+  const storage =
+    pickedFs === "" || storageHere.some((fs) => fs.name === pickedFs)
+      ? (pickedFs ?? "")
+      : (storageHere[0]?.name ?? "");
   const [planning, setPlanning] = useState(false);
   const [deploying, setDeploying] = useState(false);
   const [err, setErr] = useState("");
 
-  useEffect(() => {
-    api.filesystems().then(setFilesystems).catch(() => {});
-  }, []);
-
   function pickCandidate(c: ModelPlanCandidate | null) {
     setSelectedCand(c);
-    const regions = candidateRegions(c);
-    const nextRegion = regions[0] ?? "";
-    setPickedRegion(nextRegion);
-    if (c?.provider === "lambda") {
-      const colocated = filesystems.find((fs) => fs.region === nextRegion);
-      setPickedFs(colocated?.name ?? "");
-    } else {
-      setPickedFs("");
-    }
+    setPickedRegion(candidateRegions(c)[0] ?? "");
+    setPickedFs(null);
   }
 
   async function compilePlan() {
@@ -639,7 +641,7 @@ function DeployModelWizard({
     setPlan(null);
     setSelectedCand(null);
     setPickedRegion("");
-    setPickedFs("");
+    setPickedFs(null);
     try {
       const res = await api.planModel({
         model_id: modelId.trim(),
@@ -696,8 +698,8 @@ function DeployModelWizard({
               provider: hw?.provider,
               instance_type: hw?.instance_type,
               ...(resolvedRegion ? { region: resolvedRegion } : {}),
-              ...(hw?.provider === "lambda" && pickedFs
-                ? { filesystem: pickedFs }
+              ...(hw?.provider === "lambda" && storage
+                ? { filesystem: storage }
                 : {}),
             }),
       });
@@ -962,14 +964,8 @@ function DeployModelWizard({
                         <select
                           value={pickedRegion}
                           onChange={(e) => {
-                            const reg = e.target.value;
-                            setPickedRegion(reg);
-                            if (selectedCand.provider === "lambda") {
-                              const match = filesystems.find(
-                                (fs) => fs.region === reg,
-                              );
-                              setPickedFs(match?.name ?? "");
-                            }
+                            setPickedRegion(e.target.value);
+                            setPickedFs(null);
                           }}
                           className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
                         >
@@ -987,21 +983,26 @@ function DeployModelWizard({
                           Lambda Persistent Filesystem (optional)
                         </span>
                         <select
-                          value={pickedFs}
+                          value={storage}
                           onChange={(e) => setPickedFs(e.target.value)}
                           className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
                         >
                           <option value="">None (scratch disk)</option>
-                          {filesystems
-                            .filter(
-                              (fs) => !pickedRegion || fs.region === pickedRegion,
-                            )
-                            .map((fs) => (
-                              <option key={fs.name} value={fs.name}>
-                                {fs.name} ({fs.region})
-                              </option>
-                            ))}
+                          {storageHere.map((fs) => (
+                            <option key={fs.name} value={fs.name}>
+                              {fs.name} ({fs.region})
+                            </option>
+                          ))}
                         </select>
+                        {!filesystems && (
+                          <span
+                            className={`block ${filesystemsError ? "text-red-700" : "text-zinc-500"}`}
+                          >
+                            {filesystemsError
+                              ? `Your filesystems could not be loaded: ${filesystemsError}`
+                              : "Loading your filesystems..."}
+                          </span>
+                        )}
                       </label>
                     )}
                   </div>

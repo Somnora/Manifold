@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import {
   api,
@@ -12,7 +12,7 @@ import {
 } from "@/lib/api";
 import { ApprovalsPanel } from "@/components/ApprovalsPanel";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
-import { usePolling } from "@/lib/usePolling";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { formatDate } from "@/lib/format";
 
@@ -41,34 +41,50 @@ const KIND_TONE: Record<Brain["kind"], string> = {
 // is recorded below and on the Activity page's audit trail; budget and concurrency
 // guards bind the autopilot exactly as they bind you.
 export default function AutopilotPage() {
-  const [brain, setBrain] = useState("");
+  const [pickedBrain, setPickedBrain] = useState("");
   const [goal, setGoal] = useState("");
   const [maxSteps, setMaxSteps] = useState(20);
   const [unlimited, setUnlimited] = useState(false);
-  // Which actions pause for approval. Seeded from the Settings policy, and
-  // overridable for this one run.
-  const [gates, setGates] = useState<GateableAction[] | null>(null);
+  // Which actions pause for approval: as Settings say, unless they are chosen
+  // for this one run. null while Settings have not answered: then the run is
+  // started without a list, and the backend goes by Settings. An empty list
+  // would mean "ask me nothing".
+  const { data: settings, error: settingsError } = usePolling(
+    () => api.preferences(),
+    ONCE,
+  );
+  const [chosenGates, setChosenGates] = useState<GateableAction[] | null>(null);
+  const gates =
+    chosenGates ??
+    settings?.gateable_actions.filter(
+      (a) => settings.preferences.approvals[a],
+    ) ??
+    null;
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
   // Persistent project brief: included in every run's system prompt so a
   // goal reads as one step in the project, not an isolated command.
-  const [brief, setBrief] = useState("");
-  const [briefSaved, setBriefSaved] = useState(false);
+  // Nothing can be written before the saved one is there: leaving the empty
+  // field saved it, over what somebody had written.
+  const {
+    data: savedBrief,
+    error: briefError,
+    refresh: reloadBrief,
+  } = usePolling(() => api.projectBrief(), ONCE);
+  const [typedBrief, setTypedBrief] = useState<string | null>(null);
+  const [briefNote, setBriefNote] = useState("");
 
-  useEffect(() => {
-    api
-      .projectBrief()
-      .then((r) => setBrief(r.content))
-      .catch(() => {});
-  }, []);
-
-  async function saveBrief(content: string) {
+  async function saveBrief() {
+    if (typedBrief === null || typedBrief.trim() === savedBrief?.content) return;
     try {
-      await api.setProjectBrief(content);
-      setBriefSaved(true);
-      setTimeout(() => setBriefSaved(false), 1500);
-    } catch {
-      // Non-fatal: the run still works without the brief.
+      await api.setProjectBrief(typedBrief.trim());
+      reloadBrief();
+      setBriefNote("saved");
+      setTimeout(() => setBriefNote(""), 1500);
+    } catch (err) {
+      setBriefNote(
+        `not saved: ${err instanceof ApiError ? err.message : String(err)}`,
+      );
     }
   }
 
@@ -89,26 +105,14 @@ export default function AutopilotPage() {
   );
   const brains: Brain[] = brainList ?? [];
 
-  useEffect(() => {
-    if (brains.length > 0 && !brain) setBrain(brains[0].ref);
-  }, [brains, brain]);
-
-  useEffect(() => {
-    api
-      .preferences()
-      .then((r) =>
-        setGates(
-          r.gateable_actions.filter((a) => r.preferences.approvals[a]),
-        ),
-      )
-      .catch(() => setGates(["launch_gpu"]));
-  }, []);
+  const brain = brains.some((b) => b.ref === pickedBrain)
+    ? pickedBrain
+    : (brains[0]?.ref ?? "");
 
   function toggleGate(action: GateableAction, on: boolean) {
-    setGates((g) =>
-      on
-        ? [...(g ?? []), action]
-        : (g ?? []).filter((a) => a !== action),
+    if (!gates) return;
+    setChosenGates(
+      on ? [...gates, action] : gates.filter((a) => a !== action),
     );
   }
 
@@ -122,7 +126,7 @@ export default function AutopilotPage() {
         brain,
         max_steps: unlimited ? undefined : maxSteps,
         unlimited_steps: unlimited,
-        approve_actions: gates ?? [],
+        approve_actions: gates ?? undefined,
       });
       setGoal("");
       refresh();
@@ -174,7 +178,7 @@ export default function AutopilotPage() {
                 <select
                   className="mt-1 block w-full min-w-0 max-w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
                   value={brain}
-                  onChange={(e) => setBrain(e.target.value)}
+                  onChange={(e) => setPickedBrain(e.target.value)}
                 >
                   {brains.map((b) => (
                     <option key={b.ref} value={b.ref}>
@@ -235,19 +239,31 @@ export default function AutopilotPage() {
                 <p className="text-xs font-medium text-zinc-600">
                   Project brief (saved; included in every Autopilot run, and in agent sessions as the guide describes)
                 </p>
-                {briefSaved && (
-                  <span className="font-mono text-[11px] text-teal-500">
-                    saved
+                {briefNote && (
+                  <span
+                    className={`font-mono text-[11px] ${
+                      briefNote === "saved" ? "text-teal-500" : "text-red-700"
+                    }`}
+                  >
+                    {briefNote}
                   </span>
                 )}
               </div>
               <textarea
                 className="mt-1.5 w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
                 rows={2}
-                placeholder='What you are working on overall, e.g. "Red Hope: a 3D colony game. Assets pipeline lives on Somnora-East under red_hope/; outputs go to models/."'
-                value={brief}
-                onChange={(e) => setBrief(e.target.value)}
-                onBlur={(e) => saveBrief(e.target.value.trim())}
+                placeholder={
+                  savedBrief
+                    ? 'What you are working on overall, e.g. "Red Hope: a 3D colony game. Assets pipeline lives on Somnora-East under red_hope/; outputs go to models/."'
+                    : briefError
+                      ? `The saved brief could not be loaded: ${briefError}`
+                      : "Loading the saved brief..."
+                }
+                aria-label="Project brief"
+                disabled={!savedBrief}
+                value={typedBrief ?? savedBrief?.content ?? ""}
+                onChange={(e) => setTypedBrief(e.target.value)}
+                onBlur={saveBrief}
               />
               <p className="mt-1 text-[11px] text-zinc-400">
                 Persistent context for the agent: the goal above becomes one
@@ -270,14 +286,15 @@ export default function AutopilotPage() {
                     <input
                       type="checkbox"
                       className="h-3.5 w-3.5 accent-teal-400"
-                      checked={(gates ?? []).includes(action)}
+                      disabled={!gates}
+                      checked={gates?.includes(action) ?? false}
                       onChange={(e) => toggleGate(action, e.target.checked)}
                     />
                     {GATE_LABEL[action]}
                   </label>
                 ))}
               </div>
-              {(gates ?? []).includes("terminate_instance") && (
+              {gates?.includes("terminate_instance") && (
                 <p className="mt-2 rounded border border-amber-300/40 bg-amber-50 px-2 py-1 text-[11px] text-amber-700">
                   A shutdown approval you do not answer auto-denies, and the
                   GPU keeps billing while it waits. Leaving this off lets the
@@ -285,8 +302,11 @@ export default function AutopilotPage() {
                 </p>
               )}
               <p className="mt-1.5 text-[11px] text-zinc-400">
-                Defaults come from Settings. Each gated action pauses here
-                until you approve or deny it.
+                {gates
+                  ? "Defaults come from Settings. Each gated action pauses here until you approve or deny it."
+                  : settingsError
+                    ? `Your defaults from Settings could not be loaded: ${settingsError} A run that is started now still follows them.`
+                    : "Loading your defaults from Settings. A run that is started now still follows them."}
               </p>
             </div>
             <div className="flex items-center justify-between gap-4">

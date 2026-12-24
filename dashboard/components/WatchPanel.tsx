@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   api,
   ApiError,
@@ -8,25 +8,23 @@ import {
   type Filesystem,
   type InstanceTypeInfo,
   type Region,
-  type Watch,
 } from "@/lib/api";
-import { usePolling } from "@/lib/usePolling";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
 import { formatDate } from "@/lib/format";
+
+const NOTHING: [Record<string, InstanceTypeInfo>, Filesystem[], Region[]] = [{}, [], []];
 
 // Capacity watches: "tell me when 1x H100 shows up in us-east-3."
 // The backend polls the catalog; a watch flips to `available` (and, if
 // enabled in config.yaml AND requested on the watch, auto-launches through
 // the same guarded pipeline as every other launch).
 export function WatchPanel() {
-  const [types, setTypes] = useState<Record<string, InstanceTypeInfo>>({});
-  const [regions, setRegions] = useState<Region[]>([]);
-  const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
-  const [instanceType, setInstanceType] = useState("");
-  const [region, setRegion] = useState("");
+  const [pickedType, setPickedType] = useState("");
+  const [pickedRegion, setPickedRegion] = useState("");
   const [autoLaunch, setAutoLaunch] = useState(false);
-  const [filesystem, setFilesystem] = useState("");
+  const [pickedStorage, setPickedStorage] = useState("");
   const [error, setError] = useState("");
 
   const { data, refresh } = usePolling(() => api.watches(), 5000);
@@ -39,22 +37,19 @@ export function WatchPanel() {
   // create() names the same cloud, because left to defaults the two
   // disagree (catalog routes: Lambda; POST /watches: the account default)
   // and a GCP-default account had every option here refused.
-  useEffect(() => {
-    Promise.all([
-      api.instanceTypes(LAMBDA_PROVIDER),
-      api.filesystems(),
-      api.regions(LAMBDA_PROVIDER),
-    ])
-      .then(([t, fs, rs]) => {
-        setTypes(t);
-        setFilesystems(fs);
-        setRegions(rs);
-        setInstanceType((v) => v || Object.keys(t)[0] || "");
-        if (fs.length > 0) setFilesystem((v) => v || fs[0].name);
-        setRegion((v) => v || rs[0]?.code || "");
-      })
-      .catch((e) => setError(e.message));
-  }, []);
+  const { data: offer, error: offerError } = usePolling(
+    () =>
+      Promise.all([
+        api.instanceTypes(LAMBDA_PROVIDER),
+        api.filesystems(),
+        api.regions(LAMBDA_PROVIDER),
+      ]),
+    ONCE,
+  );
+  const [types, filesystems, regions] = offer ?? NOTHING;
+  const instanceType = pickedType || Object.keys(types)[0] || "";
+  const region = pickedRegion || regions[0]?.code || "";
+  const filesystem = pickedStorage || filesystems[0]?.name || "";
 
   // A watch is usually for a region where the type has NO capacity right
   // now, so the picker offers EVERY known region (the old list only showed
@@ -105,7 +100,7 @@ export function WatchPanel() {
           <select
             className={`${field} mt-1 block`}
             value={instanceType}
-            onChange={(e) => setInstanceType(e.target.value)}
+            onChange={(e) => setPickedType(e.target.value)}
           >
             {Object.entries(types).map(([name, t]) => (
               <option key={name} value={name}>
@@ -119,7 +114,7 @@ export function WatchPanel() {
           <select
             className={`${field} mt-1 block`}
             value={region}
-            onChange={(e) => setRegion(e.target.value)}
+            onChange={(e) => setPickedRegion(e.target.value)}
           >
             {regions.map((r) => (
               <option key={r.code} value={r.code}>
@@ -145,7 +140,7 @@ export function WatchPanel() {
             <select
               className={`${field} mt-1 block`}
               value={filesystem}
-              onChange={(e) => setFilesystem(e.target.value)}
+              onChange={(e) => setPickedStorage(e.target.value)}
             >
               {filesystems.map((f) => (
                 <option key={f.name} value={f.name}>
@@ -157,7 +152,8 @@ export function WatchPanel() {
         )}
         <button
           type="submit"
-          className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700"
+          disabled={!offer}
+          className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
         >
           Watch
         </button>
@@ -169,7 +165,9 @@ export function WatchPanel() {
           (watches.auto_launch_enabled) — this watch will only notify.
         </p>
       )}
-      {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
+      {(error || (!offer && offerError)) && (
+        <p className="mt-2 text-xs text-red-700">{error || offerError}</p>
+      )}
 
       {watches.length > 0 && (
         <ul className="mt-4 divide-y divide-zinc-100">

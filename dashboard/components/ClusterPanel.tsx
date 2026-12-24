@@ -9,33 +9,30 @@ import {
   type ClusterMeshStatus,
   type ClusterNode,
   type InstanceTypeInfo,
-  type Region,
-  type Filesystem,
   type HomeFiles,
 } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
 import { ModalPortal } from "@/components/ModalPortal";
-import { usePolling } from "@/lib/usePolling";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { motion, AnimatePresence } from "framer-motion";
 import { Terminal, Server, Cpu, Database, Network, Power, RefreshCw, Layers, Sparkles } from "lucide-react";
 import { useTerminalDock } from "@/components/TerminalDock";
 
+const NO_TYPES: Record<string, InstanceTypeInfo> = {};
+
 export function ClusterPanel() {
   const { data: clusters, error, refresh } = usePolling(api.clusters, 5000);
   const [showLaunchModal, setShowLaunchModal] = useState(false);
-  const [types, setTypes] = useState<Record<string, InstanceTypeInfo>>({});
-  const [regions, setRegions] = useState<Region[]>([]);
-  const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
   const [selectedCluster, setSelectedCluster] = useState<Cluster | null>(null);
 
   const { dockInstance } = useTerminalDock();
 
   // Form state
   const [name, setName] = useState("gpu-workspace-01");
-  const [gpuType, setGpuType] = useState("gpu_8x_h100_sxm5");
-  const [region, setRegion] = useState("us-east-1");
-  const [filesystem, setFilesystem] = useState("manifold-data");
+  const [pickedType, setPickedType] = useState("gpu_8x_h100_sxm5");
+  const [pickedRegion, setPickedRegion] = useState("");
+  const [pickedStorage, setPickedStorage] = useState<string | null>(null);
   const [nodeCount, setNodeCount] = useState(1);
   const [meshMode, setMeshMode] = useState<"" | "wireguard" | "tailscale">("");
   const [launching, setLaunching] = useState(false);
@@ -66,16 +63,36 @@ export function ClusterPanel() {
   // the catalog routes answer for Lambda, the launch route for the account
   // default, and a GCP-default account was offered a list whose every
   // option was refused.
-  useEffect(() => {
-    api.instanceTypes(LAMBDA_PROVIDER).then(setTypes).catch(() => {});
-    api.regions(LAMBDA_PROVIDER).then((r) => {
-      setRegions(r);
-    }).catch(() => {});
-    api.filesystems().then((fs) => {
-      setFilesystems(fs);
-      if (fs.length > 0) setFilesystem(fs[0].name);
-    }).catch(() => {});
-  }, []);
+  const { data: offer, error: offerError } = usePolling(
+    async () => {
+      const [types, regions, filesystems] = await Promise.all([
+        api.instanceTypes(LAMBDA_PROVIDER),
+        api.regions(LAMBDA_PROVIDER),
+        api.filesystems(),
+      ]);
+      return { types, regions, filesystems };
+    },
+    ONCE,
+  );
+  const nothingYet = offerError ? "not loaded" : "loading...";
+  const types = offer?.types ?? NO_TYPES;
+  const regions = offer?.regions ?? [];
+  const has = (code: string) => regions.some((r) => r.code === code);
+
+  // What the form shows is what it sends: a pick counts as long as it is
+  // offered. A filesystem can only be used in its own region.
+  const gpuType = types[pickedType] ? pickedType : (Object.keys(types)[0] ?? "");
+  const region =
+    [pickedRegion, offer?.filesystems[0]?.region ?? "", "us-east-1"].find(has) ??
+    regions[0]?.code ??
+    "";
+  const storageHere = (offer?.filesystems ?? []).filter(
+    (f) => f.region === region,
+  );
+  const filesystem =
+    pickedStorage === "" || storageHere.some((f) => f.name === pickedStorage)
+      ? (pickedStorage ?? "")
+      : (storageHere[0]?.name ?? "");
 
   async function handleLaunch(e: React.FormEvent) {
     e.preventDefault();
@@ -535,7 +552,8 @@ export function ClusterPanel() {
                   <label className="block text-zinc-500 mb-1.5 text-xs font-medium">GPU Instance Type</label>
                   <select
                     value={gpuType}
-                    onChange={(e) => setGpuType(e.target.value)}
+                    disabled={!offer}
+                    onChange={(e) => setPickedType(e.target.value)}
                     className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-zinc-900 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all"
                   >
                     {Object.entries(types).map(([id, info]) => (
@@ -543,21 +561,10 @@ export function ClusterPanel() {
                         {info.description} (${info.price_usd_per_hour}/hr)
                       </option>
                     ))}
-                    {/* Names only. These options exist so the form still
-                        works before the catalog answers - but they carried
-                        hardcoded prices ($24.72/hr and friends), which is an
-                        invented number on the screen where the user decides
-                        to spend. The Est. Burn Rate below already says "rate
-                        unavailable" in this same state; this list has to
-                        agree with it. A price on this screen comes from the
-                        provider or it does not appear. */}
-                    {!Object.keys(types).length && (
-                      <>
-                        <option value="gpu_8x_h100_sxm5">8x H100 SXM5 (rate loading)</option>
-                        <option value="gpu_8x_a100_80gb">8x A100 80GB (rate loading)</option>
-                        <option value="gpu_4x_a100_80gb">4x A100 80GB (rate loading)</option>
-                      </>
-                    )}
+                    {/* Nothing is offered here that the cloud did not say:
+                        machines, regions and a filesystem used to stand in
+                        until it answered, and could be launched. */}
+                    {!gpuType && <option value="">{nothingYet}</option>}
                   </select>
                 </div>
 
@@ -565,13 +572,14 @@ export function ClusterPanel() {
                   <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Region</label>
                   <select
                     value={region}
-                    onChange={(e) => setRegion(e.target.value)}
+                    disabled={!offer}
+                    onChange={(e) => setPickedRegion(e.target.value)}
                     className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-zinc-900 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all"
                   >
                     {regions.map((r) => (
                       <option key={r.code} value={r.code}>{r.name}</option>
                     ))}
-                    {!regions.length && <option value="us-east-1">US East 1</option>}
+                    {!region && <option value="">{nothingYet}</option>}
                   </select>
                 </div>
 
@@ -612,15 +620,30 @@ export function ClusterPanel() {
                   <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Persistent Storage Volume</label>
                   <select
                     value={filesystem}
-                    onChange={(e) => setFilesystem(e.target.value)}
+                    disabled={!offer}
+                    onChange={(e) => setPickedStorage(e.target.value)}
                     className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-zinc-900 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all"
                   >
-                    {filesystems.map((fs) => (
+                    {storageHere.map((fs) => (
                       <option key={fs.name} value={fs.name}>{fs.name} ({fs.region})</option>
                     ))}
-                    {!filesystems.length && <option value="manifold-data">manifold-data</option>}
+                    <option value="">
+                      {offer ? "None: files are deleted with the machine" : nothingYet}
+                    </option>
                   </select>
+                  {offer && storageHere.length === 0 && (
+                    <p className="mt-1 text-xs text-amber-700">
+                      You have no filesystem in this region.
+                    </p>
+                  )}
                 </div>
+
+                {offerError && !offer && (
+                  <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                    What Lambda offers could not be loaded: {offerError} It is
+                    asked for again every few seconds.
+                  </p>
+                )}
 
                 <div className="pt-4 flex justify-between items-center border-t border-zinc-200">
                   <div className="text-xs text-zinc-500 flex flex-col">
@@ -649,7 +672,7 @@ export function ClusterPanel() {
                     </button>
                     <button
                       type="submit"
-                      disabled={launching}
+                      disabled={launching || !gpuType || !region}
                       className="rounded-lg bg-emerald-600 px-5 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50 transition-colors"
                     >
                       {launching ? "Provisioning..." : "Launch Workspace"}
