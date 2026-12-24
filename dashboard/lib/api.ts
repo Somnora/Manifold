@@ -369,6 +369,7 @@ export type Instance = {
       | "loading"
       | "serving"
       | "gpu_busy"
+      | "cpu_busy"
       | "batch_running"
       | "auto_managed"
       | "keep_alive"

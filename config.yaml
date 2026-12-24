@@ -158,7 +158,12 @@ idle:
   # 0 and 100 on a busy box. VRAM is deliberately NOT consulted: a loaded
   # model answering nobody is exactly what should be reaped.
   #
-  # Set to 0 to switch the check off and judge by Manifold-visible traffic
+  # Work without the GPU counts too: a program that uses half a CPU core or
+  # writes 1 MB/s, seen twice in a row (a compile, a download, data being
+  # prepared). Not one that holds a GPU, because a model server that nobody
+  # uses can keep a core busy for days.
+  #
+  # Set to 0 to switch both checks off and judge by Manifold-visible traffic
   # alone. Not a substitute for a max_lifetime ceiling: nothing here bounds
   # a job that stays busy forever.
   busy_util_pct: 10

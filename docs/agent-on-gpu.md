@@ -33,7 +33,9 @@ nvcc --version                   # CUDA compiler, preinstalled on Lambda images
 ```
 
 Terminal activity counts as "not idle" — an instance with an active shell
-will not be auto-terminated under you.
+will not be auto-terminated under you. So does work that goes on after you
+close it: a GPU in use, or a program that uses half a CPU core or writes
+1 MB/s (a compile, a download).
 
 ## 3. Run Claude Code on the box
 

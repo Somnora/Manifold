@@ -18676,3 +18676,39 @@ and five seconds more when a file is being written.
 
 **Not done.** The home folder is looked at once, before the rescue. Nothing in
 it is saved, so there is only a question to ask, and that was answered.
+
+## 2026-12-24 - Phase 170: work without the GPU keeps a machine
+
+**Found.** The idle check knew jobs, traffic through Manifold, detached
+commands and the GPU. A compile, a download or data being prepared, started over
+the user's own SSH or with `nohup`, is none of these. After 30 minutes the
+machine was ended in the middle of it: the files were saved, the work was lost.
+The text of Phase 94b names this gap. In the real records agents started 45
+commands in the background by hand.
+
+**What.** Each time the GPU is read, the program on the machine also says which
+programs work without it. That is one that uses half a CPU core, or writes 1 MB/s
+(a download hardly needs the CPU), measured over a second. Seen on two looks in a
+row, it counts as use, and the card and `list_instances` say `cpu_busy` with the
+names. The idle time begins again when the work ends.
+
+- *What holds a GPU does not count, nor what started it.* A model server can keep
+  a core busy while it waits for requests. If that counted, an abandoned one would
+  never be ended, which is what the idle check is for (Phase 90). When nvidia-smi
+  cannot name who holds the memory, there is no answer, and it is as before.
+- *The machine's own services* (Docker, updates, sshd) do not count, what runs in
+  a container does. Programs that only look on (`watch`, `nvtop`) do not.
+- *Only names are reported*, not arguments. Arguments can hold keys.
+- `busy_util_pct: 0` switches this off with the GPU check.
+
+**Alternatives.** The load average: one number for everything, the waiting model
+server included. That a program exists: a forgotten `tail -f` would bill for days.
+Asking only right before a machine is ended: cheaper, but `list_instances` would
+say `busy: false` about a machine at work until then, and that has cost a machine.
+
+**Costs.** One more question over SSH, a little over a second, each 30 seconds for
+each machine. A program that spins for nothing keeps its machine. The bell still
+says that the GPU is idle and what that has cost, and a ceiling still ends it.
+
+**Not seen.** Work that mostly waits, for example for a remote API, and a file
+that arrives slower than 1 MB/s.

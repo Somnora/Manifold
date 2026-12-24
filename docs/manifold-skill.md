@@ -40,7 +40,7 @@ that safe, each learned from a real incident:
   right move is to ask the human instead.
 - **A box that looks idle is the case to be MOST careful about.** Read
   `activity` in `list_instances` before concluding anything: `state`
-  (loading | serving | gpu_busy | detached_running | booting | ...) and
+  (loading | serving | gpu_busy | cpu_busy | booting | ...) and
   `busy` carry the idle sweep's own verdict, in words. `busy: null` means
   "could not tell" - never treat it as false. A model loading weights has
   no visible processes, writes nothing, and is sixty seconds from serving.
@@ -71,10 +71,10 @@ that safe, each learned from a real incident:
   not look for a way around it.
 - **Idle protection**: instances with no visible activity for 30 minutes
   are terminated (after data rescue) unless keep-alive is on. "Visible"
-  is broad: jobs, terminal traffic, the proxy, a GPU above ~10%
-  utilization in the window, or a running detached command all count as
-  activity. What it cannot see is CPU/IO-only work started outside
-  Manifold - for that, `set_keep_alive` or a per-launch idle timeout.
+  is broad: jobs, terminal traffic, the proxy, a running detached command,
+  a GPU above ~10% utilization, or any program that uses half a CPU core
+  or writes 1 MB/s. What it cannot see is work that mostly waits - for
+  that, `set_keep_alive` or a per-launch idle timeout.
   Externally launched boxes that Manifold adopted default to keep-alive.
 - **Two ceilings**: `max_lifetime_seconds` (from launch acceptance, boot
   included - the absolute outer bound) and `max_active_seconds` (from

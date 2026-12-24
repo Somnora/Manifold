@@ -59,6 +59,11 @@ class SidecarClient(abc.ABC):
     @abc.abstractmethod
     async def metrics(self) -> dict: ...
 
+    async def programs(self) -> dict:
+        """What works there without the GPU: {programs, count}. Raises where
+        that cannot be told."""
+        raise SidecarError("this machine does not say what is running")
+
     @abc.abstractmethod
     def metrics_stream(self) -> AsyncIterator[dict]:
         """Yield metrics payloads until cancelled."""
@@ -106,6 +111,9 @@ class RealSidecarClient(SidecarClient):
     async def metrics(self) -> dict:
         # nvidia-smi takes seconds on a machine that keeps no driver loaded.
         return await self._ask("metrics", seconds=20)
+
+    async def programs(self) -> dict:
+        return await self._ask("programs", seconds=20)
 
     async def metrics_stream(self) -> AsyncIterator[dict]:
         while True:
@@ -168,6 +176,9 @@ class MockSidecarClient(SidecarClient):
             "patterns": ["*.safetensors", "*.png"],
             "files": list(self.unpersisted),
         }
+
+    async def programs(self) -> dict:
+        return {"programs": [], "count": 0}
 
     async def metrics(self) -> dict:
         # A gentle sine wave so the dashboard chart visibly moves.

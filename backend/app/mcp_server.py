@@ -872,10 +872,10 @@ async def list_instances(note: str = "") -> dict:
 
     Also `created_by` (which principal launched it), `purpose` (what they
     said it is for), and `activity` — the idle sweep's own verdict, with a
-    `state` (loading | booting | serving | gpu_busy | batch_running |
-    auto_managed | keep_alive | harness_running | detached_running |
-    idle_countdown | unreachable | unknown), a `busy` flag, and the reason
-    in words. Read those three before acting on anyone's instance but your
+    `state` (loading | booting | serving | gpu_busy | cpu_busy |
+    batch_running | auto_managed | keep_alive | harness_running |
+    detached_running | idle_countdown | unreachable | unknown), a `busy`
+    flag, and the reason in words. Read those three before acting on anyone's instance but your
     own. busy=null means the sweep could not tell, which is not the same as
     false and must not be treated as one.
 
@@ -1045,12 +1045,11 @@ async def set_keep_alive(
     """Switch idle auto-termination OFF (enabled=true) or back on for one
     running instance.
 
-    Use this before a long stretch where Manifold will see no traffic from
-    you — a detached training run, a model you serve over your own SSH
-    tunnel, anything you fire and then stop polling. Manifold counts only
-    the traffic that goes THROUGH it as activity, so a box working hard on
-    a channel it cannot see looks abandoned and is reaped at the idle
-    timeout. That has already destroyed a serving box and the run using it.
+    Rarely needed. What is at work keeps a box by itself: jobs,
+    run_detached, a GPU in use, and programs that use half a CPU core or
+    write 1 MB/s, however they were started. Use this for what does none
+    of that for longer than the idle timeout - a program that mostly waits
+    for a remote API, a box you want to find as you left it.
 
     THIS COSTS MONEY IF YOU FORGET IT. A box with keep-alive on bills until
     something else stops it, and the idle sweep is the thing that usually

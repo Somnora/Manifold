@@ -39,6 +39,7 @@ type StateStyle = { label: string; dot: string; text: string };
 // the activity field is that they stopped being one.
 const STATES: Record<string, StateStyle> = {
   gpu_busy: { label: "working", dot: "bg-emerald-500", text: "text-emerald-700" },
+  cpu_busy: { label: "working (CPU)", dot: "bg-emerald-500", text: "text-emerald-700" },
   serving: { label: "serving", dot: "bg-emerald-500", text: "text-emerald-700" },
   batch_running: { label: "job running", dot: "bg-emerald-500", text: "text-emerald-700" },
   auto_managed: { label: "job-managed", dot: "bg-emerald-500", text: "text-emerald-700" },

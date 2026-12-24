@@ -1082,6 +1082,9 @@ class Dispatcher:
         # probing again, and treats it as evidence only while FRESH - stale
         # confirmation is no confirmation (see _check_idle).
         self._detached_alive: dict[str, tuple[float, list[str]]] = {}
+        # Programs that work without the GPU (Phase 170): when they were last
+        # seen, how many looks in a row, and which.
+        self._cpu_work: dict[str, tuple[float, int, str]] = {}
         # Last telemetry prune (Phase 98), monotonic. Hourly cadence riding
         # the telemetry loop - retention needs no loop of its own.
         self._last_prune = 0.0
@@ -1401,8 +1404,7 @@ class Dispatcher:
         if seen is None:
             return None
         checked_at, handles = seen
-        max_age = max(90.0, self.settings.telemetry.sample_seconds * 2 + 10)
-        if self._clock() - checked_at > max_age:
+        if self._clock() - checked_at > self._evidence_max_age():
             return None
         rows = {r["handle"]: r for r in self.db.open_detached(instance_id)}
         names = ", ".join(
@@ -1411,6 +1413,51 @@ class Dispatcher:
         more = f" and {len(handles) - 3} more" if len(handles) > 3 else ""
         return (f"detached command(s) confirmed running here: {names}{more} - "
                 f"work started through Manifold protects its own box")
+
+    async def _look_for_cpu_work(self, instance_id: str, sidecar) -> None:
+        """Is somebody's program working here without the GPU (Phase 170)?
+
+        A compile, a download, data being prepared: started over the user's
+        own SSH, or with nohup, no other signal shows it, and the machine
+        used to be ended in the middle of it. It counts from the second look
+        in a row: one look can catch a moment's work of nobody's. A look that
+        got no answer changes nothing, and what was seen goes stale."""
+        if not self.settings.idle.busy_util_pct:
+            return                      # judged by Manifold's own traffic only
+        try:
+            said = await sidecar.programs()
+        except Exception:   # noqa: BLE001 - no answer is no evidence
+            return
+        if not said["programs"]:
+            self._cpu_work.pop(instance_id, None)
+            return
+        now = self._clock()
+        at, looks, _ = self._cpu_work.get(instance_id, (now, 0, ""))
+        if now - at > self._evidence_max_age():
+            looks = 0
+        doing = []
+        for program in said["programs"][:3]:
+            writes = program["written_per_second"] or 0
+            doing.append(f"{program['name']} ({program['cpu_cores']:g} CPU cores"
+                         + (f", writes {writes / 1e6:.0f} MB/s" if writes >= 1e6 else "")
+                         + ")")
+        more = said["count"] - len(doing)
+        self._cpu_work[instance_id] = (
+            now, looks + 1, ", ".join(doing) + (f" and {more} more" if more else ""))
+        if looks:
+            self.touch_activity(instance_id)
+
+    def _cpu_work_evidence(self, instance_id: str) -> str | None:
+        """The reason to spare this box, if programs were seen at work on the
+        last looks. As with detached commands, an old sighting is none."""
+        at, looks, doing = self._cpu_work.get(instance_id, (0.0, 0, ""))
+        if looks < 2 or self._clock() - at > self._evidence_max_age():
+            return None
+        return (f"working without the GPU: {doing}. Not started through "
+                f"Manifold as a job, but it counts as use")
+
+    def _evidence_max_age(self) -> float:
+        return max(90.0, self.settings.telemetry.sample_seconds * 2 + 10)
 
     def _harness_use(self, instance_id: str) -> tuple[bool | None, str] | None:
         """(busy, reason) when the agent harness is using this instance, or
@@ -1474,7 +1521,7 @@ class Dispatcher:
         WHAT THIS DOES NOT COVER, stated so nobody trusts it further than it
         goes: a CPU-bound phase - CUDA extension builds, weights streaming
         off NFS - shows little or no GPU utilization, so a long setup is NOT
-        protected by this. Neither is a box that gives no readings, where
+        protected by this (_look_for_cpu_work is for that). Neither is a box that gives no readings, where
         there are no samples at all. In both cases the sweep behaves exactly
         as it did before. This only ever ADDS protection on positive evidence
         of work; it never removes any, and it is not a substitute for keep-alive or an idle timeout
@@ -3851,6 +3898,11 @@ class Dispatcher:
                         f"longer than the idle window")
                     self.touch_activity(instance_id)
                     continue
+                work = self._cpu_work_evidence(instance_id)
+                if work is not None:
+                    self._note_activity(instance_id, "cpu_busy", True, work)
+                    self.touch_activity(instance_id)
+                    continue
                 timeout = self._effective_timeout(instance_id)
                 last = self.last_activity.setdefault(instance_id, now)
                 cluster_id = cluster_of.get(instance_id)
@@ -5162,6 +5214,7 @@ class Dispatcher:
                             if metrics.get("available") else None)
                     if metrics.get("active_ide_processes"):
                         self.touch_activity(instance_id)
+                    await self._look_for_cpu_work(instance_id, sidecar)
                 except Exception:
                     gpus = None   # no answer
             if not gpus:

@@ -9,6 +9,7 @@ and nothing listens there: it needs Python 3.8 or later and no packages.
 It prints one line, {"answer": ...} or {"refused": "why"}. The questions:
 
     metrics   VRAM, utilization, temperature, and who is logged in
+    programs  what works without the GPU: a compile, a download
     recent    recently modified files on both disks
     list      one level of a folder (the file navigator)
     usage     how large each thing in a folder is
@@ -24,6 +25,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -101,6 +103,92 @@ def metrics(roots):
     said = {"active_ide_processes": who_is_there(processes.decode("utf-8", "replace")),
             "available": bool(gpus), "gpus": gpus, "at": when(datetime.now().timestamp())}
     return said if gpus else {**said, "error": "nvidia-smi shows no GPU"}
+
+
+# -- what works without the GPU ----------------------------------------------------
+
+BUSY_CORES = 0.5                # a program that computes uses a whole one
+BUSY_WRITING = 1_000_000        # bytes a second: a download, a copy, a file being unpacked
+LOOKING_ON = {"watch", "top", "htop", "btop", "nvtop", "nvitop", "nvidia-smi"}
+
+
+def read_programs(proc):
+    """{pid: (name, parent, CPU seconds with those of its ended children,
+    bytes written or None)}. What was written is told to the owner only."""
+    programs = {}
+    for place in proc.glob("[0-9]*"):
+        try:
+            start, _, rest = (place / "stat").read_bytes().rpartition(b")")
+        except OSError:
+            continue                # it has ended
+        try:
+            io = (place / "io").read_text()
+            written = int(io.split("wchar:")[1].split()[0])
+        except (OSError, IndexError):
+            written = None
+        rest = rest.split()
+        programs[int(place.name)] = (
+            start.partition(b"(")[2].decode("utf-8", "replace"), int(rest[1]),
+            sum(map(int, rest[11:15])) / os.sysconf("SC_CLK_TCK"), written)
+    return programs
+
+
+def on_the_gpus():
+    """The programs that hold memory on a GPU. An empty list while memory is
+    in use is no answer: they may run where nvidia-smi cannot name them."""
+    try:
+        done = subprocess.run(
+            ["nvidia-smi", "--format=csv,noheader", "--query-compute-apps=pid"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    except OSError:
+        return set()                # no NVIDIA driver, so nothing is on a GPU
+    pids = done.stdout.split()
+    in_use = any((gpu["vram_used_mib"] or 0) > 1000 for gpu in read_gpus())
+    if done.returncode or not all(map(str.isdigit, pids)) or (in_use and not pids):
+        raise Refused("nvidia-smi does not say which programs use the GPUs")
+    return set(map(int, pids))
+
+
+def is_a_service(proc, pid):
+    """One of the machine's own: Docker, updates, sshd. Not what a person
+    started in a terminal, and not what runs in a container."""
+    try:
+        groups = (proc / str(pid) / "cgroup").read_text().splitlines()
+    except OSError:
+        return True                 # it has ended
+    return any(":/system.slice/" in g and g.endswith(".service") for g in groups)
+
+
+def programs(roots, proc=Path("/proc"), seconds=1.0):
+    """Programs that use the CPU or write a lot right now, busiest first.
+
+    What holds a GPU is left out, with whatever started it. How much it does
+    is seen on the GPU, and a model server that nobody uses can keep a CPU
+    core busy for days. So are the programs that only look on, and this one."""
+    if not proc.is_dir():
+        raise Refused("this machine does not say what is running")
+    began, before = time.monotonic(), read_programs(proc)
+    apart = on_the_gpus() | {os.getpid()}
+    time.sleep(max(0.0, seconds - (time.monotonic() - began)))
+    after, passed = read_programs(proc), time.monotonic() - began
+    for pid in list(apart):
+        while pid in after and after[pid][1] not in apart:
+            pid = after[pid][1]
+            apart.add(pid)
+    busy = []
+    for pid, (name, parent, cpu, written) in after.items():
+        if pid not in before or pid in apart or name in LOOKING_ON or 2 in (pid, parent):
+            continue                # 2: the kernel's own
+        _, _, cpu_before, written_before = before[pid]
+        cores = (cpu - cpu_before) / passed
+        writes = None if None in (written, written_before) else (
+            written - written_before) / passed
+        if (cores >= BUSY_CORES or (writes or 0) >= BUSY_WRITING) \
+                and not is_a_service(proc, pid):
+            busy.append({"name": name, "cpu_cores": round(cores, 1),
+                         "written_per_second": None if writes is None else int(writes)})
+    busy.sort(key=lambda p: (p["cpu_cores"], p["written_per_second"] or 0), reverse=True)
+    return {"programs": busy[:5], "count": len(busy)}
 
 
 # -- the files -------------------------------------------------------------------
@@ -241,7 +329,7 @@ def delete(roots, root_name, path, recursive=False):
 
 # ----------------------------------------------------------------------------------
 
-QUESTIONS = {"metrics": metrics, "recent": recent, "list": list_folder,
+QUESTIONS = {"metrics": metrics, "programs": programs, "recent": recent, "list": list_folder,
              "usage": usage, "delete": delete}
 
 
