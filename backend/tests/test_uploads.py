@@ -373,6 +373,8 @@ async def test_an_upload_can_be_stopped(box, backend, tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_server, "CALL_SECONDS", 10.2)
     box.may_write.clear()
     await mcp_server.upload_file(str(local), "inbox/")
+    # It goes on after the call, so its file may come a little later.
+    await until(box.path(f"{VOLUME}/inbox/big.tar.part").exists)
     assert os.listdir(box.path(f"{VOLUME}/inbox")) == ["big.tar.part"]
 
     stop = asyncio.create_task(
