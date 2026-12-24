@@ -4,6 +4,9 @@ A file arrives as `<name>.part` beside its place and gets its name when all of
 it is there. So nothing on the instance ever reads half a file, and an upload
 that broke off goes on where it stopped.
 
+A folder arrives as one tar archive (Phase 176), in the same way, and is
+unpacked where it lies instead of getting a name.
+
 The bytes go on to the instance as they come in; nothing is collected on this
 machine first. Which paths are allowed, and that the volume is really mounted,
 is checked by the route before it calls in here.
@@ -30,6 +33,10 @@ WRITE_BYTES = 8 * 1024 * 1024
 # A sender that tried again after a break waits this long for its first
 # request to end: that one still finishes the write it was in.
 OTHER_WRITER_SECONDS = 20.0
+
+# How long unpacking may take, besides the time for its bytes. Many small files
+# on a network volume are slow, and a dead link is noticed without this limit.
+UNPACK_SECONDS = 1800.0
 
 
 class UploadRefused(Exception):
@@ -68,19 +75,26 @@ async def arrived(conn, path: str, total: int, *, checksums: bool = False) -> di
 
 async def receive(conn, path: str, chunks: AsyncIterator[bytes], *,
                   offset: int = 0, total: int | None = None,
-                  sha256: str | None = None,
+                  sha256: str | None = None, unpack: bool = False,
                   on_write: Callable[[], None] = lambda: None) -> dict:
     """Write `chunks` into the file from `offset` on. The last of `total`
     bytes finishes it; without a `total`, the end of `chunks` does.
 
     `sha256` is of the whole file. It is compared on the instance before the
-    file gets its name.
+    file gets its name. With `unpack` the file is a tar archive: it is unpacked
+    into the folder it lies in, and removed. What that folder has besides
+    stays, and a file of the same name is replaced.
     """
     async with _only_writer(conn, path), conn.sftp() as sftp:
         at = await _write(sftp, path, chunks, offset, total, on_write)
         if total is not None and at < total:
             return {"path": path, "arrived_bytes": at, "complete": False}
-        await _finish(conn, sftp, path, at, sha256)
+        await _compare(conn, sftp, path, at, sha256)
+        if unpack:
+            await _unpack(conn, sftp, path + PART, at)
+            return {"path": posixpath.dirname(path), "bytes": at,
+                    "complete": True, "unpacked": True}
+        await _name(sftp, path)
         return {"path": path, "bytes": at, "complete": True}
 
 
@@ -143,7 +157,7 @@ async def _write(sftp, path: str, chunks: AsyncIterator[bytes], offset: int,
     return at
 
 
-async def _finish(conn, sftp, path: str, total: int, sha256: str | None) -> None:
+async def _compare(conn, sftp, path: str, total: int, sha256: str | None) -> None:
     part = path + PART
     there = await _look(sftp, part)
     wrong = ""
@@ -157,11 +171,36 @@ async def _finish(conn, sftp, path: str, total: int, sha256: str | None) -> None
         raise UploadRefused(
             409, f"What arrived for {path} is not the file that was sent: "
                  f"{wrong}. It was removed; send the file again.")
+
+
+async def _name(sftp, path: str) -> None:
+    part = path + PART
     replaced = await _look(sftp, path)
     if replaced is not None and replaced.permissions is not None:
         # A script that was made executable stays executable.
         await sftp.chmod(part, stat.S_IMODE(replaced.permissions))
     await sftp.posix_rename(part, path)
+
+
+async def _unpack(conn, sftp, part: str, size: int) -> None:
+    folder = posixpath.dirname(part)
+    code, _out, err = await conn.run(
+        unpack_line(part), timeout=UNPACK_SECONDS + size / 10_000_000)
+    if code:
+        # What is wrong (a full disk, a file that belongs to root) is not
+        # wrong with the archive, and it may have taken an hour to come. 422:
+        # trying again by itself does not help.
+        raise UploadRefused(
+            422, f"Not everything could be unpacked into {folder}, so some of "
+                 f"its files may be old or missing: {err.strip()[-400:]} All of "
+                 f"it did arrive and is kept as {part}, so the same upload is "
+                 f"quick the next time.")
+    await sftp.remove(part)
+
+
+def unpack_line(part: str) -> str:
+    return (f"tar -xf {shlex.quote(part)} "
+            f"-C {shlex.quote(posixpath.dirname(part))}")
 
 
 async def _blocks(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:

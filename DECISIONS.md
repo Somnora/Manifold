@@ -18813,3 +18813,39 @@ through. Running a failed test again: hides the next real one.
 
 **Costs.** A machine that is slow only for the moment of the measurement, and fast
 again when `slowdown()` is asked, can still fail such a test.
+
+## 2026-12-24 - Phase 176: a folder is one upload
+
+**Found**, in the owner's records since mid-October. Of 324 uploads by agents, 271
+came in groups of three or more, 245 of those from one local folder, and 32 were
+archives that an agent had packed itself. Each is a call that the agent has to write
+and wait for. Folders could be downloaded whole (Phase 166), and not sent.
+
+**What.** `upload_file` takes a folder. It is sent as one tar archive over the route
+that files use, so it goes on after a break and its SHA-256 is compared. Then it is
+unpacked where it lies and removed. It is merged into what is there: a file of the
+same name is replaced, everything else stays.
+
+The archive is never written on this machine. It is made while it is sent, from the
+same files in the same order, so any part of it can be made again. It does not say
+which user made it.
+
+**Not sent:** `.git`, `node_modules`, virtual environments, `__pycache__`, `.env`
+files (they hold keys, and nobody would notice that they went along), and links that
+lead out of the folder. `left_out` names them, and each can be sent by its own path.
+
+**When unpacking fails** (a full disk, a file that belongs to root) the archive stays
+on the instance and the answer says that files there may be old or missing. It is not
+all or nothing: a second folder beside the first would need the room twice, and could
+not be merged by a rename.
+
+**Alternatives.** One upload for each file: several round trips each, minutes for a
+thousand small ones. An archive in a temporary file: needs the room on this disk.
+rsync: asks for its own SSH login beside the managed connection. Reading .gitignore:
+what it names, such as a dataset, is often what has to go.
+
+**Costs.** The instance needs room for the archive and its contents at once. While it
+is unpacked, a program there can read a file that is half written. An app from before
+this phase keeps the archive as a file; the tool says so. Whoever waits for a folder
+with a second call is told that it has arrived for 15 minutes; after that the same
+call sends it again.

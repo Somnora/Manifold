@@ -131,10 +131,10 @@ answers `still_running: true` with a handle: wait for it with
 not protect the box from the idle sweep.
 
 `upload_file` puts local files on the instance (relative paths land on the
-persistent filesystem) and `download_file` brings results back. Both take a
-file of any size and compare its SHA-256: never split one or check it by hand.
-A large one answers `complete: false` and goes on by itself: call again with
-the same arguments to wait.
+persistent filesystem) and `download_file` brings results back. A folder is
+ONE `upload_file` call. Both take any size and compare the SHA-256: never
+split a file or check it. A large one answers `complete: false` and goes on by
+itself: the same call again waits.
 `list_persistent_files` lists what is there whenever an instance mounting
 the filesystem is connected, no S3 keys needed.
 

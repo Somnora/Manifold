@@ -31,6 +31,7 @@ import inspect
 import json
 import os
 import shutil
+import tarfile
 import time
 from typing import Annotated, Any
 
@@ -1898,24 +1899,175 @@ UPLOAD_SMALL_BYTES = 8 * 1024 * 1024
 # Of uploads and downloads.
 FILE_TRIES = 20
 FILE_RETRY_SECONDS = 10.0
+# So long the call that comes to ask is told that a folder has arrived. After
+# that the same call sends it again.
+ARRIVED_SINCE_SECONDS = 900.0
 
 
 class _FileStopped(Exception):
-    pass
+    """`final`: trying again changes nothing."""
+
+    def __init__(self, message: str, final: bool = False):
+        super().__init__(message)
+        self.final = final
+
+
+class _File:
+    """What is sent of a local file: its bytes."""
+
+    params: dict[str, Any] = {}           # of the request that carries them
+
+    def __init__(self, local_path: str):
+        now = os.stat(local_path)
+        self.local_path = local_path
+        self.total = now.st_size
+        self.version: Any = (now.st_size, now.st_mtime_ns)
+
+    def blocks(self, start: int = 0):
+        """Its bytes from `start` on, a piece at a time."""
+        with open(self.local_path, "rb") as file:
+            file.seek(start)
+            while block := file.read(1024 * 1024):
+                yield block
+
+
+class _Folder:
+    """What is sent of a local folder: one tar archive (Phase 176). It is made
+    while it is sent, so it needs no room on this disk. The same files give
+    the same bytes, so what broke off goes on where it stopped."""
+
+    params = {"unpack": True}
+
+    def __init__(self, local_path: str):
+        self.local_path = local_path
+        self.parts: list[tuple[bytes, str, int]] = []   # header, file, its size
+        self.files = self.content = 0
+        self.left_out: list[str] = []
+        self.version: Any = []
+        for root, folders, files in os.walk(local_path, onerror=_raise):
+            here = os.path.relpath(root, local_path)
+            for name in sorted(folders + files):
+                self._add(os.path.normpath(os.path.join(here, name)),
+                          name in folders)
+            folders[:] = sorted(f for f in folders if not _stays_here(f))
+            if len(self.parts) > FOLDER_FILES:
+                raise _FileStopped(
+                    f"{local_path} has more than {FOLDER_FILES:,} files. Pack "
+                    f"it into one archive and upload that")
+        # A tar ends with 1024 zeros.
+        self.total = 1024 + sum(len(header) + _padded(size)
+                                for header, _file, size in self.parts)
+
+    def _add(self, name: str, is_folder: bool) -> None:
+        file = os.path.join(self.local_path, name)
+        now = os.lstat(file)
+        info = tarfile.TarInfo(name)
+        info.mode, info.mtime = now.st_mode & 0o777, int(now.st_mtime)
+        link = os.path.islink(file)
+        if _stays_here(os.path.basename(name)) or not (
+                self._stays_inside(file) if link else
+                is_folder or os.path.isfile(file)):
+            self.left_out.append(name)
+            return
+        if link:
+            info.type, info.linkname = tarfile.SYMTYPE, os.readlink(file)
+        elif is_folder:
+            # Unpacking the files makes the folders. On the instance one of
+            # them may be a link to another disk, and it stays one.
+            if os.listdir(file):
+                return
+            info.type = tarfile.DIRTYPE
+        else:
+            if not os.access(file, os.R_OK):
+                raise _FileStopped(f"cannot read {file}. Nothing was sent")
+            info.size = now.st_size
+            self.files += 1
+            self.content += info.size
+        self.version.append((name, now.st_size, now.st_mtime_ns, info.linkname))
+        self.parts.append((info.tobuf(), file, info.size))
+
+    def _stays_inside(self, link: str) -> bool:
+        target = os.readlink(link)
+        folder = os.path.realpath(self.local_path)
+        there = os.path.realpath(link)
+        return not os.path.isabs(target) and there.startswith(folder + os.sep)
+
+    def blocks(self, start: int = 0):
+        """The archive's bytes from `start` on, a piece at a time."""
+        held = bytearray()
+        for block in self._pieces(start):
+            held += block
+            if len(held) >= 1024 * 1024:
+                yield bytes(held)
+                held.clear()
+        yield bytes(held)
+
+    def _pieces(self, start: int):
+        for header, file, size in self.parts:
+            length = len(header) + _padded(size)
+            if start < length:
+                yield header[start:]
+                yield from _content(file, size, max(0, start - len(header)))
+            start = max(0, start - length)
+        yield bytes(1024 - start)
+
+
+# Of a folder these are not sent: what is made anew on the instance, and the
+# files that hold keys. The answer names them.
+NOT_SENT = {".git", "node_modules", ".venv", "venv", "__pycache__", ".DS_Store"}
+FOLDER_FILES = 100_000
+
+
+def _stays_here(name: str) -> bool:
+    return name in NOT_SENT or name == ".env" or (
+        name.startswith(".env.")
+        and not name.endswith((".example", ".sample", ".template")))
+
+
+def _padded(size: int) -> int:
+    return -(-size // 512) * 512          # tar works in blocks of 512 bytes
+
+
+def _content(path: str, size: int, start: int):
+    if start < size:
+        with open(path, "rb") as file:
+            file.seek(start)
+            while start < size:
+                block = file.read(min(1024 * 1024, size - start))
+                if not block:
+                    raise _FileStopped(f"{path} got shorter while it was sent")
+                start += len(block)
+                yield block
+    yield bytes(_padded(size) - max(start, size))
+
+
+def _raise(exc: OSError) -> None:
+    raise exc
+
+
+def _source(local_path: str) -> "_File | _Folder":
+    if os.path.isdir(local_path):
+        return _Folder(local_path)
+    if os.path.exists(local_path) and not os.path.isfile(local_path):
+        raise _FileStopped(f"{local_path} is neither a file nor a folder")
+    return _File(local_path)
 
 
 class _Upload:
-    """One file on its way to an instance. It goes on between the calls of
-    upload_file, which start it, wait for it and say how far it is."""
+    """One file or folder on its way to an instance. It goes on between the
+    calls of upload_file, which start it, wait for it and say how far it is."""
 
     running: dict[tuple[str, str], "_Upload"] = {}
+    # Folders that arrived after a call had answered "not yet", for the call
+    # that comes to ask. A file is looked at on the instance instead.
+    arrived_since: dict[tuple[str, str], "_Upload"] = {}
 
-    def __init__(self, target: str, path: str, local_path: str,
-                 version: tuple[int, int]):
+    def __init__(self, target: str, path: str, source: "_File | _Folder"):
         self.key = (target, path)
-        self.local_path = local_path
-        self.version = version            # size and time of the last change
-        self.total = version[0]
+        self.source = source
+        self.local_path = source.local_path
+        self.total = source.total
+        self.asked_again = False          # a call said "ask again"
         self.accepted = False             # the instance said it may come
         self.arrived = self.sent = 0
         self.problem = ""
@@ -1924,31 +2076,41 @@ class _Upload:
         self.task = asyncio.create_task(self._run())
 
     async def _run(self) -> dict:
-        furthest = tries = 0
         try:
-            while True:
-                try:
-                    return await self._send()
-                except _FileStopped as exc:
-                    self.problem = str(exc)
-                now = _version(self.local_path)
-                if now is None:
-                    return {"error": f"cannot read {self.local_path} any more"}
-                if now != self.version:
-                    return {"error": f"{self.local_path} changed while it was "
-                                     f"being uploaded. Call again to send it "
-                                     f"as it is now."}
-                tries = 1 if self.arrived > furthest else tries + 1
-                furthest = max(furthest, self.arrived)
-                if not self.accepted or tries > FILE_TRIES:
-                    kept = (f" (what arrived is kept, about {self.arrived} of "
-                            f"{self.total} bytes; call again to go on)"
-                            if self.arrived else "")
-                    return {"error": self.problem + kept}
-                await asyncio.sleep(FILE_RETRY_SECONDS)
+            result = await self._until_there()
+            if self.asked_again and isinstance(self.source, _Folder):
+                self.arrived_since[self.key] = self
+                self.ended = time.monotonic()
+            return result
         finally:
             if self.running.get(self.key) is self:
                 del self.running[self.key]
+
+    async def _until_there(self) -> dict:
+        furthest = tries = 0
+        while True:
+            try:
+                return await self._send()
+            except _FileStopped as exc:
+                self.problem = str(exc)
+                if exc.final:
+                    return {"error": self.problem}
+            try:
+                now = await asyncio.to_thread(_source, self.local_path)
+            except (OSError, _FileStopped):
+                return {"error": f"cannot read {self.local_path} any more"}
+            if now.version != self.source.version:
+                return {"error": f"{self.local_path} changed while it was "
+                                 f"being uploaded. Call again to send it "
+                                 f"as it is now."}
+            tries = 1 if self.arrived > furthest else tries + 1
+            furthest = max(furthest, self.arrived)
+            if not self.accepted or tries > FILE_TRIES:
+                kept = (f" (what arrived is kept, about {self.arrived} of "
+                        f"{self.total} bytes; call again to go on)"
+                        if self.arrived else "")
+                return {"error": self.problem + kept}
+            await asyncio.sleep(FILE_RETRY_SECONDS)
 
     async def _send(self) -> dict:
         there: dict = {}
@@ -1956,8 +2118,11 @@ class _Upload:
             there = await self._request("GET", checksums=True)
             self.accepted = True
         self.arrived = there.get("arrived_bytes", 0)
-        start, whole = await asyncio.to_thread(
-            _sha256, self.local_path, self.arrived)
+        try:
+            start, whole = await asyncio.to_thread(
+                _sha256, self.source, self.arrived)
+        except OSError as exc:
+            raise _FileStopped(f"cannot read {self.local_path}: {exc}")
         if there.get("file_sha256") == whole:
             return {"path": there["path"], "bytes": self.total, "complete": True}
         if there.get("arrived_sha256") != start:
@@ -1965,17 +2130,32 @@ class _Upload:
         self.sent = self.arrived
         self.began, self.problem = time.monotonic(), ""
         answer = await self._request("PUT", self._bytes(), offset=self.sent,
-                                     sha256=whole)
+                                     sha256=whole, **self.source.params)
         if not answer.get("complete"):
             raise _FileStopped("the file got shorter while it was sent")
+        if isinstance(self.source, _Folder):
+            return self._folder_answer(answer)
         return answer
 
+    def _folder_answer(self, answer: dict) -> dict:
+        if not answer.get("unpacked"):
+            return {"error": f"the running Manifold app is older than this tool "
+                             f"and cannot unpack a folder. The archive is on the "
+                             f"instance as {answer['path']}. Restart or update "
+                             f"the app"}
+        result = {"path": answer["path"], "files": self.source.files,
+                  "bytes": self.source.content, "complete": True}
+        if self.source.left_out:
+            result["left_out"] = self.source.left_out[:20]
+            if len(self.source.left_out) > 20:
+                result["left_out_count"] = len(self.source.left_out)
+        return result
+
     async def _bytes(self):
-        with open(self.local_path, "rb") as file:
-            file.seek(self.sent)
-            while block := await asyncio.to_thread(file.read, 1024 * 1024):
-                yield block
-                self.sent += len(block)
+        blocks = self.source.blocks(self.sent)
+        while block := await asyncio.to_thread(next, blocks, b""):
+            yield block
+            self.sent += len(block)
 
     async def _request(self, method: str, content=None, **params) -> dict:
         try:
@@ -2027,29 +2207,21 @@ async def _upload_request(key: tuple[str, str], method: str, content=None,
         answer = {"detail": resp.text.strip()[:300]}
     if resp.status_code >= 400:
         raise _FileStopped(str(answer.get("detail")
-                                 or f"HTTP {resp.status_code}"))
+                                 or f"HTTP {resp.status_code}"),
+                           final=resp.status_code == 422)
     return answer
 
 
-def _version(local_path: str) -> tuple[int, int] | None:
-    try:
-        now = os.stat(local_path)
-    except OSError:
-        return None
-    return now.st_size, now.st_mtime_ns
-
-
-def _sha256(local_path: str, first: int) -> tuple[str | None, str]:
-    """The SHA-256 of the first `first` bytes (None for none) and of the
-    whole file."""
+def _sha256(source: "_File | _Folder", first: int) -> tuple[str | None, str]:
+    """The SHA-256 of the first `first` bytes (None for none) and of all."""
     digest, start = hashlib.sha256(), None
-    with open(local_path, "rb") as file:
-        while block := file.read(min(1024 * 1024, first) or 1024 * 1024):
-            digest.update(block)
-            if first:
-                first -= len(block)
-                if not first:
-                    start = digest.hexdigest()
+    for block in source.blocks():
+        if 0 < first <= len(block):
+            digest.update(block[:first])
+            start, block = digest.hexdigest(), block[first:]
+            first = 0
+        digest.update(block)
+        first = max(0, first - len(block))
     return start, digest.hexdigest()
 
 
@@ -2057,28 +2229,32 @@ def _sha256(local_path: str, first: int) -> tuple[str | None, str]:
 async def upload_file(local_path: str, remote_path: str = "inbox/",
                       instance_id: str | None = None, stop: bool = False,
                       note: str = "") -> dict:
-    """Upload a file of any size from THIS machine to an instance.
-    remote_path ending in '/' keeps the filename; a relative path is on the
-    instance's persistent filesystem. Without instance_id, the one connected
-    instance is used.
+    """Upload a file or a whole folder of any size from THIS machine to an
+    instance. remote_path ending in '/' keeps the name; a relative path is on
+    the persistent filesystem. Without instance_id, the one connected instance
+    is used.
 
-    complete=true: all of it is there and its SHA-256 was compared, so there
-    is no need to split a file or to check it by hand. Until then it is
-    `<path>.part` on the instance and nothing has the real name. A large
-    file answers complete=false after 40 seconds (in Claude Code only after
-    25 min) and goes on by itself: call again with the SAME arguments to
-    wait for it. What broke off goes on where it stopped, in a later session
-    too.
+    A folder is ONE call, not one for each file. It is merged into
+    remote_path. `left_out` names what was not sent (.git, node_modules,
+    virtual environments, .env files): give one as local_path if needed.
+
+    complete=true: all of it is there and its SHA-256 was compared: do not
+    split a file or check it. A large one answers complete=false after 40 s
+    (in Claude Code after 25 min) and goes on by itself: call again with the
+    SAME arguments to wait. What broke off goes on where it stopped.
     stop=true gives an upload up and removes what had arrived.
 
-    REFUSED (409) while the persistent filesystem is not mounted: the file
-    would be lost with the instance. Nothing is uploaded then; wait for the
-    launch to go active and retry."""
+    REFUSED (409) while the persistent filesystem is not mounted: nothing is
+    uploaded then; wait for the launch to go active and retry."""
     args = {"local_path": local_path, "remote_path": remote_path,
             "instance_id": instance_id}
-    version = _version(local_path) if os.path.isfile(local_path) else None
-    if version is None:
-        result = {"error": f"local file not found: {local_path}"}
+    try:
+        source = await asyncio.to_thread(_source, local_path)
+        if isinstance(source, _Folder) and not source.parts:
+            raise _FileStopped(f"there is nothing to send in {local_path}")
+    except (OSError, _FileStopped) as exc:
+        result = {"error": f"local file not found: {local_path}"
+                  if isinstance(exc, FileNotFoundError) else str(exc)}
         await _audit("upload_file", args, note, result["error"])
         return result
     target = await _pick_instance(instance_id, "upload_file", note, args)
@@ -2086,9 +2262,22 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
         return target
     path = remote_path
     if path.endswith("/"):
-        path += os.path.basename(local_path)
+        path += os.path.basename(os.path.abspath(local_path))
+    if isinstance(source, _Folder):
+        path += "/.manifold-upload.tar"
     upload = _Upload.running.get((target, path))
-    if upload is not None and (stop or upload.version != version
+    since = _Upload.arrived_since.pop((target, path), None)
+    if (upload is None and since is not None and not stop
+            and since.source.version == source.version
+            and since.local_path == local_path):
+        ago = time.monotonic() - since.ended
+        if ago < ARRIVED_SINCE_SECONDS:
+            result = {**since.task.result()}
+            if "error" not in result:
+                result["detail"] = f"It was all there {ago:.0f} seconds ago."
+            await _audit("upload_file", args, note, _upload_audit(result))
+            return result
+    if upload is not None and (stop or upload.source.version != source.version
                                or upload.local_path != local_path):
         upload.task.cancel()
         await asyncio.wait({upload.task})
@@ -2105,17 +2294,21 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
                                f"as {path}.part."}
         await _audit("upload_file", args, note, result.get("error", "stopped"))
         return result
-    upload = upload or _Upload(target, path, local_path, version)
+    upload = upload or _Upload(target, path, source)
     await asyncio.wait({upload.task}, timeout=_call_seconds() - FILE_MARGIN_SECONDS)
     if not upload.task.done():
+        upload.asked_again = True
         await _audit("upload_file", args, note,
                      f"in progress: {upload.sent}/{upload.total} bytes")
         return upload.progress()
     result = upload.task.result()
-    await _audit("upload_file", args, note,
-                 f"rejected: {result['error']}" if "error" in result else
-                 f"ok: {result['bytes']} bytes -> {result['path']}")
+    await _audit("upload_file", args, note, _upload_audit(result))
     return result
+
+
+def _upload_audit(result: dict) -> str:
+    return (f"rejected: {result['error']}" if "error" in result else
+            f"ok: {result['bytes']} bytes -> {result['path']}")
 
 
 # A file that was another one so often when it had come is written to all the
@@ -2190,7 +2383,7 @@ class _Download:
         there = os.path.exists(self.part)
         self.found = self.arrived = os.path.getsize(self.part) if there else 0
         if there:
-            _, have = await asyncio.to_thread(_sha256, self.part, 0)
+            _, have = await asyncio.to_thread(_sha256, _File(self.part), 0)
             params["sha256"] = have
         self.began = time.monotonic()
         try:

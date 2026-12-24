@@ -33,6 +33,8 @@ class Box:
         self.may_write = asyncio.Event()
         self.may_write.set()
         self.says: dict[str, bytes] = {}       # what a command prints
+        self.unpacked: list[str] = []          # the tar commands that ran
+        self.tar_fails = b""                   # what they say when they fail
         self.fail_at = None                    # the write of this byte fails, once
         self.rate = 0                          # bytes a second, 0: no limit
         self._free_at = 0.0
@@ -88,15 +90,21 @@ class Box:
         self.server.close()
 
     async def _run(self, process):
-        """Only checksums are worked out. The app also sends lines that are
-        for a GPU box and must not run on this machine."""
+        """Only checksums are worked out and archives unpacked. The app also
+        sends lines that are for a GPU box and must not run on this machine."""
         if process.command in (None, "sleep forever"):    # None: a terminal
             await asyncio.Event().wait()
         if process.command in self.says:
             process.stdout.write(self.says[process.command])
             process.exit(0)
             return
-        if not process.command.startswith("head -c "):
+        if process.command.startswith("tar -xf "):
+            self.unpacked.append(process.command)
+            if self.tar_fails:
+                process.stderr.write(self.tar_fails)
+                process.exit(2)
+                return
+        elif not process.command.startswith("head -c "):
             unmounted = (process.command.startswith("mountpoint -q")
                          and not self.mounted)
             process.exit(78 if unmounted else 0)

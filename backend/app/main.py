@@ -4393,21 +4393,25 @@ def create_app(
     async def upload_bytes(instance_id: str, request: Request, path: str,
                            total: ByteCount, offset: ByteCount = 0,
                            sha256: Annotated[str | None, Query(
-                               pattern="^[0-9a-f]{64}$")] = None):
+                               pattern="^[0-9a-f]{64}$")] = None,
+                           unpack: bool = False):
         """The bytes of a file as the request's body, from `offset` on. They
         are written to the instance as they come in. The file is
         `<path>.part` there until the last of its `total` bytes is written.
         Whatever breaks off goes on from what GET answers. `sha256`, of the
         whole file, is compared on the instance before the file gets its
-        name."""
+        name.
+
+        `unpack`: the file is a tar archive of a folder. It is unpacked into
+        the folder that `path` lies in, and removed."""
         conn, remote = await _upload_target(instance_id, path)
         with _upload_errors():
             result = await uploads.receive(
                 conn, remote, request.stream(), offset=offset, total=total,
-                sha256=sha256,
+                sha256=sha256, unpack=unpack,
                 on_write=lambda: dispatcher.touch_activity(instance_id))
         if result["complete"]:
-            _uploaded(instance_id, remote.rsplit("/", 1)[-1], result)
+            _uploaded(instance_id, result["path"].rsplit("/", 1)[-1], result)
         return result
 
     @app.delete("/instances/{instance_id}/files/upload")
