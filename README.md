@@ -170,9 +170,10 @@ shell already wired to it.
 
 Download it from the
 [latest release](https://github.com/Somnora/Manifold/releases/latest): a
-.dmg for Apple Silicon or Intel Macs, an .msi for Windows. It is a Tauri
-shell around the same backend with the dashboard bundled. First run asks for
-your Lambda API key, validates it, and stores it locally.
+.dmg for Apple Silicon or Intel Macs (macOS 13.3 or later), an .msi for
+Windows. It is a Tauri shell around the same backend with the dashboard
+bundled. First run asks for your Lambda API key, validates it, and stores it
+locally.
 
 Apple and Microsoft have not checked the app, so your computer blocks it the
 first time. On a Mac, open it once, then go to System Settings > Privacy &

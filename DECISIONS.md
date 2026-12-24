@@ -19050,3 +19050,43 @@ promise, so code written for browsers reads "yes" before anybody has answered.
 **Checked** in the shell itself, built from this repository, with a mock backend: a
 research key was deleted after a yes. Downloads and the clipboard interface are there
 in that window too. The Windows app was not tried.
+
+## 2026-12-24 - Phase 183: the dashboard is used in the app's own window
+
+**Found.** Phase 182 showed that the Mac app's window is not a browser, and every
+page check ran in one. So all pages were opened in that window and used: terminal,
+launch, GPU chart, file browser, termination, a coding session from the first message
+to the approved command. All of it works. What does not hold is a promise:
+`Info.plist` said macOS 12. The window uses the WebKit that comes with macOS, and
+Next.js 16 and Tailwind 4 build for the one of Safari 16.4 (macOS 13.3). A script that
+every page loads has a `static {}` block, which older ones cannot even read.
+
+**Decided.**
+- The app asks for macOS 13.3, so an older Mac says so instead of opening a window in
+  which nothing works. README, release notes and `docs/desktop-build.md` name it.
+- `desktop/window-check/check_window.py` is that check. It copies the built app's
+  window program, puts a script in place of its backend, and that starts the backend of
+  this repository with a probe in every page: the page asks for steps, runs them and
+  answers. The release build runs it on both kinds of Mac.
+- The programs are still compiled for macOS 12. That costs nothing, and
+  `check-mac-version.sh` only refuses newer ones.
+
+**Also found,** in every browser. After a session was opened in the Workbench, the
+first scroll up went straight back to the end: the "Jump to latest" bar takes some of the
+conversation's height, and what watches that height still followed, because React takes
+such a watcher down only after the change is on the page. The chat with a served model
+went to its end with every word, wherever the person was reading. Both now use
+`useFollow()` (`lib/useFollow.ts`): it remembers at once that somebody scrolled up,
+watches the size of what is inside instead of guessing what may have changed it, and
+jumps instead of gliding, because a glide looks like a person scrolling.
+`e2e/follow.mjs` holds it. `workbench-session.mjs` failed now and then while waiting for
+the end (2 of 15 runs); with the new pages 18 of 18 passed. That it was the same cause is
+likely, not proven.
+
+**Alternatives.** Apple's `safaridriver` drives Safari, which has `confirm()`, so it
+would have missed the bug. Tauri's WebDriver has no macOS support. Building the pages
+for older browsers would need a Tailwind that is not developed any further.
+
+**Not tried:** a Mac with macOS 12 or 13; that comes from the documentation of Next.js,
+Tailwind and Tauri and from reading the built files. The Windows app's window (Chromium,
+through WebView2) has no such check. Writing to the clipboard needs a real click.

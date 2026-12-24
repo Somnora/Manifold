@@ -119,6 +119,17 @@ jobs:
             "SELECT detail FROM audit_log WHERE action = 'backend_stopped'" |
             grep -Fx 'the app was quit'
 
+      # The page checks in test.yml run in Chromium. The app's window is
+      # Apple's WebKit without a browser around it: it has no confirm(), and
+      # seven buttons did nothing in it until Phase 182.
+      - name: Use the dashboard in the app's own window (macOS)
+        if: matrix.bundles == 'dmg'
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          cd backend
+          uv run python ../desktop/window-check/check_window.py "$RUNNER_TEMP/Manifold.app"
+
       - uses: actions/upload-artifact@v4
         with:
           name: manifold-${{ matrix.os }}
@@ -163,7 +174,7 @@ jobs:
             "${installers[@]}" \
             --repo "${{ github.repository }}" \
             --title "Manifold ${{ github.ref_name }}" \
-            --notes "**macOS:** \`_aarch64.dmg\` is for Apple Silicon (M1 and later), \`_x64.dmg\` for Intel. Apple has not checked this app, so macOS blocks it the first time. Open it once, then go to System Settings > Privacy & Security, scroll down and click Open Anyway. On macOS 14 or earlier, right-click the app and choose Open instead.
+            --notes "**macOS 13.3 or later:** \`_aarch64.dmg\` is for Apple Silicon (M1 and later), \`_x64.dmg\` for Intel. Apple has not checked this app, so macOS blocks it the first time. Open it once, then go to System Settings > Privacy & Security, scroll down and click Open Anyway. On macOS 14 or earlier, right-click the app and choose Open instead.
 
           **Windows:** SmartScreen warns the first time. Click More info, then Run anyway.
 

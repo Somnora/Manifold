@@ -61,6 +61,11 @@ in the app with that promise (the release build does it too):
 ./scripts/check-mac-version.sh /Applications/Manifold.app
 ```
 
+The app promises macOS 13.3. Its programs would run on macOS 12, but its window
+draws the dashboard with the WebKit that comes with macOS, and the pages need
+the one of Safari 16.4, which came with 13.3. A newer Safari on an older macOS
+does not change what the window uses.
+
 On an Intel Mac, `build-backend.sh` also builds OpenSSL (some minutes)
 and compiles `cryptography` with it, because that package has no ready-made
 build for Intel Macs any more. `scripts/build-openssl.sh` names the version.
@@ -82,6 +87,18 @@ afterwards it is incremental.
 Quick smoke test without the shell: `backend/dist/manifold-backend/
 manifold-backend` is a complete standalone product - run it (optionally
 `MANIFOLD_MOCK=1`) and open http://127.0.0.1:8000.
+
+To use the dashboard in the app's own window without touching anything real
+(quit Manifold first, it needs port 8000; about 45 seconds):
+
+```bash
+cd backend
+uv run python ../desktop/window-check/check_window.py /Applications/Manifold.app
+```
+
+It takes only the window from that app. The backend and the pages come from the
+checkout (`backend/`, `dashboard/out`), in mock mode and with an empty home
+folder. The release build runs it on both kinds of Mac.
 
 ## CI
 
