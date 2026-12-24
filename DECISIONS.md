@@ -19169,3 +19169,45 @@ also those written by commands, but costs git calls at every look at a session a
 what other programs changed as well. Judging the answer's text would be guessing.
 
 **Not tried:** a larger model, which this computer has no memory for.
+
+## 2026-12-24 - Phase 186: an edit that does not fit shows the lines to copy
+
+**Context.** In real sessions with small models on this computer nearly every task failed
+at `edit_file`. The model copied the text wrongly, by leaving out a comment, indenting a
+block as in another place, or guessing. The answer listed the three lines most like the
+first one, with their numbers, and told it to read the file again. Mostly it sent the same
+call again.
+
+**Measured.** Six failed edits, taken from such sessions or made like them, each followed
+by the message in question; then the next reply of a real model (Qwen2.5-Coder 3B, Q4_K_M,
+llama-server, temperature 0.7) was checked: does its edit apply, and is the bug gone?
+
+| Message (the same five cases) | Next reply fixes it |
+| --- | --- |
+| before: three single lines | 1 of 40 |
+| the lines there, 3 before and 5 after | 13 of 40 |
+| the same, naming the first line that differs | 14 of 40 |
+| 1 line before and 2 after, naming the difference | 17 of 40 |
+| **1 line before and 2 after** | 20 of 40; as built, 27 of 60 |
+
+With the old message 13 of those 40 replies read the file first, which may still lead to
+the fix one step later; that was not followed. Whole sessions with one small task: 4 of 9
+edits applied and 3 of 6 tasks were done, before 1 of 7 and 1 of 6. That is too few to
+prove anything by itself; it points the same way.
+
+**Decided.**
+- The refusal shows the file's own lines at the closest place, without line numbers, which
+  small models copy along.
+- The sixth case was a block that is only indented differently as a whole. It is made at
+  once: when the lines, without their common indentation, are in the file at exactly one
+  place, both texts are moved to the indentation there. Nothing is guessed: the lines'
+  indentation relative to each other must be the file's, and a new line further left than
+  the old ones, a second such place, or a file with Windows line ends is refused as before.
+
+**Alternatives.** Accepting text that is only similar (other tools do, by a score) can
+change the wrong place without a word. Ignoring all whitespace would have to invent the
+indentation of the new lines.
+
+**Not tried:** larger models. They fail here less often, and the message is about as long
+as before for them. Left as it is: a call written as text whose JSON is broken by quotes
+inside the code, which ended all tries of one of the five cases.

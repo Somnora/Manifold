@@ -80,6 +80,10 @@ MATCH_LINES_LIMIT = 100                 # line numbers of matches an edit report
 # lines in pure Python (difflib): about 2 ms a line in the worst case, so a
 # 4 MB file could take 45 s. It runs in a worker thread, and stops here.
 HINT_SECONDS = 0.5
+EXCERPT_LINES = 40                      # of the file, shown when old_text does not fit
+EXCERPT_CHARS = 4000
+MOVED_NOTE = (" old_text was indented differently from the file; both texts were moved "
+              "to the file's indentation.")
 # glob_files / grep_search
 GLOB_LIMIT = 500
 GREP_LINE_CAP = 300
@@ -733,6 +737,106 @@ def _closest_lines(content: str, old_text: str) -> list[tuple[int, str]] | None:
     return [(index + 1, file_lines[index]) for index in best]
 
 
+def _closest_place(file_lines: list[str], old_text: str,
+                   closest: list[tuple[int, str]]) -> tuple[int, int]:
+    """(line number where old_text most likely was meant to begin, line
+    number of the first difference there), from the closest lines: the one
+    after which most of old_text's lines follow in place, then the one most
+    like its first line."""
+    asked = old_text.strip("\n").split("\n")
+    lead = next((i for i, line in enumerate(asked) if line.strip()), 0)
+    wanted = asked[lead].strip()[:LINE_CHAR_CAP]
+
+    def fits(candidate: tuple[int, str]) -> tuple[int, float, int]:
+        number, line = candidate
+        there = file_lines[max(0, number - 1 - lead):][:len(asked)]
+        same = sum(a.strip() == b.strip() != "" for a, b in zip(asked, there))
+        ratio = difflib.SequenceMatcher(None, line.strip()[:LINE_CHAR_CAP], wanted).ratio()
+        return same, ratio, -number
+
+    start = max(1, max(closest, key=fits)[0] - lead)
+    there = file_lines[start - 1:start - 1 + len(asked)]
+    differs = next((i for i, (a, b) in enumerate(zip(asked, there)) if a != b), len(there))
+    return start, min(start + differs, len(file_lines))
+
+
+def _excerpt(content: str, old_text: str, closest: list[tuple[int, str]]) -> str:
+    """The file's own text where old_text was probably meant to be: what the
+    next call has to copy. Without line numbers, which small models copy too.
+    Measured with a real 3B model (DECISIONS.md, Phase 186): its next edit
+    was right in 20 of 40 tries, and in 1 of 40 when it was shown three
+    single lines and told to read the file again. A larger excerpt was worse."""
+    file_lines = [line.rstrip("\r") for line in split_lines(content)]
+    start, differs = _closest_place(file_lines, old_text, closest)
+    first = max(1, start - 1)
+    last = min(len(file_lines), start + len(old_text.strip("\n").split("\n")) + 1)
+    if last - first >= EXCERPT_LINES:       # too long to show: where it differs
+        first = max(first, differs - EXCERPT_LINES // 2)
+        last = min(last, first + EXCERPT_LINES - 1)
+    shown = "\n".join(line[:LINE_CHAR_CAP] for line in file_lines[first - 1:last])
+    cut = ""
+    if len(shown) > EXCERPT_CHARS:
+        shown, cut = shown[:EXCERPT_CHARS], " (cut here)"
+    others = [str(number) for number, _ in closest if not first <= number <= last]
+    also = f" (Line {' and '.join(others)} is similar, too.)" if len(others) == 1 else (
+        f" (Lines {' and '.join(others)} are similar, too.)" if others else "")
+    return (f"The closest place is line {start}.{also} Lines {first} to {last} of the file "
+            f"are:\n{shown}\n[end of the lines{cut}]\nCopy old_text from these lines exactly, "
+            f"whitespace included, and send the edit again.")
+
+
+def _indent(line: str) -> str:
+    return line[:len(line) - len(line.lstrip(" \t"))]
+
+
+def _common_indent(lines: list[str]) -> str:
+    return os.path.commonprefix([_indent(line) for line in lines if line.strip()])
+
+
+def _moved_to_fit(content: str, old_text: str, new_text: str) -> tuple[str, str] | None:
+    """(old, new) with the indentation the file has there, when old_text is
+    in the file exactly once apart from being indented as a whole by too much
+    or too little; None otherwise. The lines' indentation relative to each
+    other must be the file's, so nothing is guessed: new_text is moved by the
+    same amount."""
+    asked = old_text.split("\n")
+    ends_line = len(asked) > 1 and asked[-1] == ""
+    if ends_line:
+        asked.pop()
+    ours = _common_indent(asked)
+    bare = [line[len(ours):] if line.strip() else "" for line in asked]
+    lead = next((i for i, line in enumerate(bare) if line), None)
+    if lead is None:
+        return None
+    file_lines = content.split("\n")
+    found = None
+    for at, line in enumerate(file_lines):
+        if line.lstrip(" \t") != bare[lead].lstrip(" \t"):
+            continue                        # cheap: nearly every line ends here
+        start = at - lead
+        there = file_lines[max(0, start):start + len(bare)]
+        theirs = _common_indent(there)
+        if (start < 0 or [row[len(theirs):] if row.strip() else "" for row in there] != bare):
+            continue
+        if found is not None:
+            return None                     # two places: which one is not known
+        found = there, theirs, start + len(bare) < len(file_lines)
+    if found is None or (ends_line and not found[2]):
+        return None
+    there, theirs, _ = found
+    moved = []
+    for line in new_text.split("\n"):
+        if not line.strip():
+            moved.append(line)
+        elif line.startswith(ours):
+            moved.append(theirs + line[len(ours):])
+        else:
+            return None
+    old = "\n".join(there) + ("\n" if ends_line else "")
+    # As text it may also occur inside other lines ("}" does).
+    return (old, "\n".join(moved)) if content.count(old) == 1 else None
+
+
 class EditPlan(NamedTuple):
     """What an edit_file call would do, worked out before anything is written."""
 
@@ -742,6 +846,7 @@ class EditPlan(NamedTuple):
     size: int           # len(updated) in UTF-8 bytes
     old: str            # the text replaced, as matched (CRLF-converted when the
     new: str            # file uses CRLF), and the text put in its place
+    moved: bool = False  # both texts were indented as the file is (_moved_to_fit)
 
 
 def plan_edit(content: str, old_text: str, new_text: str, *, replace_all: bool,
@@ -769,18 +874,21 @@ def plan_edit(content: str, old_text: str, new_text: str, *, replace_all: bool,
         if crlf_old != old_text and content.count(crlf_old):
             old, new = crlf_old, _to_crlf(new_text)
             count = content.count(old)
+    fitted = _moved_to_fit(content, old_text, new_text) if count == 0 else None
+    if fitted is not None:
+        old, new = fitted
+        count = content.count(old)
     if count == 0:
         closest = _closest_lines(content, old_text)
+        again = "\nRead the file again and copy old_text exactly, whitespace included."
         if closest is None:
             hint = (f"Comparing it with the file's lines took longer than "
-                    f"{HINT_SECONDS:g} s, so no closest-line hint was computed.")
+                    f"{HINT_SECONDS:g} s, so no closest-line hint was computed.{again}")
         elif closest:
-            listing = "\n".join(f"{n:>6}\t{line[:LINE_CHAR_CAP]}" for n, line in closest)
-            hint = f"The closest lines in the file are:\n{listing}"
+            hint = _excerpt(content, old_text, closest)
         else:
-            hint = "No line in the file is close to it."
-        raise ToolProblem(f"old_text was not found in {path}. {hint}\nRead the file "
-                          f"again and copy old_text exactly, whitespace included.")
+            hint = f"No line in the file is close to it.{again}"
+        raise ToolProblem(f"old_text was not found in {path}. {hint}")
     lines = _match_lines(content, old, MATCH_LINES_LIMIT)
     if count > 1 and not replace_all:
         raise ToolProblem(f"old_text matches {count} places in {path} (lines "
@@ -798,7 +906,7 @@ def plan_edit(content: str, old_text: str, new_text: str, *, replace_all: bool,
                           f"files up to {EDIT_MAX_BYTES} bytes "
                           f"({EDIT_MAX_BYTES // (1024 * 1024)} MB).")
     updated = content.replace(old, new) if replace_all else content.replace(old, new, 1)
-    return EditPlan(updated, used, lines, size, old, new)
+    return EditPlan(updated, used, lines, size, old, new, moved=fitted is not None)
 
 
 def _plan_and_diff(content: str, args: dict, rel: str) -> tuple[EditPlan, FileDiff]:
@@ -878,7 +986,8 @@ async def _edit_run(ctx: ToolContext, prepared: Prepared) -> ToolOutput:
     diff = cap_diff_lines(full_diff.text)
     noun = "occurrence" if count == 1 else "occurrences"
     text = (f"Edited {shown}: replaced {count} {noun} "
-            f"(line {_listed_lines(lines, count)}).\n{_noted(full_diff.note, diff)}")
+            f"(line {_listed_lines(lines, count)}).{MOVED_NOTE if plan.moved else ''}"
+            f"\n{_noted(full_diff.note, diff)}")
     # `lines` holds the first MATCH_LINES_LIMIT line numbers; replacements
     # is the full count, and lines_truncated says whether they differ.
     data = {"path": rel, "replacements": count, "lines": lines,

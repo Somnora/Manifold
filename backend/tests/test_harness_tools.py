@@ -411,7 +411,7 @@ async def test_edit_file_with_no_match_shows_the_closest_lines(host):
         "path": "src/app.py", "old_text": "def sub(a,b):", "new_text": "def sub(x, y):"})
     assert out.ok is False
     assert out.text.startswith("Error: old_text was not found in src/app.py.")
-    assert "     5\tdef sub(a, b):" in out.text
+    assert "\ndef sub(a, b):\n    return a - b\n" in out.text
     assert (host.root / "src/app.py").read_text() == APP_PY
 
 

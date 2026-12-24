@@ -177,12 +177,12 @@ def test_the_closest_line_hint_has_a_time_budget_and_says_when_it_ran_out(monkey
 
 
 def test_the_hint_still_finds_the_closest_lines_on_ordinary_input():
-    """Behaviour on ordinary input is unchanged: an indentation slip finds
+    """On ordinary input an indentation slip finds
     the line, and an unrelated text says nothing is close."""
     content = "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n"
     with pytest.raises(files_mod.ToolProblem) as caught:
         files_mod.plan_edit(content, "def sub(a,b):", "x", replace_all=False, path="app.py")
-    assert "     5\tdef sub(a, b):" in str(caught.value)
+    assert "Lines 4 to 6 of the file are:\n\ndef sub(a, b):\n" in str(caught.value)
     with pytest.raises(files_mod.ToolProblem) as nothing:
         files_mod.plan_edit(content, "zzzzzzzzzzzz", "x", replace_all=False, path="app.py")
     assert "No line in the file is close to it." in str(nothing.value)

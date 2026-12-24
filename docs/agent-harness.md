@@ -708,8 +708,15 @@ could forge a match in another file); the result is then marked incomplete. In a
 own file operations on a GPU box run `python3 -I` from `/`, so nothing in
 the workspace is loaded as code.
 
-When `edit_file` cannot find `old_text`, it lists the three file lines
-closest to its first line; if comparing them takes longer than 0.5 s (a
+When `old_text` is in the file once, but indented as a whole by more or less,
+`edit_file` makes the edit with the file's indentation and moves `new_text` by
+the same amount; the result says so. The lines must be indented towards each
+other as in the file, and there must be one such place only. The approval card
+and the diff show the text as it is written.
+
+When `edit_file` cannot find `old_text`, it shows the file's own lines at the
+closest place, at most 40 of them, for the model to copy from, and names up to
+two other similar lines. If comparing takes longer than 0.5 s (a
 large file of long, similar lines), it says no hint was computed. That work,
 and every diff, runs off the backend's event loop. An edit's result reports
 the line numbers of at most its first 100 replacements. For a file whose
