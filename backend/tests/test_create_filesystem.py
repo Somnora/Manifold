@@ -82,6 +82,23 @@ def test_delete_with_confirmation_deletes_and_audits(client):
     assert "filesystem_deleted" in actions
 
 
+def test_what_saved_copies_take_is_listed_until_the_filesystem_is_gone(client):
+    """And one made later under the same name does not inherit it."""
+    db = client.app.state.orchestrator.db
+
+    def listed():
+        return next(f["saved_copies"] for f in client.get("/filesystems").json()["filesystems"]
+                    if f["name"] == "doomed")
+    client.post("/filesystems", json={"name": "doomed", "region": "us-east-1"})
+    assert listed() is None
+    db.record_saved_copies("doomed", 7)
+    db.record_saved_copies("doomed", 9)
+    assert listed()["size_bytes"] == 9 and listed()["measured_at"]
+    client.delete("/filesystems/doomed?confirm_name=doomed")
+    client.post("/filesystems", json={"name": "doomed", "region": "us-east-1"})
+    assert listed() is None
+
+
 def test_delete_wrong_confirmation_still_refuses(client):
     client.post("/filesystems", json={
         "name": "doomed", "region": "us-east-1"})

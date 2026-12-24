@@ -488,6 +488,15 @@ CREATE TABLE IF NOT EXISTS volumes (
     fstype          TEXT
 );
 
+-- What the copies of ended machines (<filesystem>/ephemeral-backup/) took when
+-- a machine that had the filesystem last ended. Only a running machine can
+-- look, so this is kept, with its time (Phase 157).
+CREATE TABLE IF NOT EXISTS saved_copies (
+    filesystem      TEXT PRIMARY KEY,
+    size_bytes      INTEGER NOT NULL,
+    measured_at     TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS watches (
     id              TEXT PRIMARY KEY,
     created_at      TEXT NOT NULL,
@@ -2011,6 +2020,22 @@ class Database:
     def delete_volume(self, name: str) -> bool:
         cur = self._execute("DELETE FROM volumes WHERE name = ?", (name,))
         return cur.rowcount > 0
+
+    # -- copies of ended machines (Phase 157) ------------------------------
+
+    def record_saved_copies(self, filesystem: str, size_bytes: int) -> None:
+        self._execute(
+            """INSERT OR REPLACE INTO saved_copies (filesystem, size_bytes, measured_at)
+               VALUES (?, ?, ?)""", (filesystem, size_bytes, utcnow()))
+
+    def saved_copies(self) -> dict[str, dict]:
+        """{filesystem: {"size_bytes", "measured_at"}}, those ever measured."""
+        rows = self._execute("SELECT * FROM saved_copies").fetchall()
+        return {r["filesystem"]: {"size_bytes": r["size_bytes"],
+                                  "measured_at": r["measured_at"]} for r in rows}
+
+    def forget_saved_copies(self, filesystem: str) -> None:
+        self._execute("DELETE FROM saved_copies WHERE filesystem = ?", (filesystem,))
 
     # -- research keys (Phase 100): metadata only, never values ------------
 

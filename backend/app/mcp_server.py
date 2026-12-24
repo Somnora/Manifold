@@ -1719,7 +1719,9 @@ async def get_job_logs(task_id: str, tail: int = 100, note: str = "") -> dict:
 @mcp.tool()
 async def list_filesystems(note: str = "") -> dict:
     """Persistent filesystems with their regions. Filesystems are
-    region-locked: an instance can only mount one in its own region."""
+    region-locked: an instance can only mount one in its own region.
+    saved_copies: what files of ended machines (ephemeral-backup/) took when
+    last measured. They stay, and bill, until deleted."""
     return await _call("list_filesystems", "GET", "/filesystems", note=note)
 
 

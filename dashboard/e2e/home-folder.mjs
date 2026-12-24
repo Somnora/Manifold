@@ -123,6 +123,14 @@ await until("the end of the workspace", async () => (await state()) === "termina
 ok(asked.length === 2 && asked.every((p) => p.get("force") === "false"),
    "a yes ends it the same way");
 
+// 3. What the copies of both take is said where storage is looked at.
+await page.goto(`${BASE}/storage`, { waitUntil: "domcontentloaded" });
+const copies = page.getByText("Copies from ended machines took");
+await copies.waitFor({ timeout: 30000 });
+ok(/took 3\.0 GB here on \w+ \d+.*until you delete them/s.test(await copies.innerText()),
+   "the storage page says what the saved copies take");
+await shot("storage");
+
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");
 process.exit(fail.length ? 1 : 0);

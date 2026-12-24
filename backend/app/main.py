@@ -8518,6 +8518,7 @@ def create_app(
 
     @app.get("/filesystems")
     async def list_filesystems():
+        copies = db.saved_copies()
         return {
             "filesystems": [
                 {
@@ -8526,6 +8527,9 @@ def create_app(
                     "mount_point": fs.mount_point,
                     "is_in_use": fs.is_in_use,
                     "bytes_used": fs.bytes_used,
+                    # What the copies of ended machines took, and when that
+                    # was measured. null: never measured.
+                    "saved_copies": copies.get(fs.name),
                 }
                 for fs in await lambda_client.list_filesystems()
             ],

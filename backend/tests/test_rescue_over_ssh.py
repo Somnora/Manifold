@@ -7,11 +7,13 @@ folder. Only `mountpoint` is a stand-in, because nothing can be mounted here.
 """
 
 import asyncio
+import re
 import shutil
 import sys
 
 import pytest
 
+from app import orchestrator
 from app.lambda_api import MockLambdaClient
 from app.main import create_app
 from app.orchestrator import HomeFilesAtRisk, TerminationBlocked
@@ -43,7 +45,8 @@ class RescueBox(GpuBox):
         self.tool("mountpoint", f"exit {0 if self.mounted else 1}")
         if "rsync -a" in command:
             self.copying.set()
-        return super().runs(command) or "rsync -a" in command
+        return (super().runs(command) or "rsync -a" in command
+                or command.startswith("du -sk "))
 
     def put(self, path: str, data: bytes = b"12345") -> None:
         self.path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -160,3 +163,35 @@ async def test_the_home_folder_is_asked_about(box):
         await box.orch.terminate(iid, lose_home_files=False)
     assert [f["path"] for f in asked.value.home["files"]] == ["~/results/scores.json"]
     assert box.clouds.instances[iid].status == "active"
+
+
+async def test_what_all_copies_take_is_measured_before_the_machine_is_gone(box):
+    """Nobody can look afterwards, and they bill as storage until somebody
+    deletes them (Phase 157)."""
+    sizes = []
+    for run in (b"1", b"2"):
+        iid = await box.launch()
+        box.put(f"{SCRATCH}/outputs/model.pt", run * 3_000_000)
+        rescue = (await box.orch.terminate(iid))["rescue"]
+        sizes.append(rescue["saved_copies"]["size_bytes"])
+    assert 3_000_000 <= sizes[0] < 3_500_000 and 6_000_000 <= sizes[1] < 7_000_000
+    name = VOLUME.rsplit("/", 1)[1]
+    kept = box.orch.db.saved_copies()[name]
+    assert kept["size_bytes"] == sizes[1] and kept["measured_at"]
+    said = sorted(n["body"].partition("; ")[2] for n in box.orch.db.list_notifications()
+                  if n["kind"] == "data_transferred")
+    for text, megabytes in zip(said, "25", strict=True):    # 2.9 and 5.7, plus folders
+        assert re.fullmatch(rf"copies from ended machines now take {megabytes}\.\d MB "
+                            f"on {name}", text)
+
+
+@pytest.mark.parametrize("du", ["exit 1", "echo what", "sleep 30"])
+async def test_a_size_that_is_not_known_is_not_told_and_stops_nothing(box, du, monkeypatch):
+    monkeypatch.setattr(orchestrator, "MEASURE_COPIES_SECONDS", 0.5)
+    box.tool("du", du)
+    iid = await box.launch()
+    box.put(f"{SCRATCH}/outputs/model.pt")
+    result = await box.orch.terminate(iid)
+    assert result["terminated"] and result["rescue"]["synced_to"]
+    assert result["rescue"]["saved_copies"] is None
+    assert box.orch.db.saved_copies() == {}

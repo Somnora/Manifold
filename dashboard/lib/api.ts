@@ -260,6 +260,8 @@ export type Filesystem = {
   mount_point: string;
   is_in_use: boolean;
   bytes_used: number;
+  // Files of ended machines, in ephemeral-backup/ on it. null: never measured.
+  saved_copies: { size_bytes: number; measured_at: string } | null;
 };
 
 // A GCP data volume (Phase 112): a Persistent Disk that outlives the
@@ -1073,6 +1075,8 @@ export type RescueReport = {
   other_files: { count: number; size_bytes: number } | null;
   synced_to: string | null;
   sync_error: string;
+  // All saved copies on that filesystem, this one included. null: not known.
+  saved_copies: { filesystem: string; size_bytes: number } | null;
   downloaded: { path: string; size_bytes: number; bytes_written: number }[];
   downloaded_bytes: number;
   skipped: { path: string; size_bytes: number; reason: string }[];

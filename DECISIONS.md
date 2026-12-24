@@ -18189,3 +18189,28 @@ wait itself.
 **Not tried:** a Mac with macOS 12, 13 or 14. The check reads what the files
 say; it does not start them there.
 The Intel and Windows builds with uv's Python: only GitHub can make those.
+
+## 2026-12-23 - Phase 157: what the saved copies take is said
+
+**Found:** since Phase 152 every ended machine leaves a folder of its own in
+`ephemeral-backup/` on the persistent filesystem. That storage bills by size,
+nothing deletes the folders, and nothing said that they were there. The cloud
+only tells how full the whole filesystem is.
+
+**Decided:**
+- When a machine's files have been copied, and while it still runs, Manifold
+  asks it for the size of all copies (`du`, at most 20 seconds). Afterwards
+  nobody can look until the next machine is up.
+- The bell and the audit log say it with each rescue. The Storage page and
+  `GET /filesystems` (so `list_filesystems` for agents) have the last figure
+  with its time. Copies that were deleted since then are still in it, which is
+  why the time is there.
+- When the size is not known, nothing is said and nothing waits for it: the
+  machine ends as before.
+
+**Not done:** deleting old copies by age or size. They are the only copy of
+somebody's results, and Manifold cannot know which ones were looked at. They can
+be deleted in the Files panel of a running machine that has the filesystem.
+
+**Alternatives:** asking through the storage API works without a machine, but
+needs storage keys, which the owner has not set, and lists every single file.

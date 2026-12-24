@@ -1114,6 +1114,14 @@ class MockSSHConnection:
 
             return _Home()
 
+        if command.startswith("du -sk "):       # data_safety.measure_copies_command
+            class _Size:
+                exit_status = 0
+                stdout = "3145728\t" + command.split()[-1]     # 3 GB
+                stderr = ""
+
+            return _Size()
+
         if command.endswith("| sha256sum"):
             # uploads.checksum_line. Its answer decides whether an uploaded
             # file gets its name, in mock mode too.

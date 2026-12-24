@@ -62,7 +62,9 @@ from .data_safety import (
     local_path,
     look_for_files_command,
     look_in_home_command,
+    measure_copies_command,
     plan_local_transfer,
+    read_copies_size,
     remote_path,
     split_declared_cache,
     summarize,
@@ -181,6 +183,9 @@ LOOK_FOR_FILES_SECONDS = 120.0
 # rsync ends with this when files were gone by the time it came to them: a job
 # that still runs deletes its temporary files. Everything else was copied.
 RSYNC_FILES_GONE = 24
+
+# To add up what the saved copies take. A GPU bills meanwhile, so not for long.
+MEASURE_COPIES_SECONDS = 20.0
 
 
 class LaunchRejected(Exception):
@@ -3946,6 +3951,7 @@ class Orchestrator:
                 f"repeat the exact filesystem name in confirm_name.",
             )
         await self.client.delete_filesystem(fs.id)
+        self.db.forget_saved_copies(name)
         self.db.record_audit(
             "dashboard", "filesystem_deleted",
             f"{name} in {fs.region} ({fs.bytes_used} bytes destroyed)",
@@ -4333,6 +4339,9 @@ class Orchestrator:
             # scripts, any type that is not on the list. None: not counted.
             "other_files": None,
             "synced_to": None, "sync_error": "",
+            # What all saved copies on that filesystem take now, this one
+            # included: {"filesystem", "size_bytes"}. None: not known.
+            "saved_copies": None,
             "downloaded": [], "downloaded_bytes": 0, "skipped": [],
             "unsaved": [], "local_dir": None,
             # Flagged files left on the box on purpose: they sit in a cache
@@ -4383,6 +4392,7 @@ class Orchestrator:
             try:
                 synced = await self.sync_ephemeral(instance_id, everything=bool(files))
                 report["synced_to"] = synced["synced_to"]
+                report["saved_copies"] = await self._measure_copies(instance_id)
             except LaunchRejected as exc:
                 # No filesystem attached, no connection, or rsync failed. Not
                 # fatal: the local download below may still save the data.
@@ -4444,6 +4454,22 @@ class Orchestrator:
                 ref=instance_id,
             )
         return report
+
+    async def _measure_copies(self, instance_id: str) -> dict | None:
+        """How much storage the copies of all ended machines take, asked of a
+        machine that has their filesystem and is about to end: afterwards
+        nobody can look. None when it does not say; nothing depends on it."""
+        filesystem = self.db.find_launch_by_instance(instance_id)["filesystem"]
+        try:
+            code, out, _err = await self.connections[instance_id].run(
+                measure_copies_command(filesystem), timeout=MEASURE_COPIES_SECONDS)
+        except (ConnectionError, KeyError):     # CommandTimeout, or the link is gone
+            return None
+        size = read_copies_size(out) if code == 0 else None
+        if size is None:
+            return None
+        self.db.record_saved_copies(filesystem, size)
+        return {"filesystem": filesystem, "size_bytes": size}
 
     def _declared_cache_dirs(self, instance_id: str) -> list[str]:
         """The declared cache directories for this instance, or none.

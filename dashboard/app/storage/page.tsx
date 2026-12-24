@@ -182,6 +182,22 @@ export default function StoragePage() {
         )}
       </div>
 
+      {/* These pile up by themselves and bill as storage, so they are said
+          where storage is looked at. Only a running machine can measure or
+          delete them. */}
+      {fs?.saved_copies && fs.saved_copies.size_bytes > 0 && (
+        <p className="rounded border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-600">
+          Copies from ended machines took{" "}
+          <span className="font-medium">
+            {formatBytes(fs.saved_copies.size_bytes)}
+          </span>{" "}
+          here on {formatDate(fs.saved_copies.measured_at)}. They are in
+          ephemeral-backup/, one folder for each machine, and stay until you
+          delete them: in the Files panel of a running machine that has this
+          filesystem.
+        </p>
+      )}
+
       <form
         onSubmit={createFilebase}
         className="flex flex-wrap items-end gap-3 rounded-lg border border-zinc-200 bg-white p-4"

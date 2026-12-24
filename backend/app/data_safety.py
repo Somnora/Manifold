@@ -338,6 +338,17 @@ def backup_destination(filesystem: str, launch: dict | None = None, *,
     return f"{base}{cluster_id}/n{node_rank}/"
 
 
+def measure_copies_command(filesystem: str) -> str:
+    """How much storage all saved copies on this filesystem take, in KB."""
+    return f"du -sk {shlex.quote(f'/lambda/nfs/{filesystem}/{BACKUP_DIR}')}"
+
+
+def read_copies_size(stdout: str) -> int | None:
+    """Bytes, from what `du -sk` printed. None when that is not a number."""
+    first = stdout.split(maxsplit=1)[:1]
+    return int(first[0]) * 1024 if first and first[0].isdecimal() else None
+
+
 def summarize(report: dict) -> str:
     """One human line for the audit log and the notification body."""
     saved = len(report.get("downloaded", []))
@@ -350,6 +361,10 @@ def summarize(report: dict) -> str:
                      f"could NOT look for unsaved files: {report['check_error']}")
     if synced:
         parts.append(f"synced scratch to {synced}")
+    copies = report.get("saved_copies")
+    if copies:
+        parts.append(f"copies from ended machines now take "
+                     f"{describe_size(copies['size_bytes'])} on {copies['filesystem']}")
     if saved:
         got = report.get("downloaded_bytes", 0)
         parts.append(f"downloaded {saved} file(s), {got / GIB:.2f} GiB")
