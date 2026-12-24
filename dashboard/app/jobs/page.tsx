@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   api,
   ApiError,
@@ -56,6 +57,7 @@ function isActiveJob(t: Task): boolean {
 }
 
 export default function JobsPage() {
+  const router = useRouter();
   const [templates, setTemplates] = useState<Template[]>([]);
   const [templateErrors, setTemplateErrors] = useState<Record<string, string>>({});
   const [presets, setPresets] = useState<ModelPreset[]>([]);
@@ -605,7 +607,10 @@ export default function JobsPage() {
               Open Model Hub →
             </Link>
           </div>
-          <OwnItLocallyPanel connected={connected} />
+          <OwnItLocallyPanel
+            connected={connected}
+            onStarted={() => router.push("/models")}
+          />
         </div>
       </section>
 

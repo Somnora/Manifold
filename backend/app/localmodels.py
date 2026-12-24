@@ -24,6 +24,7 @@ import contextlib
 import hashlib
 import logging
 import math
+import os
 import re
 import time
 import uuid
@@ -31,6 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncContextManager, AsyncIterator, Callable
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -94,6 +96,15 @@ def new_pull_id() -> str:
     return f"pull_{uuid.uuid4().hex[:8]}"
 
 
+def memory_gb() -> float | None:
+    """This computer's memory, in the unit the Hub's sizes have (10^9 bytes).
+    None where Python cannot tell (Windows)."""
+    try:
+        return round(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1e9, 1)
+    except (AttributeError, ValueError, OSError):
+        return None
+
+
 def library_dir(data_root: Path) -> Path:
     """Where pulled models live. Created by the caller, not here."""
     return Path(data_root) / LIBRARY_DIRNAME
@@ -125,6 +136,28 @@ def validate_hf_repo(repo: str) -> str:
             f"invalid HuggingFace repo {repo!r}: expected 'owner/repo'"
         )
     return value
+
+
+def hub_address(text: str) -> tuple[str, str | None]:
+    """(repo, file) from `owner/repo` or from a link copied on the Hub. The
+    file is None unless the link is one to a file."""
+    value = (text or "").strip()
+    try:
+        link = urlsplit(value if "://" in value else f"https://{value}")
+    except ValueError:          # "https://[": no address at all
+        return validate_hf_repo(value), None
+    if link.hostname not in ("huggingface.co", "www.huggingface.co", "hf.co"):
+        return validate_hf_repo(value), None
+    owner, repo, kind, branch, *path = (unquote(link.path).strip("/").split("/")
+                                        + [""] * 4)
+    repo = validate_hf_repo(f"{owner}/{repo}")
+    if kind not in ("blob", "resolve"):
+        return repo, None
+    if branch != "main":
+        raise LocalModelError(
+            f"the link names the branch {branch!r}, and only files of the "
+            f"branch main are pulled")
+    return repo, validate_hf_filename("/".join(path).rstrip("/"))
 
 
 def validate_hf_filename(filename: str) -> str:
@@ -504,7 +537,9 @@ class PullManager:
                 else:
                     raise LocalModelError(
                         f"HuggingFace returned HTTP {resp.status_code} for "
-                        f"{hf_repo}/{hf_filename}")
+                        f"{hf_repo}/{hf_filename}"
+                        + (": there is no such file" if resp.status_code == 404
+                           else ""))
                 yield (start, int(total) if total.isdigit() else None,
                        sha256 if _SHA256_RE.match(sha256) else None,
                        nothing() if resp.status_code == 416 else resp.aiter_bytes())

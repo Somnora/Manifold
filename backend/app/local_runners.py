@@ -36,7 +36,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from . import localmodels
 from .brains import which_with_fallback
@@ -52,6 +52,8 @@ STOP_GRACE_SECONDS = 5.0
 # Model identifiers accepted for MLX repos or llama-server `-hf` specs.
 # Rejects leading dashes (option injection), spaces, quotes, and traversal.
 _MODEL_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{1,199}$")
+# "0.20.258.460 E gguf_init_from_reader: failed to read key-value pairs"
+_LLAMA_ERROR_RE = re.compile(r"^[\d.]+ E +(.+)$")
 _CACHE_TYPES = ("f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1")
 
 
@@ -214,6 +216,19 @@ def build_llamacpp_argv(
     return argv, served_name
 
 
+def why_it_failed(lines: Iterable[str]) -> str | None:
+    """The line of a server's output that says why it ended. llama-server
+    marks its errors with an E, and the first one is the cause; Python says it
+    last."""
+    said = [line.strip() for line in lines if line.strip()]
+    marked = [m.group(1) for line in said if (m := _LLAMA_ERROR_RE.match(line))]
+    errors = [line for line in said if "error" in line.lower()]
+    why = marked[0] if marked else (errors or said or [None])[-1]
+    if why and "(401)" in why:
+        why += " Hugging Face also answers this when there is no such repository."
+    return why
+
+
 def _pick_free_port(used: set[int]) -> int:
     for port in range(PORT_RANGE_START, PORT_RANGE_END + 1):
         if port in used:
@@ -273,6 +288,8 @@ class ManagedRunner:
             "status": self.status,
             "pid": pid,
             "exit_code": self.exit_code,
+            "reason": (why_it_failed(self.logs) if self.status == "failed"
+                       else None),
             "started_at": self.started_at,
             "stopped_at": self.stopped_at,
             "log_tail": list(self.logs)[-40:],
@@ -460,6 +477,10 @@ class LocalRunnerManager:
             proc=proc,
         )
         runner._reader_task = asyncio.create_task(self._watch_runner(runner))
+        # An earlier try with the same model has had its say.
+        for old in [r for r in self._runners.values() if r.status != "running"
+                    and (r.engine, r.model) == (runner.engine, runner.model)]:
+            del self._runners[old.id]
         self._runners[rid] = runner
         logger.info("Started local %s runner %s on 127.0.0.1:%d (%s)",
                     eng, rid, chosen_port, served_name)
@@ -471,7 +492,10 @@ class LocalRunnerManager:
             stdout = getattr(proc, "stdout", None)
             if stdout is not None:
                 while True:
-                    line = await stdout.readline()
+                    try:
+                        line = await stdout.readline()
+                    except ValueError:
+                        continue    # longer than asyncio keeps, so it is lost
                     if not line:
                         break
                     text = (

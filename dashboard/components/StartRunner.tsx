@@ -1,0 +1,215 @@
+"use client";
+
+import { useState } from "react";
+import { api, ApiError } from "@/lib/api";
+import { ONCE, usePolling } from "@/lib/usePolling";
+import { ModalPortal } from "@/components/ModalPortal";
+
+export type RunnerChoice = {
+  engine?: "mlx" | "llamacpp";
+  model?: string;
+  ctxSize?: number;
+};
+
+const PRESETS: {
+  label: string;
+  engine: "mlx" | "llamacpp";
+  model: string;
+  ctx: number;
+}[] = [
+  {
+    label: "Qwen2.5-Coder 3B GGUF (~2 GB)",
+    engine: "llamacpp",
+    model: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M",
+    ctx: 32768,
+  },
+  {
+    label: "Qwen2.5-Coder 7B GGUF (~4.7 GB)",
+    engine: "llamacpp",
+    model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M",
+    ctx: 32768,
+  },
+  {
+    label: "Qwen3 8B MLX 4-bit",
+    engine: "mlx",
+    model: "mlx-community/Qwen3-8B-4bit",
+    ctx: 32768,
+  },
+  {
+    label: "Qwen2.5-Coder 7B MLX 4-bit",
+    engine: "mlx",
+    model: "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit",
+    ctx: 32768,
+  },
+];
+
+const chip = (active: boolean) =>
+  `rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition-colors ${
+    active
+      ? "border-teal-300 bg-teal-100 text-teal-900"
+      : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100"
+  }`;
+
+// A model server on this computer, answering on 127.0.0.1 only.
+export function StartRunner({
+  choice,
+  onClose,
+  onStarted,
+}: {
+  choice: RunnerChoice;
+  onClose: () => void;
+  onStarted: () => void;
+}) {
+  const [engine, setEngine] = useState(choice.engine ?? "llamacpp");
+  const [model, setModel] = useState(choice.model ?? "");
+  const [ctxSize, setCtxSize] = useState(choice.ctxSize ?? 32768);
+  const { data: library } = usePolling(() => api.localModels(), ONCE);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setErr("");
+    setBusy(true);
+    try {
+      await api.startLocalRunner({
+        engine,
+        model: model.trim(),
+        ctx_size: ctxSize,
+        parallel: 1,
+      });
+      onStarted();
+    } catch (ex) {
+      setErr(ex instanceof ApiError ? ex.message : String(ex));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <ModalPortal onClose={onClose} labelledBy="start-runner-title">
+      <div className="fixed inset-0 bg-zinc-950/60 backdrop-blur-[1px]" onClick={onClose} />
+      <form
+        onSubmit={submit}
+        className="relative z-10 w-full max-w-lg space-y-3 rounded-xl border border-zinc-200 bg-white p-5 text-xs shadow-2xl"
+      >
+        <div className="flex items-center justify-between">
+          <h3 id="start-runner-title" className="text-sm font-semibold">
+            Start Managed Local Runner (127.0.0.1)
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-zinc-500 hover:text-zinc-900"
+          >
+            Close
+          </button>
+        </div>
+        {err && (
+          <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-red-800">
+            {err}
+          </p>
+        )}
+        {library && library.models.length > 0 && (
+          <div className="space-y-1">
+            <span className="font-medium text-zinc-500">On this computer</span>
+            <div className="flex flex-wrap gap-1.5">
+              {library.models.map((m) => (
+                <button
+                  key={m.name}
+                  type="button"
+                  onClick={() => {
+                    setEngine("llamacpp");
+                    setModel(m.name);
+                  }}
+                  className={chip(engine === "llamacpp" && model === m.name)}
+                >
+                  {m.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="space-y-1">
+          <span className="font-medium text-zinc-500">
+            Downloaded by the server at its first start
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {PRESETS.map((p) => {
+              const active = engine === p.engine && model === p.model;
+              return (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => {
+                    setEngine(p.engine);
+                    setModel(p.model);
+                    setCtxSize(p.ctx);
+                  }}
+                  className={chip(active)}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <label className="block space-y-1">
+          <span className="font-medium text-zinc-700">Engine</span>
+          <select
+            value={engine}
+            onChange={(e) => setEngine(e.target.value as "mlx" | "llamacpp")}
+            className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
+          >
+            <option value="llamacpp">llama-server (llama.cpp GGUF / HF)</option>
+            <option value="mlx">Apple Silicon MLX (mlx_lm.server)</option>
+          </select>
+        </label>
+        <label className="block space-y-1">
+          <span className="font-medium text-zinc-700">
+            Model ({engine === "mlx" ? "HF MLX repo" : "local .gguf or HF spec"})
+          </span>
+          <input
+            required
+            placeholder={
+              engine === "mlx"
+                ? "mlx-community/Qwen3-8B-4bit"
+                : "bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M"
+            }
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+          />
+        </label>
+        {engine === "llamacpp" && (
+          <label className="block space-y-1">
+            <span className="font-medium text-zinc-700">Context Size</span>
+            <input
+              type="number"
+              min={512}
+              value={ctxSize}
+              onChange={(e) => setCtxSize(Number(e.target.value))}
+              className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+            />
+          </label>
+        )}
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded border border-zinc-300 px-3 py-1.5"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={busy}
+            className="rounded bg-zinc-900 px-3.5 py-1.5 font-medium text-white disabled:opacity-50"
+          >
+            {busy ? "Starting..." : "Start Runner"}
+          </button>
+        </div>
+      </form>
+    </ModalPortal>
+  );
+}

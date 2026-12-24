@@ -814,7 +814,9 @@ def _gguf_choice(model: dict, request: PlanRequest
     warnings: list[str] = []
     if not files:
         return None, warnings
-    by_quant = {f["quant"].upper(): f for f in files}
+    # Of one quant as one file and in parts, the one file (the later wins).
+    by_quant = {f["quant"].upper(): f
+                for f in sorted(files, key=lambda f: -len(f["files"]))}
     from .hf_lookup import split_model_ref
     _repo, ref_quant = split_model_ref(request.model_id)
     wanted = ref_quant or (request.quant_preference

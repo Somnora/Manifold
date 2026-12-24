@@ -19090,3 +19090,47 @@ for older browsers would need a Tailwind that is not developed any further.
 **Not tried:** a Mac with macOS 12 or 13; that comes from the documentation of Next.js,
 Tailwind and Tauri and from reading the built files. The Windows app's window (Chromium,
 through WebView2) has no such check. Writing to the clipboard needs a real click.
+
+## 2026-12-24 - Phase 184: from a link to a model that runs on this computer
+
+**Context.** Manifold can be used without a cloud account: download a model, run it,
+work with it. Nobody had walked that path from start to end. With a real model (Qwen2.5
+Coder 1.5B, llama-server 1.1.1, no cloud keys) it stopped at every step:
+
+- The download form wanted the exact name of a file. A wrong one said "HTTP 404", a
+  pasted link was refused, and nothing on the page listed what there is.
+- After the download the page said that nothing on this computer could run the model.
+  It only knew Ollama. The form for llama-server, on another tab, wanted the file name
+  typed in.
+- A runner was "running" from the first moment, also while it could not answer yet. One
+  that ended said "failed", and its reason stood in a log that no page showed.
+- A line of output longer than 64 KB, such as a progress bar without line ends, made
+  Manifold call a server failed that went on running.
+
+**Decided.**
+- `GET /models/hub-files` lists the .gguf files of a repository or of a pasted link. The
+  page offers those that are one file. Models in parts are named, not offered: a pull
+  brings one file. A lookup that failed says so and is never an empty list.
+- One list of the models on this computer, on the Models and the Jobs page, with Run,
+  Install into Ollama and Delete. Run opens the form filled in. Without llama.cpp and
+  Ollama the page says how to get one.
+- "starting", "loading" and "ready" come from asking the server (`/brains`). A failed
+  runner has a `reason`: the first line that llama-server itself marks as an error,
+  otherwise the last line with "error" in it, otherwise the last line. It stays until
+  the same model is started again.
+- A file larger than this computer's memory is marked, not blocked. What a model needs
+  beside its file depends on its context, and that is not known here.
+
+**Also found: sizes counted twice.** Some repositories offer the same model as one file
+and in parts, Qwen's own among them. `_group_gguf` added both up, so
+`POST /models/plan` reserved 9.4 GB for the 4.7 GB of Qwen2.5-Coder-7B Q4_K_M and could
+recommend a larger and more expensive machine than needed. They are separate entries
+now, and the plan takes the single file.
+
+**Alternatives.** Downloading models in parts needs a library that knows several files as
+one model; repositories nearly always have a single file up to the sizes that run on a
+desktop computer. A search across all of Hugging Face would be a second Hugging Face; a
+link from there is enough.
+
+**Not tried:** MLX runners (not installed here), Ollama and LM Studio beside this list,
+Windows (its memory is not known to Manifold there, so nothing is marked).

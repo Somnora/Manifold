@@ -235,19 +235,22 @@ def normalize_quantization(raw: Any) -> dict | None:
 
 
 def _group_gguf(siblings: list[dict]) -> list[dict]:
-    """One entry per GGUF quant, shards summed. mmproj files (vision
-    projectors) are not model weights and are left out."""
+    """One entry per GGUF model, shards summed. A repo that offers a quant
+    both as one file and in parts has two entries for it: added up, it was
+    twice as large as it is. mmproj files (vision projectors) are not model
+    weights and are left out."""
     groups: dict[str, dict] = {}
     for sib in siblings:
         name = str(sib.get("rfilename") or "")
         lowered = name.lower()
         if not lowered.endswith(".gguf") or "mmproj" in lowered:
             continue
-        key = _GGUF_SHARD_RE.sub("", name)
+        key = _GGUF_SHARD_RE.sub("-in-parts", name)
         m = None
         for m in _GGUF_QUANT_RE.finditer(name):
             pass                               # the LAST quant-shaped token
-        quant = m.group(1).upper() if m else key.rsplit("/", 1)[-1]
+        quant = (m.group(1).upper() if m
+                 else _GGUF_SHARD_RE.sub("", name).rsplit("/", 1)[-1])
         size = sib.get("size")
         if size is None and isinstance(sib.get("lfs"), dict):
             size = sib["lfs"].get("size")
@@ -422,8 +425,9 @@ async def _httpx_fetch(url: str, headers: dict) -> tuple[int, Any]:
 
 def _api_error(status: int, has_token: bool) -> str:
     if status in (401, 403):
-        return (f"HuggingFace refused the lookup (HTTP {status}): the repo "
-                f"is private or gated and "
+        # It says 401 for a name that does not exist, too.
+        return (f"HuggingFace refused the lookup (HTTP {status}): there is no "
+                f"such repo, or it is private or gated and "
                 + ("HF_TOKEN cannot see it" if has_token
                    else "no HF_TOKEN is configured"))
     if status == 404:

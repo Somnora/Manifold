@@ -1,75 +1,27 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import {
-  api,
-  ApiError,
-  type Instance,
-  type LocalModelLibrary,
-} from "@/lib/api";
+import { useState } from "react";
+import { api, ApiError, type Instance, type LocalModel } from "@/lib/api";
+import { usePolling } from "@/lib/usePolling";
+import { ask } from "@/components/Ask";
+import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { StartRunner } from "@/components/StartRunner";
 import { formatBytes } from "@/lib/format";
 
-// Phase 85: the last mile of a distillation. The model you trained lives on
-// a filesystem you pay to reach; this brings it home, installs it into
-// Ollama, and from there it appears in the brain picker on its own - the
-// backend already probes 127.0.0.1:11434, so nothing new had to be taught
-// about it. Everything here except the pull is free and local.
-export function OwnItLocallyPanel({ connected }: { connected: Instance[] }) {
-  const [open, setOpen] = useState(false);
-  const [library, setLibrary] = useState<LocalModelLibrary | null>(null);
-  const [pullName, setPullName] = useState("");
-  const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
-  const [note, setNote] = useState("");
-
-  const refresh = useCallback(() => {
-    api
-      .localModels()
-      .then(setLibrary)
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
-  }, []);
-
-  useEffect(() => {
-    if (open) refresh();
-  }, [open, refresh]);
-
-  async function pull() {
-    if (connected.length === 0) return;
-    setBusy("pull");
-    setError("");
-    setNote("");
-    try {
-      const r = await api.pullModel(connected[0].id, pullName.trim());
-      setNote(`Pulled ${r.name} (${formatBytes(r.bytes)}) to your library.`);
-      setPullName("");
-      refresh();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setBusy("");
-    }
-  }
-
-  async function install(name: string) {
-    setBusy(name);
-    setError("");
-    setNote("");
-    try {
-      const r = await api.installModel({ name });
-      // The payoff line: it is a brain now, and the picker will find it
-      // within the local-endpoint detection window.
-      setNote(
-        `${r.ollama_name} is installed. It appears in the brain picker as ` +
-          `"${r.brain_ref}" within about ten seconds.`,
-      );
-      refresh();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setBusy("");
-    }
-  }
-
+// The models on this computer: the one you trained (Phase 85), which lives on
+// a filesystem you pay to reach until it is pulled here, and those from
+// Hugging Face. From here they run, with llama-server or in Ollama, and turn
+// up as a brain on their own.
+export function OwnItLocallyPanel({
+  connected,
+  startOpen = false,
+  onStarted,
+}: {
+  connected: Instance[];
+  startOpen?: boolean;
+  onStarted: () => void;
+}) {
+  const [open, setOpen] = useState(startOpen);
   return (
     <section className="rounded-lg border border-zinc-200 bg-white p-4">
       <div className="flex items-center justify-between gap-3">
@@ -78,7 +30,8 @@ export function OwnItLocallyPanel({ connected }: { connected: Instance[] }) {
             Own it locally
           </h3>
           <p className="mt-0.5 text-xs text-zinc-500">
-            Bring a quantized model home, run it for $0, and use it as a brain.
+            The models on this computer. They run here for $0 and can be used
+            as a brain.
           </p>
         </div>
         <button
@@ -88,121 +41,254 @@ export function OwnItLocallyPanel({ connected }: { connected: Instance[] }) {
           {open ? "Hide" : "Open"}
         </button>
       </div>
+      {open && <Library connected={connected} onStarted={onStarted} />}
+    </section>
+  );
+}
 
-      {open && (
-        <div className="mt-3 space-y-3">
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="block min-w-0 flex-1 text-xs font-medium text-zinc-600">
-              Pull a .gguf from the instance
-              <input
-                className="mt-1 block w-full min-w-0 rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
-                value={pullName}
-                onChange={(e) => setPullName(e.target.value)}
-                placeholder="my-student.gguf"
-                title="The gguf-quantize output, a filename under <filesystem>/models."
-              />
-            </label>
-            <button
-              onClick={pull}
-              disabled={
-                busy !== "" || !pullName.trim() || connected.length === 0
-              }
-              className="shrink-0 rounded bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
-            >
-              {busy === "pull" ? "Pulling..." : "Pull"}
-            </button>
-          </div>
+function Library({
+  connected,
+  onStarted,
+}: {
+  connected: Instance[];
+  onStarted: () => void;
+}) {
+  const {
+    data: library,
+    error: libraryError,
+    stale,
+    lastSuccess,
+    refresh,
+  } = usePolling(() => api.localModels(), 5000);
+  const { data: runners } = usePolling(() => api.localRunners(), 5000);
+  const [toRun, setToRun] = useState<string | null>(null);
+  const [pullName, setPullName] = useState("");
+  const [from, setFrom] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
 
-          {connected.length === 0 && (
-            <p className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
-              Downloads ride an instance&apos;s managed connection, so{" "}
-              <strong>pull before you terminate</strong>. With no instance
-              running the filesystem is unreachable.
-            </p>
-          )}
+  const source = connected.find((i) => i.id === from) ?? connected[0];
+  // null: not known yet.
+  const llama = runners?.engines.llamacpp ?? null;
+  const runs = (name: string) =>
+    runners?.runners.some((r) => r.model === name && r.status === "running");
 
-          {library && (
-            <>
-              <div className="rounded border border-zinc-200">
-                {library.models.length === 0 ? (
-                  <p className="px-3 py-2 text-xs text-zinc-500">
-                    Nothing in your library yet. Run{" "}
-                    <span className="font-mono">gguf-quantize</span> on the
-                    merged model, then pull the .gguf it writes.
-                  </p>
-                ) : (
-                  <ul className="divide-y divide-zinc-100">
-                    {library.models.map((m) => (
-                      <li
-                        key={m.name}
-                        className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs"
-                      >
-                        <span className="font-mono text-zinc-800">
-                          {m.name}
+  async function act(what: string, action: () => Promise<string>) {
+    setBusy(what);
+    setError("");
+    setNote("");
+    try {
+      setNote(await action());
+      refresh();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const pull = () =>
+    act("pull", async () => {
+      const r = await api.pullModel(source.id, pullName.trim());
+      setPullName("");
+      return `Pulled ${r.name} (${formatBytes(r.bytes)}) to your library.`;
+    });
+
+  const install = (name: string) =>
+    act(name, async () => {
+      const r = await api.installModel({ name });
+      return (
+        `${r.ollama_name} is installed. It appears in the brain picker as ` +
+        `"${r.brain_ref}" within about ten seconds.`
+      );
+    });
+
+  async function remove(m: LocalModel) {
+    const yes = await ask({
+      title: `Delete ${m.name}?`,
+      text: `The file (${formatBytes(m.size_bytes)}) is deleted from this computer. To use it again it has to be downloaded or pulled again.`,
+      action: "Delete",
+    });
+    if (!yes) return;
+    await act(m.name, async () => {
+      const r = await api.deleteLocalModel(m.name);
+      return `Deleted ${r.deleted}: ${formatBytes(r.freed_bytes)} are free again.`;
+    });
+  }
+
+  const small =
+    "shrink-0 rounded border border-zinc-300 px-2 py-0.5 text-[11px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-50";
+
+  return (
+    <div className="mt-3 space-y-3">
+      <PollErrorBanner
+        error={libraryError}
+        stale={stale}
+        lastSuccess={lastSuccess}
+        what="models on this computer"
+      />
+      {library && (
+        <>
+          <div className="rounded border border-zinc-200">
+            {library.models.length === 0 ? (
+              <p className="px-3 py-2 text-xs text-zinc-500">
+                Nothing here yet. Download a model from Hugging Face on the
+                Models page, or run{" "}
+                <span className="font-mono">gguf-quantize</span> on your merged
+                model and pull the .gguf it writes.
+              </p>
+            ) : (
+              <ul className="divide-y divide-zinc-100" data-testid="local-models">
+                {library.models.map((m) => (
+                  <li
+                    key={m.name}
+                    className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs"
+                  >
+                    <span className="break-all font-mono text-zinc-800">
+                      {m.name}
+                    </span>
+                    <span className="text-zinc-500">
+                      {formatBytes(m.size_bytes)}
+                    </span>
+                    <span className="ml-auto flex flex-wrap items-center gap-2">
+                      {runs(m.name) ? (
+                        <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] text-emerald-700">
+                          started, see Models
                         </span>
-                        <span className="text-zinc-500">
-                          {formatBytes(m.size_bytes)}
+                      ) : (
+                        llama?.available && (
+                          <button
+                            onClick={() => setToRun(m.name)}
+                            className="shrink-0 rounded bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-zinc-700"
+                          >
+                            Run
+                          </button>
+                        )
+                      )}
+                      {m.installed ? (
+                        <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] text-emerald-700">
+                          in Ollama as {m.suggested_ollama_name}
                         </span>
-                        {m.installed ? (
-                          <span className="ml-auto rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] text-emerald-700">
-                            in Ollama as {m.suggested_ollama_name}
-                          </span>
-                        ) : (
+                      ) : (
+                        library.ollama_available && (
                           <button
                             onClick={() => install(m.name)}
-                            disabled={busy !== "" || !library.ollama_available}
-                            className="ml-auto shrink-0 rounded border border-zinc-300 px-2 py-0.5 text-[11px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+                            disabled={busy !== ""}
+                            className={small}
                             title={
-                              !library.ollama_available
-                                ? "Ollama is not installed on this machine."
-                                : m.installed === null
-                                  ? "Ollama did not say which models it has. Start it, then try again."
-                                  : `Installs as ${m.suggested_ollama_name}`
+                              m.installed === null
+                                ? "Ollama did not say which models it has. Start it, then try again."
+                                : `Installs as ${m.suggested_ollama_name}`
                             }
                           >
                             {busy === m.name
                               ? "Installing..."
                               : "Install into Ollama"}
                           </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+                        )
+                      )}
+                      {!runs(m.name) && (
+                        <button
+                          onClick={() => remove(m)}
+                          disabled={busy !== ""}
+                          className={small}
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
 
-              <p className="text-[11px] leading-relaxed text-zinc-500">
-                Library:{" "}
-                <span className="font-mono">{library.library_path}</span>.{" "}
-                {library.ollama_available ? (
-                  <>
-                    Installing registers the file with Ollama and it becomes a
-                    brain you can pick anywhere in Manifold, running on your
-                    own machine for $0.
-                  </>
-                ) : (
-                  <>
-                    Ollama is not installed, so the file is yours but nothing
-                    here can run it yet. Install Ollama from ollama.com, or
-                    open the .gguf directly in LM Studio.
-                  </>
-                )}
-              </p>
-            </>
-          )}
-
-          {note && (
-            <p className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-              {note}
-            </p>
-          )}
-          {error && (
-            <p className="whitespace-pre-wrap rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-              {error}
-            </p>
-          )}
-        </div>
+          <p className="text-[11px] leading-relaxed text-zinc-500">
+            Library: <span className="font-mono">{library.library_path}</span>.{" "}
+            {(llama?.available || library.ollama_available) && (
+              <>
+                {llama?.available &&
+                  "Run starts it with llama-server, reachable from this computer only. "}
+                {library.ollama_available && "Installing hands it to Ollama. "}
+                It then is a brain you can pick anywhere in Manifold.
+              </>
+            )}
+            {llama && !llama.available && !library.ollama_available && (
+              <>
+                Nothing on this computer can run it yet. Install llama.cpp
+                (<span className="font-mono">brew install llama.cpp</span> on a
+                Mac) or Ollama (ollama.com). LM Studio opens the file, too.
+              </>
+            )}
+          </p>
+        </>
       )}
-    </section>
+
+      {source ? (
+        <div className="flex flex-wrap items-end gap-2">
+          {connected.length > 1 && (
+            <label className="block text-xs font-medium text-zinc-600">
+              Instance
+              <select
+                value={source.id}
+                onChange={(e) => setFrom(e.target.value)}
+                className="mt-1 block rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
+              >
+                {connected.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.name || i.id}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="block min-w-0 flex-1 text-xs font-medium text-zinc-600">
+            Pull a .gguf from {source.name || source.id}
+            <input
+              className="mt-1 block w-full min-w-0 rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
+              value={pullName}
+              onChange={(e) => setPullName(e.target.value)}
+              placeholder="my-student.gguf"
+              title="The gguf-quantize output, a filename under <filesystem>/models."
+            />
+          </label>
+          <button
+            onClick={pull}
+            disabled={busy !== "" || !pullName.trim()}
+            className="shrink-0 rounded bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+          >
+            {busy === "pull" ? "Pulling..." : "Pull"}
+          </button>
+        </div>
+      ) : (
+        <p className="text-[11px] text-zinc-500">
+          A model you trained on an instance comes here over that
+          instance&apos;s connection, so <strong>pull it before you
+          terminate</strong>. No instance is connected now.
+        </p>
+      )}
+
+      {note && (
+        <p className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+          {note}
+        </p>
+      )}
+      {error && (
+        <p className="whitespace-pre-wrap rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+          {error}
+        </p>
+      )}
+      {toRun && (
+        <StartRunner
+          choice={{ model: toRun }}
+          onClose={() => setToRun(null)}
+          onStarted={() => {
+            setToRun(null);
+            onStarted();
+          }}
+        />
+      )}
+    </div>
   );
 }

@@ -17,10 +17,12 @@ import {
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { HubDownload } from "@/components/HubDownload";
 import { OwnItLocallyPanel } from "@/components/OwnItLocallyPanel";
+import { StartRunner, type RunnerChoice } from "@/components/StartRunner";
 import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
 import { useTerminalDock } from "@/components/TerminalDock";
-import { formatBytes, formatMoney } from "@/lib/format";
+import { formatMoney } from "@/lib/format";
 
 type HubTab = "models" | "local" | "evals";
 
@@ -38,7 +40,8 @@ export default function ModelsHubPage() {
   const [showDeploy, setShowDeploy] = useState(false);
   const [connectModel, setConnectModel] = useState<string | null>(null);
   const [loraInstanceId, setLoraInstanceId] = useState<string | null>(null);
-  const [showRunnerModal, setShowRunnerModal] = useState(false);
+  // What the form for a new local runner starts with. null: it is closed.
+  const [runnerForm, setRunnerForm] = useState<RunnerChoice | null>(null);
   const { openModelShell } = useTerminalDock();
 
   useEffect(() => {
@@ -51,7 +54,7 @@ export default function ModelsHubPage() {
       }
       if (action === "deploy") setShowDeploy(true);
       else if (action === "connect") setConnectModel("");
-      else if (action === "runner") setShowRunnerModal(true);
+      else if (action === "runner") setRunnerForm({});
     });
   }, []);
 
@@ -71,16 +74,8 @@ export default function ModelsHubPage() {
     lastSuccess: lrLast,
     refresh: refreshRunners,
   } = usePolling(() => api.localRunners(), 5000);
-  const { data: pulls, refresh: refreshPulls } = usePolling(
-    () => api.modelPulls(),
-    4000,
-  );
   const { data: presets } = usePolling(() => api.modelPresets(), 60_000);
 
-  const [hfRepo, setHfRepo] = useState("");
-  const [hfFile, setHfFile] = useState("");
-  const [hfBusy, setHfBusy] = useState(false);
-  const [hfMsg, setHfMsg] = useState("");
   const [actionErr, setActionErr] = useState("");
 
   const connectedInstances: Instance[] = (instances ?? []).filter(
@@ -105,26 +100,11 @@ export default function ModelsHubPage() {
     }
   }
 
-  async function startHfPull(e: React.FormEvent) {
-    e.preventDefault();
-    setHfBusy(true);
-    setHfMsg("");
-    setActionErr("");
-    try {
-      await api.pullModelResumable({
-        hf_repo: hfRepo.trim(),
-        hf_filename: hfFile.trim(),
-        background: true,
-      });
-      setHfMsg("Started resumable HuggingFace Hub pull in background.");
-      setHfRepo("");
-      setHfFile("");
-      refreshPulls();
-    } catch (ex) {
-      setActionErr(ex instanceof ApiError ? ex.message : String(ex));
-    } finally {
-      setHfBusy(false);
-    }
+  function runnerStarted() {
+    setRunnerForm(null);
+    setTab("models");
+    refreshRunners();
+    refreshBrains();
   }
 
   return (
@@ -150,7 +130,7 @@ export default function ModelsHubPage() {
           </button>
           <button
             type="button"
-            onClick={() => setShowRunnerModal(true)}
+            onClick={() => setRunnerForm({})}
             className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
           >
             + Local MLX / llama.cpp
@@ -405,7 +385,18 @@ export default function ModelsHubPage() {
               </p>
             ) : (
               <div className="mt-3 space-y-2">
-                {(localRunners?.runners ?? []).map((r) => (
+                {(localRunners?.runners ?? []).map((r) => {
+                  const brain = brains?.find((b) => b.ref === r.brain_ref);
+                  // Its program runs from the start; it answers later.
+                  const state =
+                    r.status !== "running"
+                      ? r.status
+                      : !brain
+                        ? "starting"
+                        : brain.ready
+                          ? "ready"
+                          : "loading";
+                  return (
                   <div
                     key={r.id}
                     className="flex flex-wrap items-center justify-between gap-3 rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs"
@@ -418,10 +409,10 @@ export default function ModelsHubPage() {
                         {r.engine}
                       </span>
                       <span className="ml-2 font-mono text-[11px] text-zinc-500">
-                        {r.base_url} · {r.status}
+                        {r.base_url} · {state}
                       </span>
                     </div>
-                    {r.status === "running" && (
+                    {r.status === "running" ? (
                       <button
                         type="button"
                         onClick={() => stopRunner(r.id)}
@@ -429,9 +420,49 @@ export default function ModelsHubPage() {
                       >
                         Stop
                       </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRunnerForm({
+                            engine: r.engine,
+                            model: r.model,
+                            ctxSize: r.context_length ?? undefined,
+                          })
+                        }
+                        className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-50"
+                      >
+                        Start again
+                      </button>
+                    )}
+                    {(state === "starting" || state === "loading") &&
+                      r.model.includes("/") && (
+                        <p className="w-full text-zinc-500">
+                          A model that is not on this computer yet is downloaded
+                          first. That can take minutes, and the server does not
+                          say how far it is.
+                        </p>
+                      )}
+                    {r.status === "failed" && (
+                      <div className="w-full space-y-1">
+                        <p className="break-words text-red-700">
+                          {r.reason ?? "It ended and printed nothing."}
+                        </p>
+                        {r.log_tail.length > 0 && (
+                          <details className="text-zinc-500">
+                            <summary className="cursor-pointer">
+                              What it printed last
+                            </summary>
+                            <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-950 p-2 font-mono text-[11px] text-zinc-800">
+                              {r.log_tail.join("\n")}
+                            </pre>
+                          </details>
+                        )}
+                      </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -440,96 +471,12 @@ export default function ModelsHubPage() {
 
       {tab === "local" && (
         <div className="space-y-4">
-          <OwnItLocallyPanel connected={connectedInstances} />
-
-          <section className="rounded-lg border border-zinc-200 bg-white p-4">
-            <h2 className="text-sm font-semibold text-zinc-900">
-              Direct Resumable HuggingFace Hub Pull (GGUF)
-            </h2>
-            <p className="mt-0.5 text-xs text-zinc-500">
-              Downloads directly into DATA_ROOT/models with HTTP Range resume
-              and streaming SHA-256 verification. Uses HF_TOKEN from .env if
-              set.
-            </p>
-            {hfMsg && (
-              <p className="mt-2 rounded bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">
-                {hfMsg}
-              </p>
-            )}
-            <form
-              onSubmit={startHfPull}
-              className="mt-3 flex flex-wrap items-end gap-3 text-xs"
-            >
-              <label className="flex-1 space-y-1">
-                <span className="text-zinc-600">HF Repo</span>
-                <input
-                  required
-                  placeholder="bartowski/Qwen2.5-7B-Instruct-GGUF"
-                  value={hfRepo}
-                  onChange={(e) => setHfRepo(e.target.value)}
-                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
-                />
-              </label>
-              <label className="flex-1 space-y-1">
-                <span className="text-zinc-600">GGUF Filename</span>
-                <input
-                  required
-                  placeholder="Qwen2.5-7B-Instruct-Q4_K_M.gguf"
-                  value={hfFile}
-                  onChange={(e) => setHfFile(e.target.value)}
-                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
-                />
-              </label>
-              <button
-                type="submit"
-                disabled={hfBusy}
-                className="rounded bg-zinc-900 px-3.5 py-1.5 font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
-              >
-                {hfBusy ? "Starting..." : "Pull GGUF"}
-              </button>
-            </form>
-
-            {pulls && pulls.length > 0 && (
-              <div className="mt-4 space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                  Recent & Active Pulls
-                </h3>
-                {pulls.map((p) => (
-                  <div
-                    key={p.pull_id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono text-xs"
-                  >
-                    <div>
-                      <span className="font-semibold text-zinc-900">
-                        {p.name}
-                      </span>{" "}
-                      <span className="text-zinc-500">
-                        ({p.source}) · {p.status} · {formatBytes(p.bytes_done)}
-                        {p.total_bytes ? ` / ${formatBytes(p.total_bytes)}` : ""}
-                        {p.speed_mbps != null ? ` · ${p.speed_mbps} MB/s` : ""}
-                      </span>
-                    </div>
-                    {p.status === "running" && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          api.cancelModelPull(p.pull_id).then(refreshPulls)
-                        }
-                        className="rounded border border-red-300 bg-white px-2 py-0.5 text-red-700"
-                      >
-                        Cancel
-                      </button>
-                    )}
-                    {p.status === "failed" && p.error && (
-                      <p className="w-full break-words font-sans text-red-700">
-                        {p.error}
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+          <HubDownload />
+          <OwnItLocallyPanel
+            connected={connectedInstances}
+            startOpen
+            onStarted={runnerStarted}
+          />
         </div>
       )}
 
@@ -553,14 +500,11 @@ export default function ModelsHubPage() {
         />
       )}
 
-      {showRunnerModal && (
-        <StartLocalRunnerModal
-          onClose={() => setShowRunnerModal(false)}
-          onStarted={() => {
-            setShowRunnerModal(false);
-            refreshRunners();
-            refreshBrains();
-          }}
+      {runnerForm && (
+        <StartRunner
+          choice={runnerForm}
+          onClose={() => setRunnerForm(null)}
+          onStarted={runnerStarted}
         />
       )}
 
@@ -1194,180 +1138,6 @@ function ConnectAgentModal({
           )}
         </div>
       </div>
-    </ModalPortal>
-  );
-}
-
-const LOCAL_RUNNER_PRESETS: {
-  label: string;
-  engine: "mlx" | "llamacpp";
-  model: string;
-  ctx: number;
-}[] = [
-  {
-    label: "Qwen2.5-Coder 3B GGUF (~2 GB)",
-    engine: "llamacpp",
-    model: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M",
-    ctx: 32768,
-  },
-  {
-    label: "Qwen2.5-Coder 7B GGUF (~4.7 GB)",
-    engine: "llamacpp",
-    model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M",
-    ctx: 32768,
-  },
-  {
-    label: "Qwen3 8B MLX 4-bit",
-    engine: "mlx",
-    model: "mlx-community/Qwen3-8B-4bit",
-    ctx: 32768,
-  },
-  {
-    label: "Qwen2.5-Coder 7B MLX 4-bit",
-    engine: "mlx",
-    model: "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit",
-    ctx: 32768,
-  },
-];
-
-function StartLocalRunnerModal({
-  onClose,
-  onStarted,
-}: {
-  onClose: () => void;
-  onStarted: () => void;
-}) {
-  const [engine, setEngine] = useState<"mlx" | "llamacpp">("llamacpp");
-  const [model, setModel] = useState("");
-  const [ctxSize, setCtxSize] = useState(32768);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setErr("");
-    setBusy(true);
-    try {
-      await api.startLocalRunner({
-        engine,
-        model: model.trim(),
-        ctx_size: ctxSize,
-        parallel: 1,
-      });
-      onStarted();
-    } catch (ex) {
-      setErr(ex instanceof ApiError ? ex.message : String(ex));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <ModalPortal onClose={onClose} labelledBy="start-runner-title">
-      <div className="fixed inset-0 bg-zinc-950/60 backdrop-blur-[1px]" onClick={onClose} />
-      <form
-        onSubmit={submit}
-        className="relative z-10 w-full max-w-lg space-y-3 rounded-xl border border-zinc-200 bg-white p-5 text-xs shadow-2xl"
-      >
-        <div className="flex items-center justify-between">
-          <h3 id="start-runner-title" className="text-sm font-semibold">
-            Start Managed Local Runner (127.0.0.1)
-          </h3>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-zinc-500 hover:text-zinc-900"
-          >
-            Close
-          </button>
-        </div>
-        {err && (
-          <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-red-800">
-            {err}
-          </p>
-        )}
-        <div className="space-y-1">
-          <span className="font-medium text-zinc-500">Quick-start presets ($0/hr local)</span>
-          <div className="flex flex-wrap gap-1.5">
-            {LOCAL_RUNNER_PRESETS.map((p) => {
-              const active = engine === p.engine && model === p.model;
-              return (
-                <button
-                  key={p.label}
-                  type="button"
-                  onClick={() => {
-                    setEngine(p.engine);
-                    setModel(p.model);
-                    setCtxSize(p.ctx);
-                  }}
-                  className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition-colors ${
-                    active
-                      ? "border-teal-300 bg-teal-100 text-teal-900"
-                      : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100"
-                  }`}
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-        <label className="block space-y-1">
-          <span className="font-medium text-zinc-700">Engine</span>
-          <select
-            value={engine}
-            onChange={(e) => setEngine(e.target.value as "mlx" | "llamacpp")}
-            className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
-          >
-            <option value="llamacpp">llama-server (llama.cpp GGUF / HF)</option>
-            <option value="mlx">Apple Silicon MLX (mlx_lm.server)</option>
-          </select>
-        </label>
-        <label className="block space-y-1">
-          <span className="font-medium text-zinc-700">
-            Model ({engine === "mlx" ? "HF MLX repo" : "local .gguf or HF spec"})
-          </span>
-          <input
-            required
-            placeholder={
-              engine === "mlx"
-                ? "mlx-community/Qwen3-8B-4bit"
-                : "bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M"
-            }
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
-          />
-        </label>
-        {engine === "llamacpp" && (
-          <label className="block space-y-1">
-            <span className="font-medium text-zinc-700">Context Size</span>
-            <input
-              type="number"
-              min={512}
-              value={ctxSize}
-              onChange={(e) => setCtxSize(Number(e.target.value))}
-              className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
-            />
-          </label>
-        )}
-        <div className="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded border border-zinc-300 px-3 py-1.5"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={busy}
-            className="rounded bg-zinc-900 px-3.5 py-1.5 font-medium text-white disabled:opacity-50"
-          >
-            {busy ? "Starting..." : "Start Runner"}
-          </button>
-        </div>
-      </form>
     </ModalPortal>
   );
 }

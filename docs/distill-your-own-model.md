@@ -374,7 +374,8 @@ target instance). A 1.5B student is roughly 3 GB of f16 safetensors and about
 slightly better and slightly bigger; Q8_0 is near-lossless at about twice
 Q4; F16 skips quantization entirely.
 
-**Pull it home.** Jobs page -> **Own it locally** -> name the .gguf -> Pull.
+**Pull it home.** Jobs page, or Models page -> **Own It Locally & Pulls** ->
+**Own it locally** -> name the .gguf -> Pull.
 It comes down the managed SSH connection into your library at
 `<data dir>/models`, written to a `.partial` and renamed only when the last
 byte lands, so an interrupted transfer never leaves a half file that looks
@@ -386,13 +387,14 @@ so before it starts when the model does not fit on this computer.
 > through a running instance. Once the box is gone the file is still on the
 > filesystem, but nothing can fetch it until you attach another instance.
 
-**Install it.** If Ollama is on your machine, the library list offers
-**Install into Ollama**. Manifold writes a one-line Modelfile (`FROM` the
+**Run it.** With llama.cpp on your machine (`brew install llama.cpp`), **Run**
+beside the file starts it, and Manifold stops it when it quits. If Ollama is on
+your machine, the list also offers **Install into Ollama**. Manifold writes a one-line Modelfile (`FROM` the
 .gguf and nothing else, because a GGUF carries its own chat template and a
 guessed one would make the model babble) and runs `ollama create`.
 
-Then the part worth waiting for: **it appears in the brain picker**, as
-`local:ollama/my-student`, within about ten seconds. No new setting, no new
+Then the part worth waiting for: **it appears in the brain picker**, in Ollama
+as `local:ollama/my-student`, within about ten seconds. No new setting, no new
 brain type - the backend already probes `127.0.0.1:11434`, so a model
 installed into Ollama is simply a brain. The model you distilled can now
 drive Autopilot, answer in the chat, or write the config for the next

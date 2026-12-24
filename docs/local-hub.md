@@ -6,6 +6,31 @@ the same guarded operations as a GPU-served model, actions that spend
 money can wait for your explicit approval, and the dashboard gets a
 terminal on the local box next to the ones on instances.
 
+## A model on this computer, step by step
+
+No cloud account is needed for this.
+
+1. **Install a program that runs models.** On a Mac: `brew install llama.cpp`.
+   Ollama and LM Studio work as well.
+2. **Find a model.** Models page -> **Own It Locally & Pulls**. Type a Hugging
+   Face repository, or paste a link to it or to one of its files, and choose
+   **Show files**. Look for repositories whose name ends in GGUF.
+3. **Download one file.** The list shows the size of each and marks those that
+   are larger than this computer's memory. A download that broke off goes on
+   where it stopped, and the file is checked against Hugging Face's checksum. A
+   model that comes only in several parts is listed, but not downloaded.
+4. **Run it.** **Run** beside the file starts `llama-server` with it, reachable
+   from this computer only. The Models page says "loading" until the model
+   answers, then "ready". A start that failed says why, with the server's last
+   lines below.
+5. **Use it.** It is in every list of brains now: Workbench, Autopilot, chat,
+   and the `/v1` gateway for other programs. Small models make mistakes that
+   large ones do not; look at what one changed before you rely on it.
+
+A runner started with the name of a repository instead of a file downloads the
+model itself, without showing how far it is, and keeps it in `~/.cache`, not in
+Manifold's library.
+
 ## Brains
 
 A *brain* is any model that can drive an Autopilot run. Three kinds, one
@@ -14,7 +39,7 @@ OpenAI-compatible interface:
 | Kind | Example | How it appears |
 | --- | --- | --- |
 | `instance:` | Qwen3.6 on your H100 | queue vllm-serve; appears when running |
-| `local:` | llama3.1 via Ollama on your Mac | start Ollama/LM Studio; auto-detected |
+| `local:` | llama3.1 via Ollama on your Mac | start Ollama/LM Studio (auto-detected), or run a model from the Models page |
 | `cli:` | Claude via your Max subscription | log into the claude/codex/gemini CLI once; auto-detected |
 | `api:` | Claude / GPT / Gemini | put the API key in .env; appears instantly |
 

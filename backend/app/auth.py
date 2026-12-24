@@ -284,6 +284,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     # bytes over a billed connection and installing runs a subprocess on
     # the user's machine, so both are operator.
     ("GET", "/models/local"): "viewer",
+    ("GET", "/models/hub-files"): "viewer",
     ("GET", "/models/pulls"): "viewer",
     ("GET", "/local-runners"): "viewer",
     ("POST", "/models/pull"): "operator",

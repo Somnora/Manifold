@@ -5690,6 +5690,33 @@ def create_app(
                 "ollama_available": bool(executable),
                 "ollama_models": installed}
 
+    @app.get("/models/hub-files")
+    async def list_hub_files(repo: str):
+        """The .gguf files of a HuggingFace repository, to choose one from.
+        `repo` may be a link copied there; `asked` is the file it leads to.
+        `file` is null for a model in several parts: a pull brings one file."""
+        try:
+            name, asked = localmodels.hub_address(repo)
+        except localmodels.LocalModelError as exc:
+            raise HTTPException(422, str(exc))
+        meta = await _model_metadata(name)
+        here = {p.name.casefold()
+                for p in _library().glob("*" + localmodels.GGUF_SUFFIX)}
+        files = []
+        whole = {g["quant"] for g in meta["gguf_files"] if len(g["files"]) == 1}
+        for group in meta["gguf_files"]:
+            one = group["files"][0] if len(group["files"]) == 1 else None
+            if one is None and group["quant"] in whole:
+                continue                # the same model, as one file, is listed
+            files.append({
+                "quant": group["quant"], "file": one,
+                "parts": len(group["files"]), "size_gb": group["size_gb"],
+                "in_library": bool(one) and Path(one).name.casefold() in here,
+            })
+        return {"repo": name, "asked": asked, "reachable": meta["reachable"],
+                "error": meta["error"], "files": files,
+                "memory_gb": localmodels.memory_gb()}
+
     @app.post("/models/pull")
     async def pull_model(req: ModelPullRequest):
         """Bring a quantized GGUF model home into DATA_ROOT/models (Phase 85 + 121).

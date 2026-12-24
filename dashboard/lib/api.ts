@@ -1922,6 +1922,9 @@ export const api = {
   modelPulls: () =>
     request<{ pulls: ModelPullJob[] }>("/models/pulls").then((r) => r.pulls),
 
+  hubFiles: (repo: string) =>
+    request<HubFiles>(`/models/hub-files?repo=${encodeURIComponent(repo)}`),
+
   pullModelResumable: (body: {
     instance_id?: string;
     name?: string;
@@ -2447,6 +2450,7 @@ export type ManagedLocalRunner = {
   status: "running" | "stopped" | "failed";
   pid: number | null;
   exit_code: number | null;
+  reason: string | null; // why it failed, in its own words
   started_at: string;
   stopped_at: string | null;
   log_tail: string[];
@@ -2458,6 +2462,22 @@ export type LocalRunnersResponse = {
     { available: boolean; apple_silicon?: boolean; command: string[] | null; note?: string }
   >;
   runners: ManagedLocalRunner[];
+};
+
+// The .gguf files of a HuggingFace repository.
+export type HubFiles = {
+  repo: string;
+  asked: string | null; // the file that the pasted link leads to
+  reachable: boolean; // false: `files` says nothing, `error` says why
+  error: string | null;
+  files: {
+    quant: string;
+    file: string | null; // null: the model is in several parts
+    parts: number;
+    size_gb: number | null;
+    in_library: boolean;
+  }[];
+  memory_gb: number | null; // of this computer
 };
 
 export type ModelPullJob = {
