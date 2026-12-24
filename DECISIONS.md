@@ -11952,9 +11952,10 @@ the table missing (fail closed). WireGuard nodes also get
 `wireguard-tools` there (no key: keys never go into user data, which the
 provider stores).
 
-**Docker.** Host-networked containers live in the host's network
-namespace, so the input hook sees their listeners exactly as it sees the
-host's: the table confines them. Bridged containers are unaffected: their
+**Docker.** (What this says of bridged containers was wrong for the ports
+they publish; corrected in Phase 189.) Host-networked containers live in the
+host's network namespace, so the input hook sees their listeners exactly as
+it sees the host's: the table confines them. Bridged containers are unaffected: their
 traffic to and from the internet crosses the forward hook, which this
 table does not touch, and Docker's own rules stay as they are. Two
 consequences: a bridged container on a cluster node cannot open a new
@@ -19308,3 +19309,36 @@ git before 2.38 has no `safe.bareRepository` and gives another reason for the sa
 **Not tried:** the corrected wrapper on a disk that is really full (the mistake was seen on
 one; the tests show that the room is taken beforehand), jobs with real Docker, an NFS
 volume, the boot script and the firewall on this machine, and a real GPU.
+
+## 2026-12-24 - Phase 189: a cluster on real machines, and the port Docker opened
+
+**Why.** Two Ubuntu 22.04 machines on this Mac booted with exactly the script that Manifold
+gives a cluster node, and a real Manifold (only the cloud was a mock) built a WireGuard cluster
+of them and ran jobs there in real Docker.
+
+**What was wrong.** On a cluster node a port that Docker publishes on every address
+(`docker run -p 8000:80`, which any script or person may type) was open to the public network.
+The hard rule says that only SSH and the mesh's UDP port are. Docker rewrites such a packet to
+the container's address, so it is forwarded and never reaches the input hook, where the
+firewall was. `listener_summary` said `admitted_from_public: false` for it.
+- The table has a second chain now, on the forward hook, with the policy drop. It lets
+  through replies, what containers send out, and this cluster's members on the mesh.
+- Containers are recognised by the kind of their network (`iifkind "bridge"`), not by name:
+  Docker names its own networks `br-<random>`, and a physical card has no kind.
+- *A chain of ours in Docker's `DOCKER-USER`*: gone whenever Docker rebuilds its rules, and
+  there before Docker is only by luck.
+- *Setting Docker's default address to 127.0.0.1*: `-p 0.0.0.0:8000:80` still opens the port.
+- The check asks for both chains. A cluster that an older Manifold made is therefore no longer
+  "ready", and says why. Its nodes have the hole, and only a new boot script closes it.
+
+**What was tried and works:** the boot script; the table after a reboot; both nodes on the
+mesh; a published port closed from outside and open on the mesh; a group job across both
+nodes, and one whose member fails; a group is held back when the chain is deleted by hand;
+single jobs that succeed, fail, are cancelled or serve; a job while its SSH connection is cut
+and one while Manifold restarts, each with all its lines and its exit code; the rescue to a
+real NFS mount.
+
+**What this found and does not fix:** the rescue cannot read what only root may read (Phase
+190), and a job that waits does not say what for.
+
+**Not tried:** a real GPU and its driver, a real cloud's network, Docker older than 29.

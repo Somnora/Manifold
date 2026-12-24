@@ -37,6 +37,10 @@ Phase 118 research):
   so a start, reload, stop or package-upgrade restart would silently wipe
   this table. The boot block MASKS it, and the check verifies the mask.
 - One `inet` table covers IPv4 and IPv6 at once.
+- A port that Docker publishes on every address (`docker run -p 8000:80`)
+  never reaches the input hook: Docker rewrites the packet to the
+  container's address, and it is forwarded. So the forward hook has a chain
+  as well (Phase 189; before, such a port was open to the public network).
 """
 
 from __future__ import annotations
@@ -62,7 +66,12 @@ from .cluster_mesh import (
 FIREWALL_FAMILY = "inet"
 FIREWALL_TABLE = "manifold_cluster"
 INPUT_CHAIN = "input"
+FORWARD_CHAIN = "forward"
 MEMBER_SET = "mesh_members"
+
+# The kind of interface that Docker's networks are, whatever their names. The
+# machine's own network cards have no kind, so nothing from outside matches.
+CONTAINER_KIND = "bridge"
 
 FIREWALL_DIR = "/etc/manifold"
 FIREWALL_FILE = f"{FIREWALL_DIR}/cluster-firewall.nft"
@@ -146,7 +155,9 @@ def render_ruleset(*, mesh_interface: str, mesh_port: int) -> str:
 # From the public network: sshd (TCP {SSH_PORT}) and the mesh's UDP port
 # ({port}) only. On {mesh_interface}: this cluster's own members only
 # (the set below, filled by Manifold's mesh stage). Everything else is
-# dropped, IPv4 and IPv6.
+# dropped, IPv4 and IPv6. The second chain says the same of what is passed
+# on to containers, which is how a port gets in that Docker publishes on
+# every address. What containers send out is let through.
 table {FIREWALL_FAMILY} {FIREWALL_TABLE}
 delete table {FIREWALL_FAMILY} {FIREWALL_TABLE}
 table {FIREWALL_FAMILY} {FIREWALL_TABLE} {{
@@ -165,6 +176,14 @@ table {FIREWALL_FAMILY} {FIREWALL_TABLE} {{
 		udp sport {DHCPV6_REPLY[0]} udp dport {DHCPV6_REPLY[1]} accept
 		tcp dport {SSH_PORT} accept
 		udp dport {port} accept
+		iifname "{mesh_interface}" ip saddr @{MEMBER_SET} accept
+	}}
+
+	chain {FORWARD_CHAIN} {{
+		type filter hook forward priority 0; policy drop;
+		ct state established,related accept
+		ct state invalid drop
+		meta iifkind "{CONTAINER_KIND}" accept
 		iifname "{mesh_interface}" ip saddr @{MEMBER_SET} accept
 	}}
 }}
@@ -471,9 +490,22 @@ def _allowance(matches: dict[str, tuple[str, ...]], *, interface: str,
     return None
 
 
+def _forward_allowance(matches: dict[str, tuple[str, ...]], *, interface: str,
+                       port: int) -> str | None:
+    """The same for a rule about traffic that is passed on to containers."""
+    if matches == {"meta.iifkind": (CONTAINER_KIND,)}:
+        return "containers"
+    kind = _allowance(matches, interface=interface, port=port)
+    return kind if kind in ("established", "mesh_members") else None
+
+
 # Without these the node is either unreachable (ssh), cannot mesh at all
-# (the port, the members) or cannot talk to itself (loopback, replies).
-_REQUIRED = ("loopback", "established", "ssh", "mesh_port", "mesh_members")
+# (the port, the members) or cannot talk to itself (loopback, replies), or
+# its containers have no network.
+_REQUIRED = {
+    INPUT_CHAIN: ("loopback", "established", "ssh", "mesh_port", "mesh_members"),
+    FORWARD_CHAIN: ("established", "containers", "mesh_members"),
+}
 
 
 def _set_elements(raw) -> list[str] | None:
@@ -509,13 +541,12 @@ def check_firewall(*, nft_output: str | None, nft_exit: int | None,
 
     Checked from `nft -j list table inet manifold_cluster` (read back, not
     assumed):
-    - the table exists, with an `input` base chain hooked on input whose
-      policy is drop;
-    - every ACCEPT rule in it is one of the kinds Manifold admits, and the
-      five that matter are all there (loopback, replies, sshd, the mesh
-      port, the member rule on this mode's interface);
+    - the table exists, with an `input` and a `forward` base chain on those
+      hooks whose policy is drop;
+    - every ACCEPT rule in them is one of the kinds Manifold admits there,
+      and those that matter are all there (_REQUIRED);
     - no rule Manifold could not have written (a jump, a log, a range)
-      sits in the chain: one might accept something;
+      sits in either chain: one might accept something;
     - the member set holds exactly this cluster's members.
     And from `systemctl is-enabled`: the unit is enabled (it loads the
     table on the next boot) and nftables.service is masked.
@@ -556,10 +587,10 @@ def check_firewall(*, nft_output: str | None, nft_exit: int | None,
 
     reasons: list[str] = []
     table_found = False
-    chain = None
+    chains: dict[str, dict] = {}
     set_found = False
     members = None
-    rules: list = []
+    rules: dict[str, list] = {name: [] for name in _REQUIRED}
     for obj in objects:
         if not isinstance(obj, dict) or len(obj) != 1:
             return result("unknown", ["the host firewall listing has an "
@@ -575,8 +606,8 @@ def check_firewall(*, nft_output: str | None, nft_exit: int | None,
             continue
         if kind == "table":
             table_found = True
-        elif kind == "chain" and body.get("name") == INPUT_CHAIN:
-            chain = body
+        elif kind == "chain" and body.get("name") in _REQUIRED:
+            chains[body["name"]] = body
         elif kind == "set" and body.get("name") == MEMBER_SET:
             set_found = True
             if body.get("type") != "ipv4_addr":
@@ -586,55 +617,61 @@ def check_firewall(*, nft_output: str | None, nft_exit: int | None,
             if members is None:
                 reasons.append(f"the {MEMBER_SET} set holds entries that "
                                f"are not single addresses")
-        elif kind == "rule" and body.get("chain") == INPUT_CHAIN:
-            rules.append(body)
+        elif kind == "rule" and body.get("chain") in _REQUIRED:
+            rules[body["chain"]].append(body)
 
     if not table_found:
         return result("failed", [f"the host firewall table "
                                  f"{FIREWALL_FAMILY} {FIREWALL_TABLE} is "
                                  f"not loaded"])
-    if chain is None:
-        reasons.append(f"the {INPUT_CHAIN} chain is missing")
-    else:
-        if chain.get("hook") != "input" or chain.get("type") != "filter":
-            reasons.append(f"the {INPUT_CHAIN} chain is not a filter "
-                           f"chain on the input hook")
-        if chain.get("policy") != "drop":
-            reasons.append(f"the {INPUT_CHAIN} chain's policy is "
-                           f"{chain.get('policy')!s}, not drop")
-
-    seen: set[str] = set()
     admitted: list[str] = []
-    for rule in rules:
-        sig = _rule_signature(rule.get("expr"))
-        if sig is None:
-            reasons.append("a rule Manifold did not write is in the input "
-                           "chain (it could admit anything)")
+    for name, required in _REQUIRED.items():
+        chain = chains.get(name)
+        if chain is None:
+            reasons.append(f"the {name} chain is missing" + (
+                "" if name == INPUT_CHAIN else
+                ": a port that Docker publishes on every address would be "
+                "open to the public network"))
             continue
-        verdict, matches = sig
-        if verdict != "accept":
-            continue          # dropping more never opens anything
-        kind = _allowance(matches, interface=interface, port=port)
-        if kind is None:
-            shown = ", ".join(f"{k} {'/'.join(v)}"
-                              for k, v in sorted(matches.items())) or "all"
-            reasons.append(f"an accept rule admits traffic Manifold never "
-                           f"admits ({shown[:120]})")
-            continue
-        seen.add(kind)
-        if kind in ("ssh", "mesh_port", "dhcp", "dhcpv6"):
-            admitted.append(kind)
-    for kind in _REQUIRED:
-        if kind not in seen:
-            reasons.append({
-                "loopback": "loopback traffic is not accepted",
-                "established": "replies to this node's own connections "
-                               "are not accepted",
-                "ssh": f"sshd (TCP {SSH_PORT}) is not admitted",
-                "mesh_port": f"the mesh's UDP port {port} is not admitted",
-                "mesh_members": f"the member rule on {interface} is "
-                                f"missing",
-            }[kind])
+        if chain.get("hook") != name or chain.get("type") != "filter":
+            reasons.append(f"the {name} chain is not a filter chain on the "
+                           f"{name} hook")
+        if chain.get("policy") != "drop":
+            reasons.append(f"the {name} chain's policy is "
+                           f"{chain.get('policy')!s}, not drop")
+        allowance = _allowance if name == INPUT_CHAIN else _forward_allowance
+        seen: set[str] = set()
+        for rule in rules[name]:
+            sig = _rule_signature(rule.get("expr"))
+            if sig is None:
+                reasons.append(f"a rule Manifold did not write is in the {name} "
+                               f"chain (it could admit anything)")
+                continue
+            verdict, matches = sig
+            if verdict != "accept":
+                continue          # dropping more never opens anything
+            kind = allowance(matches, interface=interface, port=port)
+            if kind is None:
+                shown = ", ".join(f"{k} {'/'.join(v)}"
+                                  for k, v in sorted(matches.items())) or "all"
+                reasons.append(f"an accept rule admits traffic Manifold never "
+                               f"admits ({shown[:120]})")
+                continue
+            seen.add(kind)
+            if kind in ("ssh", "mesh_port", "dhcp", "dhcpv6"):
+                admitted.append(kind)
+        for kind in required:
+            if kind not in seen:
+                reasons.append({
+                    "loopback": "loopback traffic is not accepted",
+                    "established": "replies to this node's own connections "
+                                   "are not accepted",
+                    "ssh": f"sshd (TCP {SSH_PORT}) is not admitted",
+                    "mesh_port": f"the mesh's UDP port {port} is not admitted",
+                    "mesh_members": f"the member rule on {interface} is "
+                                    f"missing",
+                    "containers": "what containers send out is not accepted",
+                }[kind] + ("" if name == INPUT_CHAIN else f" in the {name} chain"))
 
     have = None
     if members is not None:

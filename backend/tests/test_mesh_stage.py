@@ -436,10 +436,12 @@ def _payload(proto, fld):
 
 def nft_json(iface: str, port: int, members: list[str], *,
              extra: list | None = None, policy: str = "drop",
-             variant: str = "plain") -> str:
+             variant: str = "plain", forward: list | None = None,
+             forward_policy: str = "drop") -> str:
     """What `nft -j list table inet manifold_cluster` prints for the table
     Manifold writes (libnftables JSON). `variant` exercises printing
-    differences the checker must tolerate."""
+    differences the checker must tolerate. `forward`: more rules for that
+    chain; [] and no policy leave the chain out."""
     acc = {"accept": None}
     est = ["established", "related"]
     rules = [
@@ -481,6 +483,17 @@ def nft_json(iface: str, port: int, members: list[str], *,
         out.append({"rule": {"family": "inet", "table": "manifold_cluster",
                              "chain": "input", "handle": 10 + i,
                              "expr": expr}})
+    if forward_policy:
+        out.append({"chain": {"family": "inet", "table": "manifold_cluster",
+                              "name": "forward", "handle": 40, "type": "filter",
+                              "hook": "forward", "prio": 0,
+                              "policy": forward_policy}})
+        for i, expr in enumerate([rules[1], rules[2], [
+                _match({"meta": {"key": "iifkind"}}, "bridge"), acc],
+                rules[9], *(forward or [])]):
+            out.append({"rule": {"family": "inet", "table": "manifold_cluster",
+                                 "chain": "forward", "handle": 41 + i,
+                                 "expr": expr}})
     return json.dumps({"nftables": out})
 
 
@@ -566,6 +579,9 @@ def test_the_ruleset_is_a_table_of_its_own_and_never_flushes():
     assert "set mesh_members {\n\t\ttype ipv4_addr\n\t}" in text
     # No echo from the public network, and no accept-all of any kind.
     assert "echo-request" not in text
+    forward = text[text.index("chain forward {"):]
+    assert "type filter hook forward priority 0; policy drop;" in forward
+    assert "dport" not in forward and 'meta iifkind "bridge" accept' in forward
     ts = fw.render_ruleset(mesh_interface="tailscale0", mesh_port=41641)
     assert 'iifname "tailscale0" ip saddr @mesh_members accept' in ts
     assert "udp dport 41641 accept" in ts and "51820" not in ts
@@ -717,6 +733,31 @@ def test_an_unexpected_rule_fails_the_check(extra, why):
     result = check(nft_json("wg-manifold", 51820, MEMBERS, extra=extra))
     assert result.state == "failed"
     assert any(why in r for r in result.reasons), result.reasons
+
+
+@pytest.mark.parametrize("wrong,why", [
+    # A node whose table is from before Phase 189.
+    ({"forward_policy": ""}, "a port that Docker publishes on every address"),
+    ({"forward_policy": "accept"}, "the forward chain's policy is accept"),
+    # Fine in the other chain: here it would open port 22 of a container.
+    ({"forward": [[_match(_payload("tcp", "dport"), 22), {"accept": None}]]},
+     "never admits"),
+    ({"extra": [[_match({"meta": {"key": "iifkind"}}, "bridge"),
+                 {"accept": None}]]}, "never admits"),
+    ({"forward": [[{"jump": {"target": "x"}}]]}, "in the forward chain"),
+])
+def test_what_is_passed_on_to_containers_is_checked_too(wrong, why):
+    result = check(nft_json("wg-manifold", 51820, MEMBERS, **wrong))
+    assert result.state == "failed"
+    assert any(why in r for r in result.reasons), result.reasons
+
+
+def test_what_a_real_ubuntu_answers_is_understood():
+    """`nft -j list table` of a node on Ubuntu 22.04 (nft 1.0.2) that booted
+    with Manifold's own script, joined a mesh and ran Docker containers."""
+    said = (Path(__file__).parent / "nft_ubuntu_22_04.json").read_text()
+    result = check(said, members=["10.77.0.1", "10.77.0.2"])
+    assert result.ok, result.reasons
 
 
 def test_the_firewall_check_fails_closed_on_everything_else():

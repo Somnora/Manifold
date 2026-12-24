@@ -44,7 +44,7 @@ npm run dev     # then open http://localhost:3000
   - `orchestrator.py` — launch pipeline: validate → guards → retry → persist → connect; termination safety hook; sync. Phase 118 clusters too: one admission for every node, the per-cluster reconciler (`sweep_cluster`) and mesh driver, the cluster-group guards (`cluster_group_plan`, `guard_mesh_task`, `recheck_mesh`) and the rescue-first `terminate_cluster`
   - `cloud_init.py` — user-data generation (Docker, Claude CLI, optional Tailscale; on a node of a multi-node cluster, the host firewall first)
   - `cluster_mesh.py` - pure mesh decisions (Phase 118): WireGuard keys and configs, mesh addresses, probe parsers, `verify_mesh_connectivity`. No I/O
-  - `cluster_firewall.py` - pure: the host firewall (an nft ruleset) every node of a multi-node cluster gets at boot, and the check that reads it back. The amended hard rule below rests on it
+  - `cluster_firewall.py` - pure: the host firewall (an nft ruleset) every node of a multi-node cluster gets at boot (what reaches the node, and since Phase 189 what is passed on to its containers), and the check that reads it back. The amended hard rule below rests on it
   - `mesh_stage.py` - the mesh's I/O over each node's managed SSH connection: bring-up, the ready check, the pre-start re-check
   - `cluster_jobs.py` - cluster groups: one task per node of a mesh-ready cluster, written in one transaction (`submit_group`), behind POST /clusters/{id}/serve and /jobs
   - `sidecar_client.py` — `SidecarClient` interface: real (runs `sidecar/manifold_sidecar.py` on the machine over SSH, once per question; Phase 154) and mock. `SidecarRefused`: the machine answered no; plain `SidecarError`: it did not answer
