@@ -154,9 +154,10 @@ async def test_a_scratch_server_on_an_adopted_box_is_readopted_after_a_restart(
 
 
 async def test_a_readopted_task_on_a_vanished_adopted_box_fails_with_the_reason(
-        rig, no_sleep):
+        rig, no_sleep, monkeypatch):
     """No launch row means no row to flip to 'terminated'. The cloud sweep
     is the witness instead, so the poller does not wait forever."""
+    monkeypatch.setattr("app.dispatcher.NOT_LISTED_SECONDS", 0.0)
     task_id = rig.queue.enqueue(template="vllm-serve",
                                 parameters={"model_id": "org/model"})
     rig.queue.mark_running(task_id, "i-vanished")

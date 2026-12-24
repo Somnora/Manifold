@@ -18712,3 +18712,27 @@ says that the GPU is idle and what that has cost, and a ceiling still ends it.
 
 **Not seen.** Work that mostly waits, for example for a remote API, and a file
 that arrives slower than 1 MB/s.
+
+## 2026-12-24 - Phase 172: a job is not over because one list lacked its machine
+
+**Found.** A cloud's list can miss a machine that runs on. Since Phase 160 the
+launch that was closed for that is opened again when the next list has the
+machine. Its job was not: it had failed within seconds. The jobs that waited for
+it were skipped. When it was an auto-managed job, "failed" is the sign to end the
+machine, and that ended it with the job still running there.
+
+**What.** While a job's machine is not listed, the job is kept for five minutes,
+about ten looks at the list, and its log says so. Listed again, the job goes on
+where it was. Otherwise it fails as before, with the reason. A machine that was
+ended by Manifold fails its job at once: that is known, not concluded.
+
+**Cost of a job.** It is counted until its machine ended, not until the job was
+closed, or the five minutes would be charged for.
+
+**Alternatives.** Opening a failed job again, as with the launch: by then its
+dependents are skipped, a notification is out, and its run capsule is written,
+which is final. Waiting before the launch is closed: the launch is what budget and
+machine limits count, and those should follow the list.
+
+**Costs.** When a machine really is ended outside Manifold, its job is reported
+five minutes later. The other members of a cluster group wait that long too.

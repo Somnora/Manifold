@@ -514,6 +514,9 @@ def storage_plan(template: JobTemplate, filesystem: str | None) -> tuple[str, st
 GROUP_HOLD_SECONDS = 30.0
 # How often a job without its log stream is asked about on its box.
 LOOK_AGAIN_SECONDS = 5.0
+# How long a job is kept whose machine its cloud no longer lists (Phase 172).
+# A list can lack a machine that runs on, and the next one has it again.
+NOT_LISTED_SECONDS = 300.0
 
 # Shared memory for a mesh container (Phase 118). NCCL and PyTorch move
 # tensors between the GPU processes of one node through /dev/shm, and
@@ -3054,6 +3057,22 @@ class Dispatcher:
         finally:
             await log.stop()
 
+    def _machine_of_a_job(self, launch: dict | None, instance_id: str) -> str:
+        """What is known of a machine that cannot be reached: "ended" (by
+        Manifold), "not listed" (its cloud's last list lacks it) or "there".
+
+        An end that was only read from a list is taken back when the machine
+        is listed again (_reconcile_launches), and has a resolved_at. An
+        adopted box has no row; the cloud sweep is the only witness, and only
+        one that was entitled to conclude so counts (instance_known_gone)."""
+        if launch is None:
+            return ("not listed" if self.orchestrator.instance_known_gone(
+                instance_id) else "there")
+        row = self.db.get_launch(launch["id"]) or {}
+        if row.get("status") != "terminated":
+            return "there"
+        return "not listed" if row.get("resolved_at") else "ended"
+
     async def _settle_from_box(self, task: dict, reason: str,
                                launch: dict | None,
                                template: JobTemplate | None,
@@ -3064,23 +3083,33 @@ class Dispatcher:
         task_id = task["id"]
         instance_id = task.get("instance_id") or ""
         resynced = False
+        not_listed_since = None
         while True:
             conn = self.orchestrator.connections.get(instance_id)
             if conn is None or conn.state != ConnectionState.CONNECTED:
                 # Connection manager is (re)dialing; if the instance is truly
-                # gone the launch row flips to terminated and we fail honestly.
-                if launch and (self.db.get_launch(launch["id"]) or {}).get(
-                        "status") == "terminated":
+                # gone we fail honestly.
+                machine = self._machine_of_a_job(launch, instance_id)
+                if machine == "ended":
                     self._finish_task(
                         task_id, exit_code=-1, output_paths=[],
                         error=f"{reason}, and the instance was terminated "
                               f"before the task ended")
                     return
-                # An adopted box has no row to flip. The cloud sweep is the
-                # only witness that it is gone, and only a sweep that was
-                # entitled to conclude so counts (instance_known_gone).
-                if launch is None and \
-                        self.orchestrator.instance_known_gone(instance_id):
+                if machine == "there":
+                    not_listed_since = None
+                elif not_listed_since is None:
+                    # Failing it now would skip the jobs that wait for it,
+                    # and end the machine of an auto-managed job, although
+                    # the job may well run on.
+                    not_listed_since = self._clock()
+                    resynced = False
+                    self.queue.append_log(task_id, (
+                        f"[manifold] {reason}, and its cloud does not list "
+                        f"instance {instance_id} any more; waiting "
+                        f"{NOT_LISTED_SECONDS / 60:.0f} minutes in case it is "
+                        f"listed again"))
+                elif self._clock() - not_listed_since >= NOT_LISTED_SECONDS:
                     self._finish_task(
                         task_id, exit_code=-1, output_paths=[],
                         error=f"{reason}, and instance {instance_id} is no "
@@ -3089,6 +3118,7 @@ class Dispatcher:
                     return
                 await asyncio.sleep(LOOK_AGAIN_SECONDS)
                 continue
+            not_listed_since = None
             if not resynced:
                 # The box is reachable again: put its server (if this is
                 # one) back in the subagent registry now, not a sweep later.

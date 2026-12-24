@@ -1657,9 +1657,14 @@ class Database:
         job is charged for the time it held the GPU). Tasks on adopted
         instances have no launch row and therefore no cost: unknown stays
         unknown rather than guessed. Feeds the per-job cost readout that
-        lets the user sanity-check the pre-launch estimates over time."""
+        lets the user sanity-check the pre-launch estimates over time.
+
+        A job whose machine ended first held it until then: it is closed some
+        minutes later (dispatcher.NOT_LISTED_SECONDS)."""
         rows = self._execute(
-            """SELECT t.id AS id, t.started_at AS s, t.finished_at AS f,
+            """SELECT t.id AS id, t.started_at AS s,
+                      MIN(t.finished_at,
+                          COALESCE(l.terminated_at, t.finished_at)) AS f,
                       l.hourly_rate_cents AS rate
                  FROM tasks t
             LEFT JOIN launches l ON t.instance_id = l.lambda_instance_id
