@@ -3028,6 +3028,10 @@ def create_app(
             # an SSH port-forward per instance every 2 seconds, which is
             # affordable for one focused chart and not for a fleet list.
             inst["telemetry"] = latest_telemetry.get(inst["id"])
+            # There only when a disk is known to be nearly full (Phase 173).
+            low_disks = dispatcher.low_disks(inst["id"])
+            if low_disks:
+                inst["low_disks"] = low_disks
             # The max-lifetime ceiling sits on the INSTANCE, deliberately not
             # inside inst["idle"]: idle is None for a box that is not
             # connected, and a box that has dropped off SSH while past its

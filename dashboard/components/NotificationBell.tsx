@@ -17,6 +17,7 @@ const TONE: Record<NotificationKind, string> = {
   data_transferred: "text-teal-400",
   capacity_available: "text-emerald-400",
   instance_idle: "text-amber-400",
+  disk_nearly_full: "text-amber-400",
   instance_ceiling: "text-orange-400",
   budget_threshold: "text-amber-400",
   // A shell was ended with whatever was inside it. Amber, not red: it is
@@ -36,6 +37,7 @@ const LABEL: Record<NotificationKind, string> = {
   data_transferred: "data",
   capacity_available: "capacity",
   instance_idle: "idle spend",
+  disk_nearly_full: "disk",
   instance_ceiling: "max lifetime",
   budget_threshold: "budget",
   terminal_reaped: "terminal",

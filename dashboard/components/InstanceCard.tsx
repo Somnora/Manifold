@@ -802,6 +802,12 @@ export function InstanceCard({
       )}
 
       {notice && <p className="mt-2 text-xs text-emerald-700">{notice}</p>}
+      {instance.low_disks?.map((disk) => (
+        <p key={disk.path} className="mt-2 text-xs font-medium text-amber-700">
+          Disk nearly full: {formatBytes(disk.free_bytes)} of{" "}
+          {formatBytes(disk.total_bytes)} free ({disk.path})
+        </p>
+      ))}
       {instance.connection_error && (
         <p className="mt-2 text-xs text-amber-700">
           Connection: {instance.connection_error}

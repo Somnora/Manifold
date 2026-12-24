@@ -38,6 +38,7 @@ NOTIFICATION_KINDS = (
     "data_transferred",     # files were rescued off an instance
     "capacity_available",   # a capacity watch found its GPU
     "instance_idle",        # a running instance is billing while barely used
+    "disk_nearly_full",     # a job on that machine will soon fail to write
     "instance_ceiling",     # an instance is near, or past, its max lifetime
     "budget_threshold",     # month-to-date spend crossed a share of the budget
     "terminal_reaped",      # a detached shell was killed after its grace period
@@ -86,6 +87,9 @@ class NotificationPrefs:
     # tool exists to save, and the notification never terminates anything -
     # it tells you, and you decide.
     instance_idle: bool = True
+    # A disk of a running instance is nearly full: the next checkpoint may not
+    # fit, and the job then fails with hours of work in it.
+    disk_nearly_full: bool = True
     # The max-lifetime ceiling: a heads-up before it fires, and the two cases
     # where it fired and Manifold deliberately did NOT destroy the box (it
     # was unreachable, or a job's own teardown is stuck). Separate from

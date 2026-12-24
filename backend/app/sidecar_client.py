@@ -64,6 +64,11 @@ class SidecarClient(abc.ABC):
         that cannot be told."""
         raise SidecarError("this machine does not say what is running")
 
+    async def disks(self) -> dict:
+        """How full its disks are: {disks: [{path, total_bytes, free_bytes}]}.
+        Raises where that cannot be told."""
+        raise SidecarError("this machine does not say how full its disks are")
+
     @abc.abstractmethod
     def metrics_stream(self) -> AsyncIterator[dict]:
         """Yield metrics payloads until cancelled."""
@@ -114,6 +119,9 @@ class RealSidecarClient(SidecarClient):
 
     async def programs(self) -> dict:
         return await self._ask("programs", seconds=20)
+
+    async def disks(self) -> dict:
+        return await self._ask("disks", seconds=20)
 
     async def metrics_stream(self) -> AsyncIterator[dict]:
         while True:
@@ -179,6 +187,11 @@ class MockSidecarClient(SidecarClient):
 
     async def programs(self) -> dict:
         return {"programs": [], "count": 0}
+
+    async def disks(self) -> dict:
+        return {"disks": [{"path": "/workspace/ephemeral",
+                           "total_bytes": 1_400_000_000_000,
+                           "free_bytes": 1_100_000_000_000}]}
 
     async def metrics(self) -> dict:
         # A gentle sine wave so the dashboard chart visibly moves.

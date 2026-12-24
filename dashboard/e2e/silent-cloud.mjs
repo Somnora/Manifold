@@ -132,7 +132,20 @@ answer = { instances: [box], clouds_not_answering: [] };
 await open();
 await page.getByText(`Current burn: ${rate}`).waitFor({ timeout: 30000 });
 ok(!/as of /.test(await body.innerText()), "a box that was just listed carries no date");
+ok(!(await body.innerText()).includes("Disk nearly full"), "no disk is named");
 await shot("all-answered");
+
+// 5. A disk of the box is nearly full (Phase 173).
+answer = {
+  instances: [{ ...box, low_disks: [{ path: "/workspace/ephemeral",
+    free_bytes: 8.1 * 2 ** 30, total_bytes: 194 * 2 ** 30 }] }],
+  clouds_not_answering: [],
+};
+await open();
+await page.getByText("Disk nearly full: 8.1 GB of 194 GB free (/workspace/ephemeral)")
+  .waitFor({ timeout: 30000 });
+ok(true, "a disk that is nearly full is on the card");
+await shot("disk-nearly-full");
 
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");

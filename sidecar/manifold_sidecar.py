@@ -10,6 +10,7 @@ It prints one line, {"answer": ...} or {"refused": "why"}. The questions:
 
     metrics   VRAM, utilization, temperature, and who is logged in
     programs  what works without the GPU: a compile, a download
+    disks     how full the disks are
     recent    recently modified files on both disks
     list      one level of a folder (the file navigator)
     usage     how large each thing in a folder is
@@ -205,6 +206,25 @@ def inside(roots, root_name, path):
     return place
 
 
+def disks(roots, others=("~", "/var/lib/docker")):
+    """How full each disk is that jobs write to: scratch, the home folder,
+    Docker's images, and every volume. Each disk once, under the first name."""
+    places = [roots["ephemeral"], *(Path(p).expanduser() for p in others)]
+    if roots["persistent"].is_dir():
+        places += sorted(p for p in roots["persistent"].iterdir() if p.is_mount())
+    said, seen = [], set()
+    for place in places:
+        try:
+            disk, space = place.stat().st_dev, shutil.disk_usage(place)
+        except OSError:
+            continue                # not there
+        if disk not in seen:
+            seen.add(disk)
+            said.append({"path": str(place), "total_bytes": space.total,
+                         "free_bytes": space.free})
+    return {"disks": said}
+
+
 def recent(roots, hours, limit):
     """What jobs are producing: files changed in the last hours, newest first."""
     since = datetime.now().timestamp() - hours * 3600
@@ -329,8 +349,8 @@ def delete(roots, root_name, path, recursive=False):
 
 # ----------------------------------------------------------------------------------
 
-QUESTIONS = {"metrics": metrics, "programs": programs, "recent": recent, "list": list_folder,
-             "usage": usage, "delete": delete}
+QUESTIONS = {"metrics": metrics, "programs": programs, "disks": disks,
+             "recent": recent, "list": list_folder, "usage": usage, "delete": delete}
 
 
 def reply(question, roots=ROOTS):

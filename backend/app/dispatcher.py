@@ -47,7 +47,7 @@ from .model_client import ModelClientError, engine_hint, served_models
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
                            Orchestrator, TerminationBlocked, launch_gone,
                            nodes_are_separate_machines)
-from . import serving
+from . import instance_disks, serving
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
 from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
@@ -517,6 +517,8 @@ LOOK_AGAIN_SECONDS = 5.0
 # How long a job is kept whose machine its cloud no longer lists (Phase 172).
 # A list can lack a machine that runs on, and the next one has it again.
 NOT_LISTED_SECONDS = 300.0
+# How often a machine is asked how full its disks are (Phase 173).
+DISK_LOOK_SECONDS = 120.0
 
 # Shared memory for a mesh container (Phase 118). NCCL and PyTorch move
 # tensors between the GPU processes of one node through /dev/shm, and
@@ -1088,6 +1090,9 @@ class Dispatcher:
         # Programs that work without the GPU (Phase 170): when they were last
         # seen, how many looks in a row, and which.
         self._cpu_work: dict[str, tuple[float, int, str]] = {}
+        # When each machine was last asked about its disks, and which were
+        # nearly full then.
+        self._low_disks: dict[str, tuple[float, list[dict]]] = {}
         # Last telemetry prune (Phase 98), monotonic. Hourly cadence riding
         # the telemetry loop - retention needs no loop of its own.
         self._last_prune = 0.0
@@ -1458,6 +1463,45 @@ class Dispatcher:
             return None
         return (f"working without the GPU: {doing}. Not started through "
                 f"Manifold as a job, but it counts as use")
+
+    async def _look_at_the_disks(self, instance_id: str, sidecar) -> None:
+        """Say it once when a disk there is nearly full, in the bell and in
+        the log of each job on that machine. Frees and stops nothing."""
+        now = self._clock()
+        at, before = self._low_disks.get(instance_id, (None, []))
+        if at is not None and now - at < DISK_LOOK_SECONDS:
+            return
+        try:
+            low = [d for d in (await sidecar.disks())["disks"]
+                   if instance_disks.is_nearly_full(d)]
+        except Exception:   # noqa: BLE001 - not known; asked again next time
+            return
+        self._low_disks[instance_id] = (now, low)
+        for disk in low:
+            if disk["path"] in [d["path"] for d in before]:
+                continue
+            said = instance_disks.in_words(disk)
+            for task in self.db.running_tasks():
+                if task.get("instance_id") == instance_id:
+                    self.queue.append_log(
+                        task["id"], f"[manifold] nearly full: {said}")
+            if self.notifier is not None:
+                launch = self.db.find_launch_by_instance(instance_id) or {}
+                name = (launch.get("launched_type") or launch.get("requested_type")
+                        or instance_id)
+                self.notifier.notify_once(
+                    "disk_nearly_full", f"A disk of {name} is nearly full",
+                    f"{said}. A job that cannot write fails, for example when "
+                    f"it saves a checkpoint. Files on the instance's card "
+                    f"shows what is large.",
+                    # Once a day for each disk, also after a restart.
+                    ref=f"disk:{instance_id}:{disk['path']}:{utcnow()[:10]}")
+
+    def low_disks(self, instance_id: str) -> list[dict]:
+        """The disks that were nearly full on the last look. Empty when none
+        was, or when the last look is too long ago to say."""
+        at, low = self._low_disks.get(instance_id, (0.0, []))
+        return low if self._clock() - at < 3 * DISK_LOOK_SECONDS else []
 
     def _evidence_max_age(self) -> float:
         return max(90.0, self.settings.telemetry.sample_seconds * 2 + 10)
@@ -5245,6 +5289,7 @@ class Dispatcher:
                     if metrics.get("active_ide_processes"):
                         self.touch_activity(instance_id)
                     await self._look_for_cpu_work(instance_id, sidecar)
+                    await self._look_at_the_disks(instance_id, sidecar)
                 except Exception:
                     gpus = None   # no answer
             if not gpus:

@@ -18736,3 +18736,28 @@ machine limits count, and those should follow the list.
 
 **Costs.** When a machine really is ended outside Manifold, its job is reported
 five minutes later. The other members of a cluster group wait that long too.
+
+## 2026-12-24 - Phase 173: a disk that is nearly full is said before a job fails
+
+**Found.** Nothing looked at how full the disks of a GPU machine are. A training
+that cannot write its checkpoint fails, and the hours before it are paid for. A
+Google machine has 200 GB for the system, Docker's images, model weights and
+checkpoints together.
+
+**What.** Every two minutes the program on the machine says how full its disks are:
+scratch, the home folder, Docker's images and each volume, every disk once. Less
+than one twentieth free, or less than 10 GB on a disk of 100 GB or more, is nearly
+full. It is said in the bell (at most once a day for each disk), in the log of each
+job that runs there, on the instance's card, and as `low_disks` in `list_instances`.
+The job's log is where an agent that watches the job reads it.
+
+`low_disks` is absent when no disk is known to be nearly full. That includes a
+machine that did not answer, so its absence is no promise.
+
+**Alternatives.** With the GPU numbers, in one question: a network disk that hangs
+would take those numbers with it. Saying when the disk will be full: a checkpoint
+comes all at once, so a rate says little. Deleting old checkpoints: which ones are
+needed is not for Manifold to say.
+
+**Costs.** One question over SSH every two minutes for each machine. A job that
+fills the rest within two minutes is not warned about.

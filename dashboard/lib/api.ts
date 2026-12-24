@@ -397,6 +397,8 @@ export type Instance = {
     util_pct_mean: number | null;
     gpu_count: number | null;
   } | null;
+  // Disks that are nearly full. Absent: none is known to be.
+  low_disks?: { path: string; total_bytes: number; free_bytes: number }[];
   // The launch's bootstrap script, if it was given one AND has started.
   // Absent means either no script or not started yet - the field appears
   // the moment there is something real to say, and never guesses a state.
@@ -993,6 +995,7 @@ export type NotificationKind =
   | "data_transferred"
   | "capacity_available"
   | "instance_idle"
+  | "disk_nearly_full"
   | "instance_ceiling"
   | "budget_threshold"
   | "terminal_reaped"
