@@ -566,10 +566,12 @@ class _SlowExecReply(LocalBashConnection):
         super().__init__(workdir)
         self.delay = 0.6
         self.started: list = []
+        self.started_commands: list[str] = []
 
     async def create_process(self, command, **kwargs):
         process = await super().create_process(command, **kwargs)
         self.started.append(process)
+        self.started_commands.append(command)
         await asyncio.sleep(self.delay)
         return process
 
@@ -615,15 +617,13 @@ async def test_run_shell_says_when_an_interrupted_command_never_started(tmp_path
         tool_call("run_shell", {"command": f"echo ran > {marker}; sleep 30"}), ctx)
     assert prepared.error is None
     conn.delay = 5.0
-    before = len(conn.started)
     task = asyncio.ensure_future(REMOTE_REGISTRY.execute(prepared, ctx))
-    # The cwd lookup and the mount guard come first; wait for the command's
-    # own exec request, then interrupt while its reply is awaited.
+    # The cwd lookup and the mount guard come first; wait until the command's
+    # own process is there, then interrupt while its reply is awaited.
     deadline = time.monotonic() + 20
-    while not any("ran.txt" in command for command in conn.commands):
+    while not any("ran.txt" in command for command in conn.started_commands):
         assert time.monotonic() < deadline
         await asyncio.sleep(0.01)
-    assert len(conn.started) > before
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
