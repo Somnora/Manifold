@@ -11,6 +11,7 @@ import {
 } from "@/lib/api";
 import { formatMoney } from "@/lib/format";
 import { describeStop } from "@/lib/sessionStatus";
+import { ask } from "@/components/Ask";
 
 type Result = {
   helper: string;
@@ -123,12 +124,15 @@ export function SwarmTree({
       };
     });
 
-  function deleteCopy(id: string) {
+  async function deleteCopy(id: string) {
     if (
-      !window.confirm(
-        "Delete this helper's copy of the folder? Work in it that was not " +
-          "merged is saved as a commit first. The helper cannot go on after this.",
-      )
+      !(await ask({
+        title: "Delete this helper's copy of the folder?",
+        text:
+          "Work in it that was not merged is saved as a commit first. The " +
+          "helper cannot go on after this.",
+        action: "Delete the copy",
+      }))
     ) {
       return;
     }

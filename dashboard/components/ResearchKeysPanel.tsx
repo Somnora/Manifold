@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { ONCE, usePolling } from "@/lib/usePolling";
+import { ask } from "@/components/Ask";
 
 // The research-key vault (Phase 100): third-party API keys for research
 // work (YouTube, X, congress.gov), deposited once and inherited by every
@@ -50,9 +51,14 @@ export function ResearchKeysPanel() {
   }
 
   async function remove(keyName: string) {
-    if (!window.confirm(`Delete research key "${keyName}" for every agent on this account?`)) {
+    if (
+      !(await ask({
+        title: `Delete the research key ${keyName}?`,
+        text: "No agent on this account can fetch it after this.",
+        action: "Delete",
+      }))
+    )
       return;
-    }
     setError("");
     try {
       await api.deleteResearchKey(keyName);

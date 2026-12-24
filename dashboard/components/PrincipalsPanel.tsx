@@ -8,6 +8,7 @@ import {
   type PrincipalRole,
 } from "@/lib/api";
 import { formatDate } from "@/lib/format";
+import { ask } from "@/components/Ask";
 
 // What each role means, shown where the choice is made (Phase 80).
 const ROLE_HELP: Record<PrincipalRole, string> = {
@@ -69,10 +70,13 @@ export function PrincipalsPanel() {
 
   async function revoke(principalName: string) {
     if (
-      !window.confirm(
-        `Revoke '${principalName}'? Every client using its token stops ` +
-          `working immediately. Its name stays in history.`,
-      )
+      !(await ask({
+        title: `Revoke '${principalName}'?`,
+        text:
+          "Every client using its token stops working immediately. Its name " +
+          "stays in history.",
+        action: "Revoke",
+      }))
     )
       return;
     setError("");

@@ -12,6 +12,7 @@ import {
   type HomeFiles,
 } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
+import { ask } from "@/components/Ask";
 import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
 import { ModalPortal } from "@/components/ModalPortal";
 import { ONCE, usePolling } from "@/lib/usePolling";
@@ -50,6 +51,8 @@ export function ClusterPanel() {
   // error), which no force changes. homeFiles: nothing was touched, because
   // home folders, which are never saved, hold files. Holds the per-node
   // reasons, or those files.
+  // A termination whose request failed. It may be going on all the same.
+  const [termError, setTermError] = useState<{ clusterId: string; text: string } | null>(null);
   const [termBlocked, setTermBlocked] = useState<{
     clusterId: string;
     filesUnsaved: boolean;
@@ -125,12 +128,22 @@ export function ClusterPanel() {
   // saved — and then it says which node and why. force=true is the explicit
   // "lose the files" override, only offered after a blocked rescue.
   // loseHomeFiles answers the question about the home folder's files.
-  async function handleTerminate(clusterId: string, force = false, loseHomeFiles = false) {
+  async function handleTerminate({ id: clusterId, name }: Cluster, force = false, loseHomeFiles = false) {
     const retrying = termBlocked?.clusterId === clusterId;
-    if (!force && !retrying && !confirm(
-      "Terminate this GPU workspace? Its unsaved files are rescued first; termination stops if a file can't be saved.",
-    )) return;
+    if (
+      !force &&
+      !retrying &&
+      !(await ask({
+        title: `Terminate the GPU workspace ${name}?`,
+        text:
+          "Its unsaved files are rescued first; termination stops if a " +
+          "file can't be saved.",
+        action: "Terminate",
+      }))
+    )
+      return;
     setTermBusy(clusterId);
+    setTermError(null);
     try {
       const res = await api.terminateCluster(clusterId, force, loseHomeFiles);
       if (res.terminated) {
@@ -163,7 +176,10 @@ export function ClusterPanel() {
           ],
         });
       } else {
-        alert(err instanceof ApiError ? err.message : String(err));
+        setTermError({
+          clusterId,
+          text: err instanceof ApiError ? err.message : String(err),
+        });
       }
     } finally {
       setTermBusy(null);
@@ -376,7 +392,7 @@ export function ClusterPanel() {
                     </button>
                     {c.status !== "terminated" && (
                       <button
-                        onClick={() => handleTerminate(c.id)}
+                        onClick={() => handleTerminate(c)}
                         disabled={termBusy === c.id}
                         className="flex items-center gap-1.5 rounded border border-red-200 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 transition-colors"
                       >
@@ -387,6 +403,12 @@ export function ClusterPanel() {
                   </div>
                 </div>
               </div>
+
+              {termError?.clusterId === c.id && (
+                <p className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+                  The termination is not confirmed: {termError.text}
+                </p>
+              )}
 
               {/* Blocked termination: the data-rescue refused, so nothing was
                   destroyed. Same language as InstanceCard's blocked panel. */}
@@ -429,7 +451,7 @@ export function ClusterPanel() {
                   <div className="mt-3 flex flex-wrap gap-2">
                     {termBlocked.homeFiles ? (
                       <button
-                        onClick={() => handleTerminate(c.id, false, true)}
+                        onClick={() => handleTerminate(c, false, true)}
                         disabled={termBusy === c.id}
                         className="rounded border border-red-300 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 transition-colors"
                       >
@@ -437,7 +459,7 @@ export function ClusterPanel() {
                       </button>
                     ) : (
                       <button
-                        onClick={() => handleTerminate(c.id)}
+                        onClick={() => handleTerminate(c)}
                         disabled={termBusy === c.id}
                         className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50 transition-colors"
                       >
@@ -450,7 +472,7 @@ export function ClusterPanel() {
                     )}
                     {termBlocked.filesUnsaved && (
                       <button
-                        onClick={() => handleTerminate(c.id, true)}
+                        onClick={() => handleTerminate(c, true)}
                         disabled={termBusy === c.id}
                         className="rounded border border-red-300 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 transition-colors"
                       >

@@ -54,7 +54,6 @@ const question = (key, id, prefix) => {
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
 page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
-page.on("dialog", (d) => d.accept()); // "Terminate this GPU workspace?"
 const shot = async (name) => {
   if (process.env.SHOTS)
     await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
@@ -111,6 +110,7 @@ await page.reload({ waitUntil: "domcontentloaded" });
 const card = page.locator("div.rounded-xl, div.rounded-lg")
   .filter({ hasText: cluster.name }).filter({ has: page.getByRole("button", { name: "Terminate", exact: true }) }).last();
 await card.getByRole("button", { name: "Terminate", exact: true }).click();
+await page.getByRole("dialog").getByRole("button", { name: "Terminate" }).click();
 await page.getByText("Still running: files in the home folder would be deleted")
   .waitFor({ timeout: 30000 });
 text = await page.locator("body").innerText();

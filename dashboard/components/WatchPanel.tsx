@@ -48,8 +48,14 @@ export function WatchPanel() {
   );
   const [types, filesystems, regions] = offer ?? NOTHING;
   const instanceType = pickedType || Object.keys(types)[0] || "";
-  const region = pickedRegion || regions[0]?.code || "";
-  const filesystem = pickedStorage || filesystems[0]?.name || "";
+  // Where your files are, until something else is picked.
+  const region = pickedRegion || filesystems[0]?.region || regions[0]?.code || "";
+  // A filesystem can only be attached in its own region.
+  const storageHere = filesystems.filter((f) => f.region === region);
+  const filesystem =
+    storageHere.find((f) => f.name === pickedStorage)?.name ??
+    storageHere[0]?.name ??
+    "";
 
   // A watch is usually for a region where the type has NO capacity right
   // now, so the picker offers EVERY known region (the old list only showed
@@ -142,9 +148,12 @@ export function WatchPanel() {
               value={filesystem}
               onChange={(e) => setPickedStorage(e.target.value)}
             >
-              {filesystems.map((f) => (
+              {storageHere.length === 0 && (
+                <option value="">None in this region</option>
+              )}
+              {storageHere.map((f) => (
                 <option key={f.name} value={f.name}>
-                  {f.name} ({f.region})
+                  {f.name}
                 </option>
               ))}
             </select>
@@ -152,13 +161,19 @@ export function WatchPanel() {
         )}
         <button
           type="submit"
-          disabled={!offer}
+          disabled={!offer || (autoLaunch && !filesystem)}
           className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
         >
           Watch
         </button>
       </form>
       <LambdaOnlyNote className="mt-2" />
+      {offer && autoLaunch && !filesystem && (
+        <p className="mt-2 text-xs text-amber-700">
+          Auto-launch attaches a filesystem, and you have none in {region}.
+          Pick another region, or create one there on the Storage page.
+        </p>
+      )}
       {autoLaunch && data && !data.auto_launch_enabled && (
         <p className="mt-2 text-xs text-amber-700">
           Note: auto-launch is disabled in config.yaml

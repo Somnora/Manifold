@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { api, ApiError, type Template } from "@/lib/api";
+import { ask } from "@/components/Ask";
 
 // Author your own job templates, right where you queue jobs. A template is
 // a YAML recipe - image, command with {{param}} placeholders, a parameter
@@ -89,9 +90,14 @@ export function TemplateEditor({
   }
 
   async function remove(name: string) {
-    if (!window.confirm(`Are you sure you want to delete the custom template '${name}'? This cannot be undone.`)) {
+    if (
+      !(await ask({
+        title: `Delete the custom template '${name}'?`,
+        text: "This cannot be undone.",
+        action: "Delete",
+      }))
+    )
       return;
-    }
     setError("");
     try {
       await api.deleteCustomTemplate(name);

@@ -19021,3 +19021,32 @@ wrong folder this way.
 that rule found most of this. One exception stays, with its reason beside it: the
 terminal dock reads its stored state after the first render, because the pages are
 built ahead of time without a browser.
+
+## 2026-12-24 - Phase 182: the page asks its questions itself
+
+**Found** by asking the desktop shell on a Mac. Its window has no `confirm()` and no
+`alert()`: the first answers "no" within a millisecond, the second shows nothing. Tauri
+2 leaves both to a plugin that Manifold does not have. Seven buttons stood behind
+`confirm()` and did nothing at all in the app: terminate a GPU workspace, clear the job
+history, remove a job, delete a custom template, a research key or a helper's copy, and
+revoke a token. When a workspace could not be terminated, the reason stood in an
+`alert()`, so nobody saw it either. In a browser all of them worked, and every browser
+check ran in one.
+
+**Decided.**
+- `ask()` in `components/Ask.tsx` shows the question in the page, names what is
+  destroyed, and gives the focus to Cancel. Enter, Escape and a click beside it say no.
+- The linter refuses `alert`, `confirm` and `prompt`.
+- `e2e/questions.mjs` takes both away from the page, as that window does, and presses
+  every one of these buttons.
+- After a failed request the workspace says "The termination is not confirmed", not
+  "not terminated": the request may have run out of time while the machine was going.
+- The capacity watch form offers only filesystems of the region that is watched. It
+  proposed the first filesystem with the first region, which was refused.
+
+**Alternative.** Tauri's dialog plugin: it replaces `confirm()` with one that returns a
+promise, so code written for browsers reads "yes" before anybody has answered.
+
+**Checked** in the shell itself, built from this repository, with a mock backend: a
+research key was deleted after a yes. Downloads and the clipboard interface are there
+in that window too. The Windows app was not tried.

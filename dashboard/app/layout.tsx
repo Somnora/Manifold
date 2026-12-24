@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { JetBrains_Mono, Space_Grotesk } from "next/font/google";
 import "./globals.css";
+import { AskHost } from "@/components/Ask";
 import { Nav } from "@/components/Nav";
 import { BurnChip } from "@/components/BurnChip";
 import { McpChip } from "@/components/McpChip";
@@ -45,6 +46,7 @@ export default function RootLayout({
         {/* At the layout level so ANY page can recover from a 401: stores
             the Tauri handoff token and asks for a paste otherwise. */}
         <TokenGate />
+        <AskHost />
         {/* The dock provider wraps everything so any page (instance cards
             included) can dock a shell, and sessions survive navigation. */}
         <TerminalDockProvider>

@@ -102,10 +102,8 @@ async function launchForm() {
   await page.close();
 }
 
-// What is chosen first limits what can be chosen after it. The form has to send
-// what it shows.
-async function launchChoices() {
-  const page = await newPage();
+// Two clouds with few enough things that every choice is known.
+async function smallWorld(page) {
   await page.route(`${BASE}/preferences`, (route) => route.abort());
   const type = (price, capacity, offered) => ({
     description: `${price} dollar GPU`, gpu_description: "", price_usd_per_hour: price,
@@ -130,6 +128,13 @@ async function launchChoices() {
     name: "vol", zone: "x2-a", size_gb: 10, status: "READY", attached_to: [], mount_point: "/data",
     list_price_usd_per_month: 1, known_to_manifold: true, formatted_at: "2026-12-01T00:00:00+00:00",
   }] });
+}
+
+// What is chosen first limits what can be chosen after it. The form has to send
+// what it shows.
+async function launchChoices() {
+  const page = await newPage();
+  await smallWorld(page);
   const sent = [];
   await page.route(`${BASE}/instances`, (route) => {
     if (route.request().method() !== "POST") return route.fallback();
@@ -181,6 +186,43 @@ async function launchChoices() {
      `and is never sent with another zone (${body.region}, ${body.filesystem})`);
   await storage.selectOption({ index: 1 });
   ok(await region.isEnabled(), "without it the zone can be chosen again");
+  await page.close();
+}
+
+// A watch that launches by itself attaches a filesystem, which has to be in the
+// region that is watched.
+async function capacityWatch() {
+  const page = await newPage();
+  await smallWorld(page);
+  const sent = [];
+  await page.route(`${BASE}/watches`, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 201, json: { watch: {} } });
+  });
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+  const button = page.getByRole("button", { name: "Watch", exact: true });
+  const form = page.locator("form", { has: button });
+  await until(() => button.isEnabled());
+  await form.getByLabel("auto-launch").check();
+  const [region, storage] = [1, 2].map((i) => form.locator("select").nth(i));
+  const watched = async () => {
+    const before = sent.length;
+    await button.click();
+    await until(() => sent.length > before);
+    return `${sent.at(-1)?.region} ${sent.at(-1)?.filesystem}`;
+  };
+  let got = await watched();
+  ok(got === "r2 two", `a watch starts where your files are (${got})`);
+  await region.selectOption("r3");
+  got = await watched();
+  ok(got === "r3 three", `another region brings its own filesystem (${got})`);
+  await region.selectOption("r1");
+  ok(await button.isDisabled() && (await storage.inputValue()) === ""
+     && (await page.getByText(/you have none in r1/).count()) === 1,
+     "without one there it says so, instead of being refused");
+  await form.getByLabel("auto-launch").uncheck();
+  ok(await button.isEnabled(), "only watching needs none");
   await page.close();
 }
 
@@ -336,7 +378,7 @@ async function jobPreview() {
   await page.close();
 }
 
-const checks = [launchForm, launchChoices, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+const checks = [launchForm, launchChoices, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

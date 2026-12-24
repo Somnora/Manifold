@@ -14,6 +14,7 @@ import {
   type Template,
   type RunCapsule,
 } from "@/lib/api";
+import { ask } from "@/components/Ask";
 import { ModalPortal } from "@/components/ModalPortal";
 import { usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
@@ -262,13 +263,15 @@ export default function JobsPage() {
     // "measured · N runs" back to "rough · no history yet". "Up to":
     // finished jobs a queued job still depends on are spared.
     if (
-      !window.confirm(
-        `Clear up to ${history.length} finished job(s)?\n\n` +
+      !(await ask({
+        title: `Clear up to ${history.length} finished job(s)?`,
+        text:
           `This removes operational task history and the rows that make cost ` +
           `estimates "measured" rather than "rough". Capsule snapshots, ` +
           `terminal logs, hashes, and lineage (for capsule-era jobs) remain ` +
           `in the archive.`,
-      )
+        action: "Clear",
+      }))
     )
       return;
     setClearing(true);
@@ -286,11 +289,14 @@ export default function JobsPage() {
 
   async function removeTask(id: string) {
     if (
-      !window.confirm(
-        `Remove job ${id}?\n\nIts operational logs are removed, and if it ` +
-          `succeeded it no longer feeds the cost estimate for its template. ` +
-          `Its immutable run capsule, if present, remains in the archive.`,
-      )
+      !(await ask({
+        title: `Remove job ${id}?`,
+        text:
+          `Its operational logs are removed, and if it succeeded it no ` +
+          `longer feeds the cost estimate for its template. Its immutable ` +
+          `run capsule, if present, remains in the archive.`,
+        action: "Remove",
+      }))
     )
       return;
     setError("");

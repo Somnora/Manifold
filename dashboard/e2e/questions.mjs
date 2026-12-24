@@ -1,0 +1,149 @@
+// Is there a question before something is destroyed, also in the desktop app?
+//
+// Same setup as harness-workbench.mjs (a mock backend that serves the static
+// export, zero spend):
+//   BASE=http://127.0.0.1:8123 node e2e/questions.mjs
+// PW_CHANNEL=chrome uses the installed Chrome instead of Playwright's own.
+//
+// The app's window on a Mac has no confirm() and no alert(): the first says
+// "no" at once, the second shows nothing. Every button behind confirm() did
+// nothing there, "Terminate" on a GPU workspace included. The check takes both
+// away, as that window does, and presses each of those buttons.
+import { chromium } from "playwright";
+
+const BASE = (process.env.BASE || "http://127.0.0.1:8123").replace(/\/+$/, "");
+const fail = [];
+const ok = (cond, msg) => {
+  console.log(`${cond ? "PASS" : "FAIL"}  ${msg}`);
+  if (!cond) fail.push(msg);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (test, ms = 5000) => {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(50))
+    if (await test()) return true;
+  return false;
+};
+
+const browser = await chromium.launch({ channel: process.env.PW_CHANNEL });
+const newPage = async () => {
+  const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+  page.setDefaultTimeout(10000);
+  page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
+  await page.addInitScript(() => {
+    window.confirm = () => false;
+    window.alert = () => {};
+  });
+  return page;
+};
+const answer = (page, path, json) => page.route(`${BASE}${path}`, (route) =>
+  route.request().method() === "GET" && route.request().resourceType() !== "document"
+    ? route.fulfill({ json }) : route.fallback());
+// Keeps what is asked of `match` with that method, and answers it.
+const record = async (page, match, method, reply) => {
+  const sent = [];
+  await page.route(match, (route) => {
+    if (route.request().method() !== method) return route.fallback();
+    sent.push(new URL(route.request().url()).pathname);
+    return route.fulfill(reply);
+  });
+  return sent;
+};
+// Presses `button`, says no in two ways, then yes.
+const asks = async (page, what, button, yes, sent) => {
+  const question = page.getByRole("dialog");
+  const open = async () => {
+    await button.click();
+    return question.waitFor({ timeout: 2000 }).then(() => true, () => false);
+  };
+  if (!(await open())) return ok(false, `${what}: nothing happens`);
+  const text = await question.innerText();
+  await page.keyboard.press("Enter");
+  const enter = await until(async () => !(await question.count()), 2000);
+  await open();
+  await page.keyboard.press("Escape");
+  const escape = await until(async () => !(await question.count()), 2000);
+  await sleep(200);
+  ok(enter && escape && sent.length === 0, `${what}: Enter and Escape destroy nothing (${sent.length} sent)`);
+  await open();
+  await question.getByRole("button", { name: yes, exact: true }).click();
+  ok(await until(() => sent.length === 1), `${what}: a yes does it (${sent})`);
+  return text;
+};
+const names = (text, name) => ok(!!text?.includes(name), `and the question names it (${text?.split("\n")[0]})`);
+
+async function jobs() {
+  const page = await newPage();
+  const { task } = await (await page.request.post(`${BASE}/tasks`, {
+    data: { template: "gpu-smoke", parameters: {} } })).json();
+  await page.request.post(`${BASE}/tasks/${task.id}/cancel`);
+  const templates = await (await page.request.get(`${BASE}/templates`)).json();
+  templates.templates.push({ ...templates.templates[0], name: "my-recipe", custom: true, yaml: "" });
+  await answer(page, "/templates", templates);
+  const cleared = await record(page, `${BASE}/tasks/finished`, "DELETE", { json: { cleared: 1 } });
+  const removed = await record(page, `${BASE}/tasks/${task.id}`, "DELETE", { json: {} });
+  const deleted = await record(page, `${BASE}/templates/custom/my-recipe`, "DELETE", { json: {} });
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  const card = page.getByRole("button", { name: "Remove", exact: true }).first();
+  await card.waitFor();
+  names(await asks(page, "a job", card, "Remove", removed), "Remove job ");
+  await asks(page, "the history", page.getByRole("button", { name: "Clear history" }), "Clear", cleared);
+  const recipe = page.getByRole("listitem").filter({ hasText: "my-recipe" });
+  names(await asks(page, "a template", recipe.getByRole("button", { name: "Delete" }), "Delete", deleted), "my-recipe");
+  await page.close();
+}
+
+async function settings() {
+  const page = await newPage();
+  await answer(page, "/research-keys", { keys: [{
+    name: "YOUTUBE_KEY", present: true, length: 9, note: "", created_by: null, created_at: null,
+    updated_at: null, last_used_at: null, last_used_by: null,
+  }] });
+  await answer(page, "/principals", { auth_enabled: true, principals: [{
+    id: "p1", name: "night-agent", role: "operator", created_at: "2026-12-01T00:00:00+00:00",
+    created_by: "owner", last_used_at: null, revoked_at: null, max_hourly_spend_usd: null,
+  }] });
+  const key = await record(page, `${BASE}/research-keys/YOUTUBE_KEY`, "DELETE", { json: {} });
+  const token = await record(page, `${BASE}/principals/night-agent`, "DELETE", { json: {} });
+  await page.goto(`${BASE}/settings`, { waitUntil: "domcontentloaded" });
+  const row = (name) => page.getByRole("listitem").filter({ hasText: name });
+  await row("YOUTUBE_KEY").waitFor();
+  names(await asks(page, "a research key",
+                   row("YOUTUBE_KEY").getByRole("button", { name: "Delete" }), "Delete", key), "YOUTUBE_KEY");
+  names(await asks(page, "a token",
+                   row("night-agent").getByRole("button", { name: "Revoke" }), "Revoke", token), "night-agent");
+  await page.close();
+}
+
+async function workspace() {
+  const page = await newPage();
+  await answer(page, "/clusters", { clusters: [{
+    id: "c1", name: "team-box", gpu_type: "gpu_1x_a10", region: "us-east-1", filesystem: "",
+    node_count: 1, status: "active", created_at: "2026-12-01T00:00:00+00:00", nodes: [],
+  }] });
+  const ended = await record(page, (url) => url.pathname === "/clusters/c1/terminate", "POST",
+                             { status: 502, json: { detail: "Lambda did not answer." } });
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+  await page.getByText("team-box").first().waitFor();
+  const button = page.locator("div", { hasText: "team-box" })
+    .getByRole("button", { name: "Terminate", exact: true }).last();
+  names(await asks(page, "a GPU workspace", button, "Terminate", ended), "team-box");
+  if (ended.length)
+    ok(await page.getByText("The termination is not confirmed: Lambda did not answer.").waitFor()
+      .then(() => true, () => false), "and the page says when it failed");
+  if (process.env.SHOTS) {
+    await button.click();
+    await page.getByRole("dialog").waitFor();
+    await page.screenshot({ path: `${process.env.SHOTS}/question.png` });
+  }
+  await page.close();
+}
+
+const checks = [jobs, settings, workspace];
+await Promise.all(checks.map((check) =>
+  check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
+await browser.close();
+if (fail.length) {
+  console.error(`\n${fail.length} check(s) failed`);
+  process.exit(1);
+}
+console.log("\nall good");

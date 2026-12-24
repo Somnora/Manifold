@@ -148,8 +148,8 @@ await check({
   ok(true, "work whose merge was undone is offered again");
 
   // 5. Its copy goes, the work stays.
-  page.once("dialog", (dialog) => dialog.accept());
   await summer.getByRole("button", { name: "Delete its copy" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete the copy" }).click();
   await result.getByText("What was not merged is saved").waitFor();
   const saved = (await result.innerText()).match(/git show ([0-9a-f]{12})/)[1];
   ok(git("show", saved).includes(`+    ${FIX}`) && !fs.existsSync(path.join(copies, summerId)),
