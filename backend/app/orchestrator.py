@@ -5489,7 +5489,11 @@ class Orchestrator:
             try:
                 instance = await self.providers.get_provider(
                     p_name).get_instance(instance_id)
-            except ProviderUnreachable as exc:
+            except Exception as exc:   # noqa: BLE001 - see below
+                # Any error, not only ProviderUnreachable (Phase 159): Google's
+                # library raises errors of its own for a 503 or a lost
+                # connection, and each of them ended the launch.
+                #
                 # The read that got no answer counts toward the timeout
                 # too (review, round three): it can take the client's own
                 # timeout (30s on Shadeform) before it fails, and counting
@@ -5509,15 +5513,18 @@ class Orchestrator:
                 # for it. Shadeform raises this on every transient error
                 # and boots can take an hour, so one 502 was the common
                 # case there.
+                # The class only, when it is not one of our own sentences.
+                why = str(exc) if isinstance(exc, ProviderError) else ""
+                why = why or type(exc).__name__
                 logger.info("launch %s: could not read instance %s this "
-                            "time: %s", plan.launch_id, instance_id, exc)
+                            "time: %s", plan.launch_id, instance_id, why)
                 if waited() >= policy.boot_timeout_seconds:
                     self.db.update_launch(
                         plan.launch_id, status="failed",
                         error=f"instance {instance_id} could not be seen "
                               f"to become active within "
                               f"{policy.boot_timeout_seconds:.0f}s; the "
-                              f"last read failed ({exc}). It may still "
+                              f"last read failed ({why}). It may still "
                               f"be running and billing; check the "
                               f"dashboard and terminate it if unwanted.",
                     )

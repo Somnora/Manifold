@@ -313,6 +313,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     of: string;
     quota: GcpQuota | null;
   } | null>(null);
+  const [attempt, setAttempt] = useState(0); // "Try again" asks once more
   const [loadFailure, setLoadFailure] = useState<{
     of: string;
     text: string;
@@ -367,7 +368,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     return () => {
       cancelled = true;
     };
-  }, [provider]);
+  }, [provider, attempt]);
 
   // The tab opens on the account's default provider (Settings -> Default
   // provider), so the form agrees with what an agent launching right now
@@ -660,9 +661,19 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
       <div className="rounded-lg border border-zinc-200 bg-white p-4">
         {/* The other cloud may well answer. */}
         {cloudSwitch}
-        <p className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-          {loadError}
-        </p>
+        <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+          <p>{loadError}</p>
+          <button
+            type="button"
+            className="mt-2 rounded border border-red-300 px-3 py-1 text-xs font-medium hover:bg-red-100"
+            onClick={() => {
+              setLoadFailure(null);
+              setAttempt((n) => n + 1);
+            }}
+          >
+            Try again
+          </button>
+        </div>
       </div>
     );
   }

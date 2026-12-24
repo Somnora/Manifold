@@ -1,7 +1,8 @@
 from typing import List, Optional
 from datetime import datetime, timezone
-from app.lambda_api import LambdaClient
-from app.providers.base import CloudProvider, CloudInstanceTypeSpec, CloudInstanceInfo
+from app.lambda_api import LambdaAPIError, LambdaClient
+from app.providers.base import (CloudInstanceInfo, CloudInstanceTypeSpec,
+                                CloudProvider, ProviderUnreachable)
 
 class LambdaProvider(CloudProvider):
     def __init__(self, client: LambdaClient):
@@ -48,23 +49,37 @@ class LambdaProvider(CloudProvider):
         ]
 
     async def get_instance(self, instance_id: str) -> Optional[CloudInstanceInfo]:
+        """None means that Lambda said there is no such machine, and nothing
+        else. Whoever waits for a boot writes the machine off on it. Every
+        other failure used to be None too, so one lost answer in a boot of up to
+        40 minutes closed the launch while the machine went on billing."""
         try:
             i = await self.client.get_instance(instance_id)
-            return CloudInstanceInfo(
-                id=i.id,
-                provider="lambda",
-                name=i.name,
-                instance_type=i.instance_type,
-                region=i.region,
-                ip_address=i.ip,
-                status=i.status,
-                created_at=datetime.now(timezone.utc),
-                price_cents_per_hour=i.hourly_rate_cents,
-                gpu_description=i.gpu_description,
-                file_system_names=i.file_system_names,
-            )
-        except Exception:
-            return None
+        except LambdaAPIError as exc:
+            if exc.status == 404:
+                return None
+            # A 5xx, a rate limit, a key that is refused right now: nothing was
+            # said about the machine.
+            raise ProviderUnreachable(f"Lambda API: {exc.message}") from exc
+        except ProviderUnreachable:
+            raise
+        except Exception as exc:        # an answer in a shape nobody expected
+            raise ProviderUnreachable(
+                f"Lambda's answer about the machine could not be used "
+                f"({type(exc).__name__}).") from exc
+        return CloudInstanceInfo(
+            id=i.id,
+            provider="lambda",
+            name=i.name,
+            instance_type=i.instance_type,
+            region=i.region,
+            ip_address=i.ip,
+            status=i.status,
+            created_at=datetime.now(timezone.utc),
+            price_cents_per_hour=i.hourly_rate_cents,
+            gpu_description=i.gpu_description,
+            file_system_names=i.file_system_names,
+        )
 
     async def launch_instance(self, region: str, instance_type: str, ssh_key_names: List[str], filesystem_names: List[str], name: str = "", user_data: str = "") -> str:
         return await self.client.launch_instance(

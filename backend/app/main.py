@@ -1998,6 +1998,10 @@ def create_app(
             raise HTTPException(
                 400, f"Lambda rejected this key: {exc.message}"
             )
+        except ProviderUnreachable as exc:
+            await candidate.close()
+            raise HTTPException(502, f"The key could not be checked, so it "
+                                     f"was not saved. {exc}")
         except Exception as exc:
             await candidate.close()
             # The exception's own text is never returned: an HTTP library's
@@ -2163,7 +2167,7 @@ def create_app(
         validated = False
         try:
             filesystems = await lambda_client.list_filesystems()
-        except LambdaAPIError:
+        except (LambdaAPIError, ProviderUnreachable):
             filesystems = []
         if filesystems and not mock:
             probe = S3AdapterStorage(
@@ -2848,12 +2852,13 @@ def create_app(
         from .lambda_api import KNOWN_REGIONS, REGION_NAMES
         codes = list(KNOWN_REGIONS)
         try:
-            types = await lambda_client.list_instance_types()
+            async with asyncio.timeout(5):
+                types = await lambda_client.list_instance_types()
             for t in types.values():
                 for code in t.regions_with_capacity:
                     if code not in codes:
                         codes.append(code)
-        except LambdaAPIError:
+        except (LambdaAPIError, ProviderUnreachable, TimeoutError):
             pass  # unconfigured/unreachable: the static NA set is still useful
         return {
             "regions": [

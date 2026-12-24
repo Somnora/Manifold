@@ -39,6 +39,7 @@ from .model_client import ModelClientError
 from .gateway_middleware import sse_data
 from .orchestrator import LaunchRejected, Orchestrator, TerminationBlocked
 from .preferences import GATEABLE_ACTIONS
+from .providers.base import ProviderError
 from .run_capsules import manual_job_snapshot
 from .task_queue import TaskQueue
 from .templates import JobTemplate
@@ -555,6 +556,8 @@ class Autopilot:
                     "unpersisted_files": exc.files}
         except LambdaAPIError as exc:
             return {"error": exc.message}
+        except ProviderError as exc:
+            return {"error": str(exc)}
         except (KeyError, TypeError, ValueError) as exc:
             return {"error": f"bad arguments for {action}: {exc}"}
         except Exception as exc:

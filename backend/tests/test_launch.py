@@ -246,7 +246,7 @@ class _VanishingClient(MockLambdaClient):
 
     async def get_instance(self, instance_id: str):
         self.instances.pop(instance_id, None)
-        return None
+        return await super().get_instance(instance_id)      # Lambda's 404
 
 
 class _DyingClient(MockLambdaClient):

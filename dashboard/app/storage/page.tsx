@@ -47,6 +47,7 @@ export default function StoragePage() {
   // healthy account that simply has no filesystems yet (the file effect
   // early-returns when nothing is selected, so readOk never flips).
   const [fsLoaded, setFsLoaded] = useState<"ok" | "error" | null>(null);
+  const [attempt, setAttempt] = useState(0); // "Try again" asks once more
   const [confirming, setConfirming] = useState<{
     of: string;
     key: string;
@@ -63,6 +64,7 @@ export default function StoragePage() {
       .then((fs) => {
         setFilesystems(fs);
         setFsLoaded("ok");
+        setError("");
         if (fs.length > 0) setSelected((v) => v || fs[0].name);
       })
       .catch((e) => {
@@ -78,7 +80,7 @@ export default function StoragePage() {
         setNewRegion((v) => v || rs[0]?.code || "");
       })
       .catch(() => {});
-  }, []);
+  }, [attempt]);
 
   async function createFilebase(e: React.FormEvent) {
     e.preventDefault();
@@ -329,6 +331,19 @@ export default function StoragePage() {
       {(error || failure) && (
         <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
           {error || failure}
+          {fsLoaded === "error" && (
+            <button
+              type="button"
+              className="ml-3 rounded border border-red-300 px-2 py-0.5 text-xs font-medium hover:bg-red-100"
+              onClick={() => {
+                setFsLoaded(null);
+                setError("");
+                setAttempt((n) => n + 1);
+              }}
+            >
+              Try again
+            </button>
+          )}
         </p>
       )}
 
@@ -416,7 +431,7 @@ export default function StoragePage() {
                   {fsLoaded === null
                     ? "Loading filesystems..."
                     : fsLoaded === "error"
-                      ? "Can't reach the backend: the filesystem list is unknown (not necessarily empty)."
+                      ? "The filesystem list could not be read, so it is unknown (not necessarily empty)."
                       : filesystems.length === 0
                         ? "No filesystems yet. Create one above — creation is free."
                         : !known && !failure

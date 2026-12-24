@@ -18258,3 +18258,45 @@ as they do for launches by agents that name one.
 
 **Not done:** the 31 remaining lint findings. Most are the rule against setting
 state in an effect, which is a matter of speed, not of truth.
+
+## 2026-12-23 - Phase 159: no answer from Lambda is said, and is not "gone"
+
+**Found,** while looking for routes that wait long for a silent Lambda:
+- **One lost answer during a boot closed the launch.** The Lambda provider
+  turned every error of `get_instance` into None, and None means "the cloud no
+  longer has this machine": the launch was failed as "no longer exists" with an
+  end time, while the machine went on booting and billing with nobody waiting
+  for it. A boot takes up to 40 minutes and is asked about every 10 seconds, so
+  one timeout, one 5xx or one rate limit was enough. Shown with a made-up
+  Lambda; it is in none of the owner's 69 real launches so far.
+- With Google the same happened for its library's own errors (a 503, a lost
+  connection), as "internal error".
+- When Lambda did not answer, or answered with an error page, nine routes said
+  "Internal Server Error" after up to 30 seconds: the launch form, the Storage
+  page, a launch, a termination. Nothing told whose fault it was, nor, for a
+  termination, that the machine may still be running.
+
+**Decided:**
+- `get_instance` is None only when Lambda says 404. Everything else is
+  `ProviderUnreachable`: nothing was said about the machine.
+- The boot wait goes on after any error of a read, for every cloud, inside the
+  same boot timeout. It ended on all but one class of them.
+- `RealLambdaClient` turns "no usable answer" into `ProviderUnreachable` with a
+  sentence, which every caller and route already handles (503). Of the error
+  itself only the class is told, because its text can hold the request, and with
+  it the key.
+- A change (ending a machine, making or deleting a filesystem) is sent once.
+  When its answer is lost, the message says that the result is not known and
+  where to look. When Lambda was never reached, it says that nothing was sent.
+- `launch_instance` still lets the raw error out: the launch loop tells "never
+  sent" from "a machine may exist" by it.
+- A read waits 8 seconds, then asks once more and waits 15. After a Mac slept,
+  the first request goes out on a connection that is no longer there; that cost
+  30 seconds. The sum stays below the 30 after which the dashboard gives up on
+  its own backend and blames that. `/regions` waits 5 and then answers from its
+  own list.
+- The launch form and the Storage page have a "Try again" button there.
+
+**Alternatives:** asking for a termination's outcome right away, with
+`get_instance`. Not done: the same silence would answer it, and the Fleet page
+asks every two seconds anyway.

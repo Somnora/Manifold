@@ -105,7 +105,8 @@ async function launchForm() {
 async function silentGoogle() {
   const page = await newPage();
   await page.route(`${BASE}/preferences`, (route) => route.abort());
-  await page.route(asks("/instance-types", "gcp"), (route) =>
+  const expired = asks("/instance-types", "gcp");
+  await page.route(expired, (route) =>
     route.fulfill({ status: 503, json: { detail: "Google sign-in has expired." } }));
   await openForm(page);
   const lambda = page.getByRole("button", { name: "Lambda AI", exact: true });
@@ -117,6 +118,12 @@ async function silentGoogle() {
     await lambda.click();
     ok(await until(async () => await page.getByRole("button", { name: "Launch", exact: true }).isEnabled()),
        "and can be launched on");
+    await page.getByRole("button", { name: "Google Cloud", exact: true }).click();
+    await page.getByText("Google sign-in has expired.").first().waitFor();
+    await page.unroute(expired);
+    await page.getByRole("button", { name: "Try again" }).click();
+    ok(await until(async () => await page.getByRole("button", { name: "Launch", exact: true }).isEnabled()),
+       "Google is asked once more without a reload");
   }
   await page.close();
 }
@@ -160,7 +167,13 @@ async function storageFiles() {
       { key: "models/best.safetensors", size_bytes: 7, last_modified: "2026-12-01T00:00:00+00:00" },
     ] } }));
   const second = await hold(page, files("second"));
+  await page.route(`${BASE}/filesystems`, (route) =>
+    route.fulfill({ status: 503, json: { detail: "Lambda did not answer." } }), { times: 1 });
   await page.goto(`${BASE}/storage`, { waitUntil: "domcontentloaded" });
+  await page.getByText("Lambda did not answer.").waitFor();
+  ok(!/No filesystems yet/.test(await page.locator("body").innerText()),
+     "a list that could not be read is not told as empty");
+  await page.getByRole("button", { name: "Try again" }).click();
   const row = page.getByRole("cell", { name: "models/best.safetensors", exact: true });
   await row.waitFor();
   await page.locator("select", { has: page.locator('option[value="second"]') }).first()

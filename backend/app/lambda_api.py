@@ -274,8 +274,18 @@ class SwappableLambdaClient(LambdaClient):
 # -- Real client ----------------------------------------------------------------
 
 
+# How long one question to Lambda may take. Nearly all are answered in well under
+# a second. The first limit is short because of a sleeping Mac: the request then
+# goes out on a connection that is no longer there, and nobody will answer it.
+# The second one is for a Lambda that really is slow. Together they stay below
+# the 30 seconds after which the dashboard stops waiting for its own backend.
+ASK_SECONDS = 8.0
+ASK_AGAIN_SECONDS = 15.0
+
+
 class RealLambdaClient(LambdaClient):
-    def __init__(self, api_key: str, base_url: str = BASE_URL):
+    def __init__(self, api_key: str, base_url: str = BASE_URL,
+                 transport: httpx.AsyncBaseTransport | None = None):
         if not api_key:
             raise ValueError("LAMBDA_API_KEY is not set")
         self._http = httpx.AsyncClient(
@@ -284,13 +294,21 @@ class RealLambdaClient(LambdaClient):
             # Reaching Lambda takes well under a second. 30 of them were
             # spent on every call while the network was down.
             timeout=httpx.Timeout(30.0, connect=10.0),
+            # Tests pass an httpx.MockTransport; production passes nothing.
+            transport=transport,
         )
 
     async def close(self) -> None:
         await self._http.aclose()
 
-    async def _request(self, method: str, path: str, json: dict | None = None) -> dict:
-        resp = await self._http.request(method, path, json=json)
+    async def _request(self, method: str, path: str, json: dict | None = None,
+                       **options) -> dict:
+        """One request. When there is no usable answer the error of httpx (or of
+        the JSON reader) comes out as it is. Only launch_instance wants that: it
+        has to know whether anything was sent (orchestrator._launch_with_retry
+        decides from it whether a machine may exist). The rest use _read and
+        _change, which say it in words."""
+        resp = await self._http.request(method, path, json=json, **options)
         body = resp.json() if resp.content else {}
         if resp.status_code >= 400:
             err = body.get("error", {})
@@ -302,8 +320,54 @@ class RealLambdaClient(LambdaClient):
             )
         return body.get("data", {})
 
+    async def _read(self, path: str, what: str):
+        """Ask for something, a second time if there was no answer."""
+        try:
+            return await self._request(
+                "GET", path, timeout=httpx.Timeout(ASK_SECONDS))
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise self._no_answer(exc, what) from None
+        except (httpx.RequestError, ValueError):
+            pass
+        try:
+            return await self._request(
+                "GET", path, timeout=httpx.Timeout(ASK_AGAIN_SECONDS, connect=5.0))
+        except (httpx.RequestError, ValueError) as exc:
+            raise self._no_answer(exc, what) from None
+
+    async def _change(self, method: str, path: str, doubt: str,
+                      json: dict | None = None):
+        """Ask for a change, once. `doubt` is what nobody can know when the
+        answer is lost, and what to look at."""
+        try:
+            return await self._request(method, path, json=json)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise self._no_answer(exc, "this, so nothing was sent") from None
+        except (httpx.RequestError, ValueError) as exc:
+            raise self._no_answer(exc, "this", doubt) from None
+
+    @staticmethod
+    def _no_answer(exc: Exception, what: str, doubt: str = "") -> Exception:
+        """Lambda is set up and gave no usable answer. It used to leave the
+        routes as "Internal Server Error". Only the error's class is told: the
+        text of an HTTP error can quote the request, and with it the key."""
+        # Here, because providers/ imports this module.
+        from .providers.base import ProviderUnreachable
+        name = type(exc).__name__
+        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+            said = f"Lambda could not be reached for {what} ({name})."
+        elif isinstance(exc, ValueError):
+            said = (f"Lambda's answer about {what} could not be read. It was "
+                    f"probably an error page.")
+            doubt = doubt or "Try again in a minute."
+        else:
+            said = f"Lambda did not answer about {what} ({name})."
+        return ProviderUnreachable(said + " " + (
+            doubt or "Lambda may have trouble, or this computer may be "
+                     "offline. Try again in a minute."))
+
     async def list_instance_types(self) -> dict[str, InstanceTypeInfo]:
-        data = await self._request("GET", "/instance-types")
+        data = await self._read("/instance-types", "its machine types")
         result = {}
         for name, item in data.items():
             it = item["instance_type"]
@@ -320,7 +384,7 @@ class RealLambdaClient(LambdaClient):
         return result
 
     async def list_filesystems(self) -> list[FilesystemInfo]:
-        data = await self._request("GET", "/file-systems")
+        data = await self._read("/file-systems", "the filesystems")
         return [
             FilesystemInfo(
                 id=fs["id"],
@@ -337,8 +401,10 @@ class RealLambdaClient(LambdaClient):
                                 region: str) -> FilesystemInfo:
         # Lambda API quirk: the LIST route is /file-systems (hyphenated),
         # the CREATE route is /filesystems. Both verified against the docs.
-        data = await self._request(
-            "POST", "/filesystems", json={"name": name, "region": region})
+        data = await self._change(
+            "POST", "/filesystems", json={"name": name, "region": region},
+            doubt="Whether the filesystem was created is not known. Look at the "
+                  "list before you create it again.")
         region_field = data.get("region", region)
         if isinstance(region_field, dict):
             region_field = region_field.get("name", region)
@@ -353,10 +419,13 @@ class RealLambdaClient(LambdaClient):
 
     async def delete_filesystem(self, fs_id: str) -> None:
         # Same route-naming quirk as create: /filesystems, not /file-systems.
-        await self._request("DELETE", f"/filesystems/{fs_id}")
+        await self._change(
+            "DELETE", f"/filesystems/{fs_id}",
+            doubt="Whether the filesystem was deleted is not known. Look at the "
+                  "list before you try again.")
 
     async def list_ssh_keys(self) -> list[SSHKeyInfo]:
-        data = await self._request("GET", "/ssh-keys")
+        data = await self._read("/ssh-keys", "the SSH keys")
         return [SSHKeyInfo(id=k["id"], name=k["name"]) for k in data]
 
     @staticmethod
@@ -374,11 +443,11 @@ class RealLambdaClient(LambdaClient):
         )
 
     async def list_instances(self, *, fresh: bool = False) -> list[InstanceInfo]:
-        data = await self._request("GET", "/instances")
+        data = await self._read("/instances", "the running machines")
         return [self._instance_from_api(i) for i in data]
 
     async def get_instance(self, instance_id: str) -> InstanceInfo:
-        data = await self._request("GET", f"/instances/{instance_id}")
+        data = await self._read(f"/instances/{instance_id}", "the machine")
         return self._instance_from_api(data)
 
     async def launch_instance(
@@ -405,9 +474,12 @@ class RealLambdaClient(LambdaClient):
         return data["instance_ids"][0]
 
     async def terminate_instance(self, instance_id: str) -> None:
-        await self._request(
+        await self._change(
             "POST", "/instance-operations/terminate",
             json={"instance_ids": [instance_id]},
+            doubt="Whether the machine was ended is not known. It may still be "
+                  "running and billing: look at the list of machines in a "
+                  "minute, and end it again if it is still there.",
         )
 
 
