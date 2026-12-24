@@ -57,6 +57,7 @@ from tests.harness_support import (
     tool_call,
     tool_session,
 )
+from tests.speed import slowdown
 
 SID = "hs_r2ws"
 RG = shutil.which("rg") or next(
@@ -491,7 +492,7 @@ async def test_list_files_with_a_hostile_glob_never_stalls_the_event_loop(tmp_pa
     (files, truncated), stall = await _max_loop_stall(
         lambda: adapter.list_files("*" * 22 + "Z"))
     assert files == [] and truncated is False
-    assert stall < 0.25, f"the event loop stalled {stall:.2f}s"
+    assert stall < 0.25 * slowdown(), f"the event loop stalled {stall:.2f}s"
 
 
 async def test_python_grep_glob_uses_the_bounded_matcher(tmp_path):

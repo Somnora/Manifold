@@ -18786,3 +18786,30 @@ It now stops when the launch has ended.
 
 **Costs.** A boot that somebody stops in the cloud's own console is reported five
 minutes later, and holds its place among the machines that long.
+
+## 2026-12-24 - Phase 175: tests that fail only because the machine is slow
+
+**Found.** A test that limits how long the event loop may be held failed once in a
+full run, with 0.56 s against 0.5 s, and passed on its own. The first guess, that
+it also counts the work of other threads, was wrong: both clocks read the same.
+On a Mac's slow cores, where the system moves work when it is busy, the same code
+takes about six times as long, and the test fails there in the same way. That this
+is what happened in the full run is likely, not proven. Of the 59 test functions
+with such a limit, six failed in at least one of four runs on the slow cores.
+
+**What.** Where it can be said without a clock, it is. How many answers are written
+before the event loop gets its next turn is counted (it has to be one). Heavy work
+on a file has to run in another thread than the loop's. Both were tried against
+code with the fault put back, and they find it at both speeds; the old tests missed
+two of the five cases also at the usual speed.
+
+The limits in seconds of these tests stay, and are multiplied by `slowdown()` in
+`tests/speed.py`: how much longer than usual a fixed computation takes right then.
+At the usual speed a limit is what it was.
+
+**Alternatives.** Higher limits: a loop that is held passes them on a fast machine.
+Only `slowdown()`: tried first, and on the slow cores it let two of three faults
+through. Running a failed test again: hides the next real one.
+
+**Costs.** A machine that is slow only for the moment of the measurement, and fast
+again when `slowdown()` is asked, can still fail such a test.

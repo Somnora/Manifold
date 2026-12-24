@@ -48,6 +48,7 @@ from tests.harness_support import (
     remote_test_adapter,
     tool_call,
 )
+from tests.speed import slowdown
 
 BSNL = "\\\n"  # a backslash-newline line continuation
 FULL = ToolRegistry.for_session(workspace_kind="local", manifold_ops=False, mcp_specs=[],
@@ -313,7 +314,7 @@ def test_classify_is_fast_on_pathological_input(name):
     started = time.process_time()
     result = classify(command)
     took = time.process_time() - started
-    assert took < 0.5, f"{name}: classify took {took:.2f}s"
+    assert took < 0.5 * slowdown(), f"{name}: classify took {took:.2f}s"
     assert at_least(result.level, "mutating"), (name, result.level)
 
 

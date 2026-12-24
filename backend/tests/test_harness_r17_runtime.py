@@ -44,6 +44,7 @@ from tests.harness_support import (
     make_git_repo,
     wait_run_end,
 )
+from tests.speed import slowdown
 from tests.test_harness_r1_runtime import ADMIN, local, runtimes  # noqa: F401  (fixture)
 
 
@@ -352,9 +353,31 @@ async def test_conf1_an_interrupt_answers_the_calls_past_the_cap_once(tmp_path, 
     assert all(t["content"].startswith("Error: not run:") for t in results[cap:])
 
 
+class AnswersInOneStep:
+    """How many answers to calls are written before the event loop gets its
+    next turn. Counted, not timed, so it is the same on a slow machine."""
+
+    def __init__(self, db, monkeypatch):
+        self.now, self.most = 0, 0
+        write = db.add_harness_turn
+
+        def counted(*args, **fields):
+            turn = write(*args, **fields)
+            if turn["role"] == "tool":
+                if self.now == 0:
+                    asyncio.get_running_loop().call_soon(self._next_step)
+                self.now += 1
+                self.most = max(self.most, self.now)
+            return turn
+        monkeypatch.setattr(db, "add_harness_turn", counted)
+
+    def _next_step(self):
+        self.now = 0
+
+
 @pytest.mark.parametrize("workspace", ["local", "none"])
 async def test_conf1_a_reply_of_thousands_of_calls_does_not_hold_the_event_loop(
-        tmp_path, runtimes, workspace):
+        tmp_path, runtimes, monkeypatch, workspace):
     # 1,500 read_file calls that never wait: before the cap they ran back
     # to back in one loop step (about 1 s on a local session). A ticker
     # that sleeps 10 ms must never see a gap of 0.2 s. With the cap, the
@@ -363,6 +386,7 @@ async def test_conf1_a_reply_of_thousands_of_calls_does_not_hold_the_event_loop(
     root = tmp_path / "ws"
     make_git_repo(root, {"a.txt": "hi\n"})
     runtime = runtimes(tmp_path, PackedCalls(n))
+    answers = AnswersInOneStep(runtime.db, monkeypatch)
     request = local(root) if workspace == "local" else {"workspace_kind": "none"}
     view = await runtime.create_session({"model": "packed", **request}, **ADMIN)
     sid = view["id"]
@@ -386,12 +410,13 @@ async def test_conf1_a_reply_of_thousands_of_calls_does_not_hold_the_event_loop(
     assert row["status"] in ("completed", "paused"), (row["status"], row["status_reason"])
     ids = [t["tool_call_id"] for t in _turns(runtime, sid, "tool")]
     assert ids[:n] == [f"c{i}" for i in range(n)]
-    # Every write yields to the event loop (`await asyncio.sleep(0)`). Allow a
-    # single brief VM/GC preemption on shared CI runners while still catching
-    # any un-yielded batch stall.
-    assert len(gaps) >= 5, gaps
+    # Every write yields to the event loop (`await asyncio.sleep(0)`).
+    assert answers.most == 1
+    # And nothing else holds it for long. One longer gap is allowed: a
+    # shared machine that does something else for a moment.
     ordered = sorted(gaps)
-    assert ordered[-2] < 0.2 and ordered[-1] < 0.5, ordered[-5:]
+    slow = slowdown()
+    assert ordered[-2] < 0.2 * slow and ordered[-1] < 0.5 * slow, (slow, ordered[-5:])
 
 
 # == dupe: an error that quotes a value the model sent is cut ====================================
@@ -479,12 +504,14 @@ class CutPacked(PackedCalls):
         yield "data: [DONE]\n\n"
 
 
-async def test_class_a_cut_reply_of_many_calls_does_not_hold_the_event_loop(tmp_path, runtimes):
+async def test_class_a_cut_reply_of_many_calls_does_not_hold_the_event_loop(
+        tmp_path, runtimes, monkeypatch):
     # 1,500 answers written in one loop step took about 0.4 s; 20,000 took 5 s.
     n = 1500
     root = tmp_path / "ws"
     make_git_repo(root, {"a.txt": "hi\n"})
     runtime = runtimes(tmp_path, CutPacked(n))
+    answers = AnswersInOneStep(runtime.db, monkeypatch)
     view = await runtime.create_session({"model": "packed", **local(root)}, **ADMIN)
     sid = view["id"]
     gaps: list[float] = []
@@ -505,12 +532,13 @@ async def test_class_a_cut_reply_of_many_calls_does_not_hold_the_event_loop(tmp_
     results = _turns(runtime, sid, "tool")
     assert [t["tool_call_id"] for t in results][:n] == [f"c{i}" for i in range(n)]
     assert all(t["meta"]["synthetic"] == "reply_cut_off" for t in results[:n])
-    # Every write yields to the event loop (`await asyncio.sleep(0)`). Allow a
-    # single brief VM/GC preemption on shared CI runners while still catching
-    # any un-yielded batch stall.
-    assert len(gaps) >= 5, gaps
+    # Every write yields to the event loop (`await asyncio.sleep(0)`).
+    assert answers.most == 1
+    # And nothing else holds it for long. One longer gap is allowed: a
+    # shared machine that does something else for a moment.
     ordered = sorted(gaps)
-    assert ordered[-2] < 0.2 and ordered[-1] < 0.5, ordered[-5:]
+    slow = slowdown()
+    assert ordered[-2] < 0.2 * slow and ordered[-1] < 0.5 * slow, (slow, ordered[-5:])
 
 
 async def test_class_an_interrupt_while_a_cut_reply_is_answered_answers_every_call_once(

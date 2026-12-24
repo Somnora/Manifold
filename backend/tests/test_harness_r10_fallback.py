@@ -32,6 +32,7 @@ from app.gateway_middleware import LeakedToolCallFilter
 from app.harness import context_engine as ce
 from app.harness import prompts
 from tests.harness_support import Reply, ScriptedModel, wait_run_end
+from tests.speed import slowdown
 from tests.test_harness_r1_runtime import (  # noqa: F401  (fixtures)
     ADMIN,
     local,
@@ -273,7 +274,8 @@ def test_same_class_the_walk_stays_linear():
     ]:
         started = time.process_time()
         assert ce.unrecovered_call_reason(text, DECLARED) == reason
-        assert time.process_time() - started < 1.0
+        took = time.process_time() - started
+        assert took < 1.0 * slowdown()
 
 
 # == conf6: complete calls dropped at the token limit =======================================

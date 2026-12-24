@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import os
 import random
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,6 +44,7 @@ from tests.harness_support import (
     make_tool_context,
     tool_call,
 )
+from tests.speed import slowdown
 
 FULL = ToolRegistry.for_session(workspace_kind="local", manifold_ops=False, mcp_specs=[],
                                 checkpoints_available=True)
@@ -117,6 +119,19 @@ class Ticker:
             pass
 
 
+def _threads_of(monkeypatch, name: str) -> list[int]:
+    """The threads that run this function of the file tools, as they come.
+    Heavy work belongs in another one than the event loop's, and that can be
+    said without a clock."""
+    threads, real = [], getattr(files_mod, name)
+
+    def watched(*args, **options):
+        threads.append(threading.get_ident())
+        return real(*args, **options)
+    monkeypatch.setattr(files_mod, name, watched)
+    return threads
+
+
 def _two_letter_lines(count: int, width: int = 198, seed: int = 6) -> list[str]:
     """Random lines over {a, b}: quick_ratio filters none of them, so every
     line costs difflib a full comparison (about 2 ms each)."""
@@ -129,18 +144,21 @@ def _two_letter_lines(count: int, width: int = 198, seed: int = 6) -> list[str]:
 # =============================================================================
 
 
-async def test_a_failed_edit_on_a_large_file_does_not_stall_the_event_loop(tmp_path, store):
+async def test_a_failed_edit_on_a_large_file_does_not_stall_the_event_loop(
+        tmp_path, store, monkeypatch):
     """2,000 two-letter lines took difflib about 4.6 s on the loop before;
     the ticker must keep ticking (no gap over 0.2 s) while it fails."""
     lines = _two_letter_lines(2000)
     env = await _host(tmp_path, store, {"data/seq.txt": "\n".join(lines) + "\n"})
     missing = _two_letter_lines(1, seed=99)[0]
+    threads = _threads_of(monkeypatch, "plan_edit")
     async with Ticker() as ticker:
         _, out = await run_tool(env.ctx, "edit_file", {
             "path": "data/seq.txt", "old_text": missing, "new_text": "x"})
     assert out.ok is False
     assert out.text.startswith("Error: old_text was not found in data/seq.txt."), out.text
-    assert ticker.longest < 0.2, f"the event loop was blocked for {ticker.longest:.2f}s"
+    assert threads and threading.get_ident() not in threads
+    assert ticker.longest < 0.2 * slowdown(), f"the event loop was blocked for {ticker.longest:.2f}s"
 
 
 def test_the_closest_line_hint_has_a_time_budget_and_says_when_it_ran_out(monkeypatch):
@@ -198,7 +216,7 @@ async def test_an_ambiguous_edit_with_many_matches_does_not_stall_the_loop(tmp_p
             "path": "many.txt", "old_text": "a", "new_text": "b"})
     assert out.text.startswith("Error: old_text matches 100000 places in many.txt "
                                "(lines 1, 2, 3,"), out.text[:200]
-    assert ticker.longest < 0.2, f"the event loop was blocked for {ticker.longest:.2f}s"
+    assert ticker.longest < 0.2 * slowdown(), f"the event loop was blocked for {ticker.longest:.2f}s"
 
 
 def _apply(diff: str, old: str) -> str:
@@ -296,16 +314,19 @@ def test_the_linear_diff_is_exact_on_random_edits(monkeypatch):
         assert _apply(diff, old) == new, (old, new, diff)
 
 
-async def test_rewriting_a_large_file_does_not_stall_the_event_loop(tmp_path, store):
+async def test_rewriting_a_large_file_does_not_stall_the_event_loop(
+        tmp_path, store, monkeypatch):
     """write_file's diff, in prepare and again in run, took difflib 15 s
     on the loop for 100,000 short repeated lines."""
     env = await _host(tmp_path, store, {"big.txt": _repeated_tokens(100_000, 1)})
     new = _repeated_tokens(100_000, 2)
+    threads = _threads_of(monkeypatch, "file_diff")
     async with Ticker() as ticker:
         _, out = await run_tool(env.ctx, "write_file", {"path": "big.txt", "content": new})
     assert out.ok is True, out.text[:300]
     assert (env.root / "big.txt").read_text() == new
-    assert ticker.longest < 0.2, f"the event loop was blocked for {ticker.longest:.2f}s"
+    assert len(threads) == 2 and threading.get_ident() not in threads
+    assert ticker.longest < 0.2 * slowdown(), f"the event loop was blocked for {ticker.longest:.2f}s"
 
 
 async def test_a_write_works_out_its_diff_before_it_writes(tmp_path, store, monkeypatch):
