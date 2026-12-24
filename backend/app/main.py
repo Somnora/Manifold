@@ -6445,9 +6445,13 @@ def create_app(
             now = db.get_harness_session(session_id)
             more = bool(db.harness_events_after(session_id, next_after, limit=1,
                                                 streamed_text=live))
-            return {"session_id": session_id, "events": events,
-                    "next_after": next_after, "more": more,
-                    "status": now["status"], "status_reason": now["status_reason"]}
+            answer = {"session_id": session_id, "events": events,
+                      "next_after": next_after, "more": more,
+                      "status": now["status"], "status_reason": now["status_reason"]}
+            if now["status"] not in ("running", "waiting_approval"):
+                # Beside the model's own words about it (run_record.py).
+                answer["did"] = harness.did(now)
+            return answer
 
         from fastapi.responses import StreamingResponse
         limit_seconds = max(0.0, min(float(max_seconds), 86400.0))

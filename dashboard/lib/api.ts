@@ -2614,6 +2614,15 @@ export type HarnessSessionView = HarnessSessionSummary & {
   // The newest stop that needed explaining. Read it through describeStop
   // (lib/sessionStatus.ts): a later run does not clear it.
   last_error?: string | null;
+  // What the latest run did, read from its tool results. null: no folder to
+  // work in, or nothing was asked yet.
+  did?: {
+    files_written: string[];
+    failed_edits: string[];
+    commands_run: number;
+    check: { command: string | null; passed: boolean | null } | null;
+    text: string; // all of it in words
+  } | null;
   running: boolean;
   spend_usd?: number | null;
   spend_usd_upper?: number | null;

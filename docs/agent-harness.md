@@ -193,12 +193,35 @@ Small models do this most. With Qwen2.5-Coder 1.5B every call arrived as
 text, in native and in fallback mode; the smaller the model, the more it
 helps to pick one that is good at calling tools.
 
+### What a run did
+
+"I changed calc.py and the test passed" is what a model says, and small models
+also say it when both of their edits failed and nothing ran. Manifold has the
+results of every call, so a session says what they show, beside the model's
+answer: below the conversation in the Workbench, after the reply in
+`manifold-agent`, and as `did` in the API and the MCP bridge. `did.text` is a
+sentence, for example "Wrote no file. The last edit of calc.py failed. Ran no
+command." The other fields hold the same as data:
+
+| Field | Meaning |
+| --- | --- |
+| `files_written` | files its file tools wrote, or that came with a helper's merged work (at most 20; `files_written_not_listed` counts the rest) |
+| `failed_edits` | files whose last edit failed, with nothing after it that could have made the change |
+| `commands_run`, `commands_failed` | commands that ran, `verify_workspace` included |
+| `commands_may_have_written` | true when one of them is not known to leave files alone; `files_written` may then lack some |
+| `check` | the last `verify_workspace`: `passed` is `null` when files may have changed after it. `null` when it was not used; a test started with `run_shell` counts as a command |
+| `refused`, `unknown` | calls nobody allowed, and calls whose end nobody saw |
+
+It covers the work since your last request, also across a resume. It is `null`
+in a session without a workspace. It says nothing about files that a person,
+another program or an MCP tool changed meanwhile.
+
 ## Following and steering a session
 
 | route | what it does |
 |---|---|
 | `GET /harness/sessions` | the list, newest first |
-| `GET /harness/sessions/{id}` | turns, checkpoints, pending approvals, the commands allowed for the session (`command_allows`, "Allowing a command for the session" below), and spend, context and cache figures. A figure nobody reported is `null`, never 0 |
+| `GET /harness/sessions/{id}` | turns, checkpoints, pending approvals, the commands allowed for the session (`command_allows`, "Allowing a command for the session" below), and `did` ("What a run did" above), and spend, context and cache figures. A figure nobody reported is `null`, never 0 |
 | `GET /harness/sessions/{id}/events` | the event feed (below) |
 | `POST /harness/sessions/{id}/messages` | `{"content": ...}`. While it runs, the message steers it at the next safe point; at rest it starts a new run. Answers `{queued, started, deferred, inbox_id}`. `deferred: true` means the message waits and its run starts later: a rollback or a merge holds the workspace (the session keeps its status with `status_reason` `waiting_for_rollback`, whichever it is, and the run starts when it ends), or an interrupt is still stopping the session's run (`after_interrupt: true`; a new run starts once it has stopped). While a `cancel: true` interrupt is still stopping the run, a message gets 409. Text holding a lone UTF-16 surrogate (an unpaired escape such as `\ud83d`) gets 422, because it cannot be stored |
 | `POST /harness/sessions/{id}/interrupt` | `{"cancel": false}`. Stops the run: the reply so far is kept, a running command is killed, a pending approval expires. Ends `paused`, or `cancelled` with `cancel: true` (a plain interrupt sent while a `cancel: true` is still stopping the run does not undo the cancel). Once the stop is accepted the run starts nothing new (no model request, tool call or approval card). While the call waits (up to 30 s) the run is cancelled again every 0.1 s until it has ended, except while a rollback or a command's stop is finishing. Works while the session is running, waiting for an approval, or holding a message whose run waits for a rollback; 409 in any other state |

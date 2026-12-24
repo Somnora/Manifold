@@ -522,6 +522,11 @@ class Renderer:
         elif view.get("spend_usd") is not None:
             parts.append(f"spend: ${float(view['spend_usd']):.3f}")
         self.line(self._c("2", "─ " + " | ".join(parts) + " ─"))
+        did = view.get("did")
+        if did and view.get("status") in ("completed", "failed", "paused"):
+            # Manifold's own record, beside what the model just said.
+            say = self.warn if did.get("failed_edits") else self.line
+            say(f"What this run did: {did['text']}")
         stopped = describe_stop(view)
         if stopped is not None:
             self.warn(stopped)
@@ -1342,6 +1347,7 @@ class AgentCLI:
                 "status_reason": view.get("status_reason"),
                 "model": view.get("model_ref"),
                 "reply": last_reply,
+                "did": view.get("did"),
                 "turns": len(view.get("turns") or []),
                 "context": view.get("context"),
                 "spend_usd": view.get("spend_usd"),

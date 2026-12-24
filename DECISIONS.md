@@ -19134,3 +19134,38 @@ link from there is enough.
 
 **Not tried:** MLX runners (not installed here), Ollama and LM Studio beside this list,
 Windows (its memory is not known to Manifold there, so nothing is marked).
+
+## 2026-12-24 - Phase 185: what a run did stands beside what the model says
+
+**Context.** In the trial of phase 184 a session with a 1.5B model was "completed" with
+the answer that calc.py was changed and the test had passed. Both edits had failed and
+no command had run. A person had to open every tool card to see it, and an agent that
+reads "completed" and the reply had no reason to look.
+
+**Decided.** `harness/run_record.py` reads the results of the calls since the last
+request and says what they show, as `did`: in the session's view, in the event answer of
+a session at rest, in a helper's outcome (a sentence for the coordinator), in
+`manifold-agent` and below the conversation in the Workbench. The wording is made in one
+place, the backend. Only what is known is said: a command that may have written files is
+named as that, a call without a known end is "not known". A first version said "No check
+was run" when the model had run the test script as an ordinary command; that sentence is
+gone, because Manifold cannot tell which command is a test.
+
+**Tried and left out: asking the model.** Before a run ended, a model whose last edit of
+a file had failed was told so once and asked to repair it or to say that it is not done.
+The same small task, on this computer, in sessions with Qwen2.5-Coder 1.5B (8 runs) and
+3B (7 runs): it was asked in 5 runs and repaired the file in none. Its
+second answer was as wrong as the first. The question costs a model call and replaces an
+answer that may have been good, so it is not there. The record was right in every run.
+
+**Also found: a check that never started had "failed".** A `verify_workspace` without its
+command, or one that a person did not allow, counted as a failed check: in the sealed
+capsule (`verification_passed: false`), in a helper's outcome, and towards the automatic
+switch to the more expensive model. `agent_capsules.command_ran` now tells "ran", "never
+started" and "not known" apart for all of them. Capsules sealed before keep what they say.
+
+**Alternatives.** Comparing the folder with the first checkpoint finds every changed file,
+also those written by commands, but costs git calls at every look at a session and lists
+what other programs changed as well. Judging the answer's text would be guessing.
+
+**Not tried:** a larger model, which this computer has no memory for.

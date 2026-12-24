@@ -100,6 +100,7 @@ from app.gateway_middleware import (
 )
 from app.gateway_middleware import ToolCall as ModelToolCall
 from app.gateway_router import RouteError, route_error_from_upstream
+from app.agent_capsules import command_ran
 from app.harness import budgets
 from app.harness import context_engine as ce
 from app.harness import prompts
@@ -154,6 +155,7 @@ from app.harness.persistence import (
     new_session_id,
     system_prompt_hash,
 )
+from app.harness.run_record import what_it_did
 from app.harness.stray_calls import (
     TEXT_AFTER,
     TEXT_BETWEEN,
@@ -3188,6 +3190,15 @@ class HarnessRuntime:
         # as UTF-8 JSON (review round 4, same class as conf9).
         return ce.storable_value(await self._mcp.view(refresh))
 
+    def did(self, session: dict, turns: list[dict] | None = None) -> dict | None:
+        """What the session's latest run did, from its tool results
+        (run_record.py). None without a workspace: it has no such tools."""
+        if session["workspace_kind"] == "none":
+            return None
+        if turns is None:
+            turns = self.db.list_harness_turns(session["id"])
+        return ce.storable_value(what_it_did(turns, root=session["workspace_root"]))
+
     def _view(self, session: dict, *, turns_after: int | None = None) -> dict:
         sid = session["id"]
         out = dict(session)
@@ -3205,6 +3216,7 @@ class HarnessRuntime:
         # Phase 126: the commands that run without asking in this session.
         out["command_allows"] = self._live_command_allows(session)
         out["running"] = sid in self._tasks
+        out["did"] = self.did(session, all_turns)
         if len(budgets.with_helpers(self.db, sid)) > 1:
             # What token_budget is compared with; tokens_used is this
             # session's own. Absent when it has no helpers.
@@ -5625,7 +5637,7 @@ class HarnessRuntime:
             if (output.data or {}).get("diff"):
                 event["diff"] = output.data["diff"]
             self.events.publish(sid, "tool_result", event)
-            if item.call.name == "verify_workspace":
+            if item.call.name == "verify_workspace" and command_ran(meta):
                 from app.harness.escalation import record_verify_outcome
                 armed = record_verify_outcome(self.db, sid, output.ok)
                 if armed is not None:

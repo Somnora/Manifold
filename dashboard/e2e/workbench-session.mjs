@@ -136,6 +136,11 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   ok(check.content.includes("check passed"), "the approved command ran", check.content);
   ok(await page.getByTestId("session-stop").count() === 0,
      "a finished run shows no stop message");
+  // Below the model's answer stands what its tool results show.
+  const record = page.getByTestId("run-record");
+  await record.waitFor();
+  const done = squash(await record.innerText());
+  ok(done.includes("Wrote calc.py. Ran 1 command, 0 failed."), "the page says what the run did", done);
   await shot("4-finished");
 
   // 4. A model that repeats one failing call is stopped, and the page says why.
@@ -167,6 +172,10 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   await page.getByText("Leaving calc.py as it is.").first().waitFor();
   await stop.waitFor({ state: "detached" });
   ok((await view()).status === "completed", "a message continues a stopped run");
+  await record.waitFor();
+  const undone = squash(await record.innerText());
+  ok(undone.includes("Wrote no file. The last edit of calc.py failed."),
+     "and what it did not do", undone);
   await until("the newest turn after sending a message", atTheEnd, 5000);
 
   // 6. A call written as text: the model is told that nothing ran, the call

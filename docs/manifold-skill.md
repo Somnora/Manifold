@@ -399,8 +399,8 @@ Use it to hand a long job to an open-weight model on the user's GPU.
    again with `after=next_after` until `done` is true.
 3. When the session is not running, `next_step` in the answer says what to
    do. Good to know beforehand:
-   - `completed`: the last `assistant_turn` is the answer;
-     `harness_send_message` continues the conversation.
+   - `completed`: the last `assistant_turn` is the answer, `did` is what
+     the run really did; `harness_send_message` continues.
    - `waiting_approval`: a gated action (a mutating command, a launch, an
      external MCP call) waits for a human. `get_pending_approvals` shows the
      exact command or diff; decide with `decide_approval` only if the user

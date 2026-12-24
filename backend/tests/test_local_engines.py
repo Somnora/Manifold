@@ -759,6 +759,8 @@ def test_auto_escalate_after_consecutive_verify_workspace_failures(tmp_path, mon
     proj.mkdir(parents=True)
 
     model = ScriptedModel([
+        # No command: it never starts, so it is no failed check (Phase 185).
+        Reply(tool_calls=[call("verify_workspace", {})]),
         # Turn 0 (fast): first verify_workspace fails (exit 1).
         Reply(tool_calls=[call("verify_workspace", {"command": "false"}, id="v1")]),
         # Turn 1 (fast): second consecutive verify_workspace fails -> arms auto-escalation!
@@ -794,7 +796,7 @@ def test_auto_escalate_after_consecutive_verify_workspace_failures(tmp_path, mon
             for c in application.state.harness.gateway.plan_calls
             if c.get("affinity") is not None
         ]
-        assert turn_plans == ["fast-8b", "fast-8b", "cloud-70b", "fast-8b"]
+        assert turn_plans == ["fast-8b", "fast-8b", "fast-8b", "cloud-70b", "fast-8b"]
 
         pol = client.get(f"/harness/sessions/{sid}/tier-policy").json()["policy"]
         assert pol["escalations_used"] == 1

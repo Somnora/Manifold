@@ -999,7 +999,8 @@ async def _write_run(ctx: ToolContext, prepared: Prepared) -> ToolOutput:
     line_count = len(split_lines(content))
     lines_word = "line" if line_count == 1 else "lines"
     result = {"path": rel, "created": not before["exists"], "bytes_before": before["size"],
-              "bytes_after": len(data), "lines": line_count}
+              "bytes_after": len(data), "lines": line_count,
+              "changed": before["raw"] != data}
     if not before["exists"]:
         text = f"Created {shown} ({line_count} {lines_word})"
     elif before["raw"] == data:

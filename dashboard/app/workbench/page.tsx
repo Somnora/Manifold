@@ -979,6 +979,27 @@ export default function WorkbenchPage() {
                           )}
                         </div>
                       )}
+
+                      {/* What the run did by Manifold's own records, below
+                          the answer in which the model says what it did. */}
+                      {session.did &&
+                        session.status !== "running" &&
+                        session.status !== "waiting_approval" && (
+                          <div
+                            data-testid="run-record"
+                            className={`break-words rounded border px-3 py-2 text-xs ${
+                              session.did.failed_edits.length > 0 ||
+                              session.did.check?.passed === false
+                                ? "border-amber-200 bg-amber-50 text-amber-900"
+                                : "border-zinc-200 bg-zinc-50 text-zinc-600"
+                            }`}
+                          >
+                            <span className="font-medium">
+                              What this run did, by Manifold&apos;s records:
+                            </span>{" "}
+                            {session.did.text}
+                          </div>
+                        )}
                     </div>
                   </div>
 

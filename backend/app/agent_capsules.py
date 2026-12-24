@@ -197,6 +197,18 @@ _CHANGED_NOTHING = ("unchanged", "conflict", "nothing")
 _HARMLESS_RISKS = ("read_only", "build_test")
 
 
+def command_ran(meta: dict) -> bool | None:
+    """Whether the command of a run_shell or verify_workspace result ran,
+    from the result's meta. False: it never started, because its arguments
+    were wrong or a person did not allow it. None: not known."""
+    ok, data = meta.get("ok"), meta.get("data")
+    if ok or (isinstance(data, dict) and "exit_code" in data):
+        return True
+    if ok is None or (meta.get("synthetic") and meta.get("started")):
+        return None                         # interrupted: its end was not seen
+    return False
+
+
 def _may_have_changed_files(turn: dict) -> bool:
     """Whether this tool result can mean different files than before it.
     Edits by people, other sessions and MCP tools are not in a session's
@@ -210,8 +222,7 @@ def _may_have_changed_files(turn: dict) -> bool:
         outcome = data.get("outcome")
         return outcome not in _CHANGED_NOTHING if outcome else ok is not False
     if name == "run_shell":
-        ran = ok is not False or "exit_code" in data       # it failed, or never started
-        return ran and meta.get("risk") not in _HARMLESS_RISKS
+        return command_ran(meta) is not False and meta.get("risk") not in _HARMLESS_RISKS
     return False
 
 
@@ -239,7 +250,10 @@ def last_check(turns: list[dict]) -> LastCheck:
             continue
         elif turn.get("tool_name") == "verify_workspace":
             meta = turn.get("meta") or {}
-            ok = meta.get("ok")
+            ran = command_ran(meta)
+            if ran is False:
+                continue                # no check: the one before it stands
+            ok = meta.get("ok") if ran else None
             check = LastCheck(
                 command=(commands.get(str(turn.get("tool_call_id") or ""))
                          or (meta.get("data") or {}).get("command") or check.command),

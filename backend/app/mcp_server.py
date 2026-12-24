@@ -3359,10 +3359,10 @@ async def harness_list_sessions(limit: int = 20, note: str = "") -> dict:
 @mcp.tool()
 async def harness_get_session(session_id: str, turns_after: int | None = None,
                               max_turns: int = 4, note: str = "") -> dict:
-    """One harness session: status and what to do next, last_error, its
-    newest `max_turns` turns, checkpoints (ids for harness_rollback), pending
-    approvals, and spend, context and cache figures (null means not known,
-    never zero). `turns_left_out` counts the turns not shown. To read older
+    """One harness session: status and what to do next, `did` (what its last
+    run did, by Manifold's own records), last_error, its newest `max_turns`
+    turns, checkpoints (ids for harness_rollback), pending approvals, and
+    spend, context and cache figures (null means not known, never zero). `turns_left_out` counts the turns not shown. To read older
     ones, pass turns_after=<step_index>: the first `max_turns` turns after
     that step (-1 is the beginning). Long texts other than the model's
     answers are cut, and say so; max_turns=1 returns its turn whole. To
@@ -3399,8 +3399,9 @@ async def harness_wait_events(session_id: str, after: int = 0,
     waits for an approval) or wait_seconds pass (at most 50, in Claude Code
     1500: the default). When it is not running, `next_step` says what to do.
     Call it again with after=next_after until `done` is true: the session is
-    at rest and you have read everything. `more` is true when there are
-    further events already; they did not fit in this reply.
+    at rest and you have read everything. `did` then says what the run did
+    by Manifold's own records; believe it over the model's answer. `more` is
+    true when there are further events already.
 
     Event kinds: session_status {status, reason}, turn_started,
     assistant_turn (the whole reply, with its tool_calls), tool_started,

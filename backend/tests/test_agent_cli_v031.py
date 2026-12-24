@@ -528,6 +528,32 @@ def test_a_stuck_run_is_explained_by_the_real_backends_answer(tmp_path, monkeypa
             ) in printed
 
 
+def test_the_terminal_says_what_a_run_really_did(tmp_path, monkeypatch):
+    """Phase 185: beside the model's answer, not in place of it."""
+    isolate_home(monkeypatch, tmp_path)
+    (tmp_path / "work").mkdir(exist_ok=True)
+    wrong = Reply(tool_calls=[call("edit_file", {
+        "path": "calc.py", "old_text": "not there", "new_text": "x"})])
+    application = build_harness_app(
+        tmp_path, ScriptedModel([wrong, Reply(content="I changed calc.py.")]),
+        api_token=OWNER)
+
+    async def run() -> tuple[int, str]:
+        cli, http, out = _cli(application=application)
+        try:
+            code = await cli.run_one_shot("go", model="scripted",
+                                          workspace_root=str(tmp_path / "work"))
+        finally:
+            await http.aclose()
+        return code, "".join(out)
+
+    with TestClient(application):
+        code, printed = asyncio.run(run())
+    assert code == 0 and "I changed calc.py." in printed
+    assert ("Note: What this run did: Wrote no file. The last edit of calc.py failed. "
+            "Ran no command.") in printed
+
+
 def test_every_reason_a_session_pauses_with_is_worded():
     """The runtime's own list of pauses, read from its source: a reason
     added there without words here would reach a person as an identifier."""

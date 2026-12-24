@@ -265,7 +265,8 @@ def _turns(*steps) -> list[dict]:
 
 
 PASSED = ("verify_workspace", {"command": "pytest -q"}, True, {"risk": "build_test"})
-FAILED = ("verify_workspace", {"command": "pytest -q"}, False, {"risk": "build_test"})
+FAILED = ("verify_workspace", {"command": "pytest -q"}, False,
+          {"risk": "build_test", "data": {"exit_code": 1}})
 
 
 @pytest.mark.parametrize("later", [
@@ -305,6 +306,17 @@ def test_no_check_and_an_unknown_end():
     assert (unknown.command, unknown.passed) == ("x", None) and "unknown" in unknown.note
 
 
+@pytest.mark.parametrize("extra", [{}, {"approval": "denied"}, {"synthetic": "x", "started": False}])
+def test_a_check_that_never_started_is_no_check(extra):
+    """A model that forgot the command had "failed" its check: in its capsule,
+    towards its coordinator, and on the way to the more expensive model."""
+    never = ("verify_workspace", {}, False, extra)
+    assert last_check(_turns(never)) == last_check([])
+    assert last_check(_turns(PASSED, never)).passed is True
+    stopped = ("verify_workspace", {"command": "x"}, False, {"synthetic": "x", "started": True})
+    assert last_check(_turns(stopped)).passed is None
+
+
 async def test_a_helpers_summary_and_the_tree_tell_what_is_not_merged(make_swarm):
     runtime, swarm, parent = await make_swarm(ScriptedModel([
         Reply(tool_calls=[call("verify_workspace", {"command": "true"})]),
@@ -324,6 +336,8 @@ async def test_a_helpers_summary_and_the_tree_tell_what_is_not_merged(make_swarm
     assert one["verification_passed"] is None and "after the last check" in one["verification_note"]
     assert (one["files_changed_count"], one["diff_error"]) == (1, None)
     assert one["estimated_cost_usd"] is None
+    assert one["did"] == ("Wrote b.py. Ran 1 command, 0 failed. The check (true): files may have "
+                          "changed after the last check, which passed.")
 
     node = (await swarm.swarm_tree(parent, role_level="admin"))["tree"]["children"][0]
     assert node["unmerged_files"] == 1 and node["estimated_cost_usd"] is None

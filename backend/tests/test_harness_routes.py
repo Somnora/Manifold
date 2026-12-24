@@ -477,6 +477,7 @@ def test_the_json_long_poll_waits_only_while_the_session_is_busy(owner, model):
     first = owner.get(f"/harness/sessions/{sid}/events", params={"stream": "false"}).json()
     assert first["status"] == "running" and first["events"]
     assert first["next_after"] == first["events"][-1]["id"]
+    assert "did" not in first               # what the run did is said when it rests
 
     started = time.monotonic()
     parked = owner.get(f"/harness/sessions/{sid}/events", params={
@@ -494,6 +495,7 @@ def test_the_json_long_poll_waits_only_while_the_session_is_busy(owner, model):
             in [e["data"] for e in after_stop["events"] if e["kind"] == "session_status"])
     assert (after_stop["status"], after_stop["status_reason"]) == ("paused",
                                                                   "interrupted_by_user")
+    assert after_stop["did"] is None        # there is no folder in this session
     # At rest nothing is coming, so a long wait answers at once.
     started = time.monotonic()
     rest = owner.get(f"/harness/sessions/{sid}/events", params={

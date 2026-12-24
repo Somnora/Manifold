@@ -625,6 +625,7 @@ class SwarmOrchestrator:
                         if t["role"] == "assistant" and (t.get("content") or "").strip()),
                        None)
         check = last_check(turns)
+        did = self.runtime.did(row, turns) if row else None
         diff: WorktreeDiff | None = None
         diff_error: str | None = None
         if self._has_copy(sub):
@@ -646,6 +647,8 @@ class SwarmOrchestrator:
             "last_error": row.get("last_error"),
             "timed_out": status in BUSY_STATUSES,
             "summary": summary,
+            # Beside the helper's own words: what its tool results show.
+            "did": (did or {}).get("text"),
             "tokens_used": row.get("tokens_used"),
             # What a merge would bring over now. None: there is no copy to
             # measure, or it could not be read (diff_error says why).
