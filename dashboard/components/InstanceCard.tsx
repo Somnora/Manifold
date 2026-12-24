@@ -376,8 +376,8 @@ export function InstanceCard({
 
       {instance.saving_files && (
         <p className="mt-2 text-xs font-medium text-amber-700">
-          Saving its files. A large one can take hours, also with this page
-          closed.
+          Saving its files. This goes on with the page closed, and can take an
+          hour when there is a lot.
         </p>
       )}
 

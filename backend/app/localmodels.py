@@ -35,7 +35,7 @@ from typing import Any, AsyncContextManager, AsyncIterator, Callable
 import httpx
 
 from .connections import CommandTimeout
-from .disk import disk_is_full, keep_room
+from .disk import disk_is_full, hash_file, keep_room
 from .uploads import UploadRefused, sha256_there
 
 logger = logging.getLogger("manifold.localmodels")
@@ -253,18 +253,6 @@ def is_installed(name: str, installed: list[str]) -> bool:
     return name.strip().lower() in {n.strip().lower() for n in installed}
 
 
-def _hash_existing_file(path: Path) -> tuple[Any, int]:
-    """Hash what has arrived already, in chunks; returns (hasher, size)."""
-    hasher = hashlib.sha256()
-    size = 0
-    if path.is_file():
-        with open(path, "rb") as handle:
-            while chunk := handle.read(1024 * 1024):
-                hasher.update(chunk)
-                size += len(chunk)
-    return hasher, size
-
-
 # -- Resumable pull manager (SFTP + HuggingFace Hub) --------------------------
 
 
@@ -375,7 +363,7 @@ class PullManager:
         partial = partial_path(final)
         try:
             final.parent.mkdir(parents=True, exist_ok=True)
-            hasher, there = await asyncio.to_thread(_hash_existing_file, partial)
+            hasher, there = await asyncio.to_thread(hash_file, partial)
             async with source(there, hasher.hexdigest()) as (start, total, sha256, chunks):
                 if total is not None and start > total:
                     partial.unlink(missing_ok=True)

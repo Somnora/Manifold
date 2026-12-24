@@ -239,7 +239,7 @@ async def test_a_hub_that_names_no_checksum(here, from_hub):
 
 
 async def test_a_pull_that_cannot_fit_does_not_start(here, from_hub, monkeypatch):
-    """It ran until the disk was full, which can take hours."""
+    """It ran until the disk was full."""
     free = SimpleNamespace(free=disk.KEEP_FREE_BYTES + 500_000)
     monkeypatch.setattr(disk.shutil, "disk_usage", lambda folder: free)
     hub, machine = Hub(MODEL), Machine(MODEL)

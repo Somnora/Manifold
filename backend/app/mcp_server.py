@@ -897,7 +897,7 @@ async def terminate_instance(
     blocked=true with their list INSTEAD of terminating (unless those settings
     say otherwise). Fix what it says, usually with sync_outputs, and retry.
     force=true saves nothing: only when the user accepts losing the files.
-    Saving can take hours and goes on when this call times out (list_instances:
+    Saving can take an hour and goes on when this call times out (list_instances:
     saving_files). Asking again joins it. Never use force to hurry it.
 
     THE HOME FOLDER ($HOME) IS NEVER SAVED. While it holds results (checkpoints, data,

@@ -18407,9 +18407,9 @@ Each of these was reproduced on the code before, the Hub ones with a real
 
 - **Two pulls of one model at once.** Both wrote to one `.partial`. The first
   still reported the right SHA-256, because that is of the bytes that came,
-  not of the file. It takes little: the page waits four hours for a pull from
-  an instance, a 7B model takes about two, and a page that is loaded again
-  does not know that one is running.
+  not of the file. It takes little: a 7B model takes some eight minutes
+  (9.7 MB/s, measured in an earlier phase), and a page that is loaded again
+  meanwhile does not know that one is running.
 - **A model made again under its old name.** A pull that went on put the end
   of the new file behind the beginning of the old one.
 - **A `.partial` that is longer than the file.** The Hub answers 416, which
@@ -18425,7 +18425,7 @@ M.gguf and m.gguf are one file. Before a pull from an instance goes on, the
 instance is asked for the SHA-256 of as many bytes as are here (what uploads
 do since Phase 138); if they differ, it starts again. If the instance cannot
 say, the pull fails and keeps what has arrived: starting again could cost
-hours. The Hub names the SHA-256 and size of each large file in its redirect
+an hour. The Hub names the SHA-256 and size of each large file in its redirect
 (`x-linked-etag`, `x-linked-size`), and they are compared every time.
 
 The two pulls had three copies of the copying loop. There is one now
@@ -18454,9 +18454,11 @@ in it. It had the right size and was called saved, and the machine was ended.
 The hole stayed when the second one began past the middle of the copy.
 Reproduced with two terminations of one machine (mock cloud).
 
-It takes little to ask twice. An agent's call waits 60 seconds and the page 15
-minutes, while a 5 GB model takes about two hours to come over SSH; the idle
-check and the lifetime limit come by on their own.
+It takes little to ask twice. An agent's call waits 60 seconds, which is about
+0.6 GB at the 9.7 MB/s measured in an earlier phase, and the page 15 minutes,
+about 9 GB; the idle check and the lifetime limit come by on their own. (The
+commit message says a 5 GB model takes hours. It takes about nine minutes: that
+number came from a comment older than the faster copies.)
 
 **What.** There is one rescue and one ending per instance at a time
 (`Orchestrator._once`). Who asks meanwhile waits for the one that runs and
@@ -18480,5 +18482,38 @@ copy everything again while the GPU bills. A `.part` with a random name for
 each: right files, but two copies share one slow link.
 
 **Not done.** A copy to this computer that breaks off begins anew at the next
-try. A rescue to the persistent filesystem was never touched by this: rsync
+try (Phase 164 changed that). A rescue to the persistent filesystem was never touched by this: rsync
 writes to names of its own.
+
+## 2026-12-24 - Phase 164: a rescue goes on where it broke off
+
+A copy of an instance's files to this computer that broke off was deleted, and
+the next try began with nothing. Over a link that breaks now and then a large
+file might never come, and its instance was never ended. Files that had come
+were not remembered either: an instance that is not ended because of one file
+is tried again up to every 15 minutes, and each try copied all the others once
+more. The GPU bills the whole time.
+
+**What.** What has arrived stays as `<name>.manifold-part`. The next try
+compares it with the beginning of the instance's file (SHA-256 on both sides,
+as uploads and model pulls do) and goes on behind it. A file that is here
+complete and is the same is not copied again. If the two differ, or the
+instance does not say, the file is copied from its start. When Manifold ends
+the instance, the parts of files that were not saved are deleted.
+
+**Alternatives.** Going by size and date alone: a training run writes a
+checkpoint of the same size again, and the saved file would be a mix of two.
+Working out a checksum reads the file on both sides, which takes seconds where
+the copy takes minutes.
+
+**The name.** `.part` could be the name of a file on the instance, and parts
+are deleted.
+
+**Speed.** This phase began with a search for faster copies. There was nothing
+to do: large reads have been sent for in parallel since an earlier phase, which
+measured 9.7 MB/s on a real instance. Several comments still gave the old
+0.6 MB/s, and the notes on phases 162 and 163 were written from them. They are
+corrected.
+
+**Not done.** The part of a file whose instance went away by itself stays: it
+is all there is of it. Files made while a rescue runs are not looked at again.

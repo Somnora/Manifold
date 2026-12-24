@@ -7,12 +7,14 @@ from being ended, or be filled to the last byte by Manifold itself.
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 import secrets
 import shutil
 import sqlite3
 import stat
 from pathlib import Path
+from typing import Any
 
 from .data_safety import describe_size
 
@@ -45,6 +47,19 @@ def keep_room(folder: Path, coming: int = 0) -> None:
         raise OSError(errno.ENOSPC, (
             f"{describe_size(coming)} more would have to fit on this computer, "
             f"and {describe_size(can_be_used)} can be used"))
+
+
+def hash_file(path: Path) -> tuple[Any, int]:
+    """(SHA-256 hasher, size) of what is in a file; of nothing when there is
+    none. For a thread: a large one takes seconds."""
+    hasher = hashlib.sha256()
+    size = 0
+    if path.is_file():
+        with open(path, "rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                hasher.update(chunk)
+                size += len(chunk)
+    return hasher, size
 
 
 def replace_file(path: Path, text: str) -> None:

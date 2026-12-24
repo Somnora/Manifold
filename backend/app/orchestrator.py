@@ -74,6 +74,7 @@ from .data_safety import (
 )
 from .connections import (
     CONNECTION_MODES,
+    CommandTimeout,
     ConnectionManager,
     ConnectionState,
     DirectSSHConnectionManager,
@@ -83,7 +84,7 @@ from .connections import (
     backoff_delay,
 )
 from .db import Database, node_status_from_launch, utcnow
-from .disk import disk_is_full, keep_room
+from .disk import disk_is_full, hash_file, keep_room
 from .lambda_api import (
     FilesystemInfo,
     InstanceInfo,
@@ -94,6 +95,7 @@ from .lambda_api import (
 from .model_client import ModelClient, RealModelClient
 from . import volumes as vol
 from .sidecar_client import RealSidecarClient, SidecarClient, SidecarError
+from .uploads import UploadRefused, sha256_there
 from .ide_attach import remove_ssh_config_block
 from .providers import ProviderRegistry
 from .providers.base import ProviderCapacityError, ProviderError
@@ -101,6 +103,9 @@ from .providers.base import ProviderCreateUnconfirmed
 from .providers.base import ProviderUnavailable, ProviderUnreachable
 
 logger = logging.getLogger("manifold.orchestrator")
+
+# The end of a file's name while it is being saved to this computer.
+ARRIVING = ".manifold-part"
 
 
 def _pin_name(conn) -> str:
@@ -4199,6 +4204,8 @@ class Orchestrator:
             self.db.forget_scratch_caches(instance_id)
         with going_on("take it out of ~/.ssh/config"):
             remove_ssh_config_block(instance_id)
+        with going_on("delete what had arrived of its files"):
+            self._forget_arriving(instance_id)
         # The box is gone: forget its blocked-notification state so a future
         # instance id collision (or a re-adopted box) can ping again.
         self._blocked_notified.pop(instance_id, None)
@@ -4579,8 +4586,12 @@ class Orchestrator:
                                  local_dir: str) -> int:
         """Stream one ephemeral file down to this machine over SFTP.
 
-        Written to a .part file and renamed on completion, so an interrupted
+        Written beside its place and renamed on completion, so an interrupted
         rescue can never leave a truncated file that LOOKS like a saved one.
+        What has arrived stays there, and the next try goes on behind it. A
+        file that is here already is not copied again: a termination that was
+        refused for one file used to bring all the others again at every try
+        (Phase 164). Returns the file's size.
         """
         conn = self.connections.get(instance_id)
         if conn is None:
@@ -4588,27 +4599,48 @@ class Orchestrator:
         remote = remote_path(rel_path)
         target = local_path(local_dir, instance_id, rel_path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        partial = target.with_name(target.name + ".part")
-        # Not the size from the look, which can be hours old by now.
+        partial = target.with_name(target.name + ARRIVING)
+        # Not the size from the look, which can be old by now.
         size = await conn.sftp_size(remote)
-        keep_room(partial.parent, size)
-        written = 0
-        try:
-            with partial.open("wb") as fh:
-                async for chunk in conn.sftp_read(remote):
-                    keep_room(partial.parent)
-                    fh.write(chunk)
-                    written += len(chunk)
-                if written < size:
-                    raise OSError(f"only {written} of {size} bytes arrived")
-                # The machine is ended next, and this is the only copy then.
-                fh.flush()
-                await asyncio.to_thread(os.fsync, fh.fileno())
-            partial.replace(target)
-        except BaseException:
-            partial.unlink(missing_ok=True)
-            raise
+        if size and await self._here_already(conn, remote, size, target) == size:
+            return size
+        written = await self._here_already(conn, remote, size, partial)
+        keep_room(partial.parent, size - written)
+        with partial.open("ab" if written else "wb") as fh:
+            async for chunk in conn.sftp_read(remote, offset=written):
+                keep_room(partial.parent)
+                fh.write(chunk)
+                written += len(chunk)
+            if written < size:
+                raise OSError(f"only {written} of {size} bytes arrived")
+            # The machine is ended next, and this is the only copy then.
+            fh.flush()
+            await asyncio.to_thread(os.fsync, fh.fileno())
+        partial.replace(target)
         return written
+
+    async def _here_already(self, conn, remote: str, size: int, path: Path) -> int:
+        """How many bytes of the instance's file `path` holds: all that is in
+        it, or 0 when they are not the beginning of that file as it is now, or
+        nobody can tell."""
+        if not path.is_file():
+            return 0
+        hasher, there = await asyncio.to_thread(hash_file, path)
+        if not 0 < there <= size:
+            return 0
+        try:
+            same = await sha256_there(conn, remote, there) == hasher.hexdigest()
+        except (UploadRefused, CommandTimeout) as exc:
+            logger.warning("copying %s from its start: %s", remote, exc)
+            return 0
+        return there if same else 0
+
+    def _forget_arriving(self, instance_id: str) -> None:
+        """What had arrived of files that were not saved. Their machine is
+        gone, so nothing can go on with it."""
+        folder = Path(self._data_safety().local_dir).expanduser() / instance_id
+        for left in folder.rglob("*" + ARRIVING):
+            left.unlink()
 
     async def sync_ephemeral(self, instance_id: str, *, everything: bool = True) -> dict:
         """rsync ephemeral scratch to the persistent filesystem, over the
@@ -4843,7 +4875,7 @@ class Orchestrator:
             "connection_state": conn.state.value if conn else "disconnected",
             "connection_error": conn.last_error if conn else "",
             # A rescue runs, by itself or before the instance is ended. It
-            # can take hours, longer than whoever asked for it waits.
+            # can take longer than whoever asked for it waits.
             "saving_files": inst.id in self._rescues,
             "launch_id": launch["id"] if launch else None,
             # WHOSE box, and WHAT FOR (Phase 94). Several agents share

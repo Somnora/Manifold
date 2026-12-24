@@ -24,6 +24,8 @@ class Box:
         self.links: list = []                  # connections that are up
         self.mounted = True
         self.written = 0                       # bytes that came in over SFTP
+        self.sent = 0                          # and that went out
+        self.break_at = None                   # its links break at this byte, once
         self.may_write = asyncio.Event()
         self.may_write.set()
         self.says: dict[str, bytes] = {}       # what a command prints
@@ -45,6 +47,15 @@ class Box:
         class Files(asyncssh.SFTPServer):
             def __init__(self, chan):
                 super().__init__(chan, chroot=str(box.root).encode())
+
+            def read(self, file, offset, size):
+                if box.break_at is not None and offset + size > box.break_at:
+                    box.break_at = None
+                    box.break_links()
+                    raise asyncssh.SFTPConnectionLost("the link broke")
+                data = super().read(file, offset, size)
+                box.sent += len(data)
+                return data
 
             async def write(self, file, offset, data):
                 await box.may_write.wait()

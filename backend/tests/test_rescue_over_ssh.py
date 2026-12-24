@@ -7,6 +7,7 @@ folder. Only `mountpoint` is a stand-in, because nothing can be mounted here.
 """
 
 import asyncio
+import random
 import re
 import shutil
 import sys
@@ -33,6 +34,7 @@ class RescueBox(GpuBox):
     def __init__(self, root):
         super().__init__(root)
         self.rsync()
+        self.tool("sha256sum", 'exec shasum -a 256 "$@"')     # macOS has it elsewhere
         self.copying = asyncio.Event()
 
     def rsync(self, first: str = "", then: str = "") -> None:
@@ -46,7 +48,7 @@ class RescueBox(GpuBox):
         if "rsync -a" in command:
             self.copying.set()
         return (super().runs(command) or "rsync -a" in command
-                or command.startswith("du -sk "))
+                or command.startswith(("du -sk ", "head -c ")))
 
     def put(self, path: str, data: bytes = b"12345") -> None:
         self.path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -122,6 +124,30 @@ async def test_a_link_that_breaks_in_the_middle_costs_nothing(box):
     rescue = (await box.orch.terminate(iid))["rescue"]
     assert box.saved(rescue["synced_to"]) == {"outputs/model.pt": b"12345"}
     assert len(list(box.path(f"{VOLUME}/ephemeral-backup").iterdir())) == 1
+
+
+async def test_a_copy_to_this_computer_goes_on_where_the_link_broke(box, tmp_path):
+    """It began anew at every try, while the GPU billed (Phase 164)."""
+    box.orch.prefs.update({"data_safety": {
+        "to_filesystem": False, "to_local": True, "local_dir": str(tmp_path / "here")}})
+    iid = await box.launch()
+    model = random.Random(1).randbytes(20 << 20)
+    box.put(f"{SCRATCH}/outputs/model.pt", model)
+    box.put(f"{SCRATCH}/outputs/small.pt", b"small")
+    box.break_at = 13 << 20
+    with pytest.raises(TerminationBlocked):
+        await box.orch.terminate(iid)
+    here = tmp_path / "here" / iid / "outputs"
+    arrived = (here / f"model.pt{orchestrator.ARRIVING}").read_bytes()
+    assert arrived == model[:12 << 20]          # all that had come in whole pieces
+    assert box.clouds.instances[iid].status == "active"
+
+    await until(lambda: box.orch.connections[iid].state.value == "connected")
+    box.sent = 0
+    assert (await box.orch.terminate(iid))["rescue"]["unsaved"] == []
+    assert {p.name: p.read_bytes() for p in here.iterdir()} == {
+        "model.pt": model, "small.pt": b"small"}
+    assert box.sent <= len(model) - len(arrived) + len(b"small")
 
 
 async def test_a_file_that_was_gone_before_its_turn_is_no_failure(box):
