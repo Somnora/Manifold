@@ -18143,3 +18143,49 @@ a question is one of them while it runs. Machines that are running keep the old
 service, which nobody asks any more, until they end.
 
 **Not tried:** a real GPU machine.
+
+## 2026-12-23 - Phase 156: one Python everywhere, and a Mac app for the macOS it names
+
+**Found** while releasing v0.3.3:
+- The checks hung on GitHub and passed here. GitHub's Linux machines have
+  Python 3.14, this Mac's checkout had 3.11, and a server's `wait_closed()`
+  waits for more since 3.12. It was a test that hung, but it could have been the
+  app.
+- Nobody had chosen a Python. `requires-python` says 3.11 or later, and uv took
+  what each machine had. v0.3.2 shipped with 3.15.3 for Apple Silicon, 3.14.7
+  for Intel and 3.12.10 for Windows, while GitHub's tests
+  run on 3.14.4 only.
+- `Info.plist` says that macOS 12 is enough. In the installed v0.3.2, 69 of 79
+  programs and libraries were built for macOS 15: Python itself, OpenSSL and
+  SQLite came from Homebrew, which builds for the macOS of the machine, and the
+  start program was compiled without naming an older one. Nobody has reported
+  that it does not start on macOS 12 to 14, and nobody has tried.
+
+**Decided:**
+- `backend/.python-version` says 3.14, the version that ran the tests on
+  GitHub. uv reads it for the tests, a checkout and the packaged app alike.
+- `python-preference = "only-managed"`: uv's own build, not one the machine has.
+  That build is made for macOS 11 and later. It also brings its own OpenSSL and
+  SQLite, so those are the same everywhere too.
+- The start program is compiled for macOS 12.
+- `scripts/check-mac-version.sh` compares every program in the finished app with
+  what `Info.plist` promises. The release build fails when one is newer.
+- `tests/test_one_python.py` fails when the tests run on another version than
+  the app ships with.
+
+**Alternatives:** saying "macOS 15" in `Info.plist` would be true without any
+other change, and would lock out people for no reason but our build machine. A
+full version such as 3.14.9 would be the same to the last digit, but an older uv
+does not know the newest ones, and security fixes would wait for somebody to
+change the line. So the last digit can differ between a checkout and a release.
+That is not nothing: 3.14.7 tells that a command has ended when it ends, and
+3.13 only when its output is closed too. 3.14.4 passed a test that relied on
+the wait; 3.14.9 did not. The app is right with both, and the test now makes the
+wait itself.
+
+**Costs:** uv downloads Python once on each new machine (about 30 MB). The next
+`uv` command in an older checkout builds `.venv` again.
+
+**Not tried:** a Mac with macOS 12, 13 or 14. The check reads what the files
+say; it does not start them there.
+The Intel and Windows builds with uv's Python: only GitHub can make those.

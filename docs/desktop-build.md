@@ -49,6 +49,18 @@ phases 106/109). The per-platform layout lives in
 - The shell is dumb on purpose: spawn sidecar, wait for the port, navigate,
   kill on exit. Every rule stays in the backend (thin-client rule).
 
+## Which Python, and which macOS
+
+The app ships with the Python named in `backend/.python-version`, in uv's own
+build of it, on every platform. Homebrew's builds are made for the macOS of the
+machine they are on, and an app built with one may not start on an older macOS
+although `Info.plist` promises it. After a build, this compares every program
+in the app with that promise (the release build does it too):
+
+```bash
+./scripts/check-mac-version.sh /Applications/Manifold.app
+```
+
 ## Building locally (macOS)
 
 ```bash

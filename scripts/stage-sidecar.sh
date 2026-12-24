@@ -31,7 +31,9 @@ if [ "${OS:-}" = "Windows_NT" ]; then
     mkdir -p "$tauri/backend-dist"
     cp -R "$dist/_internal" "$tauri/backend-dist/_internal"
 else
-    cc -O2 -o "$tauri/binaries/manifold-backend-$triple" "$repo/scripts/backend-shim.c"
+    # The oldest macOS in tauri.conf.json. Without it, cc builds for the macOS
+    # it runs on. scripts/check-mac-version.sh looks at the finished app.
+    MACOSX_DEPLOYMENT_TARGET=12.0 cc -O2 -o "$tauri/binaries/manifold-backend-$triple" "$repo/scripts/backend-shim.c"
     cp -R "$dist" "$tauri/backend-dist"
 fi
 echo "==> staged sidecar for $triple"

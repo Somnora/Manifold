@@ -181,7 +181,7 @@ anyway. Build instructions: `docs/desktop-build.md`.
 
 ## Layout
 
-- `backend/` FastAPI orchestrator (Python 3.11+, SQLite, asyncssh)
+- `backend/` FastAPI orchestrator (Python 3.14, SQLite, asyncssh)
 - `dashboard/` Next.js dashboard
 - `templates/` bundled YAML job templates
 - `docs/` user guides (MCP setup, distillation, data pipelines, proxy)

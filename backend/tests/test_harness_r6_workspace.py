@@ -171,13 +171,24 @@ async def test_an_interrupt_during_the_output_settle_reports_the_detached_proces
 
 
 async def test_a_command_that_exited_before_the_executor_noticed_keeps_its_exit_code(
-        tmp_path):
+        tmp_path, monkeypatch):
     """A background job holds the pipes, so the exit is seen only at the
     next poll (up to 0.5 s later). An interrupt in that gap used to be
-    reported as "stopped while running, may have partly run"."""
+    reported as "stopped while running, may have partly run".
+
+    A newer Python tells of the exit at once, and the gap is a few steps of
+    the loop. So wait() does here what the older ones do: it waits for the
+    pipes too."""
     executor = LocalExecutor(kill_grace_seconds=1.0)
     infos: list = []
     chunks: list[str] = []
+
+    async def also_for_the_pipes(proc, wait=asyncio.subprocess.Process.wait):
+        code = await wait(proc)
+        while infos and proc.pid == infos[0].pid and pid_alive(_value(chunks, "job")):
+            await asyncio.sleep(0.01)
+        return code
+    monkeypatch.setattr(asyncio.subprocess.Process, "wait", also_for_the_pipes)
     built = tmp_path / "built.txt"
     task = asyncio.ensure_future(executor.run(
         f"sleep 40 & echo job=$!; sleep 1.2; echo built > {built}; exit 3",

@@ -1571,10 +1571,10 @@ class LocalExecutor(Executor):
     async def _until_leader_exits(proc, leader, readers, timeout: float) -> None:
         """Wait (at most `timeout`) for the command's own process to exit.
 
-        `leader` is proc.wait(), which in asyncio only finishes once the
-        process has exited AND its pipes are closed. That is the usual case
-        and costs no delay. A background job can hold the pipes open long
-        after the exit, so `proc.returncode` (set at the exit itself) is
+        `leader` is proc.wait(), which in older Pythons only finishes once
+        the process has exited AND its pipes are closed. That is the usual
+        case and costs no delay. A background job can hold the pipes open
+        long after the exit, so `proc.returncode` (set at the exit itself) is
         also checked, at intervals that grow to half a second. A reader or
         the stdin feeder that fails first raises its error; the clock
         running out raises TimeoutError."""

@@ -9,7 +9,7 @@ single guarded gateway; dashboard and MCP server are thin clients of it.
 
 ```bash
 # Backend (from backend/)
-uv sync                                                    # install deps
+uv sync                                                    # install deps, and the Python in .python-version
 uv run pytest -q                                           # full test suite (mocks only, no spend)
 uv run uvicorn app.main:create_default_app --factory --reload            # real mode (needs .env)
 # NOTE: --reload restarts on every backend file save. Each restart re-adopts

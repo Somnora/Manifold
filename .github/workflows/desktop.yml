@@ -96,6 +96,7 @@ jobs:
           ditto "$mount/Manifold.app" "$app"
           hdiutil detach "$mount" || true
           codesign --verify --deep --strict --verbose=2 "$app"
+          ./scripts/check-mac-version.sh "$app"
           open "$app"
           for _ in $(seq 60); do
             curl -sf http://127.0.0.1:8000/health && break

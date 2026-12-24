@@ -37,6 +37,13 @@ dev = [
     "pytest-asyncio>=0.24",
 ]
 
+# One Python for everybody: the version in .python-version, and uv's own build
+# of it. What a computer happens to have differs: v0.3.2 shipped with three
+# versions, and Homebrew builds its Python for the macOS of the machine it is
+# on, not for the older ones the app promises (DECISIONS.md, Phase 156).
+[tool.uv]
+python-preference = "only-managed"
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
