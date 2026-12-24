@@ -35,7 +35,8 @@ async def box(tmp_path, monkeypatch):
 
 
 @contextlib.asynccontextmanager
-async def connected(box, tmp_path, monkeypatch):
+async def connected(box, tmp_path, monkeypatch,
+                    sidecar=lambda conn: MockSidecarClient()):
     """The app in front of a box, and the agents' tools connected to the app."""
     clouds = MockLambdaClient()
     async with box:
@@ -43,7 +44,7 @@ async def connected(box, tmp_path, monkeypatch):
             make_settings(tmp_path), lambda_client=clouds,
             storage_factory=lambda fs: MockStorage(),
             connect_fn=lambda host: box.connect,
-            sidecar_factory=lambda conn: MockSidecarClient())
+            sidecar_factory=sidecar)
         server = uvicorn.Server(uvicorn.Config(app, port=0, log_level="critical"))
         serving = asyncio.create_task(server.serve())
         await until(lambda: server.started)

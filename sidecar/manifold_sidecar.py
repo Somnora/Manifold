@@ -13,6 +13,7 @@ It prints one line, {"answer": ...} or {"refused": "why"}. The questions:
     disks     how full the disks are
     recent    recently modified files on both disks
     list      one level of a folder (the file navigator)
+    tree      every file below a folder, for a download
     usage     how large each thing in a folder is
     delete    delete a file or a folder
 
@@ -24,6 +25,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -34,6 +36,7 @@ ROOTS = {"ephemeral": Path("/workspace/ephemeral"), "persistent": Path("/lambda/
 
 # A walk stops after this many entries: a model cache can have millions.
 MAX_SCAN_ENTRIES = 20_000
+MAX_TREE_FILES = 100_000
 
 
 class Refused(Exception):
@@ -269,6 +272,43 @@ def list_folder(roots, root_name, path):
     return {"root": root_name, "path": path, "entries": entries}
 
 
+def tree(roots, root_name, path):
+    """Every file below a folder with its size and time, for a download that
+    asks for what it lacks. What cannot be downloaded is in `left_out`."""
+    place = inside(roots, root_name, path)
+    if not place.is_dir():
+        raise Refused(f"{root_name}:{path or '/'} not found")
+    files, links, left_out, unreadable = [], [], [], []
+    for here, folders, names in os.walk(
+            place, onerror=lambda exc: unreadable.append(exc.filename)):
+        for name in sorted(folders + names):
+            whole = os.path.join(here, name)
+            below = os.path.relpath(whole, place)
+            try:
+                info = os.lstat(whole)
+            except OSError:
+                continue            # it went away just now
+            if below != readable(below):
+                left_out.append(readable(below))
+            elif stat.S_ISLNK(info.st_mode):
+                links.append(below)
+            elif stat.S_ISREG(info.st_mode):
+                files.append([below, info.st_size, int(info.st_mtime)])
+                if not os.access(whole, os.R_OK):
+                    unreadable.append(whole)
+            elif name in names:     # a socket, a pipe
+                left_out.append(below)
+        folders.sort()
+        if len(files) > MAX_TREE_FILES:
+            raise Refused(f"it has more than {MAX_TREE_FILES:,} files; pack it "
+                          f"into one archive there")
+    if unreadable:
+        raise Refused(f"{readable(unreadable[0])} cannot be read by the login user, "
+                      f"so it would be missing. A container that runs as root may "
+                      f"have written it; `sudo chown -R $USER` makes it readable")
+    return {"files": files, "links": links, "left_out": left_out}
+
+
 def usage(roots, root_name, path):
     """What fills the disk: each thing in a folder with all that is in it,
     heaviest first."""
@@ -350,7 +390,8 @@ def delete(roots, root_name, path, recursive=False):
 # ----------------------------------------------------------------------------------
 
 QUESTIONS = {"metrics": metrics, "programs": programs, "disks": disks,
-             "recent": recent, "list": list_folder, "usage": usage, "delete": delete}
+             "recent": recent, "list": list_folder, "tree": tree, "usage": usage,
+             "delete": delete}
 
 
 def reply(question, roots=ROOTS):

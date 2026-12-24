@@ -74,7 +74,7 @@ def test_mcp_server_is_structurally_thin():
     # download_file: is it the same file, does it fit, how long will it take.
     allowed = {"__future__", "asyncio", "hashlib", "inspect", "json", "os",
                "shutil", "tarfile", "time", "typing", "httpx", "importlib.metadata",
-               "mcp.server.fastmcp", "pydantic"}
+               "mcp.server.fastmcp", "pydantic", "zlib"}
     assert imported <= allowed, (
         f"MCP server imports beyond the thin-client allowlist: "
         f"{imported - allowed}"

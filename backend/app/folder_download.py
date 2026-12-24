@@ -4,6 +4,8 @@
 browser as they come. Nothing is put on the instance's disk, so there is no
 limit to the size, and two downloads of one folder have nothing in common.
 
+An agent's download asks for the files it lacks, by name (Phase 177).
+
 Once a download has begun, a browser can only say that it broke off, not why.
 So what can be known before is asked first (`look`), and what is found out
 later goes to `on_warning` or is raised for the caller to tell.
@@ -39,7 +41,10 @@ def look_line(path: str) -> str:
             f"find \"$real\" ! -type l ! -readable -print -quit 2>/dev/null")
 
 
-def pack_line(path: str) -> str:
+def pack_line(path: str, some: bool = False) -> str:
+    if some:                       # the names come over stdin
+        return (f"{_real(path)}; cd -- \"$real\" && "
+                f"exec tar -czf - --no-recursion --null -T -")
     return (f"{_real(path)}; cd -- \"$(dirname -- \"$real\")\" && "
             f"exec tar -czf - -- \"$(basename -- \"$real\")\"")
 
@@ -68,19 +73,25 @@ async def look(conn, path: str) -> None:
                  f"readable.")
 
 
-async def pack(conn, path: str,
-               on_warning: Callable[[str], None]) -> AsyncIterator[bytes]:
-    """The archive, as it is made. Raises CannotPack or ConnectionError when it
+async def pack(conn, path: str, on_warning: Callable[[str], None],
+               names: list[str] | None = None) -> AsyncIterator[bytes]:
+    """The archive, as it is made; with `names`, of these files in the folder.
+    Raises CannotPack or ConnectionError when it
     is not whole, so that what was sent does not look like it."""
     ssh = conn.ssh_connection()
     if ssh is None:
         raise ConnectionError(f"no SSH connection (state: {conn.state.value})")
     try:
-        process = await ssh.create_process(pack_line(path), encoding=None)
+        process = await ssh.create_process(
+            pack_line(path, names is not None), encoding=None)
     except asyncssh.ChannelOpenError as exc:
         raise ConnectionError(f"the instance did not take the command: {exc}")
     saying = asyncio.create_task(_last_words(process.stderr))
     try:
+        if names is not None:
+            # With ./ in front no name is an option.
+            process.stdin.write(b"".join(f"./{name}\0".encode() for name in names))
+            process.stdin.write_eof()
         while block := await process.stdout.read(BLOCK_BYTES):
             yield block
         said = await saying

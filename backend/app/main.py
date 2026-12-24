@@ -394,6 +394,12 @@ def stream_poll_seconds(requested: float) -> float:
     return max(0.05, min(requested, 5.0))
 
 
+class SomeFilesBody(RequestModel):
+    """Files of a folder, by their names in it."""
+    path: str
+    names: Annotated[list[str], Field(min_length=1, max_length=10_000)]
+
+
 class FiniteJSONRequest(Request):
     """A request whose JSON body may not hold NaN or Infinity.
 
@@ -4625,14 +4631,9 @@ def create_app(
         empty archive of the data they were trying to save - and they would
         have no way to tell until they needed it."""
         import posixpath
-        from fastapi.responses import StreamingResponse
         conn = _connected(instance_id)
         remote = _resolve_remote_path(instance_id, path)
-        await orchestrator.assert_mounted_path(
-            instance_id, remote,
-            refusal=("Nothing was archived: that path is not the volume "
-                     "right now, so the archive would have held the boot "
-                     "disk's contents under the volume's name."))
+        await _assert_archivable(instance_id, remote)
         name = posixpath.basename(remote)
         if not name:
             raise HTTPException(400, "cannot archive a filesystem root")
@@ -4640,18 +4641,76 @@ def create_app(
             await folder_download.look(conn, remote)
         if check:
             return {"path": remote}
-        dispatcher.touch_activity(instance_id)
         db.record_audit(current_principal(), "file_archive", f"{instance_id}:{remote}")
+        return _packed(instance_id, conn, remote, name)
+
+    @app.get("/instances/{instance_id}/files/tree")
+    async def fs_tree(instance_id: str, path: str, check: bool = False):
+        """Every file below a folder, with its size and time, so that a download
+        can ask for what it lacks. `kind` is "file" when it is no folder, also
+        when nothing is there: the download of a file says that. With `check`
+        only the kind: a large folder takes a minute or more."""
+        conn = _connected(instance_id)
+        remote = _resolve_remote_path(instance_id, path)
+        with _upload_errors("download"):
+            if not await conn.sftp_is_folder(remote):
+                return {"path": remote, "kind": "file"}
+        if check:
+            return {"path": remote, "kind": "folder"}
+        await _assert_archivable(instance_id, remote)
+        [(root_name, below)] = [
+            (name, remote[len(root):])
+            for name, root in (("persistent", "/lambda/nfs/"),
+                               ("ephemeral", "/workspace/ephemeral/"))
+            if remote.startswith(root)]
+        try:
+            said = await _sidecar_or_409(instance_id).files_below(root_name, below)
+        except SidecarRefused as exc:
+            raise HTTPException(422, f"{remote} cannot be downloaded: {exc}")
+        except SidecarError as exc:
+            raise _sidecar_error_to_http(exc)
+        return {"path": remote, "kind": "folder", **said}
+
+    @app.post("/instances/{instance_id}/files/archive")
+    async def fs_archive_some(instance_id: str, body: SomeFilesBody):
+        """Some files of a folder as one .tar.gz, by their names in it."""
+        import posixpath
+        conn = _connected(instance_id)
+        remote = _resolve_remote_path(instance_id, body.path)
+        for name in body.names:
+            if (posixpath.normpath(name) != name or "\0" in name
+                    or name.startswith(("/", "../")) or name in (".", "..")):
+                raise HTTPException(400, f"{name!r} is not the name of a file in "
+                                         f"{remote}")
+        await _assert_archivable(instance_id, remote)
+        db.record_audit(current_principal(), "file_archive",
+                        f"{instance_id}:{remote} ({len(body.names)} files)")
+        return _packed(instance_id, conn, remote, posixpath.basename(remote),
+                       body.names)
+
+    async def _assert_archivable(instance_id: str, remote: str) -> None:
+        await orchestrator.assert_mounted_path(
+            instance_id, remote,
+            refusal=("Nothing was archived: that path is not the volume "
+                     "right now, so the archive would have held the boot "
+                     "disk's contents under the volume's name."))
+
+    def _packed(instance_id: str, conn, remote: str, name: str,
+                names: list[str] | None = None):
+        """The answer that carries an archive while tar makes it."""
+        from fastapi.responses import StreamingResponse
+        dispatcher.touch_activity(instance_id)
 
         def tell(title: str, body: str) -> None:
             db.note("backend", "file_archive_incomplete",
                     f"{instance_id}:{remote}: {body}")
-            notifier.notify("data_transferred", title, body, ref=instance_id)
+            if names is None:       # else who asked compares, and asks again
+                notifier.notify("data_transferred", title, body, ref=instance_id)
 
         async def stream():
             packed = folder_download.pack(conn, remote, lambda said: tell(
                 f"{name}.tar.gz: files changed while they were packed",
-                f"What came of these may be a mix of old and new: {said}"))
+                f"What came of these may be a mix of old and new: {said}"), names)
             try:
                 async with contextlib.aclosing(packed):
                     async for block in packed:

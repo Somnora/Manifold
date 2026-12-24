@@ -735,6 +735,18 @@ class ManagedConnection:
         finally:
             sftp.exit()
 
+    async def sftp_is_folder(self, remote_path: str) -> bool:
+        """False also when nothing is there."""
+        if self.state != ConnectionState.CONNECTED or self._conn is None:
+            raise ConnectionError(
+                f"no SSH connection to {self.host} (state: {self.state.value})"
+            )
+        sftp = await self._conn.start_sftp_client()
+        try:
+            return await sftp.isdir(remote_path)
+        finally:
+            sftp.exit()
+
     def redial(self) -> None:
         """Drop the current SSH session; the supervisor opens a new one.
 
@@ -1011,6 +1023,9 @@ class MockSFTP:
             permissions = 0o100000 | self.modes.get(path, 0o644)
 
         return _Attrs()
+
+    async def isdir(self, path: str) -> bool:
+        return False                        # the store knows only files
 
     async def posix_rename(self, old: str, new: str) -> None:
         if old not in self.store:

@@ -75,7 +75,7 @@ last save - the termination rescue covers the rest.
 ### 4. Bring the policy home
 
 The trained policy is in `<filesystem>/outputs/<run_name>/` - download
-it from the Files browser or MCP `download_file`. It is a few hundred
+it from the Files browser or MCP `download_file`, the whole folder in one call. It is a few hundred
 MB at most.
 
 ### 5. Run it ON the arm, not in the cloud

@@ -18849,3 +18849,39 @@ is unpacked, a program there can read a file that is half written. An app from b
 this phase keeps the archive as a file; the tool says so. Whoever waits for a folder
 with a second call is told that it has arrived for 15 minutes; after that the same
 call sends it again.
+
+## 2026-12-24 - Phase 177: a folder is one download
+
+**Found**, in the same records as for Phase 176. Of 106 downloads by agents, 60 came
+in groups of three or more, 54 of those from one folder, and 49 were archives that
+had been packed on the instance for it. On the way: a large file that arrived between
+two calls was sent once more to the call that came to wait for it.
+
+**What.** `download_file` takes a folder. It first asks the instance for the name,
+size and time of every file in it, and then only for the files that are not here with
+that size and time. Those up to 64 MB come together in archives of about that size,
+larger ones as downloads of their own that go on where they stopped. So a break costs
+64 MB at most, small files can be used while a checkpoint is still coming, and the
+same call an hour later brings only what the run wrote since.
+
+**What is here.** The folder is merged into `local_path`. An older file is replaced,
+one that was changed here later than there is kept and named (`kept_newer_here`),
+everything else stays. After the last file the instance is asked again, and what no
+longer matches is named (`changed_meanwhile`): a log that is being written is never
+all here. `files` and `bytes` count only what matches.
+
+**The instance is another machine, and its answers are not trusted.** No name, link
+or archive entry may lead out of the folder, and only what was asked for is unpacked.
+Links that lead out are in `left_out`.
+
+**Refused at the start:** a folder with a file that the login user cannot read, as in
+Phase 166; more than 100,000 files; a volume that is not mounted.
+
+**Alternatives.** The archive of Phase 166: after a break all of it again, and every
+call sends all of it. One download for each file: several round trips each. Comparing
+every file by SHA-256: reads the whole folder on both sides for each call. Size and
+time are what rsync compares too, and a single file is still compared by its SHA-256.
+
+**Costs.** A file that was changed there without a new size or time is taken for the
+same. Empty folders are not made here. Finding out what is in a folder needs the
+instance's Python; downloading a single file does not.

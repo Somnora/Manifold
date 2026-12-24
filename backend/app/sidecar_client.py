@@ -79,6 +79,11 @@ class SidecarClient(abc.ABC):
     async def list_dir(self, root_name: str, path: str) -> dict:
         """One directory level: {root, path, entries}."""
 
+    async def files_below(self, root_name: str, path: str) -> dict:
+        """Every file below a folder: {files: [[name, bytes, time]], links,
+        left_out}. SidecarRefused when it cannot be had."""
+        raise SidecarError("this machine does not list whole folders")
+
     @abc.abstractmethod
     async def usage(self, root_name: str, path: str) -> dict:
         """Recursive child sizes: {root, path, children, truncated}."""
@@ -132,6 +137,9 @@ class RealSidecarClient(SidecarClient):
 
     async def list_dir(self, root_name: str, path: str) -> dict:
         return await self._ask("list", seconds=30, root_name=root_name, path=path)
+
+    async def files_below(self, root_name: str, path: str) -> dict:
+        return await self._ask("tree", seconds=120, root_name=root_name, path=path)
 
     async def usage(self, root_name: str, path: str) -> dict:
         return await self._ask("usage", seconds=120, root_name=root_name, path=path)

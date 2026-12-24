@@ -6,6 +6,7 @@ so what a rename, a hole in a file or a lost connection does is real.
 """
 
 import asyncio
+import contextlib
 import math
 import sys
 
@@ -163,9 +164,11 @@ class GpuBox(Box):
         for folder in (SCRATCH, "/lambda/nfs"):
             command = command.replace(folder, str(self.path(folder)))
         done = await asyncio.create_subprocess_shell(
-            command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            command, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             env={"HOME": str(self.path(HOME)), "PATH": f"{self.tools}:/usr/bin:/bin",
                  "COPYFILE_DISABLE": "1"})     # a Mac's tar adds files of its own
+        typing = asyncio.create_task(self._type(process.stdin, done.stdin))
         try:
             await asyncio.gather(self._pass_on(done.stdout, process.stdout),
                                  self._pass_on(done.stderr, process.stderr))
@@ -176,6 +179,15 @@ class GpuBox(Box):
             # writes ends it.
             done._transport.close()
             self.ended = await done.wait()
+        finally:
+            typing.cancel()
+
+    async def _type(self, source, to) -> None:
+        with contextlib.suppress(OSError, asyncssh.Error):
+            while block := await source.read(65536):
+                to.write(block)
+                await to.drain()
+            to.close()
 
     async def _pass_on(self, source, to) -> None:
         while block := await source.read(65536):

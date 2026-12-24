@@ -33,6 +33,7 @@ import os
 import shutil
 import tarfile
 import time
+import zlib
 from typing import Annotated, Any
 
 import httpx
@@ -2466,6 +2467,272 @@ class _Download:
         return result
 
 
+class _FolderDownload:
+    """A folder on its way from an instance (Phase 177). Small files come
+    together in archives, a large one as a download of its own. Each gets its
+    name when all of it is here. A file with the size and the time that the
+    instance names is here already, so after a break, or when the same is
+    asked again later, only the rest comes."""
+
+    def __init__(self, target: str, path: str, place: str):
+        self.source = (target, path)
+        self.local_path = place
+        self.total: int | None = None                   # not known before it answers
+        self.found = self.arrived = 0                   # bytes
+        self.large: _Download | None = None             # the one that comes now
+        self.refused: set[str] = set()                  # links that lead out
+        self.problem = ""
+        self.began = time.monotonic()
+        _Download.running[place] = self
+        self.task = asyncio.create_task(self._run())
+
+    async def _run(self) -> dict:
+        tries = 0
+        try:
+            while True:
+                before = self.arrived
+                try:
+                    await self._fetch(await self._look())
+                    return await self._answer()
+                except _FileStopped as exc:
+                    self.problem = str(exc)
+                    if exc.final or self.total is None:
+                        return {"error": self.problem}
+                tries = 1 if self.arrived > before else tries + 1
+                if tries > FILE_TRIES:
+                    return {"error": f"{self.problem} (what arrived is in "
+                                     f"place, {self.arrived} of {self.total} "
+                                     f"bytes; call again to go on)"}
+                await asyncio.sleep(FILE_RETRY_SECONDS)
+        except OSError as exc:
+            return {"error": f"cannot write into {self.local_path}: {exc}"}
+        finally:
+            if _Download.running.get(self.local_path) is self:
+                del _Download.running[self.local_path]
+
+    async def _look(self) -> dict:
+        tree = await _tree(*self.source)
+        if tree["kind"] != "folder":
+            raise _FileStopped(f"{self.source[1]} is no longer a folder on the "
+                               f"instance", final=True)
+        return tree
+
+    async def _fetch(self, tree: dict) -> None:
+        os.makedirs(self.local_path, exist_ok=True)
+        sorted_out = await asyncio.to_thread(self._compare, tree)
+        missing = sorted_out["other"]
+        coming = _bytes(missing)
+        self.total = coming + _bytes(sorted_out["same"])
+        self.found = self.arrived = self.total - coming
+        self.began, self.problem = time.monotonic(), ""
+        free = shutil.disk_usage(self.local_path).free - KEEP_FREE_BYTES
+        if missing and coming + FOLDER_ARCHIVE_BYTES > free:
+            raise OSError(f"it does not fit on this computer: {coming} more bytes "
+                          f"are coming, and {max(0, free)} can be used")
+        links = [[name, 0, 0] for name in tree["links"]
+                 if self._is_inside(name) and name not in self.refused
+                 and not os.path.lexists(os.path.join(self.local_path, name))]
+        small = [file for file in missing if file[1] <= FOLDER_ARCHIVE_BYTES]
+        for some in _by_size(small + links):
+            await self._fetch_archive(some)
+        for name, size, modified in missing:
+            if size > FOLDER_ARCHIVE_BYTES:
+                await self._fetch_large(name, size, modified)
+
+    def _compare(self, tree: dict) -> dict[str, list]:
+        """The files there by what is here under their names: the "same" file,
+        a "newer" one (somebody worked on it here), some "other" or none. What
+        would land "outside" of the folder is not taken: the names come from
+        another machine."""
+        found: dict[str, list] = {"same": [], "newer": [], "other": [], "outside": []}
+        inside: dict[str, bool] = {}
+        for file in tree["files"]:
+            name, size, modified = file
+            folder = os.path.dirname(name)
+            if folder not in inside:
+                inside[folder] = self._is_inside(os.path.join(folder, "x"))
+            if not inside[folder] or not self._is_name(name):
+                found["outside"].append(file)
+                continue
+            try:
+                here = os.stat(os.path.join(self.local_path, name))
+            except (FileNotFoundError, NotADirectoryError):
+                found["other"].append(file)
+                continue
+            if here.st_size == size and int(here.st_mtime) == modified:
+                found["same"].append(file)
+            else:
+                found["newer" if int(here.st_mtime) > modified else "other"].append(file)
+        return found
+
+    @staticmethod
+    def _is_name(name: str) -> bool:
+        return os.path.basename(name) not in ("", os.curdir, os.pardir)
+
+    def _is_inside(self, name: str) -> bool:
+        folder = os.path.realpath(self.local_path)
+        place = os.path.realpath(os.path.dirname(os.path.join(folder, name)))
+        return self._is_name(name) and (
+            place == folder or place.startswith(os.path.join(folder, "")))
+
+    async def _fetch_large(self, name: str, size: int, modified: int) -> None:
+        target, path = self.source
+        place = os.path.join(self.local_path, name)
+        os.makedirs(os.path.dirname(place), exist_ok=True)
+        self.large = large = _Download(target, f"{path.rstrip('/')}/{name}", place)
+        try:
+            await asyncio.wait({large.task})
+        finally:
+            if not large.task.done():           # this folder was given up
+                large.task.cancel()
+                await asyncio.wait({large.task})
+        self.large = None
+        if large.task.cancelled():
+            raise _FileStopped(f"{name}: its download was stopped", final=True)
+        result = large.task.result()
+        if "error" in result:                   # it has tried often enough
+            raise _FileStopped(f"{name}: {result['error']}", final=True)
+        os.utime(place, (modified, modified))
+        self.arrived += size
+
+    async def _fetch_archive(self, some: list) -> None:
+        target, path = self.source
+        names = [name for name, *_ in some]
+        archive = os.path.join(self.local_path, FOLDER_ARCHIVE)
+        try:
+            async with _http().stream(
+                    "POST", f"/instances/{target}/files/archive",
+                    json={"path": path, "names": names},
+                    timeout=httpx.Timeout(None, connect=10.0)) as resp:
+                if resp.status_code >= 400:
+                    raise _FileStopped(_error_text(resp, await resp.aread()))
+                with open(archive, "wb") as file:
+                    async for block in resp.aiter_bytes():
+                        file.write(block)
+            unpacking = asyncio.ensure_future(
+                asyncio.to_thread(self._unpack, archive, set(names)))
+            try:
+                await asyncio.shield(unpacking)
+            finally:
+                if not unpacking.done():        # nothing stops a thread
+                    await asyncio.wait({unpacking})
+        except httpx.HTTPError as exc:
+            raise _FileStopped(f"download interrupted: "
+                               f"{str(exc) or type(exc).__name__}")
+        except (tarfile.TarError, EOFError, zlib.error) as exc:
+            raise _FileStopped(f"download interrupted: the archive is not whole "
+                               f"({exc})")
+        finally:
+            for left in (archive, os.path.join(self.local_path, FOLDER_ONE_FILE)):
+                if os.path.lexists(left):
+                    os.remove(left)
+        self.arrived += _bytes(some)
+
+    def _unpack(self, archive: str, asked: set[str]) -> None:
+        half = os.path.join(self.local_path, FOLDER_ONE_FILE)
+        with tarfile.open(archive, "r:gz") as tar:
+            for member in tar:
+                name = member.name.removeprefix("./")
+                if name not in asked or member.isdir():
+                    continue
+                if os.path.lexists(half):       # may be a link to another file
+                    os.remove(half)
+                try:
+                    # Refuses devices, and what is or points outside.
+                    safe = tarfile.data_filter(member, self.local_path)
+                    tar.extract(safe.replace(name=FOLDER_ONE_FILE, deep=False),
+                                self.local_path, filter="fully_trusted")
+                except tarfile.FilterError:
+                    self.refused.add(name)
+                    continue
+                except (OSError, KeyError):
+                    if not member.issym():      # Windows may forbid links
+                        raise
+                    self.refused.add(name)
+                    continue
+                place = os.path.join(self.local_path, name)
+                os.makedirs(os.path.dirname(place), exist_ok=True)
+                os.replace(half, place)
+
+    async def _answer(self) -> dict:
+        """What is here, compared with what is there now."""
+        tree = await self._look()
+        found = await asyncio.to_thread(self._compare, tree)
+        result: dict = {"local_path": self.local_path,
+                        "files": len(found["same"]),
+                        "bytes": _bytes(found["same"]), "complete": True}
+        for key, names in (
+                ("changed_meanwhile", [name for name, *_ in found["other"]
+                                       if name not in self.refused]),
+                ("kept_newer_here", [name for name, *_ in found["newer"]]),
+                ("left_out", tree["left_out"] + sorted(self.refused)
+                 + [name for name, *_ in found["outside"]])):
+            if names:
+                result[key] = names[:20]
+            if len(names) > 20:
+                result[f"{key}_count"] = len(names)
+        return result
+
+    def progress(self) -> dict:
+        arrived = self.arrived + (self.large.arrived if self.large else 0)
+        result: dict = {"complete": False, "bytes_done": arrived}
+        if self.total is not None:
+            result["total_bytes"] = self.total
+        problem = self.problem or (self.large.problem if self.large else "")
+        if problem:
+            result["problem"] = f"{problem}. Trying again."
+        result["detail"] = _goes_on("download_file", arrived - self.found,
+                                    (self.total or 0) - arrived, self.began)
+        return result
+
+
+# So much of a folder comes in one archive, and a larger file by itself. After
+# a break no more than this is sent again.
+FOLDER_ARCHIVE_BYTES = 64 * 1024 * 1024
+FOLDER_ARCHIVE_FILES = 5_000
+FOLDER_ARCHIVE = ".manifold-download.tar.gz"
+FOLDER_ONE_FILE = ".manifold-download.part"
+
+
+def _bytes(files: list) -> int:
+    return sum(size for _name, size, _modified in files)
+
+
+def _by_size(files: list) -> list[list]:
+    """The files in groups, one for each archive."""
+    groups: list[list] = []
+    for file in files:
+        if not groups or len(groups[-1]) == FOLDER_ARCHIVE_FILES or (
+                held + file[1] > FOLDER_ARCHIVE_BYTES):
+            groups.append([])
+            held = 0
+        groups[-1].append(file)
+        held += file[1]
+    return groups
+
+
+async def _tree(target: str, path: str, **params) -> dict:
+    """What is below a folder on the instance; with `check` only whether it is
+    one. {"kind": "file"} when it is not, or when an app from before Phase 177
+    does not know the question."""
+    try:
+        resp = await _http().get(f"/instances/{target}/files/tree",
+                                 params={"path": path, **params},
+                                 timeout=httpx.Timeout(None, connect=10.0))
+    except httpx.HTTPError as exc:
+        raise _FileStopped(f"download interrupted: "
+                           f"{str(exc) or type(exc).__name__}")
+    if resp.status_code == 404:
+        return {"kind": "file"}
+    if resp.status_code >= 400:
+        raise _FileStopped(_error_text(resp, resp.content),
+                           final=resp.status_code == 422)
+    try:
+        return resp.json()
+    except ValueError:
+        return {"kind": "file"}
+
+
 def _error_text(resp: httpx.Response, body: bytes) -> str:
     try:
         detail = json.loads(body).get("detail")
@@ -2478,62 +2745,83 @@ def _error_text(resp: httpx.Response, body: bytes) -> str:
 async def download_file(remote_path: str, local_path: str,
                         instance_id: str | None = None, stop: bool = False,
                         note: str = "") -> dict:
-    """Download a file of any size from an instance to THIS machine. A
-    relative remote_path is on the instance's persistent filesystem. A
-    folder as local_path keeps the file's name. Without instance_id, the one
-    connected instance is used.
+    """Download a file or a whole folder (ONE call) of any size from an
+    instance to THIS machine. A relative remote_path is on the persistent
+    filesystem. With '/' at the end of local_path it keeps its name. Without
+    instance_id, the one connected instance is used.
 
-    complete=true: all of it is here and its SHA-256 was compared. Until then
-    it is `<local_path>.part`. A large file answers complete=false like
+    Of a folder only what is new is sent. `kept_newer_here`: not replaced.
+
+    complete=true: all of it is here. A large one answers complete=false like
     upload_file and goes on by itself: call again with the SAME arguments to
-    wait. What broke off goes on where it stopped.
-    stop=true gives a download up and removes what had arrived."""
+    wait. What broke off goes on where it stopped. stop=true gives it up."""
     args = {"remote_path": remote_path, "local_path": local_path,
             "instance_id": instance_id}
+    into = local_path.endswith(("/", os.sep))
     place = os.path.abspath(os.path.expanduser(local_path))
-    if local_path.endswith(("/", os.sep)) or os.path.isdir(place):
-        place = os.path.join(place, os.path.basename(remote_path))
+    inside = os.path.join(place, os.path.basename(remote_path.rstrip("/")))
+    file_place = inside if into or os.path.isdir(place) else place
+    folder_place = inside if into else place
     if stop:
-        return await _stop_download(place, args, note)
+        return await _stop_download(file_place, folder_place, args, note)
     target = await _pick_instance(instance_id, "download_file", note, args)
     if isinstance(target, dict):
         return target
-    download = _Download.running.get(place)
-    if download is not None and download.source != (target, remote_path):
-        download.task.cancel()
-        await asyncio.wait({download.task})
-        download = None
+    kind = None
     try:
-        os.makedirs(os.path.dirname(place), exist_ok=True)
-    except OSError as exc:
-        result = {"error": f"cannot write {place}: {exc}"}
-        await _audit("download_file", args, note, result["error"])
+        # Asked again after each wait: another call may have begun it.
+        while (download := _Download.running.get(folder_place)
+               or _Download.running.get(file_place)) or kind is None:
+            if download is None:
+                kind = (await _tree(target, remote_path, check=True))["kind"]
+            elif download.source == (target, remote_path):
+                break
+            else:
+                download.task.cancel()
+                await asyncio.wait({download.task})
+        if download is None:
+            os.makedirs(os.path.dirname(file_place), exist_ok=True)
+            download = (
+                _FolderDownload(target, remote_path, folder_place)
+                if kind == "folder" else
+                _Download(target, remote_path, file_place))
+    except (OSError, _FileStopped) as exc:
+        result = {"error": f"cannot write {file_place}: {exc}"
+                  if isinstance(exc, OSError) else str(exc)}
+        await _audit("download_file", args, note, f"rejected: {result['error']}")
         return result
-    download = download or _Download(target, remote_path, place)
     await asyncio.wait({download.task}, timeout=_call_seconds() - FILE_MARGIN_SECONDS)
     if not download.task.done():
         await _audit("download_file", args, note,
                      f"in progress: {download.arrived}/{download.total} bytes")
         return download.progress()
-    result = download.task.result()
+    result = ({"error": "another call stopped this download"}
+              if download.task.cancelled() else download.task.result())
     await _audit("download_file", args, note,
                  f"rejected: {result['error']}" if "error" in result else
                  f"ok: {result['bytes']} bytes -> {result['local_path']}")
     return result
 
 
-async def _stop_download(place: str, args: dict, note: str) -> dict:
-    download = _Download.running.get(place)
+async def _stop_download(place: str, folder_place: str, args: dict,
+                         note: str) -> dict:
+    folder = _Download.running.get(folder_place)
+    download = folder or _Download.running.get(place)
     if download is not None:
         download.task.cancel()
         await asyncio.wait({download.task})
+    if isinstance(folder, _FolderDownload) and folder.large:
+        place = folder.large.local_path
     left = os.path.exists(place + ".part")
     try:
         if left:
             os.remove(place + ".part")
-        result = ({"stopped": True} if download or left else
-                  {"error": f"no download to {place} is running, and nothing "
-                            f"of one is left"})
+        result: dict = ({"stopped": True} if download or left else
+                        {"error": f"no download to {place} is running, and "
+                                  f"nothing of one is left"})
+        if isinstance(folder, _FolderDownload):
+            result["detail"] = (f"The files that had arrived whole stay in "
+                                f"{folder_place}.")
     except OSError as exc:
         result = {"error": f"stopped, but cannot remove {place}.part: {exc}"}
     await _audit("download_file", args, note, result.get("error", "stopped"))
