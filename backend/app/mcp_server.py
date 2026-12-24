@@ -2343,6 +2343,9 @@ class _Download:
     async def _run(self) -> dict:
         furthest = tries = changes = 0
         try:
+            if await self._is_here():
+                return {"local_path": self.local_path,
+                        "bytes": self.arrived, "complete": True}
             while True:
                 try:
                     await self._get()
@@ -2374,6 +2377,35 @@ class _Download:
         finally:
             if self.running.get(self.local_path) is self:
                 del self.running[self.local_path]
+
+    async def _is_here(self) -> bool:
+        """Did all of it come already, for example between two calls that wait
+        for it? The instance compares it with its own file."""
+        if os.path.exists(self.part) or not os.path.isfile(self.local_path):
+            return False
+        size = os.path.getsize(self.local_path)
+        there = await self._ask_size()
+        if there != size:
+            return False
+        _, have = await asyncio.to_thread(_sha256, _File(self.local_path), 0)
+        self.arrived = size
+        return await self._ask_size(offset=size, sha256=have) == size
+
+    async def _ask_size(self, **params) -> int | None:
+        """How large it is there, and with `sha256` whether it is the same.
+        None: no, or nobody can say."""
+        target, path = self.source
+        try:
+            resp = await _http().get(
+                f"/instances/{target}/files/download",
+                params={"path": path, "max_bytes": 0, **params},
+                timeout=httpx.Timeout(None, connect=10.0))
+        except httpx.HTTPError:
+            return None
+        if resp.status_code != 200 or (
+                resp.headers.get("X-Offset-SHA256") != params.get("sha256")):
+            return None
+        return int(resp.headers["X-File-Size"])
 
     async def _get(self, **params) -> None:
         """Ask for what comes behind the bytes that are here. The instance

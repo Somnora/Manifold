@@ -152,7 +152,18 @@ async def test_it_goes_on_between_two_calls(box, here, monkeypatch):
     box.may_read.set()
     await until(here.exists)                             # and nobody called
     monkeypatch.setattr(mcp_server, "CALL_SECONDS", PATIENCE_SECONDS)
-    assert (await fetch(here))["complete"]
+    # The call that comes to wait is told so. It got all of it once more.
+    assert await fetch(here) == {"local_path": str(here), "bytes": 20 * MIB,
+                                 "complete": True}
+    assert sha256(here.read_bytes()) == sha256(box.new)
+    assert box.sent == 20 * MIB
+
+
+@pytest.mark.parametrize("old", ["same size", "shorter", "longer", "empty"])
+async def test_another_file_that_is_here_is_replaced(box, here, old):
+    here.write_bytes({"same size": b"x" * len(box.new), "shorter": box.new[:-1],
+                      "longer": box.new + b"x", "empty": b""}[old])
+    assert (await fetch(here))["bytes"] == 20 * MIB
     assert sha256(here.read_bytes()) == sha256(box.new)
 
 
