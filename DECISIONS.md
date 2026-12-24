@@ -18214,3 +18214,47 @@ be deleted in the Files panel of a running machine that has the filesystem.
 
 **Alternatives:** asking through the storage API works without a machine, but
 needs storage keys, which the owner has not set, and lists every single file.
+
+## 2026-12-23 - Phase 158: a page shows only what belongs to what is chosen
+
+**Found:** a scan of every place in the dashboard that loads something and can
+be told to load something else meanwhile. Each was then shown to be real in a
+browser that held the answers back (`dashboard/e2e/late-answers.mjs`; the pages
+from before fail 12 of its points).
+- **The launch form never proposed a filesystem.** It was written to, since
+  Phase 39. But the rule also ran before any region was known, found no
+  filesystem in "no region", chose "None - scratch only", and then took that
+  for the person's own choice. Everything on a scratch-only machine is deleted
+  with it, unless Manifold can save it first.
+- While Google was being asked, Lambda's machines and prices stood under
+  Google's name, and Launch was enabled. A late answer from Google also
+  replaced Lambda's list after going back.
+- When Google could not be read, the error replaced the whole form with the
+  switch in it. The way back to Lambda was to reload the page.
+- The Storage page kept showing the files of the filesystem before while the
+  next one was loading, or when it could not be read. The Delete button beside
+  them deletes by name in the filesystem that is chosen now.
+- The hardware guide, the "will not fit" warning and the preview of a job could
+  show the answer to the question before. A preview that failed said "Loading
+  preview..." for good, or kept the text of other values.
+- Each pause in typing in a job form asked Lambda for its filesystems, only to
+  put a name into the preview, and waited up to 30 seconds for it.
+
+**Decided:**
+- What was answered is kept together with what was asked (`of`), and shown only
+  while that is still what is chosen. This is the rule `usePolling` got with its
+  `key`. An answer nobody waits for any more is dropped.
+- The storage a launch gets is worked out from the person's pick, the cloud and
+  the region, not stored and repaired afterwards. "Nobody has picked" is a value
+  of its own. A pick belongs to its cloud.
+- Google's form does not ask for Lambda's filesystems, and no form fails because
+  the SSH keys could not be read: the backend then uses its default key.
+- The preview asks Lambda for a name once a minute at most and waits 3 seconds.
+  Without a name it says `<filesystem>`, as before.
+
+**What changes for the owner:** a launch from the form now has the region's
+filesystem attached unless "None" is picked. Results written there cost storage,
+as they do for launches by agents that name one.
+
+**Not done:** the 31 remaining lint findings. Most are the rule against setting
+state in an effect, which is a matter of speed, not of truth.

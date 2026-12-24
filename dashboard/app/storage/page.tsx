@@ -26,19 +26,31 @@ export default function StoragePage() {
   const [creating, setCreating] = useState(false);
   const [createNote, setCreateNote] = useState("");
   const [prefix, setPrefix] = useState("");
-  const [files, setFiles] = useState<StoredFile[]>([]);
+  // The files that were read last, and of which filesystem they are. Only the
+  // chosen filesystem's own are shown: the rows have Delete buttons, and the
+  // same file name can exist on two filesystems.
+  const [listing, setListing] = useState<{
+    of: string;
+    files: StoredFile[];
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   // Unreachable is UNKNOWN, not empty: only trust the file list (and the
-  // "no files" / count copy) after a read that actually succeeded.
-  const [readOk, setReadOk] = useState(false);
+  // "no files" / count copy) when the last read of it succeeded.
+  const [readFailure, setReadFailure] = useState<{
+    of: string;
+    text: string;
+  } | null>(null);
   // Whether the FILESYSTEM list itself ever loaded. Without this, `readOk`
   // starting false made the page open on "the backend or storage is
   // unreachable" - a claim of an outage - on every load, and forever on a
   // healthy account that simply has no filesystems yet (the file effect
   // early-returns when nothing is selected, so readOk never flips).
   const [fsLoaded, setFsLoaded] = useState<"ok" | "error" | null>(null);
-  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<{
+    of: string;
+    key: string;
+  } | null>(null);
   // Filesystem deletion: destroys the whole volume, so the user proves
   // intent by typing the name back (the backend refuses without it).
   const [deleting, setDeleting] = useState(false);
@@ -117,15 +129,15 @@ export default function StoragePage() {
       .storageFiles(selected, prefix)
       .then((f) => {
         if (!cancelled) {
-          setFiles(f);
+          setListing({ of: selected, files: f });
           setError("");
-          setReadOk(true);
+          setReadFailure(null);
         }
       })
       .catch((e) => {
         if (!cancelled) {
-          setError(e.message);
-          setReadOk(false); // read failed: the list on screen is not truth
+          // The list on screen is not truth any more.
+          setReadFailure({ of: selected, text: e.message });
         }
       })
       .finally(() => {
@@ -139,14 +151,27 @@ export default function StoragePage() {
   async function deleteFile(key: string) {
     try {
       await api.deleteFile(selected, key);
-      setFiles((prev) => prev.filter((f) => f.key !== key));
-      setConfirmKey(null);
+      setListing(
+        (prev) =>
+          prev && {
+            of: prev.of,
+            files:
+              prev.of === selected
+                ? prev.files.filter((f) => f.key !== key)
+                : prev.files,
+          },
+      );
+      setConfirming(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     }
   }
 
   const fs = filesystems.find((f) => f.name === selected);
+  const known = listing !== null && listing.of === selected;
+  const files = known ? listing.files : [];
+  const failure = readFailure?.of === selected ? readFailure.text : "";
+  const readOk = known && !failure;
   const totalBytes = files.reduce((sum, f) => sum + f.size_bytes, 0);
 
   return (
@@ -301,9 +326,9 @@ export default function StoragePage() {
         </div>
       )}
 
-      {error && (
+      {(error || failure) && (
         <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-          {error}
+          {error || failure}
         </p>
       )}
 
@@ -341,7 +366,7 @@ export default function StoragePage() {
                   {formatDate(f.last_modified)}
                 </td>
                 <td className="px-4 py-2 text-right">
-                  {confirmKey === f.key ? (
+                  {confirming?.of === selected && confirming.key === f.key ? (
                     /* Names what is destroyed. "Delete?" was the entire
                        confirmation for a possibly-16GB checkpoint on a
                        bucket with no versioning, while the whole-filesystem
@@ -358,7 +383,7 @@ export default function StoragePage() {
                         Yes
                       </button>
                       <button
-                        onClick={() => setConfirmKey(null)}
+                        onClick={() => setConfirming(null)}
                         className="rounded border border-zinc-300 px-2 py-0.5 text-xs hover:bg-zinc-50"
                       >
                         No
@@ -366,7 +391,9 @@ export default function StoragePage() {
                     </span>
                   ) : (
                     <button
-                      onClick={() => setConfirmKey(f.key)}
+                      onClick={() =>
+                        setConfirming({ of: selected, key: f.key })
+                      }
                       className="rounded border border-red-200 px-2 py-0.5 text-xs text-red-700 hover:bg-red-50"
                     >
                       Delete
@@ -375,7 +402,7 @@ export default function StoragePage() {
                 </td>
               </tr>
             ))}
-            {files.length === 0 && !loading && (
+            {files.length === 0 && (!known || !loading) && (
               <tr>
                 <td
                   colSpan={4}
@@ -392,9 +419,11 @@ export default function StoragePage() {
                       ? "Can't reach the backend: the filesystem list is unknown (not necessarily empty)."
                       : filesystems.length === 0
                         ? "No filesystems yet. Create one above — creation is free."
-                        : !readOk
-                          ? "Can't read files right now: the backend or storage is unreachable, so this list is unknown (not necessarily empty)."
-                          : "No files match."}
+                        : !known && !failure
+                          ? `Loading the files of ${selected}...`
+                          : failure
+                            ? "Can't read files right now: the backend or storage is unreachable, so this list is unknown (not necessarily empty)."
+                            : "No files match."}
                 </td>
               </tr>
             )}

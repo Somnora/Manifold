@@ -25,18 +25,32 @@ export function HardwareGuide({
   provider?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [guide, setGuide] = useState<GpuGuide | null>(null);
-  const [error, setError] = useState("");
+  // `of`: whose ladder it is. A stale ladder from the other provider is the
+  // bug `provider` exists to prevent, and its answer can come after this one's.
+  const [answer, setAnswer] = useState<{
+    of: string | undefined;
+    guide: GpuGuide | null;
+    error: string;
+  } | null>(null);
+  const { guide, error } =
+    answer && answer.of === provider ? answer : { guide: null, error: "" };
 
   useEffect(() => {
     if (!open) return;
-    setGuide(null);
-    api
-      .gpuGuide(provider)
-      .then(setGuide)
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
-    // Refetched on provider change, not cached across it: a stale ladder
-    // from the other provider is the bug this parameter exists to prevent.
+    let cancelled = false;
+    api.gpuGuide(provider).then(
+      (guide) => !cancelled && setAnswer({ of: provider, guide, error: "" }),
+      (e) =>
+        !cancelled &&
+        setAnswer({
+          of: provider,
+          guide: null,
+          error: e instanceof ApiError ? e.message : String(e),
+        }),
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [open, provider]);
 
   const fitsLine = (r: GpuRung) =>

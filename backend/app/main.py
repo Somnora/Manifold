@@ -21,6 +21,7 @@ import math
 import os
 import secrets
 import shlex
+import time
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -4677,6 +4678,24 @@ def create_app(
         db.record_audit(current_principal(), "template_deleted", f"custom template '{name}'")
         return {"deleted": name, "restored_bundled": name in templates}
 
+    # The filesystem that the preview of a job names in its paths. The form
+    # asks for a preview after every pause in typing, so Lambda is asked once a
+    # minute at most, and a silent Lambda does not hold the preview up.
+    preview_filesystem = {"name": "<filesystem>", "ask_after": 0.0}
+
+    async def filesystem_for_preview() -> str:
+        if (not mock and isinstance(lambda_client, SwappableLambdaClient)
+                and time.monotonic() >= preview_filesystem["ask_after"]):
+            preview_filesystem["ask_after"] = time.monotonic() + 60
+            try:
+                async with asyncio.timeout(3):
+                    found = await lambda_client.list_filesystems()
+                preview_filesystem["name"] = (
+                    found[0].name if found else "<filesystem>")
+            except Exception:   # noqa: BLE001 - the name before, or none
+                pass
+        return preview_filesystem["name"]
+
     @app.post("/templates/{name}/render")
     async def render_template_route(name: str, parameters: dict):
         template = templates.get(name)
@@ -4686,15 +4705,8 @@ def create_app(
             from .dispatcher import coerce_parameters
             from .templates import render_template
             coerced = coerce_parameters(template, parameters)
-            # Find an existing filesystem to use as the token replacement, or default to <filesystem>
-            filesystems = []
-            if not mock and isinstance(lambda_client, SwappableLambdaClient):
-                try:
-                    filesystems = await lambda_client.list_filesystems()
-                except Exception:
-                    pass
-            filesystem_name = filesystems[0].name if filesystems else "<filesystem>"
-            return render_template(template, coerced, filesystem_name)
+            return render_template(template, coerced,
+                                   await filesystem_for_preview())
         except ParameterError as exc:
             raise HTTPException(400, str(exc))
         except Exception as exc:

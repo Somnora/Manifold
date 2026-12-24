@@ -166,7 +166,7 @@ export default function JobsPage() {
   // connected) instance. Never blocks queueing; it just warns before the
   // boot + weight-download tax is paid on a model that cannot fit.
   const [fitModel, setFitModel] = useState("");
-  const [fit, setFit] = useState<ModelFit | null>(null);
+  const [fit, setFit] = useState<{ of: string; answer: ModelFit | null }>();
   const fitInstance = auto.enabled
     ? undefined
     : (connected.find((i: Instance) => i.id === targetInstance) ??
@@ -182,21 +182,28 @@ export default function JobsPage() {
   const fitProvider = auto.enabled
     ? AUTO_MANAGE_PROVIDER
     : fitInstance?.provider;
+  // No cloud to name (an instance row without one) = no check, rather than a
+  // check against whichever cloud happens to be the default.
+  const fitQuestion =
+    fitModel && fitInstanceType && fitProvider
+      ? `${fitProvider} ${fitInstanceType} ${fitModel}`
+      : "";
   useEffect(() => {
-    // No cloud to name (an instance row without one) = no check, rather
-    // than a check against whichever cloud happens to be the default.
-    if (!fitModel || !fitInstanceType || !fitProvider) {
-      return;
-    }
+    if (!fitQuestion || !fitProvider) return;
+    let cancelled = false;
     const timer = setTimeout(() => {
       api
         .modelFit(normalizeModelId(fitModel), fitInstanceType, fitProvider)
-        .then(setFit)
-        .catch(() => setFit(null));
+        .catch(() => null)
+        .then((answer) => !cancelled && setFit({ of: fitQuestion, answer }));
     }, 500);
-    return () => clearTimeout(timer);
-  }, [fitModel, fitInstanceType, fitProvider]);
-  const shownFit = fitModel && fitInstanceType && fitProvider ? fit : null;
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [fitQuestion, fitModel, fitInstanceType, fitProvider]);
+  // Never the verdict on the model or the GPU before.
+  const shownFit = fitQuestion && fit?.of === fitQuestion ? fit.answer : null;
 
   async function enqueue(values: Record<string, unknown>) {
     setSubmitting(true);

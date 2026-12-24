@@ -28,6 +28,7 @@ export function ParameterForm({
   );
   
   const [renderedYaml, setRenderedYaml] = useState("");
+  const [renderError, setRenderError] = useState("");
   const [paramLineMapping, setParamLineMapping] = useState<Record<string, number[]>>({});
   const [focusedField, setFocusedField] = useState<string | null>(null);
 
@@ -52,16 +53,27 @@ export function ParameterForm({
       payload[p.name] = raw;
     }
     
+    let cancelled = false;
     const handler = setTimeout(() => {
-      api.renderTemplate(template.name, payload).then((res) => {
-        setRenderedYaml(res.rendered);
-        setParamLineMapping(res.param_line_mapping || {});
-      }).catch(err => {
-        console.error("Render error:", err);
-      });
+      api.renderTemplate(template.name, payload).then(
+        (res) => {
+          if (cancelled) return;
+          setRenderedYaml(res.rendered);
+          setParamLineMapping(res.param_line_mapping || {});
+          setRenderError("");
+        },
+        (err) => {
+          // What is on screen is not the config of these values.
+          if (!cancelled)
+            setRenderError(err instanceof Error ? err.message : String(err));
+        },
+      );
     }, 300);
-    
-    return () => clearTimeout(handler);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(handler);
+    };
   }, [values, template]);
 
   function handleSubmit(e: React.FormEvent) {
@@ -166,7 +178,11 @@ export function ParameterForm({
           </button>
         </div>
         <div className="relative flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed">
-          {renderedYaml ? (
+          {renderError ? (
+            <p className="whitespace-pre-wrap text-amber-300">
+              No preview: {renderError}
+            </p>
+          ) : renderedYaml ? (
             <pre className="text-[#e4e4e7]">
               {renderedYaml.split('\n').map((line, i) => {
                 const lineNum = i + 1;

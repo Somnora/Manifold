@@ -197,6 +197,7 @@ jobs:
           BASE=http://127.0.0.1:8123 node e2e/home-folder.mjs
           BASE=http://127.0.0.1:8123 node e2e/silent-cloud.mjs
           BASE=http://127.0.0.1:8123 node e2e/session-switch.mjs
+          BASE=http://127.0.0.1:8123 node e2e/late-answers.mjs
           kill "$backend" 2>/dev/null || true
           wait "$backend" 2>/dev/null || true
 

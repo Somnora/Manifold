@@ -7,6 +7,7 @@ import {
   type Filesystem,
   type GcpQuota,
   type GcpQuotaRow,
+  LAMBDA_PROVIDER,
   launchRegions,
   reportsCapacity,
   type InstanceTypeInfo,
@@ -249,14 +250,30 @@ function GcpQuotaNote({
   );
 }
 
+const NO_TYPES: Record<string, InstanceTypeInfo> = {};
+const NO_REGIONS: Region[] = [];
+const NO_VOLUMES: Volume[] = [];
+
 export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
-  const [types, setTypes] = useState<Record<string, InstanceTypeInfo>>({});
-  const [regions, setRegions] = useState<Region[]>([]);
+  // What the clouds answered last, and which cloud it was. The form only shows
+  // and launches what the chosen cloud answered: Google can take seconds, and
+  // until then Lambda's machines and prices would stand under its name.
+  const [catalog, setCatalog] = useState<{
+    of: string;
+    types: Record<string, InstanceTypeInfo>;
+    regions: Region[];
+  } | null>(null);
   const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
-  const [sshKeys, setSshKeys] = useState<string[]>([]);
+  // null: not known (yet). The backend then uses its default key.
+  const [sshKeys, setSshKeys] = useState<string[] | null>(null);
   const [instanceType, setInstanceType] = useState("");
   const [region, setRegion] = useState("");
-  const [filesystem, setFilesystem] = useState("");
+  // The storage a human picked, and on which cloud. null: nobody has, and the
+  // form proposes one (see `filesystem` below).
+  const [storagePick, setStoragePick] = useState<{
+    of: string;
+    name: string;
+  } | null>(null);
   const [extraFilesystems, setExtraFilesystems] = useState<string[]>([]);
   const [sshKey, setSshKey] = useState("");
   const [mode, setMode] = useState("direct-ssh");
@@ -279,34 +296,64 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   // asynchronously, so without this a preference landing a moment after
   // the click would silently move the launch to another cloud.
   const providerPicked = useRef(false);
-  const [volumes, setVolumes] = useState<Volume[]>([]);
-  // A volume read that FAILED is not an empty list of volumes. Kept apart so
-  // the picker can say "could not ask Google" instead of "you have none".
-  const [volumesFailed, setVolumesFailed] = useState(false);
-  const [gcpQuota, setGcpQuota] = useState<GcpQuota | null>(null);
-  // A failed read is its OWN state, never null-and-silent and never zero:
-  // "nobody could ask Google" and "Google said none" are different answers
-  // and the form must be able to tell them apart.
-  const [gcpQuotaFailed, setGcpQuotaFailed] = useState(false);
-  const [loadError, setLoadError] = useState("");
+  // null: Google has not answered yet. "failed" is not an empty list either:
+  // the picker says "could not ask Google", never "you have none".
+  const [volumeAnswer, setVolumeAnswer] = useState<Volume[] | "failed" | null>(
+    null,
+  );
+  const volumesFailed = volumeAnswer === "failed";
+  const volumes =
+    volumeAnswer === null || volumeAnswer === "failed"
+      ? NO_VOLUMES
+      : volumeAnswer;
+  // What Google said about one region. A failed read (quota: null) is its OWN
+  // state, never silent and never zero: "nobody could ask Google" and "Google
+  // said none" are different answers and the form must tell them apart.
+  const [quotaAnswer, setQuotaAnswer] = useState<{
+    of: string;
+    quota: GcpQuota | null;
+  } | null>(null);
+  const [loadFailure, setLoadFailure] = useState<{
+    of: string;
+    text: string;
+  } | null>(null);
+
+  const loaded = catalog?.of === provider ? catalog : null;
+  const types = loaded?.types ?? NO_TYPES;
+  const regions = loaded?.regions ?? NO_REGIONS;
+  const loadError = loadFailure?.of === provider ? loadFailure.text : "";
+  const quotaKnown = quotaAnswer?.of === region ? quotaAnswer : null;
+  const gcpQuota = quotaKnown?.quota ?? null;
+  const gcpQuotaFailed = quotaKnown !== null && quotaKnown.quota === null;
 
   useEffect(() => {
-    Promise.all([
-      api.instanceTypes(provider),
-      api.regions(provider),
-      api.filesystems(),
-      api.sshKeys(),
-    ])
-      .then(([t, r, fs, keys]) => {
-        setTypes(t);
-        setRegions(r);
-        setFilesystems(fs);
+    api
+      .sshKeys()
+      .then((keys) => {
         setSshKeys(keys.ssh_keys);
         const defaultKey =
           keys.default && keys.ssh_keys.includes(keys.default)
             ? keys.default
             : (keys.ssh_keys[0] ?? "");
         setSshKey((v) => v || defaultKey);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      api.instanceTypes(provider),
+      api.regions(provider),
+      // Filesystems are Lambda's. Another cloud's form has no use for them,
+      // and must not wait for Lambda or fail with it.
+      provider === LAMBDA_PROVIDER ? api.filesystems() : [],
+    ])
+      .then(([t, r, fs]) => {
+        if (cancelled) return;
+        setCatalog({ of: provider, types: t, regions: r });
+        setLoadFailure(null);
+        setFilesystems(fs);
         // Default to the cheapest GPU that can be asked for somewhere
         // (with capacity, on a cloud that reports capacity).
         const firstAvailable = Object.entries(t)
@@ -314,7 +361,12 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
           .sort((a, b) => a[1].price_usd_per_hour - b[1].price_usd_per_hour)[0];
         setInstanceType(firstAvailable?.[0] || Object.keys(t)[0] || "");
       })
-      .catch((e) => setLoadError(e.message));
+      .catch(
+        (e) => !cancelled && setLoadFailure({ of: provider, text: e.message }),
+      );
+    return () => {
+      cancelled = true;
+    };
   }, [provider]);
 
   // The tab opens on the account's default provider (Settings -> Default
@@ -343,24 +395,12 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   // Volumes are GCP-only and, like the quota read, kept off the catalog
   // load so a slow or unconfigured project cannot take the form down.
   useEffect(() => {
-    if (provider !== "gcp") {
-      setVolumes([]);
-      setVolumesFailed(false);
-      return;
-    }
+    if (provider !== "gcp") return;
     let cancelled = false;
-    api
-      .volumes()
-      .then((r) => {
-        if (cancelled) return;
-        setVolumes(r.volumes);
-        setVolumesFailed(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setVolumes([]);
-        setVolumesFailed(true);
-      });
+    api.volumes().then(
+      (r) => !cancelled && setVolumeAnswer(r.volumes),
+      () => !cancelled && setVolumeAnswer("failed"),
+    );
     return () => {
       cancelled = true;
     };
@@ -370,21 +410,15 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   // 503 (no ADC yet) without taking the form down, and it only matters
   // under the GCP toggle.
   useEffect(() => {
-    if (provider !== "gcp") {
-      setGcpQuota(null);
-      setGcpQuotaFailed(false);
-      return;
-    }
+    if (provider !== "gcp") return;
+    let cancelled = false;
     api
       .gcpQuota(region || undefined)
-      .then((q) => {
-        setGcpQuota(q);
-        setGcpQuotaFailed(false);
-      })
-      .catch(() => {
-        setGcpQuota(null);
-        setGcpQuotaFailed(true);
-      });
+      .catch(() => null)
+      .then((quota) => !cancelled && setQuotaAnswer({ of: region, quota }));
+    return () => {
+      cancelled = true;
+    };
   }, [provider, region]);
 
   const selectedType = types[instanceType];
@@ -398,9 +432,10 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   // the opposite direction, and why it gets its own effects below rather
   // than a branch inside the filesystem ones.
   const isGcp = provider === "gcp";
+  const picked = storagePick?.of === provider ? storagePick.name : null;
   const selectedVolume = useMemo(
-    () => (isGcp ? (volumes.find((v) => v.name === filesystem) ?? null) : null),
-    [isGcp, volumes, filesystem],
+    () => (isGcp ? (volumes.find((v) => v.name === picked) ?? null) : null),
+    [isGcp, volumes, picked],
   );
 
   // GPUs: available first (cheapest -> priciest), then the rest by price.
@@ -481,23 +516,20 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     () => filesystems.filter((f) => f.region === region),
     [filesystems, region],
   );
-  useEffect(() => {
-    if (isGcp) {
-      // Volumes are not filtered by region (they set it), so the only thing
-      // to repair here is a name that does not exist on this cloud: a
-      // Lambda filesystem left behind by the provider toggle, or a volume
-      // deleted since the list was read.
-      if (filesystem === SCRATCH_ONLY) return;
-      if (volumes.some((v) => v.name === filesystem)) return;
-      setFilesystem(SCRATCH_ONLY);
-      return;
-    }
-    if (filesystem === SCRATCH_ONLY) return; // an explicit choice sticks
-    if (filesystemsInRegion.some((f) => f.name === filesystem)) return;
-    // Prefer a real filesystem when the region has one; otherwise fall to
-    // scratch-only so a filesystem-less region is still launchable.
-    setFilesystem(filesystemsInRegion[0]?.name ?? SCRATCH_ONLY);
-  }, [region, filesystemsInRegion, isGcp, volumes]); // eslint-disable-line react-hooks/exhaustive-deps
+  // What the launch gets. A human's pick counts as long as it exists here:
+  // "none" always does, a filesystem only in its region, a volume until it is
+  // deleted. Otherwise a filesystem of the region, because without one
+  // everything on the machine is deleted with it, and "none" where there is
+  // none, so that the region can still be launched in.
+  const pickExists =
+    picked === SCRATCH_ONLY ||
+    (isGcp
+      ? selectedVolume !== null
+      : filesystemsInRegion.some((f) => f.name === picked));
+  const filesystem =
+    picked !== null && pickExists
+      ? picked
+      : ((isGcp ? undefined : filesystemsInRegion[0]?.name) ?? SCRATCH_ONLY);
 
   // Extras are region-locked too, and an extra can never be the primary.
   // Whenever either changes, drop the ones that no longer make sense rather
@@ -552,9 +584,8 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     !!selectedType &&
     !launchRegions(selectedType).includes(selectedVolume.zone);
   const canLaunch =
-    !!instanceType &&
+    !!selectedType &&
     !!region &&
-    !!filesystem &&
     !outOfCapacity &&
     !volumeZoneHasNoCapacity;
 
@@ -596,10 +627,42 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   const field =
     "w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm";
 
+  const cloudSwitch = (
+    <div className="mb-4 flex items-center gap-4 border-b border-zinc-200 pb-4">
+      <label className="text-xs font-medium text-zinc-600 mr-2">Provider</label>
+      <div className="flex bg-zinc-100 p-1 rounded-md">
+        <button
+          type="button"
+          className={`px-3 py-1 text-xs font-medium rounded-sm ${provider === "lambda" ? "bg-white shadow-sm text-zinc-900" : "text-zinc-500 hover:text-zinc-700"}`}
+          onClick={() => {
+            providerPicked.current = true;
+            setProvider("lambda");
+          }}
+        >
+          Lambda AI
+        </button>
+        <button
+          type="button"
+          className={`px-3 py-1 text-xs font-medium rounded-sm ${provider === "gcp" ? "bg-white shadow-sm text-zinc-900" : "text-zinc-500 hover:text-zinc-700"}`}
+          onClick={() => {
+            providerPicked.current = true;
+            setProvider("gcp");
+          }}
+        >
+          Google Cloud
+        </button>
+      </div>
+    </div>
+  );
+
   if (loadError) {
     return (
-      <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-        {loadError}
+      <div className="rounded-lg border border-zinc-200 bg-white p-4">
+        {/* The other cloud may well answer. */}
+        {cloudSwitch}
+        <p className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+          {loadError}
+        </p>
       </div>
     );
   }
@@ -609,31 +672,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
       onSubmit={submit}
       className="rounded-lg border border-zinc-200 bg-white p-4"
     >
-      <div className="mb-4 flex items-center gap-4 border-b border-zinc-200 pb-4">
-        <label className="text-xs font-medium text-zinc-600 mr-2">Provider</label>
-        <div className="flex bg-zinc-100 p-1 rounded-md">
-          <button
-            type="button"
-            className={`px-3 py-1 text-xs font-medium rounded-sm ${provider === "lambda" ? "bg-white shadow-sm text-zinc-900" : "text-zinc-500 hover:text-zinc-700"}`}
-            onClick={() => {
-              providerPicked.current = true;
-              setProvider("lambda");
-            }}
-          >
-            Lambda AI
-          </button>
-          <button
-            type="button"
-            className={`px-3 py-1 text-xs font-medium rounded-sm ${provider === "gcp" ? "bg-white shadow-sm text-zinc-900" : "text-zinc-500 hover:text-zinc-700"}`}
-            onClick={() => {
-              providerPicked.current = true;
-              setProvider("gcp");
-            }}
-          >
-            Google Cloud
-          </button>
-        </div>
-      </div>
+      {cloudSwitch}
 
       {provider === "gcp" && Object.keys(types).length > 0 && (
         <div className="mb-4 space-y-2">
@@ -667,12 +706,10 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
         </div>
       )}
 
-      {provider === "gcp" && Object.keys(types).length === 0 && (
+      {provider === "gcp" && loaded && Object.keys(types).length === 0 && (
         <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-          Google Cloud is not wired up yet: Manifold cannot list, launch, or
-          bill GCP machines, so there is nothing to show here. This toggle
-          exists so the provider seam is real and testable. Lambda is the
-          working provider.
+          Google Cloud offered no GPUs. If you have not named a project yet,
+          do that under Settings, Google Cloud Configuration.
         </p>
       )}
 
@@ -687,6 +724,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
           value={instanceType}
           onChange={(e) => setInstanceType(e.target.value)}
         >
+          {!loaded && <option value={instanceType}>Loading...</option>}
           {typeOptions.map(({ name, t, available }) => (
             <option key={name} value={name} disabled={!available}>
               {formatMoney(t.price_usd_per_hour)}/hr ·{" "}
@@ -715,6 +753,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
             value={region}
             onChange={(e) => setRegion(e.target.value)}
           >
+            {!loaded && <option value={region}>Loading...</option>}
             {regionOptions.map((r) => (
               <option key={r.code} value={r.code} disabled={!r.available}>
                 {r.name} ({r.code})
@@ -732,7 +771,9 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
           <select
             className={`${field} mt-1`}
             value={filesystem}
-            onChange={(e) => setFilesystem(e.target.value)}
+            onChange={(e) =>
+              setStoragePick({ of: provider, name: e.target.value })
+            }
           >
             {isGcp
               ? volumes.map((v) => {
@@ -752,10 +793,12 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
             <option value={SCRATCH_ONLY}>
               None - scratch only
               {isGcp
-                ? volumes.length === 0 && !volumesFailed
-                  ? " (no volumes in this project)"
-                  : ""
-                : filesystemsInRegion.length === 0
+                ? volumeAnswer === null
+                  ? " (asking Google for your volumes...)"
+                  : volumes.length === 0 && !volumesFailed
+                    ? " (no volumes in this project)"
+                    : ""
+                : loaded && filesystemsInRegion.length === 0
                   ? " (no filesystem in this region)"
                   : ""}
             </option>
@@ -768,10 +811,12 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
             value={sshKey}
             onChange={(e) => setSshKey(e.target.value)}
           >
-            {sshKeys.length === 0 && (
-              <option value="">No keys registered</option>
+            {!sshKeys?.length && (
+              <option value="">
+                {sshKeys ? "No keys registered" : "The default key"}
+              </option>
             )}
-            {sshKeys.map((k) => (
+            {sshKeys?.map((k) => (
               <option key={k} value={k}>
                 {k}
               </option>
@@ -993,7 +1038,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
               the volume - Manifold will not quietly move the zone and leave
               your data behind.
             </span>
-          ) : scratchOnly ? (
+          ) : loaded && scratchOnly ? (
             <span className="text-amber-700">
               Scratch only: everything on this instance is deleted when it
               terminates. Transfer your files first, or turn on
