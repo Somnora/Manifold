@@ -10,6 +10,7 @@ from app.config import Guardrails
 from app.main import create_app
 from app.model_client import MockModelClient
 from tests.conftest import make_settings, mock_connect_fn
+from tests.test_chat import make_serving_task
 from tests.test_safety_hook import launch_and_wait, wait_connected
 
 
@@ -18,10 +19,7 @@ def serve_model(client, model_id="Qwen/Qwen2.5-7B-Instruct"):
     the state in which a model is reachable through the proxy."""
     instance_id = launch_and_wait(client)
     wait_connected(client, instance_id)
-    resp = client.post("/tasks", json={
-        "template": "vllm-serve", "parameters": {"model_id": model_id},
-    })
-    client.app.state.queue.mark_running(resp.json()["task"]["id"], instance_id)
+    make_serving_task(client, instance_id, model_id)
     return instance_id
 
 

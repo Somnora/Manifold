@@ -2,20 +2,29 @@
 
 import json
 
+import pytest
+
 from app.model_client import MockModelClient
 
 
-def make_serving_task(client, instance_id):
+def make_serving_task(client, instance_id,
+                      model_id="meta-llama/Llama-3.1-8B-Instruct"):
     """Enqueue a vllm-serve task and mark it running on the instance —
-    what the dispatcher does when the container is up and serving."""
-    resp = client.post("/tasks", json={
-        "template": "vllm-serve",
-        "parameters": {"model_id": "meta-llama/Llama-3.1-8B-Instruct"},
-    })
-    assert resp.status_code == 202
-    task_id = resp.json()["task"]["id"]
-    queue = client.app.state.queue
-    queue.mark_running(task_id, instance_id)
+    what the dispatcher does when the container is up and serving.
+
+    The app's own dispatcher picks nothing meanwhile. When the instance is a
+    connected one it would start the task too, find the port taken by the
+    task itself, which is marked as running here, and fail it."""
+    app = client.app
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(app.state.dispatcher, "_pick_dispatchable", lambda: [])
+        resp = client.post("/tasks", json={
+            "template": "vllm-serve",
+            "parameters": {"model_id": model_id},
+        })
+        assert resp.status_code == 202
+        task_id = resp.json()["task"]["id"]
+        app.state.queue.mark_running(task_id, instance_id)
     return task_id
 
 
