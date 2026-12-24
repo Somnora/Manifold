@@ -131,7 +131,10 @@ export function TerminalDockProvider({
   const [hydrated, setHydrated] = useState(false);
 
   // Restore the dock from sessionStorage after a refresh; each terminal
-  // panel then reattaches to its still-running backend shell by id.
+  // panel then reattaches to its still-running backend shell by id. After the
+  // first render, because the page is built ahead of time without a browser:
+  // the first render has to look like that.
+  /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     try {
       const raw = sessionStorage.getItem(DOCK_STORE);
@@ -158,6 +161,7 @@ export function TerminalDockProvider({
     }
     setHydrated(true);
   }, []);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
     if (!hydrated) return;

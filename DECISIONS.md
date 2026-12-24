@@ -18993,3 +18993,31 @@ request failed, the page went on with a guess:
 
 **Alternative.** Blocking "Start run" until Settings are there: safe too, but the
 backend knows Settings better than the page does.
+
+## 2026-12-24 - Phase 181: a question about a file belongs to the folder it was asked in
+
+**Found** while finishing the dashboard's lint findings. In the file browser of a
+machine, "Delete models/?" remembered the name only. Whoever opened another folder
+before answering deleted the `models/` of that one. The question also stood below the
+list, which is longer than the dock: a click on Delete seemed to do nothing, so going
+on to another folder was the natural next step. A test with a real SSH server lost the
+wrong folder this way.
+
+**Decided.**
+- The question keeps the folder it was asked in, goes away with it, names the whole
+  path, and stands above the list.
+- The GPU chart opens its stream again ten seconds after it ended. It said "No GPU
+  readings from this machine" until a reload, also after a restart of the backend. The
+  line starts anew, because it must not run on over the gap.
+- The launch form derives region and extra filesystems from what was picked, instead
+  of correcting them afterwards. A chosen Google volume locks the zone, as the text
+  below it always said: until now another zone could be chosen and sent with it, and
+  the launch was refused.
+- Storage: files and regions that could not be read are asked for again.
+- `npm run lint` runs in CI and a warning fails it. These findings pointed at the bugs
+  of Phases 180 and 181, and nobody had looked at them.
+
+**Alternative.** Switching the rule about setState in effects off: fewer changes, but
+that rule found most of this. One exception stays, with its reason beside it: the
+terminal dock reads its stored state after the first render, because the pages are
+built ahead of time without a browser.

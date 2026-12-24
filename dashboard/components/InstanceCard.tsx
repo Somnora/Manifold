@@ -19,7 +19,7 @@ import { useTerminalDock } from "@/components/TerminalDock";
 import { cloudName, formatBytes, formatDate, formatMoney } from "@/lib/format";
 import { usePolling } from "@/lib/usePolling";
 import { motion } from "framer-motion";
-import { Terminal, MessageSquare, FolderOpen, Globe, Power, Edit2, Play, Pause, Save, X, Settings2, CheckCircle2 } from "lucide-react";
+import { Terminal, MessageSquare, FolderOpen, Globe } from "lucide-react";
 
 export function InstanceCard({
   instance,
@@ -95,9 +95,7 @@ export function InstanceCard({
   // terminated (it drops out of the list), so nothing lingers.
   const connected = instance.connection_state === "connected";
   const [everConnected, setEverConnected] = useState(false);
-  useEffect(() => {
-    if (connected) setEverConnected(true);
-  }, [connected]);
+  if (connected && !everConnected) setEverConnected(true);
 
   // Termination saves the instance's scratch files first (per the data-safety
   // policy in Settings), then stops the billing. It only refuses if a file
@@ -596,7 +594,7 @@ export function InstanceCard({
         )}
       </div>
 
-      {everConnected && <TelemetryChart instanceId={instance.id} />}
+      {everConnected && <TelemetryChart key={instance.id} instanceId={instance.id} />}
 
       {everConnected && (
         <div className="mt-3 rounded border border-zinc-200 bg-zinc-50 p-3">

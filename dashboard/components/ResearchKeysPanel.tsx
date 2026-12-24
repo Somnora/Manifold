@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, type ResearchKey } from "@/lib/api";
+import { useState } from "react";
+import { api, ApiError } from "@/lib/api";
+import { ONCE, usePolling } from "@/lib/usePolling";
 
 // The research-key vault (Phase 100): third-party API keys for research
 // work (YouTube, X, congress.gov), deposited once and inherited by every
@@ -13,29 +14,18 @@ import { api, ApiError, type ResearchKey } from "@/lib/api";
 // vault file itself (or wherever they got the key), and a round-trip
 // through the browser would put secrets in DOM/devtools for no gain.
 export function ResearchKeysPanel() {
-  const [keys, setKeys] = useState<ResearchKey[] | null>(null);
-  const [loadError, setLoadError] = useState("");
+  const {
+    data,
+    error: loadError,
+    refresh,
+  } = usePolling(() => api.listResearchKeys(), ONCE);
+  const keys = data?.keys;
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-
-  const refresh = useCallback(async () => {
-    try {
-      const result = await api.listResearchKeys();
-      setKeys(result.keys);
-      setLoadError("");
-    } catch (err) {
-      // Keep whatever list we had; never render "no keys" off a failure.
-      setLoadError(err instanceof ApiError ? err.message : String(err));
-    }
-  }, []);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -51,7 +41,7 @@ export function ResearchKeysPanel() {
       setName("");
       setValue("");
       setNote("");
-      await refresh();
+      refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
@@ -66,7 +56,7 @@ export function ResearchKeysPanel() {
     setError("");
     try {
       await api.deleteResearchKey(keyName);
-      await refresh();
+      refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     }

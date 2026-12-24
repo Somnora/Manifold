@@ -79,11 +79,13 @@ export default function InstancesPage() {
   // Launches still working their way toward an instance card.
   const inFlight = launches.filter((l) => IN_FLIGHT.includes(l.status));
   // Recent failures stay visible until dismissed: never fail silently.
+  // Recent when the list was read, which is every two seconds.
+  const readAt = lastSuccess?.getTime() ?? 0;
   const failed = launches.filter(
     (l) =>
       l.status === "failed" &&
       !dismissed.has(l.id) &&
-      Date.now() - new Date(l.created_at).getTime() < RECENT_FAILURE_WINDOW_MS,
+      readAt - new Date(l.created_at).getTime() < RECENT_FAILURE_WINDOW_MS,
   );
 
   return (

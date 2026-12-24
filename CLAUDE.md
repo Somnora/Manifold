@@ -22,7 +22,7 @@ MANIFOLD_TEST_DOCKER=1 uv run pytest -q tests/test_harness_docker_real.py
 ```
 
 Backend runs on :8000; dashboard (from `dashboard/`): `npm run dev` on :3000,
-`npm run build` to typecheck/compile.
+`npm run build` to typecheck/compile, `npm run lint` (a warning fails it, in CI too).
 
 ```bash
 # Full mock demo (no credentials, no spend): from backend/ and dashboard/

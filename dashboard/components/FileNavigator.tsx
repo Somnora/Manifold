@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import { Badge } from "@/components/Badge";
 import { UploadFolderButton } from "@/components/UploadFolderButton";
 import { UploadList } from "@/components/UploadList";
 import { formatBytes, formatDate } from "@/lib/format";
@@ -21,76 +20,91 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
   // What the machine said, and about which folder. Never shown under another
   // folder's name: these rows have a Delete button.
   const [listing, setListing] = useState<{ of: string; entries: Entry[] } | null>(null);
-  const [usage, setUsage] = useState<UsageChild[] | null>(null);
-  const [usageTruncated, setUsageTruncated] = useState(false);
+  const [usage, setUsage] = useState<{
+    of: string;
+    children: UsageChild[];
+    truncated: boolean;
+  } | null>(null);
   const [mode, setMode] = useState<"browse" | "sizes">("browse");
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [failure, setFailure] = useState<{ of: string; text: string } | null>(null);
   const [notice, setNotice] = useState("");
-  const [confirmDelete, setConfirmDelete] = useState<Entry | null>(null);
+  // Of the folder it was asked in. The question goes away with that folder:
+  // the next one can hold something of the same name.
+  const [confirm, setConfirm] = useState<{ of: string; entry: Entry } | null>(null);
   // Raised when something changed there, to list the folder that is open THEN.
   // An upload that called load() itself listed the one it had begun in.
   const [changes, setChanges] = useState(0);
   const changed = () => setChanges((n) => n + 1);
-  const [dest, setDest] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
 
-  const absolute = useCallback(
-    (name?: string) => {
-      const rel = [path, name].filter(Boolean).join("/");
-      return rootName === "persistent"
-        ? `/lambda/nfs/${rel}`
-        : `/workspace/ephemeral/${rel}`;
-    },
-    [rootName, path],
-  );
+  function absolute(name?: string) {
+    const rel = [path, name].filter(Boolean).join("/");
+    return rootName === "persistent"
+      ? `/lambda/nfs/${rel}`
+      : `/workspace/ephemeral/${rel}`;
+  }
+
+  function go(to: string) {
+    setError("");
+    setConfirm(null);
+    setPath(to);
+  }
 
   const here = `${rootName}:${path}`;
   const entries = listing?.of === here ? listing.entries : null;
+  const confirmDelete = confirm?.of === here ? confirm.entry : null;
+  const sizes = mode === "sizes" && usage?.of === here ? usage : null;
+  const asked = `${here}:${mode}:${changes}`;
+  const [answered, setAnswered] = useState("");
+  const loading = answered !== asked;
 
   // The last path that listed successfully: when a navigation lands on a
   // missing path (stale rows clicked mid-load once stacked the folder name
   // three deep), we bounce back here instead of stranding the user.
   const lastGood = useRef("");
-  // The newest request. An older one that answers late is not listened to.
-  const newest = useRef(0);
 
-  const load = useCallback(async () => {
-    const mine = ++newest.current;
-    const late = () => mine !== newest.current;
-    setLoading(true);
-    setError("");
-    setUsage(null);
-    try {
-      const said = await api.listDir(instanceId, rootName, path);
-      if (late()) return;
-      setListing({ of: `${rootName}:${path}`, entries: said.entries });
-      lastGood.current = path;
-      if (mode === "sizes") {
-        const u = await api.dirUsage(instanceId, rootName, path);
-        if (late()) return;
-        setUsage(u.children);
-        setUsageTruncated(u.truncated);
+  useEffect(() => {
+    // An answer that comes after something else was chosen is not listened to.
+    let late = false;
+    async function load() {
+      try {
+        const said = await api.listDir(instanceId, rootName, path);
+        if (late) return;
+        setListing({ of: here, entries: said.entries });
+        setFailure(null);
+        lastGood.current = path;
+        if (mode === "sizes") {
+          const u = await api.dirUsage(instanceId, rootName, path);
+          if (late) return;
+          setUsage({ of: here, children: u.children, truncated: u.truncated });
+        }
+      } catch (err) {
+        if (late) return;
+        if (
+          err instanceof ApiError &&
+          err.status === 404 &&
+          path !== lastGood.current
+        ) {
+          setNotice(
+            `Path not found; returned to /${lastGood.current || ""}`,
+          );
+          setPath(lastGood.current);
+          return;
+        }
+        setFailure({
+          of: here,
+          text: err instanceof ApiError ? err.message : String(err),
+        });
       }
-    } catch (err) {
-      if (late()) return;
-      if (
-        err instanceof ApiError &&
-        err.status === 404 &&
-        path !== lastGood.current
-      ) {
-        setNotice(
-          `Path not found; returned to /${lastGood.current || ""}`,
-        );
-        setPath(lastGood.current);
-        return;
-      }
-      setError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      if (!late()) setLoading(false);
+      setAnswered(asked);
     }
-  }, [instanceId, rootName, path, mode]);
+    load();
+    return () => {
+      late = true;
+    };
+  }, [instanceId, rootName, path, mode, here, asked]);
 
   async function copyPath(abs: string) {
     try {
@@ -116,10 +130,6 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
     }
   }
 
-  useEffect(() => {
-    load();
-  }, [load, changes]);
-
   const crumbs = path ? path.split("/") : [];
 
   async function doDelete(entry: Entry) {
@@ -132,11 +142,11 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
         entry.is_dir,
       );
       setNotice(`Deleted ${entry.name}`);
-      setConfirmDelete(null);
+      setConfirm(null);
       changed();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
-      setConfirmDelete(null);
+      setConfirm(null);
     }
   }
 
@@ -160,9 +170,9 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
     if (fileInput.current) fileInput.current.value = "";
   }
 
-  const usageByName = new Map((usage ?? []).map((u) => [u.name, u]));
+  const usageByName = new Map((sizes?.children ?? []).map((u) => [u.name, u]));
   const rows =
-    entries && mode === "sizes" && usage
+    entries && sizes
       ? [...entries].sort(
           (a, b) =>
             (usageByName.get(b.name)?.total_bytes ?? 0) -
@@ -180,14 +190,15 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
             value={rootName}
             onChange={(e) => {
               setRootName(e.target.value as "persistent" | "ephemeral");
-              setPath("");
+              lastGood.current = "";
+              go("");
             }}
           >
             <option value="persistent">persistent (/lambda/nfs)</option>
             <option value="ephemeral">ephemeral (/workspace)</option>
           </select>
           <button
-            onClick={() => setPath(crumbs.slice(0, -1).join("/"))}
+            onClick={() => go(crumbs.slice(0, -1).join("/"))}
             disabled={!path || loading}
             className="rounded border border-zinc-300 px-2 py-0.5 text-zinc-600 hover:bg-zinc-50 disabled:opacity-40"
             title="Up one folder"
@@ -195,14 +206,14 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
             Up
           </button>
           <nav className="flex items-center gap-1 font-mono">
-            <button className="text-zinc-500 hover:underline" onClick={() => setPath("")}>
+            <button className="text-zinc-500 hover:underline" onClick={() => go("")}>
               /
             </button>
             {crumbs.map((crumb, i) => (
               <span key={i} className="flex items-center gap-1">
                 <button
                   className="text-zinc-700 hover:underline"
-                  onClick={() => setPath(crumbs.slice(0, i + 1).join("/"))}
+                  onClick={() => go(crumbs.slice(0, i + 1).join("/"))}
                 >
                   {crumb}
                 </button>
@@ -267,7 +278,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
         </div>
       </div>
 
-      {mode === "sizes" && usageTruncated && (
+      {sizes?.truncated && (
         <p className="border-b border-amber-100 bg-amber-50 px-3 py-1 text-xs text-amber-800">
           Very large tree; sizes below are a partial count.
         </p>
@@ -276,7 +287,40 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
         <UploadList instanceId={instanceId} />
       </div>
       {notice && <p className="px-3 pt-2 text-xs text-emerald-700">{notice}</p>}
-      {error && <p className="px-3 pt-2 text-xs text-red-700">{error}</p>}
+      {(error || failure?.of === here) && (
+        <p className="px-3 pt-2 text-xs text-red-700">{error || failure?.text}</p>
+      )}
+
+      {/* delete confirmation: above the list, which can be longer than the dock */}
+      {confirmDelete && (
+        <div className="border-b border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">
+          {confirmDelete.is_dir ? (
+            <span>
+              Delete <span className="break-all font-mono">{absolute(confirmDelete.name)}/</span>{" "}
+              and <span className="font-medium">everything inside it</span>?
+              This cannot be undone.
+            </span>
+          ) : (
+            <span>
+              Delete <span className="break-all font-mono">{absolute(confirmDelete.name)}</span>?
+            </span>
+          )}
+          <span className="ml-2 inline-flex gap-2">
+            <button
+              onClick={() => doDelete(confirmDelete)}
+              className="rounded bg-red-600 px-2 py-0.5 font-medium text-zinc-900 hover:bg-red-500"
+            >
+              Delete
+            </button>
+            <button
+              onClick={() => setConfirm(null)}
+              className="rounded border border-zinc-300 bg-white px-2 py-0.5 text-zinc-700 hover:bg-zinc-100"
+            >
+              Cancel
+            </button>
+          </span>
+        </div>
+      )}
 
       {/* listing — drag the bottom edge to resize, like the terminal */}
       <div className="h-96 min-h-40 max-h-[85vh] resize-y overflow-auto">
@@ -284,7 +328,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
           <p className="p-4 text-center text-xs text-zinc-400">
             {loading ? "Loading…" : "What is in this folder is not known. "}
             {!loading && (
-              <button onClick={load} className="underline hover:text-zinc-700">
+              <button onClick={changed} className="underline hover:text-zinc-700">
                 Try again
               </button>
             )}
@@ -308,9 +352,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
                             // stale rows once let repeat-clicks stack the
                             // folder name onto the path multiple times.
                             if (loading) return;
-                            setPath(
-                              [path, entry.name].filter(Boolean).join("/"),
-                            );
+                            go([path, entry.name].filter(Boolean).join("/"));
                           }}
                         >
                           {entry.name}/
@@ -320,7 +362,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
                       )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-1.5 text-right font-mono text-zinc-500">
-                      {mode === "sizes" && u
+                      {u
                         ? `${formatBytes(u.total_bytes)}${
                             entry.is_dir ? ` · ${u.file_count} files` : ""
                           }`
@@ -365,7 +407,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
                           </button>
                         )}
                         <button
-                          onClick={() => setConfirmDelete(entry)}
+                          onClick={() => setConfirm({ of: here, entry })}
                           className="rounded border border-red-200 px-1.5 py-0.5 text-red-700 hover:bg-red-50"
                         >
                           Delete
@@ -379,37 +421,6 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
           </table>
         )}
       </div>
-
-      {/* delete confirmation */}
-      {confirmDelete && (
-        <div className="border-t border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">
-          {confirmDelete.is_dir ? (
-            <span>
-              Delete <span className="font-mono">{confirmDelete.name}/</span>{" "}
-              and <span className="font-medium">everything inside it</span>?
-              This cannot be undone.
-            </span>
-          ) : (
-            <span>
-              Delete <span className="font-mono">{confirmDelete.name}</span>?
-            </span>
-          )}
-          <span className="ml-2 inline-flex gap-2">
-            <button
-              onClick={() => doDelete(confirmDelete)}
-              className="rounded bg-red-600 px-2 py-0.5 font-medium text-zinc-900 hover:bg-red-500"
-            >
-              Delete
-            </button>
-            <button
-              onClick={() => setConfirmDelete(null)}
-              className="rounded border border-zinc-300 bg-white px-2 py-0.5 text-zinc-700 hover:bg-zinc-100"
-            >
-              Cancel
-            </button>
-          </span>
-        </div>
-      )}
     </div>
   );
 }

@@ -6,10 +6,10 @@ import {
   ApiError,
   LAMBDA_PROVIDER,
   type Filesystem,
-  type Region,
   type StoredFile,
 } from "@/lib/api";
 import { formatBytes, formatDate } from "@/lib/format";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { VolumesPanel } from "@/components/VolumesPanel";
 
 // Browse and delete files on a persistent filesystem via the backend's S3
@@ -20,9 +20,15 @@ export default function StoragePage() {
   // Create a filebase without leaving for the Lambda console: pick a
   // region (e.g. where a GPU has capacity but no storage exists yet),
   // name it, done. Creation is free; storage bills by GB-month used.
-  const [regions, setRegions] = useState<Region[]>([]);
+  // Lambda's regions: this form creates a Lambda filesystem (Google Cloud
+  // volumes have their own panel below).
+  const { data: regions, error: regionsError } = usePolling(
+    () => api.regions(LAMBDA_PROVIDER),
+    ONCE,
+  );
   const [newName, setNewName] = useState("");
-  const [newRegion, setNewRegion] = useState("");
+  const [pickedRegion, setPickedRegion] = useState("");
+  const newRegion = pickedRegion || regions?.[0]?.code || "";
   const [creating, setCreating] = useState(false);
   const [createNote, setCreateNote] = useState("");
   const [prefix, setPrefix] = useState("");
@@ -33,7 +39,6 @@ export default function StoragePage() {
     of: string;
     files: StoredFile[];
   } | null>(null);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   // Unreachable is UNKNOWN, not empty: only trust the file list (and the
   // "no files" / count copy) when the last read of it succeeded.
@@ -48,6 +53,9 @@ export default function StoragePage() {
   // early-returns when nothing is selected, so readOk never flips).
   const [fsLoaded, setFsLoaded] = useState<"ok" | "error" | null>(null);
   const [attempt, setAttempt] = useState(0); // "Try again" asks once more
+  const asked = `${selected}\n${prefix}\n${attempt}`;
+  const [answered, setAnswered] = useState("");
+  const loading = selected !== "" && answered !== asked;
   const [confirming, setConfirming] = useState<{
     of: string;
     key: string;
@@ -71,15 +79,6 @@ export default function StoragePage() {
         setFsLoaded("error");
         setError(e.message);
       });
-    // Lambda's regions, by name: this form creates a Lambda filesystem
-    // (Google Cloud volumes have their own panel below).
-    api
-      .regions(LAMBDA_PROVIDER)
-      .then((rs) => {
-        setRegions(rs);
-        setNewRegion((v) => v || rs[0]?.code || "");
-      })
-      .catch(() => {});
   }, [attempt]);
 
   async function createFilebase(e: React.FormEvent) {
@@ -126,7 +125,6 @@ export default function StoragePage() {
   useEffect(() => {
     if (!selected) return;
     let cancelled = false;
-    setLoading(true);
     api
       .storageFiles(selected, prefix)
       .then((f) => {
@@ -143,12 +141,12 @@ export default function StoragePage() {
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setAnswered(asked);
       });
     return () => {
       cancelled = true;
     };
-  }, [selected, prefix]);
+  }, [selected, prefix, asked]);
 
   async function deleteFile(key: string) {
     try {
@@ -243,9 +241,10 @@ export default function StoragePage() {
           <select
             className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
             value={newRegion}
-            onChange={(e) => setNewRegion(e.target.value)}
+            onChange={(e) => setPickedRegion(e.target.value)}
           >
-            {regions.map((r) => (
+            {!regions && <option value="">Loading...</option>}
+            {regions?.map((r) => (
               <option key={r.code} value={r.code}>
                 {r.name} ({r.code})
               </option>
@@ -254,7 +253,7 @@ export default function StoragePage() {
         </label>
         <button
           type="submit"
-          disabled={creating || !newName.trim()}
+          disabled={creating || !newName.trim() || !newRegion}
           className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
         >
           {creating ? "Creating..." : "Create"}
@@ -264,6 +263,11 @@ export default function StoragePage() {
           Filesystems are region-locked: create one where you plan to
           launch.
         </p>
+        {!regions && regionsError && (
+          <p className="w-full text-xs text-red-700">
+            Lambda&rsquo;s regions could not be loaded: {regionsError}
+          </p>
+        )}
         {createNote && (
           <p className="w-full text-xs text-zinc-600">{createNote}</p>
         )}
@@ -331,12 +335,12 @@ export default function StoragePage() {
       {(error || failure) && (
         <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
           {error || failure}
-          {fsLoaded === "error" && (
+          {(fsLoaded === "error" || failure) && (
             <button
               type="button"
               className="ml-3 rounded border border-red-300 px-2 py-0.5 text-xs font-medium hover:bg-red-100"
               onClick={() => {
-                setFsLoaded(null);
+                if (fsLoaded === "error") setFsLoaded(null);
                 setError("");
                 setAttempt((n) => n + 1);
               }}

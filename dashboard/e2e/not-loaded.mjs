@@ -222,7 +222,33 @@ async function deployment() {
   await page.close();
 }
 
-const checks = [approvals, brief, cluster, spendHistory, estimate, deployment];
+async function storage() {
+  const page = await newPage();
+  const regions = await refuse(page, "/regions");
+  const files = await refuse(page, "/storage/files", { detail: "The storage did not answer." });
+  await page.goto(`${BASE}/storage`, { waitUntil: "domcontentloaded" });
+  const create = page.getByRole("button", { name: "Create", exact: true }).first();
+  await page.getByPlaceholder("e.g. Somnora-Texas").fill("new-disk");
+  ok(await says(page, /regions could not be loaded: The cloud did not answer/) && await create.isDisabled(),
+     "without Lambda's regions no filesystem is created, and the page says why");
+  regions.open();
+  await page.clock.fastForward(11000);
+  ok(await until(() => create.isEnabled(), 3000), "they are asked for again");
+
+  await says(page, "The storage did not answer.");
+  const again = page.getByRole("button", { name: "Try again" });
+  const there = await again.count();
+  ok(there === 1, "files that could not be read can be asked for again");
+  if (there) {
+    files.open();
+    await again.click();
+    ok(await until(async () => !(await page.getByText("The storage did not answer.").count()), 3000)
+       && await says(page, /\d+ files?, .* total/), "and are shown");
+  }
+  await page.close();
+}
+
+const checks = [approvals, brief, cluster, spendHistory, estimate, deployment, storage];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

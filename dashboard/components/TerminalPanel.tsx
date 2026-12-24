@@ -58,7 +58,9 @@ export function TerminalPanel({
   // "close"} - which really ends the shell. A prop that only decides the
   // wording of a banner must never be able to do that.
   const resumedRef = useRef(resumed);
-  resumedRef.current = resumed;
+  useEffect(() => {
+    resumedRef.current = resumed;
+  });
 
   useEffect(() => {
     const el = containerRef.current;

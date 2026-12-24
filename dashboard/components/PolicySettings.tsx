@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import {
   api,
   ApiError,
-  type GateableAction,
   type NotificationKind,
   type Preferences,
   type PreferencesPatch,

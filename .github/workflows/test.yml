@@ -97,6 +97,9 @@ jobs:
         # committed lockfile is complete and installable on a machine that
         # is not the author's.
         run: npm ci --no-fund --no-audit
+      - name: Lint
+        working-directory: dashboard
+        run: npm run lint
       - name: Typecheck and build
         working-directory: dashboard
         run: npm run build

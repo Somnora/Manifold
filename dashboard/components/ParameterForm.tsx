@@ -3,6 +3,12 @@
 import { useEffect, useState } from "react";
 import { api, type Template, type TemplateParameter } from "@/lib/api";
 
+// What was typed, or the template's default.
+function valueOf(p: TemplateParameter, values: Record<string, string>): string {
+  if (p.name in values) return values[p.name];
+  return p.default != null ? String(p.default) : "";
+}
+
 // The whole point of this component: it renders ANY template's parameter
 // schema. Adding a new template YAML requires zero frontend changes.
 export function ParameterForm({
@@ -32,10 +38,7 @@ export function ParameterForm({
   const [paramLineMapping, setParamLineMapping] = useState<Record<string, number[]>>({});
   const [focusedField, setFocusedField] = useState<string | null>(null);
 
-  function currentValue(p: TemplateParameter): string {
-    if (p.name in values) return values[p.name];
-    return p.default != null ? String(p.default) : "";
-  }
+  const currentValue = (p: TemplateParameter) => valueOf(p, values);
 
   const modelParam = template.parameters.find((p) => p.name === "model_id");
   const modelValue = modelParam ? currentValue(modelParam) : "";
@@ -48,11 +51,11 @@ export function ParameterForm({
   useEffect(() => {
     const payload: Record<string, unknown> = {};
     for (const p of template.parameters) {
-      const raw = currentValue(p);
+      const raw = valueOf(p, values);
       if (raw === "") continue;
       payload[p.name] = raw;
     }
-    
+
     let cancelled = false;
     const handler = setTimeout(() => {
       api.renderTemplate(template.name, payload).then(

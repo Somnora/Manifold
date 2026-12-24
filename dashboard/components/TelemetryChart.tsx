@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { wsBase } from "@/lib/backend";
 import { getToken } from "@/lib/token";
 
@@ -23,33 +23,31 @@ const add = (values: number[], value: number | null) =>
   value === null ? values : [...values, value].slice(-HISTORY);
 
 const HISTORY = 60;
+const CONNECT_AGAIN_MS = 10_000;
 
+// Give it the instance as `key`: the readings of one machine must not stand
+// under another one's name.
 export function TelemetryChart({ instanceId }: { instanceId: string }) {
   const [gpus, setGpus] = useState<GpuSample[]>([]);
   const [history, setHistory] = useState<Record<number, { util: number[]; vram: number[] }>>({});
   const [state, setState] = useState<"connecting" | "live" | "unavailable">("connecting");
-  const wsRef = useRef<WebSocket | null>(null);
+  // Raised when the stream ended (the backend was restarted, this computer
+  // slept, the connection to the machine broke), to open it again.
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     // A falsy id means "no instance to stream" (e.g. a node still booting).
     // Don't open a malformed socket; just sit in the connecting state.
     if (!instanceId) return;
 
-    // Reset per-instance state so a previous instance's sparkline history and
-    // gauges never bleed into the next one when this component is reused
-    // across a tab switch.
-    setGpus([]);
-    setHistory({});
-    setState("connecting");
-
     let closed = false;
+    let again: ReturnType<typeof setTimeout> | undefined;
     // Browser WebSockets cannot set headers; the API token rides as ?token=.
     const token = getToken();
     const qs = token ? `?token=${encodeURIComponent(token)}` : "";
     const ws = new WebSocket(
       `${wsBase()}/instances/${instanceId}/metrics/stream${qs}`,
     );
-    wsRef.current = ws;
 
     ws.onmessage = (event) => {
       const payload = JSON.parse(event.data);
@@ -74,10 +72,19 @@ export function TelemetryChart({ instanceId }: { instanceId: string }) {
         return next;
       });
     };
-    ws.onerror = () => { if (!closed) setState("unavailable"); };
-    ws.onclose = () => { if (!closed) setState("unavailable"); };
-    return () => { closed = true; ws.close(); };
-  }, [instanceId]);
+    // Comes after an error too.
+    ws.onclose = () => {
+      if (closed) return;
+      setState("unavailable");
+      setHistory({});       // the line must not run on over the gap
+      again = setTimeout(() => setAttempt((n) => n + 1), CONNECT_AGAIN_MS);
+    };
+    return () => {
+      closed = true;
+      clearTimeout(again);
+      ws.close();
+    };
+  }, [instanceId, attempt]);
 
   if (state === "unavailable") {
     return (

@@ -67,6 +67,51 @@ await withSshBackend("files-panel", async ({ page, folder, base, tell, shot }) =
   ok(fs.existsSync(path.join(volume, "models/big.bin")) && !fs.existsSync(path.join(volume, "latest")),
      "deleting a link leaves what it points to");
 
+  // "Delete models/?" is about the models/ of the folder it was asked in. The
+  // next folder has one too, and it was that one that was deleted.
+  fs.mkdirSync(path.join(volume, "old/models"), { recursive: true });
+  fs.writeFileSync(path.join(volume, "old/models/only-copy.bin"), "1");
+  await page.getByRole("button", { name: "Browse", exact: true }).last().click();
+  await page.getByRole("button", { name: "/", exact: true }).click();
+  await page.getByRole("button", { name: "manifold-data/", exact: true }).click();
+  await row("old").waitFor();
+  await press("models", "Delete");
+  const question = page.locator("div.bg-red-50", { hasText: "everything inside it" });
+  ok(/\/lambda\/nfs\/manifold-data\/models\//.test(await question.innerText()),
+     "the question names the whole path", await question.innerText());
+  const seen = await question.evaluate((q) => {
+    const { left, top, width, height } = q.getBoundingClientRect();
+    return q.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  });
+  ok(seen, "and stands where it can be seen without scrolling");
+  await shot("delete-question");
+  await page.getByRole("button", { name: "old/", exact: true }).click();
+  await row("models").waitFor();
+  await page.waitForFunction(() => !document.body.innerText.includes("Loading…"));
+  await question.getByRole("button", { name: "Delete" }).click({ timeout: 1000 }).catch(() => {});
+  await page.waitForTimeout(500);
+  ok(fs.existsSync(path.join(volume, "old/models/only-copy.bin")),
+     "it cannot be answered in another folder, where it would delete another one");
+  await page.getByRole("button", { name: "/", exact: true }).click();
+  await row("manifold-data").waitFor();
+
+  // The stream of readings ends when the backend is restarted or this computer
+  // slept. The chart said "no readings" from then on, until a reload.
+  const later = await page.context().browser().newPage();
+  await later.clock.install();
+  let streams = 0;
+  await later.routeWebSocket(/\/metrics\/stream/, (ws) => {
+    streams += 1;
+    if (streams === 1) ws.close();
+    else ws.connectToServer();
+  });
+  await later.goto(base, { waitUntil: "domcontentloaded" });
+  await later.getByText("No GPU readings from this machine.").waitFor();
+  await later.clock.fastForward(11000);
+  ok(await later.getByText("GPU 0: NVIDIA A10").waitFor({ timeout: 8000 }).then(() => true, () => false),
+     "the chart connects again after the stream ended", `${streams} stream(s)`);
+  await later.close();
+
   // The machine stops answering. Rows of one folder must not stand under
   // another one's name, and an unknown folder is not an empty one.
   tell("silent");

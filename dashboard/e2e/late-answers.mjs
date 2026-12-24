@@ -102,6 +102,88 @@ async function launchForm() {
   await page.close();
 }
 
+// What is chosen first limits what can be chosen after it. The form has to send
+// what it shows.
+async function launchChoices() {
+  const page = await newPage();
+  await page.route(`${BASE}/preferences`, (route) => route.abort());
+  const type = (price, capacity, offered) => ({
+    description: `${price} dollar GPU`, gpu_description: "", price_usd_per_hour: price,
+    specs: { gpus: 1, vcpus: 8, memory_gib: 64 },
+    regions_with_capacity: capacity, regions_offered: offered,
+  });
+  const disk = (name, region) => ({
+    name, id: name, region, mount_point: `/lambda/nfs/${name}`, is_in_use: false, bytes_used: 0,
+  });
+  const answer = (match, json) => page.route(match, (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json }) : route.fallback());
+  await answer(asks("/instance-types", "lambda"),
+    { cheap: type(1, ["r1", "r2"]), dear: type(2, ["r2", "r3"]) });
+  await answer(asks("/instance-types", "gcp"), { google: type(3, null, ["x1-a", "x2-a"]) });
+  await answer(asks("/regions", "lambda"),
+    { regions: ["r1", "r2", "r3"].map((code) => ({ code, name: code })) });
+  await answer(asks("/regions", "gcp"),
+    { regions: ["x1-a", "x2-a"].map((code) => ({ code, name: code })) });
+  await answer(`${BASE}/filesystems`,
+    { filesystems: [disk("two", "r2"), disk("also-two", "r2"), disk("three", "r3")] });
+  await answer(`${BASE}/volumes`, { price_basis: "", volumes: [{
+    name: "vol", zone: "x2-a", size_gb: 10, status: "READY", attached_to: [], mount_point: "/data",
+    list_price_usd_per_month: 1, known_to_manifold: true, formatted_at: "2026-12-01T00:00:00+00:00",
+  }] });
+  const sent = [];
+  await page.route(`${BASE}/instances`, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: { launch: { id: "l1" } } });
+  });
+  await openForm(page);
+  const cloud = (name) => page.getByRole("button", { name, exact: true });
+  const form = page.locator("form", { has: cloud("Google Cloud") });
+  const [gpu, region, storage] = [0, 1, 2].map((i) => form.locator("select").nth(i));
+  const button = form.getByRole("button", { name: "Launch", exact: true });
+  const shown = async () => [await region.inputValue(), await storage.inputValue()].join(" ");
+  const launched = async () => {
+    const before = sent.length;
+    await button.click();
+    await until(() => sent.length > before);
+    return sent.at(-1);
+  };
+
+  ok((await shown()) === "r2 two", `a region with a filesystem is proposed (${await shown()})`);
+  await region.selectOption("r1");
+  const none = await storage.inputValue();
+  let body = await launched();
+  ok(body.region === "r1" && body.filesystem === "" && none !== "two",
+     `a region without one is launched in without one (${body.region}, "${body.filesystem}")`);
+  await gpu.selectOption("dear");
+  ok(await until(async () => (await shown()) === "r2 two"),
+     `a GPU that is not there moves the region (${await shown()})`);
+
+  await form.locator("select", { hasText: "+ attach another filesystem" }).selectOption("also-two");
+  body = await launched();
+  ok(JSON.stringify(body.extra_filesystems) === '["also-two"]', "a second filesystem is attached");
+  await storage.selectOption("also-two");
+  body = await launched();
+  ok(body.filesystem === "also-two" && !body.extra_filesystems,
+     `it is not attached twice when it becomes the first (${JSON.stringify(body.extra_filesystems)})`);
+  await region.selectOption("r3");
+  body = await launched();
+  ok(body.filesystem === "three" && !body.extra_filesystems,
+     `nor sent to another region (${body.filesystem}, ${JSON.stringify(body.extra_filesystems)})`);
+
+  await cloud("Google Cloud").click();
+  await until(async () => (await region.inputValue()) === "x1-a");
+  await storage.selectOption("vol");
+  ok(await until(async () => (await region.inputValue()) === "x2-a"), "a volume brings its zone");
+  await region.selectOption("x1-a", { timeout: 1000 }).catch(() => {});
+  body = await launched();
+  ok(body.provider === "gcp" && body.region === "x2-a" && body.filesystem === "vol",
+     `and is never sent with another zone (${body.region}, ${body.filesystem})`);
+  await storage.selectOption({ index: 1 });
+  ok(await region.isEnabled(), "without it the zone can be chosen again");
+  await page.close();
+}
+
 async function silentGoogle() {
   const page = await newPage();
   await page.route(`${BASE}/preferences`, (route) => route.abort());
@@ -254,7 +336,7 @@ async function jobPreview() {
   await page.close();
 }
 
-const checks = [launchForm, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+const checks = [launchForm, launchChoices, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

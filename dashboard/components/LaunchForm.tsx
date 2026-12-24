@@ -267,14 +267,15 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   // null: not known (yet). The backend then uses its default key.
   const [sshKeys, setSshKeys] = useState<string[] | null>(null);
   const [instanceType, setInstanceType] = useState("");
-  const [region, setRegion] = useState("");
+  // The region a human picked, and on which cloud ("": nobody has).
+  const [regionPick, setRegionPick] = useState({ of: "", code: "" });
   // The storage a human picked, and on which cloud. null: nobody has, and the
   // form proposes one (see `filesystem` below).
   const [storagePick, setStoragePick] = useState<{
     of: string;
     name: string;
   } | null>(null);
-  const [extraFilesystems, setExtraFilesystems] = useState<string[]>([]);
+  const [extraPicks, setExtraPicks] = useState<string[]>([]);
   const [sshKey, setSshKey] = useState("");
   const [mode, setMode] = useState("direct-ssh");
   const [idleTimeout, setIdleTimeout] = useState("");
@@ -323,9 +324,6 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   const types = loaded?.types ?? NO_TYPES;
   const regions = loaded?.regions ?? NO_REGIONS;
   const loadError = loadFailure?.of === provider ? loadFailure.text : "";
-  const quotaKnown = quotaAnswer?.of === region ? quotaAnswer : null;
-  const gcpQuota = quotaKnown?.quota ?? null;
-  const gcpQuotaFailed = quotaKnown !== null && quotaKnown.quota === null;
 
   useEffect(() => {
     api
@@ -407,21 +405,6 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     };
   }, [provider]);
 
-  // The GCP quota read is separate from the catalog load: it can be slow or
-  // 503 (no ADC yet) without taking the form down, and it only matters
-  // under the GCP toggle.
-  useEffect(() => {
-    if (provider !== "gcp") return;
-    let cancelled = false;
-    api
-      .gcpQuota(region || undefined)
-      .catch(() => null)
-      .then((quota) => !cancelled && setQuotaAnswer({ of: region, quota }));
-    return () => {
-      cancelled = true;
-    };
-  }, [provider, region]);
-
   const selectedType = types[instanceType];
   const fsRegions = useMemo(
     () => new Set(filesystems.map((f) => f.region)),
@@ -430,8 +413,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
 
   // Step 3 is provider-scoped. On Lambda it is a filesystem, filtered BY the
   // chosen region. On GCP it is a data volume, which MOVES the chosen zone -
-  // the opposite direction, and why it gets its own effects below rather
-  // than a branch inside the filesystem ones.
+  // the opposite direction.
   const isGcp = provider === "gcp";
   const picked = storagePick?.of === provider ? storagePick.name : null;
   const selectedVolume = useMemo(
@@ -473,9 +455,10 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
       });
   }, [regions, availableForType, fsRegions]);
 
-  // When the GPU changes, keep the region valid for it — preferring a region
-  // where a filesystem already lives, then the region the listed prices are
-  // quoted in.
+  // What the launch gets. A chosen volume owns the zone: it attaches nowhere
+  // else, and if its zone has no capacity the blocker below says so. Then a
+  // human's pick, as long as the GPU is there. Otherwise a region where a
+  // filesystem already lives, then the region the listed prices are quoted in.
   //
   // That second step is GCP's: its zones arrive alphabetically, so the raw
   // first pick was asia-east1-a sitting beside a us-central1 price. It keys
@@ -483,34 +466,38 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   // exactly the behaviour it had. Nothing is hidden either way: the default
   // only ever picks from launchRegions (capacity on Lambda, offered zones
   // on GCP), and the dropdown still lists every region.
-  useEffect(() => {
-    // A chosen volume owns the zone. Moving it here to a zone with capacity
-    // would silently unpin the volume and produce a launch the backend
-    // refuses; the zone-capacity blocker below says so instead.
-    if (selectedVolume) return;
+  const region = useMemo(() => {
+    if (selectedVolume) return selectedVolume.zone;
     const avail = launchRegions(selectedType);
-    if (avail.length === 0) return; // nowhere to ask: Launch stays disabled
-    if (!avail.includes(region)) {
-      const priced = selectedType?.price_basis_region;
-      setRegion(
-        avail.find((r) => fsRegions.has(r)) ??
-          (priced
-            ? avail.find((r) => regionOfZone(r) === priced)
-            : undefined) ??
-          avail[0],
-      );
-    }
-  }, [instanceType, selectedType, fsRegions, selectedVolume]); // eslint-disable-line react-hooks/exhaustive-deps
+    const wanted = regionPick.of === provider ? regionPick.code : "";
+    if (avail.includes(wanted)) return wanted;
+    // Nowhere to ask: Launch stays disabled.
+    if (avail.length === 0) return wanted || regionOptions[0]?.code || "";
+    const priced = selectedType?.price_basis_region;
+    return (
+      avail.find((r) => fsRegions.has(r)) ??
+      avail.find((r) => !!priced && regionOfZone(r) === priced) ??
+      avail[0]
+    );
+  }, [selectedVolume, selectedType, regionPick, provider, regionOptions, fsRegions]);
 
-  // A volume is ZONAL, so choosing one IS choosing the zone. Stated as its
-  // own effect because it runs the other way round from every filesystem
-  // rule on this form: the choice sets the zone instead of being filtered
-  // by it.
+  // The GCP quota read is separate from the catalog load: it can be slow or
+  // 503 (no ADC yet) without taking the form down, and it only matters
+  // under the GCP toggle.
+  const quotaKnown = quotaAnswer?.of === region ? quotaAnswer : null;
+  const gcpQuota = quotaKnown?.quota ?? null;
+  const gcpQuotaFailed = quotaKnown !== null && quotaKnown.quota === null;
   useEffect(() => {
-    if (selectedVolume && region !== selectedVolume.zone) {
-      setRegion(selectedVolume.zone);
-    }
-  }, [selectedVolume]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (provider !== "gcp") return;
+    let cancelled = false;
+    api
+      .gcpQuota(region || undefined)
+      .catch(() => null)
+      .then((quota) => !cancelled && setQuotaAnswer({ of: region, quota }));
+    return () => {
+      cancelled = true;
+    };
+  }, [provider, region]);
 
   // Filesystems are region-locked: keep the choice inside the chosen region.
   const filesystemsInRegion = useMemo(
@@ -532,17 +519,16 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
       ? picked
       : ((isGcp ? undefined : filesystemsInRegion[0]?.name) ?? SCRATCH_ONLY);
 
-  // Extras are region-locked too, and an extra can never be the primary.
-  // Whenever either changes, drop the ones that no longer make sense rather
-  // than sending a name the backend will refuse.
-  useEffect(() => {
-    setExtraFilesystems((current) =>
-      current.filter(
+  // Extras are region-locked too, and an extra can never be the primary. The
+  // ones that make no sense now are left out rather than sent and refused.
+  const extraFilesystems = useMemo(
+    () =>
+      extraPicks.filter(
         (n) =>
           n !== filesystem && filesystemsInRegion.some((f) => f.name === n),
       ),
-    );
-  }, [filesystem, filesystemsInRegion]);
+    [extraPicks, filesystem, filesystemsInRegion],
+  );
 
   const attachableFilesystems = useMemo(
     () =>
@@ -762,9 +748,15 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
           <select
             className={`${field} mt-1`}
             value={region}
-            onChange={(e) => setRegion(e.target.value)}
+            disabled={!!selectedVolume}
+            onChange={(e) =>
+              setRegionPick({ of: provider, code: e.target.value })
+            }
           >
             {!loaded && <option value={region}>Loading...</option>}
+            {loaded && region && !regions.some((r) => r.code === region) && (
+              <option value={region}>{region}</option>
+            )}
             {regionOptions.map((r) => (
               <option key={r.code} value={r.code} disabled={!r.available}>
                 {r.name} ({r.code})
@@ -949,9 +941,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
                   className="text-zinc-400 hover:text-zinc-700"
                   aria-label={`Do not attach ${name}`}
                   onClick={() =>
-                    setExtraFilesystems((current) =>
-                      current.filter((n) => n !== name),
-                    )
+                    setExtraPicks(extraFilesystems.filter((n) => n !== name))
                   }
                 >
                   ×
@@ -971,7 +961,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
                 onChange={(e) => {
                   const picked = e.target.value;
                   if (!picked) return;
-                  setExtraFilesystems((current) => [...current, picked]);
+                  setExtraPicks([...extraFilesystems, picked]);
                 }}
               >
                 <option value="">+ attach another filesystem</option>
