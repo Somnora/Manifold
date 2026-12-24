@@ -98,9 +98,9 @@ async def test_the_file_has_what_happened_and_no_commands(tmp_path):
             await web.get("https://files.example/a?signature=not-for-the-log")
         logging.getLogger("asyncssh").warning("something is wrong")
         port = box.port
-        box.server.close()
+        box.server.close()                      # nobody new, then those that are there:
+        box.break_links()                       # since Python 3.12 the wait is for both
         await box.server.wait_closed()
-        box.break_links()
         await until(3)
         await asyncio.sleep(0.2)                # it tries again and again
         box.server = await asyncssh.listen("127.0.0.1", port, server_host_keys=[box.key],

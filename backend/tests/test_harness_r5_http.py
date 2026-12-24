@@ -1200,10 +1200,10 @@ def test_route_sweep_no_poison_answers_500_or_is_stored_on_a_refusal(owner, no_n
     path_values = {"instance_id": instance_id, "session_id": session_id, "task_id": task_id,
                    "launch_id": launch_id, "name": "sglang-serve", "port": "8001"}
 
-    # The two task streams follow a task until it settles, and the task
-    # above is a model server that never does. A stream the sweep opens
-    # (a number that IS accepted) must end, so those two paths get a task
-    # that was cancelled while queued.
+    # The two task streams follow a task until it settles, its log waits for
+    # that up to `wait_seconds`, and the task above is a model server that
+    # never does. What the sweep opens (a number that IS accepted) must end,
+    # so those paths get a task that was cancelled while queued.
     settled_id = owner.post("/tasks", json=SGLANG).json()["task"]["id"]
     assert owner.post(f"/tasks/{settled_id}/cancel").status_code == 200
     assert owner.get(f"/tasks/{settled_id}").json()["status"] == "failed"
@@ -1211,7 +1211,8 @@ def test_route_sweep_no_poison_answers_500_or_is_stored_on_a_refusal(owner, no_n
     def url_of(route) -> str:
         url = route.path
         values = path_values
-        if route.path.endswith("/stream"):
+        if route.path.endswith("/stream") or any(
+                p.alias == "wait_seconds" for p in flat(route).query_params):
             values = {**path_values, "task_id": settled_id}
         for name in route.param_convertors:
             url = url.replace("{%s}" % name, values.get(name, "x"))
