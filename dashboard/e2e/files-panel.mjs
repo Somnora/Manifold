@@ -4,6 +4,7 @@
 //
 // One instance is a real SSH server on this machine, and Manifold's program
 // really runs there (support/ssh_backend.py). In the middle its Python breaks.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { ok, withSshBackend } from "./support/ssh-backend.mjs";
@@ -29,6 +30,31 @@ await withSshBackend("files-panel", async ({ page, folder, base, tell, shot }) =
   await row(strange).waitFor();
   ok((await row(strange).innerText()).includes("5.0 B"), "a file has its name and its size", await row(strange).innerText());
   await shot("browse");
+  // A folder comes as one archive. What cannot be had is said in the page: the
+  // answer used to take the page's place, and the app has no way back.
+  const press = async (name, button) => {
+    await row(name).hover();
+    await row(name).getByRole("button", { name: button }).click();
+  };
+  const [archive] = await Promise.all([page.waitForEvent("download"), press("models", ".tar.gz")]);
+  await page.getByText("The download has started.").waitFor();
+  const saved = path.join(folder, "models.tar.gz");
+  await archive.saveAs(saved);
+  ok(archive.suggestedFilename() === "models.tar.gz" &&
+     execFileSync("tar", ["-xzOf", saved, "models/big.bin"], { maxBuffer: 1 << 23 }).equals(Buffer.alloc(3 * 1024 * 1024)),
+     "a folder comes with all that is in it", archive.suggestedFilename());
+  fs.chmodSync(path.join(volume, "models/big.bin"), 0);
+  await press("models", ".tar.gz");
+  await page.getByText("big.bin cannot be read by the login user").waitFor();
+  ok(await row(strange).isVisible(), "one that cannot be read is named, and the page stays");
+  await shot("refused-download");
+  fs.chmodSync(path.join(volume, "models/big.bin"), 0o644);
+  fs.renameSync(path.join(volume, strange), path.join(volume, "gone"));
+  await press(strange, "Download");
+  await page.getByText("not found on the instance").waitFor();
+  ok(await row(strange).isVisible(), "so is a file that is gone");
+  fs.renameSync(path.join(volume, "gone"), path.join(volume, strange));
+
   await page.getByRole("button", { name: "Sizes", exact: true }).click();
   await page.getByText("3.0 MB · 1 files").waitFor();
   ok(true, "a folder has the size of all that is in it");

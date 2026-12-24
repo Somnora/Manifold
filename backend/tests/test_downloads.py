@@ -2,6 +2,7 @@
 (tests/ssh_box.py) and a real web server, so that both can break."""
 
 import asyncio
+import contextlib
 import hashlib
 import os
 
@@ -11,9 +12,12 @@ import uvicorn
 
 import app.mcp_server as mcp_server
 from app import main
+from app.lambda_api import MockLambdaClient
+from app.sidecar_client import MockSidecarClient
+from app.storage import MockStorage
 from tests.conftest import make_settings
 from tests.harness_support import PATIENCE_SECONDS
-from tests.ssh_box import SCRATCH, VOLUME, Box
+from tests.ssh_box import VOLUME, Box
 from tests.test_files import _launch_connected_async
 from tests.test_uploads import MIB, sha256, until
 
@@ -21,15 +25,25 @@ MODEL = f"{VOLUME}/outputs/model.pt"
 
 
 @pytest.fixture
-async def box(tmp_path, mock_client, mock_storage, mock_sidecar, monkeypatch):
-    """A box with a model on it, the app in front of it, and the agents' tools
-    connected to the app."""
-    async with Box(tmp_path / "box") as box:
+async def box(tmp_path, monkeypatch):
+    """A box with a model on it."""
+    async with connected(Box(tmp_path / "box"), tmp_path, monkeypatch) as box:
+        box.new = os.urandom(20 * MIB)
+        box.path(MODEL).parent.mkdir()
+        box.path(MODEL).write_bytes(box.new)
+        yield box
+
+
+@contextlib.asynccontextmanager
+async def connected(box, tmp_path, monkeypatch):
+    """The app in front of a box, and the agents' tools connected to the app."""
+    clouds = MockLambdaClient()
+    async with box:
         app = main.create_app(
-            make_settings(tmp_path), lambda_client=mock_client,
-            storage_factory=lambda fs: mock_storage,
+            make_settings(tmp_path), lambda_client=clouds,
+            storage_factory=lambda fs: MockStorage(),
             connect_fn=lambda host: box.connect,
-            sidecar_factory=lambda conn: mock_sidecar)
+            sidecar_factory=lambda conn: MockSidecarClient())
         server = uvicorn.Server(uvicorn.Config(app, port=0, log_level="critical"))
         serving = asyncio.create_task(server.serve())
         await until(lambda: server.started)
@@ -39,10 +53,7 @@ async def box(tmp_path, mock_client, mock_storage, mock_sidecar, monkeypatch):
             monkeypatch.setattr(mcp_server, "_client", client)
             monkeypatch.setattr(mcp_server, "FILE_RETRY_SECONDS", 0.05, raising=False)
             box.app, box.client = app, client
-            box.id = await _launch_connected_async(app, mock_client)
-            box.new = os.urandom(20 * MIB)
-            box.path(MODEL).parent.mkdir()
-            box.path(MODEL).write_bytes(box.new)
+            box.id = await _launch_connected_async(app, clouds)
             yield box
             for download in list(mcp_server._Download.running.values()):
                 download.task.cancel()
@@ -218,8 +229,7 @@ async def test_an_app_that_cannot_compare_is_named(box, here, monkeypatch):
 # -- the route, which the dashboard uses too ----------------------------------------
 
 
-@pytest.mark.parametrize("what", ["download", "archive"])
-async def test_a_machine_is_in_use_while_a_file_comes(box, what, monkeypatch):
+async def test_a_machine_is_in_use_while_a_file_comes(box, monkeypatch):
     """Only the start of a download counted. One that took longer than the
     idle limit lost its machine in the middle."""
     dispatcher = box.app.state.dispatcher
@@ -234,16 +244,11 @@ async def test_a_machine_is_in_use_while_a_file_comes(box, what, monkeypatch):
             await dispatcher._check_idle()
             await asyncio.sleep(0.001)
 
-    path = f"/instances/{box.id}/files/{what}"
-    if what == "archive":                     # what tar would have written
-        name = hashlib.sha256(MODEL.encode()).hexdigest()[:16]
-        packed = box.path(f"{SCRATCH}/.manifold-archives/{name}.tar.gz")
-        packed.parent.mkdir(parents=True)
-        packed.write_bytes(box.new)
     dispatcher.touch_activity(box.id)
     box.on_read = time_goes_by
     looking = asyncio.create_task(look())
-    answer = await box.client.get(path, params={"path": "outputs/model.pt"})
+    answer = await box.client.get(f"/instances/{box.id}/files/download",
+                                  params={"path": "outputs/model.pt"})
     looking.cancel()
     assert sha256(answer.content) == sha256(box.new)
     assert now[0] > 1000 + dispatcher.settings.idle.timeout_seconds * 1.5
@@ -257,6 +262,14 @@ async def test_a_browser_knows_how_much_is_coming(box):
     assert sha256(answer.content) == sha256(box.new[5 * MIB:])
 
 
+async def test_a_browser_is_told_that_a_download_broke_off(box):
+    """What had come looked like the whole file."""
+    box.break_at = 13 * MIB
+    with pytest.raises(httpx.RemoteProtocolError):
+        await box.client.get(f"/instances/{box.id}/files/download",
+                             params={"path": "outputs/model.pt"})
+
+
 async def test_any_name_can_be_downloaded(box):
     name = 'モデル "v1".pt'
     box.path(f"{VOLUME}/outputs/{name}").write_bytes(b"x")
@@ -264,3 +277,18 @@ async def test_any_name_can_be_downloaded(box):
                                   params={"path": f"outputs/{name}"})
     assert answer.status_code == 200 and answer.content == b"x"
     assert "filename*=utf-8''%E3%83%A2" in answer.headers["content-disposition"]
+
+
+async def test_asked_first_it_says_whether_a_file_can_be_had(box):
+    """A refused download took the place of the page, and the desktop app has
+    no way back."""
+    async def ask(path):
+        return await box.client.get(f"/instances/{box.id}/files/download",
+                                    params={"path": path, "check": True})
+
+    assert (await ask("outputs/model.pt")).json() == {"path": MODEL, "size_bytes": 20 * MIB}
+    assert (await ask("outputs/nope.pt")).status_code == 404
+    box.path(MODEL).chmod(0)
+    refused = await ask("outputs/model.pt")
+    assert refused.status_code == 502 and "ermission denied" in refused.json()["detail"]
+    assert box.sent == 0

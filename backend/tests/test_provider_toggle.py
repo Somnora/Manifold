@@ -20,6 +20,7 @@ from app.config import Guardrails
 from app.providers.base import ProviderError, ProviderUnavailable
 from app.providers.gcp_provider import MockGCPProvider
 from tests.conftest import wait_for_launch_status
+from tests.test_uploads import until
 
 # A target the mock GCP catalog can actually satisfy. Nothing about it is
 # valid on Lambda, which is the point: a launch that lands on the wrong
@@ -728,6 +729,7 @@ async def test_mcp_launch_omits_provider_unless_asked(mcp_wired, mock_client):
     # the refusal proves the name travelled (a dropped provider would have
     # launched on Lambda instead).
     assert "not configured yet" in override["error"], override
+    await until(lambda: mock_client.launch_calls)
     assert len(mock_client.launch_calls) == 1
 
 
@@ -762,6 +764,7 @@ def test_a_flip_takes_effect_on_the_very_next_launch(client, mock_client):
     second = client.post("/instances", json=GCP_TARGET)
     assert second.status_code == 202, second.text
     assert second.json()["launch"]["provider"] == "gcp"
+    wait_for_launch_status(client, second.json()["launch"]["id"])
     assert len(gcp.instances) == 1
 
 

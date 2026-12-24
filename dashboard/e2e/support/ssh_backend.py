@@ -24,15 +24,15 @@ from app.main import create_app                              # noqa: E402
 from app.sidecar_client import RealSidecarClient             # noqa: E402
 from app.storage import MockStorage                          # noqa: E402
 from tests.conftest import make_settings                     # noqa: E402
-from tests.ssh_box import GpuBox                             # noqa: E402
 from tests.test_files import _launch_connected_async         # noqa: E402
+from tests.test_folder_download import FolderBox             # noqa: E402
 
 LINE = 12_000_000            # bytes a second
 logging.getLogger("asyncssh").setLevel(logging.WARNING)    # it writes down every command
 
 
 async def main(port: int, folder: Path) -> None:
-    async with GpuBox(folder / "box") as box:
+    async with FolderBox(folder / "box") as box:
         box.rate = LINE
         python = (box.tools / "python3").read_text()
         box.tool("ps", "")

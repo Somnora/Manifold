@@ -22,7 +22,6 @@ import math
 import os
 import re
 import secrets
-import shlex
 import sqlite3
 import time
 from contextlib import asynccontextmanager, contextmanager
@@ -91,6 +90,7 @@ from .auth import (
     hash_token,
     valid_principal_name,
 )
+from . import folder_download
 from . import localmodels
 from . import uploads
 from . import volumes
@@ -1798,13 +1798,10 @@ def create_app(
     # the backend was fine while the browser stalled. Registered before the
     # network guard so the guard stays outermost.
     if settings.diagnostics.slow_request_seconds > 0:
-        from .diagnostics import measure_request
-
-        @app.middleware("http")
-        async def _time_requests(request, call_next):
-            return await measure_request(
-                call_next, request,
-                settings.diagnostics.slow_request_seconds)
+        from .diagnostics import RequestTimer
+        app.add_middleware(
+            RequestTimer,
+            threshold_seconds=settings.diagnostics.slow_request_seconds)
 
     # Phase 81: added LAST = OUTERMOST, and unconditionally. The network
     # policy is judged before any credential conversation: an unauthorized
@@ -4338,7 +4335,7 @@ def create_app(
     def _upload_errors(what: str = "upload"):
         try:
             yield
-        except uploads.UploadRefused as exc:
+        except (uploads.UploadRefused, folder_download.CannotPack) as exc:
             raise HTTPException(exc.status, exc.message)
         except ConnectionError as exc:
             raise HTTPException(409, str(exc))
@@ -4421,7 +4418,7 @@ def create_app(
     @app.get("/instances/{instance_id}/files/download")
     async def download_file(instance_id: str, path: str,
                             offset: DbInt = 0, max_bytes: OptionalDbInt = None,
-                            sha256: str | None = None):
+                            sha256: str | None = None, check: bool = False):
         """Stream a file down from the instance over SFTP.
 
         `offset`/`max_bytes` serve a byte range, and X-File-Size always
@@ -4430,7 +4427,8 @@ def create_app(
         on the instance first, and 412 says that its file begins with others
         (Phase 165): the same place can hold another file by now. With
         max_bytes=0 that is all that is done, which is how the MCP
-        download_file tool makes sure of a file that has come.
+        download_file tool makes sure of a file that has come. `check` only
+        says whether the file can be had, as for a folder.
         """
         import posixpath
         from fastapi.responses import StreamingResponse
@@ -4461,6 +4459,8 @@ def create_app(
 
         # Pull the first chunk BEFORE responding, so missing files are a
         # real 404 instead of a broken 200 stream.
+        if check:
+            max_bytes = 0
         length = total - offset if max_bytes is None \
             else max(0, min(max_bytes, total - offset))
         gen = conn.sftp_read(remote, offset=offset, max_bytes=length)
@@ -4476,6 +4476,8 @@ def create_app(
         except Exception as exc:
             raise HTTPException(502, f"download failed: {exc}")
 
+        if check:
+            return {"path": remote, "size_bytes": total}
         dispatcher.touch_activity(instance_id)
         if max_bytes != 0:               # 0: only the comparison was asked for
             db.record_audit(current_principal(), "file_download",
@@ -4603,10 +4605,11 @@ def create_app(
         return result
 
     @app.get("/instances/{instance_id}/files/archive")
-    async def fs_archive(instance_id: str, path: str):
-        """Download a whole directory as one .tar.gz: tar runs ON the
-        instance (compression where bandwidth is cheap), the archive is
-        streamed down over SFTP, and the temp file is removed after.
+    async def fs_archive(instance_id: str, path: str, check: bool = False):
+        """Download a whole directory as one .tar.gz. tar runs ON the instance
+        (compression where bandwidth is cheap) and what it writes is sent on
+        as it comes. With `check`, only say whether it can be had: a refusal
+        of the download itself would take the place of the page.
 
         Mount asserted because of what this archive is FOR: people take one
         before terminating a box. Against an unmounted volume it would tar
@@ -4622,34 +4625,34 @@ def create_app(
             refusal=("Nothing was archived: that path is not the volume "
                      "right now, so the archive would have held the boot "
                      "disk's contents under the volume's name."))
-        parent, name = posixpath.dirname(remote), posixpath.basename(remote)
+        name = posixpath.basename(remote)
         if not name:
             raise HTTPException(400, "cannot archive a filesystem root")
-        tmp = ("/workspace/ephemeral/.manifold-archives/"
-               + hashlib.sha256(remote.encode()).hexdigest()[:16] + ".tar.gz")
-        # Compressing a large tree can take a while; bound it generously.
-        exit_status, _, stderr = await conn.run(
-            f"mkdir -p /workspace/ephemeral/.manifold-archives && "
-            f"tar czf {shlex.quote(tmp)} -C {shlex.quote(parent)} "
-            f"{shlex.quote(name)}",
-            timeout=600,
-        )
-        if exit_status != 0:
-            raise HTTPException(
-                502, f"tar failed (exit {exit_status}): {stderr[:200]}")
+        with _upload_errors("download"):
+            await folder_download.look(conn, remote)
+        if check:
+            return {"path": remote}
         dispatcher.touch_activity(instance_id)
         db.record_audit(current_principal(), "file_archive", f"{instance_id}:{remote}")
 
+        def tell(title: str, body: str) -> None:
+            db.note("backend", "file_archive_incomplete",
+                    f"{instance_id}:{remote}: {body}")
+            notifier.notify("data_transferred", title, body, ref=instance_id)
+
         async def stream():
+            packed = folder_download.pack(conn, remote, lambda said: tell(
+                f"{name}.tar.gz: files changed while they were packed",
+                f"What came of these may be a mix of old and new: {said}"))
             try:
-                async for chunk in conn.sftp_read(tmp):
-                    dispatcher.touch_activity(instance_id)
-                    yield chunk
-            finally:
-                try:
-                    await conn.run(f"rm -f {shlex.quote(tmp)}")
-                except ConnectionError:
-                    pass   # connection died mid-download; temp dies with box
+                async with contextlib.aclosing(packed):
+                    async for block in packed:
+                        dispatcher.touch_activity(instance_id)
+                        yield block
+            except (ConnectionError, folder_download.CannotPack) as exc:
+                tell(f"The download of {name}.tar.gz broke off",
+                     f"What arrived is not complete: {exc}")
+                raise
 
         return StreamingResponse(
             stream(),

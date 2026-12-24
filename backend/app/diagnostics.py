@@ -41,6 +41,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 logger = logging.getLogger("manifold.diagnostics")
 
@@ -95,42 +96,64 @@ def setup_file_logging(data_root: Path) -> Path | None:
         return None
 
 
-def _asked_to_wait(request) -> float:
+def _asked_to_wait(query: bytes) -> float:
     """The seconds a long poll's caller asked the backend to hold it
     (`wait_seconds`, or `timeout` when waiting for a launch). Holding it that
     long is what was asked for, not slowness, and a log full of such lines
     hides the ones that explain a freeze."""
     try:
-        query = request.query_params
-        return max(0.0, float(query.get("wait_seconds") or query.get("timeout") or 0))
+        asked = dict(parse_qsl(query.decode("latin-1")))
+        return max(0.0, float(asked.get("wait_seconds") or asked.get("timeout") or 0))
     except ValueError:
         return 0.0          # not a number: the route refuses it
 
 
-async def measure_request(call_next, request, threshold_seconds: float):
-    """Time one request; log it if it crossed the threshold.
+class RequestTimer:
+    """Logs each request whose answer took longer than the threshold to begin.
 
-    The response is returned unchanged whatever happens, and a failure in
-    the timing path can never turn a working request into an error.
+    Pure ASGI, not `@app.middleware("http")`: that one ends a streamed answer
+    properly when it fails in the middle, so half a file looked like all of it
+    (Phase 166). A failure in the timing can never turn a working request into
+    an error.
     """
-    started = time.monotonic()
-    try:
-        return await call_next(request)
-    finally:
+
+    def __init__(self, app, threshold_seconds: float):
+        self.app = app
+        self.threshold = threshold_seconds
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        started: float | None = time.monotonic()
+
+        def note() -> None:
+            nonlocal started
+            if started is None:
+                return
+            elapsed, started = time.monotonic() - started, None
+            try:
+                if elapsed - _asked_to_wait(scope["query_string"]) >= self.threshold:
+                    logger.warning(
+                        "slow_request %s %s took %.1fs (threshold %.1fs)",
+                        scope["method"], scope["path"], elapsed, self.threshold)
+            except Exception:   # noqa: BLE001 - never break a served request
+                pass
+
+        async def begin(message):
+            if message["type"] == "http.response.start":
+                note()
+            await send(message)
+
         try:
-            elapsed = time.monotonic() - started
-            if elapsed - _asked_to_wait(request) >= threshold_seconds:
-                logger.warning(
-                    "slow_request %s %s took %.1fs (threshold %.1fs)",
-                    request.method, request.url.path, elapsed,
-                    threshold_seconds)
-        except Exception:   # noqa: BLE001 - never break a served request
-            pass
+            await self.app(scope, receive, begin)
+        finally:
+            note()
 
 
 # Where this package's code comes from, as Python names it in a stack: a folder
 # here, just "app" in the packaged app.
-OWN_CODE = os.path.dirname(setup_file_logging.__code__.co_filename)
+THIS_FILE = setup_file_logging.__code__.co_filename
+OWN_CODE = os.path.dirname(THIS_FILE)
 
 
 def describe_stack(ran: list[traceback.FrameSummary]) -> str:
@@ -145,9 +168,9 @@ def describe_stack(ran: list[traceback.FrameSummary]) -> str:
         parts = frame.filename.replace("\\", "/").split("/")
         return f"{'/'.join(parts[-2:])}:{frame.lineno} {frame.name}"
 
-    # measure_request, above, is around every request and says nothing.
+    # RequestTimer, above, is around every request and says nothing.
     own = [f for f in ran[:-1] if f.filename.startswith(OWN_CODE + os.sep)
-           and f.name != "measure_request"]
+           and not (f.filename == THIS_FILE and f.name in ("__call__", "begin"))]
     return " < ".join(place(f) for f in [ran[-1], *reversed(own[-4:])])
 
 

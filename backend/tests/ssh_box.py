@@ -6,6 +6,7 @@ so what a rename, a hole in a file or a lost connection does is real.
 """
 
 import asyncio
+import math
 import sys
 
 import asyncssh
@@ -136,6 +137,8 @@ class GpuBox(Box):
         self.tool("python3", f'exec {sys.executable} "$@"')
         self.asked: list[str] = []             # the commands that ran
         self.ended = None                      # the last one's exit code
+        self.passed_on = 0                     # bytes that commands have said
+        self.break_after = math.inf            # its links break at this one, once
 
     def tool(self, name: str, script: str) -> None:
         (self.tools / name).write_text(f"#!/bin/bash\n{script}\n")
@@ -153,12 +156,24 @@ class GpuBox(Box):
             command = command.replace(folder, str(self.path(folder)))
         done = await asyncio.create_subprocess_shell(
             command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            env={"HOME": str(self.path(HOME)), "PATH": f"{self.tools}:/usr/bin:/bin"})
-        out, err = await done.communicate()
-        self.ended = done.returncode
+            env={"HOME": str(self.path(HOME)), "PATH": f"{self.tools}:/usr/bin:/bin",
+                 "COPYFILE_DISABLE": "1"})     # a Mac's tar adds files of its own
         try:
-            process.stdout.write(out)
-            process.stderr.write(err)
+            await asyncio.gather(self._pass_on(done.stdout, process.stdout),
+                                 self._pass_on(done.stderr, process.stderr))
+            self.ended = await done.wait()
             process.exit(done.returncode)
-        except BrokenPipeError:
-            pass                               # nobody waited for the answer
+        except (BrokenPipeError, ConnectionError):
+            # Nobody waits for the answer. As under sshd, the next thing it
+            # writes ends it.
+            done._transport.close()
+            self.ended = await done.wait()
+
+    async def _pass_on(self, source, to) -> None:
+        while block := await source.read(65536):
+            if self.passed_on + len(block) > self.break_after:
+                self.break_after = math.inf
+                self.break_links()
+            to.write(block)
+            await to.drain()
+            self.passed_on += len(block)

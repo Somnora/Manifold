@@ -24,6 +24,7 @@ from tests.conftest import (
     mock_connect_fn,
     wait_for_launch_status,
 )
+from tests.test_uploads import until
 
 
 def _fs(name: str, region: str) -> FilesystemInfo:
@@ -377,10 +378,7 @@ async def test_mcp_launch_gpu_forwards_extras(mcp_wired, mock_client):
         note="phase 103 test",
     )
     assert "error" not in result, result
-    wait_until(
-        lambda: mock_client.launch_calls,
-        message="the launch reaching the provider",
-    )
+    await until(lambda: mock_client.launch_calls)
     assert mock_client.launch_calls[0]["filesystem_names"] == [
         "manifold-data", "crop-archive"]
 

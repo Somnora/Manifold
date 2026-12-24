@@ -26,6 +26,7 @@ import enum
 import json
 import logging
 import os
+import shlex
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -775,9 +776,10 @@ class ManagedConnection:
 class _MockStream:
     """Reader side of a MockSSHProcess: read(n) and line iteration."""
 
-    def __init__(self):
+    def __init__(self, nothing: str | bytes = ""):
         self._queue: asyncio.Queue[str | None] = asyncio.Queue()
-        self._buffer = ""
+        self._nothing = nothing            # b"" for a stream of bytes
+        self._buffer = nothing
         self._eof = False
 
     def _feed(self, data: str) -> None:
@@ -789,16 +791,16 @@ class _MockStream:
     async def read(self, n: int = -1) -> str:
         if self._buffer:
             if n < 0:      # read-all: slicing [:n] would drop the last char
-                data, self._buffer = self._buffer, ""
+                data, self._buffer = self._buffer, self._nothing
             else:
                 data, self._buffer = self._buffer[:n], self._buffer[n:]
             return data
         if self._eof:
-            return ""
+            return self._nothing
         chunk = await self._queue.get()
         if chunk is None:
             self._eof = True
-            return ""
+            return self._nothing
         if n == -1 or len(chunk) <= n:
             return chunk
         self._buffer = chunk[n:]
@@ -1137,6 +1139,14 @@ class MockSSHConnection:
 
             return _Checksum()
 
+        if "find \"$real\"" in command:
+            # folder_download.look_line: everything here can be read.
+            class _Look:
+                exit_status = 0 if self._files_in(command) else 44
+                stdout = stderr = ""
+
+            return _Look()
+
         if command.startswith("rm -f /tmp/manifold-secret-"):
             # The dispatcher's secret env-file cleanup, made observable:
             # tests assert the file is GONE, not merely that rm was sent.
@@ -1158,8 +1168,35 @@ class MockSSHConnection:
         if command is not None:
             self.commands.append(command)
         process = MockSSHProcess(command, term_size=term_size)
+        if command and "exec tar -czf -" in command:
+            # folder_download.pack_line, with what the demo box really holds.
+            process.stdout = _MockStream(b"")
+            process.stderr = _MockStream(b"")
+            process.stdout._feed(self._tar_gz(command))
+            process.stdout._feed_eof()
+            process.stderr._feed_eof()
         self.processes.append(process)
         return process
+
+    def _files_in(self, command: str) -> dict[str, bytes]:
+        """The files in the folder that a line of folder_download is about, by
+        their name in its archive."""
+        folder = shlex.split(command.partition(")")[0])[3]
+        above = folder.rstrip("/").rpartition("/")[0] + "/"
+        return {path.removeprefix(above): data
+                for path, data in self.sftp_files.items()
+                if path == folder or path.startswith(folder.rstrip("/") + "/")}
+
+    def _tar_gz(self, command: str) -> bytes:
+        import io
+        import tarfile
+        packed = io.BytesIO()
+        with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+            for name, data in self._files_in(command).items():
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                archive.addfile(entry, io.BytesIO(data))
+        return packed.getvalue()
 
     def _finish_open_processes(self) -> None:
         """End any still-streaming processes (mock servers): a real SSH

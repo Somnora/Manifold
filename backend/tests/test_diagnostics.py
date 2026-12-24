@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from urllib.parse import urlencode
 
 import asyncssh
 import httpx
@@ -28,8 +29,8 @@ from app.diagnostics import (
     CHATTY_LIBRARIES,
     OWN_CODE,
     LoopWatch,
+    RequestTimer,
     loop_lag_monitor,
-    measure_request,
     setup_file_logging,
 )
 from tests.harness_support import PATIENCE_SECONDS
@@ -136,34 +137,44 @@ def _drop_file_handlers():
 # -- slow requests --------------------------------------------------------------
 
 
-class FakeRequest:
-    def __init__(self, path="/instances", method="GET", **query):
-        self.method = method
-        self.url = type("U", (), {"path": path})()
-        self.query_params = query
+async def ask(route, threshold: float, path="/instances", **query) -> list[dict]:
+    """What a client gets from `route` with the timer around it."""
+    async def app(_scope, _receive, send):
+        await route()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    await RequestTimer(app, threshold)(
+        {"type": "http", "method": "GET", "path": path,
+         "query_string": urlencode(query).encode()}, None, send)
+    return sent
 
 
 async def test_a_slow_request_is_logged_with_its_path(caplog):
-    async def slow(_request):
+    async def slow():
         await asyncio.sleep(0.05)
-        return "response"
 
     with caplog.at_level(logging.WARNING):
-        result = await measure_request(slow, FakeRequest(), 0.01)
+        sent = await ask(slow, 0.01)
 
-    assert result == "response", "the response must pass through untouched"
-    assert any("slow_request" in r.message and "/instances" in r.message
-               for r in caplog.records)
+    assert sent[1]["body"] == b"ok", "the response must pass through untouched"
+    [line] = [r.message for r in caplog.records if "slow_request" in r.message]
+    assert "GET /instances took 0." in line
 
 
 async def test_a_fast_request_says_nothing(caplog):
     """Silence is the OTHER half of the answer: no slow_request line during
     a freeze means the backend was fine and the browser stalled."""
-    async def fast(_request):
-        return "ok"
+    async def fast():
+        pass
 
     with caplog.at_level(logging.WARNING):
-        await measure_request(fast, FakeRequest(), 5.0)
+        await ask(fast, 5.0)
 
     assert [r for r in caplog.records if "slow_request" in r.message] == []
 
@@ -172,7 +183,7 @@ async def test_a_wait_the_caller_asked_for_is_not_slowness(caplog):
     """A long poll that is held as long as it was asked to be was on time.
     173 of the 522 slow_request lines of a real log were launches being
     waited for, and following a harness session would add one a minute."""
-    async def held(_request):
+    async def held():
         await asyncio.sleep(0.05)
 
     def lines():
@@ -180,22 +191,22 @@ async def test_a_wait_the_caller_asked_for_is_not_slowness(caplog):
 
     with caplog.at_level(logging.WARNING):
         for query in ({"wait_seconds": "45"}, {"timeout": "45.0"}):
-            await measure_request(held, FakeRequest("/launches/x/wait", **query), 0.01)
+            await ask(held, 0.01, "/launches/x/wait", **query)
         assert lines() == []
         # Held for longer than was asked, or for no reason, is still told.
         for query in ({"wait_seconds": "0.01"}, {"wait_seconds": "nonsense"}, {}):
-            await measure_request(held, FakeRequest("/launches/x/wait", **query), 0.01)
+            await ask(held, 0.01, "/launches/x/wait", **query)
         assert len(lines()) == 3
 
 
 async def test_a_failing_request_still_raises_its_own_error(caplog):
     """Timing must never swallow or replace the real failure."""
-    async def boom(_request):
+    async def boom():
         raise ValueError("the actual bug")
 
     with caplog.at_level(logging.WARNING):
         with pytest.raises(ValueError, match="the actual bug"):
-            await measure_request(boom, FakeRequest(), 0.0)
+            await ask(boom, 0.0)
 
 
 # -- the event-loop heartbeat ---------------------------------------------------

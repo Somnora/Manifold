@@ -18556,3 +18556,49 @@ beginning would be found after hours.
 
 **Not done.** Making an archive of a large folder does not count as use while
 `tar` runs (ten minutes at most). A browser's download cannot be compared.
+
+## 2026-12-24 - Phase 166: a folder of any size can be downloaded, and a refusal does not take the page away
+
+**Found.** "Download folder" packed the folder into one file on the instance
+first, and sent that. It had ten minutes, and `tar` packs model files at about
+50 MB/s: a folder above 30 GB never came, a smaller one showed nothing for
+minutes, and after the limit `tar` ran on and its file stayed. The file had one
+fixed name, so two downloads of one folder wrote to the same one, and the first
+that was done deleted it. A single log that grew while it was read made `tar`
+exit with 1, and the whole download was refused. Of a link to a folder
+(`latest`) came an archive with nothing but the link in it.
+
+When a download was refused, the answer took the place of the page. In the
+desktop app that was the whole window, with raw error text and no way back
+(tried with the installed 0.3.3).
+
+**What.** `tar` writes straight into the SSH connection, and each piece goes on
+to the browser. Nothing is put on the instance's disk, there is no time limit,
+and each download is on its own.
+
+- Before anything is sent, the instance is asked whether the folder is there and
+  whether the login user can read all of it. The first file that cannot be read
+  is named. If that question takes too long, the download starts anyway.
+- When files changed while they were packed, the archive is good and the bell
+  names them. Everything else that goes wrong breaks the download off, and the
+  bell says why: a browser only shows that it failed.
+- The page asks first (`check=true`, on the route for files too), and shows a
+  refusal where the user is. The download itself runs in a hidden frame, so
+  that one that is refused after all does not take the page away either.
+
+**A broken answer looked complete.** The first test of a link that broke in the
+middle found this: the browser got a proper end, and the archive looked whole.
+The cause was the helper that logs slow requests. It was made with
+`@app.middleware("http")`, which ends a streamed answer normally when the route
+fails in the middle of it. It is a plain ASGI class now (`RequestTimer`). This
+concerned every answer that is sent in pieces without a length: the gateway's
+model answers and the event streams too.
+
+**Alternatives.** Longer time for `tar`: still nothing to see, and room for the
+whole archive needed on the instance. No compression: checkpoints hardly get
+smaller, but logs and datasets do, and the line is slower than `tar`.
+`<a download>` instead of a frame: it would save the refusal as the file.
+
+**Not done.** A folder download that broke off begins anew; only single files
+go on (`download_file`). The browser cannot show how much is left, because
+nobody knows how large the archive will be.

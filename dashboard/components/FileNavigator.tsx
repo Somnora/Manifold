@@ -101,9 +101,12 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
   // must never appear in a URL.
   async function download(url: string) {
     setError("");
+    setNotice("Looking whether all of it can be read…");
     try {
       await api.startDownload(url);
+      setNotice("The download has started.");
     } catch (err) {
+      setNotice("");
       setError(err instanceof ApiError ? err.message : String(err));
     }
   }

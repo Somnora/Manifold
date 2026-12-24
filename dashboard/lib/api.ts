@@ -1679,12 +1679,22 @@ export const api = {
   // a download click first mints a single-use ~60s nonce over the authed
   // channel, then navigates to the nonce URL. Against an open backend the
   // nonce is minted but never checked - one code path either way.
+  //
+  // It asks first whether the file can be had. A refusal of the download
+  // itself took the place of the page, and the desktop app has no way back.
+  // The frame is for one that is refused after all.
   startDownload: async (url: string) => {
+    await request(`${url.slice(API_BASE.length)}&check=true`, {
+      timeoutMs: 150_000,
+    });
     const { nonce } = await request<{
       nonce: string;
       expires_in_seconds: number;
     }>("/downloads/token", { method: "POST" });
-    window.location.assign(`${url}&nonce=${encodeURIComponent(nonce)}`);
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.src = `${url}&nonce=${encodeURIComponent(nonce)}`;
+    document.body.append(frame);
   },
 
   recentFiles: (instanceId: string, hours = 24, limit = 50) =>

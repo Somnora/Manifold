@@ -1,6 +1,5 @@
 """File navigator: browse / usage / delete (sidecar-backed) + tar.gz archive."""
 
-import hashlib
 
 from tests.test_reconcile import launch_connected
 
@@ -84,31 +83,6 @@ def test_delete_refuses_root(client):
     })
     assert resp.status_code == 400
     assert "root" in resp.json()["detail"]
-
-
-def test_archive_streams_targz(client):
-    _, instance_id = launch_connected(client)
-    conn = client.app.state.orchestrator.connections[instance_id]
-    ssh = conn.ssh_connection()
-
-    # The mock run() records but doesn't execute tar, so seed the archive
-    # bytes at the deterministic temp path the endpoint computes.
-    remote = "/lambda/nfs/manifold-data/outputs"
-    tmp = ("/workspace/ephemeral/.manifold-archives/"
-           + hashlib.sha256(remote.encode()).hexdigest()[:16] + ".tar.gz")
-    ssh.sftp_files[tmp] = b"\x1f\x8b-fake-targz-bytes"
-
-    resp = client.get(f"/instances/{instance_id}/files/archive",
-                      params={"path": "outputs"})
-    assert resp.status_code == 200
-    assert resp.headers["content-type"] == "application/gzip"
-    assert 'filename="outputs.tar.gz"' in resp.headers["content-disposition"]
-    assert resp.content == b"\x1f\x8b-fake-targz-bytes"
-
-    # tar ran on the instance with quoted paths, and the temp was cleaned.
-    tar_cmd = next(c for c in ssh.commands if "tar czf" in c)
-    assert "-C /lambda/nfs/manifold-data outputs" in tar_cmd
-    assert any(c.startswith("rm -f ") and tmp in c for c in ssh.commands)
 
 
 def test_archive_rejects_jail_escape(client):
