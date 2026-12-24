@@ -284,9 +284,10 @@ def _cost_state(row: dict) -> str:
 
 
 async def test_an_instance_that_vanishes_while_booting_is_an_observed_stop(
-        settings, db):
+        settings, db, monkeypatch):
     """We were watching when it disappeared, so the stop is a fact. Recording
     it keeps the row exactly-known instead of a range nobody can close."""
+    monkeypatch.setattr("app.orchestrator.BOOTING_NOT_LISTED_SECONDS", 0.0)
     final = await _failed_boot(settings, db, _VanishingClient())
 
     assert final["status"] == "failed"                  # the launch DID fail

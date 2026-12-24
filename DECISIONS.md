@@ -18761,3 +18761,28 @@ needed is not for Manifold to say.
 
 **Costs.** One question over SSH every two minutes for each machine. A job that
 fills the rest within two minutes is not warned about.
+
+## 2026-12-24 - Phase 174: a machine that is still booting may be missing for a while
+
+**Found**, in the real records. On 2026-12-16 a launch was closed as failed in the
+second it was made: the cloud's list did not have the new machine yet. It booted
+and ran, and Manifold knew of it again 34 minutes later. It billed for 40 minutes,
+and whoever had launched it was told that it had failed.
+
+Phase 137 stopped one way to get there (a list that was asked for before the
+launch). Two places still gave up after a single answer without the machine: the
+sweep of the lists, and the wait for the boot, which asks for the one machine.
+
+**What.** A booting machine counts as gone when its cloud's answers have lacked it
+for five minutes. Until then its launch stays "booting" and counts toward budget
+and machine limits, because it is probably billing. Any answer that has it starts
+the five minutes again. A machine that runs is different: its launch is closed at
+once, and opened again when it is listed (Phase 160), and its job waits (Phase
+172).
+
+**Also found.** Ending a machine while it boots: the wait for the boot went on, saw
+that the machine had ended, and wrote "failed" and a later end over "terminated".
+It now stops when the launch has ended.
+
+**Costs.** A boot that somebody stops in the cloud's own console is reported five
+minutes later, and holds its place among the machines that long.

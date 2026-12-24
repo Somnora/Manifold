@@ -198,6 +198,11 @@ LOOK_FOR_FILES_SECONDS = 120.0
 RESCUE_ROUNDS = 4
 SHORT_ROUND_SECONDS = 30.0
 
+# How long a machine that is still booting may be missing from its cloud's
+# answers before its launch is given up (Phase 174). A cloud can need a while
+# to list a machine that it has just made.
+BOOTING_NOT_LISTED_SECONDS = 300.0
+
 # rsync ends with this when files were gone by the time it came to them: a job
 # that still runs deletes its temporary files. Everything else was copied.
 RSYNC_FILES_GONE = 24
@@ -1113,6 +1118,8 @@ class Orchestrator:
         # Instances whose cloud has been told to end them and has not
         # answered yet.
         self._ending: set[str] = set()
+        # Booting machines that their cloud does not list, since when.
+        self._not_listed_since: dict[str, float] = {}
         # The rescue and the ending that run now, by instance, so that there
         # is one of each (_once); and what ending an instance answered last.
         self._rescues: dict[str, asyncio.Task] = {}
@@ -5081,6 +5088,8 @@ class Orchestrator:
                 continue
             status = launch["status"]
             instance = live.get(instance_id)
+            if instance is not None:
+                self._not_listed_since.pop(instance_id, None)
 
             if status == "active" and instance is None:
                 # OBSERVED: it was running for us, and its own provider now
@@ -5103,6 +5112,8 @@ class Orchestrator:
                     f"longer running; connection reaped and history closed",
                 )
             elif status == "booting" and instance is None:
+                if not self._missing_for_long(instance_id):
+                    continue
                 # It vanished mid-boot: terminated from the provider's
                 # console, or it never came up at all. NOBODY else closes
                 # this row - the boot wait and the provisioning gate both
@@ -5114,8 +5125,8 @@ class Orchestrator:
                 # 'failed', because the launch never became usable; and the
                 # same observed-stop stamps _wait_until_active writes when it
                 # catches this a few seconds earlier, because the evidence is
-                # identical - the row's own provider answered, and this id
-                # was not in the answer.
+                # identical - the row's own provider answered, for minutes,
+                # and this id was not in the answers.
                 self.db.update_launch(
                     launch["id"], status="failed",
                     error=f"instance {instance_id} disappeared from the "
@@ -5192,6 +5203,20 @@ class Orchestrator:
                     f"and its stop was never observed; cost bounded as a "
                     f"range rather than guessed",
                 )
+
+    def _missing_for_long(self, instance_id: str) -> bool:
+        """Has a booting machine been missing from its cloud's answers for so
+        long that it is gone (Phase 174)? Asked each time one lacks it.
+
+        One answer is no evidence: a launch was closed in the second it was
+        made, because the list did not have the machine yet. It ran for 34
+        minutes before anybody knew."""
+        now = time.monotonic()
+        since = self._not_listed_since.setdefault(instance_id, now)
+        if now - since < BOOTING_NOT_LISTED_SECONDS:
+            return False
+        del self._not_listed_since[instance_id]
+        return True
 
     def _is_newest_holder(self, launch: dict, instance_id: str) -> bool:
         """Is `launch` the newest launch row that has `instance_id`?
@@ -5743,6 +5768,13 @@ class Orchestrator:
 
         while True:
             launch_rec = self.db.get_launch(plan.launch_id)
+            if launch_rec and launch_rec["status"] in ("terminated", "failed"):
+                return None         # somebody else wrote down how it ended
+            if instance_id in self._ending:
+                # terminate() is at it and writes down how it ended. This
+                # wait used to write "failed" over that.
+                await asyncio.sleep(max(policy.boot_poll_seconds, 0.05))
+                continue
             p_name = launch_rec['provider'] if launch_rec else 'lambda'
             try:
                 instance = await self.providers.get_provider(
@@ -5789,10 +5821,13 @@ class Orchestrator:
                     return None
                 await asyncio.sleep(policy.boot_poll_seconds)
                 continue
+            if instance is None and not self._missing_for_long(instance_id):
+                await asyncio.sleep(policy.boot_poll_seconds)
+                continue
             if instance is None:
-                # OBSERVED: the provider we just launched through no longer
-                # has this instance. That is the best evidence in the system —
-                # we were watching — so the stop is recorded as a fact rather
+                # OBSERVED: the provider we just launched through has not had
+                # this instance for minutes. That is the best evidence in the
+                # system, we were watching, so the stop is recorded as a fact rather
                 # than left to the reconcile sweep to bound as a guess. The
                 # LAUNCH still failed, so status and error are unchanged.
                 self.db.update_launch(
@@ -5801,6 +5836,7 @@ class Orchestrator:
                     terminated_at=utcnow(), resolved_at=utcnow(),
                 )
                 return None
+            self._not_listed_since.pop(instance_id, None)
             if instance.status == "active" and instance.ip:
                 return instance
             if instance.status in BOOT_ABORT_STATUSES:

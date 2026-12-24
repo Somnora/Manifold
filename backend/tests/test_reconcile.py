@@ -194,7 +194,7 @@ async def test_observed_stop_stamps_both_columns(settings, db, mock_client):
 
 @pytest.mark.asyncio
 async def test_a_booting_row_whose_instance_vanished_is_closed(
-        settings, db, mock_client):
+        settings, db, mock_client, monkeypatch):
     """Nobody else closes this row, and it counted up forever.
 
     The boot wait and the provisioning gate both work through a connection,
@@ -206,6 +206,7 @@ async def test_a_booting_row_whose_instance_vanished_is_closed(
     stamps because the evidence is the same one the active branch acts on
     (the row's own provider answered, and this id was not in the answer).
     """
+    monkeypatch.setattr("app.orchestrator.BOOTING_NOT_LISTED_SECONDS", 0.0)
     lid = _seed(db, "i-vanished-mid-boot", "booting",
                 launched_at="2026-08-10T20:00:00+00:00")
     orch = _orchestrator(settings, db, mock_client)
@@ -270,10 +271,12 @@ class _BlinkingLambda(MockLambdaClient):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["active", "booting"])
-async def test_an_end_read_from_one_list_is_taken_back(settings, db, status):
+async def test_an_end_read_from_one_list_is_taken_back(
+        settings, db, status, monkeypatch):
     """A machine that one list lacked and the next one has did not end. Its
     launch used to stay closed: it cost $0 from then on, and nothing that
     counts running machines counted it."""
+    monkeypatch.setattr("app.orchestrator.BOOTING_NOT_LISTED_SECONDS", 0.0)
     cloud = _BlinkingLambda()
     instance_id = await _live_instance(cloud)
     lid = _seed(db, instance_id, status, launched_at="2026-08-10T20:00:00+00:00")
