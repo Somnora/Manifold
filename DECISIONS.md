@@ -18602,3 +18602,36 @@ smaller, but logs and datasets do, and the line is slower than `tar`.
 **Not done.** A folder download that broke off begins anew; only single files
 go on (`download_file`). The browser cannot show how much is left, because
 nobody knows how large the archive will be.
+
+## 2026-12-24 - Phase 167: the Intel Mac app has an OpenSSL of its own
+
+**Found** by the trial build of phases 156 to 165: `check-mac-version.sh`
+stopped the Intel app, because three OpenSSL libraries in it were made for
+macOS 15. The makers of `cryptography` publish no build for Intel Macs since
+version 49, so uv compiles it on GitHub's machine, and it took the OpenSSL that
+Homebrew has there. In v0.3.3 nearly everything was made for macOS 15, so this
+one did not stand out.
+
+**What.** On an Intel Mac, `build-backend.sh` first builds OpenSSL for macOS 12
+(`build-openssl.sh`: a fixed version, compared with its SHA-256), and
+`cryptography` takes it in, as the published builds do. A test compares the
+version with the one in the published builds, so that an update of
+`cryptography` does not leave the Intel app with an older OpenSSL.
+
+**The cache.** uv keeps what it has compiled, and does not notice that it was
+made with another OpenSSL: tried, `--reinstall-package` put the Homebrew build
+back. GitHub keeps uv's cache between builds. So that one package is taken out
+of the cache first.
+
+**Alternatives.** `cryptography` 48.0.1, the last with an Intel build: no more
+security fixes for Intel. Promising macOS 15 for Intel only: the last macOS for
+many Intel Macs is older. No Intel app at all: GitHub's Intel machines go away
+in August 2027, and then this question comes up again.
+
+**Costs.** Some minutes more for the Intel build (OpenSSL took two and a half here).
+
+**Not tried:** an Intel Mac. This was rehearsed on Apple Silicon, with the
+script told that it is on an Intel one and may not take the published
+`cryptography`. The packed backend started, answered its tools and named no
+OpenSSL outside itself. OpenSSL was also compiled for Intel, but not run. Only
+GitHub can make the real app.

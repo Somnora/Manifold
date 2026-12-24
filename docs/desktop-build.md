@@ -61,6 +61,10 @@ in the app with that promise (the release build does it too):
 ./scripts/check-mac-version.sh /Applications/Manifold.app
 ```
 
+On an Intel Mac, `build-backend.sh` also builds OpenSSL (some minutes)
+and compiles `cryptography` with it, because that package has no ready-made
+build for Intel Macs any more. `scripts/build-openssl.sh` names the version.
+
 ## Building locally (macOS)
 
 ```bash

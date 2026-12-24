@@ -17,6 +17,16 @@ npm run build            # next.config.ts has output: "export" -> out/
 
 echo "==> pyinstaller freeze"
 cd "$repo/backend"
+if [ "$(uname -sm)" = "Darwin x86_64" ]; then
+    # `cryptography` is compiled here, with an OpenSSL that runs on the oldest
+    # macOS the app promises (build-openssl.sh says why). Without the cleaning,
+    # uv takes a build from its cache whatever OpenSSL that one was made with.
+    "$repo/scripts/build-openssl.sh" "$repo/backend/build/openssl"
+    export OPENSSL_DIR="$repo/backend/build/openssl" OPENSSL_STATIC=1
+    export MACOSX_DEPLOYMENT_TARGET=12.0
+    uv cache clean cryptography
+    uv sync --dev --reinstall-package cryptography
+fi
 uv sync --dev
 SEP=":"; [ "${OS:-}" = "Windows_NT" ] && SEP=";"
 uv run pyinstaller --noconfirm --clean --onedir --name manifold-backend \
