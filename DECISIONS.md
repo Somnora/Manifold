@@ -18885,3 +18885,42 @@ time are what rsync compares too, and a single file is still compared by its SHA
 **Costs.** A file that was changed there without a new size or time is taken for the
 same. Empty folders are not made here. Finding out what is in a folder needs the
 instance's Python; downloading a single file does not.
+
+## 2026-12-24 - Phase 178: a folder can be sent from the page
+
+**What.** Both file panels have "Upload folder". It uses the route of Phase 176: one
+tar archive that is unpacked on the instance, merged into what is there. The same
+things are not sent as with the agents' `upload_file` (`.git`, `node_modules`, virtual
+environments, `.env` files), and the page names them when it is done.
+
+**The page makes the archive** (`dashboard/lib/folderTar.ts`), as a Blob put together
+from headers and the chosen files. The browser reads a file from the disk only while
+it sends it, so nothing is copied first, and the Blob can be cut anywhere. The upload
+of a single file (`lib/uploads.ts`) sends it unchanged, and goes on after a break.
+
+**Choosing the folder** (`dashboard/lib/folderPick.ts`). The usual way, an `<input
+webkitdirectory>`, loses files in Chrome 159: when a link points to a folder beside it
+(`latest` to `run3`, common for training runs), neither is in what the page gets, and
+nothing says so. The page would have reported success. Chromium's own dialog
+(`showDirectoryPicker`) lists each folder by itself and lost nothing in the same
+test. It is used where it exists; Safari, Firefox and the desktop app on a Mac have
+the `<input>`. Apple's WebKit gave every regular file there, but leaves out names
+that begin with a dot, also without a word. So the page says after an upload that
+links are never sent, and there that such files may be missing.
+
+**When it cannot be unpacked** the page says why and removes the archive. An agent's
+call leaves it there, because the same call goes on from it; the page would begin
+again, and a full disk is the likely reason.
+
+**Alternatives.** One request for each file: thousands of small ones take minutes, and
+some may be missing at the end. A tar library: a dependency for 60 lines. Zip: cannot
+be unpacked with what every instance has.
+
+**Costs.** A browser does not say whether a file is a program, so files arrive without
+the right to be run. Links and empty folders are not sent. 30,000 small files took
+about 40 seconds on this Mac, either way they were chosen. If a file changes while the folder is being sent, the
+upload ends and names it, as with a single file.
+
+**Also fixed.** Whoever opened another folder in the file browser while an upload was
+running read "What is in this folder is not known" when it ended. The upload had
+listed the folder in which it had begun.

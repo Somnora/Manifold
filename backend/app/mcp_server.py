@@ -2094,8 +2094,10 @@ class _Upload:
                 return await self._send()
             except _FileStopped as exc:
                 self.problem = str(exc)
-                if exc.final:
-                    return {"error": self.problem}
+                if exc.final:                   # it could not be unpacked
+                    return {"error": f"{self.problem} All of it did arrive and "
+                                     f"is kept as {self.key[1]}.part, so the same "
+                                     f"call is quick the next time."}
             try:
                 now = await asyncio.to_thread(_source, self.local_path)
             except (OSError, _FileStopped):

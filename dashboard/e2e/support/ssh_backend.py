@@ -1,6 +1,6 @@
 """A backend with mock clouds and one instance whose SSH server is a real one
-with a slow line (backend/tests/ssh_box.py), for e2e/upload.mjs and
-e2e/files-panel.mjs. Nothing is read or written outside the folder it is given,
+with a slow line (backend/tests/ssh_box.py), for e2e/upload.mjs,
+e2e/upload-folder.mjs and e2e/files-panel.mjs. Nothing is read or written outside the folder it is given,
 and nothing can be spent.
 
     python ssh_backend.py <port> <folder>       (from backend/)

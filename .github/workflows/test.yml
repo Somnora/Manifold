@@ -223,6 +223,12 @@ jobs:
         working-directory: dashboard
         run: node e2e/upload.mjs
 
+      # A folder goes up as one archive that the page makes itself. A real tar
+      # unpacks it.
+      - name: Upload a folder over a connection that breaks
+        working-directory: dashboard
+        run: node e2e/upload-folder.mjs
+
       # The same kind of instance: the GPU chart and the file browser with
       # Manifold's program really running there, and what they show when it
       # does not answer.

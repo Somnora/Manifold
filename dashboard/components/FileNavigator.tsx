@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { Badge } from "@/components/Badge";
+import { UploadFolderButton } from "@/components/UploadFolderButton";
 import { UploadList } from "@/components/UploadList";
 import { formatBytes, formatDate } from "@/lib/format";
 import { uploadFile } from "@/lib/uploads";
@@ -27,6 +28,10 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<Entry | null>(null);
+  // Raised when something changed there, to list the folder that is open THEN.
+  // An upload that called load() itself listed the one it had begun in.
+  const [changes, setChanges] = useState(0);
+  const changed = () => setChanges((n) => n + 1);
   const [dest, setDest] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
@@ -113,7 +118,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
 
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, changes]);
 
   const crumbs = path ? path.split("/") : [];
 
@@ -128,7 +133,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
       );
       setNotice(`Deleted ${entry.name}`);
       setConfirmDelete(null);
-      load();
+      changed();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
       setConfirmDelete(null);
@@ -150,7 +155,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
       }
     }
     if (done) setNotice(`Uploaded ${done} file(s) to ${folder}`);
-    load();
+    changed();
     setUploading(false);
     if (fileInput.current) fileInput.current.value = "";
   }
@@ -241,6 +246,16 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
           >
             {uploading ? "Uploading..." : "Upload here"}
           </button>
+          <UploadFolderButton
+            instanceId={instanceId}
+            dest={absolute()}
+            className="rounded border border-zinc-300 px-2 py-1 text-xs hover:bg-zinc-50 disabled:opacity-50"
+            onNotice={(said) => {
+              setNotice(said);
+              setError("");
+              if (said) changed();
+            }}
+          />
           {path && (
             <button
               onClick={() => download(api.archiveUrl(instanceId, absolute()))}

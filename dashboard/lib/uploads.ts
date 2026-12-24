@@ -8,12 +8,16 @@
 import { useSyncExternalStore } from "react";
 import { api, ApiError } from "./api";
 import { API_BASE } from "./backend";
+import type { Chosen, Item } from "./folderPick";
+import { ARCHIVE, packFolder } from "./folderTar";
 import { authHeaders, notifyUnauthorized } from "./token";
 
 export type Upload = {
   id: number;
   instanceId: string;
   name: string;
+  // Sent as one archive, which is unpacked there when all of it has arrived.
+  isFolder: boolean;
   // null after a break, until the instance has said how much arrived.
   sent: number | null;
   total: number;
@@ -63,14 +67,61 @@ export function dismissUpload(id: number) {
   show(uploads.filter((u) => u.id !== id));
 }
 
+type Arrived = { path: string; bytes: number };
+
+// What is sent. `changed` names a file that the browser can no longer read.
+type Cargo = {
+  name: string;
+  isFolder: boolean;
+  path: string;
+  body: Blob;
+  changed: () => Promise<string | null>;
+};
+
 // Resolves with where the file is on the instance, or with null when the
 // upload was stopped. A `dest` that ends in "/" is a folder.
-export async function uploadFile(
+export function uploadFile(
   instanceId: string,
   file: File,
   dest = "inbox/",
-): Promise<{ path: string; bytes: number } | null> {
-  const path = dest.endsWith("/") ? dest + file.name : dest;
+): Promise<Arrived | null> {
+  return upload(instanceId, {
+    name: file.name,
+    isFolder: false,
+    path: dest.endsWith("/") ? dest + file.name : dest,
+    body: file,
+    changed: async () => ((await canRead(file)) ? null : file.name),
+  });
+}
+
+// The folder is merged into one of its name in `dest`: a file of the same
+// name is replaced, the others stay.
+export async function uploadFolder(
+  instanceId: string,
+  { name, items }: Chosen,
+  dest: string,
+): Promise<Arrived | null> {
+  const there = `${dest.replace(/\/*$/, dest ? "/" : "")}${name}`;
+  const done = await upload(instanceId, {
+    name: `${name}/`,
+    isFolder: true,
+    path: `${there}/${ARCHIVE}`,
+    body: packFolder(items),
+    changed: () => firstUnreadable(items),
+  });
+  return (
+    done && {
+      path: done.path,
+      // Of the files, not of the archive.
+      bytes: items.reduce((sum, { file }) => sum + file.size, 0),
+    }
+  );
+}
+
+async function upload(
+  instanceId: string,
+  cargo: Cargo,
+): Promise<Arrived | null> {
   const id = ++lastId;
   const stop = new AbortController();
   stops.set(id, stop);
@@ -79,15 +130,16 @@ export async function uploadFile(
     {
       id,
       instanceId,
-      name: file.name,
+      name: cargo.name,
+      isFolder: cargo.isFolder,
       sent: 0,
-      total: file.size,
+      total: cargo.body.size,
       problem: "",
       failed: false,
     },
   ]);
   try {
-    const done = await run(id, instanceId, file, path, stop.signal);
+    const done = await run(id, instanceId, cargo, stop.signal);
     dismissUpload(id);
     return done;
   } catch (err) {
@@ -101,17 +153,16 @@ export async function uploadFile(
 async function run(
   id: number,
   instanceId: string,
-  file: File,
-  path: string,
+  { name, isFolder, path, body, changed }: Cargo,
   stop: AbortSignal,
-): Promise<{ path: string; bytes: number } | null> {
+): Promise<Arrived | null> {
   let begun = false;
   let furthest = 0;
   for (let tries = 1; !stop.aborted; tries++) {
     try {
       // Asked first: it refuses what the upload would refuse, and a
       // browser that is still sending does not get to see a refusal.
-      const there = await api.uploadArrived(instanceId, path, file.size);
+      const there = await api.uploadArrived(instanceId, path, body.size);
       // What is there before this upload began is of another one.
       const offset = begun ? there.arrived_bytes : 0;
       if (offset > furthest) {
@@ -121,19 +172,21 @@ async function run(
       begun = true;
       update(id, { sent: offset, problem: "" });
       return await send(
-        `${API_BASE}${api.uploadPath(instanceId, path, file.size)}&offset=${offset}`,
-        file.slice(offset),
+        `${API_BASE}${api.uploadPath(instanceId, path, body.size)}&offset=${offset}${isFolder ? "&unpack=true" : ""}`,
+        body.slice(offset),
         (bytes) => update(id, { sent: offset + bytes }),
         stop,
       );
     } catch (err) {
       if (stop.aborted) break;
-      const readable = await canRead(file);
-      const problem = readable
-        ? reason(err)
-        : `${file.name} was changed or moved on this computer. Choose it again.`;
+      const other = await changed();
+      const problem = other
+        ? `${other} was changed or moved on this computer. Choose ${isFolder ? name : "it"} again.`
+        : reason(err);
       if (!begun) throw new ApiError(0, problem);
-      if (!readable || tries >= TRIES) {
+      // 422: all of it arrived, and it could not be unpacked there.
+      const refused = err instanceof ApiError && err.status === 422;
+      if (other || refused || tries >= TRIES) {
         const left = await clearAway(instanceId, path);
         throw new ApiError(0, `${problem} ${left}`.trim());
       }
@@ -157,6 +210,16 @@ async function clearAway(instanceId: string, path: string): Promise<string> {
   }
 }
 
+async function firstUnreadable(items: Item[]): Promise<string | null> {
+  for (let i = 0; i < items.length; i += 100) {
+    const some = items.slice(i, i + 100);
+    const readable = await Promise.all(some.map(({ file }) => canRead(file)));
+    const bad = readable.indexOf(false);
+    if (bad >= 0) return some[bad].path;
+  }
+  return null;
+}
+
 // A browser does not read a file that changed after it was chosen.
 async function canRead(file: File): Promise<boolean> {
   try {
@@ -177,7 +240,7 @@ function send(
   body: Blob,
   onSent: (bytes: number) => void,
   stop: AbortSignal,
-): Promise<{ path: string; bytes: number }> {
+): Promise<Arrived> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     const abort = () => request.abort();
@@ -191,7 +254,7 @@ function send(
       const answer = parse(request.responseText);
       if (request.status === 401) notifyUnauthorized();
       if (request.status >= 200 && request.status < 300) {
-        resolve(answer as { path: string; bytes: number });
+        resolve(answer as Arrived);
       } else {
         reject(
           new ApiError(

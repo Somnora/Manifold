@@ -188,13 +188,12 @@ async def _unpack(conn, sftp, part: str, size: int) -> None:
         unpack_line(part), timeout=UNPACK_SECONDS + size / 10_000_000)
     if code:
         # What is wrong (a full disk, a file that belongs to root) is not
-        # wrong with the archive, and it may have taken an hour to come. 422:
-        # trying again by itself does not help.
+        # wrong with the archive, and it may have taken an hour to come, so
+        # it stays: an agent's next call goes on from it. 422: trying again by
+        # itself does not help.
         raise UploadRefused(
             422, f"Not everything could be unpacked into {folder}, so some of "
-                 f"its files may be old or missing: {err.strip()[-400:]} All of "
-                 f"it did arrive and is kept as {part}, so the same upload is "
-                 f"quick the next time.")
+                 f"its files may be old or missing: {err.strip()[-400:]}")
     await sftp.remove(part)
 
 

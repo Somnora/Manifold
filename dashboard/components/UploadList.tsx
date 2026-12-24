@@ -28,12 +28,17 @@ export function UploadList({ instanceId }: { instanceId: string }) {
           {u.sent !== null && `${formatBytes(u.sent)} of `}
           {formatBytes(u.total)}
         </span>
-        <button
-          onClick={() => (u.failed ? dismissUpload(u.id) : stopUpload(u.id))}
-          className="shrink-0 rounded border border-zinc-300 bg-white px-1.5 py-0.5 hover:bg-zinc-100"
-        >
-          {u.failed ? "Dismiss" : "Stop"}
-        </button>
+        {/* What is being unpacked cannot be taken back. */}
+        {u.isFolder && u.sent === u.total ? (
+          <span className="shrink-0">Unpacking there...</span>
+        ) : (
+          <button
+            onClick={() => (u.failed ? dismissUpload(u.id) : stopUpload(u.id))}
+            className="shrink-0 rounded border border-zinc-300 bg-white px-1.5 py-0.5 hover:bg-zinc-100"
+          >
+            {u.failed ? "Dismiss" : "Stop"}
+          </button>
+        )}
       </div>
       {u.failed ? (
         <p className="mt-1 text-red-700">Not uploaded: {u.problem}</p>

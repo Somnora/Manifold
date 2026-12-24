@@ -1,4 +1,4 @@
-// What upload.mjs and files-panel.mjs share: a backend with one instance that is
+// What upload.mjs, upload-folder.mjs and files-panel.mjs share: a backend with one instance that is
 // a real SSH server on this machine (support/ssh_backend.py), and a page on it.
 import { chromium } from "playwright";
 import { spawn } from "node:child_process";

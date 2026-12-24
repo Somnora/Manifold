@@ -5,6 +5,7 @@ import { api, ApiError } from "@/lib/api";
 import { uploadFile } from "@/lib/uploads";
 import { usePolling } from "@/lib/usePolling";
 import { Badge } from "@/components/Badge";
+import { UploadFolderButton } from "@/components/UploadFolderButton";
 import { UploadList } from "@/components/UploadList";
 import { formatBytes, formatDate } from "@/lib/format";
 
@@ -92,6 +93,15 @@ export function RecentFiles({ instanceId }: { instanceId: string }) {
           >
             {uploading ? "Uploading..." : "Upload files"}
           </button>
+          <UploadFolderButton
+            instanceId={instanceId}
+            dest={dest}
+            className="rounded border border-zinc-300 bg-white px-3 py-1 text-xs font-medium hover:bg-zinc-100 disabled:opacity-50"
+            onNotice={(said) => {
+              setNotice(said);
+              if (said) refresh();
+            }}
+          />
         </div>
       </div>
       <UploadList instanceId={instanceId} />
