@@ -151,7 +151,8 @@ look, and `check_error` says why.
 first and refuses if something cannot be saved; that refusal is the
 safety system working. Read the reply, fix what it says (usually
 `sync_outputs`), and retry. Use force=true only when the user explicitly
-accepts losing the listed files.
+accepts losing them. Saving goes on when the call times out
+(`saving_files` in `list_instances`); asking again joins it.
 
 If the listed paths start with `~/`, results lie in the home directory and
 nothing was done yet. Move what matters with `run_command` (`mv ~/results

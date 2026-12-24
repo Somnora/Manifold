@@ -37,6 +37,7 @@ import ipaddress
 import json
 import logging
 import math
+import os
 import uuid
 import re
 import sqlite3
@@ -1097,6 +1098,11 @@ class Orchestrator:
         # Instances whose cloud has been told to end them and has not
         # answered yet.
         self._ending: set[str] = set()
+        # The rescue and the ending that run now, by instance, so that there
+        # is one of each (_once); and what ending an instance answered last.
+        self._rescues: dict[str, asyncio.Task] = {}
+        self._ends: dict[str, asyncio.Task] = {}
+        self._ended: dict[str, dict] = {}
         # How launches ended that could not be written down, by launch id
         # (a full disk). fleet() and the idle loop write it as soon as that
         # works again (write_what_is_left).
@@ -4072,6 +4078,10 @@ class Orchestrator:
         False refuses while there are any (HomeFilesAtRisk), True was asked and
         agreed. None is for the backend's own terminations, where there is
         nobody to ask: they go ahead, and the bell says what was there.
+
+        Asked again while it runs (the page gave up waiting, an agent tries
+        again, the idle check comes by), it is the same rescue and the same
+        ending, and everyone gets the same answer (Phase 163).
         """
         # Ownership first: refuse before the rescue runs. Rescue talks to the
         # instance over SSH and can take seconds; a call that was never going
@@ -4096,6 +4106,7 @@ class Orchestrator:
                     f"{caller} with confirm_owner")
 
         report = home = None
+        ended_before = self._ended.get(instance_id)
         if not force:
             home = await self._look_in_home(instance_id)
             if home["count"] and lose_home_files is False:
@@ -4104,6 +4115,12 @@ class Orchestrator:
                     f"{instance_id}: not terminated, {describe_home(home)}")
                 raise HomeFilesAtRisk(instance_id, home)
             report = await self.rescue(instance_id)
+            # With force=true somebody can have ended it meanwhile. What is
+            # unsaved then is no reason to say that it is still running.
+            if instance_id in self._ends:
+                return await asyncio.shield(self._ends[instance_id])
+            if self._ended.get(instance_id) is not ended_before:
+                return self._ended[instance_id]
             unsaved = report.get("unsaved", [])
             if unsaved and self._data_safety().if_unsaveable == "block":
                 self._notify_blocked(instance_id, report)
@@ -4114,6 +4131,25 @@ class Orchestrator:
                     f"{instance_id}: terminating with {len(unsaved)} unsaved "
                     f"file(s) (data_safety.if_unsaveable=terminate)")
 
+        return await self._once(self._ends, instance_id, lambda: self._end(
+            instance_id, report, home, caller=caller, reason=reason,
+            asked=lose_home_files is not None))
+
+    async def _once(self, running: dict[str, asyncio.Task], instance_id: str,
+                    start: Callable[[], Awaitable[dict]]) -> dict:
+        """`start` for this instance, or the answer of the one that runs
+        already. It runs on when somebody who waits for it goes away."""
+        task = running.get(instance_id)
+        if task is None:
+            task = running[instance_id] = asyncio.ensure_future(start())
+            task.add_done_callback(lambda _done: running.pop(instance_id, None))
+        return await asyncio.shield(task)
+
+    async def _end(self, instance_id: str, report: dict | None,
+                   home: dict | None, *, caller: str | None, reason: str,
+                   asked: bool) -> dict:
+        """End an instance whose files are dealt with, and everything here
+        that belongs to it."""
         conn = self.connections.pop(instance_id, None)
         if conn is not None:
             await conn.close()
@@ -4134,8 +4170,7 @@ class Orchestrator:
         if report is not None and report["files_found"] is None:
             self._say_nobody_looked(instance_id, launch, report)
         if home is not None and (home["count"] or report["files_found"] is not None):
-            self._say_home_is_gone(instance_id, home,
-                                   asked=lose_home_files is not None)
+            self._say_home_is_gone(instance_id, home, asked=asked)
         if launch:
             # No resolved_at: that marks an end the sweep concluded from a
             # list, which it takes back if the machine is listed again. The
@@ -4168,8 +4203,10 @@ class Orchestrator:
         # instance id collision (or a re-adopted box) can ping again.
         self._blocked_notified.pop(instance_id, None)
         self._not_saved.pop(instance_id, None)
-        return {"instance_id": instance_id, "terminated": True,
-                "rescue": report, "home_files": home}
+        self._ended[instance_id] = {
+            "instance_id": instance_id, "terminated": True,
+            "rescue": report, "home_files": home}
+        return self._ended[instance_id]
 
     def write_what_is_left(self) -> None:
         """Write down the ends of launches, those included that could not be
@@ -4354,8 +4391,7 @@ class Orchestrator:
                         instance_id, exc)
         return None, None, error
 
-    async def rescue(self, instance_id: str,
-                     files: list[dict] | None = None) -> dict:
+    async def rescue(self, instance_id: str) -> dict:
         """Save an instance's ephemeral files per the data-safety policy.
 
         Returns a report that names, precisely, what was saved and what was
@@ -4365,7 +4401,15 @@ class Orchestrator:
         Never raises: a rescue failure becomes evidence in the report, which
         the caller (terminate) then weighs against the policy. Raising here
         would mean one broken machine could wedge every termination.
+
+        One at a time for an instance. Two of them wrote to one .part file:
+        the second emptied it, the first finished with a hole in it, called
+        that saved, and the machine was ended (Phase 163).
         """
+        return await self._once(self._rescues, instance_id,
+                                lambda: self._rescue(instance_id))
+
+    async def _rescue(self, instance_id: str) -> dict:
         prefs = self._data_safety()
         report: dict = {
             "instance_id": instance_id, "attempted": False,
@@ -4385,9 +4429,8 @@ class Orchestrator:
             "cache_not_saved": [],
         }
 
-        if files is None:
-            files, report["other_files"], report["check_error"] = (
-                await self._look_for_files(instance_id))
+        files, report["other_files"], report["check_error"] = (
+            await self._look_for_files(instance_id))
         if files is None:
             logger.warning("could not look for unsaved files on %s: %s",
                            instance_id, report["check_error"])
@@ -4460,8 +4503,7 @@ class Orchestrator:
                     continue
                 try:
                     written = await self._download_to_local(
-                        instance_id, f["path"], prefs.local_dir,
-                        int(f.get("size_bytes", 0) or 0))
+                        instance_id, f["path"], prefs.local_dir)
                 except Exception as exc:   # noqa: BLE001 - report, never raise
                     logger.warning("rescue: could not download %s from %s: %s",
                                    f["path"], instance_id, exc)
@@ -4534,7 +4576,7 @@ class Orchestrator:
             return []
 
     async def _download_to_local(self, instance_id: str, rel_path: str,
-                                 local_dir: str, size: int) -> int:
+                                 local_dir: str) -> int:
         """Stream one ephemeral file down to this machine over SFTP.
 
         Written to a .part file and renamed on completion, so an interrupted
@@ -4547,6 +4589,8 @@ class Orchestrator:
         target = local_path(local_dir, instance_id, rel_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ".part")
+        # Not the size from the look, which can be hours old by now.
+        size = await conn.sftp_size(remote)
         keep_room(partial.parent, size)
         written = 0
         try:
@@ -4555,6 +4599,11 @@ class Orchestrator:
                     keep_room(partial.parent)
                     fh.write(chunk)
                     written += len(chunk)
+                if written < size:
+                    raise OSError(f"only {written} of {size} bytes arrived")
+                # The machine is ended next, and this is the only copy then.
+                fh.flush()
+                await asyncio.to_thread(os.fsync, fh.fileno())
             partial.replace(target)
         except BaseException:
             partial.unlink(missing_ok=True)
@@ -4793,6 +4842,9 @@ class Orchestrator:
             "connection_mode": launch["connection_mode"] if launch else None,
             "connection_state": conn.state.value if conn else "disconnected",
             "connection_error": conn.last_error if conn else "",
+            # A rescue runs, by itself or before the instance is ended. It
+            # can take hours, longer than whoever asked for it waits.
+            "saving_files": inst.id in self._rescues,
             "launch_id": launch["id"] if launch else None,
             # WHOSE box, and WHAT FOR (Phase 94). Several agents share
             # one account, and this list was their only view of it: it
@@ -5238,8 +5290,13 @@ class Orchestrator:
 
     async def shutdown(self) -> None:
         """Close background tasks and connections (instances keep running)."""
-        for task in self._launch_tasks.values():
+        if self._ends:      # the cloud is being told already: a few seconds
+            await asyncio.wait(self._ends.values(), timeout=10)
+        saving = [*self._rescues.values(), *self._ends.values()]
+        for task in (*self._launch_tasks.values(), *saving):
             task.cancel()
+        if saving:          # a copy that is cut off deletes what it wrote
+            await asyncio.wait(saving, timeout=5)
         # Mesh checks first, while the connections are still up: a check
         # cancelled mid-delivery still removes its staged config (the
         # removal is shielded). Their in-memory keys go with them.

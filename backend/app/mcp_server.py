@@ -897,6 +897,8 @@ async def terminate_instance(
     blocked=true with their list INSTEAD of terminating (unless those settings
     say otherwise). Fix what it says, usually with sync_outputs, and retry.
     force=true saves nothing: only when the user accepts losing the files.
+    Saving can take hours and goes on when this call times out (list_instances:
+    saving_files). Asking again joins it. Never use force to hurry it.
 
     THE HOME FOLDER ($HOME) IS NEVER SAVED. While it holds results (checkpoints, data,
     images, JSON) the answer is blocked=true with paths that start with ~/, and
@@ -912,11 +914,9 @@ async def terminate_instance(
     not for when you are unsure.
 
     A box that looks idle is the case to be most careful about, not least.
-    Read `activity` in list_instances before concluding anything: a model
-    server loading its weights has no user processes, writes nothing, and
-    holds the GPU for 10+ minutes, which is indistinguishable from an
-    abandoned box by every signal except that one. If you believe someone
-    else's instance should die, ask the human rather than deciding."""
+    Read `activity` in list_instances first: by every other signal, a model
+    server loading its weights looks abandoned for 10+ minutes. If you think
+    someone else's instance should die, ask the human."""
     params: dict = {"force": str(force).lower()}
     if confirm_owner:
         params["confirm_owner"] = confirm_owner

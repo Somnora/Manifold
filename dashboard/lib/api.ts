@@ -331,6 +331,7 @@ export type Instance = {
   connection_mode: string | null;
   connection_state: string;
   connection_error: string;
+  saving_files: boolean;
   launch_id: string | null;
   idle: {
     idle_seconds: number;

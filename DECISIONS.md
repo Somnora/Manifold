@@ -18444,3 +18444,41 @@ The page shows why a pull failed. It said only "failed".
 at the end, by its SHA-256. Two Manifold backends on one data folder can still
 write one `.partial`; the file's size is compared at the end, which catches
 some of it.
+
+## 2026-12-24 - Phase 163: an instance is saved once and ended once
+
+Before a machine is ended, its files can be copied to this computer. Nothing
+kept two of these copies apart. Both wrote to one `<name>.part`: the second
+emptied it, the first went on where it was and finished with a hole of zeros
+in it. It had the right size and was called saved, and the machine was ended.
+The hole stayed when the second one began past the middle of the copy.
+Reproduced with two terminations of one machine (mock cloud).
+
+It takes little to ask twice. An agent's call waits 60 seconds and the page 15
+minutes, while a 5 GB model takes about two hours to come over SSH; the idle
+check and the lifetime limit come by on their own.
+
+**What.** There is one rescue and one ending per instance at a time
+(`Orchestrator._once`). Who asks meanwhile waits for the one that runs and
+gets its answer. It goes on when somebody stops waiting. The ownership check
+and the question about the home folder are still asked of everyone. A
+termination with force=true does not wait for the rescue; the one that was
+saving then answers "terminated" as well. It used to answer that the files
+could not be saved, and the bell said "left running to protect data" about a
+machine that was gone.
+
+**All of it, and on the disk.** The machine is asked for the file's size right
+before the copy. If less arrives, the file counts as not saved and the machine
+stays. More is all right: the file grew. It is written through to the disk
+(fsync) before it gets its name, because it is the only copy a moment later.
+
+**Seen.** Each instance says `saving_files`, on its card and to agents, who are
+told not to use force to hurry it.
+
+**Alternatives.** A lock, so that the second one runs after the first: it would
+copy everything again while the GPU bills. A `.part` with a random name for
+each: right files, but two copies share one slow link.
+
+**Not done.** A copy to this computer that breaks off begins anew at the next
+try. A rescue to the persistent filesystem was never touched by this: rsync
+writes to names of its own.

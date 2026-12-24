@@ -374,6 +374,13 @@ export function InstanceCard({
         </div>
       </dl>
 
+      {instance.saving_files && (
+        <p className="mt-2 text-xs font-medium text-amber-700">
+          Saving its files. A large one can take hours, also with this page
+          closed.
+        </p>
+      )}
+
       {instance.idle && instance.connection_state === "connected" && (
         <div className="mt-2 flex items-center gap-2 text-xs">
           {instance.idle.keep_alive ? (
