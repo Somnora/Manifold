@@ -18068,3 +18068,24 @@ later test, so two others failed or passed depending on the order.
 
 **Known limits:** a copy may take ten minutes. A single log file keeps nothing
 running, so if it cannot be copied it is lost, and the audit log says so.
+
+## 2026-12-23 - Phase 153: the look and the copy run over a real SSH connection
+
+**Decided:**
+- `tests/test_rescue_over_ssh.py` ends machines whose commands really run: the
+  SSH server of `tests/ssh_box.py` gives them to a shell on the test machine,
+  with folders of the test in place of the box's. Until now every test of a
+  termination got its answers from a mock. Only `mountpoint` is a stand-in.
+- rsync's exit code 24 is no failure. It means that files were gone before
+  their turn, which happens while a job still runs and deletes its temporary
+  files. Everything else was copied, and the termination was refused all the
+  same. Code 23, something could not be copied, stays a failure.
+
+**Known limits:**
+- A link on the scratch disk is copied as a link. When it points outside the
+  scratch disk, what it points to is not saved. Following such links could copy
+  the persistent filesystem into itself. None of the owner's 966 recorded
+  commands makes one there.
+- Every machine's copy stays on the persistent filesystem until somebody
+  deletes it, and that storage is billed by size. Before Phase 152 the copies
+  overwrote each other instead.

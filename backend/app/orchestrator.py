@@ -178,6 +178,10 @@ DOCKER_ACCESS_PROBE = (
 # For the walk over an instance's disk that answers "what would be lost".
 LOOK_FOR_FILES_SECONDS = 120.0
 
+# rsync ends with this when files were gone by the time it came to them: a job
+# that still runs deletes its temporary files. Everything else was copied.
+RSYNC_FILES_GONE = 24
+
 
 class LaunchRejected(Exception):
     """A launch request refused before any Lambda API launch call.
@@ -4566,7 +4570,7 @@ class Orchestrator:
                 f"which is deleted with the instance - and reported them as "
                 f"saved. Nothing was moved and nothing was lost; the files "
                 f"are still on the instance.")
-        if exit_status != 0:
+        if exit_status not in (0, RSYNC_FILES_GONE):
             raise LaunchRejected(
                 502, f"sync failed (rsync exit {exit_status}): {stderr[:300]}"
             )
