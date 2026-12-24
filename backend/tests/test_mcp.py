@@ -70,10 +70,10 @@ def test_mcp_server_is_structurally_thin():
     # bridge reads its OWN package version for drift detection precisely
     # because it may not import app modules to ask them. inspect only trims
     # the indentation of descriptions; pydantic's Field describes a tool's
-    # parameters. hashlib and time are upload_file's: is the file there the
-    # same one, and how long will it take.
+    # parameters. hashlib, shutil and time are for upload_file and
+    # download_file: is it the same file, does it fit, how long will it take.
     allowed = {"__future__", "asyncio", "hashlib", "inspect", "json", "os",
-               "time", "typing", "httpx", "importlib.metadata",
+               "shutil", "time", "typing", "httpx", "importlib.metadata",
                "mcp.server.fastmcp", "pydantic"}
     assert imported <= allowed, (
         f"MCP server imports beyond the thin-client allowlist: "

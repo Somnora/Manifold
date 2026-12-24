@@ -304,12 +304,13 @@ def test_mcp_server_still_structurally_thin():
     # importlib.metadata: the bridge reads its OWN package version for drift
     # detection precisely because it may not import app modules to ask them.
     # inspect, pydantic: how the tools' descriptions are written.
-    # hashlib, time: upload_file compares files and says how long it takes.
+    # hashlib, shutil, time: upload_file and download_file compare files, look
+    # for room and say how long it takes.
     assert imported <= {"__future__", "asyncio", "hashlib", "inspect", "json",
-                        "os", "time", "typing",
+                        "os", "shutil", "time", "typing",
                         "httpx", "importlib.metadata", "mcp.server.fastmcp", "pydantic"}
 
-# -- ranged download + resumable MCP download (Game Admin report 2026-07-17) ------
+# -- ranged download (what goes on after a break is in test_downloads.py) ---------
 
 
 def test_download_range_slices_and_reports_size(client):
@@ -332,39 +333,6 @@ def test_download_range_slices_and_reports_size(client):
         params={"path": "outputs/big.bin", "offset": 11},
     )
     assert resp.status_code == 416
-
-
-async def test_mcp_download_resumes_across_calls(mcp_wired_client, mock_client,
-                                                 tmp_path, monkeypatch):
-    """A big file with a tiny time budget: the first call returns partial
-    progress instead of timing out, the second call resumes the .part and
-    completes. This is the incident fix - a 127MB output needed manual
-    split/reassemble before."""
-    app = mcp_wired_client
-    instance_id = await _launch_connected_async(app, mock_client)
-    conn = app.state.orchestrator.connections[instance_id]
-    data = bytes(range(256)) * 40                      # 10240 bytes
-    conn.ssh_connection().sftp_files[
-        "/lambda/nfs/manifold-data/outputs/big.glb"] = data
-
-    monkeypatch.setattr(mcp_server, "DOWNLOAD_CHUNK_BYTES", 4096)
-    monkeypatch.setattr(mcp_server, "CALL_SECONDS", mcp_server.FILE_MARGIN_SECONDS)
-    out = tmp_path / "big.glb"
-
-    first = await mcp_server.download_file("outputs/big.glb", str(out))
-    assert first["complete"] is False
-    assert first["bytes_done"] == 4096
-    assert first["total_bytes"] == len(data)
-    assert (tmp_path / "big.glb.part").exists()
-    assert not out.exists()
-
-    # Same arguments again: resumes, and with a real budget it finishes.
-    monkeypatch.setattr(mcp_server, "CALL_SECONDS", 50.0)
-    second = await mcp_server.download_file("outputs/big.glb", str(out))
-    assert second == {"local_path": str(out), "bytes": len(data),
-                      "complete": True}
-    assert out.read_bytes() == data
-    assert not (tmp_path / "big.glb.part").exists()   # cleaned up
 
 
 async def test_mcp_download_restarts_when_remote_changed(

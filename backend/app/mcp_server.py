@@ -30,6 +30,7 @@ import hashlib
 import inspect
 import json
 import os
+import shutil
 import time
 from typing import Annotated, Any
 
@@ -1894,11 +1895,12 @@ FILE_MARGIN_SECONDS = 10.0
 # break is as much (uploads.WRITE_BYTES in the backend).
 UPLOAD_SMALL_BYTES = 8 * 1024 * 1024
 # After a break: how often it is tried without getting further, and how soon.
-UPLOAD_TRIES = 20
-UPLOAD_RETRY_SECONDS = 10.0
+# Of uploads and downloads.
+FILE_TRIES = 20
+FILE_RETRY_SECONDS = 10.0
 
 
-class _UploadStopped(Exception):
+class _FileStopped(Exception):
     pass
 
 
@@ -1927,7 +1929,7 @@ class _Upload:
             while True:
                 try:
                     return await self._send()
-                except _UploadStopped as exc:
+                except _FileStopped as exc:
                     self.problem = str(exc)
                 now = _version(self.local_path)
                 if now is None:
@@ -1938,12 +1940,12 @@ class _Upload:
                                      f"as it is now."}
                 tries = 1 if self.arrived > furthest else tries + 1
                 furthest = max(furthest, self.arrived)
-                if not self.accepted or tries > UPLOAD_TRIES:
+                if not self.accepted or tries > FILE_TRIES:
                     kept = (f" (what arrived is kept, about {self.arrived} of "
                             f"{self.total} bytes; call again to go on)"
                             if self.arrived else "")
                     return {"error": self.problem + kept}
-                await asyncio.sleep(UPLOAD_RETRY_SECONDS)
+                await asyncio.sleep(FILE_RETRY_SECONDS)
         finally:
             if self.running.get(self.key) is self:
                 del self.running[self.key]
@@ -1965,7 +1967,7 @@ class _Upload:
         answer = await self._request("PUT", self._bytes(), offset=self.sent,
                                      sha256=whole)
         if not answer.get("complete"):
-            raise _UploadStopped("the file got shorter while it was sent")
+            raise _FileStopped("the file got shorter while it was sent")
         return answer
 
     async def _bytes(self):
@@ -1980,20 +1982,24 @@ class _Upload:
             return await _upload_request(self.key, method, content,
                                          total=self.total, **params)
         except OSError as exc:
-            raise _UploadStopped(f"cannot read {self.local_path}: {exc}")
+            raise _FileStopped(f"cannot read {self.local_path}: {exc}")
 
     def progress(self) -> dict:
         result = {"complete": False, "bytes_sent": self.sent,
                   "total_bytes": self.total}
         if self.problem:
             result["problem"] = f"{self.problem}. Trying again."
-        rate = (self.sent - self.arrived) / max(time.monotonic() - self.began, 1)
-        left = (f"About {max(1, round((self.total - self.sent) / rate / 60))} "
-                f"min left at this speed. " if rate > 0 else "")
-        result["detail"] = (
-            f"{left}It goes on by itself while this session is open. Call "
-            f"upload_file again with the same arguments to wait for it.")
+        result["detail"] = _goes_on("upload_file", self.sent - self.arrived,
+                                    self.total - self.sent, self.began)
         return result
+
+
+def _goes_on(tool: str, came: int, left: int, began: float) -> str:
+    rate = came / max(time.monotonic() - began, 1)
+    how_long = (f"About {max(1, round(left / rate / 60))} min left at this "
+                f"speed. " if rate > 0 else "")
+    return (f"{how_long}It goes on by itself while this session is open. Call "
+            f"{tool} again with the same arguments to wait for it.")
 
 
 async def _upload_request(key: tuple[str, str], method: str, content=None,
@@ -2007,7 +2013,7 @@ async def _upload_request(key: tuple[str, str], method: str, content=None,
             params={"path": path, **params},
             timeout=httpx.Timeout(None, connect=10.0))
     except httpx.HTTPError as exc:
-        raise _UploadStopped(f"upload failed: {str(exc) or type(exc).__name__}")
+        raise _FileStopped(f"upload failed: {str(exc) or type(exc).__name__}")
     try:
         answer = resp.json()
     except ValueError:
@@ -2015,12 +2021,12 @@ async def _upload_request(key: tuple[str, str], method: str, content=None,
     # An app from before Phase 138 knows only POST here. It answers a GET
     # with the 404 page of its website, every other 404 is JSON.
     if resp.status_code == 405 or (resp.status_code == 404 and answer is None):
-        raise _UploadStopped("the running Manifold app is older than this "
+        raise _FileStopped("the running Manifold app is older than this "
                              "tool; restart or update it")
     if answer is None:
         answer = {"detail": resp.text.strip()[:300]}
     if resp.status_code >= 400:
-        raise _UploadStopped(str(answer.get("detail")
+        raise _FileStopped(str(answer.get("detail")
                                  or f"HTTP {resp.status_code}"))
     return answer
 
@@ -2094,7 +2100,7 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
             result = ({"stopped": True} if upload or left else
                       {"error": f"no upload to {path} is running, and nothing "
                                 f"of one is left there"})
-        except _UploadStopped as exc:
+        except _FileStopped as exc:
             result = {"error": f"{exc} What had arrived may still be there, "
                                f"as {path}.part."}
         await _audit("upload_file", args, note, result.get("error", "stopped"))
@@ -2112,97 +2118,201 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
     return result
 
 
-# Resumable download tuning. Each ranged request stays small enough to
-# finish quickly; the whole tool call returns before a typical MCP client
-# request timeout (~60s) and reports progress instead of erroring, so a
-# large file is fetched by calling download_file repeatedly (it resumes
-# from the .part file automatically). A 127MB batch output used to require
-# manual split/reassemble on the instance; this bakes that pattern in.
-DOWNLOAD_CHUNK_BYTES = 16 * 1024 * 1024
+# A file that was another one so often when it had come is written to all the
+# time.
+DOWNLOAD_CHANGES = 3
+# What a download leaves free on this computer (app/disk.py has the reason).
+KEEP_FREE_BYTES = 500_000_000
+
+
+class _FileChanged(Exception):
+    pass
+
+
+class _Download:
+    """One file on its way from an instance. Like an upload it goes on
+    between the calls of its tool. It is `<name>.part` until the instance has
+    compared all of it with its own file."""
+
+    running: dict[str, "_Download"] = {}        # by where the file goes
+
+    def __init__(self, target: str, path: str, local_path: str):
+        self.source = (target, path)
+        self.local_path = local_path
+        self.part = local_path + ".part"
+        self.total: int | None = None           # not known before it answers
+        self.found = self.arrived = 0
+        self.problem = ""
+        self.began = time.monotonic()
+        self.running[local_path] = self
+        self.task = asyncio.create_task(self._run())
+
+    async def _run(self) -> dict:
+        furthest = tries = changes = 0
+        try:
+            while True:
+                try:
+                    await self._get()
+                    await self._get(max_bytes=0)      # is it still that file?
+                    os.replace(self.part, self.local_path)
+                    return {"local_path": self.local_path,
+                            "bytes": self.arrived, "complete": True}
+                except _FileChanged:
+                    os.remove(self.part)
+                    changes += 1
+                    if changes == DOWNLOAD_CHANGES:
+                        return {"error": (
+                            f"{self.source[1]} changed on the instance each "
+                            f"time it was downloaded. Wait until nothing "
+                            f"writes to it, or copy it there and download "
+                            f"the copy.")}
+                    continue
+                except _FileStopped as exc:
+                    self.problem = str(exc)
+                tries = 1 if self.arrived > furthest else tries + 1
+                furthest = max(furthest, self.arrived)
+                if self.total is None or tries > FILE_TRIES:
+                    kept = (f" (what arrived is kept, {self.arrived} bytes; "
+                            f"call again to go on)" if self.arrived else "")
+                    return {"error": self.problem + kept}
+                await asyncio.sleep(FILE_RETRY_SECONDS)
+        except OSError as exc:
+            return {"error": f"cannot write {self.part}: {exc}"}
+        finally:
+            if self.running.get(self.local_path) is self:
+                del self.running[self.local_path]
+
+    async def _get(self, **params) -> None:
+        """Ask for what comes behind the bytes that are here. The instance
+        compares those with its own file first."""
+        target, path = self.source
+        have = None
+        there = os.path.exists(self.part)
+        self.found = self.arrived = os.path.getsize(self.part) if there else 0
+        if there:
+            _, have = await asyncio.to_thread(_sha256, self.part, 0)
+            params["sha256"] = have
+        self.began = time.monotonic()
+        try:
+            # No limit on the answer: comparing takes as long as it takes. The
+            # backend notices a dead link by itself.
+            async with _http().stream(
+                    "GET", f"/instances/{target}/files/download",
+                    params={"path": path, "offset": self.arrived, **params},
+                    timeout=httpx.Timeout(None, connect=10.0)) as resp:
+                if resp.status_code in (412, 416):
+                    raise _FileChanged
+                if resp.status_code >= 400:
+                    raise _FileStopped(_error_text(resp, await resp.aread()))
+                if have and resp.headers.get("X-Offset-SHA256") != have:
+                    raise _FileStopped("the running Manifold app is older than "
+                                       "this tool; restart or update it")
+                self.problem = ""
+                if params.get("max_bytes") == 0:
+                    return
+                self.total = int(resp.headers["X-File-Size"])
+                await self._write(resp)
+        except httpx.HTTPError as exc:
+            raise _FileStopped(f"download interrupted: "
+                               f"{str(exc) or type(exc).__name__}")
+        if self.arrived < self.total:
+            raise _FileStopped("download interrupted: it ended too soon")
+
+    async def _write(self, resp: httpx.Response) -> None:
+        free = shutil.disk_usage(os.path.dirname(self.part)).free - KEEP_FREE_BYTES
+        if self.total - self.arrived > free:
+            raise OSError(f"it does not fit on this computer: "
+                          f"{self.total - self.arrived} more bytes are coming, and "
+                          f"{max(0, free)} can be used")
+        with open(self.part, "ab") as file:
+            async for block in resp.aiter_bytes():
+                file.write(block)
+                self.arrived += len(block)
+
+    def progress(self) -> dict:
+        result: dict = {"complete": False, "bytes_done": self.arrived}
+        if self.total is not None:
+            result["total_bytes"] = self.total
+        if self.problem:
+            result["problem"] = f"{self.problem}. Trying again."
+        result["detail"] = _goes_on(
+            "download_file", self.arrived - self.found,
+            (self.total or 0) - self.arrived, self.began)
+        return result
+
+
+def _error_text(resp: httpx.Response, body: bytes) -> str:
+    try:
+        detail = json.loads(body).get("detail")
+    except (ValueError, AttributeError):
+        detail = body.decode(errors="replace").strip()[:300]
+    return str(detail or f"HTTP {resp.status_code}")
 
 
 @mcp.tool()
 async def download_file(remote_path: str, local_path: str,
-                        instance_id: str | None = None, note: str = "") -> dict:
-    """Download a file from an instance to THIS machine over the managed
-    SSH connection. Relative remote paths read from the persistent
-    filesystem. If instance_id is omitted and exactly one instance is
-    connected, it is used.
+                        instance_id: str | None = None, stop: bool = False,
+                        note: str = "") -> dict:
+    """Download a file of any size from an instance to THIS machine. A
+    relative remote_path is on the instance's persistent filesystem. A
+    folder as local_path keeps the file's name. Without instance_id, the one
+    connected instance is used.
 
-    Large files are safe here: the transfer runs in bounded chunks and
-    this returns complete=false with progress before any client timeout
-    would hit. When you see complete=false, just call download_file again
-    with the SAME arguments - it resumes from where it stopped (progress
-    lives in <local_path>.part until the file is whole and verified by
-    size, then it is moved into place)."""
+    complete=true: all of it is here and its SHA-256 was compared. Until then
+    it is `<local_path>.part`. A large file answers complete=false like
+    upload_file and goes on by itself: call again with the SAME arguments to
+    wait. What broke off goes on where it stopped.
+    stop=true gives a download up and removes what had arrived."""
     args = {"remote_path": remote_path, "local_path": local_path,
             "instance_id": instance_id}
+    place = os.path.abspath(os.path.expanduser(local_path))
+    if local_path.endswith(("/", os.sep)) or os.path.isdir(place):
+        place = os.path.join(place, os.path.basename(remote_path))
+    if stop:
+        return await _stop_download(place, args, note)
     target = await _pick_instance(instance_id, "download_file", note, args)
     if isinstance(target, dict):
         return target
-
-    part_path = local_path + ".part"
-    parent = os.path.dirname(os.path.abspath(local_path))
-    os.makedirs(parent, exist_ok=True)
-    offset = os.path.getsize(part_path) if os.path.exists(part_path) else 0
-
-    loop = asyncio.get_event_loop()
-    started = loop.time()
-    total = None
+    download = _Download.running.get(place)
+    if download is not None and download.source != (target, remote_path):
+        download.task.cancel()
+        await asyncio.wait({download.task})
+        download = None
     try:
-        while True:
-            async with _http().stream(
-                "GET", f"/instances/{target}/files/download",
-                params={"path": remote_path, "offset": offset,
-                        "max_bytes": DOWNLOAD_CHUNK_BYTES},
-            ) as resp:
-                if resp.status_code == 416:
-                    # The remote file changed under our .part: start over.
-                    await _audit("download_file", args, note,
-                                 "remote file changed; restarting from 0")
-                    os.remove(part_path)
-                    offset = 0
-                    continue
-                if resp.status_code >= 400:
-                    body = (await resp.aread()).decode(errors="replace")
-                    result = {"error": body[:300] or f"HTTP {resp.status_code}"}
-                    await _audit("download_file", args, note,
-                                 f"rejected: {result['error'][:150]}")
-                    return result
-                total = int(resp.headers["X-File-Size"])
-                with open(part_path, "ab") as fh:
-                    async for chunk in resp.aiter_bytes():
-                        fh.write(chunk)
-                offset = os.path.getsize(part_path)
-
-            if offset >= total:
-                os.replace(part_path, local_path)
-                await _audit("download_file", args, note,
-                             f"ok: {offset} bytes -> {local_path}")
-                return {"local_path": local_path, "bytes": offset,
-                        "complete": True}
-            if loop.time() - started > _call_seconds() - FILE_MARGIN_SECONDS:
-                await _audit(
-                    "download_file", args, note,
-                    f"in progress: {offset}/{total} bytes")
-                return {
-                    "complete": False,
-                    "bytes_done": offset,
-                    "total_bytes": total,
-                    "detail": (
-                        f"{offset}/{total} bytes so far. Call download_file "
-                        f"again with the same arguments to resume - progress "
-                        f"is kept in {part_path}."
-                    ),
-                }
-    except httpx.HTTPError as exc:
-        result = {
-            "error": f"download interrupted: {exc}",
-            "detail": (f"progress is kept in {part_path}; call "
-                       f"download_file again to resume"),
-        }
+        os.makedirs(os.path.dirname(place), exist_ok=True)
+    except OSError as exc:
+        result = {"error": f"cannot write {place}: {exc}"}
         await _audit("download_file", args, note, result["error"])
         return result
+    download = download or _Download(target, remote_path, place)
+    await asyncio.wait({download.task}, timeout=_call_seconds() - FILE_MARGIN_SECONDS)
+    if not download.task.done():
+        await _audit("download_file", args, note,
+                     f"in progress: {download.arrived}/{download.total} bytes")
+        return download.progress()
+    result = download.task.result()
+    await _audit("download_file", args, note,
+                 f"rejected: {result['error']}" if "error" in result else
+                 f"ok: {result['bytes']} bytes -> {result['local_path']}")
+    return result
+
+
+async def _stop_download(place: str, args: dict, note: str) -> dict:
+    download = _Download.running.get(place)
+    if download is not None:
+        download.task.cancel()
+        await asyncio.wait({download.task})
+    left = os.path.exists(place + ".part")
+    try:
+        if left:
+            os.remove(place + ".part")
+        result = ({"stopped": True} if download or left else
+                  {"error": f"no download to {place} is running, and nothing "
+                            f"of one is left"})
+    except OSError as exc:
+        result = {"error": f"stopped, but cannot remove {place}.part: {exc}"}
+    await _audit("download_file", args, note, result.get("error", "stopped"))
+    return result
 
 
 @mcp.tool()

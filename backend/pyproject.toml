@@ -47,6 +47,9 @@ python-preference = "only-managed"
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# Files of tests that passed are removed at once: some write large ones, and
+# pytest keeps the last three runs.
+tmp_path_retention_policy = "failed"
 
 [build-system]
 requires = ["hatchling"]

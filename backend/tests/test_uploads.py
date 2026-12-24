@@ -243,7 +243,7 @@ async def backend(box, tmp_path, mock_client, mock_storage, mock_sidecar,
         storage_factory=lambda fs: mock_storage,
         connect_fn=lambda host: box.connect,
         sidecar_factory=lambda conn: mock_sidecar)
-    monkeypatch.setattr(mcp_server, "UPLOAD_RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(mcp_server, "FILE_RETRY_SECONDS", 0.05)
     async with LifespanManager(app) as manager:
         async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=manager.app),
@@ -411,7 +411,7 @@ async def test_an_older_app_is_named_as_the_reason(tmp_path, monkeypatch, size):
 @SIZES
 async def test_an_unmounted_volume_is_refused_at_once(box, backend, tmp_path,
                                                       monkeypatch, size):
-    monkeypatch.setattr(mcp_server, "UPLOAD_RETRY_SECONDS", 3600)
+    monkeypatch.setattr(mcp_server, "FILE_RETRY_SECONDS", 3600)
     box.mounted = False
     (tmp_path / "a.bin").write_bytes(b"x" * size)
     result = await mcp_server.upload_file(str(tmp_path / "a.bin"), "inbox/")

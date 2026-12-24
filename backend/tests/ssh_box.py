@@ -26,6 +26,9 @@ class Box:
         self.written = 0                       # bytes that came in over SFTP
         self.sent = 0                          # and that went out
         self.break_at = None                   # its links break at this byte, once
+        self.on_read = None                    # called with where each read begins
+        self.may_read = asyncio.Event()
+        self.may_read.set()
         self.may_write = asyncio.Event()
         self.may_write.set()
         self.says: dict[str, bytes] = {}       # what a command prints
@@ -48,7 +51,10 @@ class Box:
             def __init__(self, chan):
                 super().__init__(chan, chroot=str(box.root).encode())
 
-            def read(self, file, offset, size):
+            async def read(self, file, offset, size):
+                await box.may_read.wait()
+                if box.on_read:
+                    box.on_read(offset)
                 if box.break_at is not None and offset + size > box.break_at:
                     box.break_at = None
                     box.break_links()

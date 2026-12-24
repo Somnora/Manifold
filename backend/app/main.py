@@ -20,6 +20,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import shlex
 import sqlite3
@@ -28,6 +29,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import (
     FastAPI,
@@ -4333,7 +4335,7 @@ def create_app(
         return conn, remote
 
     @contextmanager
-    def _upload_errors():
+    def _upload_errors(what: str = "upload"):
         try:
             yield
         except uploads.UploadRefused as exc:
@@ -4342,7 +4344,7 @@ def create_app(
             raise HTTPException(409, str(exc))
         except Exception as exc:
             raise HTTPException(
-                502, f"upload failed: {str(exc) or type(exc).__name__}")
+                502, f"{what} failed: {str(exc) or type(exc).__name__}")
 
     def _uploaded(instance_id: str, name: str, result: dict) -> None:
         dispatcher.touch_activity(instance_id)
@@ -4418,14 +4420,17 @@ def create_app(
 
     @app.get("/instances/{instance_id}/files/download")
     async def download_file(instance_id: str, path: str,
-                            offset: DbInt = 0, max_bytes: OptionalDbInt = None):
+                            offset: DbInt = 0, max_bytes: OptionalDbInt = None,
+                            sha256: str | None = None):
         """Stream a file down from the instance over SFTP.
 
         `offset`/`max_bytes` serve a byte range, and X-File-Size always
-        carries the full remote size - together they let a client fetch a
-        big file as a series of short, resumable requests (the MCP
-        download_file tool does exactly this; one long-held socket dies at
-        every proxy/client timeout in the chain).
+        carries the full remote size, so a client can go on after a break.
+        `sha256` is of the `offset` bytes the client has. They are compared
+        on the instance first, and 412 says that its file begins with others
+        (Phase 165): the same place can hold another file by now. With
+        max_bytes=0 that is all that is done, which is how the MCP
+        download_file tool makes sure of a file that has come.
         """
         import posixpath
         from fastapi.responses import StreamingResponse
@@ -4446,10 +4451,19 @@ def create_app(
                 f"offset {offset} is outside the file (size {total}); the "
                 f"remote file may have changed since the last chunk",
             )
+        if sha256 is not None:
+            with _upload_errors("download"):
+                there = await uploads.sha256_there(conn, remote, offset)
+            if there != sha256:
+                raise HTTPException(
+                    412, f"the first {offset} bytes of {remote} are not the "
+                         f"ones that arrived; the file is another one now")
 
         # Pull the first chunk BEFORE responding, so missing files are a
         # real 404 instead of a broken 200 stream.
-        gen = conn.sftp_read(remote, offset=offset, max_bytes=max_bytes)
+        length = total - offset if max_bytes is None \
+            else max(0, min(max_bytes, total - offset))
+        gen = conn.sftp_read(remote, offset=offset, max_bytes=length)
         first = b""
         try:
             first = await gen.__anext__()
@@ -4463,24 +4477,38 @@ def create_app(
             raise HTTPException(502, f"download failed: {exc}")
 
         dispatcher.touch_activity(instance_id)
-        db.record_audit(current_principal(), "file_download", f"{instance_id}:{remote}")
+        if max_bytes != 0:               # 0: only the comparison was asked for
+            db.record_audit(current_principal(), "file_download",
+                            f"{instance_id}:{remote}")
 
         async def stream():
-            if first:
-                yield first
-            async for chunk in gen:
-                yield chunk
+            async with contextlib.aclosing(gen):
+                if first:
+                    yield first
+                async for chunk in gen:
+                    # Its machine is in use for as long as a file comes, and
+                    # that can be longer than the idle limit.
+                    dispatcher.touch_activity(instance_id)
+                    yield chunk
 
-        filename = posixpath.basename(remote)
+        headers = {
+            "Content-Disposition": _as_attachment(posixpath.basename(remote)),
+            # So a browser can show how much is left, and one that got less
+            # does not take it for the whole file.
+            "Content-Length": str(length),
+            "X-File-Size": str(total),
+            "X-Offset": str(offset),
+        }
+        if sha256 is not None:
+            headers["X-Offset-SHA256"] = sha256
         return StreamingResponse(
-            stream(),
-            media_type="application/octet-stream",
-            headers={
-                "Content-Disposition": f'attachment; filename="{filename}"',
-                "X-File-Size": str(total),
-                "X-Offset": str(offset),
-            },
-        )
+            stream(), media_type="application/octet-stream", headers=headers)
+
+    def _as_attachment(name: str) -> str:
+        """A header can carry only Latin letters, and a file's name anything."""
+        plain = re.sub(r'[^ -~]|["\\]', "_", name)
+        return (f'attachment; filename="{plain}"; '
+                f"filename*=utf-8''{quote(name, safe='')}")
 
     # -- file navigator (sidecar-backed browse/usage/delete + tar.gz archive) -------
 
@@ -4615,6 +4643,7 @@ def create_app(
         async def stream():
             try:
                 async for chunk in conn.sftp_read(tmp):
+                    dispatcher.touch_activity(instance_id)
                     yield chunk
             finally:
                 try:
@@ -4626,7 +4655,7 @@ def create_app(
             stream(),
             media_type="application/gzip",
             headers={
-                "Content-Disposition": f'attachment; filename="{name}.tar.gz"'
+                "Content-Disposition": _as_attachment(f"{name}.tar.gz")
             },
         )
 

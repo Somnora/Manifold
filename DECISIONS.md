@@ -18517,3 +18517,42 @@ corrected.
 
 **Not done.** The part of a file whose instance went away by itself stays: it
 is all there is of it. Files made while a rescue runs are not looked at again.
+
+## 2026-12-24 - Phase 165: what an agent downloads is the file that is there
+
+`download_file` went on behind whatever `<local_path>.part` held and called
+the file complete when the size was right. So the rest of a new checkpoint was
+put behind the beginning of an older one of the same size, or behind a
+different file that had been meant for the same place. A call that was
+repeated because the first got no answer wrote to the same file as the first.
+And a file that grew while it came was followed for as long as it grew.
+
+**What.** A download works like an upload now (Phase 138). It is one task that
+goes on between the calls of the tool, a second call joins it, and it goes on
+after a break by itself. Before it goes on, and again when all of it has come,
+the instance compares the SHA-256 of the bytes that are here with its own file.
+That is one more parameter of the download route (`sha256`, of the first
+`offset` bytes; 412 when they differ). A file that differs is downloaded from
+its start. After three times the agent is told that something writes to it all
+the time. An app that is older than the tool ignores the parameter, so the
+route repeats the checksum in a header, and the tool says so when it is absent.
+
+**Its machine is in use.** Only the start of a download counted as use. A
+quiet machine was ended in the middle of one that took longer than the idle
+limit (30 minutes by default: 17 GB at 9.7 MB/s, and far less over a slow line
+at home). Now each piece counts, of a folder's archive too. A paused download
+asks for nothing more, so it does not keep a machine running.
+
+**Also.** The route says how long the answer is, so a browser shows how much
+is left and does not take a part for the whole. File names with letters that a
+header cannot carry were an error 500. `~` in `local_path` made a folder of
+that name, and a folder as `local_path` failed after everything had arrived.
+A file that does not fit on this computer is refused before it comes.
+
+**Alternatives.** Size and time of the last change as the file's mark: a log
+that grows would begin anew each time, and the part of another file would need
+a note beside it that says whose it is. Comparing only at the end: a wrong
+beginning would be found after hours.
+
+**Not done.** Making an archive of a large folder does not count as use while
+`tar` runs (ten minutes at most). A browser's download cannot be compared.
