@@ -18300,3 +18300,46 @@ state in an effect, which is a matter of speed, not of truth.
 **Alternatives:** asking for a termination's outcome right away, with
 `get_instance`. Not done: the same silence would answer it, and the Fleet page
 asks every two seconds anyway.
+
+## 2026-12-23 - Phase 160: a failed question is not an answer
+
+**Found,** by listing all 88 places in the backend that turn an error into a
+plain value, and reading those that could cost money, lose data or say
+something false:
+- **An end that was written down stayed, even when the machine was there
+  again.** A launch was closed when one list of its cloud lacked the machine.
+  When the next list had it, the launch of an active machine stayed
+  "terminated": it cost $0 from then on and was missing from the count of
+  running machines that the guards use while a cloud is silent. One that was
+  closed while booting became "active" again but kept its end time, so it cost
+  $0 too. Shown with a made-up Lambda. Of the owner's 63 launches with a
+  recorded end, 49 say when the machine was last seen; none was seen again more
+  than 5 seconds after its end. The other 14 are older and do not say.
+- **Installing a model could replace one unasked.** When Ollama did not answer
+  `ollama list`, that read as "it has no models", so the check for a model of
+  the same name let the install through.
+- The page of local models, the snippets for other agents and the gateway's
+  load said "none" when the question had failed.
+
+**Decided:**
+- An end that a sweep concluded from a list is taken back when the machine is
+  listed as active again: status, both end times and the error that said it was
+  gone. The audit row names the time that was taken back. A cluster that had
+  ended with its machines is worked out again.
+- Such an end is told from one that Manifold brought about by `resolved_at`,
+  which only the sweep and the boot wait write. `terminate()` clears it. So a
+  machine that the cloud still lists for a while after Manifold ended it does
+  not open its launch again.
+- Not on Google, where the id is the machine's name and can be used again: what
+  runs under it may be somebody else's new machine.
+- When Ollama does not say what it has, an install is refused with a sentence,
+  unless the request says that a model may be replaced. Unknown is null in
+  these answers, not an empty list.
+
+**Alternatives:** closing a launch only after several lists lacked its machine.
+Not done: it would keep a machine that is gone on the page for longer every
+time, for something that has not been seen to happen.
+
+**Not done:** a job that was ended as "the instance was terminated before the
+task ended" stays ended when the machine comes back. Its log and its files are
+on the machine or its filesystem.

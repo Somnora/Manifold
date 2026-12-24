@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import shlex
+from collections.abc import Sequence
 from typing import Any
 
 SUPPORTED_CLIENTS: tuple[str, ...] = (
@@ -83,9 +84,11 @@ def generate_client_config(
     base_url: str,
     model: str | None = None,
     auth_mode: str = "open",
-    ready_models: list[str] | None = None,
+    ready_models: Sequence[str] | None = (),
 ) -> dict[str, Any]:
-    """Generate truthful, copy-paste-ready wiring for one external coding client."""
+    """Generate truthful, copy-paste-ready wiring for one external coding client.
+
+    `ready_models` None means that Manifold could not find out."""
     key = (client or "").strip().lower()
     if key not in SUPPORTED_CLIENTS:
         raise ClientConfigError(
@@ -108,6 +111,9 @@ def generate_client_config(
         chosen = "<your-model-id>"
         model_resolved = False
         notes.append(
+            "Manifold could not find out which models are ready: substitute "
+            "a served model id or alias."
+            if ready_models is None else
             "No model is currently ready on the gateway — start a GPU or local "
             "runner and substitute its served model id or alias."
         )

@@ -153,9 +153,11 @@ export function OwnItLocallyPanel({ connected }: { connected: Instance[] }) {
                             disabled={busy !== "" || !library.ollama_available}
                             className="ml-auto shrink-0 rounded border border-zinc-300 px-2 py-0.5 text-[11px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
                             title={
-                              library.ollama_available
-                                ? `Installs as ${m.suggested_ollama_name}`
-                                : "Ollama is not installed on this machine."
+                              !library.ollama_available
+                                ? "Ollama is not installed on this machine."
+                                : m.installed === null
+                                  ? "Ollama did not say which models it has. Start it, then try again."
+                                  : `Installs as ${m.suggested_ollama_name}`
                             }
                           >
                             {busy === m.name

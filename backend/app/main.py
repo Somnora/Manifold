@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import contextlib
 import hashlib
 import json
 import logging
@@ -155,6 +156,9 @@ TERMINAL_TEARDOWNS = {"sighup": 0, "sigkill": 0}
 # before it is reported as unavailable and the others are returned. A
 # module constant so a test can shorten it.
 PLACEMENT_READ_TIMEOUT_SECONDS = 20.0
+
+# How long Ollama may take to say which models it has.
+OLLAMA_LIST_SECONDS = 10.0
 
 # Phase 119: an agent-harness SSE stream with nothing new to send writes a
 # keep-alive comment this often, so proxies and clients do not take a quiet
@@ -4023,7 +4027,7 @@ def create_app(
             else "api_token" if settings.api_token
             else "open"
         )
-        ready_models: list[str] = []
+        ready_models: list[str] | None = []
         if not (model and model.strip()):
             try:
                 listed = await gateway.list_models()
@@ -4032,7 +4036,8 @@ def create_app(
                     if isinstance(m, dict) and isinstance(m.get("id"), str)
                 ]
             except Exception:
-                ready_models = []
+                logger.exception("could not list the gateway's models")
+                ready_models = None     # not known, which is not "none"
         try:
             return client_configs.generate_client_config(
                 client,
@@ -5288,7 +5293,7 @@ def create_app(
         snapshot = await engine.status()
         active = snapshot["healthy"]
         active_harness = db.count_active_harness_subagents()
-        gw_load: list[dict] = []
+        gw_load: list[dict] | None = []
         try:
             for ep in await gateway.endpoints():
                 load = getattr(ep, "load", None)
@@ -5307,7 +5312,8 @@ def create_app(
                     ),
                 })
         except Exception:
-            gw_load = []
+            logger.exception("could not read the gateway's endpoints")
+            gw_load = None      # not known, which is not "none"
         return {
             "health": "ok" if (active > 0 or active_harness > 0) else "degraded",
             "queue_depth": engine.queue.qsize(),
@@ -5481,10 +5487,11 @@ def create_app(
         from .brains import which_with_fallback
         return which_with_fallback("ollama") or ""
 
-    async def _installed_ollama_models(executable: str) -> list[str]:
-        """`ollama list`, parsed. Never raises: this decorates the library
-        listing, and a listing that 500s because Ollama is mid-upgrade is
-        worse than one that cannot say what is installed."""
+    async def _installed_ollama_models(executable: str) -> list[str] | None:
+        """`ollama list`, parsed; None when Ollama did not say. Never
+        raises: this decorates the library listing, and a listing that 500s
+        because Ollama is mid-upgrade is worse than one that cannot say what
+        is installed."""
         if not executable:
             return []
         try:
@@ -5492,9 +5499,17 @@ def create_app(
                 executable, "list",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL)
-            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
-        except (OSError, asyncio.TimeoutError):
-            return []
+        except OSError:
+            return None
+        try:
+            stdout, _ = await asyncio.wait_for(
+                proc.communicate(), timeout=OLLAMA_LIST_SECONDS)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            return None
+        if proc.returncode != 0:
+            return None
         return localmodels.parse_ollama_list(stdout.decode(errors="replace"))
 
     @app.get("/models/local")
@@ -5516,7 +5531,8 @@ def create_app(
                 "path": str(path),
                 "size_bytes": path.stat().st_size,
                 "suggested_ollama_name": suggested,
-                "installed": localmodels.is_installed(suggested, installed),
+                "installed": (None if installed is None else
+                              localmodels.is_installed(suggested, installed)),
             })
         return {"models": models, "library_path": str(_library()),
                 "ollama_available": bool(executable),
@@ -5807,7 +5823,15 @@ def create_app(
                 f"ollama create {ollama_name} -f <Modelfile>")
 
         installed = await _installed_ollama_models(executable)
-        if localmodels.is_installed(ollama_name, installed) and not req.overwrite:
+        if installed is None and not req.overwrite:
+            raise HTTPException(
+                503,
+                f"Ollama did not say which models it has, so Manifold cannot "
+                f"tell whether '{ollama_name}' would replace one. Nothing was "
+                f"installed. Start Ollama and try again, or pass overwrite to "
+                f"replace a model of that name.")
+        if (not req.overwrite
+                and localmodels.is_installed(ollama_name, installed)):
             raise HTTPException(
                 409,
                 f"Ollama already has a model named '{ollama_name}'. Choose "

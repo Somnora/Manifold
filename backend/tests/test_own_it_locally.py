@@ -402,6 +402,12 @@ calls = json.load(open(log)) if os.path.exists(log) else []
 calls.append(sys.argv[1:])
 json.dump(calls, open(log, "w"))
 if sys.argv[1:2] == ["list"]:
+    if os.environ.get("OLLAMA_SILENT") == "exits":
+        print("Error: could not connect to ollama app", file=sys.stderr)
+        sys.exit(1)
+    if os.environ.get("OLLAMA_SILENT") == "hangs":
+        import time
+        time.sleep(30)
     print(os.environ.get("OLLAMA_LIST", "NAME  ID  SIZE  MODIFIED"))
 elif sys.argv[1:2] == ["create"]:
     if os.environ.get("OLLAMA_FAIL"):
@@ -553,6 +559,32 @@ def test_install_refuses_to_overwrite_without_being_told(client, library,
     assert resp.status_code == 409
     assert "already has a model named" in resp.json()["detail"]
 
+    ok = client.post("/models/install",
+                     json={"name": "my-student.gguf", "overwrite": True})
+    assert ok.status_code == 200
+
+
+@pytest.mark.parametrize("silent", ["exits", "hangs"])
+def test_when_ollama_does_not_say_what_it_has_nothing_is_replaced(
+        client, library, fake_ollama, monkeypatch, silent):
+    """No answer used to read as "it has no models": the page offered to
+    install a model that was there, and the install replaced it unasked."""
+    monkeypatch.setattr("app.main.OLLAMA_LIST_SECONDS",
+                        1.0 if silent == "hangs" else 10.0)
+    (library / "my-student.gguf").write_bytes(b"GGUF")
+    monkeypatch.setenv("OLLAMA_SILENT", silent)
+
+    body = client.get("/models/local").json()
+    assert body["ollama_available"] is True
+    assert body["ollama_models"] is None
+    assert body["models"][0]["installed"] is None
+
+    resp = client.post("/models/install", json={"name": "my-student.gguf"})
+    assert resp.status_code == 503
+    assert "did not say which models it has" in resp.json()["detail"]
+    assert not [c for c in fake_ollama["calls"]() if c[:1] == ["create"]]
+
+    # Whoever says that it may be replaced is not held up.
     ok = client.post("/models/install",
                      json={"name": "my-student.gguf", "overwrite": True})
     assert ok.status_code == 200

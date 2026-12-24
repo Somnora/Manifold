@@ -9,6 +9,7 @@ judged at all unless its own provider answered.
 """
 
 import asyncio
+import copy
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,7 +17,10 @@ from datetime import datetime, timezone
 
 import pytest
 
+from app import spend
 from app.connections import ConnectionState
+from app.db import utcnow
+from app.lambda_api import MockLambdaClient
 from app.orchestrator import Orchestrator
 from app.providers.base import CloudInstanceInfo, ProviderAuthRefused
 from app.providers.gcp_provider import MockGCPProvider, RealGCPProvider
@@ -252,6 +256,135 @@ async def test_orphaned_failed_row_is_repaired_when_its_instance_is_alive(
     assert row["status"] == "active"
     assert row["active_at"] is None      # we never saw this boot finish
     assert any(e["action"] == "orphan_repaired" for e in db.list_audit())
+    await orch.shutdown()
+
+
+class _BlinkingLambda(MockLambdaClient):
+    """Lists nothing while `blink` is set, though its machines run on."""
+
+    blink = False
+
+    async def list_instances(self, *, fresh: bool = False):
+        return [] if self.blink else await super().list_instances(fresh=fresh)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["active", "booting"])
+async def test_an_end_read_from_one_list_is_taken_back(settings, db, status):
+    """A machine that one list lacked and the next one has did not end. Its
+    launch used to stay closed: it cost $0 from then on, and nothing that
+    counts running machines counted it."""
+    cloud = _BlinkingLambda()
+    instance_id = await _live_instance(cloud)
+    lid = _seed(db, instance_id, status, launched_at="2026-08-10T20:00:00+00:00")
+    orch = _orchestrator(settings, db, cloud)
+
+    cloud.blink = True
+    await orch.instances_with_state()
+    closed = db.get_launch(lid)
+    assert closed["status"] == {"active": "terminated",
+                                "booting": "failed"}[status]
+    assert closed["terminated_at"] and closed["resolved_at"]
+
+    cloud.blink = False
+    await orch.instances_with_state()
+    row = db.get_launch(lid)
+    assert row["status"] == "active"
+    assert (row["terminated_at"], row["resolved_at"], row["error"]) == (
+        None, None, None)
+    assert spend.launch_cost(row, now_iso=utcnow())["state"] == "billing"
+    assert [r["id"] for r in db.tracked_live_launches("lambda")] == [lid]
+    said = [e["detail"] for e in db.list_audit()
+            if e["action"] == "orphan_repaired"]
+    assert len(said) == 1 and "the end was taken back" in said[0]
+    await orch.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closed_before", [False, True])
+async def test_a_machine_manifold_ended_stays_ended_while_it_is_still_listed(
+        settings, db, mock_client, closed_before):
+    """A cloud can list a machine for a while after it was ended here. That
+    is no reason to open its launch again, also not when a sweep had closed
+    the row before (`closed_before`)."""
+    instance_id = await _live_instance(mock_client)
+    lid = _seed(db, instance_id, "active",
+                launched_at="2026-08-10T20:00:00+00:00")
+    if closed_before:
+        db.update_launch(lid, status="terminated",
+                         terminated_at="2026-08-10T21:00:00+00:00",
+                         resolved_at="2026-08-10T21:00:00+00:00")
+    orch = _orchestrator(settings, db, mock_client)
+    listed = copy.copy(mock_client.instances[instance_id])
+    await orch.terminate(instance_id, force=True)
+    ended = db.get_launch(lid)
+    assert ended["status"] == "terminated" and ended["resolved_at"] is None
+
+    listed.status = "active"
+    mock_client.instances[instance_id] = listed
+    assert [i["id"] for i in await orch.instances_with_state()] == [instance_id]
+    row = db.get_launch(lid)
+    assert row["status"] == "terminated"
+    assert row["terminated_at"] == ended["terminated_at"]
+    await orch.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_reused_name_does_not_take_an_end_back(
+        settings, db, mock_client):
+    """On GCP the id is the machine's name. What runs under the name of an
+    ended launch may be a new machine that somebody else started."""
+
+    class NameIsId(MockGCPProvider):
+        instance_id_is_name = True
+
+    gcp = NameIsId()
+    made = await gcp.launch_instance(
+        instance_type="g2-standard-4", region="us-central1-a",
+        ssh_key_names=[], filesystem_names=[], name="trainbox")
+    for inst in await gcp.list_instances():
+        inst.status = "active"
+    lid = _seed(db, made, "terminated", provider="gcp",
+                launched_at="2026-08-10T20:00:00+00:00",
+                terminated_at="2026-08-10T21:00:00+00:00",
+                resolved_at="2026-08-10T21:00:00+00:00")
+    before = db.get_launch(lid)
+    orch = _orchestrator(settings, db, mock_client, extra=[("gcp", gcp)])
+
+    listed = await orch.instances_with_state()
+    assert [(i["id"], i["status"]) for i in listed] == [(made, "active")]
+    after = db.get_launch(lid)
+    assert (after["status"], after["terminated_at"], after["resolved_at"]) == (
+        before["status"], before["terminated_at"], before["resolved_at"])
+    await orch.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_an_ended_cluster_comes_back_with_its_machine(settings, db):
+    """The sweep on the timer leaves ended clusters alone, so nothing else
+    would ever open it again."""
+    cloud = _BlinkingLambda()
+    instance_id = await _live_instance(cloud)
+    lid = _seed(db, instance_id, "active",
+                launched_at="2026-08-10T20:00:00+00:00")
+    db.create_cluster(cluster_id="c1", name="c", gpu_type="gpu_1x_a10",
+                      region="us-east-1", filesystem="manifold-data",
+                      node_count=1)
+    db.add_cluster_node(cluster_id="c1", instance_id=lid, role="head",
+                        node_index=0)
+    orch = _orchestrator(settings, db, cloud)
+
+    cloud.blink = True
+    await orch.instances_with_state()
+    assert orch.sweep_cluster_now("c1") == "terminated"
+    assert db.get_cluster("c1")["terminated_at"]
+    assert db.live_cluster_ids() == []
+
+    cloud.blink = False
+    await orch.instances_with_state()
+    cluster = db.get_cluster("c1")
+    assert (cluster["status"], cluster["terminated_at"]) == ("active", None)
+    assert db.live_cluster_ids() == ["c1"]
     await orch.shutdown()
 
 

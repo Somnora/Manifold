@@ -2877,6 +2877,8 @@ class Orchestrator:
                    if cluster.get(k) != v}
         if changes.get("status") == "terminated":
             changes["terminated_at"] = utcnow()
+        elif "status" in changes and cluster.get("terminated_at"):
+            changes["terminated_at"] = None     # its machines are back
         if changes:
             self.db.update_cluster(cluster_id, **changes)
             if "status" in changes:
@@ -4117,8 +4119,12 @@ class Orchestrator:
             self._say_home_is_gone(instance_id, home,
                                    asked=lose_home_files is not None)
         if launch:
+            # No resolved_at: that marks an end the sweep concluded from a
+            # list, which it takes back if the machine is listed again. The
+            # cloud can list a machine for a while after it was ended here.
             self.db.update_launch(
-                launch["id"], status="terminated", terminated_at=utcnow()
+                launch["id"], status="terminated", terminated_at=utcnow(),
+                resolved_at=None,
             )
             # Phase 97: an instance LIFETIME is work worth a worklog entry.
             # get_work_log answered "what happened on this account" with
@@ -4914,9 +4920,12 @@ class Orchestrator:
                     f"while still booting; the launch was closed as failed "
                     f"rather than left counting up forever",
                 )
-            elif (status == "failed" and instance is not None
+            elif ((status == "failed" or (status == "terminated"
+                                          and launch.get("resolved_at")))
+                    and instance is not None
                     and instance.status == "active"
-                    and self._is_newest_holder(launch, instance_id)):
+                    and self._is_newest_holder(launch, instance_id)
+                    and self._is_same_machine(launch)):
                 # ORPHAN: the launch gave up (usually a boot timeout) but the
                 # instance came up anyway and is billing. Repair the status
                 # only from a genuinely ACTIVE instance — repairing a
@@ -4931,13 +4940,32 @@ class Orchestrator:
                 # reused name has the same one: the machine is that
                 # launch's, and repairing an older failed launch from it
                 # would give one machine two active rows.
-                self.db.update_launch(launch["id"], status="active")
+                #
+                # The same for a row this sweep closed because one list did
+                # not have the machine (Phase 160). An end that was written
+                # down is taken back, or a running machine costs $0 from
+                # then on. With it goes the error, which says that the
+                # machine is gone. The error of a boot that took too long
+                # stays, because that is still true.
+                ended = launch.get("terminated_at")
+                fields = {"status": "active", "terminated_at": None,
+                          "resolved_at": None}
+                if ended:
+                    fields["error"] = None
+                self.db.update_launch(launch["id"], **fields)
                 self.db.record_audit(
                     "backend", "orphan_repaired",
                     f"launch {launch['id']}: instance {instance_id} is alive "
-                    f"despite a failed launch row; status repaired to active "
-                    f"so its cost is counted",
+                    + (f"although its end was recorded at {ended}; the end "
+                       f"was taken back" if ended
+                       else "despite a failed launch row; status repaired to "
+                            "active")
+                    + " so its cost is counted",
                 )
+                node = self.db.cluster_node_for_launch(launch["id"])
+                if node:
+                    # The sweep on the timer leaves an ended cluster alone.
+                    self.sweep_cluster_now(node["cluster_id"])
             elif (status == "failed" and instance is None
                     and launch.get("launched_at")
                     and not launch.get("resolved_at")):
@@ -4962,6 +4990,19 @@ class Orchestrator:
         (db.find_launch_by_instance)."""
         newest = self.db.find_launch_by_instance(instance_id)
         return newest is None or newest["id"] == launch["id"]
+
+    def _is_same_machine(self, launch: dict) -> bool:
+        """Is a machine that is listed now under this launch's id the
+        launch's own?
+
+        Yes, unless the launch was seen to end on a cloud whose ids are
+        names (GCP). A name can be used again there, so what runs under it
+        now may be another machine, started by somebody else."""
+        cloud = dict(self.providers.items()).get(
+            launch.get("provider") or "lambda")
+        return not (getattr(cloud, "instance_id_is_name", False)
+                    and (launch.get("terminated_at")
+                         or launch.get("resolved_at")))
 
     def _settle_unconfirmed_create(self, launch: dict, live: dict,
                                    gone: dict | None = None) -> None:

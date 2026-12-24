@@ -897,14 +897,14 @@ export type LocalModel = {
   path: string;
   size_bytes: number;
   suggested_ollama_name: string;
-  installed: boolean;
+  installed: boolean | null; // null: Ollama did not say
 };
 
 export type LocalModelLibrary = {
   models: LocalModel[];
   library_path: string;
   ollama_available: boolean;
-  ollama_models: string[];
+  ollama_models: string[] | null; // null: Ollama did not say
 };
 
 // Phase 86: one rung of the hardware ladder. Numbers are the provider's

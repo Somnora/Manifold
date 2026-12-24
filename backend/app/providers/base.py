@@ -220,7 +220,7 @@ class CloudProvider(ABC):
     # machine belongs to that launch" (Phase 117 review, round four: an
     # ended row hid a lost create's running machine from the sweep that
     # looks for it). Read by the orchestrator's unconfirmed-create lookup
-    # and nothing else.
+    # and by its sweep, which takes no recorded end back there.
     instance_id_is_name: bool = False
 
     def create_name(self, name: str) -> str:

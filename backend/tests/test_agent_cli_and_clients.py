@@ -20,6 +20,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import agent_cli, client_configs, doctor
+from app.gateway_router import Gateway
 from app.sidecar_client import MockSidecarClient
 from tests.harness_support import (
     Reply,
@@ -179,7 +180,7 @@ def test_client_config_all_six_clients_and_zero_secret_leakage(tmp_path):
         assert bad.status_code == 422
 
 
-def test_client_config_open_mode_uses_unused_placeholder(tmp_path):
+def test_client_config_open_mode_uses_unused_placeholder(tmp_path, monkeypatch):
     settings = dataclasses.replace(_fast(tmp_path), proxy_api_key="", api_token="")
     application, _ = _app(settings, sidecar=MockSidecarClient(unpersisted=[]))
     with TestClient(application) as client:
@@ -189,6 +190,23 @@ def test_client_config_open_mode_uses_unused_placeholder(tmp_path):
         assert body["auth_mode"] == "open"
         assert body["env"]["ANTHROPIC_AUTH_TOKEN"] == "unused"
         assert body["model_resolved"] is False
+        assert any("No model is currently ready" in n for n in body["notes"])
+
+        # A question that failed is not the answer "none".
+        async def broken(*args, **kwargs):
+            raise RuntimeError("no list")
+
+        monkeypatch.setattr(Gateway, "list_models", broken)
+        monkeypatch.setattr(Gateway, "endpoints", broken)
+        body = client.get("/gateway/client-config",
+                          params={"client": "claude-code"}).json()
+        assert body["model_resolved"] is False
+        assert any("could not find out which models are ready" in n
+                   for n in body["notes"])
+        assert not any("No model is currently ready" in n
+                       for n in body["notes"])
+        status = client.get("/subagents/swarm/status").json()
+        assert status["gateway_load"] is None
 
 
 # ==============================================================================
