@@ -1720,6 +1720,8 @@ export const api = {
       files: { root: string; path: string; size_bytes: number; modified: string }[];
       truncated: boolean;
       hours: number;
+      // Folders that neither the login user nor root may look into.
+      unreadable_folders: number;
     }>(`/instances/${instanceId}/files/recent?hours=${hours}&limit=${limit}`),
 
   watches: () =>

@@ -19574,3 +19574,24 @@ so for five minutes. A cloud that does not answer ends no job.
 **The same five minutes for a machine that Manifold launched.** Its row says "terminated" as soon as
 one list lacks it, and that is taken back when the next one has it (Phase 160). The waiting jobs
 had failed by then. What Manifold ended itself still ends its jobs at once.
+
+## 2026-12-24 - Phase 197: "Nothing written yet"
+
+**Why.** The list of recent files answers "what is my job producing?". It said "Nothing written yet"
+in two cases where there was something:
+- A container writes as root, and a folder that only root may open was passed over without a word.
+- Both disks shared one limit of 20,000 entries. A model cache on the scratch disk used it up, and
+  the filesystem with the results was not looked at.
+
+**Root is asked, as in Phase 190**, and what even root may not open is counted in the answer
+(`unreadable_folders`). The page says "nothing written" only when everything was looked at.
+- *Only naming it, without asking root*: the results are what the person wants to see.
+- A network disk can give root less than the login user. That user's answer stays then. Until now a
+  refusal of root's replaced it, for the size of a folder too.
+- A link counts when it leads to one of the two disks, now that root may be the one who follows it.
+
+**Each disk has its own share, and the walk goes level by level.** Results lie near the top, and
+caches are deep. What one disk does not need goes to the next.
+- *A list of folders to skip* (`site-packages`, `.git`, `blobs`): never complete, and a person may
+  want to see just that.
+- *A higher limit*: the page asks every five seconds, and a network disk is slow.

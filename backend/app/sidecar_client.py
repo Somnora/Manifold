@@ -106,9 +106,14 @@ class RealSidecarClient(SidecarClient):
         if said.get("closed"):
             # A part of it is for root alone: a container wrote it (Phase 190).
             try:
-                said = await self._run(as_root(command), seconds)
+                by_root = await self._run(as_root(command), seconds)
             except SidecarError:
-                pass                # no sudo: what the login user sees counts
+                by_root = None      # no sudo: what the login user sees counts
+            # A network disk can give root less than the login user. An answer
+            # that this user has is given up only for a complete one.
+            if by_root and ("answer" not in said or (
+                    "answer" in by_root and not by_root.get("closed"))):
+                said = by_root
         if "refused" in said:
             raise SidecarRefused(said["refused"][:300])
         return said["answer"]
@@ -196,7 +201,8 @@ class MockSidecarClient(SidecarClient):
              "size_bytes": 2_147_483_648, "modified": "2026-07-11T05:41:00+00:00"},
         ]
         files.sort(key=lambda f: f["modified"], reverse=True)
-        return {"files": files[:limit], "truncated": False, "hours": hours}
+        return {"files": files[:limit], "truncated": False, "hours": hours,
+                "unreadable_folders": 0}
 
     async def unpersisted_files(self) -> dict:
         return {

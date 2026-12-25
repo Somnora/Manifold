@@ -29,7 +29,9 @@ import stat
 import subprocess
 import sys
 import time
+from collections import deque
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 
 ROOTS = {"ephemeral": Path("/workspace/ephemeral"), "persistent": Path("/lambda/nfs")}
@@ -233,26 +235,58 @@ def disks(roots, others=("~", "/var/lib/docker")):
 
 
 def recent(roots, hours, limit):
-    """What jobs are producing: files changed in the last hours, newest first."""
-    since = datetime.now().timestamp() - hours * 3600
-    files, scanned, truncated = [], 0, False
-    for name, base in roots.items():
-        for path in base.rglob("*") if base.exists() else ():
-            scanned += 1
-            if scanned > MAX_SCAN_ENTRIES:
-                truncated = True
-                break
+    """What jobs are producing: files changed in the last hours, newest first.
+
+    Each disk has its share of the walk, and what lies near the top comes first:
+    a model cache on one disk used up all of it, and a job's results on the
+    other were never looked at."""
+    since = time.time() - hours * 3600
+    disks = [os.path.realpath(base) for base in roots.values()]
+    files, shut, truncated, left = [], 0, False, MAX_SCAN_ENTRIES
+    for done, (name, base) in enumerate(roots.items()):
+        share = left // (len(roots) - done)
+        left -= share
+        waiting = deque([str(base)] if base.exists() else [])
+        while waiting and share > 0:
             try:
-                if not path.is_file():
-                    continue
-                info = path.stat()
-            except OSError:
+                with os.scandir(waiting.popleft()) as found:
+                    entries = list(islice(found, share + 1))
+            except PermissionError:
+                shut += 1
                 continue
-            if info.st_mtime >= since:
-                files.append({"root": name, "path": readable(path.relative_to(base)),
-                              "size_bytes": info.st_size, "modified": when(info.st_mtime)})
+            except OSError:
+                continue                # it went away just now
+            truncated = truncated or len(entries) > share
+            for entry in entries[:share]:
+                share -= 1
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        # mkfs makes this one, for root. No job writes there.
+                        if entry.name != "lost+found":
+                            waiting.append(entry.path)
+                        continue
+                    if not entry.is_file():
+                        continue
+                    info = entry.stat()
+                except OSError:
+                    continue
+                if info.st_mtime >= since and (
+                        not entry.is_symlink() or within(disks, entry.path)):
+                    files.append({
+                        "root": name, "path": readable(os.path.relpath(entry.path, base)),
+                        "size_bytes": info.st_size, "modified": when(info.st_mtime)})
+        left += share                   # what one disk does not need
+        truncated = truncated or bool(waiting)
     files.sort(key=lambda f: f["modified"], reverse=True)
-    return {"files": files[:limit], "truncated": truncated, "hours": hours}
+    return {"files": files[:limit], "truncated": truncated, "hours": hours,
+            "unreadable_folders": shut, **({"closed": True} if shut else {})}
+
+
+def within(disks, path):
+    """Whether a link leads to something on these disks. Root may ask as well,
+    and has no business elsewhere."""
+    place = os.path.realpath(path)
+    return any(place.startswith(disk + os.sep) for disk in disks)
 
 
 def list_folder(roots, root_name, path):

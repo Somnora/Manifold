@@ -64,13 +64,23 @@ export function RecentFiles({ instanceId }: { instanceId: string }) {
   }
 
   const files = data?.files ?? [];
+  // "Nothing" is only true when everything was looked at.
+  const missing = [
+    data?.truncated && "there are too many files to look at all of them",
+    data?.unreadable_folders &&
+      `${data.unreadable_folders} ${
+        data.unreadable_folders === 1 ? "folder" : "folders"
+      } cannot be read`,
+  ]
+    .filter(Boolean)
+    .join(", and ");
 
   return (
     <div className="mt-3 rounded border border-zinc-100 bg-zinc-50 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-zinc-500">
           Recent files (last {data?.hours ?? 24}h)
-          {data?.truncated && " (large tree, list truncated)"}
+          {missing && ` (not all: ${missing})`}
         </p>
         <div className="flex items-center gap-2">
           <input
@@ -114,7 +124,11 @@ export function RecentFiles({ instanceId }: { instanceId: string }) {
       {files.length === 0 ? (
         !error && (
           <p className="mt-2 text-xs text-zinc-400">
-            {data ? "Nothing written yet." : "Loading..."}
+            {!data
+              ? "Loading..."
+              : missing
+                ? "Nothing found in what could be looked at."
+                : `Nothing written in the last ${data.hours} hours.`}
           </p>
         )
       ) : (

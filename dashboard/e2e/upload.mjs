@@ -88,7 +88,7 @@ await withSshBackend("upload", async ({ page, folder, base, tell, shot }) => {
                        "What had arrived may still be on the instance, as inbox/data set.tar.part.").waitFor({ timeout: 30000 });
   ok(there() === "data set.tar data set.tar.part", "an upload that cannot go on says why, and what is left of it", there());
   await body.getByText("Files: Backend unreachable").waitFor();
-  ok(!/Nothing written yet/.test(await body.innerText()),
+  ok(!/Nothing (written|found)/.test(await body.innerText()),
      "a list that cannot be read is not shown as an empty one");
   await shot("failed");
   await page.getByRole("button", { name: "Dismiss", exact: true }).click();

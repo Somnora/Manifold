@@ -147,6 +147,90 @@ def test_recent_files_of_both_disks_newest_first(disks):
     assert recent(hours=48)[2] == ("persistent", "outputs/old.bin", 1)
 
 
+def ask_recent(disks) -> dict:
+    return sidecar.reply({"ask": "recent", "hours": 24, "limit": 50}, {
+        "ephemeral": disks.scratch, "persistent": disks.volume})
+
+
+def test_a_cache_on_one_disk_does_not_hide_the_other(disks, monkeypatch):
+    """The first disk used up the whole walk, and "Nothing written yet" stood
+    where a job's results were."""
+    for number in range(60):
+        folder = disks.scratch / "cache" / "blobs" / str(number)
+        folder.mkdir(parents=True)
+        (folder / "x").write_text("x")
+    disks.put("outputs/result.srt")
+    (disks.scratch / "zz-model.pt").write_text("x")
+    monkeypatch.setattr(sidecar, "MAX_SCAN_ENTRIES", 40)
+    said = ask_recent(disks)["answer"]
+    assert said["truncated"] is True
+    # What lies near the top is seen before the depths of the cache.
+    assert {"outputs/result.srt", "zz-model.pt"} <= {f["path"] for f in said["files"]}
+
+
+def test_a_disk_that_needs_little_leaves_the_rest_to_the_other(disks, monkeypatch):
+    for number in range(30):
+        disks.put(f"fs/{number}.txt")
+    monkeypatch.setattr(sidecar, "MAX_SCAN_ENTRIES", 40)
+    said = ask_recent(disks)["answer"]
+    assert (len(said["files"]), said["truncated"]) == (30, False)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+def test_a_shut_folder_is_counted_and_root_is_asked(disks):
+    disks.put("fs/job/model.safetensors")
+    disks.put("fs/seen.txt")
+    (disks.scratch / "lost+found").mkdir()          # every ext4 disk has one
+    shut = [disks.volume / "fs" / "job", disks.scratch / "lost+found"]
+    for folder in shut:
+        folder.chmod(0)
+    try:
+        said = ask_recent(disks)
+    finally:
+        for folder in shut:
+            folder.chmod(0o700)
+    assert said["closed"] is True
+    assert said["answer"]["unreadable_folders"] == 1
+    assert [f["path"] for f in said["answer"]["files"]] == ["fs/seen.txt"]
+    said = ask_recent(disks)
+    assert "closed" not in said and said["answer"]["unreadable_folders"] == 0
+
+
+def test_a_link_counts_only_when_it_stays_on_the_disks(disks, tmp_path):
+    disks.put("fs/blobs/a1b2")
+    (tmp_path / "key").write_text("x")
+    for name, leads_to in (("model.pt", disks.volume / "fs/blobs/a1b2"),
+                           ("key", tmp_path / "key"), ("gone", tmp_path / "gone")):
+        (disks.scratch / name).symlink_to(leads_to)
+    said = ask_recent(disks)["answer"]
+    assert {f["path"] for f in said["files"]} == {"fs/blobs/a1b2", "model.pt"}
+
+
+class Twice(RealSidecarClient):
+    """The login user's answer, then root's."""
+
+    def __init__(self, *said):
+        self.said = list(said)
+
+    async def _run(self, command, seconds):
+        said = self.said.pop(0)
+        if isinstance(said, Exception):
+            raise said
+        return said
+
+
+@pytest.mark.parametrize("root, counts", [
+    ({"answer": {"by": "root"}}, "root"),
+    # A network disk that gives root nothing, and a machine without sudo.
+    ({"answer": {"by": "root"}, "closed": True}, "user"),
+    ({"refused": "Permission denied", "closed": True}, "user"),
+    (SidecarError("sudo: a password is required"), "user")])
+async def test_root_is_asked_but_does_not_take_an_answer_away(root, counts):
+    client = Twice({"answer": {"by": "user"}, "closed": True}, root)
+    assert await client.recent_files() == {"by": counts}
+    assert client.said == []
+
+
 # -- deleting -----------------------------------------------------------------------
 
 
