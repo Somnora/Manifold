@@ -30,6 +30,15 @@ await withSshBackend("files-panel", async ({ page, folder, base, tell, shot }) =
   await row(strange).waitFor();
   ok((await row(strange).innerText()).includes("5.0 B"), "a file has its name and its size", await row(strange).innerText());
   await shot("browse");
+  // The list was 384 px in a pane of less: two scroll bars, and its end below
+  // the edge of the window.
+  const [pane, list] = await row(strange).evaluate((r) => {
+    const list = r.closest("table").parentElement;
+    const pane = list.parentElement.parentElement;
+    return [pane.scrollHeight - pane.clientHeight,
+            pane.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom];
+  });
+  ok(pane <= 0 && list >= 0 && list < 30, `the list fills the pane (${pane}, ${list})`);
   // A folder comes as one archive. What cannot be had is said in the page: the
   // answer used to take the page's place, and the app has no way back.
   const press = async (name, button) => {

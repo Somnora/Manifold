@@ -163,11 +163,11 @@ await check({
   await page.getByRole("button", { name: "+ Launch Model Shootout" }).click();
   const form = page.getByRole("dialog");
   await form.getByLabel("Shootout name").fill("sum");
-  await form.getByLabel(/^Local Git Repository Path/).fill(repo);
+  await form.getByLabel("Folder on this machine").fill(repo);
   await form.getByLabel(/^Inline Task Goal/).fill("Correct the sum in calc.py");
   await form.getByLabel(/^Check Command/).fill(`grep "${FIX}" calc.py`);
-  await form.getByPlaceholder(/^Model ref/).nth(0).fill(`local:e2e/${MODEL}`);
-  await form.getByPlaceholder(/^Model ref/).nth(1).fill(`local:e2e/${DEAD}`);
+  await form.getByLabel("Model of candidate A").fill(`local:e2e/${MODEL}`);
+  await form.getByLabel("Model of candidate B").fill(`local:e2e/${DEAD}`);
   await shot("6-comparison-form");
   await form.getByRole("button", { name: "Start Shootout" }).click();
   await form.waitFor({ state: "detached" });

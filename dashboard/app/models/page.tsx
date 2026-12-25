@@ -25,7 +25,7 @@ import { StartRunner, type RunnerChoice } from "@/components/StartRunner";
 import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatMoney } from "@/lib/format";
-import { servesRequests } from "@/lib/approvalCard";
+import { requestName, servesRequests } from "@/lib/approvalCard";
 
 type HubTab = "models" | "local" | "evals";
 
@@ -289,7 +289,7 @@ export default function ModelsHubPage() {
                             {servesRequests(b) ? (
                               <>
                                 <Link
-                                  href={`/workbench?model=${encodeURIComponent(b.kind === "local" ? b.ref : b.model)}`}
+                                  href={`/workbench?model=${encodeURIComponent(requestName(b))}`}
                                   className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100"
                                 >
                                   Workbench
@@ -298,7 +298,7 @@ export default function ModelsHubPage() {
                                   type="button"
                                   onClick={() =>
                                     setConnectModel(
-                                      b.kind === "local" ? b.ref : b.model,
+                                      requestName(b),
                                     )
                                   }
                                   className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] text-zinc-700 hover:bg-zinc-100"
@@ -309,7 +309,7 @@ export default function ModelsHubPage() {
                                   type="button"
                                   onClick={() =>
                                     openModelShell(
-                                      b.kind === "local" ? b.ref : b.model,
+                                      requestName(b),
                                     )
                                   }
                                   className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] text-zinc-700 hover:bg-zinc-100"

@@ -562,7 +562,7 @@ function SessionBody({ session: s }: { session: Session }) {
   return (
     <div
       className={`h-full overflow-y-auto rounded border border-zinc-200 bg-white px-3 pb-3 ${
-        s.kind === "chat" ? "flex flex-col" : ""        // it fills the pane
+        s.kind === "files" ? "" : "flex flex-col"       // the others fill the pane
       }`}
     >
       {s.kind === "chat" && <ChatPanel instanceId={s.instanceId!} />}

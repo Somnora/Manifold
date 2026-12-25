@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -63,6 +63,9 @@ export default function JobsPage() {
   const [presets, setPresets] = useState<ModelPreset[]>([]);
   const [selected, setSelected] = useState("");
   const [seed, setSeed] = useState<{ model_id: string; parameters?: Record<string, unknown> } | null>(null);
+  // What a saved training config fills into the form of axolotl-finetune.
+  const [training, setTraining] = useState<Record<string, string> | null>(null);
+  const formRef = useRef<HTMLHeadingElement>(null);
   const [submitting, setSubmitting] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [error, setError] = useState("");
@@ -354,7 +357,10 @@ export default function JobsPage() {
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(360px,460px)_1fr]">
       <section>
-        <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-zinc-500">
+        <h2
+          ref={formRef}
+          className="mb-3 scroll-mt-20 text-sm font-semibold uppercase tracking-wide text-zinc-500"
+        >
           Queue a job
         </h2>
         <div className="space-y-4 rounded-lg border border-zinc-200 bg-white p-5">
@@ -390,6 +396,7 @@ export default function JobsPage() {
               onChange={(e) => {
                 setSelected(e.target.value);
                 setSeed(null);
+                setTraining(null);
               }}
             >
               {templates.some((t) => t.favorite) ? (
@@ -567,7 +574,7 @@ export default function JobsPage() {
               )}
 
               <ParameterForm
-                key={`${template.name}:${seed?.model_id ?? ""}`}
+                key={`${template.name}:${seed?.model_id ?? ""}:${JSON.stringify(training)}`}
                 template={template}
                 onSubmit={enqueue}
                 submitting={submitting}
@@ -575,7 +582,7 @@ export default function JobsPage() {
                 initialValues={
                   isVllm && seed
                     ? { model_id: seed.model_id, ...seed.parameters }
-                    : undefined
+                    : (training ?? undefined)
                 }
               />
             </>
@@ -597,7 +604,15 @@ export default function JobsPage() {
             (Phase 84). It sits beside the queue because the config is what
             axolotl-finetune above takes as its config_path. */}
         <div className="mt-6 space-y-3">
-          <DistillConfigPanel connected={connected} />
+          <DistillConfigPanel
+            connected={connected}
+            onTrain={(values) => {
+              setSelected("axolotl-finetune");
+              setSeed(null);
+              setTraining(values);
+              formRef.current?.scrollIntoView({ behavior: "smooth" });
+            }}
+          />
           <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
             <span>Manage local MLX / llama.cpp runners, HuggingFace pulls &amp; cloud deployments</span>
             <Link

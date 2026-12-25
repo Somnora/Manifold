@@ -181,7 +181,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
       : entries;
 
   return (
-    <div className="mt-3 rounded border border-zinc-200 bg-white">
+    <div className="mt-3 flex min-h-0 flex-1 flex-col rounded border border-zinc-200 bg-white">
       {/* toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 px-3 py-2">
         <div className="flex items-center gap-2 text-xs">
@@ -322,8 +322,8 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
         </div>
       )}
 
-      {/* listing — drag the bottom edge to resize, like the terminal */}
-      <div className="h-96 min-h-40 max-h-[85vh] resize-y overflow-auto">
+      {/* The listing fills the dock's pane, whose edge is what one drags. */}
+      <div className="min-h-24 flex-1 overflow-auto">
         {rows === null ? (
           <p className="p-4 text-center text-xs text-zinc-400">
             {loading ? "Loading…" : "What is in this folder is not known. "}

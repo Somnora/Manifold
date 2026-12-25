@@ -297,10 +297,21 @@ await connectHeading.waitFor({ state: "detached", timeout: 5000 });
 // Shootouts & Capsules tab on /models
 await page.getByRole("button", { name: /Shootouts & Capsules/i }).click();
 await page.getByRole("button", { name: /Model Shootouts/i }).waitFor({ timeout: 10000 });
+await page.route(`${BASE}/brains`, onlyThese);
 await page.getByRole("button", { name: /\+ Launch Model Shootout/i }).click();
 await page.locator("#new-shootout-title").waitFor({ state: "visible", timeout: 10000 });
+// Its two models had to be typed from memory.
+const model = (which) => page.getByLabel(`Model of candidate ${which}`);
+await page.locator("#shootout-models option").first().waitFor({ state: "attached" });
+ok(String(await page.locator("#shootout-models option").evaluateAll((o) => o.map((x) => x.value))) === "org/served" &&
+   await model("A").inputValue() === "org/served" && await model("B").inputValue() === "",
+   "a comparison proposes the models that run, and no program or paid model");
+await model("A").fill("coder");
+ok(await model("A").inputValue() === "coder" && await page.getByLabel("Folder on this machine").count() === 1,
+   "another can be typed, and the folder is picked as for a session");
 await page.keyboard.press("Escape");
 await page.locator("#new-shootout-title").waitFor({ state: "detached", timeout: 5000 });
+await page.unroute(`${BASE}/brains`, onlyThese);
 await page.getByRole("button", { name: /Agent Capsules/i }).click();
 ok(true, "/models Shootouts & Capsules tab + Launch Shootout modal work cleanly");
 

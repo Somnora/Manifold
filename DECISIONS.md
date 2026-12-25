@@ -19920,3 +19920,28 @@ backend's code and fails for a program that is started without `env=`.
   somebody changed may take one after all. The page only says what to expect.
 - Left as it is: "Draft a config" in the demo ends in "the brain did not return YAML", because its model is not
   one. The message shows its answer, which says so.
+
+## 2026-12-25 - Phase 214: the rest of the demo
+
+**Why.** The last screens that nobody had walked through: storage, team, keys, activity, workspaces, files, a
+training config and the comparison of two models.
+- "Draft a config" ended in "the brain did not return YAML", because the demo's model answers with prose.
+  Phase 213 left that as it was. But it is one of the few things in the demo that somebody types a wish into.
+- A saved config had to be carried into the form of the training job by hand: two values, of which a wrong one
+  puts the adapter where the merge does not look for it.
+- The comparison wanted the names of two models typed from memory, and a folder that may not be allowed.
+- The file list in the dock was 384 px high in a pane of less, with two scroll bars.
+
+**What happens now.**
+- `distill.demo_answer` recognises the prompt of `build_prompt` and answers with an example that takes the file
+  and the student from it. Its first line says that no model has read the wish. It goes through
+  `validate_config` like any answer, so a rule that changes there fails a test here.
+- *Answering in the route when `mock` is on*: then the demo would not show the way that a real answer takes, and
+  a route would know about mock mode.
+- After "Save", "Fill in the training job" picks `axolotl-finetune` and sets `config_path` and `output_dir`.
+  It queues nothing: that costs GPU time.
+- The comparison proposes the models that run (`harnessModelChoices`, as for a session) and has the session
+  form's field for the folder, which can allow one on the spot.
+- The file list fills its pane; the dock's edge is what one drags.
+
+`readable.mjs` waited for a field that no instance has (`ssh_status`), so always for its whole 30 seconds.

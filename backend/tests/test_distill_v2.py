@@ -1394,6 +1394,22 @@ def test_generate_config_happy_path(client, brain):
     assert "distill_config" in actions
 
 
+@pytest.mark.parametrize("student", ["", "Qwen/Qwen3-1.7B"])
+def test_the_demo_drafts_a_config_too(client, mock_model, student):
+    """In mock mode the button ended in "the brain did not return YAML". The
+    example goes through the same checks as an answer of a real model."""
+    client.app.state.brains.resolve = lambda ref: (
+        mock_model, "mock/llama-3-8b", 8000)
+    resp = client.post("/distill/config",
+                       json={**REQUEST, "student_model": student})
+    assert resp.status_code == 200, resp.text
+    config = resp.json()["config"]
+    assert "Mock mode" in config["yaml"].splitlines()[0]
+    assert config["dataset_path"] == "/data/synthesized/kept-tags.jsonl"
+    assert config["output_dir"] == "/data/output/kept-tags-lora"
+    assert config["base_model"] == (student or "Qwen/Qwen3-0.6B")
+
+
 def test_generate_config_writes_nothing_and_trains_nothing(client, brain):
     """Review only. The seam ends at a string on screen: saving is the
     existing upload route and training is the existing job, both human."""

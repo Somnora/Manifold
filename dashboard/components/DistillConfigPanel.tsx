@@ -22,8 +22,11 @@ import { uploadFile } from "@/lib/uploads";
 // and the Save button says so instead of failing after the click.
 export function DistillConfigPanel({
   connected,
+  onTrain,
 }: {
   connected: Instance[];
+  // Puts the saved config into the form of the training job.
+  onTrain: (values: { config_path: string; output_dir: string }) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [pickedBrain, setPickedBrain] = useState("");
@@ -216,7 +219,9 @@ export function DistillConfigPanel({
                 <p className="text-[11px] text-zinc-400">
                   Nothing here starts a training run. The draft comes back as
                   text to read.
-                  {!dataset.trim() && " Name the training file to continue."}
+                  {spec.trim().length < 10
+                    ? " Say in a few words what the model should learn."
+                    : !dataset.trim() && " Name the training file to continue."}
                 </p>
                 <button
                   onClick={draft}
@@ -290,7 +295,20 @@ export function DistillConfigPanel({
                   </span>
                 )}
                 {saved && (
-                  <span className="text-[11px] text-emerald-700">{saved}</span>
+                  <>
+                    <span className="text-[11px] text-emerald-700">{saved}</span>
+                    <button
+                      onClick={() =>
+                        onTrain({
+                          config_path: result.suggested_path.replace("configs/", ""),
+                          output_dir: result.output_dir.replace("/data/output/", ""),
+                        })
+                      }
+                      className="rounded border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+                    >
+                      Fill in the training job
+                    </button>
+                  </>
                 )}
               </div>
               <div className="rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-[11px] leading-relaxed text-zinc-600">
@@ -300,11 +318,10 @@ export function DistillConfigPanel({
                 <p className="mt-1">
                   Save puts the YAML on the persistent filesystem at{" "}
                   <span className="font-mono">{result.suggested_path}</span>.
-                  To train from it, queue{" "}
-                  <span className="font-mono">axolotl-finetune</span> above
-                  with <span className="font-mono">config_path</span> set to
-                  that file name, and set the job&apos;s{" "}
-                  <span className="font-mono">output_dir</span> parameter to{" "}
+                  &quot;Fill in the training job&quot; then puts it into the
+                  form of <span className="font-mono">axolotl-finetune</span>{" "}
+                  above, and you queue it there. Its{" "}
+                  <span className="font-mono">output_dir</span> has to be{" "}
                   <span className="font-mono">
                     {result.output_dir.replace("/data/output/", "")}
                   </span>{" "}

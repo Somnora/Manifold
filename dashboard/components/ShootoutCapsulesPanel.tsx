@@ -12,8 +12,10 @@ import {
   type Instance,
 } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
+import { LocalFolderField } from "@/components/LocalFolders";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { harnessModelChoices, requestName } from "@/lib/approvalCard";
 import { formatDate, formatMoney } from "@/lib/format";
 
 function fmtPct(v: number | null | undefined): string {
@@ -592,6 +594,8 @@ export function ShootoutCapsulesPanel() {
   );
 }
 
+type Candidate = { label: string; model_ref: string; lora_name: string };
+
 function NewShootoutModal({
   selectedCaps,
   onClose,
@@ -605,8 +609,16 @@ function NewShootoutModal({
   const [workspaceRoot, setWorkspaceRoot] = useState("");
   const [goal, setGoal] = useState("");
   const [verifyCmd, setVerifyCmd] = useState("pytest -q");
-  const [candA, setCandA] = useState({ label: "candidate-a", model_ref: "", lora_name: "" });
-  const [candB, setCandB] = useState({ label: "candidate-b", model_ref: "", lora_name: "" });
+  // What is running is proposed, until something is typed.
+  const { data: brains } = usePolling(() => api.brains(), 15000);
+  const models = harnessModelChoices(brains ?? []);
+  const [typed, setTyped] = useState<Partial<Candidate>[]>([{}, {}]);
+  const candidates = typed.map((t, i): Candidate => ({
+    label: `candidate-${"ab"[i]}`,
+    model_ref: models[i] ? requestName(models[i]) : "",
+    lora_name: "",
+    ...t,
+  }));
   const [budgetCap, setBudgetCap] = useState("2.0");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -628,7 +640,7 @@ function NewShootoutModal({
               },
             ]
           : [],
-        candidates: [candA, candB].map((c) => ({
+        candidates: candidates.map((c) => ({
           label: c.label.trim(),
           model_ref: c.model_ref.trim(),
           lora_name: c.lora_name.trim() || undefined,
@@ -694,22 +706,13 @@ function NewShootoutModal({
           </label>
         </div>
 
-        <label className="block space-y-1 text-xs">
-          <span className="font-medium text-zinc-700">
-            Local Git Repository Path (admin)
-          </span>
-          <input
-            required
-            placeholder="/path/to/git/repo"
-            value={workspaceRoot}
-            onChange={(e) => setWorkspaceRoot(e.target.value)}
-            className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
-          />
-          <span className="block text-zinc-500">
-            Every run starts from the folder as it is now, unsaved work
-            included, and changes only its own copy.
-          </span>
-        </label>
+        <div className="space-y-1 text-xs">
+          <LocalFolderField value={workspaceRoot} onChange={setWorkspaceRoot} />
+          <p className="text-zinc-500">
+            It has to be a git repository. Every run starts from the folder as
+            it is now, unsaved work included, and changes only its own copy.
+          </p>
+        </div>
 
         {selectedCaps.length > 0 && (
           <p className="rounded bg-teal-50 px-2.5 py-1.5 text-xs text-teal-800">
@@ -745,56 +748,56 @@ function NewShootoutModal({
         </label>
 
         <div className="grid grid-cols-2 gap-3 text-xs">
-          <div className="space-y-1.5 rounded border border-zinc-200 bg-zinc-50 p-2.5">
-            <p className="font-semibold text-zinc-700">Candidate A</p>
-            <input
-              required
-              placeholder="Label"
-              value={candA.label}
-              onChange={(e) => setCandA({ ...candA, label: e.target.value })}
-              className="w-full rounded border border-zinc-300 bg-white px-2 py-1"
-            />
-            <input
-              required
-              placeholder="Model ref (e.g. local:ollama/qwen3)"
-              value={candA.model_ref}
-              onChange={(e) =>
-                setCandA({ ...candA, model_ref: e.target.value })
-              }
-              className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
-            />
-            <input
-              placeholder="LoRA adapter (optional)"
-              value={candA.lora_name}
-              onChange={(e) => setCandA({ ...candA, lora_name: e.target.value })}
-              className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
-            />
-          </div>
-          <div className="space-y-1.5 rounded border border-zinc-200 bg-zinc-50 p-2.5">
-            <p className="font-semibold text-zinc-700">Candidate B</p>
-            <input
-              required
-              placeholder="Label"
-              value={candB.label}
-              onChange={(e) => setCandB({ ...candB, label: e.target.value })}
-              className="w-full rounded border border-zinc-300 bg-white px-2 py-1"
-            />
-            <input
-              required
-              placeholder="Model ref (e.g. Qwen/Qwen3-32B)"
-              value={candB.model_ref}
-              onChange={(e) =>
-                setCandB({ ...candB, model_ref: e.target.value })
-              }
-              className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
-            />
-            <input
-              placeholder="LoRA adapter (optional)"
-              value={candB.lora_name}
-              onChange={(e) => setCandB({ ...candB, lora_name: e.target.value })}
-              className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
-            />
-          </div>
+          {candidates.map((c, i) => {
+            const change = (patch: Partial<Candidate>) =>
+              setTyped((all) => all.map((t, k) => (k === i ? { ...t, ...patch } : t)));
+            return (
+              <div
+                key={i}
+                className="space-y-1.5 rounded border border-zinc-200 bg-zinc-50 p-2.5"
+              >
+                <p className="font-semibold text-zinc-700">
+                  Candidate {"AB"[i]}
+                </p>
+                <input
+                  required
+                  placeholder="Label"
+                  aria-label={`Label of candidate ${"AB"[i]}`}
+                  value={c.label}
+                  onChange={(e) => change({ label: e.target.value })}
+                  className="w-full rounded border border-zinc-300 bg-white px-2 py-1"
+                />
+                <input
+                  required
+                  list="shootout-models"
+                  placeholder="Model or alias"
+                  aria-label={`Model of candidate ${"AB"[i]}`}
+                  value={c.model_ref}
+                  onChange={(e) => change({ model_ref: e.target.value })}
+                  className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
+                />
+                <input
+                  placeholder="LoRA adapter (optional)"
+                  aria-label={`LoRA adapter of candidate ${"AB"[i]}`}
+                  value={c.lora_name}
+                  onChange={(e) => change({ lora_name: e.target.value })}
+                  className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
+                />
+              </div>
+            );
+          })}
+          <datalist id="shootout-models">
+            {models.map((b) => (
+              <option key={b.ref} value={requestName(b)}>
+                {b.label}
+              </option>
+            ))}
+          </datalist>
+          {brains && models.length === 0 && (
+            <p className="col-span-2 text-zinc-500">
+              No model is being served right now. Start one on the Models page.
+            </p>
+          )}
         </div>
 
         <div className="flex justify-end gap-2 pt-2">

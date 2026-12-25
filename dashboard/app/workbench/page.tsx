@@ -34,6 +34,7 @@ import { formatMoney } from "@/lib/format";
 import {
   describeApproval,
   harnessModelChoices,
+  requestName,
   SESSION_ALLOW_HINT,
 } from "@/lib/approvalCard";
 import { describeStop } from "@/lib/sessionStatus";
@@ -1455,8 +1456,7 @@ function NewSessionModal({
   const saved = readLastSessionPref();
   // Only brains a harness session can run on (not CLI brains, not paid APIs).
   const choices = harnessModelChoices(brains);
-  const firstBrain =
-    choices[0]?.kind === "local" ? choices[0]?.ref : choices[0]?.model;
+  const firstBrain = choices[0] && requestName(choices[0]);
   const defaultModel = initialModel || firstBrain || saved.model || "";
   const [title, setTitle] = useState("");
   const [model, setModel] = useState(defaultModel);
@@ -1551,7 +1551,7 @@ function NewSessionModal({
             <span className="font-medium text-zinc-500">Quick-pick live model</span>
             <div className="flex flex-wrap gap-1.5">
               {choices.slice(0, 6).map((b) => {
-                const value = b.kind === "local" ? b.ref : b.model;
+                const value = requestName(b);
                 const active = model === value;
                 return (
                   <button
@@ -1599,7 +1599,7 @@ function NewSessionModal({
             />
             <datalist id="workbench-brains">
               {choices.map((b) => (
-                <option key={b.ref} value={b.kind === "local" ? b.ref : b.model}>
+                <option key={b.ref} value={requestName(b)}>
                   {b.label}
                 </option>
               ))}
@@ -1693,6 +1693,7 @@ function NewSessionModal({
             Hybrid Deep Escalation Model (optional)
           </span>
           <input
+            list="workbench-brains"
             placeholder="e.g. Qwen/Qwen3-72B, or an alias"
             value={deepModel}
             onChange={(e) => setDeepModel(e.target.value)}

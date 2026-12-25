@@ -28,7 +28,7 @@ if (!(await ask("/instances")).instances.some((i) => i.status === "active")) {
     filesystem: (await ask("/filesystems")).filesystems[0].name,
     ssh_key_name: (await ask("/ssh-keys")).ssh_keys[0] });
   for (const end = Date.now() + 30000; Date.now() < end; await new Promise((r) => setTimeout(r, 200)))
-    if ((await ask("/instances")).instances.some((i) => i.ssh_status === "connected")) break;
+    if ((await ask("/instances")).instances.some((i) => i.connection_state === "connected")) break;
 }
 await ask("/tasks", { template: "gpu-smoke", parameters: {} });
 

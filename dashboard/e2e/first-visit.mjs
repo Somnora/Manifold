@@ -244,6 +244,57 @@ const install = async (status) => {
   await page.close();
 }
 
+{
+  // From a few words to a training job, as somebody tries it in the demo. Its
+  // model answered with prose, so the button ended in an error; and two values
+  // had to be carried from the draft into the form above it by hand.
+  const call = async (path, body) => (await fetch(`${BASE}${path}`, body && {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
+  const until = async (what) => {
+    for (const end = Date.now() + 60000; Date.now() < end; await new Promise((r) => setTimeout(r, 300))) {
+      const found = await what();
+      if (found) return found;
+    }
+    throw new Error(`waited in vain: ${what}`);
+  };
+  const connected = async () =>
+    (await call("/instances")).instances.find((i) => i.connection_state === "connected");
+  if (!await connected())
+    await call("/instances", { instance_type: "gpu_1x_a10", region: "us-east-1",
+      filesystem: (await call("/filesystems")).filesystems[0].name,
+      ssh_key_name: (await call("/ssh-keys")).ssh_keys[0] });
+  const box = await until(connected);
+  await call("/tasks", { template: "vllm-serve", target_instance_id: box.id,
+    parameters: { model_id: "org/teacher" } });
+  const brain = await until(async () => (await call("/brains")).brains.find(
+    (b) => b.ref.startsWith("instance:") && b.ready));
+
+  const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+  page.setDefaultTimeout(10000);
+  page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
+  await visit(page, `${BASE}/jobs`, "/templates");
+  await page.getByRole("button", { name: "Draft a config" }).click();
+  await page.locator("select", { has: page.locator(`option[value="${brain.ref}"]`) }).last()
+    .selectOption(brain.ref);
+  ok(await page.getByText("Say in a few words what the model should learn.").count() === 1,
+     "the draft says what it needs");
+  await page.getByLabel("What should this model learn to do").fill("tag film shots");
+  await page.getByLabel("Training file").fill("kept-tags.jsonl");
+  await page.getByRole("button", { name: "Draft config" }).click();
+  ok(await page.locator("pre").getByText("Mock mode: this is a fixed example").waitFor()
+       .then(() => true, () => false), "the demo drafts a config, and says that it is an example");
+  await page.getByRole("button", { name: /^Save to configs\/distill-kept-tags\.yaml/ }).click();
+  await page.getByRole("button", { name: "Fill in the training job" }).click();
+  const form = [await page.getByLabel("Template", { exact: true }).inputValue(),
+    await page.getByLabel(/^config_path/).inputValue(), await page.getByLabel(/^output_dir/).inputValue()];
+  ok(String(form) === "axolotl-finetune,distill-kept-tags.yaml,kept-tags-lora",
+     `what was saved is filled into the training job (${form})`);
+  await page.getByRole("button", { name: "Queue job" }).click();
+  const job = await until(async () => (await call("/tasks")).tasks.find((t) => t.template === "axolotl-finetune"));
+  ok(job.parameters.config_path === "distill-kept-tags.yaml", "and it can be queued as it is");
+  await page.close();
+}
+
 await browser.close();
 if (fail.length) {
   console.error(`\n${fail.length} failed:\n- ${fail.join("\n- ")}`);

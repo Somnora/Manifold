@@ -93,6 +93,11 @@ export function harnessModelChoices<
   return brains.filter((b) => servesRequests(b) && b.ready);
 }
 
+// The name under which /v1 and a session know a brain.
+export function requestName(b: { kind: string; ref: string; model: string }): string {
+  return b.kind === "local" ? b.ref : b.model;
+}
+
 // Can it be asked through /v1, as sessions, shells and other agents do? A
 // signed-in program (codex, claude) cannot, and a paid API only through an
 // alias that allows it. Both can drive Autopilot.

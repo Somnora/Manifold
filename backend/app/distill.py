@@ -191,6 +191,48 @@ def _shelf_lines(students: list[dict]) -> str:
     )
 
 
+_PROMPT_START = "You are writing an axolotl LoRA fine-tuning config"
+
+
+def demo_answer(prompt: str) -> str | None:
+    """What the made-up model of mock mode answers to build_prompt's text, or
+    None for any other text. It takes the file and the student from the
+    prompt, so that what is shown belongs to what was typed."""
+    if not prompt.startswith(_PROMPT_START):
+        return None
+    dataset = re.search(r"^- datasets\[0\]\.path: (.+)$", prompt, re.M)
+    # The one that was picked, else the first of the shelf.
+    student = (re.search(r"use exactly base_model: (\S+)$", prompt, re.M)
+               or re.search(r"^- (\S+/\S+) \(", prompt, re.M))
+    if not dataset or not student:
+        return None
+    name = dataset.group(1).rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return f"""\
+# Mock mode: this is a fixed example, no model has read what you wrote.
+base_model: {student.group(1)}
+load_in_4bit: true
+adapter: qlora
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target_linear: true
+datasets:
+  - path: {dataset.group(1)}
+    type: alpaca
+dataset_prepared_path: /tmp/axolotl/prepared
+val_set_size: 0.05
+sequence_len: 2048
+micro_batch_size: 2
+gradient_accumulation_steps: 4
+num_epochs: 3
+learning_rate: 0.0002
+optimizer: adamw_torch
+lr_scheduler: cosine
+gradient_checkpointing: true
+output_dir: {OUTPUT_DIR}/{name}-lora
+"""
+
+
 def build_prompt(*, spec: str, dataset: str, students: list[dict],
                  student_model: str = "") -> str:
     """The whole instruction the brain gets. Pure: same inputs, same text.
@@ -204,7 +246,7 @@ def build_prompt(*, spec: str, dataset: str, students: list[dict],
         f"\nThe user has already chosen the student: use exactly "
         f"base_model: {student_model}\n" if student_model else ""
     )
-    return f"""You are writing an axolotl LoRA fine-tuning config for a \
+    return f"""{_PROMPT_START} for a \
 knowledge-distillation run. A larger teacher model has already generated \
 and curated the training data; your job is only the training config for \
 the small student model.

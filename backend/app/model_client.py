@@ -36,6 +36,7 @@ import asyncssh
 import httpx
 
 from .connections import TunnelPool, TunnelUnavailable
+from .distill import demo_answer
 from .gateway_middleware import estimate_tokens
 
 
@@ -576,7 +577,9 @@ class MockModelClient(ModelClient):
       3. a request with tools is answered per `tool_behavior`
       4. an Autopilot conversation (recognised by its system prompt) plays
          a small scripted agent, so the loop demos with zero spend
-      5. anything else gets "Mock reply to: <last message>"
+      5. a request for a training config gets an example of one
+         (distill.demo_answer)
+      6. anything else gets "Mock reply to: <last message>"
     """
 
     AUTOPILOT_SCRIPT = [
@@ -745,7 +748,7 @@ class MockModelClient(ModelClient):
         else:
             last = _message_text(messages[-1].get("content")) \
                 if messages else ""
-            text = f"Mock reply to: {last}"
+            text = demo_answer(last) or f"Mock reply to: {last}"
         return {"content": text, "reasoning": None, "tool_calls": [],
                 "finish_reason": None, "usage": None, "stop_reason": None}
 
