@@ -714,7 +714,8 @@ async def list_launch_options(
     Ranking: next to a filesystem that already holds files, then next to an
     empty one, then scratch-only (`filesystem` is null: pass "" to launch_gpu,
     and nothing on that box survives it), and cheapest first within each.
-    `unavailable` lists the types with no capacity anywhere now.
+    Machines without a GPU (`gpus: 0`) come last.
+    `unavailable`: the types with no capacity anywhere now.
 
     Read these before you act:
     - `unavailable_reason`: that cloud is not set up yet. Report what the
@@ -722,8 +723,8 @@ async def list_launch_options(
     - `capacity: "unknown"` (Google Cloud): the type is OFFERED there, and a
       launch can still be turned away for stock. Try another zone then.
     - `blocked_targets`: policy.yaml or the hourly spend limit refuses them.
-      Never launch one. That check is on price alone, so launch_gpu can still
-      refuse a listed target once what is already running is counted.
+      Never launch one. launch_gpu can still refuse a listed target once what
+      already runs is counted.
     - `price_basis` {provider: note}: that cloud's prices are dated list
       prices, not live rates."""
     params: dict = {"provider": provider} if provider else {}

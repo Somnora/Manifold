@@ -15,6 +15,7 @@ Ranking, in this order:
      filesystem that holds data, then with an empty one, then a cloud whose
      volumes this list cannot see, then scratch-only.
   3. lowest hourly price.
+A machine without a GPU (`gpus: 0`) comes after all the others.
 A target that policy.yaml or the hourly spend limit would refuse is not in
 the ranked list at all. It is returned separately with the reason, so
 nothing can pick it by taking the first row.
@@ -74,7 +75,7 @@ def target_rank(row: dict, *, by_fit: bool, persistent: bool) -> tuple:
     """Sort key for one launchable target, lower first. row["_fit"] is the
     compiler's candidate for the row's machine type, when a model was
     named (None when the compiler did not judge that type)."""
-    key: list = []
+    key: list = [row.get("gpus") == 0]
     if by_fit:
         candidate = row.get("_fit")
         key.append(fit_rank(candidate) if candidate else _NO_VERDICT)

@@ -5,7 +5,8 @@ import {
   api,
   ApiError,
   LAMBDA_PROVIDER,
-  launchRegions,
+  cheapestGpu,
+  machinesByPrice,
   type Cluster,
   type ClusterMeshStatus,
   type ClusterNode,
@@ -85,14 +86,8 @@ export function ClusterPanel() {
 
   // What the form shows is what it sends: a pick counts as long as it is
   // offered. A filesystem can only be used in its own region.
-  // Without a pick it is the cheapest that is free somewhere, as in the launch
-  // form. It was a machine with eight H100, for more than $30 an hour.
-  const byPrice = Object.entries(types).sort(
-    ([, a], [, b]) => a.price_usd_per_hour - b.price_usd_per_hour,
-  );
-  const cheapest =
-    byPrice.find(([, t]) => launchRegions(t).length > 0) ?? byPrice[0];
-  const gpuType = types[pickedType] ? pickedType : (cheapest?.[0] ?? "");
+  // It was a machine with eight H100, for more than $30 an hour.
+  const gpuType = types[pickedType] ? pickedType : cheapestGpu(types);
   const region =
     [pickedRegion, offer?.filesystems[0]?.region ?? "", "us-east-1"].find(has) ??
     regions[0]?.code ??
@@ -587,7 +582,7 @@ export function ClusterPanel() {
                     onChange={(e) => setPickedType(e.target.value)}
                     className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-zinc-900 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all"
                   >
-                    {byPrice.map(([id, info]) => (
+                    {machinesByPrice(types).map(([id, info]) => (
                       <option key={id} value={id}>
                         {info.description} (${info.price_usd_per_hour}/hr)
                       </option>

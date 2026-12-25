@@ -15,12 +15,14 @@ import { cloudName } from "@/lib/format";
 export function DefaultProviderPanel({
   lambdaConfigured,
   gcpConfigured,
+  shadeformConfigured,
 }: {
   // undefined = the status has not loaded yet. Left undefined rather than
   // defaulted to false: "we have not asked" and "it is not set up" are
   // different answers and only one of them should be printed.
   lambdaConfigured?: boolean;
   gcpConfigured?: boolean;
+  shadeformConfigured?: boolean;
 }) {
   const [prefs, setPrefs] = useState<Preferences | null>(null);
   const [providers, setProviders] = useState<string[]>([]);
@@ -59,6 +61,7 @@ export function DefaultProviderPanel({
   function configured(name: string): boolean | undefined {
     if (name === "lambda") return lambdaConfigured;
     if (name === "gcp") return gcpConfigured;
+    if (name === "shadeform") return shadeformConfigured;
     return undefined;
   }
 

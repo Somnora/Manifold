@@ -1038,8 +1038,10 @@ def launch_options(
       2. co-located with an empty filesystem in that region;
       3. scratch-only (capacity, but no filesystem there — everything is
          ephemeral);
-    and within each band, cheaper first. `unavailable` lists types with zero
-    regions reporting capacity right now.
+    and within each band, cheaper first. A machine without a GPU, which Lambda
+    also sells, comes after all of them and says `gpus: 0`: on price alone it
+    was the best target. `unavailable` lists types with zero regions reporting
+    capacity right now.
     """
     fs_by_region: dict[str, list[FilesystemInfo]] = {}
     for fs in filesystems:
@@ -1052,6 +1054,7 @@ def launch_options(
             unavailable.append(name)
             continue
         price = t.price_cents_per_hour / 100
+        no_gpu = {"gpus": 0} if t.specs.get("gpus") == 0 else {}
         for region in t.regions_with_capacity:
             here = fs_by_region.get(region, [])
             if here:
@@ -1066,6 +1069,7 @@ def launch_options(
                         "filesystem": fs.name,
                         "filesystem_bytes_used": fs.bytes_used,
                         "colocated": True,
+                        **no_gpu,
                     })
             else:
                 targets.append({
@@ -1077,10 +1081,12 @@ def launch_options(
                     "filesystem": None,
                     "filesystem_bytes_used": 0,
                     "colocated": False,
+                    **no_gpu,
                 })
 
     def rank(o: dict) -> tuple:
         return (
+            o.get("gpus") == 0,                 # a GPU is what is wanted
             not o["colocated"],                 # co-located first
             o["filesystem_bytes_used"] == 0,    # existing data before empty
             o["price_usd_per_hour"],            # then cheaper

@@ -5,6 +5,8 @@ import {
   api,
   ApiError,
   LAMBDA_PROVIDER,
+  launchRegions,
+  machinesByPrice,
   type Filesystem,
   type InstanceTypeInfo,
   type Region,
@@ -47,7 +49,12 @@ export function WatchPanel() {
     ONCE,
   );
   const [types, filesystems, regions] = offer ?? NOTHING;
-  const instanceType = pickedType || Object.keys(types)[0] || "";
+  const machines = useMemo(() => machinesByPrice(types), [types]);
+  // One watches for what cannot be had now.
+  const instanceType =
+    pickedType ||
+    (machines.find(([, t]) => launchRegions(t).length === 0) ?? machines[0])?.[0] ||
+    "";
   // Where your files are, until something else is picked.
   const region = pickedRegion || filesystems[0]?.region || regions[0]?.code || "";
   // A filesystem can only be attached in its own region.
@@ -108,9 +115,9 @@ export function WatchPanel() {
             value={instanceType}
             onChange={(e) => setPickedType(e.target.value)}
           >
-            {Object.entries(types).map(([name, t]) => (
+            {machines.map(([name, t]) => (
               <option key={name} value={name}>
-                {t.description}
+                {t.description} (${t.price_usd_per_hour}/hr)
               </option>
             ))}
           </select>

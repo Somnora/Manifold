@@ -130,6 +130,57 @@ const install = async (status) => {
   await page.close();
 }
 
+{
+  // Lambda also sells a machine without a GPU, often in stock and for $0.20 an
+  // hour. As the cheapest it was what every form proposed.
+  const { page, welcome } = await install({});
+  await page.getByRole("button", { name: "Skip for now" }).click();
+  await welcome.waitFor({ state: "detached" });
+  const types = await (await fetch(`${BASE}/instance-types?provider=lambda`)).json();
+  types.cpu_4x_general.regions_with_capacity = ["us-east-1"];
+  await page.route((url) => url.pathname === "/instance-types" &&
+    url.searchParams.get("provider") === "lambda", (route) => route.fulfill({ json: types }));
+  // The list of machines is the one that offers that machine.
+  const proposes = async (within) => {
+    const list = within.locator('select:has(option[value="cpu_4x_general"])').first();
+    await list.waitFor();
+    return list.inputValue();
+  };
+  const cheapest = (name) => types[name]?.specs.gpus > 0 &&
+    types[name].regions_with_capacity.length > 0 &&
+    Object.values(types).every((t) => t.specs.gpus === 0 || !t.regions_with_capacity.length ||
+      t.price_usd_per_hour >= types[name].price_usd_per_hour);
+
+  await visit(page, `${BASE}/`, "/instance-types");
+  let name = await proposes(page.locator("form", { hasText: "Which GPU do I need?" }));
+  ok(cheapest(name), `the launch form proposes the cheapest GPU that is free (${name})`);
+  ok(await page.locator("option", { hasText: "N/A" }).count() === 0 &&
+     await page.locator("option", { hasText: "CPU General" }).count() > 0,
+     "a machine without a GPU has a name");
+  name = await proposes(page.locator("form", { hasText: "GPU to watch for" }));
+  ok(types[name].specs.gpus > 0 && types[name].regions_with_capacity.length === 0,
+     `one watches for a GPU that is not free (${name})`);
+  await page.getByRole("button", { name: "+ Launch Workspace" }).click();
+  name = await proposes(page.locator("form", { hasText: "Workspace Name" }));
+  ok(cheapest(name), `the workspace form proposes the cheapest GPU (${name})`);
+
+  await visit(page, `${BASE}/jobs`, "/templates");
+  name = await proposes(page.locator("div", { hasText: "Estimated cost" }).last()
+    .locator("xpath=.."));
+  ok(cheapest(name), `a job's cost is estimated for a GPU (${name})`);
+  await page.getByLabel(/Auto-manage the instance/).check();
+  name = await proposes(page.locator("label", { hasText: /^GPU/ }));
+  ok(cheapest(name), `and a GPU is rented for it (${name})`);
+
+  await visit(page, `${BASE}/settings`, "/preferences");
+  const clouds = page.locator("label", { has: page.locator('input[name="default-provider"]') });
+  await clouds.first().waitFor();
+  const said = await clouds.allInnerTexts();
+  ok(said.length === 3 && said.every((text) => /not configured yet/.test(text)),
+     `every cloud without a key is called that (${said.map((t) => t.replace(/\s+/g, " ")).join(" | ")})`);
+  await page.close();
+}
+
 await browser.close();
 if (fail.length) {
   console.error(`\n${fail.length} failed:\n- ${fail.join("\n- ")}`);

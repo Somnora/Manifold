@@ -3,7 +3,8 @@
 import { useMemo, useState } from "react";
 import {
   api,
-  launchRegions,
+  cheapestGpu,
+  machinesByPrice,
   type Estimate,
   type InstanceTypeInfo,
 } from "@/lib/api";
@@ -42,18 +43,13 @@ export function EstimateWidget({
   );
   const types = offered ?? NO_TYPES;
   const options = useMemo(
-    () =>
-      Object.entries(types).sort(
-        (a, b) => a[1].price_usd_per_hour - b[1].price_usd_per_hour,
-      ),
+    () => machinesByPrice(types),
     [types],
   );
-  // The cheapest that can be launched, until another is chosen.
   const gpu =
     instanceType ||
     (types[pickedGpu] ? pickedGpu : "") ||
-    (options.find(([, t]) => launchRegions(t).length > 0) ?? options[0])?.[0] ||
-    "";
+    cheapestGpu(types);
   const { data: est, error: estError } = usePolling(
     async () => (template && gpu ? api.estimate(template, gpu, provider) : null),
     ONCE,

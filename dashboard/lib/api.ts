@@ -214,6 +214,33 @@ export function reportsCapacity(t: InstanceTypeInfo | undefined): boolean {
   return !!t && t.regions_with_capacity !== null;
 }
 
+// The machines as a form lists them: with a GPU before without, then by price.
+export function machinesByPrice(
+  types: Record<string, InstanceTypeInfo>,
+): [string, InstanceTypeInfo][] {
+  const rank = (t: InstanceTypeInfo) => (t.specs.gpus === 0 ? 1 : 0);
+  return Object.entries(types).sort(
+    ([, a], [, b]) =>
+      rank(a) - rank(b) || a.price_usd_per_hour - b.price_usd_per_hour,
+  );
+}
+
+// Lambda calls the GPU of a machine that has none "N/A".
+export function machineName(t: InstanceTypeInfo): string {
+  return (t.specs.gpus !== 0 && t.gpu_description) || t.description;
+}
+
+// What a form proposes until somebody chooses: the cheapest GPU that can be
+// asked for somewhere. Lambda also sells a machine without a GPU, and by
+// price alone every form proposed that one while it was in stock.
+export function cheapestGpu(types: Record<string, InstanceTypeInfo>): string {
+  const machines = machinesByPrice(types);
+  const free = machines.find(
+    ([, t]) => t.specs.gpus !== 0 && launchRegions(t).length > 0,
+  );
+  return (free ?? machines[0])?.[0] ?? "";
+}
+
 export type Region = { code: string; name: string };
 
 // The cloud the auto-manage, capacity-watch and GPU-workspace forms work

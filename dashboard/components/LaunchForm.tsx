@@ -7,8 +7,11 @@ import {
   type Filesystem,
   type GcpQuota,
   type GcpQuotaRow,
+  cheapestGpu,
   LAMBDA_PROVIDER,
   launchRegions,
+  machineName,
+  machinesByPrice,
   reportsCapacity,
   type InstanceTypeInfo,
   type Region,
@@ -353,12 +356,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
         setCatalog({ of: provider, types: t, regions: r });
         setLoadFailure(null);
         setFilesystems(fs);
-        // Default to the cheapest GPU that can be asked for somewhere
-        // (with capacity, on a cloud that reports capacity).
-        const firstAvailable = Object.entries(t)
-          .filter(([, info]) => launchRegions(info).length > 0)
-          .sort((a, b) => a[1].price_usd_per_hour - b[1].price_usd_per_hour)[0];
-        setInstanceType(firstAvailable?.[0] || Object.keys(t)[0] || "");
+        setInstanceType(cheapestGpu(t));
       })
       .catch(
         (e) => !cancelled && setLoadFailure({ of: provider, text: e.message }),
@@ -423,16 +421,13 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
 
   // GPUs: available first (cheapest -> priciest), then the rest by price.
   const typeOptions = useMemo(() => {
-    return Object.entries(types)
+    return machinesByPrice(types)
       .map(([name, t]) => ({
         name,
         t,
         available: launchRegions(t).length > 0,
       }))
-      .sort((a, b) => {
-        if (a.available !== b.available) return a.available ? -1 : 1;
-        return a.t.price_usd_per_hour - b.t.price_usd_per_hour;
-      });
+      .sort((a, b) => Number(b.available) - Number(a.available));
   }, [types]);
 
   // Regions: those with capacity for the chosen GPU first (a region where
@@ -725,7 +720,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
           {typeOptions.map(({ name, t, available }) => (
             <option key={name} value={name} disabled={!available}>
               {formatMoney(t.price_usd_per_hour)}/hr ·{" "}
-              {t.gpu_description || t.description}
+              {machineName(t)}
               {t.specs.gpus > 1 ? ` · ${t.specs.gpus}x` : ""}
               {available
                 ? ""
@@ -1051,7 +1046,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
               <span className="font-medium text-zinc-700">
                 {formatMoney(selectedType.price_usd_per_hour)}/hr
               </span>{" "}
-              {selectedType.gpu_description || selectedType.description}:{" "}
+              {machineName(selectedType)}:{" "}
               {selectedType.specs.gpus} GPU, {selectedType.specs.vcpus} vCPU,{" "}
               {selectedType.specs.memory_gib} GiB RAM
             </span>

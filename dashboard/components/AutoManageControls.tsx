@@ -3,8 +3,11 @@
 import { useEffect, useMemo } from "react";
 import {
   api,
+  cheapestGpu,
   LAMBDA_PROVIDER,
   launchRegions,
+  machineName,
+  machinesByPrice,
   type Filesystem,
   type InstanceTypeInfo,
   type Region,
@@ -62,16 +65,13 @@ export function AutoManageControls({
 
   const typeOptions = useMemo(
     () =>
-      Object.entries(types)
+      machinesByPrice(types)
         .map(([name, t]) => ({
           name,
           t,
           available: launchRegions(t).length > 0,
         }))
-        .sort((a, b) => {
-          if (a.available !== b.available) return a.available ? -1 : 1;
-          return a.t.price_usd_per_hour - b.t.price_usd_per_hour;
-        }),
+        .sort((a, b) => Number(b.available) - Number(a.available)),
     [types],
   );
 
@@ -103,8 +103,7 @@ export function AutoManageControls({
   // the user turns auto-manage on without a choice yet.
   useEffect(() => {
     if (!value.enabled || value.gpu_type || typeOptions.length === 0) return;
-    const firstAvail = typeOptions.find((o) => o.available) ?? typeOptions[0];
-    set({ gpu_type: firstAvail.name });
+    set({ gpu_type: cheapestGpu(types) });
   }, [value.enabled, value.gpu_type, typeOptions]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Keep region valid for the GPU (prefer one that already has a filesystem).
@@ -167,7 +166,7 @@ export function AutoManageControls({
                 {typeOptions.map(({ name, t, available }) => (
                   <option key={name} value={name} disabled={!available}>
                     {formatMoney(t.price_usd_per_hour)}/hr ·{" "}
-                    {t.gpu_description || t.description}
+                    {machineName(t)}
                     {available ? "" : " · out of capacity"}
                   </option>
                 ))}

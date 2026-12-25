@@ -81,6 +81,15 @@ def test_price_alone_orders_the_rows_when_nothing_else_was_asked():
     assert refused == []
 
 
+def test_a_machine_without_a_gpu_comes_after_all_others():
+    cpu = {**_row("lambda", 0.20, storage="persistent", used=5), "gpus": 0}
+    gpu = _row("gcp", 0.54)
+    for persistent in (False, True):
+        targets, _ = placement.rank_targets(
+            [cpu, gpu], by_fit=False, persistent=persistent)
+        assert [t["price_usd_per_hour"] for t in targets] == [0.54, 0.20]
+
+
 def test_fit_beats_storage_beats_price():
     rows = [
         _row("cheap-no", 0.1, fit="no", storage="persistent", used=5),

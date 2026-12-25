@@ -498,7 +498,7 @@ def _mock_type(name: str, description: str, cents: int, vcpus: int,
                memory_gib: int, storage_gib: int, gpus: int,
                regions: list[str]) -> InstanceTypeInfo:
     # gpu_description is the description minus the leading "Nx " count.
-    gpu_desc = description.split(" ", 1)[1] if gpus else "CPU only"
+    gpu_desc = description.split(" ", 1)[1] if gpus else "N/A"
     return InstanceTypeInfo(
         name=name, description=description, gpu_description=gpu_desc,
         price_cents_per_hour=cents,

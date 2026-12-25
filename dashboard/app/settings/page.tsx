@@ -182,8 +182,10 @@ export default function SettingsPage() {
             which one a launch defaults to only makes sense beside them. */}
         {show("cloud") && (
           <DefaultProviderPanel
-            lambdaConfigured={status?.lambda_configured}
-            gcpConfigured={status?.gcp_configured}
+            // Mock clouds need no keys, so there is nothing to say then.
+            lambdaConfigured={status?.mock ? undefined : status?.lambda_configured}
+            gcpConfigured={status?.mock ? undefined : status?.gcp_configured}
+            shadeformConfigured={status?.mock ? undefined : status?.shadeform_configured}
           />
         )}
         {show("agents") && <ConnectAgentPanel envPath={status?.env_path} />}

@@ -19809,3 +19809,24 @@ one up. Both say what is the case now, and the form asks again (`usePolling`, as
 
 **The workspace form** proposed a machine with eight H100, at more than $30 an hour. It proposes the cheapest
 one that is free somewhere, as the launch form does.
+
+## 2026-12-25 - Phase 209: whoever wants a GPU is proposed a GPU
+
+**Why.** Lambda also sells a machine without a GPU, for $0.20 an hour. While it is in stock, it was the
+cheapest machine that is free, and that is what five forms propose: the launch form, the workspace form, the
+cost estimate, the auto-managed job and the capacity watch (which took the first of the catalog, stock or not).
+`GET /launch-options` ranked it first as well, and agents are told to copy the first target into `launch_gpu`.
+Mock mode never showed it, because its CPU machine is never in stock.
+
+**What happens now.** A machine without a GPU comes after all the others, in the lists and in both rankings,
+and its target says `gpus: 0`. It can still be chosen. `cheapestGpu` and `machinesByPrice` in `lib/api.ts` are
+the one place where the forms decide this.
+- *Leaving such machines out*: somebody may want one, for example to look at the files of a filesystem.
+- *`gpus` on every target*: the answer is held short for agents (Phase 135). Its absence means nothing new.
+
+The capacity watch proposes the cheapest GPU that is not free now, because that is what one watches for. A
+machine without a GPU is called by its description; Lambda's name for its GPU is "N/A", and mock mode says
+that too now.
+
+**Settings** said for Google Cloud and Lambda that they are not set up yet, and nothing for Shadeform. In mock
+mode it said that launches will be refused until there is a key, which is not so there.

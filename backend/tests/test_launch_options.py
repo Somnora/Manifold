@@ -82,6 +82,22 @@ def test_no_filesystems_yields_only_scratch_targets():
     assert all(t["filesystem"] is None for t in r["targets"])
 
 
+def test_a_machine_without_a_gpu_comes_last():
+    # Lambda sells one for $0.20 an hour. In stock, next to the user's files,
+    # it was the best target for whoever wanted a GPU.
+    cpu = InstanceTypeInfo(
+        name="cpu_4x_general", description="4x CPU General", gpu_description="N/A",
+        price_cents_per_hour=20, specs={"gpus": 0},
+        regions_with_capacity=["us-east-1", "us-west-3"])
+    r = launch_options({**DEFAULT_MOCK_TYPES, cpu.name: cpu},
+                       default_mock_filesystems())
+    assert r["targets"][0]["instance_type"] == "gpu_1x_a10"
+    without = [t.get("gpus") == 0 for t in r["targets"]]
+    assert without == sorted(without) and sum(without) >= 2
+    assert all("gpus" not in t for t in r["targets"]
+               if t["instance_type"] != cpu.name)
+
+
 # -- HTTP endpoint ---------------------------------------------------------------
 
 def test_launch_options_endpoint(client):
