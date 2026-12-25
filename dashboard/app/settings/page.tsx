@@ -198,7 +198,7 @@ export default function SettingsPage() {
             shadeformConfigured={status?.mock ? undefined : status?.shadeform_configured}
           />
         )}
-        {show("agents") && <ConnectAgentPanel envPath={status?.env_path} />}
+        {show("agents") && <ConnectAgentPanel status={status} />}
         {show("models") && <GatewayAliasesCard />}
         {show("agents") && <LocalFoldersCard />}
         {show("agents") && <ExternalMcpServersCard />}

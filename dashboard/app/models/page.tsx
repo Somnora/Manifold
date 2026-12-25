@@ -17,6 +17,7 @@ import {
 } from "@/lib/api";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { ModalPortal } from "@/components/ModalPortal";
+import { ModelServersDialog } from "@/components/ModelServersDialog";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { HubDownload } from "@/components/HubDownload";
 import { OwnItLocallyPanel } from "@/components/OwnItLocallyPanel";
@@ -527,7 +528,7 @@ export default function ModelsHubPage() {
       )}
 
       {loraInstanceId && (
-        <LoraEndpointsModal
+        <ModelServersDialog
           instanceId={loraInstanceId}
           onClose={() => setLoraInstanceId(null)}
           onChanged={refreshBrains}
@@ -1210,178 +1211,6 @@ function ConnectAgentModal({
             </ul>
           )}
         </div>
-      </div>
-    </ModalPortal>
-  );
-}
-
-function LoraEndpointsModal({
-  instanceId,
-  onClose,
-  onChanged,
-}: {
-  instanceId: string;
-  onClose: () => void;
-  onChanged: () => void;
-}) {
-  const { data: eps, refresh } = usePolling(
-    () => api.instanceEndpoints(instanceId),
-    5000,
-  );
-  const [loraName, setLoraName] = useState("");
-  const [loraPath, setLoraPath] = useState("/data/outputs/");
-  const [epPort, setEpPort] = useState(8080);
-  const [epModel, setEpModel] = useState("");
-  const [msg, setMsg] = useState("");
-  const [err, setErr] = useState("");
-
-  async function loadLora(e: React.FormEvent) {
-    e.preventDefault();
-    setErr("");
-    setMsg("");
-    try {
-      await api.loadLora(instanceId, {
-        lora_name: loraName.trim(),
-        lora_path: loraPath.trim(),
-      });
-      setMsg(`Loaded LoRA adapter '${loraName.trim()}'.`);
-      setLoraName("");
-      onChanged();
-    } catch (ex) {
-      setErr(ex instanceof ApiError ? ex.message : String(ex));
-    }
-  }
-
-  async function registerEp(e: React.FormEvent) {
-    e.preventDefault();
-    setErr("");
-    setMsg("");
-    try {
-      await api.registerEndpoint(instanceId, {
-        port: epPort,
-        model_id: epModel.trim(),
-      });
-      setMsg(`Registered loopback port ${epPort}.`);
-      setEpModel("");
-      refresh();
-      onChanged();
-    } catch (ex) {
-      setErr(ex instanceof ApiError ? ex.message : String(ex));
-    }
-  }
-
-  return (
-    <ModalPortal onClose={onClose} labelledBy="lora-ep-title">
-      <div className="fixed inset-0 bg-zinc-950/40" onClick={onClose} />
-      <div className="relative z-10 w-full max-w-xl space-y-4 rounded-xl border border-zinc-200 bg-white p-5 text-xs shadow-2xl">
-        <div className="flex items-center justify-between">
-          <h3 id="lora-ep-title" className="font-mono text-sm font-semibold">
-            LoRAs & Registered Endpoints — {instanceId}
-          </h3>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-zinc-500 hover:text-zinc-900"
-          >
-            Close
-          </button>
-        </div>
-
-        {err && (
-          <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-red-800">
-            {err}
-          </p>
-        )}
-        {msg && (
-          <p className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-800">
-            {msg}
-          </p>
-        )}
-
-        <form onSubmit={loadLora} className="space-y-2 rounded border border-zinc-200 p-3">
-          <p className="font-semibold text-zinc-800">
-            Hot-Load LoRA Adapter (/data/outputs or /data/models)
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              required
-              placeholder="lora_name (e.g. coder-lora)"
-              value={loraName}
-              onChange={(e) => setLoraName(e.target.value)}
-              className="rounded border border-zinc-300 px-2 py-1 font-mono"
-            />
-            <input
-              required
-              placeholder="/data/outputs/coder-lora"
-              value={loraPath}
-              onChange={(e) => setLoraPath(e.target.value)}
-              className="rounded border border-zinc-300 px-2 py-1 font-mono"
-            />
-          </div>
-          <button
-            type="submit"
-            className="rounded bg-zinc-900 px-3 py-1 font-medium text-white"
-          >
-            Load LoRA
-          </button>
-        </form>
-
-        <form onSubmit={registerEp} className="space-y-2 rounded border border-zinc-200 p-3">
-          <p className="font-semibold text-zinc-800">
-            Register Hand-Started Loopback Model Endpoint
-          </p>
-          <div className="grid grid-cols-3 gap-2">
-            <input
-              type="number"
-              required
-              value={epPort}
-              onChange={(e) => setEpPort(Number(e.target.value))}
-              className="rounded border border-zinc-300 px-2 py-1 font-mono"
-            />
-            <input
-              required
-              placeholder="Served model id"
-              value={epModel}
-              onChange={(e) => setEpModel(e.target.value)}
-              className="col-span-2 rounded border border-zinc-300 px-2 py-1 font-mono"
-            />
-          </div>
-          <button
-            type="submit"
-            className="rounded bg-zinc-900 px-3 py-1 font-medium text-white"
-          >
-            Register Endpoint
-          </button>
-
-          {eps && eps.endpoints.length > 0 && (
-            <div className="mt-2 space-y-1 border-t border-zinc-100 pt-2">
-              {eps.endpoints.map((ep) => (
-                <div
-                  key={ep.port}
-                  className="flex items-center justify-between font-mono text-[11px]"
-                >
-                  <span>
-                    127.0.0.1:{ep.port} → {ep.model_id}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      api
-                        .deleteEndpoint(instanceId, ep.port)
-                        .then(() => {
-                          refresh();
-                          onChanged();
-                        })
-                    }
-                    className="text-red-600 hover:underline"
-                  >
-                    Remove
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </form>
       </div>
     </ModalPortal>
   );

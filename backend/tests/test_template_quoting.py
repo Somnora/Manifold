@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from app.dispatcher import coerce_parameters, render_docker_command
-from app.templates import load_templates
+from app.templates import load_templates, parse_template
 
 REPO_TEMPLATES = Path(__file__).resolve().parent.parent.parent / "templates"
 TEMPLATES, _ = load_templates(REPO_TEMPLATES)
@@ -99,3 +99,18 @@ def test_env_script_survives_the_instance_shell(
     # (c) a multi-word parameter arrives as ONE intact argument.
     assert multiword in container_cmd, \
         f"{name}: multi-word param '{multiword}' was split apart"
+
+
+def test_the_starter_for_a_template_of_your_own_takes_any_text(tmp_path):
+    """The first template that somebody writes begins as this one. It had its
+    placeholder inside the quotes, where a value with a space is refused."""
+    editor = (REPO_TEMPLATES.parent / "dashboard/components/TemplateEditor.tsx").read_text()
+    template = parse_template(editor.split("const STARTER = `", 1)[1].split("`;", 1)[0])
+    text = "two words; $(id) 'and' \"more\""
+    rendered = render_docker_command(
+        template, coerce_parameters(template, {"input_dir": text}),
+        filesystem="manifold-data", task_id="t")
+    *_, script, _argv0, value = _host_parse(rendered, tmp_path)
+    assert value == text
+    assert subprocess.run(["/bin/bash", "-c", script, "argv0", value], text=True,
+                          capture_output=True).stdout == f"processing {text}\n"

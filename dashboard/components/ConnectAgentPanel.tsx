@@ -12,20 +12,18 @@ import { usePolling } from "@/lib/usePolling";
 // exact one-line command that closes the gap - with --scope user, because
 // the default local scope registers only for sessions started in one
 // directory and reads as "not installed" from everywhere else.
-export function ConnectAgentPanel({ envPath }: { envPath?: string }) {
+export function ConnectAgentPanel({
+  status,
+}: {
+  // null until the backend has said which install this is.
+  status: {
+    demo: boolean;
+    connect_command: string;
+    doctor_command: string;
+  } | null;
+}) {
   const { data: entries } = usePolling(() => api.audit("mcp", 1), 15000);
   const last = entries?.[0];
-
-  // DATA_ROOT/.env parent is the install root: the repo in a dev checkout,
-  // Application Support for the packaged app (whose command is the fixed
-  // bundle path, not this).
-  const devRoot =
-    envPath && !envPath.includes("Application Support")
-      ? envPath.replace(/\/\.env$/, "")
-      : "<path-to-Manifold-repo>";
-  const appCommand =
-    'claude mcp add manifold --scope user -- "/Applications/Manifold.app/Contents/MacOS/manifold-backend" --mcp';
-  const devCommand = `claude mcp add manifold --scope user -- uv run --directory "${devRoot}/backend" manifold-mcp`;
 
   return (
     <section
@@ -41,7 +39,7 @@ export function ConnectAgentPanel({ envPath }: { envPath?: string }) {
           <p className="mt-2 text-xs text-zinc-500">
             Last MCP call:{" "}
             <span className="font-mono">{last.action}</span> at{" "}
-            {new Date(last.at).toLocaleString()} — every call is on the{" "}
+            {new Date(last.at).toLocaleString()}. Every call is on the{" "}
             <Link
               href="/history?tab=audit"
               className="text-teal-600 hover:underline"
@@ -53,25 +51,33 @@ export function ConnectAgentPanel({ envPath }: { envPath?: string }) {
         ) : (
           <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">
             No MCP call has ever reached this backend: Manifold may be open,
-            but no agent is connected to it. Run one of the commands below
-            in a terminal, then start a new agent session.
+            but no agent is connected to it. Run the command below in a
+            terminal, then start a new agent session.
           </p>
         ))}
 
-      <div className="mt-3 space-y-3">
-        <CommandLine label="Installed app (macOS)" command={appCommand} />
-        <CommandLine label="Dev checkout" command={devCommand} />
-      </div>
+      {status && (
+        <div className="mt-3">
+          <CommandLine
+            label={
+              status.demo
+                ? "Claude Code (this connects your own Manifold, not the demo)"
+                : "Claude Code"
+            }
+            command={status.connect_command}
+          />
+        </div>
+      )}
 
       <p className="mt-3 text-xs text-zinc-500">
         <span className="font-mono">--scope user</span> makes manifold
         visible to Claude Code sessions in <em>every</em> directory; without
         it, only sessions started where you ran the command can see it. The
-        installed-app bridge reads the API token from the app&apos;s own
-        .env automatically; a dev-checkout bridge needs{" "}
+        installed app reads the API token by itself. From a source checkout
+        the agent needs{" "}
         <span className="font-mono">MANIFOLD_API_TOKEN</span> in the MCP
-        config&apos;s env block — or better, mint the agent its own token
-        below (API access). Claude Desktop, Codex, and Gemini CLI:{" "}
+        config&apos;s env block, or better a token of its own (Guardrails
+        &amp; Team, API access). Claude Desktop, Codex, and Gemini CLI:{" "}
         <span className="font-mono">docs/mcp-setup.md</span>.
       </p>
       <p className="mt-2 text-xs text-zinc-500">
@@ -81,13 +87,14 @@ export function ConnectAgentPanel({ envPath }: { envPath?: string }) {
         <span className="font-mono">MANIFOLD_MCP_TOOLS=everyday</span> in the
         same env block.
       </p>
-      <p className="mt-2 text-xs text-zinc-400">
-        Verify the wiring end to end:{" "}
-        <span className="font-mono">manifold-backend --doctor</span> (or{" "}
-        <span className="font-mono">uv run manifold-doctor</span> from{" "}
-        <span className="font-mono">backend/</span>) — backend up, token
-        accepted, registered where, at what scope.
-      </p>
+      {status && (
+        <div className="mt-3">
+          <CommandLine
+            label="To check it: is the backend up, is the token accepted, and which agents are connected?"
+            command={status.doctor_command}
+          />
+        </div>
+      )}
     </section>
   );
 }

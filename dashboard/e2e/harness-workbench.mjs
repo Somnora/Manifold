@@ -189,6 +189,54 @@ await page.getByRole("button", { name: "Refresh" }).first().click();
 await page.getByRole("row", { name: /org\/served/ }).waitFor();
 ok(String(await actions(/org\/served/)).startsWith("Workbench,Connect,Terminal") &&
    await page.getByText("No models serving yet").count() === 0, "a served model has them all");
+
+// The dialog of a served model could load an adapter, and showed neither that
+// it was there nor a way to take it out again.
+const machine = { endpoints: [], servers: [
+  { port: 8080, model: "org/served", ready: true, loras: ["old-lora"], takes_loras: true },
+  { port: 8081, model: "org/second", ready: true, loras: [], takes_loras: true },
+  { port: 8082, model: "org/fixed", ready: true, loras: [], takes_loras: false },
+  { port: 8083, model: "org/loading", ready: false, loras: null, takes_loras: true },
+] };
+const loraCalls = [];
+await page.route(`${BASE}/instances/i-1/**`, (route) => {
+  const [what] = route.request().url().split("/").slice(-1);
+  if (route.request().method() === "GET") return route.fulfill({ json: machine });
+  const sent = route.request().postDataJSON();
+  loraCalls.push([what, sent]);
+  const server = machine.servers.find((s) => s.port === sent.port);
+  server.loras = what === "load" ? [...server.loras, sent.lora_name]
+    : server.loras.filter((name) => name !== sent.lora_name);
+  return route.fulfill({ json: {} });
+});
+await page.getByRole("row", { name: /org\/served/ }).getByRole("button", { name: "LoRAs / Endpoints" }).click();
+const serversDialog = page.getByRole("dialog");
+await serversDialog.getByText("old-lora").waitFor();
+ok(await serversDialog.getByText("It takes no adapters while it runs.").count() === 1 &&
+   await serversDialog.getByText("It is not answering yet.").count() === 1 &&
+   await serversDialog.getByText("No adapter is loaded.").count() === 1,
+   "the dialog says of every server what it has, or that it takes none");
+const which = serversDialog.getByLabel("Server");
+ok(String(await which.locator("option").evaluateAll((o) => o.map((x) => x.value))) === "8080,8081",
+   "an adapter can go to those that take one");
+await which.selectOption("8081");
+await serversDialog.getByLabel("Name of the adapter").fill("new-lora");
+await serversDialog.getByLabel("Path of the adapter").fill("/data/outputs/new-lora");
+await serversDialog.getByRole("button", { name: "Load adapter" }).click();
+await serversDialog.getByText("new-lora", { exact: true }).waitFor();
+ok(JSON.stringify(loraCalls) === JSON.stringify([["load",
+     { lora_name: "new-lora", lora_path: "/data/outputs/new-lora", port: 8081 }]]),
+   `it is loaded where it was meant to be, and shown (${JSON.stringify(loraCalls)})`);
+await serversDialog.getByRole("button", { name: "Unload" }).first().click();
+await serversDialog.getByText("old-lora", { exact: true }).waitFor({ state: "detached" });
+ok(loraCalls[1]?.[0] === "unload" && loraCalls[1][1].port === 8080, "and it can be unloaded");
+machine.servers = null;
+await serversDialog.getByText("There is no connection to this instance").waitFor({ timeout: 8000 });
+ok(true, "without a connection it does not say that there is none");
+await page.keyboard.press("Escape");
+await serversDialog.waitFor({ state: "detached" });
+await page.unroute(`${BASE}/instances/i-1/**`);
+
 await page.getByRole("row", { name: /cli:codex/ }).getByRole("link", { name: "Autopilot" }).click();
 const brain = page.locator('select:has(option[value="cli:codex"])');
 await brain.waitFor();

@@ -19894,3 +19894,29 @@ backend's code and fails for a program that is started without `env=`.
 - Somebody without a login whose `claude` worked because of the key in `.env` is told now that it is not logged
   in. The same key is offered as a model of its own, under its own name.
 - Not changed: the browser that "Show the demo again" opens, which Python starts by itself.
+
+## 2026-12-25 - Phase 213: the screens that nobody had walked through
+
+**Why.** The demo was walked through again, this time the dialogs behind the pages.
+- **LoRA adapters.** The dialog of a served model could load one. It did not show which were loaded, had no
+  way to unload one, and with two model servers on a machine it ended in "say which with port", without a
+  field for it. A server that was started without `enable_lora` was found out by trying.
+- **The command for Claude Code** in Settings was put together in the page from the folder of the `.env`. That
+  is right in a source checkout only. A Mac saw a placeholder beside the right command, Windows a folder that
+  does not exist and a path of a Mac.
+- **The starter for a template of one's own** had its placeholder inside the quotes. A value with a space was
+  refused there, and the comment above it said that values are quoted.
+- **The job form** asked for the config before its required fields were filled in, and began with an error.
+  "Edit as config" then opened an editor with nothing in it, or with the config of the values before.
+- Example texts named the owner's own project and disks.
+
+**What happens now.**
+- `GET /instances/{id}/endpoints` also has `servers`: each model server with its port, its adapters (null when
+  it did not say) and `takes_loras` (`loras.takes_loras`: known from the template and `enable_lora`, null for a
+  server that somebody registered by hand). `ModelServersDialog` shows that, loads and unloads.
+- `/settings/status` has `connect_command` and `doctor_command`, from `breadcrumb.py`, which the doctor uses too.
+- The check of the Mac app's own window presses the demo button of Phase 211 as well.
+- *Refusing a load in the backend when `enable_lora` is off*: the server itself refuses it, and a template that
+  somebody changed may take one after all. The page only says what to expect.
+- Left as it is: "Draft a config" in the demo ends in "the brain did not return YAML", because its model is not
+  one. The message shows its answer, which says so.

@@ -47,8 +47,15 @@ export function ParameterForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelValue]);
 
+  // There is no config without these, so none is asked for.
+  const missing = template.parameters
+    .filter((p) => p.required && currentValue(p) === "")
+    .map((p) => p.name)
+    .join(", ");
+
   // Debounced live render
   useEffect(() => {
+    if (missing) return;
     const payload: Record<string, unknown> = {};
     for (const p of template.parameters) {
       const raw = valueOf(p, values);
@@ -77,7 +84,7 @@ export function ParameterForm({
       cancelled = true;
       clearTimeout(handler);
     };
-  }, [values, template]);
+  }, [values, template, missing]);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -174,14 +181,19 @@ export function ParameterForm({
           <button
             type="button"
             onClick={handleEditAsConfig}
-            className="text-xs text-teal-700 hover:text-teal-800 transition-colors"
+            disabled={missing !== "" || renderError !== "" || !renderedYaml}
+            className="text-xs text-teal-700 hover:text-teal-800 transition-colors disabled:opacity-50"
             title="Switching to config editing keeps your values but leaves the form"
           >
             Edit as config
           </button>
         </div>
         <div className="relative flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed">
-          {renderError ? (
+          {missing ? (
+            <p className="text-zinc-500">
+              The config is shown here once {missing} is filled in.
+            </p>
+          ) : renderError ? (
             <p className="whitespace-pre-wrap text-amber-700">
               No preview: {renderError}
             </p>

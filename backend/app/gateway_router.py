@@ -63,6 +63,7 @@ from .loras import (
     LoraError,
     confine_lora_path,
     engine_for_template,
+    takes_loras,
     upstream_model_name,
     validate_lora_name,
 )
@@ -1394,6 +1395,22 @@ class Gateway:
             409, f"{instance_id} runs several model servers (ports "
                  f"{', '.join(str(ep.port) for ep in on_box)}); say which "
                  f"with \"port\".", "ambiguous_endpoint")
+
+    async def servers_on(self, instance_id: str) -> list[dict]:
+        """The model servers of one instance and the adapters each has."""
+        found = []
+        for ep in await self.endpoints():
+            if ep.instance_id != instance_id:
+                continue
+            task = None if ep.registered else self._db.get_task(ep.task_id)
+            found.append({
+                "port": ep.port, "model": ep.base_name, "ready": ep.ready,
+                # None: it is not answering, or its list says nothing.
+                "loras": [name for name, parent in ep.served if parent]
+                if ep.ready and ep.served is not None else None,
+                "takes_loras": takes_loras(
+                    ep.template, task and task["parameters"])})
+        return found
 
     async def lora(self, action: str, instance_id: str, *, name,
                    path=None, port: int | None = None) -> dict:

@@ -6,6 +6,7 @@ from app.loras import (
     LoraError,
     confine_lora_path,
     engine_for_template,
+    takes_loras,
     upstream_model_name,
     validate_lora_name,
 )
@@ -68,3 +69,16 @@ def test_upstream_model_name_per_engine():
     assert upstream_model_name(None, "Qwen/Qwen3-8B", "coder") == "coder"
     assert upstream_model_name("sglang", "Qwen/Qwen3-8B", "coder") == \
         "Qwen/Qwen3-8B:coder"
+
+
+@pytest.mark.parametrize("template,parameters,takes", [
+    ("vllm-serve", {"enable_lora": True}, True),
+    ("sglang-serve", {"enable_lora": "True"}, True),
+    ("vllm-serve", {"enable_lora": False}, False),
+    ("vllm-serve", {}, False),                  # the template's default
+    ("llamacpp-serve", {"enable_lora": True}, False),
+    ("my-own-server", {"enable_lora": True}, None),
+    (None, None, None),                         # registered by hand
+])
+def test_whether_a_server_takes_adapters_while_it_runs(template, parameters, takes):
+    assert takes_loras(template, parameters) is takes

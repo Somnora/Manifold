@@ -231,7 +231,7 @@ export default function StoragePage() {
           New filebase
           <input
             className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-            placeholder="e.g. Somnora-Texas"
+            placeholder="e.g. training-data"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
           />

@@ -14,9 +14,10 @@ import { ask } from "@/components/Ask";
 const STARTER = `name: my-template
 description: What this job does, in one line.
 image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime
-# {{placeholders}} are filled from the parameter form and shell-quoted.
+# {{placeholders}} are filled from the parameter form and shell-quoted. Outside
+# the quotes a value may be any text; the script reads it as "$1", "$2", ...
 command: >-
-  bash -c 'echo processing {{input_dir}}' argv0
+  bash -c 'echo processing "$1"' argv0 {{input_dir}}
 parameters:
   - name: input_dir
     type: string

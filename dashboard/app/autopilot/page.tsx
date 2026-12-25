@@ -259,7 +259,7 @@ export default function AutopilotPage() {
                 rows={2}
                 placeholder={
                   savedBrief
-                    ? 'What you are working on overall, e.g. "Red Hope: a 3D colony game. Assets pipeline lives on Somnora-East under red_hope/; outputs go to models/."'
+                    ? 'What you are working on overall, e.g. "A small model that tags film shots. The data is on the disk training-data under shots/; results go to models/."'
                     : briefError
                       ? `The saved brief could not be loaded: ${briefError}`
                       : "Loading the saved brief..."

@@ -59,6 +59,7 @@ def copy_of(app: Path, folder: Path, home: Path) -> Path:
     env = {"HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "SHELL": "/bin/zsh",
            "TMPDIR": tempfile.gettempdir(), "LANG": "en_US.UTF-8",
            "MANIFOLD_NO_BREADCRUMB": "1", "MANIFOLD_PORT": "8000",
+           "BROWSER": "/usr/bin/true %s",       # the demo opens one
            "PYTHONDONTWRITEBYTECODE": "1"}
     words = ["exec", "env", "-i", *(f"{k}={v}" for k, v in env.items())]
     script = contents / "MacOS/manifold-backend"
@@ -74,9 +75,9 @@ def copy_of(app: Path, folder: Path, home: Path) -> Path:
     return contents / "MacOS/manifold-desktop"
 
 
-def port_is_used() -> bool:
+def port_is_used(port: int = 8000) -> bool:
     with socket.socket() as probe:
-        return probe.connect_ex(("127.0.0.1", 8000)) == 0
+        return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
 def ask(path: str, order: dict | None = None, seconds: float = 10) -> dict:
@@ -321,6 +322,34 @@ def session(program: Path, folder: Path) -> None:
     model.shutdown()
 
 
+OPEN_THE_DEMO = """
+  (await enabled('Open the demo')).click();
+  const seen = await until(() => text().match(/The demo runs at http:..127.0.0.1:(\\d+)/), 60000);
+  return seen ? Number(seen[1]) : text().slice(0, 400);"""
+
+
+def demo(program: Path, folder: Path) -> None:
+    """The button in Settings. The demo opens beside the app and ends with it."""
+    data = folder / "with-demo"
+    data.mkdir()
+    with Window(program, data, mock=False) as window:
+        window.go("/settings")
+        port = window.run(OPEN_THE_DEMO, 70)
+        ok(isinstance(port, int) and port_is_used(port), "the button opens the demo", port)
+        if not isinstance(port, int):
+            return
+        window.run("(await enabled('End the demo')).click(); await enabled('Open the demo');")
+        ok(not port_is_used(port), "and another one ends it", port)
+        port = window.run(OPEN_THE_DEMO, 70)
+        ok(isinstance(port, int) and port_is_used(port), "it opens again", port)
+        ok(not window.errors(), "no page errors", window.errors())
+    for _ in range(100):
+        if not port_is_used(port):
+            break
+        time.sleep(0.1)
+    ok(not port_is_used(port), "and it ends with the app", port)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("app", type=Path, help="the built Manifold.app")
@@ -336,6 +365,7 @@ def main() -> int:
             for check in (pages, terminal, question, instance):
                 check(window)
         session(program, folder)
+        demo(program, folder)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
         # What macOS kept for the copy.

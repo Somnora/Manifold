@@ -283,7 +283,7 @@ async function storage() {
   const files = await refuse(page, "/storage/files", { detail: "The storage did not answer." });
   await visit(page, `${BASE}/storage`, "/regions");
   const create = page.getByRole("button", { name: "Create", exact: true }).first();
-  await page.getByPlaceholder("e.g. Somnora-Texas").fill("new-disk");
+  await page.getByPlaceholder("e.g. training-data").fill("new-disk");
   ok(await says(page, /regions could not be loaded: The cloud did not answer/) && await create.isDisabled(),
      "without Lambda's regions no filesystem is created, and the page says why");
   regions.open();

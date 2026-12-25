@@ -14,7 +14,12 @@ import threading
 import uvicorn
 
 sys.path.insert(0, os.getcwd())
+from app import breadcrumb  # noqa: E402
 from app.main import create_default_app  # noqa: E402
+
+# The packaged program starts itself with --demo. Here that is this one.
+breadcrumb.demo_argv = lambda: [sys.executable, "-u", "desktop.py", "--demo"]
+breadcrumb.demo_command = lambda: "manifold-backend --demo"
 
 PROBE = b"""<script>(() => {
   window.__errors = [];

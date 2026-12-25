@@ -75,7 +75,10 @@ enforces, at save time:
   cluster node's network, and the node's host firewall is what confines
   it.
 - **Placeholders** must all be declared parameters, and every substituted
-  value is shell-quoted at dispatch.
+  value is shell-quoted at dispatch. Inside a quoted string that cannot be
+  done, so a value there may hold only letters, digits and `_ @ % + = : , . / -`.
+  To take any text, write the placeholder outside the quotes and read it as an
+  argument: `bash -c 'echo "$1"' argv0 {{text}}`.
 - **Unknown keys** are refused, with the list of known ones: a template that
   says `mounts:` instead of `volumes:` would run without them. In a file that
   you put into the folder yourself they are a warning on the Jobs page.

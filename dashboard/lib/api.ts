@@ -1421,6 +1421,9 @@ export const api = {
       demo_of_the_app: boolean;
       // Starts the terminal agent of this install.
       agent_command: string;
+      // Connects Claude Code to this install, and checks the connection.
+      connect_command: string;
+      doctor_command: string;
       lambda_configured: boolean;
       s3_configured: boolean;
       gcp_configured: boolean;
@@ -1916,9 +1919,11 @@ export const api = {
     }),
 
   instanceEndpoints: (instanceId: string) =>
-    request<{ endpoints: RegisteredEndpoint[] }>(
-      `/instances/${instanceId}/endpoints`,
-    ),
+    request<{
+      endpoints: RegisteredEndpoint[];
+      // null while there is no connection to the instance.
+      servers: ModelServer[] | null;
+    }>(`/instances/${instanceId}/endpoints`),
 
   registerEndpoint: (
     instanceId: string,
@@ -2494,6 +2499,16 @@ export type RegisteredEndpoint = {
   model_id: string;
   note?: string;
   created_at?: string;
+};
+
+export type ModelServer = {
+  port: number;
+  model: string;
+  ready: boolean;
+  // Names of the loaded adapters. null: the server did not say.
+  loras: string[] | null;
+  // Whether it takes adapters while it runs. null: Manifold cannot tell.
+  takes_loras: boolean | null;
 };
 
 export type ManagedLocalRunner = {

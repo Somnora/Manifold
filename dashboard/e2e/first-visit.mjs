@@ -155,8 +155,15 @@ const install = async (status) => {
        .then(() => true, () => false), "and that a key saved in it is lost");
 
   // The first job, without the model it needs. The browser goes to the empty
-  // field, which was behind the menu bar.
+  // field, which was behind the menu bar. And the page began with an error,
+  // about a config that nobody had asked for yet.
+  const refused = [];
+  page.on("response", (r) => r.status() >= 400 && refused.push(r.url().replace(BASE, "")));
   await visit(page, `${BASE}/jobs`, "/templates");
+  await page.getByText(/is shown here once .+ is filled in/).waitFor();
+  await page.waitForTimeout(600);
+  ok(refused.length === 0 && await page.getByRole("button", { name: "Edit as config" }).isDisabled(),
+     `the job form says what the config still needs (${refused})`);
   const template = page.locator("select").first();
   await template.locator('option[value="vllm-serve"]').waitFor({ state: "attached" });
   await template.selectOption("vllm-serve");
@@ -168,6 +175,9 @@ const install = async (status) => {
       ? document.activeElement.getBoundingClientRect().top : -1,
     document.querySelector("header, nav").getBoundingClientRect().bottom]);
   ok(top >= bar, `a job without its model: the empty field is in view (${top} >= ${bar})`);
+  await page.getByLabel(/^model_id/).fill("org/model");
+  ok(await page.locator("pre").getByText("org/model").first().waitFor().then(() => true, () => false),
+     "and with it the config is there");
   await page.close();
 }
 {

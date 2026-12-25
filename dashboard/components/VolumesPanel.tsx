@@ -232,7 +232,7 @@ export function VolumesPanel() {
           New volume
           <input
             className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-            placeholder="e.g. crop-archive"
+            placeholder="e.g. training-disk"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
           />

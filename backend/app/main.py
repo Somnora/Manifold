@@ -1359,7 +1359,8 @@ def create_app(
                 else ((lambda title, body: None) if mock else os_notify)),
     )
 
-    from .breadcrumb import _version, agent_command, demo_argv, demo_command
+    from .breadcrumb import (_version, agent_command, demo_argv, demo_command,
+                             doctor_command, register_command)
     from .demo import Demo, DemoError
     from .updates import UpdateCheck
     updates = UpdateCheck(_version(), None if mock else latest_release,
@@ -2016,6 +2017,9 @@ def create_app(
             # In the demo itself: who started it, and so who ends it.
             "demo_of_the_app": os.environ.get("MANIFOLD_DEMO_OF_THE_APP") == "1",
             "agent_command": agent_command(own_port()),
+            # What connects Claude Code to this install, and what checks that.
+            "connect_command": register_command(),
+            "doctor_command": doctor_command(),
             "lambda_configured": bool(settings.lambda_api_key),
             "gcp_configured": bool(settings.gcp.project_id),
             "shadeform_configured": bool(settings.shadeform_api_key),
@@ -3402,7 +3406,12 @@ def create_app(
 
     @app.get("/instances/{instance_id}/endpoints")
     async def list_model_endpoints(instance_id: str):
-        return {"endpoints": db.list_registered_endpoints(instance_id)}
+        """What was registered by hand on this instance (`endpoints`), and
+        every model server on it with its LoRA adapters (`servers`; null
+        while there is no connection)."""
+        return {"endpoints": db.list_registered_endpoints(instance_id),
+                "servers": await gateway.servers_on(instance_id)
+                if instance_id in orchestrator.connections else None}
 
     @app.delete("/instances/{instance_id}/endpoints/{port}")
     async def deregister_model_endpoint(instance_id: str, port: DbIntInPath):

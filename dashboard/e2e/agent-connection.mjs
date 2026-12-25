@@ -84,7 +84,12 @@ ok(
   panelText.includes("claude mcp add manifold"),
   "the card gives the actual registration command",
 );
-ok(/--doctor/.test(panelText), "the card points at --doctor for verification");
+ok(/(--|manifold-)doctor/.test(panelText), "the card points at the doctor for verification");
+const own = await (await fetch(`${API}/settings/status`)).json();
+ok(
+  panelText.includes(own.connect_command) && panelText.includes(own.doctor_command),
+  "both commands are the ones of this install",
+);
 
 // A command the user is told to copy must be copyable.
 const copyButtons = panel.getByRole("button", { name: /copy/i });

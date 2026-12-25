@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+from app.model_client import ModelClientError
 from tests.conftest import make_settings, mock_connect_fn
 from tests.test_openai_proxy import serve_model
 from tests.test_gateway_anthropic import (
@@ -649,6 +650,35 @@ def test_load_a_lora_then_route_to_it_by_name(client, mock_model):
         MODEL]
 
 
+def test_the_servers_of_an_instance_and_their_adapters(client, mock_model, monkeypatch):
+    """The dashboard's dialog could load an adapter, and showed neither that it
+    was there nor a way to take it out."""
+    instance_id = serve_model(client)
+
+    def server():
+        found = client.get(f"/instances/{instance_id}/endpoints").json()["servers"]
+        assert len(found) == 1
+        return found[0]
+
+    assert server() == {"port": 8080, "model": MODEL, "ready": True,
+                        "loras": [], "takes_loras": False}
+    client.post(f"/instances/{instance_id}/loras/load", json=LORA)
+    assert server()["loras"] == ["coder"] and server()["model"] == MODEL
+    client.post(f"/instances/{instance_id}/loras/unload", json={"lora_name": "coder"})
+    assert server()["loras"] == []
+
+    # Not answering is not "no adapters".
+    async def silent(port):
+        raise ModelClientError("connection refused")
+
+    monkeypatch.setattr(mock_model, "model_info", silent)
+    client.app.state.dispatcher._readiness.clear()
+    assert server()["ready"] is False and server()["loras"] is None
+    # And neither is an instance without a connection.
+    assert client.get("/instances/i-nope/endpoints").json() == {
+        "endpoints": [], "servers": None}
+
+
 @pytest.mark.parametrize("body,needle", [
     ({"lora_name": "coder", "lora_path": "/etc/passwd"}, "inside"),
     ({"lora_name": "coder", "lora_path": "/data/outputs/../../root/x"}, ".."),
@@ -1002,7 +1032,6 @@ def test_an_upstream_failure_mid_stream_is_reported_in_every_protocol(
     """The model server dies after the reply started. Each client must be
     TOLD (its SDK would otherwise accept half an answer as complete), and
     the log must not blame the client."""
-    from app.model_client import ModelClientError
     serve_model(client)
     failure = ModelClientError("chat stream failed: ReadError: connection "
                                "reset")

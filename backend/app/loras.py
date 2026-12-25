@@ -83,6 +83,18 @@ def engine_for_template(template_name: str | None) -> str | None:
     return TEMPLATE_ENGINES.get(template_name or "")
 
 
+def takes_loras(template_name: str | None, parameters: dict | None) -> bool | None:
+    """Whether a server started from this template takes adapters while it
+    runs. None: Manifold did not start it, or does not know the template."""
+    if template_name == "llamacpp-serve":
+        return False
+    if engine_for_template(template_name) is None or parameters is None:
+        return None
+    # As the templates read it (`on` in vllm-serve.yaml).
+    value = str(parameters.get("enable_lora", False)).strip().lower()
+    return value in ("true", "1", "yes")
+
+
 def upstream_model_name(engine: str | None, base: str, adapter: str) -> str:
     """What to put in `model` so the server applies `adapter`.
 

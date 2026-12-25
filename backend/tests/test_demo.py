@@ -114,6 +114,12 @@ def test_the_terminal_agent_is_named_as_this_install_starts_it(client, monkeypat
     monkeypatch.setenv("MANIFOLD_PORT", "8123")
     assert client.get("/settings/status").json()["agent_command"] == (
         f"{app} --api-url http://127.0.0.1:8123")
+    # So are the two for Claude Code. The page made one up from the folder of
+    # the .env, where a source checkout has backend/ and no app has anything.
+    status = client.get("/settings/status").json()
+    assert status["connect_command"].endswith(
+        '-- "/Applications/My Apps/manifold-backend" --mcp')
+    assert status["doctor_command"] == '"/Applications/My Apps/manifold-backend" --doctor'
 
 
 def test_nothing_else_calls_itself_the_demo(client, monkeypatch):
