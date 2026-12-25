@@ -8,6 +8,7 @@ so what a rename, a hole in a file or a lost connection does is real.
 import asyncio
 import contextlib
 import math
+import os
 import shutil
 import sys
 
@@ -108,6 +109,10 @@ class Box:
                 process.exit(1)
                 return
             command = command.replace("python3", sys.executable, 1)
+        elif command.startswith("sudo "):
+            process.stderr.write(b"sudo: a password is required")
+            process.exit(1)
+            return
         elif not process.command.startswith("head -c "):
             unmounted = (process.command.startswith("mountpoint -q")
                          and not self.mounted)
@@ -167,6 +172,9 @@ class GpuBox(Box):
         for folder in (SCRATCH, HOME):
             self.path(folder).mkdir(parents=True)
         self.tool("python3", f'exec {sys.executable} "$@"')
+        self.sudo(False)
+        self.closed = root / "closed"
+        self.closed.touch()
         self.asked: list[str] = []             # the commands that ran
         self.ended = None                      # the last one's exit code
         self.passed_on = 0                     # bytes that commands have said
@@ -176,8 +184,29 @@ class GpuBox(Box):
         (self.tools / name).write_text(f"#!/bin/bash\n{script}\n")
         (self.tools / name).chmod(0o755)
 
+    async def __aexit__(self, *exc):
+        await super().__aexit__(*exc)
+        for name in self.closed.read_text().splitlines():      # pytest deletes them
+            if os.path.exists(name):
+                os.chmod(name, 0o700)
+
+    def for_root_alone(self, remote: str) -> None:
+        """As a file or folder that a container made: root's, and private."""
+        with self.closed.open("a") as names:
+            names.write(f"{self.path(remote)}\n")
+        self.path(remote).chmod(0)
+
+    def sudo(self, works: bool) -> None:
+        """Whether the login user has sudo without a password. The stand-in
+        opens what is for root alone while the command runs."""
+        self.tool("sudo", f"""
+[ "$1" = -n ] && shift || exit 9
+all() {{ while read -r name; do chmod "$1" "$name"; done < {self.root}/closed; }}
+all u+rwx; "$@"; code=$?; all 0; exit $code""" if works else
+                  "echo 'sudo: a password is required' >&2; exit 1")
+
     def runs(self, command: str) -> bool:
-        return command.startswith("python3 -c ")
+        return command.startswith(("python3 -c ", "sudo -n "))
 
     async def _run(self, process):
         command = process.command or ""

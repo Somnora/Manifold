@@ -44,6 +44,25 @@ CONNECTION_MODES = ("direct-ssh", "tailscale")
 _USE_DEFAULT_TIMEOUT = object()
 
 
+# Reads a part of a file (to its end when the length is -1), run by sudo for a
+# file that the login user may not read. A link in a job's folder can lead
+# anywhere, so the system's own files are not among them.
+_READ = """
+import os, sys
+path, offset, left = os.path.realpath(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+if path.split("/")[1] in "bin boot dev etc lib lib64 proc root run sbin sys usr var".split():
+    sys.exit(path + " belongs to the system")
+with open(path, "rb") as source:
+    source.seek(offset)
+    while left:
+        block = source.read(1048576 if left < 0 else min(left, 1048576))
+        if not block:
+            break
+        sys.stdout.buffer.write(block)
+        left -= len(block) if left > 0 else 0
+"""
+
+
 class CommandTimeout(ConnectionError):
     """A command outlived the time its caller gave it. The connection is
     fine as far as anyone knows, and the command may still be running."""
@@ -687,8 +706,11 @@ class ManagedConnection:
 
     async def sftp_read(self, remote_path: str,
                         chunk_size: int = SFTP_CHUNK_BYTES,
-                        *, offset: int = 0, max_bytes: int | None = None):
-        """Async iterator over a remote file's bytes.
+                        *, offset: int = 0, max_bytes: int | None = None,
+                        or_root: bool = False):
+        """Async iterator over a remote file's bytes. With `or_root`, a file
+        that the login user may not read is read by sudo (Phase 190): what a
+        container wrote can be for root alone.
 
         `offset`/`max_bytes` carve out a byte range, which is what lets a
         large download resume across bounded requests instead of holding
@@ -700,7 +722,16 @@ class ManagedConnection:
             )
         sftp = await self._conn.start_sftp_client()
         try:
-            f = await sftp.open(remote_path, "rb")
+            try:
+                f = await sftp.open(remote_path, "rb")
+            except asyncssh.SFTPPermissionDenied:
+                if not or_root:
+                    raise
+                async with contextlib.aclosing(self._read_as_root(
+                        remote_path, chunk_size, offset, max_bytes)) as chunks:
+                    async for chunk in chunks:
+                        yield chunk
+                return
             try:
                 if offset:
                     await f.seek(offset)
@@ -719,8 +750,31 @@ class ManagedConnection:
         finally:
             sftp.exit()
 
-    async def sftp_size(self, remote_path: str) -> int:
-        """Size of a remote file in bytes (raises FileNotFoundError)."""
+    async def _read_as_root(self, remote_path: str, chunk_size: int,
+                            offset: int, max_bytes: int | None):
+        process = await self._conn.create_process(
+            f"sudo -n python3 -c {shlex.quote(_READ)} {shlex.quote(remote_path)} "
+            f"{offset} {-1 if max_bytes is None else max_bytes}", encoding=None)
+        try:
+            while chunk := await process.stdout.read(chunk_size):
+                yield chunk
+            said = await process.stderr.read()      # one line at most
+            await process.wait()
+            if process.exit_status is None:
+                raise ConnectionError(f"the connection to {self.host} was lost")
+            if process.exit_status:
+                raise PermissionError(
+                    f"the login user may not read {remote_path}, and sudo did "
+                    f"not either: {said.decode(errors='replace').strip()[-200:]}")
+        except asyncssh.Error as exc:
+            raise ConnectionError(
+                f"the connection to {self.host} was lost ({exc})") from exc
+        finally:
+            process.close()
+
+    async def sftp_size(self, remote_path: str, *, or_root: bool = False) -> int:
+        """Size of a remote file in bytes (raises FileNotFoundError). `or_root`
+        as for sftp_read, for a file in a folder that only root may enter."""
         if self.state != ConnectionState.CONNECTED or self._conn is None:
             raise ConnectionError(
                 f"no SSH connection to {self.host} (state: {self.state.value})"
@@ -731,6 +785,15 @@ class ManagedConnection:
                 attrs = await sftp.stat(remote_path)
             except asyncssh.SFTPNoSuchFile:
                 raise FileNotFoundError(remote_path)
+            except asyncssh.SFTPPermissionDenied:
+                if not or_root:
+                    raise
+                _code, out, _err = await self.run(shlex.join([
+                    "sudo", "-n", "python3", "-c",
+                    "import os, sys; print(os.stat(sys.argv[1]).st_size)", remote_path]))
+                if not out.strip().isdecimal():
+                    raise
+                return int(out)
             return int(attrs.size)
         finally:
             sftp.exit()
@@ -1125,7 +1188,7 @@ class MockSSHConnection:
                 exit_status = 0
                 stdout = json.dumps({
                     "count": len(files), "size_bytes": sum(f["size_bytes"] for f in files),
-                    "files": files[:HOME_FILES_NAMED], "unread": 0,
+                    "files": files[:HOME_FILES_NAMED], "unread": [],
                     "others": {"count": 0, "size_bytes": 0}})
                 stderr = ""
 

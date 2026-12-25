@@ -4450,7 +4450,7 @@ def create_app(
         remote = _resolve_remote_path(instance_id, path)
 
         try:
-            total = await conn.sftp_size(remote)
+            total = await conn.sftp_size(remote, or_root=True)
         except FileNotFoundError:
             raise HTTPException(404, f"{remote} not found on the instance")
         except ConnectionError as exc:
@@ -4477,7 +4477,7 @@ def create_app(
             max_bytes = 0
         length = total - offset if max_bytes is None \
             else max(0, min(max_bytes, total - offset))
-        gen = conn.sftp_read(remote, offset=offset, max_bytes=length)
+        gen = conn.sftp_read(remote, offset=offset, max_bytes=length, or_root=True)
         first = b""
         try:
             first = await gen.__anext__()
@@ -4638,11 +4638,11 @@ def create_app(
         if not name:
             raise HTTPException(400, "cannot archive a filesystem root")
         with _upload_errors("download"):
-            await folder_download.look(conn, remote)
+            as_root = await folder_download.look(conn, remote)
         if check:
             return {"path": remote}
         db.record_audit(current_principal(), "file_archive", f"{instance_id}:{remote}")
-        return _packed(instance_id, conn, remote, name)
+        return _packed(instance_id, conn, remote, name, as_root=as_root)
 
     @app.get("/instances/{instance_id}/files/tree")
     async def fs_tree(instance_id: str, path: str, check: bool = False):
@@ -4696,7 +4696,7 @@ def create_app(
                      "disk's contents under the volume's name."))
 
     def _packed(instance_id: str, conn, remote: str, name: str,
-                names: list[str] | None = None):
+                names: list[str] | None = None, as_root: bool = False):
         """The answer that carries an archive while tar makes it."""
         from fastapi.responses import StreamingResponse
         dispatcher.touch_activity(instance_id)
@@ -4710,7 +4710,8 @@ def create_app(
         async def stream():
             packed = folder_download.pack(conn, remote, lambda said: tell(
                 f"{name}.tar.gz: files changed while they were packed",
-                f"What came of these may be a mix of old and new: {said}"), names)
+                f"What came of these may be a mix of old and new: {said}"),
+                names, as_root=as_root)
             try:
                 async with contextlib.aclosing(packed):
                     async for block in packed:
@@ -5758,7 +5759,7 @@ def create_app(
             conn = _connected(req.instance_id)
             remote = _resolve_remote_path(req.instance_id, f"models/{name}")
             try:
-                total = await conn.sftp_size(remote)
+                total = await conn.sftp_size(remote, or_root=True)
             except FileNotFoundError:
                 raise HTTPException(
                     404,

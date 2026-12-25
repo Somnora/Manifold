@@ -16,7 +16,7 @@ import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { TelemetryChart } from "@/components/TelemetryChart";
 import { useTerminalDock } from "@/components/TerminalDock";
-import { cloudName, formatBytes, formatDate, formatMoney } from "@/lib/format";
+import { cloudName, formatBytes, formatDate, formatMoney, whatIsLeft } from "@/lib/format";
 import { usePolling } from "@/lib/usePolling";
 import { motion } from "framer-motion";
 import { Terminal, MessageSquare, FolderOpen, Globe } from "lucide-react";
@@ -711,8 +711,7 @@ export function InstanceCard({
       {blockedFiles && (
         <div className="mt-3 rounded border border-amber-300 bg-amber-50 p-3">
           <p className="text-sm font-medium text-amber-900">
-            Kept running: {blockedFiles.length} file
-            {blockedFiles.length === 1 ? "" : "s"} could not be saved
+            Kept running: {whatIsLeft(blockedFiles)} could not be saved
           </p>
           <p className="mt-1 text-xs text-amber-800">
             Manifold tried to save this instance&apos;s scratch disk before
@@ -756,7 +755,7 @@ export function InstanceCard({
               <li key={f.path} className="flex justify-between gap-4 py-0.5">
                 <span className="truncate">{f.path}</span>
                 <span className="shrink-0 text-amber-700">
-                  {formatBytes(f.size_bytes)}
+                  {f.size_bytes === null ? "cannot be read" : formatBytes(f.size_bytes)}
                 </span>
               </li>
             ))}
@@ -777,8 +776,7 @@ export function InstanceCard({
               disabled={busy !== ""}
               className="rounded border border-red-300 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
             >
-              Terminate anyway (lose {blockedFiles.length} file
-              {blockedFiles.length === 1 ? "" : "s"})
+              Terminate anyway (lose {whatIsLeft(blockedFiles)})
             </button>
             <button
               onClick={() => setBlockedFiles(null)}

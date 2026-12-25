@@ -19342,3 +19342,44 @@ real NFS mount.
 190), and a job that waits does not say what for.
 
 **Not tried:** a real GPU and its driver, a real cloud's network, Docker older than 29.
+
+## 2026-12-24 - Phase 190: what only root may read
+
+**Why.** On the machines of Phase 189 a cluster node was terminated with a model on its
+scratch disk. A container writes as root, and the login user could not open the folder. The
+rescue knew ("1 folder(s) could not be read", rsync: "Permission denied"), but that was a remark
+in the report, and the decision only looks at `unsaved`, which was empty.
+- It is common: safetensors 0.8.0 gives a model file to its owner alone (mode 0600), and so do
+  Python's `tempfile` and `mkdtemp`. A file like that in an open folder was at least named, and
+  the termination refused, at every try. And nobody could download it: "Permission denied".
+
+**What reads now.** First the login user, as before. Only when that user may not read
+something, the same command runs again by `sudo -n`, which every cloud here gives that user
+without a password. This holds for the look, the copy to the filesystem, the copy to this
+computer, a download of a file or a folder, a model pull, and the file browser.
+- *Changing the files instead* (`chmod`, `setfacl`): needs no second way to read, but a
+  termination can be refused and the job goes on, and programs such as ssh refuse a key that
+  others may read.
+- *Always as root*: a filesystem that takes nothing from root would fail where it works today.
+- *`chown` at the end of each job*: a job that still runs, and `docker run` by hand, are left out.
+- The copy on the filesystem belongs to the login user (`rsync --chown`), as all copies did, or
+  the next machine could not read it.
+- By way of a link, root reads nothing of the system (`/etc`, `/root`, ...), only the places
+  where jobs write. The harness's own file tools never use sudo.
+
+**What cannot be read even so keeps the machine.** A place that nobody could look into counts
+as a file that has to be saved (`unread: true`, with no size and no time, because they are not
+known). A copy of the whole scratch disk saves it, and nothing else does. Without that the
+termination is refused and names the place; `force=true` ends it.
+- This is stricter than "nobody can look, so go ahead", which stays for a machine that does not
+  answer at all: there nothing can be found out by waiting. Here somebody can: `sudo chown`.
+
+**Also:** a folder's sizes in the file browser were too small when a part of it was closed; what
+is in the home folder but cannot be read is written down when the machine is ended.
+
+**Tried on the two Ubuntu machines:** the same files as in the accident, now saved with the
+right owner; a file, a folder and some files of a folder downloaded; a filesystem that takes
+nothing from root and a user without sudo, where the machines were kept and the reason said.
+
+**Not tried:** Lambda's own network disk with files of root (the bundled templates write there as
+root, so it takes them), and Shadeform's clouds, whose login user may have no sudo.

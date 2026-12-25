@@ -43,6 +43,10 @@ class Refused(Exception):
     """The text is for the person who asked."""
 
 
+class Closed(Refused):
+    """The login user may not read it. Root may, and is asked next."""
+
+
 def when(seconds):
     return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat(timespec="seconds")
 
@@ -303,9 +307,9 @@ def tree(roots, root_name, path):
             raise Refused(f"it has more than {MAX_TREE_FILES:,} files; pack it "
                           f"into one archive there")
     if unreadable:
-        raise Refused(f"{readable(unreadable[0])} cannot be read by the login user, "
-                      f"so it would be missing. A container that runs as root may "
-                      f"have written it; `sudo chown -R $USER` makes it readable")
+        raise Closed(f"{readable(unreadable[0])} cannot be read by the login user, "
+                     f"so it would be missing. A container that runs as root may "
+                     f"have written it; `sudo chown -R $USER` makes it readable")
     return {"files": files, "links": links, "left_out": left_out}
 
 
@@ -315,7 +319,7 @@ def usage(roots, root_name, path):
     place = inside(roots, root_name, path)
     if not place.is_dir():
         raise Refused(f"{root_name}:{path or '/'} not found, or not a directory")
-    children, scanned = [], 0
+    children, scanned, closed = [], 0, False
     for entry in os.scandir(place):
         size, count, waiting = 0, 0, [entry.path]
         while waiting and scanned <= MAX_SCAN_ENTRIES:
@@ -329,6 +333,8 @@ def usage(roots, root_name, path):
                 elif here.is_file():
                     size += here.stat().st_size
                     count += 1
+            except PermissionError:
+                closed = True       # the sizes are too small
             except OSError:
                 continue
         children.append({"name": readable(entry.name),
@@ -336,7 +342,8 @@ def usage(roots, root_name, path):
                          "total_bytes": size, "file_count": count})
     children.sort(key=lambda c: c["total_bytes"], reverse=True)
     return {"root": root_name, "path": path, "children": children,
-            "truncated": scanned > MAX_SCAN_ENTRIES}
+            "truncated": closed or scanned > MAX_SCAN_ENTRIES,
+            **({"closed": True} if closed else {})}
 
 
 def why_not(place, said):
@@ -395,10 +402,15 @@ QUESTIONS = {"metrics": metrics, "programs": programs, "disks": disks,
 
 
 def reply(question, roots=ROOTS):
+    """`closed` beside the answer: root would see more, and is asked then."""
     asked = dict(question)
     try:
-        return {"answer": QUESTIONS[asked.pop("ask")](roots, **asked)}
-    except (Refused, OSError) as why:       # OSError: a folder nobody may read
+        answer = QUESTIONS[asked.pop("ask")](roots, **asked)
+        closed = answer.pop("closed", False)
+        return {"answer": answer, **({"closed": True} if closed else {})}
+    except (Closed, PermissionError) as why:
+        return {"refused": str(why), "closed": True}
+    except (Refused, OSError) as why:
         return {"refused": str(why)}
 
 

@@ -11,6 +11,8 @@ import tarfile
 import httpx
 import pytest
 
+from app import connections
+from app.sidecar_client import RealSidecarClient, SidecarRefused
 from tests.ssh_box import SCRATCH, VOLUME, GpuBox
 from tests.test_downloads import connected
 from tests.test_files import launch_connected
@@ -22,6 +24,7 @@ RUN = f"{VOLUME}/runs/it's a \"run\" ü"
 class FolderBox(GpuBox):
     def __init__(self, root):
         super().__init__(root)
+        self.tool("sha256sum", 'exec shasum -a 256 "$@"')     # macOS has it elsewhere
         if sys.platform == "darwin":            # its find has no -readable
             self.tool("find", 'a=(); for x in "$@"; do [ "$x" = -readable ] '
                               '&& a+=(-perm -0400) || a+=("$x"); done; '
@@ -106,7 +109,7 @@ async def test_a_link_to_a_folder_is_that_folder(box):
 @pytest.mark.parametrize("how", ["asked first", "at once"])
 async def test_what_cannot_be_read_is_named_before_anything_comes(box, how):
     box.path(f"{RUN}/deep/root.pt").write_bytes(b"x")
-    box.path(f"{RUN}/deep/root.pt").chmod(0)
+    box.for_root_alone(f"{RUN}/deep/root.pt")
     refused = await get(box, **({"check": True} if how == "asked first" else {}))
     assert refused.status_code == 409
     assert "deep/root.pt cannot be read" in refused.json()["detail"]
@@ -174,3 +177,74 @@ def test_the_demo_has_it_too(client):
     assert packed(client.get(url, params={"path": "outputs"})) == {
         "outputs/a.txt": hashlib.sha256(b"a").hexdigest()}
     assert client.get(url, params={"path": "nope", "check": True}).status_code == 404
+
+
+# -- what only root may read (Phase 190) ---------------------------------------
+
+@pytest.mark.parametrize("closed", [f"{RUN}/deep/model.pt", f"{RUN}/deep"])
+async def test_what_only_root_may_read_is_packed_by_root(box, closed):
+    """safetensors gives a model to its owner alone, and a container is root."""
+    box.sudo(True)
+    box.for_root_alone(closed)
+    assert (await get(box, check=True)).json() == {"path": RUN}
+    assert packed(await get(box)) == whole(box)
+    single = await box.client.get(f"/instances/{box.id}/files/download",
+                                  params={"path": f"{RUN}/deep/model.pt"})
+    assert single.content == box.model
+
+
+async def test_a_part_of_a_file_that_only_root_may_read(box):
+    box.sudo(True)
+    box.for_root_alone(f"{RUN}/deep/model.pt")
+    have = hashlib.sha256(box.model[:MIB]).hexdigest()
+    ask = {"path": f"{RUN}/deep/model.pt", "offset": MIB, "max_bytes": 5000}
+    url = f"/instances/{box.id}/files/download"
+    part = await box.client.get(url, params={**ask, "sha256": have})
+    assert part.content == box.model[MIB:MIB + 5000]
+    assert part.headers["x-file-size"] == str(len(box.model))
+    other = await box.client.get(url, params={**ask, "sha256": "0" * 64})
+    assert other.status_code == 412
+
+
+async def test_without_sudo_it_is_said_why_a_file_does_not_come(box):
+    box.for_root_alone(f"{RUN}/deep/model.pt")
+    answer = await box.client.get(f"/instances/{box.id}/files/download",
+                                  params={"path": f"{RUN}/deep/model.pt"})
+    assert answer.status_code == 502
+    assert "sudo: a password is required" in answer.json()["detail"]
+
+
+async def test_root_reads_nothing_of_the_system_through_a_link(box):
+    """The login user may follow it, and sees what that user may see."""
+    box.sudo(True)
+    (box.path("/secret") / "deep").mkdir(parents=True)
+    box.path("/secret/deep/key").write_bytes(b"x")
+    box.for_root_alone("/secret/deep/key")
+    box.path(f"{VOLUME}/latest").symlink_to(box.path("/secret"))
+    assert (await get(box, "latest")).status_code == 409
+    done = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", connections._READ, "/etc/hosts", "0", "-1",
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await done.communicate()
+    if sys.platform == "linux":         # a Mac's /etc is a link to /private/etc
+        assert out == b"" and b"belongs to the system" in err
+
+
+async def test_the_file_browser_sees_what_only_root_may_see(box):
+    box.sudo(True)
+    box.for_root_alone(f"{RUN}/deep")
+    where = {"root_name": "persistent", "path": RUN.removeprefix("/lambda/nfs/")}
+    size = lambda said: {c["name"]: c["total_bytes"] for c in said["children"]}
+    machine = RealSidecarClient(box.app.state.orchestrator.connections[box.id])
+    said = await machine.usage(**where)
+    assert size(said) == {"deep": len(box.model), "train.log": 9000}
+    assert not said["truncated"] and "closed" not in said
+    inside = {**where, "path": where["path"] + "/deep"}
+    assert [e["name"] for e in (await machine.list_dir(**inside))["entries"]] == ["model.pt"]
+    # Without sudo the sizes are not all of it, and a folder that is closed is
+    # not an empty one.
+    box.sudo(False)
+    said = await machine.usage(**where)
+    assert size(said) == {"deep": 0, "train.log": 9000} and said["truncated"]
+    with pytest.raises(SidecarRefused, match="Permission denied"):
+        await machine.list_dir(**inside)

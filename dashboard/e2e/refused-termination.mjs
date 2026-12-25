@@ -87,16 +87,21 @@ await shot("cannot-look");
 
 // 3. The backend still knows the files, and says why it could not look.
 const known = (await (await fetch(`${BASE}/instances/${box.id}`, { method: "DELETE" })).json());
+const closed = { path: "train/run1/", size_bytes: null, modified: null, unread: true };
 await page.reload({ waitUntil: "domcontentloaded" });
 await page.route(`${BASE}/instances/${box.id}*`, (route) =>
   route.request().method() !== "DELETE" ? route.continue() : route.fulfill({
     status: 409,
-    json: { ...known, rescue: { ...cannotLook, unsaved: known.unpersisted_files } },
+    json: { ...known, unpersisted_files: [...known.unpersisted_files, closed],
+            rescue: { ...cannotLook, unsaved: known.unpersisted_files } },
   }));
 await page.getByRole("button", { name: "Terminate", exact: true }).first().click();
 await page.getByRole("button", { name: "Save files & terminate" }).click();
-await notice.waitFor({ timeout: 30000 });
+await page.getByText(/Kept running: \d+ files? and 1 place that cannot be read could not be saved/)
+  .waitFor({ timeout: 30000 });
 const text = await page.locator("body").innerText();
+ok(/train\/run1\/\s*cannot be read/.test(text) && !text.includes("NaN"),
+   "a folder that nobody could open is listed, with no size");
 ok(text.includes("Could not look at the instance just now") && text.includes(cannotLook.check_error),
    "a refusal on what an earlier look found says so");
 ok(!text.includes("Nowhere to put them"), "and does not blame the settings");

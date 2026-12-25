@@ -35,7 +35,7 @@ class Machine:
         self.asked: list[int] = []
         self.sums = 0
 
-    async def sftp_read(self, path, *, offset=0, chunk_size=0):
+    async def sftp_read(self, path, *, offset=0, chunk_size=0, or_root=False):
         self.asked.append(offset)
         for at in range(offset, len(self.data), self.size):
             await self.go.acquire()

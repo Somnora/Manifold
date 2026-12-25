@@ -43,3 +43,13 @@ export function cloudName(provider: string): string {
 // existed but whose end time was never observed has no point cost at all,
 // and a client that substitutes "now" for the missing end grows that number
 // forever. The dashboard renders what the backend answers.
+
+// "3 files and 1 place that cannot be read": what a rescue could not save.
+export function whatIsLeft(files: { size_bytes: number | null }[]): string {
+  const count = (n: number, thing: string) => `${n} ${thing}${n === 1 ? "" : "s"}`;
+  const closed = files.filter((f) => f.size_bytes === null).length;
+  const parts = [];
+  if (files.length > closed) parts.push(count(files.length - closed, "file"));
+  if (closed) parts.push(`${count(closed, "place")} that cannot be read`);
+  return parts.join(" and ");
+}

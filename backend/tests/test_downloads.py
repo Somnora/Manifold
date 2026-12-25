@@ -302,5 +302,5 @@ async def test_asked_first_it_says_whether_a_file_can_be_had(box):
     assert (await ask("outputs/nope.pt")).status_code == 404
     box.path(MODEL).chmod(0)
     refused = await ask("outputs/model.pt")
-    assert refused.status_code == 502 and "ermission denied" in refused.json()["detail"]
+    assert refused.status_code == 502 and "may not read" in refused.json()["detail"]
     assert box.sent == 0

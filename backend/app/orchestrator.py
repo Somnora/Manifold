@@ -61,14 +61,17 @@ from .data_safety import (
     FRESH_SECONDS,
     GIB,
     HOME_FILES_NAMED,
+    as_root,
     backup_destination,
     copy_command,
     describe_home,
+    describe_unsaved,
     in_scope,
     local_path,
     look_for_files_command,
     look_in_home_command,
     measure_copies_command,
+    not_read,
     plan_local_transfer,
     read_copies_size,
     remote_path,
@@ -206,6 +209,7 @@ BOOTING_NOT_LISTED_SECONDS = 300.0
 # rsync ends with this when files were gone by the time it came to them: a job
 # that still runs deletes its temporary files. Everything else was copied.
 RSYNC_FILES_GONE = 24
+RSYNC_NOT_EVERYTHING = 23       # some files could not be read or written
 
 # To add up what the saved copies take. A GPU bills meanwhile, so not for long.
 MEASURE_COPIES_SECONDS = 20.0
@@ -244,7 +248,7 @@ class TerminationBlocked(Exception):
     def __init__(self, instance_id: str, files: list[dict],
                  report: dict | None = None):
         super().__init__(
-            f"{len(files)} file(s) on {instance_id} could not be saved; "
+            f"{describe_unsaved(files)} on {instance_id} could not be saved; "
             f"rescue them or pass force=true to terminate anyway"
         )
         self.instance_id = instance_id
@@ -4302,7 +4306,7 @@ class Orchestrator:
         self.notifier.notify(
             "data_transferred",
             f"Instance {instance_id[:12]} left running to protect data",
-            f"{len(unsaved)} file(s) could not be saved, so termination was "
+            f"{describe_unsaved(unsaved)} could not be saved, so termination was "
             f"refused and the GPU is still billing. {summarize(report)}. "
             f"Save them or force-terminate from the instance card.",
             ref=instance_id,
@@ -4328,10 +4332,12 @@ class Orchestrator:
     def _say_home_is_gone(self, instance_id: str, home: dict, *, asked: bool) -> None:
         """What was in the home folder of an instance that is gone. The bell
         rings only when nobody was asked before."""
-        if home["count"] is None:
+        if home["check_error"]:
             self.db.note(
                 "backend", "terminate_unchecked",
-                f"{instance_id}: could NOT look in the home folder: {home['check_error']}")
+                f"{instance_id}: could NOT look "
+                f"{'in' if home['count'] is None else 'everywhere in'} the home "
+                f"folder: {home['check_error']}")
         if not home["count"]:
             return
         names = ", ".join(f["path"] for f in home["files"][:5])
@@ -4350,7 +4356,9 @@ class Orchestrator:
     async def _ask_over_ssh(self, conn, command: str) -> tuple[dict | None, str]:
         """What one of data_safety's look commands found, and what went wrong.
         (None, why) when there is no answer; never raises, because no
-        termination may hang on it."""
+        termination may hang on it. `unread` in what was found names the places
+        that nobody could look into: neither the login user nor, asked then,
+        root."""
         try:
             code, out, err = await conn.run(command, timeout=LOOK_FOR_FILES_SECONDS)
         except Exception as exc:   # noqa: BLE001 - see docstring
@@ -4360,7 +4368,18 @@ class Orchestrator:
         except ValueError:
             return None, (err.strip()[-200:] or
                           f"the instance gave no usable answer (exit {code})")
-        return found, (f"{unread} folder(s) could not be read" if unread else "")
+        if unread:
+            try:
+                _code, out, _err = await conn.run(
+                    as_root(command), timeout=LOOK_FOR_FILES_SECONDS)
+                found, unread = what_was_found(out)
+            except Exception as exc:   # noqa: BLE001 - what the user saw counts
+                logger.info("root could not look on %s either: %s", conn.host,
+                            str(exc) or type(exc).__name__)
+        return {**found, "unread": unread}, (
+            f"{len(unread)} place(s) could not be read: {', '.join(unread[:3])}"
+            + (f" and {len(unread) - 3} more" if len(unread) > 3 else "")
+            if unread else "")
 
     async def _look_in_home(self, instance_id: str) -> dict:
         """What the home folder holds that would be missed: {"count",
@@ -4397,7 +4416,9 @@ class Orchestrator:
                               ) -> tuple[list[dict] | None, dict | None, str]:
         """The results that would be lost with the scratch disk, how much else
         is on it ({"count", "size_bytes"}), and what went wrong while looking.
-        None instead of a list when nobody could look.
+        None instead of a list when nobody could look. A place that nobody
+        could look into counts as a result (Phase 190): it was only mentioned,
+        and a machine was ended with a model in such a folder.
 
         Manifold looks itself, over the SSH connection. When that gives no
         answer, the sidecar client is asked: a mock one names files, a real
@@ -4407,7 +4428,8 @@ class Orchestrator:
             return None, None, "there is no connection to the instance"
         found, error = await self._ask_over_ssh(conn, look_for_files_command())
         if found is not None:
-            return found["files"], found["others"], error
+            return (found["files"] + [not_read(place) for place in found["unread"]],
+                    found["others"], error)
         try:
             return (await sidecar.unpersisted_files()).get("files", []), None, ""
         except Exception as exc:   # noqa: BLE001 - rescue() never raises
@@ -4514,7 +4536,8 @@ class Orchestrator:
         found, others, report["check_error"] = await self._look_for_files(instance_id)
         if found is None:
             return None
-        report["files_found"], report["other_files"] = len(found), others
+        report["files_found"] = sum(1 for f in found if not f.get("unread"))
+        report["other_files"] = others
         files, report["cache_not_saved"] = split_declared_cache(
             found, self._declared_cache_dirs(instance_id))
         return files
@@ -4687,13 +4710,13 @@ class Orchestrator:
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ARRIVING)
         # Not the size from the look, which can be old by now.
-        size = await conn.sftp_size(remote)
+        size = await conn.sftp_size(remote, or_root=True)
         if size and await self._here_already(conn, remote, size, target) == size:
             return size
         written = await self._here_already(conn, remote, size, partial)
         keep_room(partial.parent, size - written)
         with partial.open("ab" if written else "wb") as fh:
-            async for chunk in conn.sftp_read(remote, offset=written):
+            async for chunk in conn.sftp_read(remote, offset=written, or_root=True):
                 keep_room(partial.parent)
                 fh.write(chunk)
                 written += len(chunk)
@@ -4770,14 +4793,21 @@ class Orchestrator:
                     if node else backup_destination(filesystem, launch))
         except ValueError as exc:
             raise LaunchRejected(409, f"cannot sync {instance_id}: {exc}")
+        guard = f"{vol.mount_guard(filesystem)} && mkdir -p {dest} && "
+        copy = copy_command(dest, everything=everything, leave=leave)
         # rsync of scratch can legitimately move a lot of data; bound it
         # generously (10 min) rather than at the default command timeout.
         try:
-            exit_status, stdout, stderr = await conn.run(
-                f"{vol.mount_guard(filesystem)} && mkdir -p {dest} && "
-                + copy_command(dest, everything=everything, leave=leave),
-                timeout=600,
-            )
+            exit_status, stdout, stderr = await conn.run(guard + copy, timeout=600)
+            if exit_status == RSYNC_NOT_EVERYTHING:
+                # What a container wrote can be for root alone (Phase 190).
+                # What is there already is not copied again.
+                again = await conn.run(guard + as_root(copy), timeout=600)
+                if again[0] in (0, RSYNC_FILES_GONE):
+                    exit_status, stdout, stderr = again
+                else:
+                    stderr = (f"{stderr.strip()[:200]}; as root: "
+                              f"{again[2].strip()[:200] or f'exit {again[0]}'}")
         except ConnectionError as exc:      # CommandTimeout is one
             # Not a crash of the rescue: files that are not known to be there
             # are not saved, and the caller decides what that means.
@@ -4793,7 +4823,7 @@ class Orchestrator:
                 f"are still on the instance.")
         if exit_status not in (0, RSYNC_FILES_GONE):
             raise LaunchRejected(
-                502, f"sync failed (rsync exit {exit_status}): {stderr[:300]}"
+                502, f"sync failed (rsync exit {exit_status}): {stderr[:420]}"
             )
         self._not_saved.pop(instance_id, None)      # the whole scratch disk is there
         self.db.note("backend", "sync_ephemeral", f"{instance_id} -> {dest}")

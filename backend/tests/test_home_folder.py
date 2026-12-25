@@ -59,7 +59,7 @@ def test_results_are_found_and_the_rest_is_left_out(tmp_path):
     found, unread = look(tmp_path)
     assert [(f["path"], f["size_bytes"]) for f in found["files"]] == [
         ("~/it's a \"run\"/größe $HOME.pth", 70), ("~/run/a.csv", 6), ("~/scores.json", 5)]
-    assert (found["count"], found["size_bytes"], unread) == (3, 81, 0)
+    assert (found["count"], found["size_bytes"], unread) == (3, 81, [])
 
 
 def test_a_disk_mounted_below_it_is_not_the_home_folder(tmp_path):
@@ -88,7 +88,7 @@ def test_a_folder_it_may_not_read_is_counted(tmp_path):
     shut.mkdir()
     shut.chmod(0)
     try:
-        assert look(tmp_path) == ({"count": 0, "size_bytes": 0, "files": []}, 1)
+        assert look(tmp_path) == ({"count": 0, "size_bytes": 0, "files": []}, ["~/shut/"])
     finally:
         shut.chmod(0o700)
 
@@ -221,7 +221,7 @@ async def cluster_with_results(tmp_path):
             assert command == data_safety.look_in_home_command()
             files = [{"path": "~/a.pt", "size_bytes": rank + 1, "modified": "x"}]
             return 0, json.dumps({"count": 1, "size_bytes": rank + 1, "files": files,
-                                  "others": {"count": 0, "size_bytes": 0}, "unread": 0}), ""
+                                  "others": {"count": 0, "size_bytes": 0}, "unread": []}), ""
         orch.connections[iid].run = run
     return orch, db, client, cluster["id"], ids
 

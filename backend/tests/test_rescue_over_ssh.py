@@ -369,3 +369,108 @@ async def test_a_link_that_goes_down_before_the_second_look(box):
 
 async def _nobody_answers():
     return None, None, "gone"
+
+
+# -- what only root may read (Phase 190) --------------------------------------
+#
+# A container writes as root, and safetensors gives a model to its owner alone.
+
+MODEL = f"{SCRATCH}/train/run1/model.safetensors"
+
+
+@pytest.fixture(params=["the file", "its folder", "what a link leads to"])
+def private(box, request):
+    """A model that the login user cannot read. Its name in a copy."""
+    box.put(f"{SCRATCH}/train.log")
+    if request.param == "what a link leads to":
+        box.put("/data2/run1/model.safetensors")
+        box.path(SCRATCH).joinpath("train").symlink_to(box.path("/data2/run1"))
+        box.for_root_alone("/data2/run1")
+        return "train/model.safetensors"
+    box.put(MODEL)
+    box.for_root_alone(MODEL if request.param == "the file" else f"{SCRATCH}/train")
+    return "train/run1/model.safetensors"
+
+
+async def test_what_only_root_may_read_is_saved_by_root(box, private):
+    box.sudo(True)
+    iid = await box.launch()
+    rescue = (await box.orch.terminate(iid))["rescue"]
+    assert rescue["files_found"] == 1 and rescue["check_error"] == ""
+    assert box.saved(rescue["synced_to"])[private] == b"12345"
+
+
+async def test_what_nobody_can_read_keeps_the_machine(box, private):
+    """It was a remark in the report, and the machine was ended."""
+    iid = await box.launch()
+    with pytest.raises(TerminationBlocked) as refused:
+        await box.orch.terminate(iid)
+    assert box.clouds.instances[iid].status == "active"
+    [left] = refused.value.files
+    if left.get("unread"):
+        assert left["path"] == "train/" and left["size_bytes"] is None
+        assert "1 place(s) that cannot be read on" in str(refused.value)
+    else:
+        assert left["path"] == private and left["size_bytes"] == 5
+    assert (await box.orch.terminate(iid, force=True))["terminated"]
+
+
+async def test_a_link_from_inside_a_container_is_no_place_of_this_machine(box):
+    """There /root is the container's. Here it is root's own, and closed."""
+    iid = await box.launch()
+    box.path(f"{SCRATCH}/latest").symlink_to("/root/runs/1")
+    rescue = (await box.orch.terminate(iid))["rescue"]
+    assert rescue["check_error"] == "" and rescue["files_found"] == 0
+
+
+async def test_a_file_for_root_alone_is_copied_to_this_computer(box, tmp_path):
+    box.orch.prefs.update({"data_safety": {
+        "to_filesystem": False, "to_local": True, "local_dir": str(tmp_path / "here")}})
+    iid = await box.launch()
+    box.put(MODEL, os.urandom(3_000_000))
+    box.put(f"{SCRATCH}/closed/a.pt", b"")
+    model = box.path(MODEL).read_bytes()
+    box.for_root_alone(MODEL)
+    box.for_root_alone(f"{SCRATCH}/closed")
+    with pytest.raises(TerminationBlocked) as refused:
+        await box.orch.terminate(iid)
+    assert {f["path"] for f in refused.value.files} == {
+        "closed/", "train/run1/model.safetensors"}
+    assert "a password is required" in str(refused.value.report["skipped"])
+
+    box.sudo(True)
+    rescue = (await box.orch.terminate(iid))["rescue"]
+    here = tmp_path / "here" / iid
+    assert rescue["unsaved"] == [] and (here / "closed/a.pt").read_bytes() == b""
+    assert (here / "train/run1/model.safetensors").read_bytes() == model
+
+
+async def test_a_copy_that_stopped_goes_on_as_root(box, tmp_path):
+    """What has arrived is compared by root too."""
+    box.orch.prefs.update({"data_safety": {
+        "to_filesystem": False, "to_local": True, "local_dir": str(tmp_path / "here")}})
+    box.sudo(True)
+    iid = await box.launch()
+    model = os.urandom(3_000_000)
+    box.put(MODEL, model)
+    box.for_root_alone(MODEL)
+    part = tmp_path / "here" / iid / "train/run1" / ("model.safetensors" + orchestrator.ARRIVING)
+    part.parent.mkdir(parents=True)
+    part.write_bytes(model[:1_000_000])
+    await box.orch.terminate(iid)
+    assert part.with_name("model.safetensors").read_bytes() == model
+    assert any(f" 1000000 {len(model)}" not in c and " 1000000 -1" in c for c in box.asked)
+
+
+async def test_a_folder_of_the_home_folder_that_is_for_root_alone(box):
+    iid = await box.launch()
+    box.put(f"{HOME}/runs/model.pt")
+    box.for_root_alone(f"{HOME}/runs")
+    box.sudo(True)
+    with pytest.raises(HomeFilesAtRisk) as asked:
+        await box.orch.terminate(iid, lose_home_files=False)
+    assert [f["path"] for f in asked.value.files] == ["~/runs/model.pt"]
+    box.sudo(False)
+    await box.orch.terminate(iid, lose_home_files=False)
+    assert any("everywhere in the home folder: 1 place(s) could not be read: ~/runs/"
+               in row["detail"] for row in box.orch.db.list_audit())

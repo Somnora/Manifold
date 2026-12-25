@@ -65,7 +65,7 @@ def files(root) -> dict[str, bytes]:
 
 def packed(box) -> int:
     """How many archives the box made."""
-    return sum("tar -czf" in command for command in box.asked)
+    return sum("--no-recursion" in command for command in box.asked)
 
 
 def whole(here, contents) -> dict:
@@ -292,7 +292,7 @@ async def test_stopping_while_it_unpacks_leaves_nothing_half(box, here, monkeypa
 
 
 async def test_what_cannot_be_read_is_named_at_once(box, here):
-    box.path(f"{RUN}/deep/er/log.txt").chmod(0)
+    box.for_root_alone(f"{RUN}/deep/er/log.txt")
     result = await fetch(here)
     assert "deep/er/log.txt cannot be read" in result["error"]
     assert packed(box) == 0 and not here.exists()
@@ -340,8 +340,8 @@ def says(box, listed: list, archive: bytes = b"") -> None:
                                     "left_out": []}})
     (box.tools / "answer").write_text(answer)
     (box.tools / "archive").write_bytes(archive)
-    box.tool("python3", f'cat "{box.tools}/answer"')
-    box.tool("tar", f'cat "{box.tools}/archive"')
+    box.tool("python3", f'case "$2" in *--no-recursion*) cat "{box.tools}/archive";; '
+                        f'*) cat "{box.tools}/answer";; esac')
 
 
 def archive_of(*entries) -> bytes:
@@ -404,3 +404,12 @@ async def test_the_route_packs_only_what_is_in_the_folder(box, name):
     refused = await box.client.post(f"/instances/{box.id}/files/archive",
                                     json={"path": RUN, "names": ["config.json", name]})
     assert refused.status_code == 400 and packed(box) == 0
+
+
+@pytest.mark.parametrize("closed", ["deep/er/log.txt", "deep/er"])
+async def test_what_only_root_may_read_comes_too(box, here, closed):
+    """The model of a container that runs as root (Phase 190)."""
+    box.sudo(True)
+    box.for_root_alone(f"{RUN}/{closed}")
+    assert await fetch(here) == whole(here, SMALL)
+    assert files(here) == SMALL

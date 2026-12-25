@@ -153,18 +153,23 @@ function detailToMessage(detail: unknown, status: number): string {
   return `HTTP ${status}`;
 }
 
-export type UnpersistedFile = {
+export type FoundFile = {
   path: string;
   size_bytes: number;
   modified: string;
 };
+
+// Or a place on the scratch disk that nobody could look into.
+export type UnpersistedFile =
+  | FoundFile
+  | { path: string; size_bytes: null; modified: null; unread: true };
 
 // Files in an instance's home folder, which is never saved. `files` names the
 // biggest ones, `count` counts them all.
 export type HomeFiles = {
   count: number;
   size_bytes: number;
-  files: UnpersistedFile[];
+  files: FoundFile[];
   check_error: string;
 };
 

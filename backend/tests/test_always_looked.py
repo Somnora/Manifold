@@ -18,9 +18,9 @@ from tests.ssh_box import rsync_script
 from tests.test_safety_hook import launch_and_wait, wait_connected
 
 
-def answer(*files, others=(0, 0), unread=0) -> str:
+def answer(*files, others=(0, 0), unread=()) -> str:
     return json.dumps({
-        "count": len(files), "size_bytes": 7 * len(files), "unread": unread,
+        "count": len(files), "size_bytes": 7 * len(files), "unread": list(unread),
         "files": [{"path": f, "size_bytes": 7, "modified": "x"} for f in files],
         "others": {"count": others[0], "size_bytes": others[1]}})
 
@@ -31,7 +31,7 @@ FILES = answer("out/a.pt")
 # -- the command, run for real --------------------------------------------------
 
 
-def look(root) -> tuple[dict, int]:
+def look(root) -> tuple[dict, list[str]]:
     done = subprocess.run(["bash", "-c", data_safety.look_for_files_command(str(root))],
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
@@ -61,7 +61,7 @@ def test_it_finds_every_type_and_every_name(tmp_path):
     (tmp_path / "broken.csv").symlink_to(tmp_path / "gone")
     found, unread = look(tmp_path)
     sizes = {f["path"]: f["size_bytes"] for f in found["files"]}
-    assert unread == 0 and sizes == {
+    assert unread == [] and sizes == {
         **{f"out/n{p[1:]}": i + 1 for i, p in enumerate(data_safety.VALUABLE_PATTERNS)},
         "out/it's a \"run\"/größe $HOME.bin": 50, "link.csv": sizes["out/n.pt"]}
     assert [f["size_bytes"] for f in found["files"]] == sorted(sizes.values(), reverse=True)
@@ -69,11 +69,11 @@ def test_it_finds_every_type_and_every_name(tmp_path):
 
 def test_no_scratch_disk_has_no_files(tmp_path):
     assert look(tmp_path / "nothing here") == (
-        {"count": 0, "size_bytes": 0, "files": [], "others": {"count": 0, "size_bytes": 0}}, 0)
+        {"count": 0, "size_bytes": 0, "files": [], "others": {"count": 0, "size_bytes": 0}}, [])
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
-def test_a_folder_it_may_not_read_is_counted(tmp_path):
+def test_a_folder_it_may_not_read_is_named(tmp_path):
     shut = tmp_path / "shut"
     shut.mkdir()
     (tmp_path / "a.pt").write_text("x")
@@ -82,7 +82,7 @@ def test_a_folder_it_may_not_read_is_counted(tmp_path):
         found, unread = look(tmp_path)
     finally:
         shut.chmod(0o700)
-    assert [f["path"] for f in found["files"]] == ["a.pt"] and unread == 1
+    assert [f["path"] for f in found["files"]] == ["a.pt"] and unread == ["shut/"]
 
 
 @pytest.mark.parametrize("said", ["", "bash: python3: command not found", "[]", "{}", "3"])
@@ -146,11 +146,12 @@ def test_files_that_cannot_be_saved_stop_it_without_the_sidecar(
     assert mock_client.instances[machine.id].status == "active"
 
 
-def test_a_folder_that_could_not_be_read_is_named(client, monkeypatch):
-    machine = Machine(client, monkeypatch, answer("out/a.pt", unread=2))
+def test_folders_that_could_not_be_read_are_named(client, monkeypatch):
+    """The copy of the whole disk went through, so they are in it."""
+    machine = Machine(client, monkeypatch, answer("out/a.pt", unread=["b/", "c/", "d/", "e/"]))
     rescue = machine.end().json()["rescue"]
-    assert rescue["files_found"] == 1
-    assert rescue["check_error"] == "2 folder(s) could not be read"
+    assert rescue["files_found"] == 1 and rescue["unsaved"] == []
+    assert rescue["check_error"] == "4 place(s) could not be read: b/, c/, d/ and 1 more"
     assert "could not look everywhere" in machine.rows("data_rescue")[0]
 
 

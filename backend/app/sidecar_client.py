@@ -20,6 +20,7 @@ import shlex
 from typing import AsyncIterator
 
 from .config import RESOURCE_ROOT
+from .data_safety import as_root
 
 
 EVERY = 3.0         # seconds between two readings of the live chart
@@ -100,20 +101,31 @@ class RealSidecarClient(SidecarClient):
         self._mc = managed_connection
 
     async def _ask(self, ask: str, *, seconds: int, **details) -> dict:
+        command = question(ask, seconds=seconds, **details)
+        said = await self._run(command, seconds)
+        if said.get("closed"):
+            # A part of it is for root alone: a container wrote it (Phase 190).
+            try:
+                said = await self._run(as_root(command), seconds)
+            except SidecarError:
+                pass                # no sudo: what the login user sees counts
+        if "refused" in said:
+            raise SidecarRefused(said["refused"][:300])
+        return said["answer"]
+
+    async def _run(self, command: str, seconds: int) -> dict:
         try:
-            code, out, err = await self._mc.run(
-                question(ask, seconds=seconds, **details), timeout=seconds)
+            code, out, err = await self._mc.run(command, timeout=seconds)
         except ConnectionError as exc:
             raise SidecarError(str(exc)) from exc
         try:
             said = json.loads(out)
-            if "refused" not in said:
-                return said["answer"]
-        except (ValueError, KeyError, TypeError):
-            last = (err.strip().splitlines() or [f"exit {code}"])[-1]
-            raise SidecarError(f"{self._mc.host} gave no usable answer: "
-                               f"{last[:200]}") from None
-        raise SidecarRefused(said["refused"][:300])
+            if "refused" in said or "answer" in said:
+                return said
+        except (ValueError, TypeError):
+            pass
+        last = (err.strip().splitlines() or [f"exit {code}"])[-1]
+        raise SidecarError(f"{self._mc.host} gave no usable answer: {last[:200]}")
 
     async def recent_files(self, *, hours: float = 24, limit: int = 50) -> dict:
         return await self._ask("recent", seconds=30, hours=hours, limit=limit)

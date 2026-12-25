@@ -485,7 +485,8 @@ class PullManager:
                         f"could not compare what has arrived with the file on "
                         f"the instance ({exc}). It is kept; try again.") from exc
             yield (start, total, None,
-                   conn.sftp_read(remote_path, offset=start) if start < total else nothing())
+                   conn.sftp_read(remote_path, offset=start, or_root=True)
+                   if start < total else nothing())
 
         res = await self._pull(
             job or PullJob(pull_id=new_pull_id(), name=name, source="sftp",

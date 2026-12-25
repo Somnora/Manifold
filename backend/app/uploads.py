@@ -309,8 +309,11 @@ async def sha256_there(conn, path: str, size: int) -> str:
     """The SHA-256 of the first `size` bytes of a file on the instance."""
     # Generous (10 MB/s): a slow disk must not turn a good upload into a
     # failed one, and a dead link is noticed without this limit.
-    _code, out, err = await conn.run(checksum_line(path, size),
-                                     timeout=60 + size / 10_000_000)
+    line, enough = checksum_line(path, size), 60 + size / 10_000_000
+    _code, out, err = await conn.run(line, timeout=enough)
+    if "Permission denied" in err:      # and `out` is the sum of nothing
+        _code, out, err = await conn.run(f"sudo -n sh -c {shlex.quote(line)}",
+                                         timeout=enough)
     digest = out.split()[0] if out.split() else ""
     if len(digest) != 64:
         raise UploadRefused(

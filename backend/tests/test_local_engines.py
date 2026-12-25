@@ -387,7 +387,8 @@ def test_resumable_sftp_pull_recovers_after_mid_transfer_drop(tmp_path):
         drop_once = {"drop": True}
         seen_offsets: list[int] = []
 
-        async def flaky_sftp_read(path: str, *, chunk_size: int = 65536, offset: int = 0):
+        async def flaky_sftp_read(path: str, *, chunk_size: int = 65536, offset: int = 0,
+                                  **options):
             seen_offsets.append(offset)
             if drop_once["drop"]:
                 drop_once["drop"] = False

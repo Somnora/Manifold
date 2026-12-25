@@ -36,7 +36,7 @@ def saving(client, mock_client, monkeypatch, tmp_path):
     async def answers(command, **options):
         if command == data_safety.look_for_files_command():
             return 0, json.dumps({
-                "count": 1, "size_bytes": len(MODEL), "unread": 0,
+                "count": 1, "size_bytes": len(MODEL), "unread": [],
                 "files": [{"path": name, "size_bytes": len(MODEL), "modified": "x"}
                           for name in ["model.pt", *this.more]],
                 "others": {"count": 0, "size_bytes": 0}}), ""
@@ -47,7 +47,7 @@ def saving(client, mock_client, monkeypatch, tmp_path):
             return 0, hashlib.sha256(this.comes[:first]).hexdigest() + "  -", ""
         return await run(command, **options)
 
-    async def sftp_size(path):
+    async def sftp_size(path, **options):
         return len(MODEL)
 
     async def sftp_read(path, *, offset=0, **options):

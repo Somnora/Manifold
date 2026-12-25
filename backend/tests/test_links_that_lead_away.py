@@ -187,7 +187,7 @@ def test_a_linked_folder_it_may_not_read_is_counted(machine):
     machine.link("shut", machine.other)
     machine.other.chmod(0)
     try:
-        assert look(machine.disk)[1] == 1
+        assert look(machine.disk)[1] == ["shut/"]
     finally:
         machine.other.chmod(0o700)
 

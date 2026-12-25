@@ -66,10 +66,15 @@ HOME_FILES_NAMED = 20
 #   machine. rsync copies the link alone, so what it leads to is walked here.
 #   Not when it stays (a persistent filesystem, a network disk), and no folder
 #   of the system. Each folder once: links can lead in circles.
+# - What may not be read goes to `unread`. A container writes as root, and
+#   safetensors gives a model file to its owner alone, so this is common; the
+#   caller then runs the same command again with as_root.
 _WALK = """
 import datetime, fnmatch, functools, json, os, stat, subprocess, sys, time
 
 SYSTEM = "bin boot dev etc lib lib32 lib64 libx32 proc run sbin snap sys usr var".split()
+if os.path.expanduser("~") != "/root":      # as sudo too: a container's links lead there
+    SYSTEM.append("root")
 NETWORK = "nfs nfs4 cifs smb3 lustre ceph fuse.sshfs fuse.s3fs fuse.gcsfuse fuse.rclone".split()
 try:
     with open("/proc/mounts", errors="replace") as table:
@@ -90,11 +95,16 @@ def of_the_system(place):
 def walk(root, home, patterns, unread):
     # Yields each file's name below root, its stat, whether a pattern asks for
     # it, and the link on the scratch disk that it is behind, or "".
+    def closed(exc):        # top and shown are the loop's
+        if not isinstance(exc, FileNotFoundError):      # it went away just now
+            unread.append(os.path.normpath(os.path.join(
+                shown, os.path.relpath(exc.filename, top))) + "/")
+
     disk = os.path.realpath(root)
     places, seen = [(root, "", "")] if os.path.isdir(root) else [], {disk}
     for top, shown, behind in places:           # which grows meanwhile
         away = home or behind
-        for folder, inner, names in os.walk(top, onerror=unread.append):
+        for folder, inner, names in os.walk(top, onerror=closed):
             below = os.path.normpath(os.path.join(shown, os.path.relpath(folder, top)))
             skip = {"node_modules", "site-packages"}
             if "conda-meta" in inner:
@@ -137,7 +147,9 @@ def walk(root, home, patterns, unread):
                         else:
                             link = behind or inside
                         info = os.stat(path)
-                except OSError:
+                except OSError as exc:
+                    if isinstance(exc, PermissionError):    # what a link leads to
+                        unread.append(inside)
                     continue
                 if stat.S_ISREG(info.st_mode):
                     yield inside, info, wanted, link
@@ -166,22 +178,29 @@ for inside, info, wanted, link in walk(root, home, patterns, unread):
         others[1] += info.st_size
 files.sort(key=lambda f: f["size_bytes"], reverse=True)
 print(json.dumps({"count": len(files), "size_bytes": sum(f["size_bytes"] for f in files),
-                  "files": files[:named] if named else files, "unread": len(unread),
+                  "files": files[:named] if named else files,
+                  "unread": ["~/" * home + os.fsencode(name).decode("utf-8", "replace")
+                             for name in sorted(set(unread))],
                   "others": {"count": others[0], "size_bytes": others[1]}}))
 """
 
 # Copies the scratch disk. rsync does it as it is; the links that lead off the
 # disk are left out there, and a second rsync puts the files behind them in
 # their place, under the names they have on the scratch disk. Ends with rsync's
-# exit code. The lists go to rsync's stdin, because a folder can hold more links
-# than a command line has room for.
+# exit code, or its 23 (not everything was copied) when a link leads to what may
+# not be read. The lists go to rsync's stdin, because a folder can hold more links
+# than a command line has room for. Run by sudo, the copy still belongs to the
+# login user: Manifold reads it as that user later.
 _COPY = _WALK + """
 root, there, said = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+
+asked_by = [os.environ.get(name, "") for name in ("SUDO_UID", "SUDO_GID")]
+owner = ["--chown=" + ":".join(asked_by)] if os.geteuid() == 0 and all(asked_by) else []
 
 def rsync(names, *options):
     given = b"".join(os.fsencode(n) + bytes(1) for n in names)
     try:
-        return subprocess.run(["rsync", "--from0", *options, root + "/", there + "/"],
+        return subprocess.run(["rsync", "--from0", *owner, *options, root + "/", there + "/"],
                               input=given).returncode
     except FileNotFoundError:
         sys.exit("rsync is not installed there")
@@ -191,19 +210,30 @@ def only(name):             # rsync takes some signs for wildcards
         name = "".join(chr(92) * (c in "*?[" + chr(92)) + c for c in name)
     return "/" + name
 
-behind = [(name, link) for name, _, _, link in walk(root, False, said["patterns"], []) if link]
+unread = []
+behind = [(name, link) for name, _, _, link in walk(root, False, said["patterns"], unread) if link]
 code = rsync({*said["leave_out"], *map(only, said["leave"]), *(only(link) for _, link in behind)},
              "-a", "--info=stats1", "--exclude-from=-")
 # A name that begins with # would be a comment.
 follow = ["./" + name for name, _ in behind if name not in said["leave"]]
 if follow and code in (0, 24):
     code = rsync(follow, "-aL", "--ignore-missing-args", "--files-from=-") or code
+if unread and code in (0, 24):
+    print("cannot read", os.fsencode(unread[0]), file=sys.stderr)
+    code = 23
 sys.exit(code)
 """
 
 
 # A file that did not change for this long is taken for complete.
 FRESH_SECONDS = 5.0
+
+
+def as_root(command: str) -> str:
+    """The same command by sudo, for what the login user may not read. Clouds
+    give that user sudo without a password; where one is asked for, it fails at
+    once. "~" stays the login user's home folder."""
+    return 'sudo -n env HOME="$HOME" ' + command
 
 
 def look_for_files_command(root: str = EPHEMERAL_ROOT) -> str:
@@ -233,15 +263,16 @@ def version(file: dict) -> tuple:
     return file.get("size_bytes"), file.get("modified")
 
 
-def what_was_found(said: str) -> tuple[dict, int]:
+def what_was_found(said: str) -> tuple[dict, list[str]]:
     """The answer to either command: {"count", "size_bytes", "files",
-    "others"}, and how many folders could not be read. ValueError when it is
-    no such answer."""
+    "others"}, and what could not be read. ValueError when it is no such
+    answer."""
     try:
         answer = json.loads(said)
         others = {k: int(answer["others"][k]) for k in ("count", "size_bytes")}
         return ({"count": int(answer["count"]), "size_bytes": int(answer["size_bytes"]),
-                 "files": list(answer["files"]), "others": others}, int(answer["unread"]))
+                 "files": list(answer["files"]), "others": others},
+                [str(name) for name in answer["unread"]])
     except (KeyError, TypeError) as exc:
         raise ValueError(f"not an answer: {exc}") from exc
 
@@ -280,6 +311,21 @@ class RescuePlan:
         }
 
 
+def not_read(path: str) -> dict:
+    """A place that nobody could look into (a folder, or what a link leads to),
+    in the form of a file that has to be saved: a copy of the whole scratch
+    disk saves it, nothing else does. Its size and time are not known."""
+    return {"path": path, "size_bytes": None, "modified": None, "unread": True}
+
+
+def describe_unsaved(files: list[dict]) -> str:
+    """'2 file(s) and 1 place(s) that cannot be read'"""
+    closed = sum(1 for f in files if f.get("unread"))
+    return " and ".join(
+        ([f"{len(files) - closed} file(s)"] if len(files) > closed or not closed else [])
+        + ([f"{closed} place(s) that cannot be read"] if closed else []))
+
+
 def in_scope(file: dict, scope: str) -> bool:
     """Does this unpersisted file fall inside the rescue scope?
 
@@ -306,6 +352,9 @@ def plan_local_transfer(files: list[dict], *, scope: str,
     plan = RescuePlan()
     candidates = []
     for f in files:
+        if f.get("unread"):
+            plan.skipped.append({**f, "reason": "it cannot be read"})
+            continue
         if not in_scope(f, scope):
             plan.skipped.append({
                 **f, "reason": f"outside the '{scope}' rescue scope"})
@@ -374,7 +423,8 @@ def split_declared_cache(files: list[dict], cache_dirs: list[str]
         except ValueError:
             keep.append(f)
             continue
-        if any(path.startswith(root + "/") for root in roots):
+        if any((path + "/" * bool(f.get("unread"))).startswith(root + "/")
+               for root in roots):
             cache.append(f)
         else:
             keep.append(f)
@@ -486,7 +536,7 @@ def summarize(report: dict) -> str:
         got = report.get("downloaded_bytes", 0)
         parts.append(f"downloaded {saved} file(s), {got / GIB:.2f} GiB")
     if left:
-        parts.append(f"{left} file(s) could NOT be saved")
+        parts.append(f"{describe_unsaved(report['unsaved'])} could NOT be saved")
     late = report.get("too_late", [])
     if late:
         parts.append(f"{len(late)} file(s) that were made or changed in the last "

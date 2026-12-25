@@ -180,7 +180,7 @@ def test_results_and_other_files_are_told_apart(disk):
     # A project that is a virtual environment itself keeps its results.
     assert sorted(f["path"] for f in found["files"]) == ["out/model.pth", "venv/out/kept.npz"]
     # train.log, config.json, train.py and pyvenv.cfg
-    assert found["others"] == {"count": 4, "size_bytes": 20} and unread == 0
+    assert found["others"] == {"count": 4, "size_bytes": 20} and unread == []
 
 
 @pytest.mark.skipif(shutil.which("rsync") is None, reason="needs rsync")
