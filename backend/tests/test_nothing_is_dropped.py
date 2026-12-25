@@ -10,7 +10,7 @@ import yaml
 from app import agent, chat_tools
 from app.config import Settings, load_settings
 from app.policy import PolicyError, load_policy
-from app.preferences import unknown_preferences
+from app.preferences import wrong_preferences
 from app.strict_yaml import read_yaml
 from app.templates import TemplateError, parse_template
 from tests.test_autopilot import (ScriptedBrain, build_app, make_brain_instance,
@@ -202,9 +202,9 @@ def test_a_misspelled_preference_is_not_saved(client):
 
 
 def test_which_preferences_are_unknown():
-    assert unknown_preferences(None) == [] == unknown_preferences({"approvals": None})
-    assert unknown_preferences({"approvals": {"gated_actions": 1, "run_job": 1}}) == [
-        "approvals.gated_actions"]
+    assert wrong_preferences(None) == [] == wrong_preferences({"approvals": None})
+    assert wrong_preferences({"approvals": {"gated_actions": 1, "run_job": 1}}) == [
+        "approvals.gated_actions: not a setting"]
 
 
 def test_a_policy_that_says_two_things_is_refused(tmp_path):

@@ -34,7 +34,7 @@ npm run dev     # then open http://localhost:3000
 
 - `backend/app/` — FastAPI backend
   - `config.py` — .env (secrets) + config.yaml (tunables); never mix the two
-  - `strict_yaml.py` - pure: what in a YAML file has no effect (Phase 193): a key that stands in it twice, and in config.yaml every key that no line of `load_settings` asked for. Named in the log and the bell; policy.yaml and a template being saved are refused instead
+  - `strict_yaml.py` - pure: what in a YAML file has no effect (Phase 193): a key that stands in it twice, and in config.yaml every key that no line of `load_settings` asked for. Named in the log and the bell; policy.yaml and a template being saved are refused instead. `Section` reads the values (Phase 195): one that makes no sense is named the same way and the default counts, so read a new setting with it and not with `float()` or `bool()`
   - `request_check.py` - refuses a query parameter that the route does not have, and a body where it takes none (Phase 193; `RequestModel` does the fields of a body). Runs before every route except `/v1`
   - `lambda_api.py` — `LambdaClient` interface + real (httpx) and mock clients
   - `providers/` — `CloudProvider` interface and registry: `lambda_provider.py`, `gcp_provider.py`, `shadeform_provider.py` (Shadeform aggregator: one API over many clouds, scratch-only, logs in as `shadeform`; every endpoint and quirk documented in the module)
@@ -93,7 +93,7 @@ npm run dev     # then open http://localhost:3000
   - `local_runners.py` — Phase 121 managed local workstation runners: Apple Silicon `mlx_lm.server` and `llama-server` (llama.cpp), strictly `127.0.0.1`, GGUF confined to `DATA_ROOT/models`, clean shutdown reaping. A runner that failed has a `reason` from its own output (`why_it_failed`, Phase 184)
   - `localmodels.py` — local GGUF library, resumable chunked SFTP & HuggingFace Hub pulls (Phase 162: one loop for both, `PullManager._pull`; one pull at a time writes a model, what goes on is compared first, the Hub's own SHA-256 is checked), `hub_address` (a pasted Hugging Face link as repo and file, Phase 184), delete guard, and Ollama Modelfile generation (optional `num_ctx`, `temperature`, `system_prompt`)
   - `brains.py` — brain registry: instance-served models, local engines (Ollama, LM Studio, managed MLX / llama-server — uncapped), frontier APIs (key-gated, dynamic `api:<provider>/<model>` override), pooled `ExternalBrainClient`, truthful nullable `BrainInfo` metadata
-  - `preferences.py` — the Settings-page policies (approval gates, notification toggles, data safety). config.yaml holds the DEFAULTS; the user's choices live in SQLite and override them. Never secrets.
+  - `preferences.py` — the Settings-page policies (approval gates, notification toggles, data safety). config.yaml holds the DEFAULTS; the user's choices live in SQLite and override them. Never secrets. `_meant` says what a value has to be; the route refuses the rest (Phase 195).
   - `policy.py` — the launch policy (policy.yaml): reviewable allowlists/caps per role, enforced in the orchestrator, binding everyone incl. the owner. Missing = permissive; invalid = refuses to boot.
   - `notifications.py` — `NotificationCenter`: in-app bell rows + an OS ping (macOS/Linux). Sender is injected, so tests and mock mode stay silent.
   - `updates.py` - asks GitHub once a day for the newest release number and says so in the bell and under Settings (Phase 142); downloads nothing, and asks nothing while that notification is off

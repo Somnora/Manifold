@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from dataclasses import asdict, dataclass, fields, replace
-from typing import Any
+
+from .strict_yaml import shown, yes_or_no
 
 # The agent actions that can be gated. Kept next to the policy so the API,
 # the UI, and the agent all read the same list.
@@ -266,106 +268,99 @@ class Preferences:
         return asdict(self)
 
 
-def _coerce(section, raw: dict):
-    """Apply a raw dict onto a frozen prefs dataclass, ignoring unknown keys
-    and keeping each field's declared type. Unknown/garbage values keep the
-    current value rather than raising — a preferences file must never be able
-    to stop the backend from starting.
+CHOICES = {"scope": ("all", "outputs"), "if_unsaveable": ("block", "terminate")}
+FOLDERS = ("local_dir", "mirror_dir")
+MAX_FAVORITES = 50
 
-    A number that is not finite is garbage too (review round 5):
-    Infinity was saved, could not be written back as JSON, and GET
-    /preferences then failed for every reader, restart or not; the budget
-    guard crashed on it as well. Because stored preferences are loaded
-    through this same function, a row an older build saved that way reads
-    as the default again."""
-    updates: dict[str, Any] = {}
-    for key, value in (raw or {}).items():
-        if not hasattr(section, key):
-            continue
-        current = getattr(section, key)
+
+def _meant(key: str, current, value):
+    """The value, as what this preference takes. ValueError says why it is not
+    one: a switch that is neither on nor off, a limit that is no number.
+
+    A number that is not finite is garbage too (review round 5): Infinity was
+    saved, could not be written back as JSON, and GET /preferences then failed
+    for every reader, restart or not; the budget guard crashed on it as well."""
+    if isinstance(current, bool):
+        meant = yes_or_no(value)
+        if meant is None:
+            raise ValueError("is not true or false")
+        return meant
+    if isinstance(current, (int, float)):
         try:
-            if isinstance(current, bool):
-                updates[key] = bool(value)
-            elif isinstance(current, int):
-                updates[key] = int(value)
-            elif isinstance(current, float):
-                number = float(value)
-                # Checked AFTER the conversion: float() also reads the
-                # strings "inf" and "nan".
-                if math.isfinite(number):
-                    updates[key] = number
-            elif isinstance(current, str):
-                updates[key] = str(value)
-            elif isinstance(current, tuple):
-                # A tuple field takes a list/tuple of strings; junk entries
-                # are dropped item-by-item, same contract as the scalars.
-                if isinstance(value, (list, tuple)):
-                    updates[key] = tuple(
-                        str(v) for v in value if isinstance(v, str))
-        except (TypeError, ValueError, OverflowError):
-            # OverflowError: int(Infinity), float() of a 400-digit integer.
+            # Checked AFTER the conversion: float() also reads "inf" and "nan".
+            number = None if isinstance(value, bool) else float(value)
+        except (TypeError, ValueError, OverflowError):      # a 400-digit integer
+            number = None
+        if number is None or not math.isfinite(number):
+            raise ValueError("is not a number")
+        if number < 0:
+            raise ValueError("is below 0")
+        if isinstance(current, float):
+            return number
+        if number != int(number):
+            raise ValueError("is not a whole number")
+        return int(number)
+    if isinstance(current, tuple):
+        if (not isinstance(value, (list, tuple))
+                or not all(isinstance(entry, str) for entry in value)):
+            raise ValueError("is not a list of names")
+        # Trimmed, each once, in the order that the person chose.
+        names = dict.fromkeys(entry.strip() for entry in value)
+        return tuple(name for name in names if name)[:MAX_FAVORITES]
+    if not isinstance(value, str):
+        raise ValueError("is not a text")
+    if value not in CHOICES.get(key, (value,)):
+        raise ValueError("is not " + " or ".join(CHOICES[key]))
+    # Below the folder that the backend happened to start in is not a place
+    # that anybody finds again. No mirror is a choice; no folder for rescued
+    # files is not.
+    if key in FOLDERS and not os.path.isabs(os.path.expanduser(value)):
+        if value or key == "local_dir":
+            raise ValueError("is not a folder with its full path (/... or ~/...)")
+    return value
+
+
+def _read(base: Preferences, raw) -> tuple[Preferences, list[str]]:
+    """`base` with what `raw` changes, and what in `raw` changes nothing. A
+    value without a meaning leaves the preference as it was."""
+    wrong: list[str] = []
+    sections = {}
+    for name, given in (raw or {}).items():
+        section = getattr(base, name, None) if name in SECTIONS else None
+        if section is None:
+            wrong.append(f"{name}: not a setting")
             continue
-    section = replace(section, **updates)
-    return _validate(section)
+        if given is not None and not isinstance(given, dict):
+            wrong.append(f"{name}: {shown(given)} is not a section with settings")
+            continue
+        known = {field.name for field in fields(section)}
+        changes = {}
+        for key, value in (given or {}).items():
+            if key not in known:
+                wrong.append(f"{name}.{key}: not a setting")
+                continue
+            try:
+                changes[key] = _meant(key, getattr(section, key), value)
+            except ValueError as problem:
+                wrong.append(f"{name}.{key}: {shown(value)} {problem}")
+        sections[name] = replace(section, **changes)
+    return replace(base, **sections), wrong
 
 
-def _validate(section):
-    """Clamp the enumerated fields to legal values."""
-    if isinstance(section, DataSafetyPrefs):
-        fixes = {}
-        if section.scope not in ("all", "outputs"):
-            fixes["scope"] = "all"
-        if section.if_unsaveable not in ("block", "terminate"):
-            fixes["if_unsaveable"] = "block"
-        if section.max_local_gib < 0:
-            fixes["max_local_gib"] = 0.0
-        if fixes:
-            section = replace(section, **fixes)
-    if isinstance(section, TemplatePrefs):
-        seen: list[str] = []
-        for name in section.favorites:
-            trimmed = name.strip()
-            if trimmed and trimmed not in seen:
-                seen.append(trimmed)
-        if tuple(seen) != section.favorites or len(seen) > 50:
-            section = replace(section, favorites=tuple(seen[:50]))
-    if isinstance(section, GuardrailPrefs):
-        fixes = {}
-        if section.max_concurrent_instances < 0:
-            fixes["max_concurrent_instances"] = 0
-        if section.max_hourly_spend_usd < 0:
-            fixes["max_hourly_spend_usd"] = 0.0
-        if section.monthly_budget_usd < 0:
-            fixes["monthly_budget_usd"] = 0.0
-        if fixes:
-            section = replace(section, **fixes)
-    return section
+SECTIONS = tuple(field.name for field in fields(Preferences))
 
 
-def preferences_from_dict(base: Preferences, raw: dict) -> Preferences:
-    """Overlay a (possibly partial, possibly hostile) dict onto `base`."""
-    raw = raw or {}
-    return Preferences(
-        approvals=_coerce(base.approvals, raw.get("approvals", {})),
-        notifications=_coerce(base.notifications, raw.get("notifications", {})),
-        data_safety=_coerce(base.data_safety, raw.get("data_safety", {})),
-        guardrails=_coerce(base.guardrails, raw.get("guardrails", {})),
-        providers=_coerce(base.providers, raw.get("providers", {})),
-        templates=_coerce(base.templates, raw.get("templates", {})),
-        worklog=_coerce(base.worklog, raw.get("worklog", {})),
-        onboarding=_coerce(base.onboarding, raw.get("onboarding", {})),
-    )
+def preferences_from_dict(base: Preferences, raw) -> Preferences:
+    """Overlay a (possibly partial, possibly hostile) dict onto `base`. It
+    never raises: a preferences file must not be able to stop the backend from
+    starting, and a row that an older build stored is read through this too."""
+    return _read(base, raw)[0]
 
 
-def unknown_preferences(raw) -> list[str]:
-    """What preferences_from_dict passes over, one level below the sections:
-    "approvals.lauch_gpu"."""
-    defaults = Preferences()
-    sections = {section.name: {f.name for f in fields(getattr(defaults, section.name))}
-                for section in fields(defaults)}
-    return [f"{section}.{key}" for section, values in (raw or {}).items()
-            if isinstance(values, dict) and section in sections
-            for key in values if key not in sections[section]]
+def wrong_preferences(raw) -> list[str]:
+    """What preferences_from_dict passes over, and why:
+    "approvals.lauch_gpu: not a setting"."""
+    return _read(Preferences(), raw)[1]
 
 
 class PreferenceStore:

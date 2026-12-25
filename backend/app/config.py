@@ -17,15 +17,17 @@ import re
 import sys
 import unicodedata
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
+import yaml
 from dotenv import dotenv_values, load_dotenv
 from dotenv.parser import parse_stream
 
 from .disk import replace_file
 from .preferences import (Preferences, preferences_from_dict,
-                          unknown_preferences)
-from .strict_yaml import Asked, never_asked, read_yaml
+                          wrong_preferences)
+from .strict_yaml import Asked, Section, never_asked, read_yaml
 
 logger = logging.getLogger("manifold.config")
 
@@ -527,10 +529,21 @@ HARNESS_MAX_OUTPUT_TOKENS = 262144
 HARNESS_MAX_CONTEXT_WINDOW = 10_000_000
 
 
+def _sayer(section: str, wrong: list[str] | None):
+    """How a section says what is wrong with it: in the caller's list, which
+    load_settings shows in one place, or in the log if there is none."""
+    def say(text: str, *args) -> None:
+        if wrong is None:
+            logger.warning("config " + section + text, *args)
+        else:
+            wrong.append(section + text % args)
+    return say
+
+
 def _harness_number(section: dict, key: str, default, *, cast, minimum=None,
-                    maximum=None):
+                    maximum=None, say):
     """Read one numeric harness key: default when absent, default plus a
-    warning when it is not a number, clamped (with a warning) to the range.
+    word (`say`) when it is not a number, clamped (and named) to the range.
     With no `maximum`, the ceiling is HARNESS_MAX_INT for an integer key
     and HARNESS_MAX_SECONDS for a float one (they are all seconds).
 
@@ -541,8 +554,8 @@ def _harness_number(section: dict, key: str, default, *, cast, minimum=None,
     if value is None:
         return default
     if isinstance(value, bool):
-        logger.warning("config harness.%s: %r is not a number; using %r",
-                       key, value, default)
+        say(".%s: %r is not a number; using %r",
+            key, value, default)
         return default
     try:
         number = cast(value)
@@ -553,110 +566,112 @@ def _harness_number(section: dict, key: str, default, *, cast, minimum=None,
     except (TypeError, ValueError, OverflowError):
         finite = False
     if not finite:
-        logger.warning("config harness.%s: %r is not a number; using %r",
-                       key, value, default)
+        say(".%s: %r is not a number; using %r",
+            key, value, default)
         return default
     if maximum is None:
         maximum = HARNESS_MAX_INT if cast is int else HARNESS_MAX_SECONDS
     if minimum is not None and number < minimum:
-        logger.warning("config harness.%s: %r is below %r; using %r",
-                       key, number, minimum, minimum)
+        say(".%s: %r is below %r; using %r",
+            key, number, minimum, minimum)
         number = cast(minimum)
     if maximum is not None and number > maximum:
-        logger.warning("config harness.%s: %r is above %r; using %r",
-                       key, number, maximum, maximum)
+        say(".%s: %r is above %r; using %r",
+            key, number, maximum, maximum)
         number = cast(maximum)
     return number
 
 
-def _harness_strings(section: dict, key: str) -> list[str] | None:
-    """A list of strings, or None (with a warning) when the value is
-    present but not a list. Non-string entries are dropped with a warning.
+def _harness_strings(section: dict, key: str, say) -> list[str] | None:
+    """A list of strings, or None (and a word about it) when the value is
+    present but not a list. Non-string entries are dropped, and named.
     None also means absent: the caller then keeps its default."""
     value = section.get(key)
     if value is None:
         return None
     if not isinstance(value, (list, tuple)):
-        logger.warning("config harness.%s must be a list; got %r, "
-                       "ignoring it", key, value)
+        say(".%s must be a list; got %r, "
+            "ignoring it", key, value)
         return None
     out = []
     for entry in value:
         if isinstance(entry, str) and entry.strip():
             out.append(entry.strip())
         else:
-            logger.warning("config harness.%s: dropping entry %r (not a "
-                           "non-empty string)", key, entry)
+            say(".%s: dropping entry %r (not a "
+                "non-empty string)", key, entry)
     return out
 
 
-def harness_settings_from_dict(section) -> HarnessSettings:
+def harness_settings_from_dict(section, wrong: list[str] | None = None) -> HarnessSettings:
     """Build HarnessSettings from the config.yaml `harness:` block.
 
     Every key has its own line below: a key not named here would be
     silently unreadable (see the busy_util_pct note in load_settings). No
-    value here can stop the backend from starting."""
+    value here can stop the backend from starting; what is wrong with one is
+    put into `wrong`."""
+    say = _sayer("harness", wrong)
     if not isinstance(section, dict):
-        logger.warning("config harness: expected a mapping, got %r; "
-                       "using the defaults", section)
+        say(": expected a mapping, got %r; "
+            "using the defaults", section)
         section = {}
     d = HarnessSettings()
 
     # Security allowlist: when in doubt, leave a folder OUT. A non-list
     # value turns local sessions off rather than guessing what was meant.
     roots = []
-    for entry in _harness_strings(section, "local_roots") or []:
+    for entry in _harness_strings(section, "local_roots", say) or []:
         if os.path.isabs(os.path.expanduser(entry)):
             roots.append(entry)
         else:
-            logger.warning("config harness.local_roots: dropping %r (not an "
-                           "absolute path or ~/...)", entry)
+            say(".local_roots: dropping %r (not an "
+                "absolute path or ~/...)", entry)
 
     sandbox = section.get("local_sandbox", d.local_sandbox)
     if sandbox not in HARNESS_LOCAL_SANDBOXES:
-        logger.warning("config harness.local_sandbox: %r is not one of %s; "
-                       "using 'auto'", sandbox,
-                       ", ".join(HARNESS_LOCAL_SANDBOXES))
+        say(".local_sandbox: %r is not one of %s; "
+            "using 'auto'", sandbox,
+            ", ".join(HARNESS_LOCAL_SANDBOXES))
         sandbox = "auto"
 
     # Gates: when in doubt, keep MORE of them. A non-list value keeps the
     # default set; an unknown name is dropped (it gates nothing anyway).
-    gated_raw = _harness_strings(section, "gated_classes")
+    gated_raw = _harness_strings(section, "gated_classes", say)
     if gated_raw is None:
         gated = d.gated_classes
     else:
         unknown = [g for g in gated_raw if g not in HARNESS_APPROVAL_CLASSES]
         if unknown:
-            logger.warning("config harness.gated_classes: dropping unknown "
-                           "class(es) %s; known: %s", ", ".join(unknown),
-                           ", ".join(HARNESS_APPROVAL_CLASSES))
+            say(".gated_classes: dropping unknown "
+                "class(es) %s; known: %s", ", ".join(unknown),
+                ", ".join(HARNESS_APPROVAL_CLASSES))
         gated = tuple(dict.fromkeys(
             g for g in gated_raw if g in HARNESS_APPROVAL_CLASSES))
 
-    pinned_raw = _harness_strings(section, "pinned_files")
+    pinned_raw = _harness_strings(section, "pinned_files", say)
     pinned = d.pinned_files if pinned_raw is None else tuple(pinned_raw)
 
     image = section.get("sandbox_image", d.sandbox_image)
     if not isinstance(image, str) or not SANDBOX_IMAGE_NAME.fullmatch(image.strip()):
-        logger.warning("config harness.sandbox_image: %r is not an image "
-                       "name; using %r", image, d.sandbox_image)
+        say(".sandbox_image: %r is not an image "
+            "name; using %r", image, d.sandbox_image)
         image = d.sandbox_image
 
     mcp_file = section.get("mcp_servers_file", d.mcp_servers_file)
     if not isinstance(mcp_file, str) or not mcp_file.strip():
-        logger.warning("config harness.mcp_servers_file: %r is not a file "
-                       "name; using %r", mcp_file, d.mcp_servers_file)
+        say(".mcp_servers_file: %r is not a file "
+            "name; using %r", mcp_file, d.mcp_servers_file)
         mcp_file = d.mcp_servers_file
 
-    n = _harness_number
+    n = partial(_harness_number, say=say)
     max_shell = n(section, "max_shell_timeout_seconds",
                   d.max_shell_timeout_seconds, cast=float, minimum=1)
     shell = n(section, "shell_timeout_seconds", d.shell_timeout_seconds,
               cast=float, minimum=1)
     if shell > max_shell:
         # The default timeout may not exceed the cap every call is held to.
-        logger.warning("config harness.shell_timeout_seconds: %r is above "
-                       "max_shell_timeout_seconds; using %r", shell, max_shell)
+        say(".shell_timeout_seconds: %r is above "
+            "max_shell_timeout_seconds; using %r", shell, max_shell)
         shell = max_shell
     return HarnessSettings(
         local_roots=tuple(roots),
@@ -746,34 +761,42 @@ class SwarmSettings:
     roles: dict[str, SwarmRoleConfig] = field(default_factory=dict)
 
 
-def swarm_settings_from_dict(section: dict | None) -> SwarmSettings:
+def swarm_settings_from_dict(section: dict | None,
+                             wrong: list[str] | None = None) -> SwarmSettings:
     d = SwarmSettings()
+    say = _sayer("swarm", wrong)
     if not isinstance(section, dict):
+        if section is not None:
+            say(": %r is not a section with settings", section)
         return d
     enabled = section.get("enabled", d.enabled)
     if not isinstance(enabled, bool):
-        logger.warning("config swarm.enabled: %r is not a bool; using %r",
-                       enabled, d.enabled)
+        say(".enabled: %r is not a bool; using %r",
+            enabled, d.enabled)
         enabled = d.enabled
     cleanup = section.get("worktree_cleanup_on_cancel",
                           d.worktree_cleanup_on_cancel)
     if not isinstance(cleanup, bool):
-        logger.warning("config swarm.worktree_cleanup_on_cancel: %r is not a "
-                       "bool; using %r", cleanup, d.worktree_cleanup_on_cancel)
+        say(".worktree_cleanup_on_cancel: %r is not a "
+            "bool; using %r", cleanup, d.worktree_cleanup_on_cancel)
         cleanup = d.worktree_cleanup_on_cancel
     raw_roles = section.get("roles")
     roles: dict[str, SwarmRoleConfig] = {}
+    if raw_roles is not None and not isinstance(raw_roles, dict):
+        say(".roles: %r is not a section with settings", raw_roles)
     if isinstance(raw_roles, dict):
         for role_name, entry in raw_roles.items():
             if not isinstance(role_name, str) or not isinstance(entry, dict):
+                if entry is not None:
+                    say(".roles.%s: %r is not a section with settings", role_name, entry)
                 continue
             key = role_name.strip().lower()
             if not key:
                 continue
             ws_mode = str(entry.get("workspace_mode") or "").strip()
             if ws_mode and ws_mode not in SWARM_WORKSPACE_MODES:
-                logger.warning("config swarm.roles.%s.workspace_mode: unknown "
-                               "%r; ignoring", key, ws_mode)
+                say(".roles.%s.workspace_mode: unknown "
+                    "%r; ignoring", key, ws_mode)
                 ws_mode = ""
             ms = entry.get("max_steps")
             parsed_ms: int | None = None
@@ -781,6 +804,7 @@ def swarm_settings_from_dict(section: dict | None) -> SwarmSettings:
                 parsed_ms = _harness_number(
                     entry, "max_steps", d.default_max_steps,
                     cast=int, minimum=1, maximum=100,
+                    say=_sayer(f"swarm.roles.{key}", wrong),
                 )
             roles[key] = SwarmRoleConfig(
                 model_ref=str(entry.get("model_ref") or "").strip(),
@@ -793,15 +817,15 @@ def swarm_settings_from_dict(section: dict | None) -> SwarmSettings:
         enabled=enabled,
         max_nesting_depth=_harness_number(
             section, "max_nesting_depth", d.max_nesting_depth,
-            cast=int, minimum=1, maximum=SWARM_MAX_NESTING_CAP,
+            cast=int, minimum=1, maximum=SWARM_MAX_NESTING_CAP, say=say,
         ),
         max_concurrent_subagents=_harness_number(
             section, "max_concurrent_subagents", d.max_concurrent_subagents,
-            cast=int, minimum=1, maximum=SWARM_MAX_CONCURRENT_CAP,
+            cast=int, minimum=1, maximum=SWARM_MAX_CONCURRENT_CAP, say=say,
         ),
         default_max_steps=_harness_number(
             section, "default_max_steps", d.default_max_steps,
-            cast=int, minimum=1, maximum=100,
+            cast=int, minimum=1, maximum=100, say=say,
         ),
         worktree_cleanup_on_cancel=cleanup,
         roles=roles,
@@ -1052,33 +1076,56 @@ def load_settings(
             for description in applied:
                 logger.info("config migration applied to %s: %s",
                             path, description)
-        said, lost = read_yaml(text)
+        try:
+            said, lost = read_yaml(text)
+        except (yaml.YAMLError, ValueError) as exc:     # ValueError: a 13th month
+            # Not one line but the whole file, and with it what somebody
+            # switched off or limited. The defaults are no stand-in for that.
+            raise SystemExit(f"manifold: refusing to start: {path} cannot be "
+                             f"read as YAML: {exc}") from exc
+        if not isinstance(said, (dict, type(None))):
+            raise SystemExit(f"manifold: refusing to start: {path} has no "
+                             f"sections with settings in it")
         raw = Asked(said or {})
 
-    guard = raw.get("guardrails") or {}
-    launch = raw.get("launch") or {}
-    ssh = raw.get("ssh") or {}
-    conn = raw.get("connection") or {}
-    database = raw.get("database") or {}
-    tasks = raw.get("tasks") or {}
-    idle = raw.get("idle") or {}
-    watches = raw.get("watches") or {}
-    autopilot = raw.get("autopilot") or {}
-    hub = raw.get("hub") or {}
-    telemetry = raw.get("telemetry") or {}
-    gateway = raw.get("gateway") or {}
-    diagnostics = raw.get("diagnostics") or {}
-    server = raw.get("server") or {}
-    idle_spend = raw.get("idle_spend") or {}
-    auto_manage = raw.get("auto_manage") or {}
-    clusters = raw.get("clusters") or {}
-    gcp = raw.get("gcp") or {}
+    wrong: list[str] = []
+
+    def section(name: str) -> Section:
+        return Section(raw, name, wrong)
+
+    guard = section("guardrails")
+    launch = section("launch")
+    ssh = section("ssh")
+    conn = section("connection")
+    database = section("database")
+    tasks = section("tasks")
+    idle = section("idle")
+    watches = section("watches")
+    autopilot = section("autopilot")
+    hub = section("hub")
+    telemetry = section("telemetry")
+    gateway = section("gateway")
+    diagnostics = section("diagnostics")
+    server = section("server")
+    idle_spend = section("idle_spend")
+    auto_manage = section("auto_manage")
+    clusters = section("clusters")
+    gcp = section("gcp")
     # Defaults for the Settings-page policies. A garbage value here can never
     # stop the backend from starting: preferences_from_dict ignores what it
-    # does not understand and clamps what it does.
-    preferences = preferences_from_dict(Preferences(), raw.get("preferences") or {})
+    # does not understand. wrong_preferences (below) names it.
+    asked_prefs = section("preferences").values
+    preferences = preferences_from_dict(Preferences(), asked_prefs)
 
-    db_path = database.get("path", "manifold.db")
+    shortest_idle = idle.number("timeout_min_seconds", 300)
+    # Not replaced: a launch refuses an unknown mode and names the known ones.
+    # But a machine from the cloud's own console got no connection because of
+    # it, and only the log knew.
+    mode = conn.text("default_mode", "direct-ssh")
+    if mode not in ("direct-ssh", "tailscale"):
+        wrong.append(f"connection.default_mode: {mode!r} is not direct-ssh or "
+                     f"tailscale, so nothing connects that names no mode")
+    db_path = database.text("path", "manifold.db")
     if not os.path.isabs(db_path):
         db_path = str(DATA_ROOT / db_path)
 
@@ -1092,191 +1139,174 @@ def load_settings(
         hf_token=os.environ.get("HF_TOKEN", ""),
         shadeform_api_key=os.environ.get("SHADEFORM_API_KEY", "").strip(),
         guardrails=Guardrails(
-            max_concurrent_instances=int(guard.get("max_concurrent_instances", 1)),
-            max_hourly_spend_usd=float(guard.get("max_hourly_spend_usd", 4.00)),
+            max_concurrent_instances=guard.whole("max_concurrent_instances", 1),
+            max_hourly_spend_usd=guard.number("max_hourly_spend_usd", 4.00),
         ),
         launch=LaunchPolicy(
-            max_attempts=int(launch.get("max_attempts", 5)),
-            backoff_base_seconds=float(launch.get("backoff_base_seconds", 5)),
-            backoff_max_seconds=float(launch.get("backoff_max_seconds", 120)),
-            fallback_instance_types=tuple(launch.get("fallback_instance_types") or ()),
-            boot_timeout_seconds=float(launch.get("boot_timeout_seconds", 2400)),
-            boot_poll_seconds=float(launch.get("boot_poll_seconds", 10)),
-            provisioning_timeout_seconds=float(
-                launch.get("provisioning_timeout_seconds", 1200)),
-            adopt_poll_seconds=float(launch.get("adopt_poll_seconds", 30)),
+            max_attempts=launch.whole("max_attempts", 5, least=1),
+            backoff_base_seconds=launch.number("backoff_base_seconds", 5),
+            backoff_max_seconds=launch.number("backoff_max_seconds", 120),
+            fallback_instance_types=launch.names("fallback_instance_types"),
+            # 0 would give a machine up before it is there, and it bills.
+            boot_timeout_seconds=launch.number("boot_timeout_seconds", 2400, least=60),
+            boot_poll_seconds=launch.number("boot_poll_seconds", 10, least=1),
+            provisioning_timeout_seconds=launch.number(
+                "provisioning_timeout_seconds", 1200, least=60),
+            adopt_poll_seconds=launch.number("adopt_poll_seconds", 30),
         ),
         tasks=TaskSettings(
-            poll_seconds=float(tasks.get("poll_seconds", 1.0)),
-            gpu_ready_timeout_seconds=float(
-                tasks.get("gpu_ready_timeout_seconds", 180)),
-            gpu_ready_poll_seconds=float(
-                tasks.get("gpu_ready_poll_seconds", 10)),
+            poll_seconds=tasks.number("poll_seconds", 1.0, least=0.1),
+            gpu_ready_timeout_seconds=tasks.number("gpu_ready_timeout_seconds", 180),
+            gpu_ready_poll_seconds=tasks.number("gpu_ready_poll_seconds", 10, least=1),
         ),
         idle=IdleSettings(
-            timeout_seconds=float(idle.get("timeout_seconds", 1800)),
-            timeout_max_seconds=float(idle.get("timeout_max_seconds", 14400)),
-            timeout_min_seconds=float(idle.get("timeout_min_seconds", 300)),
-            poll_seconds=float(idle.get("poll_seconds", 15)),
-            max_lifetime_min_seconds=(
-                float(idle["max_lifetime_min_seconds"])
-                if idle.get("max_lifetime_min_seconds") is not None else None),
-            max_lifetime_max_seconds=float(
-                idle.get("max_lifetime_max_seconds", 2_592_000)),
-            ceiling_warning_seconds=float(
-                idle.get("ceiling_warning_seconds", 600)),
+            # The least that one launch may ask for is the least here too: 0 is
+            # "off" for other settings, and ended every machine at once here.
+            timeout_seconds=idle.number("timeout_seconds", 1800, least=shortest_idle),
+            timeout_max_seconds=idle.number("timeout_max_seconds", 14400),
+            timeout_min_seconds=shortest_idle,
+            poll_seconds=idle.number("poll_seconds", 15, least=1),
+            max_lifetime_min_seconds=idle.number("max_lifetime_min_seconds", None),
+            max_lifetime_max_seconds=idle.number("max_lifetime_max_seconds", 2_592_000),
+            ceiling_warning_seconds=idle.number("ceiling_warning_seconds", 600),
             # This one shipped documented-but-inert: it had no line here, so
             # it kept the dataclass default no matter what the file said, and
             # "set it to 0 to switch the check off" was untrue. never_asked
             # (below) names such a key now.
-            busy_util_pct=int(idle.get("busy_util_pct", 10)),
-            registered_endpoint_loading_grace_seconds=float(idle.get(
-                "registered_endpoint_loading_grace_seconds", 3600)),
+            busy_util_pct=idle.whole("busy_util_pct", 10),
+            registered_endpoint_loading_grace_seconds=idle.number(
+                "registered_endpoint_loading_grace_seconds", 3600),
         ),
         watches=WatchSettings(
-            poll_seconds=float(watches.get("poll_seconds", 60)),
-            auto_launch_enabled=bool(watches.get("auto_launch_enabled", False)),
+            poll_seconds=watches.number("poll_seconds", 60, least=1),
+            auto_launch_enabled=watches.yes("auto_launch_enabled", False),
         ),
         autopilot=AutopilotSettings(
-            max_steps_default=int(autopilot.get("max_steps_default", 20)),
-            max_steps_cap=int(autopilot.get("max_steps_cap", 50)),
-            wait_cap_seconds=float(autopilot.get("wait_cap_seconds", 120)),
-            chat_timeout_seconds=float(autopilot.get("chat_timeout_seconds", 300)),
-            approval_timeout_seconds=float(
-                autopilot.get("approval_timeout_seconds", 600)),
+            max_steps_default=autopilot.whole("max_steps_default", 20, least=1),
+            max_steps_cap=autopilot.whole("max_steps_cap", 50, least=1),
+            wait_cap_seconds=autopilot.number("wait_cap_seconds", 120),
+            chat_timeout_seconds=autopilot.number("chat_timeout_seconds", 300),
+            approval_timeout_seconds=autopilot.number("approval_timeout_seconds", 600),
         ),
         hub=HubSettings(
             local_endpoints=tuple(
                 LocalBrainEndpoint(str(e.get("name", "")),
                                    str(e.get("base_url", "")))
-                for e in hub.get("local_endpoints") or []
+                for e in hub.entries("local_endpoints")
             ) or DEFAULT_LOCAL_ENDPOINTS,
             api_brains=tuple(
                 ApiBrain(str(b.get("name", "")), str(b.get("base_url", "")),
                          str(b.get("model", "")),
                          str(b.get("api_key_env", "")))
-                for b in hub.get("api_brains") or []
+                for b in hub.entries("api_brains")
             ) or DEFAULT_API_BRAINS,
-            cli_brains=tuple(
-                str(n) for n in hub.get("cli_brains") or []
-            ) or ("claude", "codex", "gemini"),
-            local_terminal=bool(hub.get("local_terminal", True)),
-            terminal_grace_seconds=float(
-                hub.get("terminal_grace_seconds", 28800)),
+            cli_brains=hub.names("cli_brains") or ("claude", "codex", "gemini"),
+            local_terminal=hub.yes("local_terminal", True, unclear=False),
+            terminal_grace_seconds=hub.number("terminal_grace_seconds", 28800),
         ),
         gateway=GatewaySettings(
-            metrics_ttl_seconds=float(gateway.get("metrics_ttl_seconds", 5)),
-            metrics_timeout_seconds=float(
-                gateway.get("metrics_timeout_seconds", 1.5)),
-            shed_waiting=float(gateway.get("shed_waiting", 2)),
-            shed_kv_usage=float(gateway.get("shed_kv_usage", 0.90)),
+            metrics_ttl_seconds=gateway.number("metrics_ttl_seconds", 5),
+            metrics_timeout_seconds=gateway.number("metrics_timeout_seconds", 1.5),
+            shed_waiting=gateway.number("shed_waiting", 2),
+            shed_kv_usage=gateway.number("shed_kv_usage", 0.90),
             # 0 or less: conversations are not kept (store reads false).
-            response_ttl_hours=float(gateway.get("response_ttl_hours", 24)),
-            response_max_bytes=int(
-                gateway.get("response_max_bytes", 2_000_000)),
-            response_store_max_bytes=int(
-                gateway.get("response_store_max_bytes", 200_000_000)),
-            ping_seconds=float(gateway.get("ping_seconds", 10)),
-            readiness_wait_seconds=float(
-                gateway.get("readiness_wait_seconds", 2)),
+            response_ttl_hours=gateway.number("response_ttl_hours", 24),
+            response_max_bytes=gateway.whole("response_max_bytes", 2_000_000),
+            response_store_max_bytes=gateway.whole(
+                "response_store_max_bytes", 200_000_000),
+            ping_seconds=gateway.number("ping_seconds", 10),
+            readiness_wait_seconds=gateway.number("readiness_wait_seconds", 2),
             # At least 100: the log is how a failed request is diagnosed,
             # and "0" must not come to mean "keep everything forever".
-            request_log_keep=max(
-                100, int(gateway.get("request_log_keep", 20_000))),
-            # `is True`: only a value YAML loads as the boolean true
+            request_log_keep=gateway.whole("request_log_keep", 20_000, least=100),
+            # `strict`: only a value YAML loads as the boolean true
             # switches autowake on. That is `true`, and also an unquoted
             # `yes` or `on` (PyYAML follows YAML 1.1). A quoted string
             # ("true", "yes") or a 1 does not, because a switch that allows
             # unattended launches must not be flipped by a typo.
-            autowake_enabled=gateway.get("autowake_enabled", False) is True,
-            autowake_wait_seconds=max(0.0, min(
+            autowake_enabled=gateway.yes("autowake_enabled", False, strict=True),
+            autowake_wait_seconds=min(
                 AUTOWAKE_MAX_WAIT_SECONDS,
-                float(gateway.get("autowake_wait_seconds", 0)))),
-            autowake_refusal_cooldown_seconds=max(
-                AUTOWAKE_MIN_COOLDOWN_SECONDS,
-                float(gateway.get("autowake_refusal_cooldown_seconds", 300))),
-            autowake_poll_seconds=max(
-                1.0, float(gateway.get("autowake_poll_seconds", 5))),
+                gateway.number("autowake_wait_seconds", 0)),
+            autowake_refusal_cooldown_seconds=gateway.number(
+                "autowake_refusal_cooldown_seconds", 300,
+                least=AUTOWAKE_MIN_COOLDOWN_SECONDS),
+            autowake_poll_seconds=gateway.number("autowake_poll_seconds", 5, least=1),
         ),
         telemetry=TelemetrySettings(
-            sample_seconds=float(telemetry.get("sample_seconds", 30)),
-            retain_days=float(telemetry.get("retain_days", 30)),
+            sample_seconds=telemetry.number("sample_seconds", 30, least=1),
+            retain_days=telemetry.number("retain_days", 30),
         ),
         storage=StorageSettings(
-            rate_usd_per_gb_month=float(
-                (raw.get("storage") or {}).get("rate_usd_per_gb_month", 0.20)),
+            rate_usd_per_gb_month=section("storage").number(
+                "rate_usd_per_gb_month", 0.20),
         ),
         diagnostics=DiagnosticsSettings(
-            log_to_file=bool(diagnostics.get("log_to_file", True)),
-            slow_request_seconds=float(
-                diagnostics.get("slow_request_seconds", 5.0)),
-            loop_lag_seconds=float(diagnostics.get("loop_lag_seconds", 1.0)),
+            log_to_file=diagnostics.yes("log_to_file", True),
+            slow_request_seconds=diagnostics.number("slow_request_seconds", 5.0),
+            loop_lag_seconds=diagnostics.number("loop_lag_seconds", 1.0),
         ),
         server=ServerSettings(
-            allow_plaintext_lan=bool(server.get("allow_plaintext_lan",
-                                                False)),
+            allow_plaintext_lan=server.yes("allow_plaintext_lan", False),
         ),
         idle_spend=IdleSpendSettings(
-            util_pct=float(idle_spend.get("util_pct", 5)),
-            min_window_seconds=float(
-                idle_spend.get("min_window_seconds", 600)),
-            notify_after_seconds=float(
-                idle_spend.get("notify_after_seconds", 1800)),
-            notify_usd=float(idle_spend.get("notify_usd", 1.0)),
+            util_pct=idle_spend.number("util_pct", 5),
+            min_window_seconds=idle_spend.number("min_window_seconds", 600),
+            notify_after_seconds=idle_spend.number("notify_after_seconds", 1800),
+            notify_usd=idle_spend.number("notify_usd", 1.0),
         ),
         auto_manage=AutoManageSettings(
-            poll_seconds=float(auto_manage.get("poll_seconds", 5)),
+            poll_seconds=auto_manage.number("poll_seconds", 5, least=1),
         ),
         # At least 1: 0 or a negative number reads as "multi-node off",
         # which is what 1 already says, never as "no cluster at all".
         clusters=ClusterSettings(
-            max_nodes=max(1, int(clusters.get(
-                "max_nodes", DEFAULT_CLUSTER_MAX_NODES))),
-            mesh_mode=str(clusters.get("mesh_mode") or "").strip(),
+            max_nodes=clusters.whole("max_nodes", DEFAULT_CLUSTER_MAX_NODES, least=1),
+            mesh_mode=clusters.text("mesh_mode").strip(),
             # Read as written: a bad port or range is refused at launch,
             # naming its key, by the orchestrator's shape check.
-            wireguard_port=int(clusters.get(
-                "wireguard_port", DEFAULT_WIREGUARD_PORT)),
-            wireguard_supernet=str(clusters.get(
-                "wireguard_supernet") or DEFAULT_WIREGUARD_SUPERNET).strip(),
-            mesh_timeout_seconds=max(0.0, float(clusters.get(
-                "mesh_timeout_seconds", DEFAULT_MESH_TIMEOUT_SECONDS))),
-            mesh_retry_seconds=max(1.0, float(clusters.get(
-                "mesh_retry_seconds", DEFAULT_MESH_RETRY_SECONDS))),
+            wireguard_port=clusters.whole("wireguard_port", DEFAULT_WIREGUARD_PORT),
+            wireguard_supernet=clusters.text(
+                "wireguard_supernet", DEFAULT_WIREGUARD_SUPERNET).strip(),
+            mesh_timeout_seconds=clusters.number(
+                "mesh_timeout_seconds", DEFAULT_MESH_TIMEOUT_SECONDS),
+            mesh_retry_seconds=clusters.number(
+                "mesh_retry_seconds", DEFAULT_MESH_RETRY_SECONDS, least=1),
         ),
         preferences=preferences,
         ssh=SSHSettings(
-            key_name=str(ssh.get("key_name", "")),
-            private_key_path=str(ssh.get("private_key_path", "~/.ssh/id_ed25519")),
-            username=str(ssh.get("username", "ubuntu")),
-            connect_timeout_seconds=float(ssh.get("connect_timeout_seconds", 15)),
-            reconnect_base_seconds=float(ssh.get("reconnect_base_seconds", 1)),
-            reconnect_max_seconds=float(ssh.get("reconnect_max_seconds", 30)),
-            keepalive_interval_seconds=float(
-                ssh.get("keepalive_interval_seconds", 15)),
-            keepalive_count_max=int(ssh.get("keepalive_count_max", 3)),
-            command_timeout_seconds=float(
-                ssh.get("command_timeout_seconds", 120)),
+            key_name=ssh.text("key_name", ""),
+            private_key_path=ssh.text("private_key_path", "~/.ssh/id_ed25519"),
+            username=ssh.text("username", "ubuntu"),
+            connect_timeout_seconds=ssh.number("connect_timeout_seconds", 15),
+            reconnect_base_seconds=ssh.number("reconnect_base_seconds", 1, least=0.1),
+            reconnect_max_seconds=ssh.number("reconnect_max_seconds", 30, least=0.1),
+            keepalive_interval_seconds=ssh.number("keepalive_interval_seconds", 15),
+            keepalive_count_max=ssh.whole("keepalive_count_max", 3),
+            command_timeout_seconds=ssh.number("command_timeout_seconds", 120, least=1),
         ),
         gcp=GCPSettings(
-            project_id=str(gcp.get("project_id", os.environ.get("GCP_PROJECT_ID", ""))),
-            default_zone=str(gcp.get("default_zone", os.environ.get("GCP_DEFAULT_ZONE", "us-central1-a"))),
-            credentials_file=str(gcp.get("credentials_file", os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", ""))),
+            project_id=gcp.text("project_id", os.environ.get("GCP_PROJECT_ID", "")),
+            default_zone=gcp.text(
+                "default_zone", os.environ.get("GCP_DEFAULT_ZONE", "us-central1-a")),
+            credentials_file=gcp.text(
+                "credentials_file", os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "")),
         ),
         # Null-safe on purpose: an empty `harness:` block loads as None.
         # Every key is read, one line each, in harness_settings_from_dict.
-        harness=harness_settings_from_dict(raw.get("harness") or {}),
-        swarm=swarm_settings_from_dict(raw.get("swarm") or {}),
-        default_connection_mode=str(conn.get("default_mode", "direct-ssh")),
+        harness=harness_settings_from_dict(raw.get("harness") or {}, wrong),
+        swarm=swarm_settings_from_dict(raw.get("swarm") or {}, wrong),
+        default_connection_mode=mode,
         db_path=db_path,
     )
     # Last, when every key that has a reader was asked for. A setting without
     # a line above shows up here instead of being documented and inert.
-    ignored = (*(f"{name}: not a setting" for name in (
-                   *never_asked(raw), *(f"preferences.{key}" for key in
-                                        unknown_preferences(raw.get("preferences"))))),
+    ignored = (*wrong,
+               *(f"preferences.{said}" for said in wrong_preferences(asked_prefs)),
+               *(f"{name}: not a setting" for name in never_asked(raw)
+                 if not name.startswith("preferences.")),
                *(f"{name}: written again further down, and only the last one counts"
                  for name in lost))
     if ignored:
-        logger.warning("%s: these lines have no effect: %s", path, "; ".join(ignored))
+        logger.warning("%s: not everything in it counts: %s", path, "; ".join(ignored))
     return replace(settings, config_ignored=ignored)

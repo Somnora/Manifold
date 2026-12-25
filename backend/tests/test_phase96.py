@@ -174,8 +174,10 @@ def test_terminate_names_the_rescue_scope():
     doc = mcp_server.terminate_instance.__doc__
     assert "/workspace/ephemeral" in doc
     assert "($HOME) IS NEVER SAVED" in doc
-    # Since Phase 151 results there are asked about first. The rest is not.
-    assert "other file types there are not" in doc
+    # Since Phase 151 results there are asked about first. The rest is not,
+    # and since Phase 194 the answer counts it.
+    assert "scripts and the like stop nothing" in doc
+    assert "home_files.others" in doc
 
 
 def test_sync_outputs_names_its_scope_too():

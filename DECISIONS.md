@@ -19488,7 +19488,8 @@ was: a limit that does not hold is worse there than no start.
   an AttributeError. It means the defaults now.
 
 **Limit.** A known key with a senseless value is still handled where it is read: some are clamped
-or replaced by the default with a line in the log, and `.env` is not checked at all.
+or replaced by the default with a line in the log (Phase 195 changed that), and `.env` is not
+checked at all.
 
 ## 2026-12-24 - Phase 194: the update from 0.3.3, tried
 
@@ -19521,3 +19522,41 @@ one version to the other.
 **A schema kept as a file.** `tests/schema_0_3_3.sql` is the database of the last release. A new
 column needs an `_ensure_column`, and no other test notices when it is missing, because they all
 begin with an empty database. The next release gets a file of its own; old ones stay.
+
+## 2026-12-24 - Phase 195: a value that makes no sense
+
+**Why.** Phase 193 names the keys that nothing reads. A known key could still carry a value that did
+nothing, or the opposite of what it says:
+- `allow_plaintext_lan: "false"` switched it on, because every text is true for `bool()`. So did
+  `PUT /preferences` with `"false"` for an approval gate.
+- `max_hourly_spend_usd: .nan` was a limit that nothing is above.
+- `max_hourly_spend_usd: four`, or nothing behind the colon, stopped the start with an error that
+  named no setting.
+- `idle.timeout_seconds: 0` ended a machine the moment it was idle, although 0 means "off" for
+  several other settings in that file. `boot_timeout_seconds: 0` gave a machine up that was still starting,
+  and it went on billing. `sample_seconds: 0` asked the GPU without a pause.
+- An emptied "Save to" field put rescued files below the folder that the backend was started in.
+
+**config.yaml: the default counts, and it is said** (`Section` in `strict_yaml.py`), in the bell and
+in the log, for the reason that Phase 193 gives: no backend, nobody who ends a machine. The harness
+and swarm sections had readers of their own that wrote to the log only; they use the same list now.
+- *Too small a number becomes the smallest that does no harm*, not the default: who writes 0 for the
+  request log wants few rows, not 20,000. The least idle time is the one that a launch may ask for.
+- *`.inf` is kept as "no limit"*: a very large number, because a date cannot be infinitely far away.
+- *`hub.local_terminal` is off when nobody can tell* what was meant. The default is on, and a person
+  who wrote about that door did not mean "as if I had said nothing".
+- *`gateway.autowake_enabled` still wants a plain `true`.* It allows launches that nobody watches.
+
+**Not YAML at all: no start.** All defaults in place of a whole file would open what somebody had
+switched off in it. The message names the file.
+
+**Preferences are refused**, like a misspelled one: a person or an agent is there to read the answer.
+Before, "-5" was saved as 0, which means "not set here". What an older version stored is read as
+before, without the values that have no meaning. Folders need their full path.
+
+**`MANIFOLD_MOCK=true` is the demo.** Only `1` was, and any other word started the real mode with the
+real keys. A word that is neither yes nor no stops the start.
+
+**Limit.** A text is taken as it is: a wrong name for a machine type is refused at the launch, which
+knows the right ones. A wrong connection mode is refused there too, and named here as well: a
+machine that was started outside Manifold got no connection because of it, and only the log knew. The keys in `.env` are not checked.

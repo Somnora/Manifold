@@ -123,11 +123,12 @@ from .orchestrator import (
     validate_max_lifetime,
 )
 from .preferences import (GATEABLE_ACTIONS, PreferenceStore,
-                          unknown_preferences)
+                          wrong_preferences)
 from . import spend
 from .sidecar_client import MockSidecarClient
 from .image_checker import MockImageChecker, RealImageChecker
 from .storage import MockStorage, S3AdapterStorage, StorageClient
+from .strict_yaml import yes_or_no
 from .task_queue import SQLiteTaskQueue
 from .templates import AUTOPILOT_AUTHOR, load_templates, parse_template
 from .run_capsules import (UNSTORABLE_TEXT, build_capsule_snapshot,
@@ -746,8 +747,9 @@ class ApprovalDecision(RequestModel):
 
 
 class PreferencesPatch(RequestModel):
-    """A partial update; every section and field is optional. An unknown key
-    is refused by the route: a misspelled approval gate was no gate."""
+    """A partial update; every section and field is optional. The route refuses
+    an unknown key (a misspelled approval gate was no gate) and a value without
+    a meaning ("false" in quotes switched a gate on)."""
     approvals: dict | None = None
     notifications: dict | None = None
     data_safety: dict | None = None
@@ -761,10 +763,10 @@ class PreferencesPatch(RequestModel):
     # of every template list (Phase 107).
     templates: dict | None = None
     # Every section of Preferences must be listed here. A section that is
-    # missing is dropped by model_dump(exclude_none=True) before the handler
-    # ever sees it, so PUT returns 200 with the value unchanged - a silent
-    # success on a failed write. worklog was in exactly that state until
-    # Phase 76c; test_preferences_round_trip_every_section guards it now.
+    # missing was dropped before the handler ever saw it, so PUT returned 200
+    # with the value unchanged - a silent success on a failed write. Since
+    # Phase 191 it is a 422. worklog was in exactly that state until Phase
+    # 76c; test_preferences_round_trip_every_section guards it now.
     worklog: dict | None = None
     onboarding: dict | None = None
 
@@ -1569,7 +1571,7 @@ def create_app(
             said = "; ".join(settings.config_ignored)
             notifier.notify_once(
                 "setting_ignored", "Part of config.yaml has no effect",
-                f"{said}. The defaults count instead.", ref=said)
+                f"{said}.", ref=said)
         # Re-attach to instances still running on Lambda (e.g. after a
         # backend restart) before starting the loops, so the dispatcher and
         # idle watcher see them immediately. Best-effort; never blocks boot.
@@ -2294,12 +2296,10 @@ def create_app(
         # and REFUSED rather than clamped - a silently-ignored write would
         # read as "saved" and then send every default launch to the old
         # cloud. The orchestrator checks again at launch time.
-        asked = patch.model_dump(exclude_none=True)
-        unknown = unknown_preferences(asked)
-        if unknown:
-            raise HTTPException(
-                422, f"Nothing was saved: there is no preference "
-                     f"{', '.join(unknown)}.")
+        asked = patch.model_dump(exclude_unset=True)
+        wrong = wrong_preferences(asked)
+        if wrong:
+            raise HTTPException(422, f"Nothing was saved. {'; '.join(wrong)}.")
         requested = (patch.providers or {}).get("default_provider")
         if requested is not None:
             registered = sorted(n for n, _ in orchestrator.providers.items())
@@ -8976,6 +8976,16 @@ def mock_seed_days_from_env(raw: str) -> int:
     return clamped
 
 
+def mock_mode(asked: str) -> bool:
+    """MANIFOLD_MOCK as a person writes it. Only "1" counted, so "true" started
+    the real mode, with the real keys, for somebody who had asked for the demo."""
+    mock = yes_or_no(asked) if asked.strip() else False
+    if mock is None:
+        raise SystemExit(f"manifold: refusing to start: MANIFOLD_MOCK is {asked!r}. "
+                         f"Write 1 for the demo without real machines, or leave it out.")
+    return mock
+
+
 def create_default_app() -> FastAPI:
     """Uvicorn entry point (run with --factory so importing this module
     never requires credentials): reads MANIFOLD_MOCK to pick the mode.
@@ -8989,7 +8999,7 @@ def create_default_app() -> FastAPI:
     show. It is forced to 0 outside mock mode: invented dollar amounts must
     never reach the real ledger.
     """
-    mock = os.environ.get("MANIFOLD_MOCK", "") == "1"
+    mock = mock_mode(os.environ.get("MANIFOLD_MOCK", ""))
     seed_days = mock_seed_days_from_env(
         os.environ.get("MANIFOLD_MOCK_SEED_DAYS", ""))
     lambda_client = None

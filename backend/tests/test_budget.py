@@ -147,10 +147,13 @@ def test_budget_threshold_has_a_toggle():
     assert hasattr(NotificationPrefs(), "budget_threshold")
 
 
-def test_a_negative_budget_is_clamped_not_honoured():
-    from app.preferences import _validate
-    fixed = _validate(GuardrailPrefs(monthly_budget_usd=-5.0))
-    assert fixed.monthly_budget_usd == 0.0
+def test_a_negative_budget_is_not_honoured():
+    from app.preferences import Preferences, preferences_from_dict
+    negative = {"guardrails": {"monthly_budget_usd": -5.0}}
+    assert preferences_from_dict(Preferences(), negative).guardrails.monthly_budget_usd == 0.0
+    # The one that counted goes on counting; 0 would mean that none is set.
+    base = Preferences(guardrails=GuardrailPrefs(monthly_budget_usd=250.0))
+    assert preferences_from_dict(base, negative).guardrails.monthly_budget_usd == 250.0
 
 
 @pytest.mark.parametrize("section,field,value", [
