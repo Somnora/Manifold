@@ -135,6 +135,7 @@ def shell_running(process_name: str = "manifold-desktop") -> bool | None:
         return None
     try:
         done = subprocess.run(["pgrep", "-x", process_name],
+                              env={"PATH": os.environ.get("PATH", os.defpath)},
                               capture_output=True, timeout=5)
         return done.returncode == 0
     except Exception:   # noqa: BLE001

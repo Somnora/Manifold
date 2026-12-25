@@ -19870,3 +19870,27 @@ port and folder.
 - *The demo inside the app's window*: it would have to replace the app's own page, and the way back would be
   a button on a page that belongs to another server.
 - The command stays in the README, for a computer without the window.
+
+## 2026-12-25 - Phase 212: the keys in .env stay with Manifold
+
+**Why.** `load_settings` puts every line of `.env` into the backend's environment, and a program that is started
+inherits that. Phase 211 found it for the demo. The others had it too:
+- **`claude`, `codex` and `gemini` for Autopilot.** The page offers "your Claude login, no API key needed" and,
+  below it, a line about ANTHROPIC_API_KEY in `.env`. Whoever did both and chose the login had the API billed:
+  `claude -p` takes the key whenever it is there (Claude Code's own documentation).
+- **The terminal in the dashboard**, and every program that somebody starts in it, had the cloud keys and
+  Manifold's token.
+- The local model servers, Ollama and the helper that shows a notification.
+
+**What happens now.** `config.for_programs()` is the environment from before `.env` was read: what the program
+would have from the person's own terminal. What somebody exported themselves is still there. A test reads the
+backend's code and fails for a program that is started without `env=`.
+- The model servers get HF_TOKEN, because they load gated models from Hugging Face.
+- A proxy is passed on also when it is in `.env`: the packaged app sees no shell, so that is where somebody
+  behind one has to write it.
+- *Taking the known keys out of a copy*: `.env` may hold any name, because `mcp_servers.json` can use it.
+- *The harness's `scrubbed_env`*: an allowlist, right for commands that a model wrote. A person's own terminal
+  and programs need what they need.
+- Somebody without a login whose `claude` worked because of the key in `.env` is told now that it is not logged
+  in. The same key is offered as a model of its own, under its own name.
+- Not changed: the browser that "Show the demo again" opens, which Python starts by itself.

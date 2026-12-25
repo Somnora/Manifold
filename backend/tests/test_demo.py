@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 import desktop
-from app import breadcrumb, demo as demo_module, main
+from app import breadcrumb, config, demo as demo_module, main
 from app.demo import Demo
 from harness_support import PATIENCE_SECONDS
 
@@ -148,7 +148,7 @@ def _outside(tmp_path, monkeypatch) -> tuple[Path, Path]:
     browser = tmp_path / "browser"
     browser.write_text(f'#!/bin/sh\necho "$1" > "{opened}"\n')
     browser.chmod(0o755)
-    monkeypatch.setattr(demo_module, "STARTED_WITH", {
+    monkeypatch.setattr(config, "STARTED_WITH", {
         "PATH": os.environ["PATH"], "HOME": str(tmp_path),
         "TMPDIR": str(temporary), "BROWSER": f"{browser} %s"})
     return temporary, opened
@@ -208,7 +208,7 @@ def test_the_demo_ends_when_the_app_is_killed(tmp_path, monkeypatch):
          "    await asyncio.sleep(600)\n"
          "asyncio.run(main())", *THE_DEMO],
         cwd=BACKEND, text=True, stdout=subprocess.PIPE,
-        env=demo_module.STARTED_WITH)
+        env=config.STARTED_WITH)
     try:
         url = app.stdout.readline().strip()
         assert _get(f"{url}/health")

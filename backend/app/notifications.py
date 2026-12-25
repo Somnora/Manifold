@@ -27,6 +27,8 @@ import shutil
 import subprocess
 import sys
 
+from .config import for_programs
+
 logger = logging.getLogger("manifold.notifications")
 
 # An OS notification is a courtesy, not a job: if the platform helper hangs,
@@ -60,7 +62,7 @@ def os_notify(title: str, body: str) -> None:
         else:
             return   # Windows/unsupported: the in-app toast still fires
         helper = subprocess.Popen(
-            argv, stdin=subprocess.DEVNULL,
+            argv, env=for_programs(), stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             helper.wait(OS_NOTIFY_TIMEOUT_SECONDS)

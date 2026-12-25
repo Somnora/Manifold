@@ -6,8 +6,8 @@ program for somebody who has no terminal open. It ends when it is told to,
 when Manifold stops, and also when Manifold is killed: its stdin is a pipe from
 us, and the demo stops when that closes (`_watch_parent` in desktop.py).
 
-It is started without the keys from .env, which are in our environment. With
-them, the paid models that the person uses would be there to choose.
+Like every program that we start, it does not get the keys from .env. With them,
+the paid models that the person uses would be there to choose.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import re
 import webbrowser
 from collections import deque
 
-from .config import STARTED_WITH
+from .config import for_programs
 
 logger = logging.getLogger("manifold.demo")
 
@@ -61,7 +61,7 @@ class Demo:
             self._said.clear()
             self._process = await asyncio.create_subprocess_exec(
                 *self._argv, cwd=self._cwd,
-                env={**STARTED_WITH, "MANIFOLD_DEMO_OF_THE_APP": "1"},
+                env={**for_programs(), "MANIFOLD_DEMO_OF_THE_APP": "1"},
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT)
             ready = asyncio.get_running_loop().create_future()

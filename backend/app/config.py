@@ -50,9 +50,21 @@ _FROZEN = bool(getattr(sys, "frozen", False))
 
 RESOURCE_ROOT = Path(getattr(sys, "_MEIPASS", REPO_ROOT)) if _FROZEN else REPO_ROOT
 
-# What we were started with. load_settings puts every key from .env into
-# os.environ, and a program that must not have them gets this instead.
+# What we were started with, before load_settings puts .env into os.environ.
 STARTED_WITH = dict(os.environ)
+_PROXIES = {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
+
+
+def for_programs(*names: str) -> dict[str, str]:
+    """The environment for a program that we start (Phase 212).
+
+    What it would have from the person's own terminal, and not the keys in our
+    .env: with ANTHROPIC_API_KEY, `claude` leaves the person's login aside and
+    has the API billed. `names` are what this program does need from there. A
+    proxy is always passed on, because without it nothing reaches the network."""
+    return {**STARTED_WITH, **{
+        name: value for name, value in os.environ.items()
+        if name in names or name.upper() in _PROXIES}}
 
 
 def _default_data_root() -> Path:

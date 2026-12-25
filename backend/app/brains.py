@@ -33,7 +33,7 @@ from typing import AsyncIterator
 
 import httpx
 
-from .config import DATA_ROOT, Settings
+from .config import DATA_ROOT, Settings, for_programs
 from .model_client import (ModelClientError, never_reached, sse_events,
                            sse_lines)
 
@@ -263,7 +263,7 @@ class CliBrainClient:
         self._workdir.mkdir(parents=True, exist_ok=True)
         try:
             proc = await asyncio.create_subprocess_exec(
-                *argv, cwd=str(self._workdir),
+                *argv, cwd=str(self._workdir), env=for_programs(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )

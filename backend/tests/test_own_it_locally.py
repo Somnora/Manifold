@@ -435,6 +435,8 @@ def fake_ollama(monkeypatch, tmp_path):
     exe.write_text(FAKE_OLLAMA)
     exe.chmod(exe.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP)
     log = tmp_path / "ollama-calls.json"
+    # What a test sets from here on is what Manifold was started with.
+    monkeypatch.setattr("app.config.STARTED_WITH", os.environ)
     monkeypatch.setenv("OLLAMA_LOG", str(log))
     monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
     return {"exe": exe, "log": log,

@@ -57,7 +57,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .safe_json import SafeJSONResponse
 from .sidecar_client import SidecarError, SidecarRefused
 
-from .config import DATA_ROOT, Settings, load_settings
+from .config import DATA_ROOT, Settings, for_programs, load_settings
 from .connections import CommandTimeout, ConnectionState, MockSSHConnection
 from .db import (LIVE_LAUNCH_STATUSES, SQLITE_MAX_INTEGER, SQLITE_MIN_INTEGER,
                  Database, not_finite, unstorable_json, unstorable_number, utcnow)
@@ -3611,6 +3611,7 @@ def create_app(
         model = ws.query_params.get("model", "")[:200]
         proxy_root = f"http://127.0.0.1:{own_port()}"
         proxy_base = f"{proxy_root}/v1"
+        env = for_programs()
         pid, fd = pty.fork()
         if pid == 0:                       # child: become the user's shell
             # The child must NEVER return into this code: if exec fails (a
@@ -3623,8 +3624,8 @@ def create_app(
                     gw_key = (
                         settings.proxy_api_key or settings.api_token
                         or "unused")
-                    os.environ["OPENAI_BASE_URL"] = proxy_base
-                    os.environ["OPENAI_API_BASE"] = proxy_base  # older SDKs
+                    env["OPENAI_BASE_URL"] = proxy_base
+                    env["OPENAI_API_BASE"] = proxy_base  # older SDKs
                     # The credential /v1 actually accepts: the dedicated
                     # proxy key when set, else the API token (real mode
                     # always has one). The old hardcoded "manifold" literal
@@ -3632,16 +3633,16 @@ def create_app(
                     # key baked into every shell. When neither is set the
                     # proxy is open and the placeholder only satisfies
                     # SDKs that refuse an empty key string.
-                    os.environ["OPENAI_API_KEY"] = gw_key
+                    env["OPENAI_API_KEY"] = gw_key
                     # Phase 122: Anthropic-protocol wiring so Claude Code
                     # launched in this shell hits Manifold's /v1/messages
                     # gateway immediately with zero cloud telemetry.
-                    os.environ["ANTHROPIC_BASE_URL"] = proxy_root
-                    os.environ["ANTHROPIC_AUTH_TOKEN"] = gw_key
-                    os.environ["ANTHROPIC_MODEL"] = model
-                    os.environ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
-                    os.environ["MANIFOLD_MODEL"] = model
-                os.execvp(shell, [shell, "-l"])
+                    env["ANTHROPIC_BASE_URL"] = proxy_root
+                    env["ANTHROPIC_AUTH_TOKEN"] = gw_key
+                    env["ANTHROPIC_MODEL"] = model
+                    env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+                    env["MANIFOLD_MODEL"] = model
+                os.execvpe(shell, [shell, "-l"], env)
             except BaseException:
                 pass
             os._exit(127)
@@ -5718,7 +5719,7 @@ def create_app(
             return []
         try:
             proc = await asyncio.create_subprocess_exec(
-                executable, "list",
+                executable, "list", env=for_programs(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL)
         except OSError:
@@ -6100,7 +6101,7 @@ def create_app(
         argv = localmodels.install_argv(executable, ollama_name, modelfile)
         try:
             proc = await asyncio.create_subprocess_exec(
-                *argv,
+                *argv, env=for_programs(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT)
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=600)

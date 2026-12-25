@@ -40,6 +40,7 @@ from typing import Any, Callable, Iterable
 
 from . import localmodels
 from .brains import which_with_fallback
+from .config import for_programs
 
 logger = logging.getLogger("manifold.local_runners")
 
@@ -317,8 +318,9 @@ class LocalRunnerManager:
 
     @staticmethod
     async def _default_spawn(argv: list[str]) -> Any:
+        # Both can load a model from Hugging Face, also one that needs a token.
         return await asyncio.create_subprocess_exec(
-            *argv,
+            *argv, env=for_programs("HF_TOKEN"),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
