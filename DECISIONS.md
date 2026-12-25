@@ -19680,3 +19680,20 @@ waits for capacity goes back to waiting that much sooner.
 - *Not trying at all when the list says no*: the list can be behind in the other direction too, and
   one request costs nothing.
 - Google's list says where a type is sold and takes seconds to read, so it is read once.
+
+## 2026-12-25 - Phase 202: an app that is not running is said at once
+
+**Why.** In the logs of the owner's other sessions 13 answers were "backend unreachable". Each took 42
+seconds, because a refused connection was always taken for a restart; `wait_for_launch` took 84, more
+than most clients allow, and called it "restarting". The advice was "Relaunch Manifold", and in two
+sessions nothing happened until the owner came back.
+
+**What happens now.** A bridge waits the 40 seconds for a restart only when the app answered its last
+call. After that, and before the first answer, a call waits 9 seconds, about as long as the app takes
+to start. A wait for a launch or a command ends then too, and `phase` is `backend_not_running`. The
+answer has the command that starts the app, and the one that says what is wrong.
+- *No waiting at all once it is known to be down*: the call right after starting the app would fail.
+- *The bridge starts the app itself*: it can do nothing but HTTP, which is what keeps every guard in
+  the backend. An agent that may run commands can do it, and its user sees that.
+- The command is only given by the Mac app's own bridge for an app on the same computer. Elsewhere
+  nobody can say what the right one is.

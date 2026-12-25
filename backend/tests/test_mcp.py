@@ -47,9 +47,12 @@ async def mcp_wired(wired_app):
             transport=httpx.ASGITransport(app=manager.app),
             base_url="http://manifold.test",
         )
+        # As in a session that has talked to the app already.
+        mcp_server._app_answered = True
         yield wired_app
         await mcp_server._client.aclose()
         mcp_server._client = old
+        mcp_server._app_answered = False
 
 
 def test_mcp_server_is_structurally_thin():
@@ -72,8 +75,10 @@ def test_mcp_server_is_structurally_thin():
     # the indentation of descriptions; pydantic's Field describes a tool's
     # parameters. hashlib, shutil and time are for upload_file and
     # download_file: is it the same file, does it fit, how long will it take.
+    # sys only says where this program is, for how to start the app.
     allowed = {"__future__", "asyncio", "hashlib", "inspect", "json", "os",
-               "shutil", "tarfile", "time", "typing", "httpx", "importlib.metadata",
+               "shutil", "sys", "tarfile", "time", "typing", "httpx",
+               "importlib.metadata",
                "mcp.server.fastmcp", "pydantic", "zlib"}
     assert imported <= allowed, (
         f"MCP server imports beyond the thin-client allowlist: "

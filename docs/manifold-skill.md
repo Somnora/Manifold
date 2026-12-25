@@ -190,9 +190,9 @@ all. Logs and scripts in `~` stop nothing: move them first.
   that is also how you notice a box you forgot. What it reports as
   `unresolved` or `rate_unknown` is unknown, never $0.
 - A sub-minute backend restart (an app upgrade) is absorbed: refused
-  connections retry for ~40s, and in-flight instance work is untouched -
-  observed mid-boot and mid-transfer. A parked `wait_for_launch` that
-  errors during one should be retried, not read as a failed launch.
+  connections retry for ~40s, and work on the instance goes on. When an
+  answer says that the app is not running, start it the way it says and
+  make the same call again: no launch has failed by it.
 - A `bridge_version_note` in results: your MCP bridge and the app differ
   in version. Finish what is in flight, then do what it says (restart
   your session, or ask the user to update the app).

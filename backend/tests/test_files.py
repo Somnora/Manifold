@@ -307,7 +307,7 @@ def test_mcp_server_still_structurally_thin():
     # hashlib, shutil, time: upload_file and download_file compare files, look
     # for room and say how long it takes.
     assert imported <= {"__future__", "asyncio", "hashlib", "inspect", "json",
-                        "os", "shutil", "tarfile", "time", "typing",
+                        "os", "shutil", "sys", "tarfile", "time", "typing",
                         "httpx", "importlib.metadata", "mcp.server.fastmcp", "pydantic",
                         "zlib"}
 

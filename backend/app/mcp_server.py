@@ -31,6 +31,7 @@ import inspect
 import json
 import os
 import shutil
+import sys
 import tarfile
 import time
 import zlib
@@ -53,13 +54,20 @@ API_TOKEN = os.environ.get("MANIFOLD_API_TOKEN", "")
 # The bridge cannot classify (it is HTTP-only by construction), but it can
 # say where the answer lives. Deliberately mentions that INSTANCES SURVIVE:
 # the wrong reaction to a dead backend is to assume the work died with it.
-_UNREACHABLE_HINT = (
-    "The Manifold app is probably not running - the backend goes down with "
-    "it by design. Any GPU instances are UNAFFECTED and still billing; they "
-    "outlive the backend and will be re-adopted when it returns. Relaunch "
-    "Manifold, then run `manifold-doctor` (or `manifold-watch --once`) to "
-    "see whether it is gone, wedged, or merely slow."
-)
+# And it says HOW to start the app when it can (Phase 202): after "Relaunch
+# Manifold" two sessions did nothing until their user came back.
+def _unreachable_hint(program: str = "") -> str:
+    program = program or (sys.executable if getattr(sys, "frozen", False) else "")
+    app = program[:program.find(".app/") + 4] if ".app/" in program else ""
+    here = httpx.URL(API_URL).host in ("localhost", "127.0.0.1", "::1")
+    start = f'Start it with: open -g "{app}"' if app and here else "Start the Manifold app"
+    doctor = f'`"{program}" --doctor`' if program else "`manifold-doctor`"
+    return ("The Manifold app is probably not running - the backend goes down "
+            "with it by design. Any GPU instances are UNAFFECTED and still "
+            "billing; they outlive the backend and will be re-adopted when it "
+            f"returns. {start}, then make this call again: it waits a few "
+            f"seconds for the app to come up. If there is still no answer, "
+            f"{doctor} says what is wrong.")
 
 # The groups MANIFOLD_MCP_TOOLS can name. Every tool is in exactly one of
 # them (a test checks it), apart from `everyday`, which picks what most work
@@ -290,6 +298,43 @@ async def _version_drift() -> str:
     return _drift_note
 
 
+# A refused connection means that the app restarts, or that it is not running.
+# The first is waited out, because work on the instances goes on meanwhile: an
+# update took 24 to 41 seconds, and a client ends a call at about 60. The second
+# used to take as long, for every call (Phase 202). So once a restart was waited
+# for in vain, and until the app answers, a call waits only as long as the app
+# takes to start.
+RESTART_SECONDS = 40.0
+START_SECONDS = 9.0
+REFUSED_AGAIN_SECONDS = 3.0
+_app_answered = False
+
+
+async def _ask(method: str, path: str, *, wait_at_most: float | None = None,
+               **options) -> httpx.Response:
+    """One request to the backend. A REFUSED CONNECTION IS TRIED AGAIN: the
+    request never arrived, so repeating anything - including a launch - cannot
+    double an effect. TIMEOUTS ARE NEVER RETRIED: a timed-out request may have
+    landed, and replaying it could launch twice."""
+    global _app_answered
+    usual = RESTART_SECONDS if _app_answered else START_SECONDS
+    patience = usual if wait_at_most is None else min(usual, wait_at_most)
+    waited = 0.0
+    while True:
+        try:
+            resp = await _http().request(method, path, **options)
+            _app_answered = True
+            return resp
+        except httpx.ConnectError:
+            if waited >= patience:
+                if patience == usual:
+                    _app_answered = False
+                raise
+            pause = min(REFUSED_AGAIN_SECONDS, patience - waited)
+            await asyncio.sleep(pause)
+            waited += pause
+
+
 def _http() -> httpx.AsyncClient:
     global _client
     if _client is None:
@@ -344,8 +389,9 @@ async def _wait(tool: str, path: str, over, *, note: str, args: dict,
                 called: str = "wait_seconds") -> dict:
     """Ask the backend for `path` until over(answer), or until `seconds` have
     passed, and return the last answer. The backend holds each request as long
-    as `called` says. A backend that restarts meanwhile is waited for. One
-    audit row, however many requests it takes."""
+    as `called` says. A backend that restarts meanwhile is waited for; one that
+    is not running ends the wait. One audit row, however many requests it
+    takes."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + seconds
     said: list[str] = []
@@ -356,10 +402,11 @@ async def _wait(tool: str, path: str, over, *, note: str, args: dict,
             tool, "GET", path, note=note, args=args, audit_to=said,
             params={**(params or {}), called: part},
             # Room past that, so that a wait is not taken for a dead backend.
-            request_timeout=part + 15.0)
+            request_timeout=part + 15.0, refused_at_most=part)
         left = deadline - loop.time()
         # Not `"error" in answer`: a launch has a field of that name.
-        done = not answer.get("unreachable") and (said[-1] != "ok" or over(answer))
+        done = (not _app_answered if answer.get("unreachable")
+                else said[-1] != "ok" or over(answer))
         if done or left <= 0:
             await _audit(tool, args, note, said[-1])
             return answer
@@ -419,6 +466,7 @@ async def _call(
     text_response: bool = False,
     audit_refusal_text: bool = True,
     audit_to: list[str] | None = None,
+    refused_at_most: float | None = None,
 ) -> dict:
     """One guarded backend call + its audit entry. Backend rejections come
     back as {"error": <the backend's own message>} so the agent sees the
@@ -439,17 +487,9 @@ async def _call(
     that legitimately hold the socket longer (the wait_for_launch long-poll
     parks server-side for up to 300s).
 
-    CONNECTION-REFUSED IS RETRIED, quietly, for up to ~40s. A refused
-    connection means the request never reached the backend, so retrying
-    anything - including a launch - cannot double an effect. A sub-minute
-    backend restart (an app upgrade) therefore looks like one slow call
-    instead of an error, which matters because a restart provably does not
-    touch in-flight instance work (observed mid-boot and mid-transfer; see
-    DECISIONS.md) - the calls were the only casualty. 40s and not longer
-    because the MCP client kills the whole request at ~60s, and an answer
-    that arrives after the caller stopped listening is not an answer
-    (observed restarts: 24-41s). TIMEOUTS ARE NEVER RETRIED: a timed-out
-    request may have landed, and replaying it could launch twice."""
+    A refused connection is tried again for a while (_ask), for no longer
+    than `refused_at_most` when it is given. A sub-minute backend restart
+    therefore looks like one slow call instead of an error."""
     args = args or {}
 
     async def record(result: str) -> None:
@@ -467,20 +507,9 @@ async def _call(
         await record(result["error"])
         return result
     try:
-        deadline = 40.0
-        waited = 0.0
-        while True:
-            try:
-                resp = await _http().request(
-                    method, path, json=body, params=params,
-                    **({"timeout": request_timeout} if request_timeout else {}),
-                )
-                break
-            except httpx.ConnectError:
-                if waited >= deadline:
-                    raise
-                await asyncio.sleep(3.0)
-                waited += 3.0
+        resp = await _ask(
+            method, path, json=body, params=params, wait_at_most=refused_at_most,
+            **({"timeout": request_timeout} if request_timeout else {}))
         # A healthy backend answers JSON. A 500 that escaped the route,
         # though, is a Starlette plain-text "Internal Server Error" page —
         # calling .json() on that raises a cryptic "Expecting value" decode
@@ -523,7 +552,7 @@ async def _call(
     except httpx.HTTPError as exc:
         result = {
             "error": f"Manifold backend unreachable at {API_URL}: {exc}. "
-                     f"{_UNREACHABLE_HINT}",
+                     f"{_unreachable_hint()}",
             "unreachable": True,
         }
         await record(result["error"])
@@ -615,10 +644,10 @@ async def get_skill(recipe: str = "", note: str = "") -> str:
     again with `recipe`, its name or a word of it."""
     args = {"recipe": recipe} if recipe else {}
     try:
-        resp = await _http().get("/skill")
+        resp = await _ask("GET", "/skill")
     except httpx.HTTPError as exc:
         return (f"Manifold backend unreachable at {API_URL}: {exc}. "
-                f"{_UNREACHABLE_HINT}")
+                f"{_unreachable_hint()}")
     if resp.status_code >= 400:
         return f"skill document unavailable (HTTP {resp.status_code})"
     await _audit("get_skill", args, note, "ok")
@@ -873,6 +902,15 @@ async def wait_for_launch(launch_id: str, timeout: float | None = None,
         seconds=timeout, called="timeout")
     if result.get("unreachable"):
         # The launch is unharmed: no alarm with a transport error.
+        if not _app_answered:
+            return {
+                "status": "unknown",
+                "settled": False,
+                "phase": "backend_not_running",
+                "phase_detail": (
+                    f"The launch itself is not affected, but nobody follows it "
+                    f"now. {_unreachable_hint()}"),
+            }
         return {
             "status": "unknown",
             "settled": False,
@@ -1936,6 +1974,12 @@ class _FileStopped(Exception):
         self.final = final
 
 
+def _broke_off(what: str, exc: httpx.HTTPError) -> str:
+    said = f"{what}: {str(exc) or type(exc).__name__}"
+    return (f"{said.rstrip('.')}. {_unreachable_hint()}"
+            if isinstance(exc, httpx.ConnectError) else said)
+
+
 class _File:
     """What is sent of a local file: its bytes."""
 
@@ -2219,7 +2263,7 @@ async def _upload_request(key: tuple[str, str], method: str, content=None,
             params={"path": path, **params},
             timeout=httpx.Timeout(None, connect=10.0))
     except httpx.HTTPError as exc:
-        raise _FileStopped(f"upload failed: {str(exc) or type(exc).__name__}")
+        raise _FileStopped(_broke_off("upload failed", exc))
     try:
         answer = resp.json()
     except ValueError:
@@ -2464,8 +2508,7 @@ class _Download:
                 self.total = int(resp.headers["X-File-Size"])
                 await self._write(resp)
         except httpx.HTTPError as exc:
-            raise _FileStopped(f"download interrupted: "
-                               f"{str(exc) or type(exc).__name__}")
+            raise _FileStopped(_broke_off("download interrupted", exc))
         if self.arrived < self.total:
             raise _FileStopped("download interrupted: it ended too soon")
 
@@ -2642,8 +2685,7 @@ class _FolderDownload:
                 if not unpacking.done():        # nothing stops a thread
                     await asyncio.wait({unpacking})
         except httpx.HTTPError as exc:
-            raise _FileStopped(f"download interrupted: "
-                               f"{str(exc) or type(exc).__name__}")
+            raise _FileStopped(_broke_off("download interrupted", exc))
         except (tarfile.TarError, EOFError, zlib.error) as exc:
             raise _FileStopped(f"download interrupted: the archive is not whole "
                                f"({exc})")
@@ -2745,8 +2787,7 @@ async def _tree(target: str, path: str, **params) -> dict:
                                  params={"path": path, **params},
                                  timeout=httpx.Timeout(None, connect=10.0))
     except httpx.HTTPError as exc:
-        raise _FileStopped(f"download interrupted: "
-                           f"{str(exc) or type(exc).__name__}")
+        raise _FileStopped(_broke_off("download interrupted", exc))
     if resp.status_code == 404:
         return {"kind": "file"}
     if resp.status_code >= 400:
