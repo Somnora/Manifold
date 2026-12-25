@@ -206,6 +206,14 @@ async function estimate() {
 async function deployment() {
   const page = await newPage();
   const storage = await refuse(page, "/filesystems");
+  // silent-cloud.mjs leaves a machine running. A plan prefers one that runs,
+  // and it has its disk already: only a new machine is asked for one.
+  await page.route((url) => url.pathname === "/models/plan", async (route) => {
+    const plan = await (await route.fetch()).json();
+    plan.candidates = plan.candidates.filter((c) => c.kind === "launch");
+    plan.hardware = plan.candidates[0];
+    return route.fulfill({ json: plan });
+  });
   await page.goto(`${BASE}/models`, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
   const cloud = page.getByRole("dialog").locator('select:has(option[value="shadeform"])');
