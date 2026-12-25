@@ -168,6 +168,36 @@ await page.goto(`${BASE}/models`, { waitUntil: "networkidle" });
 await page.getByRole("heading", { name: /Model Hub/i }).waitFor({ timeout: 15000 });
 ok(true, "/models Model Hub heading renders");
 
+// A signed-in program and a paid API cannot be asked through /v1. Their
+// Workbench, Connect and Terminal all ended in a refusal, and for somebody who
+// has codex or claude and no model yet that was the only row.
+const brains = [
+  { ref: "cli:codex", kind: "cli", label: "codex CLI", model: "codex", ready: true, location: "frontier_api" },
+  { ref: "api:test", kind: "api", label: "Test API", model: "test-1", ready: true, location: "frontier_api" },
+];
+const onlyThese = (route) => route.fulfill({ json: { brains } });
+await page.route(`${BASE}/brains`, onlyThese);
+await page.goto(`${BASE}/models`, { waitUntil: "networkidle" });
+const actions = async (name) =>
+  page.getByRole("row", { name }).locator("a, button").allInnerTexts();
+await page.getByRole("row", { name: /cli:codex/ }).waitFor();
+ok(String(await actions(/cli:codex/)) === "Autopilot" && String(await actions(/api:test/)) === "Autopilot",
+   `what cannot serve requests is offered for Autopilot alone (${await actions(/cli:codex/)})`);
+ok(await page.getByText("No models serving yet").count() === 1, "and is no model being served");
+brains.unshift({ ref: "instance:i-1", kind: "instance", label: "Served", model: "org/served", ready: true, location: "cloud_gpu" });
+await page.getByRole("button", { name: "Refresh" }).first().click();
+await page.getByRole("row", { name: /org\/served/ }).waitFor();
+ok(String(await actions(/org\/served/)).startsWith("Workbench,Connect,Terminal") &&
+   await page.getByText("No models serving yet").count() === 0, "a served model has them all");
+await page.getByRole("row", { name: /cli:codex/ }).getByRole("link", { name: "Autopilot" }).click();
+const brain = page.locator('select:has(option[value="cli:codex"])');
+await brain.waitFor();
+await page.waitForFunction(() => document.querySelector("select")?.value === "cli:codex", undefined,
+  { timeout: 5000 }).catch(() => {});
+ok(await brain.inputValue() === "cli:codex", "and Autopilot opens with the one that was chosen");
+await page.unroute(`${BASE}/brains`, onlyThese);
+await page.goto(`${BASE}/models`, { waitUntil: "networkidle" });
+
 // Deploy Any Model wizard -> live POST /models/plan
 await page.getByRole("button", { name: /Deploy Any Model/i }).click();
 const deployHeading = page.getByRole("heading", { name: /Deploy Any Model/i });

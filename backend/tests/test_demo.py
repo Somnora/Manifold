@@ -2,6 +2,7 @@
 
 A real process, as a person starts it in a terminal."""
 
+import json
 import os
 import re
 import signal
@@ -58,6 +59,25 @@ def test_the_demo_runs_beside_the_app_and_leaves_nothing(tmp_path):
             assert time.monotonic() < end, task
             time.sleep(0.1)
         assert task["status"] == "succeeded", task
+        # A session in the Workbench shows a tool that works. The mock model
+        # called the first one with an argument it does not have.
+        httpx.post(f"{url}/tasks", timeout=PATIENCE_SECONDS, json={
+            "template": "vllm-serve", "parameters": {"model_id": "org/model"},
+        }).raise_for_status()
+        while not any(b["model"] == "org/model" and b["ready"]
+                      for b in _get(f"{url}/brains")["brains"]):
+            assert time.monotonic() < end
+            time.sleep(0.1)
+        session = httpx.post(f"{url}/harness/sessions", timeout=PATIENCE_SECONDS, json={
+            "model": "org/model", "workspace_kind": "none",
+            "message": "Which machines are running?"}).raise_for_status().json()
+        while (seen := _get(f"{url}/harness/sessions/{session['id']}"))[
+                "status"] not in ("completed", "failed", "paused"):
+            assert time.monotonic() < end, seen["status"]
+            time.sleep(0.1)
+        said = json.dumps(seen["turns"])
+        assert "manifold-seed" in said and "Mock mode: no model is running" in said, said
+        assert "invalid arguments" not in said
         launched = httpx.post(f"{url}/instances", timeout=PATIENCE_SECONDS, json={
             "instance_type": "gpu_1x_a10", "region": "us-east-1",
             "filesystem": _get(f"{url}/filesystems")["filesystems"][0]["name"],

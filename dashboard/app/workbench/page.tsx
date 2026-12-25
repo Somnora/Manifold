@@ -1693,7 +1693,7 @@ function NewSessionModal({
             Hybrid Deep Escalation Model (optional)
           </span>
           <input
-            placeholder="e.g. Qwen/Qwen3-72B or api:claude"
+            placeholder="e.g. Qwen/Qwen3-72B, or an alias"
             value={deepModel}
             onChange={(e) => setDeepModel(e.target.value)}
             className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"

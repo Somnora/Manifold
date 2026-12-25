@@ -24,6 +24,7 @@ import { StartRunner, type RunnerChoice } from "@/components/StartRunner";
 import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatMoney } from "@/lib/format";
+import { servesRequests } from "@/lib/approvalCard";
 
 type HubTab = "models" | "local" | "evals";
 
@@ -284,34 +285,50 @@ export default function ModelsHubPage() {
                         </td>
                         <td className="px-4 py-2.5 text-right">
                           <div className="flex justify-end gap-1.5">
-                            <Link
-                              href={`/workbench?model=${encodeURIComponent(b.kind === "local" || b.kind === "api" ? b.ref : b.model)}`}
-                              className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100"
-                            >
-                              Workbench
-                            </Link>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setConnectModel(
-                                  b.kind === "local" ? b.ref : b.model,
-                                )
-                              }
-                              className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] text-zinc-700 hover:bg-zinc-100"
-                            >
-                              Connect
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openModelShell(
-                                  b.kind === "local" ? b.ref : b.model,
-                                )
-                              }
-                              className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] text-zinc-700 hover:bg-zinc-100"
-                            >
-                              Terminal
-                            </button>
+                            {servesRequests(b) ? (
+                              <>
+                                <Link
+                                  href={`/workbench?model=${encodeURIComponent(b.kind === "local" ? b.ref : b.model)}`}
+                                  className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100"
+                                >
+                                  Workbench
+                                </Link>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConnectModel(
+                                      b.kind === "local" ? b.ref : b.model,
+                                    )
+                                  }
+                                  className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] text-zinc-700 hover:bg-zinc-100"
+                                >
+                                  Connect
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openModelShell(
+                                      b.kind === "local" ? b.ref : b.model,
+                                    )
+                                  }
+                                  className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] text-zinc-700 hover:bg-zinc-100"
+                                >
+                                  Terminal
+                                </button>
+                              </>
+                            ) : (
+                              <Link
+                                href={`/autopilot?brain=${encodeURIComponent(b.ref)}`}
+                                title={
+                                  b.kind === "api"
+                                    ? "It can drive Autopilot. For other agents, give it an alias under Settings that allows paid use."
+                                    : "It can drive Autopilot with your login. It cannot answer other agents."
+                                }
+                                className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100"
+                              >
+                                Autopilot
+                              </Link>
+                            )}
                             {instId && (
                               <button
                                 type="button"
@@ -326,7 +343,7 @@ export default function ModelsHubPage() {
                       </tr>
                     );
                   })}
-                  {brains !== null && brains.length === 0 && (
+                  {brains !== null && !brains.some(servesRequests) && (
                     <tr>
                       <td
                         colSpan={8}

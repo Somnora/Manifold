@@ -90,7 +90,12 @@ export function describeApproval(card: Approval): ApprovalCardView {
 export function harnessModelChoices<
   B extends { kind: string; ready: boolean },
 >(brains: B[]): B[] {
-  return brains.filter(
-    (b) => (b.kind === "instance" || b.kind === "local") && b.ready,
-  );
+  return brains.filter((b) => servesRequests(b) && b.ready);
+}
+
+// Can it be asked through /v1, as sessions, shells and other agents do? A
+// signed-in program (codex, claude) cannot, and a paid API only through an
+// alias that allows it. Both can drive Autopilot.
+export function servesRequests(b: { kind: string }): boolean {
+  return b.kind === "instance" || b.kind === "local";
 }

@@ -19830,3 +19830,20 @@ that too now.
 
 **Settings** said for Google Cloud and Lambda that they are not set up yet, and nothing for Shadeform. In mock
 mode it said that launches will be refused until there is a key, which is not so there.
+
+## 2026-12-25 - Phase 210: a model is offered for what it can do
+
+**Why.** The Models page lists everything that can think for Manifold, and gave every row the same buttons:
+Workbench, Connect and Terminal. All three ask the model through `/v1`, and the gateway refuses that for a
+signed-in program such as codex, and for a paid API without an alias that allows it. Whoever has codex or
+claude installed and serves no model yet saw one row, "ready", and three buttons that end in a refusal. With
+exactly one model served it was worse: "codex" is then a name that the gateway does not know, and such a
+request goes to the only model there is.
+
+**What happens now.** Those rows have one button, Autopilot, which opens with that one chosen. That nothing is
+being served is said as long as no row can serve. The Workbench's field for a stronger model no longer names
+`api:claude` as an example.
+- *Letting the gateway serve them*: a program answers with its owner's login, for whoever can reach the port.
+
+**The demo's Workbench** began with a failed tool, because the mock model calls the first tool it is given
+with an argument that the tool does not have. It lists the machines now, and says that no model is running.

@@ -728,9 +728,12 @@ class MockModelClient(ModelClient):
                 # The client ran the tool and sent its result: a model
                 # answers that, it does not make the same call again (an
                 # agent pointed at mock mode would never finish a turn).
-                result = _message_text(last.get("content"))
-                return {"content": f"Mock reply: the tool returned "
-                                   f"{result!r}.", "reasoning": None,
+                # A session adds its own remarks to the model at the end.
+                result = _message_text(last.get("content")).split(
+                    "\n\n<harness_status>")[0]
+                return {"content": "Mock mode: no model is running, so this "
+                                   "answer is not one. The tool returned:"
+                                   f"\n\n{result}", "reasoning": None,
                         "tool_calls": [], "finish_reason": None,
                         "usage": None, "stop_reason": None}
             return await self._tool_reply_spec(payload)
@@ -755,12 +758,21 @@ class MockModelClient(ModelClient):
             await asyncio.sleep(3600)
         tools = payload.get("tools") or []
         name = ((tools[0] or {}).get("function") or {}).get("name", "tool")
+        arguments = {"timezone": "UTC"}
+        for tool in tools:
+            # A Workbench session: a call that works, not the first tool with
+            # an argument it does not have.
+            function = (tool or {}).get("function") or {}
+            op = ((function.get("parameters") or {}).get("properties")
+                  or {}).get("op") or {}
+            if "list_instances" in (op.get("enum") or ()):
+                name, arguments = function["name"], {"op": "list_instances"}
         spec = {"content": None, "reasoning": None, "tool_calls": [],
                 "finish_reason": "stop", "usage": None, "stop_reason": None,
                 "bare": True}
         if behavior == "call":
             spec["tool_calls"] = [{"id": "call_mock", "name": name,
-                                   "arguments": {"timezone": "UTC"}}]
+                                   "arguments": arguments}]
             spec["finish_reason"] = "tool_calls"
         elif behavior == "text":
             spec["content"] = "It is noon UTC."
