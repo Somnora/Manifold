@@ -1359,7 +1359,8 @@ def create_app(
                 else ((lambda title, body: None) if mock else os_notify)),
     )
 
-    from .breadcrumb import _version, agent_command, demo_command
+    from .breadcrumb import _version, agent_command, demo_argv, demo_command
+    from .demo import Demo, DemoError
     from .updates import UpdateCheck
     updates = UpdateCheck(_version(), None if mock else latest_release,
                           db, notifier, prefs)
@@ -1711,6 +1712,7 @@ def create_app(
         await dispatcher.stop()
         await term_sessions.stop()
         await local_runners.stop_all()
+        await app.state.demo.stop()
         await brains.aclose()
         await orchestrator.shutdown()
         await lambda_client.close()
@@ -1730,6 +1732,7 @@ def create_app(
     app.state.queue = queue
     app.state.brains = brains
     app.state.local_runners = local_runners
+    app.state.demo = Demo(demo_argv())
     app.state.pull_manager = pull_manager
     app.state.research_keys = research_keys
     app.state.autopilot = autopilot
@@ -1978,6 +1981,28 @@ def create_app(
 
     # -- settings (first-run setup; secrets go to .env, never echoed back) --------
 
+    @app.post("/demo")
+    async def start_demo(request: Request):
+        """Start the demo beside this backend, or show the one that runs, in
+        this computer's browser. It ends with DELETE /demo, or with us."""
+        if not from_this_machine(request.scope):
+            raise HTTPException(
+                403, "The demo opens on the computer Manifold runs on. "
+                     "Open Manifold there to start it.")
+        if mock:
+            raise HTTPException(409, "This is the demo, or mock mode, already.")
+        try:
+            url = await app.state.demo.start()
+        except DemoError as exc:
+            raise HTTPException(409, str(exc))
+        return {"demo_url": url}
+
+    @app.delete("/demo")
+    async def end_demo():
+        """End the demo that was started here. Its files are deleted."""
+        await app.state.demo.stop()
+        return {"demo_url": None}
+
     @app.get("/settings/status")
     async def settings_status():
         """Configuration status only — booleans, never secret values."""
@@ -1986,6 +2011,10 @@ def create_app(
             # Mock mode as `--demo` starts it: beside the app, for one visit.
             "demo": mock and os.environ.get("MANIFOLD_DEMO") == "1",
             "demo_command": demo_command(),
+            # Where the demo is that was started from here, while it runs.
+            "demo_url": app.state.demo.url,
+            # In the demo itself: who started it, and so who ends it.
+            "demo_of_the_app": os.environ.get("MANIFOLD_DEMO_OF_THE_APP") == "1",
             "agent_command": agent_command(own_port()),
             "lambda_configured": bool(settings.lambda_api_key),
             "gcp_configured": bool(settings.gcp.project_id),

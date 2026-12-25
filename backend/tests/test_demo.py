@@ -15,7 +15,8 @@ import httpx
 import pytest
 
 import desktop
-from app import breadcrumb
+from app import breadcrumb, demo as demo_module, main
+from app.demo import Demo
 from harness_support import PATIENCE_SECONDS
 
 
@@ -119,3 +120,159 @@ def test_nothing_else_calls_itself_the_demo(client, monkeypatch):
     monkeypatch.setenv("MANIFOLD_DEMO", "1")       # and not in mock mode
     status = client.get("/settings/status").json()
     assert status["mock"] is False and status["demo"] is False and status["demo_command"] is None
+
+
+# ---- the button (Phase 211) ----
+
+THE_DEMO = [sys.executable, "-u", "desktop.py", "--demo"]
+BACKEND = str(Path(desktop.__file__).parent)
+# Stands in for the demo where only its first line and its end matter.
+SAYS_WHERE = "import sys; print('The Manifold demo is at http://127.0.0.1:1', flush=True); "
+
+
+@pytest.fixture
+def button(client, monkeypatch):
+    """The app as its own window reaches it, on this machine."""
+    monkeypatch.setattr(main, "from_this_machine", lambda scope: True)
+    shown = []
+    monkeypatch.setattr(demo_module.webbrowser, "open", shown.append)
+    client.shown = shown
+    return client
+
+
+def _outside(tmp_path, monkeypatch) -> tuple[Path, Path]:
+    """What the demo is started with. Returns its folder for temporary files,
+    and the file that gets the address it opened."""
+    temporary, opened = tmp_path / "tmp", tmp_path / "opened"
+    temporary.mkdir()
+    browser = tmp_path / "browser"
+    browser.write_text(f'#!/bin/sh\necho "$1" > "{opened}"\n')
+    browser.chmod(0o755)
+    monkeypatch.setattr(demo_module, "STARTED_WITH", {
+        "PATH": os.environ["PATH"], "HOME": str(tmp_path),
+        "TMPDIR": str(temporary), "BROWSER": f"{browser} %s"})
+    return temporary, opened
+
+
+def _until(what) -> None:
+    end = time.monotonic() + PATIENCE_SECONDS
+    while not what():
+        assert time.monotonic() < end
+        time.sleep(0.05)
+
+
+def _gone(url: str) -> bool:
+    try:
+        httpx.get(f"{url}/health", timeout=2)
+    except httpx.HTTPError:
+        return True
+    return False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a shell script as browser")
+def test_the_app_starts_the_demo_and_ends_it(button, tmp_path, monkeypatch):
+    temporary, opened = _outside(tmp_path, monkeypatch)
+    # As the app has them from its .env, in its own environment.
+    monkeypatch.setenv("LAMBDA_API_KEY", "of-the-person")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "of-the-person")
+    button.app.state.demo = Demo(THE_DEMO, cwd=BACKEND)
+    assert button.get("/settings/status").json()["demo_url"] is None
+
+    url = button.post("/demo").raise_for_status().json()["demo_url"]
+    assert button.get("/settings/status").json()["demo_url"] == url
+    status = _get(f"{url}/settings/status")
+    assert status["demo"] and status["demo_of_the_app"]
+    assert not status["lambda_configured"]
+    paid = [b["ref"] for b in _get(f"{url}/brains")["brains"]
+            if b["kind"] == "api" and b["ready"]]
+    assert paid == []
+    _until(opened.exists)
+
+    # Once more shows the one that runs.
+    assert button.post("/demo").json()["demo_url"] == url and button.shown == [url]
+
+    assert button.delete("/demo").json() == {"demo_url": None}
+    assert button.get("/settings/status").json()["demo_url"] is None
+    assert _gone(url) and list(temporary.iterdir()) == []
+    assert button.delete("/demo").status_code == 200       # nothing runs: fine
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_the_demo_ends_when_the_app_is_killed(tmp_path, monkeypatch):
+    temporary, _ = _outside(tmp_path, monkeypatch)
+    app = subprocess.Popen(
+        [sys.executable, "-u", "-c",
+         "import asyncio, sys\nfrom app.demo import Demo\n"
+         "async def main():\n"
+         "    print(await Demo(sys.argv[1:]).start())\n"
+         "    await asyncio.sleep(600)\n"
+         "asyncio.run(main())", *THE_DEMO],
+        cwd=BACKEND, text=True, stdout=subprocess.PIPE,
+        env=demo_module.STARTED_WITH)
+    try:
+        url = app.stdout.readline().strip()
+        assert _get(f"{url}/health")
+    finally:
+        app.kill()
+        app.wait()
+    _until(lambda: _gone(url) and list(temporary.iterdir()) == [])
+
+
+@pytest.fixture
+def ended(tmp_path):
+    """Written by the demo when it ends; looked for after the app has stopped."""
+    yield tmp_path / "ended"
+    _until((tmp_path / "ended").exists)
+
+
+def test_the_demo_ends_when_the_app_is_quit(ended, button):
+    button.app.state.demo = Demo([sys.executable, "-c", SAYS_WHERE +
+        "sys.stdin.read(); open(sys.argv[1], 'w').close()", str(ended)])
+    button.post("/demo").raise_for_status()
+    assert not ended.exists()
+
+
+def test_the_demo_is_refused_where_it_cannot_run(client, monkeypatch):
+    elsewhere = client.post("/demo")
+    assert elsewhere.status_code == 403 and "computer Manifold runs on" in elsewhere.text
+    monkeypatch.setattr(main, "from_this_machine", lambda scope: True)
+    checkout = client.post("/demo")
+    assert checkout.status_code == 409 and "mock mode" in checkout.json()["detail"]
+
+
+def test_a_demo_that_does_not_start_says_why(button, monkeypatch):
+    button.app.state.demo = Demo(
+        [sys.executable, "-c", "print('one'); print('no room on the disk')"])
+    refused = button.post("/demo")
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == "The demo did not start. no room on the disk"
+    # One that says nothing and hangs.
+    monkeypatch.setattr(demo_module, "START_SECONDS", 0.2)
+    button.app.state.demo = Demo([sys.executable, "-c", "import sys; sys.stdin.read()"])
+    assert "did not start within" in button.post("/demo").json()["detail"]
+    assert button.get("/settings/status").json()["demo_url"] is None
+
+
+def test_a_demo_that_died_is_not_shown_as_running(button):
+    button.app.state.demo = Demo([sys.executable, "-c", SAYS_WHERE])
+    button.post("/demo").raise_for_status()
+    _until(lambda: button.get("/settings/status").json()["demo_url"] is None)
+    button.post("/demo").raise_for_status()                 # and starts again
+    assert button.shown == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sleep")
+def test_ending_the_demo_waits_for_nobody_else(button, monkeypatch):
+    """A browser that the demo opened lives on, and holds the demo's output."""
+    button.app.state.demo = Demo([sys.executable, "-c", SAYS_WHERE +
+        "import subprocess; subprocess.Popen(['sleep', '20']); sys.stdin.read()"])
+    button.post("/demo").raise_for_status()
+    begin = time.monotonic()
+    button.delete("/demo").raise_for_status()
+    # One that does not listen is ended by force.
+    monkeypatch.setattr(demo_module, "STOP_SECONDS", 0.2)
+    button.app.state.demo = Demo([sys.executable, "-c", SAYS_WHERE +
+                                  "import time; time.sleep(20)"])
+    button.post("/demo").raise_for_status()
+    button.delete("/demo").raise_for_status()
+    assert time.monotonic() - begin < 15

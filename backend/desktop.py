@@ -24,7 +24,8 @@ run the terminal agent without a Python/uv checkout. See app/agent_cli.py.
 
 `manifold-backend --demo` shows the whole product with invented machines and
 a month of invented history: no account, no spend. It runs beside the app, on
-a port and in a temporary folder of its own, and opens in the browser.
+a port and in a temporary folder of its own, and opens in the browser. The app
+starts it too (app/demo.py), and then it ends with the app.
 (MANIFOLD_MOCK=1 works here too, exactly as in development.)
 """
 
@@ -217,12 +218,19 @@ def run_demo() -> None:
             MANIFOLD_DEMO="1", MANIFOLD_MOCK="1", MANIFOLD_MOCK_SEED_DAYS="30",
             MANIFOLD_DATA_DIR=folder, MANIFOLD_PORT=str(port),
             MANIFOLD_NO_BREADCRUMB="1")
+        running: dict = {}
+        # Not the app's own MANIFOLD_PARENT_WATCHDOG, which a terminal in the
+        # app may have inherited: there the first Enter would end the demo.
+        if os.environ.get("MANIFOLD_DEMO_OF_THE_APP") == "1":
+            _watch_parent(running)
         import uvicorn
 
         from app.main import create_default_app
+        app = create_default_app()
         server = uvicorn.Server(uvicorn.Config(
-            create_default_app(), log_level="warning",
+            app, log_level="warning",
             timeout_graceful_shutdown=STREAM_SECONDS))
+        running.update(app=app, server=server)
         url = f"http://{HOST}:{port}"
 
         def show() -> None:

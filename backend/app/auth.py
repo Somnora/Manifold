@@ -382,6 +382,8 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     # API may ever answer one (allow_paid): that is governing.
     ("PUT", "/gateway/aliases"): "admin",
     ("POST", "/settings/lambda-key"): "admin",
+    ("POST", "/demo"): "admin",
+    ("DELETE", "/demo"): "admin",
     ("POST", "/settings/gcp-config"): "admin",
     # A Shadeform key has full access to the account it belongs to.
     ("POST", "/settings/shadeform-key"): "admin",

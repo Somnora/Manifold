@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { CommandLine } from "@/components/ConnectAgentPanel";
+import { DemoButton } from "@/components/DemoButton";
 import { ApiError, api } from "@/lib/api";
 
 // The first run.
@@ -9,7 +10,7 @@ import { ApiError, api } from "@/lib/api";
 // Two constraints shaped this. First, THIS backend cannot turn into the demo:
 // mock mode is decided when the process starts, and a restart into it could
 // leave someone with no backend at all. The packaged app has a demo that runs
-// beside it, so its command is shown; a checkout is started in mock mode by
+// beside it, and a button for that; a checkout is started in mock mode by
 // hand. Second, the walkthrough sets a spending cap before it
 // ever offers a GPU, because the guardrails are the reason this tool
 // exists and burying them in Settings means most people never meet them.
@@ -19,10 +20,14 @@ type Step = "welcome" | "key" | "guardrails" | "done";
 export function Onboarding({
   envPath,
   demoCommand,
+  demoUrl,
+  onDemoChanged,
   onFinished,
 }: {
   envPath: string;
   demoCommand: string | null;
+  demoUrl: string | null;
+  onDemoChanged: () => void;
   onFinished: () => void;
 }) {
   const [step, setStep] = useState<Step>("welcome");
@@ -68,6 +73,8 @@ export function Onboarding({
             onNext={() => setStep("key")}
             envPath={envPath}
             demoCommand={demoCommand}
+            demoUrl={demoUrl}
+            onDemoChanged={onDemoChanged}
           />
         )}
         {step === "key" && (
@@ -125,10 +132,14 @@ function Welcome({
   onNext,
   envPath,
   demoCommand,
+  demoUrl,
+  onDemoChanged,
 }: {
   onNext: () => void;
   envPath: string;
   demoCommand: string | null;
+  demoUrl: string | null;
+  onDemoChanged: () => void;
 }) {
   return (
     <>
@@ -162,22 +173,17 @@ function Welcome({
         </p>
         <p className="mt-1 mb-2 text-xs text-zinc-500">
           {demoCommand
-            ? "The demo opens in your browser, beside this app, with invented machines and a month of example history. Paste this into a terminal:"
+            ? "The demo opens in your browser, beside this app, with invented machines and a month of example history."
             : "Restart the backend in demo mode and it serves a fixture catalog and a month of example history:"}
         </p>
-        <CommandLine
-          label={
-            demoCommand?.includes("\\")
-              ? "Command Prompt"
-              : demoCommand
-                ? "Terminal"
-                : "Terminal, in backend/"
-          }
-          command={
-            demoCommand ??
-            "MANIFOLD_MOCK=1 MANIFOLD_MOCK_SEED_DAYS=30 uv run uvicorn app.main:create_default_app --factory"
-          }
-        />
+        {demoCommand ? (
+          <DemoButton url={demoUrl} onChanged={onDemoChanged} />
+        ) : (
+          <CommandLine
+            label="Terminal, in backend/"
+            command="MANIFOLD_MOCK=1 MANIFOLD_MOCK_SEED_DAYS=30 uv run uvicorn app.main:create_default_app --factory"
+          />
+        )}
       </div>
 
       <p className="mt-3 text-[11px] text-zinc-400">

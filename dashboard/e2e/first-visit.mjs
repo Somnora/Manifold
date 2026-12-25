@@ -23,6 +23,19 @@ const ok = (cond, msg) => {
 const browser = await chromium.launch({ channel: process.env.PW_CHANNEL });
 const DEMO = '"/Applications/Manifold.app/Contents/Resources/backend/manifold-backend" --demo';
 
+// The backend's part of the demo button.
+const demoBackend = async (page, status) => {
+  const demo = { url: "http://127.0.0.1:50123", asked: [], refuse: null, slow: null };
+  await page.route(`${BASE}/demo`, async (route) => {
+    demo.asked.push(route.request().method());
+    await demo.slow;
+    if (demo.refuse) return route.fulfill({ status: 409, json: { detail: demo.refuse } });
+    status.demo_url = route.request().method() === "POST" ? demo.url : null;
+    return route.fulfill({ json: { demo_url: status.demo_url } });
+  });
+  return demo;
+};
+
 // A new install: no cloud, no launches, its own saved settings.
 const install = async (status) => {
   const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
@@ -50,13 +63,30 @@ const install = async (status) => {
 };
 
 {
-  const { page, sent, welcome } = await install({ demo: false, demo_command: DEMO });
+  const status = { demo: false, demo_command: DEMO, demo_url: null };
+  const { page, sent, welcome } = await install(status);
   await welcome.waitFor();
-  const command = page.getByText(DEMO, { exact: true });
-  ok(await command.count() === 1, "the packaged app names its own command for the demo");
+  const demo = await demoBackend(page, status);
+  const open = page.getByRole("button", { name: "Open the demo" });
+  ok(await open.count() === 1 && await page.getByText("--demo").count() === 0 &&
+     await page.getByText("uv run").count() === 0,
+     "the packaged app has a button for the demo, and no command to paste");
+  demo.refuse = "The demo did not start. no room on the disk";
+  await open.click();
+  ok(await page.getByText(demo.refuse).waitFor().then(() => true, () => false),
+     "when it does not start, the page says why");
+  demo.refuse = null;
+  let answer;
+  demo.slow = new Promise((resolve) => { answer = resolve; });
+  await open.click();
+  const starting = page.getByRole("button", { name: "Opening the demo..." });
+  await starting.waitFor();
+  ok(await starting.isDisabled() && await page.getByText("did not start").count() === 0,
+     "while it starts, the button says so and cannot be pressed again");
+  answer();
+  await page.getByText(`The demo runs at ${demo.url}`).waitFor();
   const low = await unreadable(welcome.locator("xpath=../.."));
   ok(low.length === 0, `and one can read it, like the rest of the welcome (${low.join("; ")})`);
-  ok(await page.getByText("uv run").count() === 0, "and none that needs a checkout");
 
   await page.getByRole("button", { name: "Skip for now" }).click();
   await welcome.waitFor({ state: "detached" });
@@ -67,6 +97,29 @@ const install = async (status) => {
   await page.getByText("No cloud provider key yet:").waitFor();
   await page.waitForTimeout(500);
   ok(await welcome.count() === 0, "and the welcome does not come back");
+
+  // It still runs, and the welcome is gone.
+  await page.goto(`${BASE}/settings`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "End the demo" }).click();
+  await open.waitFor();
+  ok(demo.asked.join() === "POST,POST,DELETE" && status.demo_url === null,
+     `Settings ends it (${demo.asked.join()})`);
+  // It ended by itself, or was started in another window.
+  status.demo_url = demo.url;
+  ok(await page.getByRole("button", { name: "End the demo" }).waitFor().then(() => true, () => false),
+     "and shows what the backend says about it later");
+  await page.close();
+}
+{
+  const { page } = await install({ mock: true, demo: true, demo_of_the_app: true, demo_command: DEMO });
+  await page.getByText("This is the demo").waitFor();
+  ok(await page.getByText("It ends when you quit Manifold").count() === 1 &&
+     await page.getByText("Ctrl+C").count() === 0,
+     "the demo that the app started says how it ends");
+  await page.goto(`${BASE}/settings`, { waitUntil: "domcontentloaded" });
+  await page.getByText("This is the demo").waitFor();
+  ok(await page.getByRole("button", { name: "Open the demo" }).count() === 0,
+     "and offers no demo of its own");
   await page.close();
 }
 {

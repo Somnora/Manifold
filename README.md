@@ -177,9 +177,10 @@ Windows. It is a Tauri shell around the same backend with the dashboard
 bundled. First run asks for your Lambda API key, validates it, and stores it
 locally.
 
-To look around first, with no account and no spend, run the demo. It opens in
-your browser beside the app, with invented machines and a month of invented
-history, and deletes its files when you press Ctrl+C:
+To look around first, with no account and no spend, click **Open the demo** in
+the welcome or under Settings. It opens in your browser beside the app, with
+invented machines and a month of invented history, and deletes its files when
+you end it or quit the app. From a terminal, where Ctrl+C ends it:
 
 ```bash
 "/Applications/Manifold.app/Contents/MacOS/manifold-backend" --demo

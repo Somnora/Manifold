@@ -1415,6 +1415,10 @@ export const api = {
       demo: boolean;
       // Starts that demo; null in a checkout.
       demo_command: string | null;
+      // The demo started from here, while it runs.
+      demo_url: string | null;
+      // In the demo: the app started it, and not a terminal.
+      demo_of_the_app: boolean;
       // Starts the terminal agent of this install.
       agent_command: string;
       lambda_configured: boolean;
@@ -1433,6 +1437,12 @@ export const api = {
       max_lifetime_max_seconds: number;
       boot_timeout_seconds: number;
     }>("/settings/status"),
+
+  // The first start of a packaged program can take a minute or more.
+  startDemo: () =>
+    request<{ demo_url: string }>("/demo", { method: "POST", timeoutMs: 130_000 }),
+
+  endDemo: () => request<{ demo_url: null }>("/demo", { method: "DELETE" }),
 
   listResearchKeys: () =>
     request<{ keys: ResearchKey[] }>("/research-keys"),

@@ -19847,3 +19847,26 @@ being served is said as long as no row can serve. The Workbench's field for a st
 
 **The demo's Workbench** began with a failed tool, because the mock model calls the first tool it is given
 with an argument that the tool does not have. It lists the machines now, and says that no model is running.
+
+## 2026-12-25 - Phase 211: a button for the demo
+
+**Why.** The demo of Phase 204 was a command to paste into a terminal, in the welcome of an app that somebody
+has installed because it has a window. Phase 204 left the button out because the backend would then start a
+second server, and somebody has to end that one.
+
+**What happens now.** The welcome and Settings have "Open the demo", and "End the demo" while it runs
+(`app/demo.py`, `POST` and `DELETE /demo`). It is the same program, `manifold-backend --demo`, with its own
+port and folder.
+- **It ends with the app**, also when the app is killed: its input is a pipe from the app, and it stops when
+  that closes, by the watch that the backend itself has on the window. A demo from a terminal has no such
+  pipe and ends with Ctrl+C as before.
+- **It does not get the person's keys.** `load_settings` puts everything from `.env` into the backend's
+  environment, and a program that is started inherits that. With an Anthropic key in there the demo would
+  have offered a paid model. It gets the environment from before `.env` was read (`config.STARTED_WITH`).
+- It is an admin's to start, on the computer that Manifold runs on, because that is where it opens. Ending
+  it works from anywhere.
+- The backend opens the browser and not the page: a link to another address leads nowhere in the Mac app's
+  window.
+- *The demo inside the app's window*: it would have to replace the app's own page, and the way back would be
+  a button on a page that belongs to another server.
+- The command stays in the README, for a computer without the window.

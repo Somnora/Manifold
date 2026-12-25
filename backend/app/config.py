@@ -50,6 +50,10 @@ _FROZEN = bool(getattr(sys, "frozen", False))
 
 RESOURCE_ROOT = Path(getattr(sys, "_MEIPASS", REPO_ROOT)) if _FROZEN else REPO_ROOT
 
+# What we were started with. load_settings puts every key from .env into
+# os.environ, and a program that must not have them gets this instead.
+STARTED_WITH = dict(os.environ)
+
 
 def _default_data_root() -> Path:
     override = os.environ.get("MANIFOLD_DATA_DIR")

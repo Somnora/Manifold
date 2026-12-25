@@ -60,9 +60,14 @@ def doctor_command() -> str:
     return f'uv run --directory "{_backend_dir()}" manifold-doctor'
 
 
-def demo_command() -> str | None:
+def demo_argv() -> list[str] | None:
     """What shows the product with invented machines, beside the running app.
     None in a checkout: there it is mock mode, started by hand (README)."""
+    return [sys.executable, "--demo"] if _FROZEN else None
+
+
+def demo_command() -> str | None:
+    """The same, for a terminal."""
     return f'"{sys.executable}" --demo' if _FROZEN else None
 
 

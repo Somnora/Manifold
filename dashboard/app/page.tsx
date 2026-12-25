@@ -32,7 +32,10 @@ export default function InstancesPage() {
     return { ...fleet, launches };
   }, 2000);
 
-  const { data: setup } = usePolling(() => api.settingsStatus(), 10000);
+  const { data: setup, refresh: refreshSetup } = usePolling(
+    () => api.settingsStatus(),
+    10000,
+  );
   // Spend is the backend's number, polled slowly (see SpendSummary).
   const { data: spend } = useSpendSummary();
   // Cheap polls that only decide whether the view-only panels below are worth
@@ -96,6 +99,8 @@ export default function InstancesPage() {
         <Onboarding
           envPath={setup.env_path}
           demoCommand={setup.demo_command}
+          demoUrl={setup.demo_url}
+          onDemoChanged={refreshSetup}
           onFinished={() => setOnboardingDone(true)}
         />
       )}
@@ -117,7 +122,10 @@ export default function InstancesPage() {
         <div className="rounded-lg border border-zinc-300 bg-zinc-100 px-4 py-3 text-xs text-zinc-600">
           This is the demo: the machines and the history are invented, and no
           GPU is paid for. Agents and models found on this computer are the real
-          ones. Ctrl+C in the terminal that started it ends it.
+          ones.{" "}
+          {setup.demo_of_the_app
+            ? "It ends when you quit Manifold, or in Manifold under Settings."
+            : "Ctrl+C in the terminal that started it ends it."}
         </div>
       )}
       {setup?.mock && !setup.demo && (

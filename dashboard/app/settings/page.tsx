@@ -10,6 +10,7 @@ import {
   setDemoCursorEnabled,
 } from "@/components/DemoCursor";
 import { DefaultProviderPanel } from "@/components/DefaultProviderPanel";
+import { DemoButton } from "@/components/DemoButton";
 import { LocalFoldersCard } from "@/components/LocalFolders";
 import { PolicyCard } from "@/components/PolicyCard";
 import { PolicySettings } from "@/components/PolicySettings";
@@ -117,6 +118,15 @@ export default function SettingsPage() {
             Secrets are written to {status.env_path} and never shown again.
           </p>
           <VersionLine />
+          {status.demo_command && !status.mock && (
+            <div className="mt-3 border-t border-zinc-100 pt-3">
+              <p className="mb-2 text-xs text-zinc-500">
+                The demo shows Manifold with invented machines and a month of
+                example history. It costs nothing and changes nothing here.
+              </p>
+              <DemoButton url={status.demo_url} onChanged={refresh} />
+            </div>
+          )}
         </section>
       )}
 
