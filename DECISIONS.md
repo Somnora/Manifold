@@ -19697,3 +19697,30 @@ answer has the command that starts the app, and the one that says what is wrong.
   the backend. An agent that may run commands can do it, and its user sees that.
 - The command is only given by the Mac app's own bridge for an app on the same computer. Elsewhere
   nobody can say what the right one is.
+
+## 2026-12-25 - Phase 204: a first visit
+
+**Why.** A new install was opened the way a person meets it, for the first time since Phase 76c.
+- The welcome offered the demo as a command for a source checkout, which the packaged app does not
+  have, in black on black.
+- "Skip for now" was saved as `dismissed_at`, and the page read only `completed`. The welcome came back
+  at every visit until a cloud key was there, also for somebody who only uses models on this computer.
+- A limit written "4,00" was saved as 0. For the hourly limit that means the one from config.yaml, for
+  the budget it means none, and nobody was told.
+- Without a key the last step said "You are set up. Launch a GPU".
+- The Activity page said "No launches yet." when the launches could not be loaded.
+
+**The demo.** `manifold-backend --demo` starts mock mode in a process of its own, on a free port, in a
+temporary folder that is deleted at the end, and opens it in the browser. Phase 76c gave a command and
+no button because a restart into mock mode could leave somebody without a backend. That still holds for
+the running backend, and this one is another: it cannot open the app's database or `.env`, and no
+client of the app ends up at invented machines. So it does not need the check for paid machines either,
+which looks at the database that it shares with real mode.
+- *A button that starts it*: possible now, but then the backend starts a second server for whoever may
+  press it, and somebody has to end it. A terminal shows that it runs, and Ctrl+C ends it.
+- *The app itself with MANIFOLD_MOCK=1*: the app must be quit first, and it is another command on every
+  system.
+- Its limits are 3 machines and $20 an hour. The invented history ends with a machine that runs at $4.29
+  an hour, so the usual limits (1 and $4.00) would refuse the first launch that somebody tries.
+- In Command Prompt the command is the same. PowerShell wants an `&` before it, so the welcome says
+  "Command Prompt" on Windows.

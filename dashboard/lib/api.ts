@@ -1384,6 +1384,10 @@ export const api = {
   settingsStatus: () =>
     request<{
       mock: boolean;
+      // Mock mode as the packaged app's --demo starts it.
+      demo: boolean;
+      // Starts that demo; null in a checkout.
+      demo_command: string | null;
       lambda_configured: boolean;
       s3_configured: boolean;
       gcp_configured: boolean;

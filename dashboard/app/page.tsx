@@ -54,7 +54,9 @@ export default function InstancesPage() {
   useEffect(() => {
     api
       .preferences()
-      .then((p) => setOnboardingDone(p.preferences.onboarding.completed))
+      .then(({ preferences: { onboarding } }) =>
+        setOnboardingDone(onboarding.completed || onboarding.dismissed_at !== ""),
+      )
       .catch(() => setOnboardingDone(true)); // unreachable backend: stay quiet
   }, []);
   const anyCloudConfigured = Boolean(
@@ -93,6 +95,7 @@ export default function InstancesPage() {
       {firstRun && setup && (
         <Onboarding
           envPath={setup.env_path}
+          demoCommand={setup.demo_command}
           onFinished={() => setOnboardingDone(true)}
         />
       )}
@@ -110,7 +113,13 @@ export default function InstancesPage() {
           to serve local MLX / llama.cpp models on this machine at $0/hr.
         </div>
       )}
-      {setup?.mock && (
+      {setup?.demo && (
+        <div className="rounded-lg border border-zinc-300 bg-zinc-100 px-4 py-3 text-xs text-zinc-600">
+          This is the demo: the machines and the history are invented, and
+          nothing costs money. Ctrl+C in the terminal that started it ends it.
+        </div>
+      )}
+      {setup?.mock && !setup.demo && (
         <div className="rounded-lg border border-zinc-300 bg-zinc-100 px-4 py-3 text-xs text-zinc-600">
           Mock mode: demo catalog, zero spend. Real GPUs need the backend
           started without MANIFOLD_MOCK=1 and a key in{" "}

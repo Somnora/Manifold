@@ -1354,7 +1354,7 @@ def create_app(
                 else ((lambda title, body: None) if mock else os_notify)),
     )
 
-    from .breadcrumb import _version
+    from .breadcrumb import _version, demo_command
     from .updates import UpdateCheck
     updates = UpdateCheck(_version(), None if mock else latest_release,
                           db, notifier, prefs)
@@ -1978,6 +1978,9 @@ def create_app(
         """Configuration status only — booleans, never secret values."""
         return {
             "mock": mock,
+            # Mock mode as `--demo` starts it: beside the app, for one visit.
+            "demo": mock and os.environ.get("MANIFOLD_DEMO") == "1",
+            "demo_command": demo_command(),
             "lambda_configured": bool(settings.lambda_api_key),
             "gcp_configured": bool(settings.gcp.project_id),
             "shadeform_configured": bool(settings.shadeform_api_key),

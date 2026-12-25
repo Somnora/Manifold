@@ -165,7 +165,11 @@ function SpendLedger() {
                   colSpan={8}
                   className="px-4 py-8 text-center text-sm text-zinc-500"
                 >
-                  No launches yet.
+                  {launches
+                    ? "No launches yet."
+                    : error
+                      ? "The launches could not be loaded, so what is here is not known."
+                      : "Loading launches..."}
                 </td>
               </tr>
             )}

@@ -145,8 +145,7 @@ export function SpendSummaryPanel() {
           {data.mock && (
             <div className="rounded-lg border border-zinc-300 bg-zinc-100 px-4 py-3 text-xs text-zinc-600">
               Mock mode: every figure below is demo data from the fixture
-              catalog, not real spend. Real numbers need the backend started
-              without MANIFOLD_MOCK=1.
+              catalog, not real spend.
             </div>
           )}
 

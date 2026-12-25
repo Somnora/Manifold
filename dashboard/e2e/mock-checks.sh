@@ -26,6 +26,7 @@ checks=(
   questions
   follow
   own-model
+  first-visit
 )
 [ $# -gt 0 ] && checks=("$@")
 

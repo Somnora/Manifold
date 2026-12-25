@@ -1,16 +1,16 @@
 "use client";
 
 import { useState } from "react";
+import { CommandLine } from "@/components/ConnectAgentPanel";
 import { ApiError, api } from "@/lib/api";
 
 // The first run.
 //
-// Two constraints shaped this. First, demo mode CANNOT be offered as a
-// button: mock mode is decided when the backend process starts (it swaps
-// every client and uses a different database file), and restarting into it
-// deliberately refuses to boot when a live launch exists. A button that
-// could leave someone with no backend at all is worse than a command they
-// paste knowingly. Second, the walkthrough sets a spending cap before it
+// Two constraints shaped this. First, THIS backend cannot turn into the demo:
+// mock mode is decided when the process starts, and a restart into it could
+// leave someone with no backend at all. The packaged app has a demo that runs
+// beside it, so its command is shown; a checkout is started in mock mode by
+// hand. Second, the walkthrough sets a spending cap before it
 // ever offers a GPU, because the guardrails are the reason this tool
 // exists and burying them in Settings means most people never meet them.
 
@@ -18,14 +18,17 @@ type Step = "welcome" | "key" | "guardrails" | "done";
 
 export function Onboarding({
   envPath,
+  demoCommand,
   onFinished,
 }: {
   envPath: string;
+  demoCommand: string | null;
   onFinished: () => void;
 }) {
   const [step, setStep] = useState<Step>("welcome");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [connected, setConnected] = useState(false);
 
   async function finish(completed: boolean) {
     setBusy(true);
@@ -61,7 +64,11 @@ export function Onboarding({
         </div>
 
         {step === "welcome" && (
-          <Welcome onNext={() => setStep("key")} envPath={envPath} />
+          <Welcome
+            onNext={() => setStep("key")}
+            envPath={envPath}
+            demoCommand={demoCommand}
+          />
         )}
         {step === "key" && (
           <KeyStep
@@ -69,7 +76,11 @@ export function Onboarding({
             setBusy={setBusy}
             error={error}
             setError={setError}
-            onNext={() => setStep("guardrails")}
+            onNext={(saved) => {
+              setConnected(saved);
+              setError("");
+              setStep("guardrails");
+            }}
           />
         )}
         {step === "guardrails" && (
@@ -81,7 +92,13 @@ export function Onboarding({
             onNext={() => setStep("done")}
           />
         )}
-        {step === "done" && <Done onClose={() => finish(true)} busy={busy} />}
+        {step === "done" && (
+          <Done
+            onClose={() => finish(true)}
+            busy={busy}
+            connected={connected}
+          />
+        )}
 
         <ol className="mt-6 flex items-center gap-2 text-[11px] text-zinc-400">
           {(["welcome", "key", "guardrails", "done"] as Step[]).map((s, i) => (
@@ -108,9 +125,11 @@ export function Onboarding({
 function Welcome({
   onNext,
   envPath,
+  demoCommand,
 }: {
   onNext: () => void;
   envPath: string;
+  demoCommand: string | null;
 }) {
   return (
     <>
@@ -142,19 +161,24 @@ function Welcome({
         <p className="text-xs font-medium text-zinc-700">
           Want to look around first, with no account and no spend?
         </p>
-        <p className="mt-1 text-xs text-zinc-500">
-          Restart the backend in demo mode and it serves a fixture catalog and
-          a month of example history:
+        <p className="mt-1 mb-2 text-xs text-zinc-500">
+          {demoCommand
+            ? "The demo opens in your browser, beside this app, with invented machines and a month of example history. Paste this into a terminal:"
+            : "Restart the backend in demo mode and it serves a fixture catalog and a month of example history:"}
         </p>
-        <code className="mt-2 block overflow-x-auto rounded bg-zinc-950 px-3 py-2 font-mono text-[11px] text-zinc-100">
-          MANIFOLD_MOCK=1 MANIFOLD_MOCK_SEED_DAYS=30 uv run uvicorn
-          app.main:create_default_app --factory
-        </code>
-        <p className="mt-1 text-[11px] text-zinc-400">
-          It is a command rather than a button on purpose: switching modes
-          restarts the backend, and Manifold refuses to do that while a real
-          instance may still be running.
-        </p>
+        <CommandLine
+          label={
+            demoCommand?.includes("\\")
+              ? "Command Prompt"
+              : demoCommand
+                ? "Terminal"
+                : "Terminal, in backend/"
+          }
+          command={
+            demoCommand ??
+            "MANIFOLD_MOCK=1 MANIFOLD_MOCK_SEED_DAYS=30 uv run uvicorn app.main:create_default_app --factory"
+          }
+        />
       </div>
 
       <p className="mt-3 text-[11px] text-zinc-400">
@@ -182,7 +206,7 @@ function KeyStep({
   setBusy: (b: boolean) => void;
   error: string;
   setError: (e: string) => void;
-  onNext: () => void;
+  onNext: (saved: boolean) => void;
 }) {
   const [key, setKey] = useState("");
   const [notice, setNotice] = useState("");
@@ -196,7 +220,7 @@ function KeyStep({
       setNotice(
         `Key validated: ${res.instance_types_visible} instance types visible.`,
       );
-      setTimeout(onNext, 700);
+      setTimeout(() => onNext(true), 700);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
@@ -212,7 +236,7 @@ function KeyStep({
       <p className="mt-2 text-sm text-zinc-600">
         Manifold checks the key against Lambda before saving it, so you find
         out now rather than at the first launch. From the Lambda Cloud console,
-        under API keys.
+        under API keys. Google Cloud and Shadeform are set up under Settings.
       </p>
       <input
         type="password"
@@ -233,7 +257,7 @@ function KeyStep({
           {busy ? "Checking..." : "Validate and save"}
         </button>
         <button
-          onClick={onNext}
+          onClick={() => onNext(false)}
           className="text-xs text-zinc-500 underline hover:text-zinc-900"
         >
           I will add it later
@@ -260,13 +284,26 @@ function GuardrailStep({
   const [monthly, setMonthly] = useState("200");
 
   async function save() {
+    // "4,00" is no number here. It used to be saved as 0, which means "no
+    // limit of my own" for one and "no budget" for the other.
+    const [perHour, perMonth] = [hourly, monthly].map((typed) =>
+      typed.trim() ? Number(typed) : NaN,
+    );
+    if (!(perHour > 0 && perHour < Infinity)) {
+      setError("The hourly limit has to be an amount above 0, written like 4.00.");
+      return;
+    }
+    if (!(perMonth >= 0 && perMonth < Infinity)) {
+      setError("The monthly budget has to be an amount written like 200, or 0 for none.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       await api.updatePreferences({
         guardrails: {
-          max_hourly_spend_usd: Number(hourly) || 0,
-          monthly_budget_usd: Number(monthly) || 0,
+          max_hourly_spend_usd: perHour,
+          monthly_budget_usd: perMonth,
         },
       });
       onNext();
@@ -327,13 +364,25 @@ function GuardrailStep({
   );
 }
 
-function Done({ onClose, busy }: { onClose: () => void; busy: boolean }) {
+function Done({
+  onClose,
+  busy,
+  connected,
+}: {
+  onClose: () => void;
+  busy: boolean;
+  connected: boolean;
+}) {
   return (
     <>
-      <h2 className="text-lg font-medium text-zinc-900">You are set up</h2>
+      <h2 className="text-lg font-medium text-zinc-900">
+        {connected ? "You are set up" : "Your limits are saved"}
+      </h2>
       <p className="mt-2 text-sm text-zinc-600">
-        Launch a GPU from the form on the Instances page. A few things worth
-        knowing on the first run:
+        {connected
+          ? "Launch a GPU from the form on the Instances page."
+          : "To rent GPUs, add a cloud key under Settings. Models on this computer need none: see Models."}{" "}
+        A few things worth knowing on the first run:
       </p>
       <ul className="mt-3 space-y-2 text-sm text-zinc-600">
         <li>

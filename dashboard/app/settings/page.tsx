@@ -108,9 +108,9 @@ export default function SettingsPage() {
           </dl>
           {status.mock && (
             <p className="mt-3 text-xs text-amber-700">
-              Mock mode shows a demo catalog and never spends money. Keys
-              saved below are validated and stored for real mode (start the
-              backend without MANIFOLD_MOCK=1 to use them).
+              {status.demo
+                ? "This is the demo, and what you save here is deleted with it. Put your keys into your own Manifold."
+                : "Mock mode shows a demo catalog and never spends money. Keys saved below are validated and stored for real mode (start the backend without MANIFOLD_MOCK=1 to use them)."}
             </p>
           )}
           <p className="mt-2 text-xs text-zinc-400">

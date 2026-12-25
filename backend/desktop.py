@@ -22,8 +22,10 @@ terminal coding harness CLI against the running backend (auto-loading the
 app's token from DATA_ROOT/.env when unset), so installed desktop users can
 run the terminal agent without a Python/uv checkout. See app/agent_cli.py.
 
-MANIFOLD_MOCK=1 works here exactly as in development - the packaged app can
-be demoed with zero credentials and zero spend.
+`manifold-backend --demo` shows the whole product with invented machines and
+a month of invented history: no account, no spend. It runs beside the app, on
+a port and in a temporary folder of its own, and opens in the browser.
+(MANIFOLD_MOCK=1 works here too, exactly as in development.)
 """
 
 from __future__ import annotations
@@ -190,6 +192,55 @@ def run_agent(argv: list[str] | None = None) -> None:
     agent_cli.main(argv)
 
 
+def run_demo() -> None:
+    """The product with invented machines, for a look around.
+
+    A process, a port and a folder of its own, so the app may keep running:
+    nothing here opens its database or its .env, and no client of it ends up
+    at invented machines. The folder is deleted at the end."""
+    import socket
+    import tempfile
+    import webbrowser
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory(prefix="manifold-demo-",
+                                     ignore_cleanup_errors=True) as folder:
+        # The month of history ends with a machine that runs. The usual limit
+        # of one would refuse the first launch that somebody tries.
+        Path(folder, "config.yaml").write_text(
+            "guardrails:\n  max_concurrent_instances: 3\n"
+            "  max_hourly_spend_usd: 20.0\n")
+        ours = socket.create_server((HOST, 0))      # any free port
+        port = ours.getsockname()[1]
+        os.environ.pop("MANIFOLD_API_TOKEN", None)
+        os.environ.update(
+            MANIFOLD_DEMO="1", MANIFOLD_MOCK="1", MANIFOLD_MOCK_SEED_DAYS="30",
+            MANIFOLD_DATA_DIR=folder, MANIFOLD_PORT=str(port),
+            MANIFOLD_NO_BREADCRUMB="1")
+        import uvicorn
+
+        from app.main import create_default_app
+        server = uvicorn.Server(uvicorn.Config(
+            create_default_app(), log_level="warning",
+            timeout_graceful_shutdown=STREAM_SECONDS))
+        url = f"http://{HOST}:{port}"
+
+        def show() -> None:
+            while not server.started:
+                time.sleep(0.05)
+            print(f"The Manifold demo is at {url}\nThe machines and the history "
+                  f"are invented, and nothing costs money. Ctrl+C ends it and "
+                  f"deletes its files.", flush=True)
+            webbrowser.open(url)
+
+        threading.Thread(target=show, daemon=True).start()
+        try:
+            server.run(sockets=[ours])
+        except KeyboardInterrupt:
+            pass
+    print("The demo has ended.", flush=True)
+
+
 def main() -> None:
     if sys.argv[1:2] == ["--agent"]:
         run_agent(sys.argv[2:])
@@ -200,6 +251,9 @@ def main() -> None:
     if "--doctor" in sys.argv[1:]:
         from app import doctor
         doctor.main()
+        return
+    if "--demo" in sys.argv[1:]:
+        run_demo()
         return
     running: dict = {}
     if os.environ.get("MANIFOLD_PARENT_WATCHDOG") == "1":

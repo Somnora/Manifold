@@ -92,7 +92,7 @@ export function ConnectAgentPanel({ envPath }: { envPath?: string }) {
   );
 }
 
-function CommandLine({ label, command }: { label: string; command: string }) {
+export function CommandLine({ label, command }: { label: string; command: string }) {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
 
