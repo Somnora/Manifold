@@ -21,6 +21,7 @@ import posixpath
 import shlex
 
 from . import serving
+from .agent import refuse_args
 from .auth import current_principal
 from .db import Database
 from .dispatcher import ParameterError, coerce_parameters
@@ -55,6 +56,16 @@ means the call was refused — read it and adapt. Chain tools as needed.
 When you have what you need, reply in PLAIN TEXT (no JSON) to answer the
 user. Plain text is always treated as your final answer."""
 
+
+# Every tool and the arguments that it reads (agent.refuse_args).
+TOOL_ARGS = {
+    "list_files": ("root", "path"),
+    "read_file": ("path",),
+    "list_templates": (),
+    "run_job": ("template", "parameters"),
+    "get_job_status": ("task_id",),
+    "get_job_logs": ("task_id", "tail"),
+}
 
 # Exit status the confined read uses for "the real path left the roots".
 ESCAPE_EXIT = 3
@@ -95,13 +106,11 @@ class ChatToolExecutor:
         self._waiting_reason = waiting_reason     # Dispatcher.waiting_reason
 
     async def execute(self, action: str, args: dict) -> dict:
-        handler = getattr(self, f"_act_{action}", None)
-        if handler is None:
-            return {"error": f"unknown tool '{action}'. Valid: list_files, "
-                             "read_file, list_templates, run_job, "
-                             "get_job_status, get_job_logs"}
+        refused = refuse_args(action, args, TOOL_ARGS)
+        if refused:
+            return {"error": refused}
         try:
-            result = await handler(args)
+            result = await getattr(self, f"_act_{action}")(args)
         except SidecarError as exc:
             result = {"error": str(exc)}
         except (KeyError, TypeError, ValueError) as exc:

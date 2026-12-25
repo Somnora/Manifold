@@ -367,13 +367,6 @@ diagnostics:
   # (file, line and function, never a value). 0 disables the heartbeat.
   loop_lag_seconds: 1.0
 
-telemetry:
-  # How often the dispatcher records one GPU telemetry sample per connected
-  # instance (peak VRAM, avg util). Backs the post-run utilization verdict
-  # and right-size hint on the History page. Advisory only; asks
-  # over the existing managed connection, never in the launch path.
-  sample_seconds: 30
-
 server:
   # Team mode (see docs/team-mode.md). The backend always REFUSES to serve
   # non-loopback requests when no API token is configured, and refuses
@@ -471,8 +464,11 @@ gateway:
   autowake_poll_seconds: 5
 
 telemetry:
-  # Sampling cadence for the per-instance GPU rows (see backend docs), and
-  # how long those rows are kept. 30 days and not shorter: the max-lifetime
+  # How often the dispatcher records one GPU telemetry sample per connected
+  # instance (peak VRAM, avg util). Backs the post-run utilization verdict
+  # and right-size hint on the History page. Advisory only; asks
+  # over the existing managed connection, never in the launch path.
+  # retain_days is how long those rows are kept. 30 days and not shorter: the max-lifetime
   # ceiling allows 30-day launches, and idle-spend accounting reads samples
   # across a launch's whole window - no live launch may outlive its own
   # telemetry. 0 keeps everything forever. The audit log is NEVER pruned.

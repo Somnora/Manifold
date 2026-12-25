@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from typing import Any
 
 # The agent actions that can be gated. Kept next to the policy so the API,
@@ -44,6 +44,7 @@ NOTIFICATION_KINDS = (
     "terminal_reaped",      # a detached shell was killed after its grace period
     "bootstrap_failed",     # a launch's bootstrap script exited nonzero
     "update_available",     # there is a newer Manifold
+    "setting_ignored",      # config.yaml says something that nothing reads
 )
 
 
@@ -116,6 +117,9 @@ class NotificationPrefs:
     # There is a newer Manifold. Off means that it is not asked for either:
     # no request leaves this computer (updates.py).
     update_available: bool = True
+    # A line of config.yaml has no effect. A misspelled spend limit was no
+    # limit, and only the log could have said so (Phase 193).
+    setting_ignored: bool = True
     # Also raise an OS notification (macOS Notification Center, libnotify on
     # Linux). In-app notifications are always recorded regardless; this only
     # controls the ping outside the window.
@@ -351,6 +355,17 @@ def preferences_from_dict(base: Preferences, raw: dict) -> Preferences:
         worklog=_coerce(base.worklog, raw.get("worklog", {})),
         onboarding=_coerce(base.onboarding, raw.get("onboarding", {})),
     )
+
+
+def unknown_preferences(raw) -> list[str]:
+    """What preferences_from_dict passes over, one level below the sections:
+    "approvals.lauch_gpu"."""
+    defaults = Preferences()
+    sections = {section.name: {f.name for f in fields(getattr(defaults, section.name))}
+                for section in fields(defaults)}
+    return [f"{section}.{key}" for section, values in (raw or {}).items()
+            if isinstance(values, dict) and section in sections
+            for key in values if key not in sections[section]]
 
 
 class PreferenceStore:

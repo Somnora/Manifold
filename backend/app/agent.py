@@ -30,6 +30,7 @@ import json
 import logging
 from typing import Any
 
+from . import serving
 from .auth import bind_principal, current_principal
 from .config import Settings
 from .db import Database, utcnow
@@ -57,6 +58,38 @@ EFFECTFUL_ACTIONS = frozenset({
     "launch_gpu", "run_job", "save_template", "sync_outputs",
     "terminate_instance",
 })
+
+
+# Every action and the arguments that it reads. One that is not here is
+# refused: `run_job` with an `instance_id` used to run on whatever machine was
+# free, and the model was told that it had worked (Phase 193).
+ACTION_ARGS = {
+    "list_instance_types": ("provider",),
+    "list_instances": (),
+    "launch_gpu": ("instance_type", "region", "filesystem", "provider"),
+    "get_launch_status": ("launch_id",),
+    "list_templates": (),
+    "run_job": ("template", "parameters", "instance_id"),
+    "save_template": ("yaml",),
+    "get_job_status": ("task_id",),
+    "get_job_logs": ("task_id", "tail"),
+    "sync_outputs": ("instance_id",),
+    "terminate_instance": ("instance_id", "force", "lose_home_files"),
+    "wait": ("seconds",),
+    "done": ("summary",),
+}
+
+
+def refuse_args(action: str, args: dict, actions: dict[str, tuple]) -> str | None:
+    """Why this call cannot run as it was written, or None. For the model."""
+    if action not in actions:
+        return f"unknown action '{action}'. Valid: {', '.join(actions)}"
+    unknown = [name for name in args if name not in actions[action]]
+    if not unknown:
+        return None
+    takes = ", ".join(actions[action]) or "no arguments"
+    return (f"{action} has no argument {', '.join(unknown)}. Nothing was done. "
+            f"It takes: {takes}")
 
 
 def _succeeded(step: dict) -> bool:
@@ -152,7 +185,7 @@ Actions:
 - launch_gpu {"instance_type": str, "region": str, "filesystem": str, "provider"?: str} -> start a GPU (async; poll get_launch_status). Pass the "provider" list_instance_types reported, so the launch goes to the cloud whose catalog you chose from
 - get_launch_status {"launch_id": str} -> launching|retrying|booting|active|failed
 - list_templates {} -> runnable job templates and their parameters
-- run_job {"template": str, "parameters": {...}} -> queue a job on the connected instance
+- run_job {"template": str, "parameters": {...}, "instance_id"?: str} -> queue a job on that instance; without instance_id on the first free one, which may be a machine you did not start
 - save_template {"yaml": str} -> create a custom job template (image, command with {{param}} placeholders, parameter schema; mounts only under {persistent} or /workspace/ephemeral). Use when the goal needs a job no existing template covers - then run it with run_job. The template stays for the user afterwards, so parameterize it well.
 - get_job_status {"task_id": str} -> queued|running|succeeded|failed|skipped + outputs
 - get_job_logs {"task_id": str, "tail": int} -> recent log lines
@@ -515,6 +548,9 @@ class Autopilot:
         """Run one action; ALL failures come back as {"error": ...} data so
         the model can read them. Nothing raises across this boundary except
         cancellation."""
+        refused = refuse_args(action, args, ACTION_ARGS)
+        if refused:             # before a person is asked to approve it
+            return {"error": refused}
         if action in gated:
             approval_id = self.db.create_approval(run_id, seq, action, args)
             self.db.record_audit(
@@ -539,16 +575,7 @@ class Autopilot:
                                  f"human decision - treat as denied."}
             # approved: fall through and execute for real.
         try:
-            handler = getattr(self, f"_act_{action}", None)
-            if handler is None:
-                return {"error": f"unknown action '{action}'. Valid: "
-                                 "list_instance_types, list_instances, "
-                                 "launch_gpu, get_launch_status, "
-                                 "list_templates, run_job, save_template, "
-                                 "get_job_status, get_job_logs, "
-                                 "sync_outputs, terminate_instance, wait, "
-                                 "done"}
-            return await handler(args)
+            return await getattr(self, f"_act_{action}")(args)
         except asyncio.CancelledError:
             raise
         except LaunchRejected as exc:
@@ -642,6 +669,7 @@ class Autopilot:
     async def _act_run_job(self, args: dict) -> dict:
         name = str(args["template"])
         parameters = args.get("parameters") or {}
+        instance_id = str(args.get("instance_id") or "") or None
         template = self.templates.get(name)
         if template is None:
             return {"error": f"unknown template '{name}'. Available: "
@@ -650,6 +678,12 @@ class Autopilot:
             coerced = coerce_parameters(template, parameters)
         except ParameterError as exc:
             return {"error": str(exc)}
+        if instance_id:         # as POST /tasks does
+            self.orchestrator.guard_job_target(instance_id)
+            collisions = serving.port_collisions(
+                template, coerced, self.templates, self.db, instance_id)
+            if collisions:
+                return {"error": "; ".join(collisions)}
         # Remote code needs policy.yaml's say-so (Phase 115); refused here,
         # audited, rather than after the image pull.
         try:
@@ -660,7 +694,7 @@ class Autopilot:
             # one machine; across nodes only as a cluster group.
             self.orchestrator.guard_mesh_task(
                 template=template, parameters=coerced,
-                target_instance_id=None, group=None, stage="autopilot",
+                target_instance_id=instance_id, group=None, stage="autopilot",
                 created_by=current_principal())
         except LaunchRejected as exc:
             return {"error": exc.detail}
@@ -668,9 +702,12 @@ class Autopilot:
         # submits it: the frozen spec is what dispatch runs, so editing or
         # deleting the template while this job waits cannot change it.
         snapshot = manual_job_snapshot(
-            template=template, parameters=coerced, launch=None,
-            target_instance_id=None, created_by=current_principal())
+            template=template, parameters=coerced,
+            launch=(self.db.find_launch_by_instance(instance_id)
+                    if instance_id else None),
+            target_instance_id=instance_id, created_by=current_principal())
         task_id = self.queue.enqueue(template=name, parameters=parameters,
+                                     target_instance_id=instance_id,
                                      created_by=current_principal(),
                                      capsule_snapshot=snapshot)
         return {"task": {"id": task_id, "status": "queued"}}

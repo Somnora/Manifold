@@ -16,15 +16,16 @@ import os
 import re
 import sys
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-import yaml
 from dotenv import dotenv_values, load_dotenv
 from dotenv.parser import parse_stream
 
 from .disk import replace_file
-from .preferences import Preferences, preferences_from_dict
+from .preferences import (Preferences, preferences_from_dict,
+                          unknown_preferences)
+from .strict_yaml import Asked, never_asked, read_yaml
 
 logger = logging.getLogger("manifold.config")
 
@@ -857,6 +858,8 @@ class Settings:
     preferences: "Preferences" = field(default_factory=lambda: Preferences())
     default_connection_mode: str = "direct-ssh"
     db_path: str = str(DATA_ROOT / "manifold.db")
+    # What config.yaml says and nothing reads, one sentence each.
+    config_ignored: tuple[str, ...] = ()
 
 
 def env_line_problem(text: str) -> bool:
@@ -1026,7 +1029,7 @@ def load_settings(
     # first setting behind the mark (review round 18).
     load_dotenv(env_path or DATA_ROOT / ".env", encoding="utf-8-sig")
 
-    raw: dict = {}
+    raw, lost = Asked({}), []
     path = config_path or DATA_ROOT / "config.yaml"
     if not path.exists() and _FROZEN:
         # First run of the packaged app: seed the user's config from the
@@ -1049,36 +1052,37 @@ def load_settings(
             for description in applied:
                 logger.info("config migration applied to %s: %s",
                             path, description)
-        raw = yaml.safe_load(text) or {}
+        said, lost = read_yaml(text)
+        raw = Asked(said or {})
 
-    guard = raw.get("guardrails", {})
-    launch = raw.get("launch", {})
-    ssh = raw.get("ssh", {})
-    conn = raw.get("connection", {})
-    database = raw.get("database", {})
-    tasks = raw.get("tasks", {})
-    idle = raw.get("idle", {})
-    watches = raw.get("watches", {})
-    autopilot = raw.get("autopilot", {})
-    hub = raw.get("hub", {})
-    telemetry = raw.get("telemetry", {})
+    guard = raw.get("guardrails") or {}
+    launch = raw.get("launch") or {}
+    ssh = raw.get("ssh") or {}
+    conn = raw.get("connection") or {}
+    database = raw.get("database") or {}
+    tasks = raw.get("tasks") or {}
+    idle = raw.get("idle") or {}
+    watches = raw.get("watches") or {}
+    autopilot = raw.get("autopilot") or {}
+    hub = raw.get("hub") or {}
+    telemetry = raw.get("telemetry") or {}
     gateway = raw.get("gateway") or {}
-    diagnostics = raw.get("diagnostics", {})
-    server = raw.get("server", {})
-    idle_spend = raw.get("idle_spend", {})
-    auto_manage = raw.get("auto_manage", {})
+    diagnostics = raw.get("diagnostics") or {}
+    server = raw.get("server") or {}
+    idle_spend = raw.get("idle_spend") or {}
+    auto_manage = raw.get("auto_manage") or {}
     clusters = raw.get("clusters") or {}
-    gcp = raw.get("gcp", {})
+    gcp = raw.get("gcp") or {}
     # Defaults for the Settings-page policies. A garbage value here can never
     # stop the backend from starting: preferences_from_dict ignores what it
     # does not understand and clamps what it does.
-    preferences = preferences_from_dict(Preferences(), raw.get("preferences", {}))
+    preferences = preferences_from_dict(Preferences(), raw.get("preferences") or {})
 
     db_path = database.get("path", "manifold.db")
     if not os.path.isabs(db_path):
         db_path = str(DATA_ROOT / db_path)
 
-    return Settings(
+    settings = Settings(
         lambda_api_key=os.environ.get("LAMBDA_API_KEY", ""),
         s3_access_key_id=os.environ.get("S3_ACCESS_KEY_ID", ""),
         s3_secret_access_key=os.environ.get("S3_SECRET_ACCESS_KEY", ""),
@@ -1121,11 +1125,10 @@ def load_settings(
                 idle.get("max_lifetime_max_seconds", 2_592_000)),
             ceiling_warning_seconds=float(
                 idle.get("ceiling_warning_seconds", 600)),
-            # This loader lists every field explicitly, so a new setting that
-            # is not named here is silently unreadable from config.yaml: it
-            # keeps the dataclass default no matter what the file says. This
-            # one shipped documented-but-inert for exactly that reason, which
-            # means "set it to 0 to switch the check off" was untrue.
+            # This one shipped documented-but-inert: it had no line here, so
+            # it kept the dataclass default no matter what the file said, and
+            # "set it to 0 to switch the check off" was untrue. never_asked
+            # (below) names such a key now.
             busy_util_pct=int(idle.get("busy_util_pct", 10)),
             registered_endpoint_loading_grace_seconds=float(idle.get(
                 "registered_endpoint_loading_grace_seconds", 3600)),
@@ -1199,9 +1202,6 @@ def load_settings(
             sample_seconds=float(telemetry.get("sample_seconds", 30)),
             retain_days=float(telemetry.get("retain_days", 30)),
         ),
-        # Named in the loader or unreadable: this loader lists every field
-        # explicitly, and busy_util_pct shipped documented-but-inert for
-        # exactly that omission. Do not add a config key without its line here.
         storage=StorageSettings(
             rate_usd_per_gb_month=float(
                 (raw.get("storage") or {}).get("rate_usd_per_gb_month", 0.20)),
@@ -1270,3 +1270,13 @@ def load_settings(
         default_connection_mode=str(conn.get("default_mode", "direct-ssh")),
         db_path=db_path,
     )
+    # Last, when every key that has a reader was asked for. A setting without
+    # a line above shows up here instead of being documented and inert.
+    ignored = (*(f"{name}: not a setting" for name in (
+                   *never_asked(raw), *(f"preferences.{key}" for key in
+                                        unknown_preferences(raw.get("preferences"))))),
+               *(f"{name}: written again further down, and only the last one counts"
+                 for name in lost))
+    if ignored:
+        logger.warning("%s: these lines have no effect: %s", path, "; ".join(ignored))
+    return replace(settings, config_ignored=ignored)

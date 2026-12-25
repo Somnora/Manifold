@@ -26,6 +26,8 @@ from pathlib import Path
 
 import yaml
 
+from .strict_yaml import read_yaml
+
 # Keys accepted at each level. Unknown keys REJECT the file rather than
 # silently not constraining anything: a typo'd "alowed_regions" that
 # loads as permissive is the failure mode this module exists to prevent.
@@ -176,9 +178,14 @@ def load_policy(path: Path) -> Policy:
     if not path.exists():
         return PERMISSIVE
     try:
-        raw = yaml.safe_load(path.read_text()) or {}
+        raw, lost = read_yaml(path.read_text())
+        raw = raw or {}
     except yaml.YAMLError as exc:
         raise PolicyError(f"{path} is not valid YAML: {exc}") from exc
+    if lost:
+        raise PolicyError(
+            f"{path} has a key twice, and only the last one would count: "
+            f"{', '.join(lost)}. Keep one of them.")
     if not isinstance(raw, dict):
         raise PolicyError(f"{path} must be a YAML mapping")
     unknown = set(raw) - _TOP_KEYS

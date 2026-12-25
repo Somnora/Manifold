@@ -19451,3 +19451,41 @@ may have worked for months, and an update must not take it away.
 But where the scratch disk could not be copied, an agent's code went with it and only the audit
 log knew. The bell names the newest five, without the job logs that Manifold has anyway. It is
 silent when somebody asked for the termination: they have the answer in front of them.
+
+## 2026-12-24 - Phase 193: nothing that was asked for is dropped
+
+**Why.** Phase 191 refused unknown fields in a request's body and unknown arguments of a tool. The
+same fault was in every other place where somebody asks for something:
+`DELETE /instances/{id}?dry_run=true` ended the instance, `max_hourly_spend: 2` in config.yaml
+left the limit at 4 dollars, and Autopilot's `run_job` with an `instance_id` ran on whatever
+machine was free.
+
+**Query parameters, and bodies where none is taken.** One dependency of the whole app compares a
+request with what its route declares (`request_check.py`).
+- *Only on routes that change something*: `GET /audit?limt=5` answers a question that nobody
+  asked, and an agent believes the answer.
+- Not on `/v1`. Its clients are other people's, and Claude Code sends `?beta=true`.
+- An empty body (`{}`, `null`) asks for nothing, and many clients always send one.
+- Every parameter that version 0.3.3 knew still exists, so an older bridge keeps working.
+- It found one in our own tests at once: a helper had always sent `timeout`, which no route has.
+
+**A job's machine.** `gpu_type`, `region`, `filesystem` and `provider` count only with
+`auto_manage`, and `target_instance_id` only without it. Each was accepted and dropped in the
+other case; both are refused now. Autopilot can name the machine for a job (`instance_id`).
+
+**Autopilot and the chat** check arguments against a table, before a person is asked to approve
+anything. A test compares the tables with what the prompts tell the model.
+
+**config.yaml gets a warning, not a refusal.** A backend that does not start cannot end a machine
+that bills. The bell says it once and the log at every start. policy.yaml is still refused, as it
+was: a limit that does not hold is worse there than no start.
+- The loader's own questions are the list of known keys (`Asked`). A list beside the loader is
+  what went wrong with `busy_util_pct`, which was documented and never read; a test now sets every
+  field of every settings class and expects each to be read.
+- A key that stands twice loses the first one in YAML. Our own config.yaml had two `telemetry`
+  sections. Two that say the same are no mistake: installed copies of that file have both.
+- An empty section (`guardrails:` with every line below it commented out) stopped the start with
+  an AttributeError. It means the defaults now.
+
+**Limit.** A known key with a senseless value is still handled where it is read: some are clamped
+or replaced by the default with a line in the log, and `.env` is not checked at all.

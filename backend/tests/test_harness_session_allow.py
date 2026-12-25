@@ -254,7 +254,7 @@ def tool_turns(view):
 
 def events(owner, sid):
     body = owner.get(f"/harness/sessions/{sid}/events",
-                     params={"stream": "false", "after": 0, "timeout": 0}).json()
+                     params={"stream": "false", "after": 0, "wait_seconds": 0}).json()
     return body["events"]
 
 

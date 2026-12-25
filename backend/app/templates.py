@@ -64,6 +64,8 @@ from pathlib import Path
 
 import yaml
 
+from .strict_yaml import read_yaml
+
 logger = logging.getLogger("manifold.templates")
 
 EPHEMERAL_ROOT = "/workspace/ephemeral"
@@ -444,7 +446,7 @@ def parse_template(text: str, source: str = "<inline>", *,
     it; a capsule freezes a template that was already loaded. An unknown key
     in one is a warning.
     """
-    raw = yaml.safe_load(text)
+    raw, lost = read_yaml(text)
     if not isinstance(raw, dict):
         raise TemplateError(f"{source}: not a YAML mapping")
 
@@ -458,6 +460,11 @@ def parse_template(text: str, source: str = "<inline>", *,
         raise TemplateError(
             f"template '{name}': unknown key(s): {unknown}. It was not saved, "
             f"because a job would run without what they ask for.")
+
+    if lost and author_role is not None:
+        raise TemplateError(
+            f"template '{name}': a key stands in it twice, and only the last "
+            f"one would count: {', '.join(lost)}. It was not saved.")
 
     parameters = []
     for p in raw.get("parameters") or []:
@@ -631,6 +638,9 @@ def parse_template(text: str, source: str = "<inline>", *,
         # A file from before this was refused at the save, or one that somebody
         # put there. It ran until now, so it still does.
         warnings.append(f"unknown key(s), which do nothing: {unknown}")
+    if lost:
+        warnings.append(f"a key stands in it twice, and only the last one "
+                        f"counts: {', '.join(lost)}")
 
     return JobTemplate(
         name=name, description=str(raw["description"]), image=image,

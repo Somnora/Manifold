@@ -1008,7 +1008,8 @@ export type NotificationKind =
   | "budget_threshold"
   | "terminal_reaped"
   | "bootstrap_failed"
-  | "update_available";
+  | "update_available"
+  | "setting_ignored";
 
 // `newer` and `latest` are null when the newest version is not known.
 export type UpdateState = {

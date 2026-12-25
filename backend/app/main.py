@@ -31,6 +31,7 @@ from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import (
+    Depends,
     FastAPI,
     Form,
     HTTPException,
@@ -75,6 +76,7 @@ from .lambda_api import (
 )
 from .agent import Autopilot
 from . import serving
+from .request_check import nothing_is_dropped
 from .auth import (
     ROLES,
     NetworkGuardMiddleware,
@@ -120,7 +122,8 @@ from .orchestrator import (
     max_lifetime_bounds,
     validate_max_lifetime,
 )
-from .preferences import GATEABLE_ACTIONS, PreferenceStore
+from .preferences import (GATEABLE_ACTIONS, PreferenceStore,
+                          unknown_preferences)
 from . import spend
 from .sidecar_client import MockSidecarClient
 from .image_checker import MockImageChecker, RealImageChecker
@@ -608,7 +611,7 @@ class TaskRequest(RequestModel):
     # task so a later default flip never moves a queued job.
     provider: str | None = None
     # Pin a manual job to a specific connected instance (multi-GPU). Omit
-    # to take the first free instance. Ignored when auto_manage is set.
+    # to take the first free instance. Refused together with auto_manage.
     target_instance_id: str | None = None
     # Phase 77: task ids this job runs AFTER. It stays queued until every
     # one succeeds, and settles as 'skipped' if any of them cannot. Must
@@ -743,8 +746,8 @@ class ApprovalDecision(RequestModel):
 
 
 class PreferencesPatch(RequestModel):
-    """A partial update; every section and field is optional. Unknown keys
-    are ignored rather than rejected (see preferences.py)."""
+    """A partial update; every section and field is optional. An unknown key
+    is refused by the route: a misspelled approval gate was no gate."""
     approvals: dict | None = None
     notifications: dict | None = None
     data_safety: dict | None = None
@@ -1562,6 +1565,11 @@ def create_app(
         # A full disk does not keep Manifold from starting (Phase 161): a
         # machine that runs has to be seen, and ended, all the same.
         db.note("backend", "backend_started", f"pid {os.getpid()}")
+        if settings.config_ignored:
+            said = "; ".join(settings.config_ignored)
+            notifier.notify_once(
+                "setting_ignored", "Part of config.yaml has no effect",
+                f"{said}. The defaults count instead.", ref=said)
         # Re-attach to instances still running on Lambda (e.g. after a
         # backend restart) before starting the loops, so the dispatcher and
         # idle watcher see them immediately. Best-effort; never blocks boot.
@@ -1699,7 +1707,8 @@ def create_app(
     # ManifoldRoute is set before any route is declared, so every route in
     # the app, gateway_api's included, reads its body under the same rule.
     app = FastAPI(title="Manifold", lifespan=lifespan,
-                  default_response_class=SafeJSONResponse)
+                  default_response_class=SafeJSONResponse,
+                  dependencies=[Depends(nothing_is_dropped)])
     app.router.route_class = ManifoldRoute
     app.state.orchestrator = orchestrator
     app.state.settings = settings
@@ -2285,6 +2294,12 @@ def create_app(
         # and REFUSED rather than clamped - a silently-ignored write would
         # read as "saved" and then send every default launch to the old
         # cloud. The orchestrator checks again at launch time.
+        asked = patch.model_dump(exclude_none=True)
+        unknown = unknown_preferences(asked)
+        if unknown:
+            raise HTTPException(
+                422, f"Nothing was saved: there is no preference "
+                     f"{', '.join(unknown)}.")
         requested = (patch.providers or {}).get("default_provider")
         if requested is not None:
             registered = sorted(n for n, _ in orchestrator.providers.items())
@@ -2293,7 +2308,7 @@ def create_app(
                     422,
                     f"Unknown provider '{requested}'. Registered providers: "
                     f"{', '.join(registered) or '(none)'}.")
-        updated = prefs.update(patch.model_dump(exclude_none=True))
+        updated = prefs.update(asked)
         db.record_audit(
             current_principal(), "preferences_update",
             f"approvals={sorted(updated.approvals.gated_actions())} "
@@ -4884,6 +4899,21 @@ def create_app(
                 f"Unknown template '{req.template}'. "
                 f"Available: {', '.join(sorted(templates)) or '(none)'}",
             )
+        # What only the other kind of job reads was dropped: a job sent with
+        # a gpu_type ran on whatever machine was free (Phase 193).
+        for_a_new_machine = [name for name in ("gpu_type", "region", "filesystem", "provider")
+                             if getattr(req, name)]
+        if for_a_new_machine and not req.auto_manage:
+            raise HTTPException(
+                422, f"Nothing was queued: {', '.join(for_a_new_machine)} only "
+                     f"counts with auto_manage: true, which launches a machine "
+                     f"for this job. Without it the job runs on a machine that "
+                     f"is already connected; target_instance_id names one.")
+        if req.target_instance_id and req.auto_manage:
+            raise HTTPException(
+                422, "Nothing was queued: a job with auto_manage: true gets a "
+                     "machine of its own, so target_instance_id cannot count. "
+                     "Leave one of them out.")
         # Validate NOW so a bad request fails at enqueue, not minutes later
         # on the instance. The dispatcher re-validates before running.
         try:

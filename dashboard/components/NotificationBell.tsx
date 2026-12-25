@@ -27,6 +27,7 @@ const TONE: Record<NotificationKind, string> = {
   // destroyed over it.
   bootstrap_failed: "text-red-400",
   update_available: "text-sky-400",
+  setting_ignored: "text-amber-400",
 };
 
 const LABEL: Record<NotificationKind, string> = {
@@ -43,6 +44,7 @@ const LABEL: Record<NotificationKind, string> = {
   terminal_reaped: "terminal",
   bootstrap_failed: "bootstrap",
   update_available: "update",
+  setting_ignored: "settings",
 };
 
 export function NotificationBell() {
