@@ -19626,3 +19626,23 @@ script. Every later step of that job runs too, unless the browser could not be i
 - *A new backend for each check*: hides just this kind of fault. In real use there is one backend,
   and something is running on it. The first run in the right order found a fault in the page.
 - *One job per check*: ten more builds of the pages for each push.
+
+## 2026-12-25 - Phase 199: the names in .env
+
+**Why.** `HUGGINGFACE_TOKEN=...` in .env looks right and does nothing: the name that is read is
+`HF_TOKEN`. The first sign of it was a model server on a paid machine that could not download a gated
+model. Phases 193 and 195 did this for config.yaml.
+
+**What is said at the start**, in the log and the bell, with the line number:
+- another name for one that Manifold reads, while that one is empty (`LAMBDA_LABS_API_KEY`,
+  `TS_AUTHKEY`, a typing mistake),
+- a key that stands twice with two values, as when it is added above the empty line of a copy of
+  .env.example: the last one counts, also an empty one,
+- a line that is not NAME=value. Its text is not repeated: it may be a key without its name.
+
+*Reporting every unknown name* would be wrong: `mcp_servers.json` takes any variable from here.
+*Reading the other names too* would leave two names for one secret, and the Settings page writes and
+removes only one of them.
+
+**Found on the way.** .env.example has `GCP_DEFAULT_ZONE=` with nothing after it. In a copy of it the
+usual zone was replaced by an empty one, and a launch that names no zone asked Google for "".

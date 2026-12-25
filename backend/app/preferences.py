@@ -46,7 +46,7 @@ NOTIFICATION_KINDS = (
     "terminal_reaped",      # a detached shell was killed after its grace period
     "bootstrap_failed",     # a launch's bootstrap script exited nonzero
     "update_available",     # there is a newer Manifold
-    "setting_ignored",      # config.yaml says something that nothing reads
+    "setting_ignored",      # config.yaml or .env says something that nothing reads
 )
 
 

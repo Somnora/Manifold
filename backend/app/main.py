@@ -1572,6 +1572,12 @@ def create_app(
             notifier.notify_once(
                 "setting_ignored", "Part of config.yaml has no effect",
                 f"{said}.", ref=said)
+        if settings.env_ignored:
+            said = "; ".join(settings.env_ignored)
+            notifier.notify_once(
+                "setting_ignored", "Check the names in Manifold's .env",
+                f"{said}. The file is {env_file}; a change counts after a restart.",
+                ref=f".env: {said}")
         # Re-attach to instances still running on Lambda (e.g. after a
         # backend restart) before starting the loops, so the dispatcher and
         # idle watcher see them immediately. Best-effort; never blocks boot.

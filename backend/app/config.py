@@ -25,6 +25,7 @@ from dotenv import dotenv_values, load_dotenv
 from dotenv.parser import parse_stream
 
 from .disk import replace_file
+from .env_names import without_effect
 from .preferences import (Preferences, preferences_from_dict,
                           wrong_preferences)
 from .strict_yaml import Asked, Section, never_asked, read_yaml
@@ -884,6 +885,8 @@ class Settings:
     db_path: str = str(DATA_ROOT / "manifold.db")
     # What config.yaml says and nothing reads, one sentence each.
     config_ignored: tuple[str, ...] = ()
+    # The same for .env. Names and line numbers, never a value.
+    env_ignored: tuple[str, ...] = ()
 
 
 def env_line_problem(text: str) -> bool:
@@ -1042,6 +1045,15 @@ def apply_config_migrations(text: str) -> tuple[str, list[str]]:
     return text, applied
 
 
+# What .env is read for, beside the keys of the API brains. The three of Google
+# can stand in config.yaml instead, under these names in its gcp section.
+ENV_NAMES = ("LAMBDA_API_KEY", "MANIFOLD_API_TOKEN", "S3_ACCESS_KEY_ID",
+             "S3_SECRET_ACCESS_KEY", "TAILSCALE_AUTHKEY", "MANIFOLD_PROXY_KEY",
+             "HF_TOKEN", "SHADEFORM_API_KEY")
+ENV_OR_GCP = {"GCP_PROJECT_ID": "project_id", "GCP_DEFAULT_ZONE": "default_zone",
+              "GOOGLE_APPLICATION_CREDENTIALS": "credentials_file"}
+
+
 def load_settings(
     config_path: Path | None = None, env_path: Path | None = None
 ) -> Settings:
@@ -1051,7 +1063,8 @@ def load_settings(
     # utf-8-sig: a .env re-saved by an editor that writes a byte-order mark
     # (Notepad's "UTF-8 with BOM", PowerShell 5.1) would otherwise hide its
     # first setting behind the mark (review round 18).
-    load_dotenv(env_path or DATA_ROOT / ".env", encoding="utf-8-sig")
+    env_file = env_path or DATA_ROOT / ".env"
+    load_dotenv(env_file, encoding="utf-8-sig")
 
     raw, lost = Asked({}), []
     path = config_path or DATA_ROOT / "config.yaml"
@@ -1288,7 +1301,8 @@ def load_settings(
         gcp=GCPSettings(
             project_id=gcp.text("project_id", os.environ.get("GCP_PROJECT_ID", "")),
             default_zone=gcp.text(
-                "default_zone", os.environ.get("GCP_DEFAULT_ZONE", "us-central1-a")),
+                # `or`: the line is there and empty in a copy of .env.example.
+                "default_zone", os.environ.get("GCP_DEFAULT_ZONE") or "us-central1-a"),
             credentials_file=gcp.text(
                 "credentials_file", os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "")),
         ),
@@ -1309,4 +1323,13 @@ def load_settings(
                  for name in lost))
     if ignored:
         logger.warning("%s: not everything in it counts: %s", path, "; ".join(ignored))
-    return replace(settings, config_ignored=ignored)
+    names = {*ENV_NAMES, *ENV_OR_GCP,
+             *(brain.api_key_env for brain in settings.hub.api_brains)} - {""}
+    env_ignored = tuple(without_effect(
+        env_file.read_text(encoding="utf-8-sig") if env_file.is_file() else "",
+        names, {name for name in names if not os.environ.get(name)
+                and not gcp.values.get(ENV_OR_GCP.get(name))}))
+    if env_ignored:
+        logger.warning("%s: not everything in it counts: %s", env_file,
+                       "; ".join(env_ignored))
+    return replace(settings, config_ignored=ignored, env_ignored=env_ignored)

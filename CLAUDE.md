@@ -37,6 +37,7 @@ npm run dev     # then open http://localhost:3000
 - `backend/app/` — FastAPI backend
   - `config.py` — .env (secrets) + config.yaml (tunables); never mix the two
   - `strict_yaml.py` - pure: what in a YAML file has no effect (Phase 193): a key that stands in it twice, and in config.yaml every key that no line of `load_settings` asked for. Named in the log and the bell; policy.yaml and a template being saved are refused instead. `Section` reads the values (Phase 195): one that makes no sense is named the same way and the default counts, so read a new setting with it and not with `float()` or `bool()`
+  - `env_names.py` - pure: what in .env has no effect (Phase 199): another name for one that is read and empty (`HUGGINGFACE_TOKEN`), a key that stands twice, a line that is not NAME=value. Named in the log and the bell with its line number, never with a value
   - `request_check.py` - refuses a query parameter that the route does not have, and a body where it takes none (Phase 193; `RequestModel` does the fields of a body). Runs before every route except `/v1`
   - `lambda_api.py` — `LambdaClient` interface + real (httpx) and mock clients
   - `providers/` — `CloudProvider` interface and registry: `lambda_provider.py`, `gcp_provider.py`, `shadeform_provider.py` (Shadeform aggregator: one API over many clouds, scratch-only, logs in as `shadeform`; every endpoint and quirk documented in the module)
