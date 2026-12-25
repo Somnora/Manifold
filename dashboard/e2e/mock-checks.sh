@@ -27,6 +27,7 @@ checks=(
   follow
   own-model
   first-visit
+  readable
 )
 [ $# -gt 0 ] && checks=("$@")
 

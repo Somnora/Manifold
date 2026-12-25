@@ -167,14 +167,14 @@ export function ParameterForm({
       </form>
 
       <div className="flex flex-col overflow-hidden rounded-lg border border-zinc-200 bg-[#09090b]">
-        <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900 px-3 py-2">
-          <span className="text-xs font-medium tracking-wide text-zinc-400 uppercase">
+        <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-100 px-3 py-2">
+          <span className="text-xs font-medium tracking-wide text-zinc-500 uppercase">
             Rendered Config
           </span>
           <button
             type="button"
             onClick={handleEditAsConfig}
-            className="text-xs text-teal-400 hover:text-teal-300 transition-colors"
+            className="text-xs text-teal-700 hover:text-teal-800 transition-colors"
             title="Switching to config editing keeps your values but leaves the form"
           >
             Edit as config
@@ -182,7 +182,7 @@ export function ParameterForm({
         </div>
         <div className="relative flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed">
           {renderError ? (
-            <p className="whitespace-pre-wrap text-amber-300">
+            <p className="whitespace-pre-wrap text-amber-700">
               No preview: {renderError}
             </p>
           ) : renderedYaml ? (
@@ -194,7 +194,7 @@ export function ParameterForm({
                   <div
                     key={i}
                     className={`-mx-3 px-3 ${
-                      isHighlighted ? "bg-teal-900/40 text-teal-100" : ""
+                      isHighlighted ? "bg-teal-100 text-teal-900" : ""
                     }`}
                   >
                     {line}

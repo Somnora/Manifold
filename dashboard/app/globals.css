@@ -16,7 +16,11 @@
 
    Accent tints (emerald/amber/red/sky/indigo -50/-100/-200) become dark
    glass tints; their -700/-800/-900 text shades are lightened to read on
-   them. Mid shades (-400..-600) keep their stock values.
+   them. Mid shades (-400..-600) keep their stock values, but for the ones
+   that are text here and could not be read (e2e/readable.mjs measures it).
+
+   So the numbers do not mean what they mean elsewhere: zinc-900 is LIGHT and
+   text-zinc-100 is nearly black. Text on bg-zinc-900 is text-white.
    ==========================================================================*/
 
 @theme {
@@ -29,7 +33,7 @@
   --color-zinc-100: #1a1a21;
   --color-zinc-200: #27272f;
   --color-zinc-300: #34343e;
-  --color-zinc-400: #70707e;
+  --color-zinc-400: #828291;
   --color-zinc-500: #9494a3;
   --color-zinc-600: #b7b7c3;
   --color-zinc-700: #d5d5dd;
@@ -60,6 +64,7 @@
   --color-red-100: #401616;
   --color-red-200: #602121;
   --color-red-300: #7f2c2c;
+  --color-red-600: #ef4444;
   --color-red-700: #f87171;
   --color-red-800: #fca5a5;
   --color-red-900: #fecaca;
@@ -80,6 +85,13 @@
   --color-indigo-300: #413c82;
   --color-indigo-800: #a5b4fc;
   --color-indigo-900: #c7d2fe;
+
+  /* violet (run capsules) */
+  --color-violet-50: #1d1433;
+  --color-violet-200: #42307a;
+  --color-violet-300: #56409c;
+  --color-violet-600: #a78bfa;
+  --color-violet-700: #c4b5fd;
 
   /* teal (brand accent glass tints) */
   --color-teal-50: #0a2220;

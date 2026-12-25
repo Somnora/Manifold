@@ -376,7 +376,7 @@ export default function JobsPage() {
                   className={
                     template.favorite
                       ? "text-amber-500 hover:text-amber-600"
-                      : "text-zinc-300 hover:text-amber-500"
+                      : "text-zinc-400 hover:text-amber-500"
                   }
                 >
                   {template.favorite ? "\u2605 favorite" : "\u2606 favorite"}

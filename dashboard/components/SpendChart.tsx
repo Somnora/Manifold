@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { SpendBucket } from "@/lib/api";
 import { formatMoney } from "@/lib/format";
 
@@ -17,6 +17,8 @@ import { formatMoney } from "@/lib/format";
 // not a gap to interpolate through.
 
 const HEIGHT = 160;
+const MIN_WIDTH = 420; // narrower than this it scrolls sideways
+const MAX_BAR = 48;
 const PAD_LEFT = 52;   // room for a "$1,234" tick label
 const PAD_BOTTOM = 22; // room for a date label
 const PAD_TOP = 8;
@@ -61,20 +63,24 @@ export function SpendChart({
 }) {
   const [hover, setHover] = useState<number | null>(null);
 
-  const { top, width, barWidth, gap } = useMemo(() => {
-    const max = series.reduce((m, b) => Math.max(m, b.usd), 0);
-    const n = Math.max(series.length, 1);
-    // Fixed geometry, scaled by CSS: preserveAspectRatio="none" would skew
-    // the text, so the viewBox width tracks the bucket count instead.
-    const g = n > 45 ? 1 : n > 20 ? 2 : 4;
-    const bw = Math.max(3, Math.min(28, Math.round(520 / n) - g));
-    return {
-      top: niceCeiling(max),
-      width: PAD_LEFT + n * (bw + g) + 8,
-      barWidth: bw,
-      gap: g,
-    };
-  }, [series]);
+  // Drawn as wide as its place is. Scaled by CSS instead, it kept its shape and
+  // filled the middle of a wide window only.
+  const [width, setWidth] = useState(MIN_WIDTH);
+  const place = useCallback((element: HTMLDivElement | null) => {
+    if (!element) return;
+    const watcher = new ResizeObserver(([entry]) =>
+      setWidth(Math.max(MIN_WIDTH, Math.floor(entry.contentRect.width))),
+    );
+    watcher.observe(element);
+    return () => watcher.disconnect();
+  }, []);
+
+  const top = useMemo(
+    () => niceCeiling(series.reduce((m, b) => Math.max(m, b.usd), 0)),
+    [series],
+  );
+  const step = (width - PAD_LEFT - 8) / Math.max(series.length, 1);
+  const barWidth = Math.min(MAX_BAR, step > 10 ? step - 4 : step * 0.8);
 
   if (series.length === 0) {
     return (
@@ -104,10 +110,11 @@ export function SpendChart({
         </p>
       </div>
 
-      <div className="overflow-x-auto">
+      <div ref={place} className="overflow-x-auto">
         <svg
-          viewBox={`0 0 ${width} ${HEIGHT}`}
-          className="h-40 w-full min-w-[420px]"
+          width={width}
+          height={HEIGHT}
+          className="block"
           role="img"
           aria-label="Spend per bucket over the selected window"
           onMouseLeave={() => setHover(null)}
@@ -127,7 +134,7 @@ export function SpendChart({
                 y={y(t) + 3}
                 textAnchor="end"
                 className="fill-zinc-500"
-                style={{ fontSize: 9, fontVariantNumeric: "tabular-nums" }}
+                style={{ fontSize: 10, fontVariantNumeric: "tabular-nums" }}
               >
                 {axisLabel(t)}
               </text>
@@ -135,7 +142,8 @@ export function SpendChart({
           ))}
 
           {series.map((b, i) => {
-            const x = PAD_LEFT + i * (barWidth + gap);
+            const x = PAD_LEFT + i * step;
+            const barX = x + (step - barWidth) / 2;
             const h = b.usd > 0 ? Math.max(1, plotH - (y(b.usd) - PAD_TOP)) : 0;
             const isHover = hover === i;
             return (
@@ -144,13 +152,13 @@ export function SpendChart({
                 <rect
                   x={x}
                   y={PAD_TOP}
-                  width={barWidth + gap}
+                  width={step}
                   height={plotH}
                   fill="transparent"
                 />
                 {h > 0 && (
                   <rect
-                    x={x}
+                    x={barX}
                     y={y(b.usd)}
                     width={barWidth}
                     height={h}
@@ -162,11 +170,11 @@ export function SpendChart({
                 )}
                 {i % labelEvery === 0 && (
                   <text
-                    x={x + barWidth / 2}
+                    x={x + step / 2}
                     y={HEIGHT - 6}
                     textAnchor="middle"
                     className="fill-zinc-500"
-                    style={{ fontSize: 9 }}
+                    style={{ fontSize: 10 }}
                   >
                     {bucketLabel(b.bucket)}
                   </text>

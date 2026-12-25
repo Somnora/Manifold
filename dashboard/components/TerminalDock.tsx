@@ -432,7 +432,10 @@ export function TerminalDockProvider({
                       }
                     >
                       <span
-                        className={`mr-1.5 font-mono text-[10px] ${PANEL_TAG[s.kind].tone}`}
+                        // The chosen tab is light, and the tones are for dark.
+                        className={`mr-1.5 font-mono text-[10px] ${
+                          !split && active === s.id ? "" : PANEL_TAG[s.kind].tone
+                        }`}
                       >
                         {PANEL_TAG[s.kind].tag}
                       </span>
@@ -442,7 +445,7 @@ export function TerminalDockProvider({
                       <button
                         onClick={() => duplicate(s)}
                         title="Open another shell here (new tab)"
-                        className="px-1 py-1 font-mono text-[10px] opacity-60 hover:opacity-100"
+                        className="px-1 py-1 font-mono text-[10px] opacity-75 hover:opacity-100"
                       >
                         +
                       </button>
@@ -454,7 +457,7 @@ export function TerminalDockProvider({
                           ? "Close this shell (ends the session)"
                           : "Close this panel"
                       }
-                      className="px-1.5 py-1 opacity-60 hover:opacity-100"
+                      className="px-1.5 py-1 opacity-75 hover:opacity-100"
                     >
                       ×
                     </button>

@@ -19724,3 +19724,23 @@ which looks at the database that it shares with real mode.
   an hour, so the usual limits (1 and $4.00) would refuse the first launch that somebody tries.
 - In Command Prompt the command is the same. PowerShell wants an `&` before it, so the welcome says
   "Command Prompt" on Windows.
+
+## 2026-12-25 - Phase 205: everything on the pages can be read
+
+**Why.** The theme makes the app dark by giving the shades other values: zinc-900 is light, zinc-100
+nearly black. Somebody who writes `bg-zinc-950 text-zinc-100` as everywhere else gets black on black.
+That was found and fixed in three places before, each time by eye, and it was still in the welcome, the
+job form's config preview and the chosen tab of the dock. The violet of the run capsules had no dark
+values at all. And the grey of the small hints, used in 154 places, had a contrast of 3.8, where 4.5 is
+the least for small text (WCAG AA).
+
+**What happens now.** `e2e/readable.mjs` measures every visible text on every page and in the dialogs,
+and fails under 4.5. The grey (zinc-400), the red of links and errors (red-600) and the violets got
+values that pass, in the one place where the theme is.
+- *A lint rule against text-zinc-100 on dark*: which background a text ends up on is only known in the
+  browser.
+- *Changing the numbers back to their usual meaning*: every component would have to be written again.
+- Not measured: what is switched off (that is why it is pale), and terminals, which have their own colours.
+
+**The spend chart** was drawn in a fixed shape and scaled, so in a wide window it filled the middle 40%
+of its card. It is drawn as wide as the card now, and letters keep their size.

@@ -101,7 +101,7 @@ export function Onboarding({
         )}
 
         <ol className="mt-6 flex items-center gap-2 text-[11px] text-zinc-400">
-          {(["welcome", "key", "guardrails", "done"] as Step[]).map((s, i) => (
+          {(["welcome", "key", "guardrails", "done"] as Step[]).map((s) => (
             <li
               key={s}
               className={`flex items-center gap-2 ${
@@ -113,7 +113,6 @@ export function Onboarding({
                   s === step ? "bg-zinc-900" : "bg-zinc-300"
                 }`}
               />
-              {i < 3 && <span className="text-zinc-200">·</span>}
             </li>
           ))}
         </ol>

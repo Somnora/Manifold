@@ -1,0 +1,94 @@
+// Can everything on the pages be read, and is the spend chart as wide as its card?
+//
+// Same setup as harness-workbench.mjs (a mock backend that serves the static
+// export, zero spend):
+//   BASE=http://127.0.0.1:8123 node e2e/readable.mjs
+// PW_CHANNEL=chrome uses the installed Chrome instead of Playwright's own.
+import { chromium } from "playwright";
+import { unreadable } from "./support/contrast.mjs";
+import { visit } from "./support/visit.mjs";
+
+const BASE = (process.env.BASE || "http://127.0.0.1:8123").replace(/\/+$/, "");
+const fail = [];
+const ok = (cond, msg) => {
+  console.log(`${cond ? "PASS" : "FAIL"}  ${msg}`);
+  if (!cond) fail.push(msg);
+};
+const ask = async (path, body) => {
+  const answer = await fetch(`${BASE}${path}`, body && {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return answer.json();
+};
+
+// A machine and a finished job, so that their cards are there. The checks before
+// this one may have left some.
+if (!(await ask("/instances")).instances.some((i) => i.status === "active")) {
+  await ask("/instances", {
+    instance_type: "gpu_1x_a10", region: "us-east-1",
+    filesystem: (await ask("/filesystems")).filesystems[0].name,
+    ssh_key_name: (await ask("/ssh-keys")).ssh_keys[0] });
+  for (const end = Date.now() + 30000; Date.now() < end; await new Promise((r) => setTimeout(r, 200)))
+    if ((await ask("/instances")).instances.some((i) => i.ssh_status === "connected")) break;
+}
+await ask("/tasks", { template: "gpu-smoke", parameters: {} });
+
+const browser = await chromium.launch({ channel: process.env.PW_CHANNEL });
+const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+page.setDefaultTimeout(10000);
+page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
+const press = (name) => page.getByRole("button", { name, exact: true }).first().click();
+const readable = async (what) => {
+  await page.waitForTimeout(700);
+  const low = await unreadable(page.locator("body"));
+  ok(low.length === 0, `${what}${low.length ? `:\n        ${low.join("\n        ")}` : ""}`);
+};
+
+for (const [name, path, asksFor, ...opened] of [
+  ["Instances", "/", "/instances",
+    ["the hardware guide", () => page.getByText("Which GPU do I need?").click()],
+    ["a chat in the dock", () => press("Chat")],
+    ["files in the dock", () => press("Files")],
+    ["the disk in the dock", () => press("Browse")],
+    ["a new workspace", () => press("+ Launch Workspace")]],
+  ["Models", "/models", "/local-runners",
+    ["how an agent connects", () => press("Connect Any Agent")]],
+  ["Models: this computer", "/models?tab=local", "/local-runners"],
+  ["Jobs", "/jobs", "/templates",
+    ["a template that is written", () => press("New template")],
+    ["a config that is drafted", () => press("Draft a config")]],
+  ["Storage", "/storage", "/filesystems"],
+  ["Workbench", "/workbench", "/harness/sessions",
+    ["a new session", () => page.getByTestId("new-workbench-session-btn").click()]],
+  ["Autopilot", "/autopilot", "/autopilot/runs"],
+  ["Activity: spend", "/history", "/launches"],
+  ["Activity: audit", "/history?tab=audit", "/audit"],
+  ["Settings", "/settings", "/settings/status"],
+]) {
+  await visit(page, `${BASE}${path}`, asksFor);
+  await readable(name);
+  for (const [what, act] of opened) {
+    await act();
+    await readable(`${name}, ${what}`);
+  }
+}
+
+await visit(page, `${BASE}/history`, "/spend/breakdown");
+const chart = page.getByRole("img", { name: "Spend per bucket" });
+await chart.waitFor();
+for (const width of [1400, 900]) {
+  await page.setViewportSize({ width, height: 1000 });
+  await page.waitForTimeout(300);
+  const [drawn, card] = await chart.evaluate((svg) => {
+    const bars = [...svg.querySelectorAll("rect")].map((r) => r.getBoundingClientRect().right);
+    const box = svg.parentElement.getBoundingClientRect();
+    return [Math.max(...bars) - box.left, box.width];
+  });
+  ok(drawn > card * 0.97 && drawn <= card + 1,
+     `in a window of ${width} the chart fills its card (${Math.round(drawn)} of ${Math.round(card)})`);
+}
+await browser.close();
+if (fail.length) {
+  console.error(`\n${fail.length} failed`);
+  process.exit(1);
+}
+console.log("\nall passed");

@@ -10,6 +10,7 @@
 // for the demo was black on black, and the packaged app cannot run it. A limit
 // written "4,00" was saved as 0.
 import { chromium } from "playwright";
+import { unreadable } from "./support/contrast.mjs";
 
 const BASE = (process.env.BASE || "http://127.0.0.1:8123").replace(/\/+$/, "");
 const fail = [];
@@ -47,28 +48,13 @@ const install = async (status) => {
   return { page, sent, welcome: page.getByText("Manifold setup") };
 };
 
-// How far apart the text and what is behind it are, as WCAG counts it.
-const contrast = (locator) => locator.evaluate((element) => {
-  const light = (color) => {
-    const canvas = document.createElement("canvas").getContext("2d");
-    canvas.fillStyle = color;
-    canvas.fillRect(0, 0, 1, 1);
-    const [r, g, b] = [...canvas.getImageData(0, 0, 1, 1).data].map((v) =>
-      v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  const style = getComputedStyle(element);
-  const [a, b] = [light(style.color), light(style.backgroundColor)].sort((x, y) => y - x);
-  return (a + 0.05) / (b + 0.05);
-});
-
 {
   const { page, sent, welcome } = await install({ demo: false, demo_command: DEMO });
   await welcome.waitFor();
   const command = page.getByText(DEMO, { exact: true });
   ok(await command.count() === 1, "the packaged app names its own command for the demo");
-  const apart = await contrast(command);
-  ok(apart > 4.5, `and one can read it (contrast ${apart.toFixed(1)})`);
+  const low = await unreadable(welcome.locator("xpath=../.."));
+  ok(low.length === 0, `and one can read it, like the rest of the welcome (${low.join("; ")})`);
   ok(await page.getByText("uv run").count() === 0, "and none that needs a checkout");
 
   await page.getByRole("button", { name: "Skip for now" }).click();
