@@ -570,6 +570,30 @@ def test_agent_cli_names_a_cloud_that_did_not_answer():
         assert "1 launch(es) there may be running and billing" in text
 
 
+def test_agent_cli_gives_a_new_session_mcp_servers(monkeypatch, capsys):
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(422, json={"detail": "unknown MCP server 'gone'"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(agent_cli.httpx, "AsyncClient", lambda **kw: real(
+        transport=httpx.MockTransport(handler), base_url="http://test"))
+    start = ["--model", "m", "--no-workspace", "-p", "hello"]
+    with pytest.raises(SystemExit) as end:
+        agent_cli.main([*start, "--mcp", "docs", "--mcp", "gone"])
+    assert end.value.code == 1 and "unknown MCP server 'gone'" in "".join(capsys.readouterr())
+    with pytest.raises(SystemExit):
+        agent_cli.main(start)
+    assert [body.get("mcp_servers") for body in sent] == [["docs", "gone"], None]
+    # One that exists keeps its tools, so this would do nothing.
+    with pytest.raises(SystemExit) as end:
+        agent_cli.main(["--resume", "hs_1", "--mcp", "docs"])
+    assert end.value.code == 2 and "--mcp is for a new session" in capsys.readouterr().err
+    assert len(sent) == 2
+
+
 def test_agent_cli_auto_gpu_plan_confirm_and_deploy():
     """Verify --auto-gpu calls /models/plan, displays cost/VRAM, respects 'n'
     abort (zero deploys), and calls /models/deploy when confirmed with 'y'."""

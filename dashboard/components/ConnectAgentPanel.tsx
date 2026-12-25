@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
 import { api } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
+import { CopyButton } from "@/components/CopyButton";
 
 // "Manifold is open" and "Manifold is connected to this agent session" are
 // different states, and Phase 88 started with a lost session where both
@@ -100,22 +100,6 @@ export function ConnectAgentPanel({
 }
 
 export function CommandLine({ label, command }: { label: string; command: string }) {
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState("");
-
-  // navigator.clipboard is undefined on a page served over plain HTTP from
-  // anything but localhost, so this throws rather than rejecting: catch it
-  // and say so, the way the file browser does.
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(command);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError("Could not access the clipboard. Select the command and copy it.");
-    }
-  }
-
   return (
     <div>
       <p className="text-xs text-zinc-400">{label}</p>
@@ -123,15 +107,11 @@ export function CommandLine({ label, command }: { label: string; command: string
         <code className="flex-1 overflow-x-auto whitespace-nowrap rounded border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 font-mono text-xs text-zinc-700">
           {command}
         </code>
-        <button
-          type="button"
-          onClick={copy}
+        <CopyButton
+          text={command}
           className="shrink-0 rounded border border-zinc-300 px-2.5 py-1.5 text-xs text-zinc-600 hover:border-zinc-400 hover:text-zinc-900"
-        >
-          {copied ? "Copied" : "Copy"}
-        </button>
+        />
       </div>
-      {error && <p className="mt-1 text-xs text-red-700">{error}</p>}
     </div>
   );
 }

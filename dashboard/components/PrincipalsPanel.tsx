@@ -1,14 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import {
-  api,
-  ApiError,
-  type Principal,
-  type PrincipalRole,
-} from "@/lib/api";
+import { useState } from "react";
+import { api, ApiError, type PrincipalRole } from "@/lib/api";
+import { readAmount } from "@/lib/amount";
 import { formatDate } from "@/lib/format";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { ask } from "@/components/Ask";
+import { CopyButton } from "@/components/CopyButton";
 
 // What each role means, shown where the choice is made (Phase 80).
 const ROLE_HELP: Record<PrincipalRole, string> = {
@@ -23,44 +21,39 @@ const ROLE_HELP: Record<PrincipalRole, string> = {
 // exactly once, in the mint response; the backend keeps only a hash.
 // Management is owner-token-only until roles arrive (Phase 80).
 export function PrincipalsPanel() {
-  const [principals, setPrincipals] = useState<Principal[]>([]);
-  const [authEnabled, setAuthEnabled] = useState<boolean | null>(null);
+  const { data, error: loadError, refresh } = usePolling(
+    () => api.principals(),
+    ONCE,
+  );
+  const principals = data?.principals ?? [];
+  const authEnabled = data?.auth_enabled;
   const [name, setName] = useState("");
   const [role, setRole] = useState<PrincipalRole>("operator");
   const [ceiling, setCeiling] = useState("");
   const [minted, setMinted] = useState<{ name: string; token: string } | null>(
     null,
   );
-  const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  function load() {
-    api
-      .principals()
-      .then((r) => {
-        setPrincipals(r.principals);
-        setAuthEnabled(r.auth_enabled);
-      })
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
-  }
-  useEffect(load, []);
-
   async function mint() {
+    // An amount that is none must not make a token without a limit.
+    const cap = ceiling.trim()
+      ? readAmount(ceiling, { zero: "0 is no cap. A viewer launches nothing." })
+      : undefined;
+    if (typeof cap === "string") {
+      setError(`No token was made. The cap: ${cap}`);
+      return;
+    }
     setBusy(true);
     setError("");
     setMinted(null);
     try {
-      const usd = parseFloat(ceiling);
-      const r = await api.createPrincipal(
-        name.trim().toLowerCase(),
-        role,
-        Number.isFinite(usd) && usd > 0 ? usd : undefined,
-      );
+      const r = await api.createPrincipal(name.trim().toLowerCase(), role, cap);
       setMinted({ name: r.name, token: r.token });
-      setCopied(false);
       setName("");
-      load();
+      setCeiling("");
+      refresh();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
@@ -82,7 +75,7 @@ export function PrincipalsPanel() {
     setError("");
     try {
       await api.revokePrincipal(principalName);
-      load();
+      refresh();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     }
@@ -114,11 +107,13 @@ export function PrincipalsPanel() {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. claude-mcp, ci-runner"
+              aria-label="Name of the token"
               className="w-56 rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
             />
             <select
               value={role}
               onChange={(e) => setRole(e.target.value as PrincipalRole)}
+              aria-label="Role"
               className="rounded border border-zinc-300 bg-white px-2 py-1.5 text-sm"
             >
               <option value="viewer">viewer</option>
@@ -129,6 +124,7 @@ export function PrincipalsPanel() {
               value={ceiling}
               onChange={(e) => setCeiling(e.target.value)}
               placeholder="$/hr cap"
+              aria-label="Hourly cap in USD"
               title="Enforced hourly ceiling on this principal's attributed spend. A launch that would exceed it is refused. Leave empty for no ceiling."
               className="w-20 rounded border border-zinc-300 px-2 py-1.5 text-sm"
             />
@@ -156,17 +152,16 @@ export function PrincipalsPanel() {
             <code className="break-all rounded bg-white px-2 py-1 font-mono text-xs text-zinc-800">
               {minted.token}
             </code>
-            <button
-              onClick={() =>
-                navigator.clipboard
-                  .writeText(minted.token)
-                  .then(() => setCopied(true))
-              }
+            <CopyButton
+              text={minted.token}
               className="shrink-0 rounded border border-amber-400 px-2 py-1 text-xs text-amber-900 hover:bg-amber-100"
-            >
-              {copied ? "Copied" : "Copy"}
-            </button>
+            />
           </div>
+          <p className="mt-2 text-xs text-amber-900">
+            Its caller sends it as a bearer token. An agent gets it as{" "}
+            <span className="font-mono">MANIFOLD_API_TOKEN</span> in the env
+            block of its MCP config.
+          </p>
         </div>
       )}
 
@@ -222,7 +217,9 @@ export function PrincipalsPanel() {
         </ul>
       )}
 
-      {error && <p className="mt-3 text-xs text-red-700">{error}</p>}
+      {(error || loadError) && (
+        <p className="mt-3 text-xs text-red-700">{error || loadError}</p>
+      )}
     </div>
   );
 }

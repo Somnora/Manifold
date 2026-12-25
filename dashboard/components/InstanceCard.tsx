@@ -12,6 +12,7 @@ import {
   type UnpersistedFile,
 } from "@/lib/api";
 import { Badge, StatusBadge } from "@/components/Badge";
+import { CopyButton } from "@/components/CopyButton";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { TelemetryChart } from "@/components/TelemetryChart";
@@ -83,7 +84,6 @@ export function InstanceCard({
     ssh_command: string;
   } | null>(null);
   const [attachingIde, setAttachingIde] = useState(false);
-  const [copiedCmd, setCopiedCmd] = useState(false);
   const [detachedOpen, setDetachedOpen] = useState(false);
 
   // Latch "has been connected". The SSH supervisor can briefly flip to
@@ -642,16 +642,10 @@ export function InstanceCard({
           {ideInfo && (
             <div className="mt-2 flex items-center gap-2 rounded bg-white p-2 text-xs font-mono text-zinc-600 border border-zinc-200">
               <span className="flex-1">{ideInfo.ssh_command}</span>
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(ideInfo.ssh_command);
-                  setCopiedCmd(true);
-                  setTimeout(() => setCopiedCmd(false), 2000);
-                }}
+              <CopyButton
+                text={ideInfo.ssh_command}
                 className="rounded border border-zinc-300 px-2 py-0.5 hover:bg-zinc-50"
-              >
-                {copiedCmd ? "Copied!" : "Copy"}
-              </button>
+              />
             </div>
           )}
         </div>

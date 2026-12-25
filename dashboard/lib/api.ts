@@ -2678,6 +2678,7 @@ export type HarnessSessionView = HarnessSessionSummary & {
   // The image a docker session's commands run in, null for any other.
   // Absent from a backend older than Phase 129.
   sandbox_image?: string | null;
+  mcp_servers?: string[];
   tool_mode: string;
   tool_names: string[];
   turns: HarnessTurn[];
@@ -2734,6 +2735,7 @@ export type HarnessSessionCreateBody = {
   instance_id?: string;
   sandbox?: "docker" | "host";
   sandbox_image?: string;
+  mcp_servers?: string[];
   message?: string;
   gated_classes?: string[];
   token_budget?: number;
@@ -2752,7 +2754,8 @@ export type HarnessMcpServer = {
   transport: string;
   enabled?: boolean;
   valid?: boolean;
-  allow_operators?: boolean;
+  operators?: boolean;
+  auto_approve?: string[];
   connected?: boolean | null;
   connect_error?: string | null;
   tools?: { name: string }[] | null;

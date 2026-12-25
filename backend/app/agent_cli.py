@@ -793,6 +793,7 @@ class AgentCLI:
         swarm: bool = False,
         sandbox: str = "auto",
         sandbox_image: str | None = None,
+        mcp_servers: list[str] | None = None,
     ) -> dict:
         if resume_id:
             view = await self._req("GET", f"/harness/sessions/{resume_id}")
@@ -843,6 +844,8 @@ class AgentCLI:
             body["sandbox"] = sandbox
         if sandbox_image:
             body["sandbox_image"] = sandbox_image
+        if mcp_servers:
+            body["mcp_servers"] = mcp_servers
 
         view = await self._req("POST", "/harness/sessions", json_body=body)
         self.session_id = view["id"]
@@ -1332,6 +1335,7 @@ class AgentCLI:
         swarm: bool = False,
         sandbox: str = "auto",
         sandbox_image: str | None = None,
+        mcp_servers: list[str] | None = None,
     ) -> int:
         await self.open_or_resume_session(
             model=model,
@@ -1344,6 +1348,7 @@ class AgentCLI:
             swarm=swarm,
             sandbox=sandbox,
             sandbox_image=sandbox_image,
+            mcp_servers=mcp_servers,
         )
         view = await self.follow_until_settled(interactive=False)
         status = view.get("status")
@@ -1385,6 +1390,7 @@ class AgentCLI:
         swarm: bool = False,
         sandbox: str = "auto",
         sandbox_image: str | None = None,
+        mcp_servers: list[str] | None = None,
     ) -> int:
         view = await self.open_or_resume_session(
             model=model,
@@ -1396,6 +1402,7 @@ class AgentCLI:
             swarm=swarm,
             sandbox=sandbox,
             sandbox_image=sandbox_image,
+            mcp_servers=mcp_servers,
         )
         where = view.get("sandbox_image") or view.get("sandbox")
         self.ui.banner(
@@ -1461,13 +1468,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-y", "--yes", action="store_true", help="Skip --auto-gpu confirmation prompt")
     p.add_argument("--remote", metavar="INSTANCE_ID", help="Bind workspace to a remote GPU instance")
     p.add_argument("--workspace-root", help="Workspace directory path (default: cwd for local, /workspace for remote)")
-    p.add_argument("--no-workspace", action="store_true", help="Run with no workspace (chat + manifold_ops/MCP only)")
+    p.add_argument("--no-workspace", action="store_true", help="Run with no workspace (chat, GPUs and --mcp servers only)")
     p.add_argument("--sandbox", choices=("auto", "docker", "host"), default="auto",
                    help="Where a new local session runs its commands: docker (a container that "
                         "sees only the folder and has no network) or host (this computer, asking "
                         "first). auto (default): what the backend's config.yaml says")
     p.add_argument("--sandbox-image", metavar="IMAGE",
                    help="Docker image for those commands, such as node:22 (implies --sandbox docker)")
+    p.add_argument("--mcp", action="append", metavar="NAME",
+                   help="Give a new session this server of mcp_servers.json (may be repeated)")
     p.add_argument("--resume", metavar="SESSION_ID", help="Resume an existing durable harness session")
     p.add_argument("-p", "--prompt", help="One-shot headless prompt (exits with truthful status code)")
     p.add_argument("--json", dest="json_mode", action="store_true", help="Emit machine-readable JSON in -p mode")
@@ -1505,6 +1514,7 @@ async def _async_main(args: argparse.Namespace) -> int:
                 swarm=bool(args.swarm),
                 sandbox=args.sandbox,
                 sandbox_image=args.sandbox_image,
+                mcp_servers=args.mcp,
             )
         return await cli.run_repl(
             model=args.model,
@@ -1516,6 +1526,7 @@ async def _async_main(args: argparse.Namespace) -> int:
             swarm=bool(args.swarm),
             sandbox=args.sandbox,
             sandbox_image=args.sandbox_image,
+            mcp_servers=args.mcp,
         )
     except CliHttpError as exc:
         if args.json_mode:
@@ -1531,6 +1542,8 @@ async def _async_main(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.mcp and args.resume:
+        parser.error("--mcp is for a new session: one that exists keeps its tools")
     code = asyncio.run(_async_main(args))
     sys.exit(code)
 

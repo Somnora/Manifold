@@ -19945,3 +19945,27 @@ training config and the comparison of two models.
 - The file list fills its pane; the dock's edge is what one drags.
 
 `readable.mjs` waited for a field that no instance has (`ssh_status`), so always for its whole 30 seconds.
+
+## 2026-12-25 - Phase 215: a limit is what was typed, and MCP servers for a session
+
+**Why.**
+- **Limits.** Settings saved the spending limits with every key: on the way to "12" the limit was $1, and a
+  field that was emptied for a new number was the default again. 0 meant the default too, so whoever typed it
+  to stop all launches allowed $4 an hour. "Transfer at most", emptied, was 0: nothing would have been copied
+  to this computer. The cap of a new token was dropped when it was no number, or 0: a token without a limit.
+- **MCP servers.** Settings listed the external ones, the session form named them, and only a request by hand or
+  an agent's `harness_start_session` could give one to a session.
+- A copy button said "Copied" when nothing was copied, another said nothing. In the list of servers the answer
+  of "Connect & refresh" stayed for good.
+
+**What happens now.**
+- `AmountField` saves when the field is left or Enter is pressed, says "Not saved yet" until then, and says
+  what is wrong with what is no amount (`lib/amount.ts`). 0 is refused where the backend reads it as "not set".
+- *Letting 0 stop every launch*: a stored 0 has meant "not set" since Phase 39, in every database there is.
+  Changing that would stop the launches of everybody who never typed a limit.
+- `McpServersField` in the session form, `manifold-agent --mcp NAME`. The backend decides as before who may give
+  which server. A session that exists keeps its tools, so `--mcp` with `--resume` is refused.
+- `CopyButton` everywhere. The Mac app's window engine can copy (asked with a small WKWebView); a page over
+  plain HTTP from another computer cannot, and is told to select the text.
+- The policies and the tokens are asked for until there is an answer; one failed request left "Loading
+  policies..." for good.

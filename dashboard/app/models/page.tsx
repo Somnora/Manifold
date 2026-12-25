@@ -16,6 +16,7 @@ import {
   type ModelPreset,
 } from "@/lib/api";
 import { ONCE, usePolling } from "@/lib/usePolling";
+import { CopyButton } from "@/components/CopyButton";
 import { ModalPortal } from "@/components/ModalPortal";
 import { ModelServersDialog } from "@/components/ModelServersDialog";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -1055,7 +1056,6 @@ function ConnectAgentModal({
   const [model, setModel] = useState(initialModel);
   const [cfg, setCfg] = useState<ExternalClientConfig | null>(null);
   const [err, setErr] = useState("");
-  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (clientTab === "manifold-agent") {
@@ -1094,13 +1094,6 @@ function ConnectAgentModal({
     clientTab === "manifold-agent"
       ? manifoldAgentCmd
       : (effectiveCfg?.command ?? "");
-
-  function copyCommand() {
-    if (!commandText) return;
-    navigator.clipboard?.writeText(commandText);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  }
 
   return (
     <ModalPortal onClose={onClose} labelledBy="connect-agent-title">
@@ -1172,13 +1165,12 @@ function ConnectAgentModal({
                 <span className="font-medium text-zinc-700">
                   One-command shell launch
                 </span>
-                <button
-                  type="button"
-                  onClick={copyCommand}
-                  className="rounded border border-zinc-300 px-2.5 py-0.5 text-[11px] hover:bg-zinc-50"
-                >
-                  {copied ? "Copied!" : "Copy"}
-                </button>
+                {commandText && (
+                  <CopyButton
+                    text={commandText}
+                    className="rounded border border-zinc-300 px-2.5 py-0.5 text-[11px] hover:bg-zinc-50"
+                  />
+                )}
               </div>
               <pre className="overflow-x-auto rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-800">
                 {commandText}

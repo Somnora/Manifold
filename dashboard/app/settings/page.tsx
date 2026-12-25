@@ -733,27 +733,27 @@ function GatewayAliasesCard() {
   );
 }
 
+const MCP_EXAMPLE = `{"mcpServers": {
+  "files": {"command": "/path/to/server", "args": ["--stdio"]}
+}}`;
+
 function ExternalMcpServersCard() {
   const { data, error, refresh } = usePolling(
     () => api.harnessMcpServers(false),
     15000,
   );
   const [probing, setProbing] = useState(false);
-  const [probeResult, setProbeResult] = useState<{
-    config_path?: string | null;
-    config_error?: string | null;
-    servers: Awaited<ReturnType<typeof api.harnessMcpServers>>["servers"];
-  } | null>(null);
   const [probeErr, setProbeErr] = useState("");
 
-  const view = probeResult ?? data;
+  const view = data;
 
+  // The connections stay open, so the list that is read next shows them. It
+  // used to show the answer of this request for good.
   async function probeAll() {
     setProbing(true);
     setProbeErr("");
     try {
-      const res = await api.harnessMcpServers(true);
-      setProbeResult(res);
+      await api.harnessMcpServers(true);
       refresh();
     } catch (err) {
       setProbeErr(err instanceof ApiError ? err.message : String(err));
@@ -782,7 +782,8 @@ function ExternalMcpServersCard() {
         <span className="font-mono">
           {view?.config_path || "mcp_servers.json"}
         </span>
-        . Key names only — secret values are never exposed.
+        , which is read again at every use. A Workbench session gets the ones
+        that you tick for it. Values of keys are never shown.
       </p>
 
       {(error || probeErr) && (
@@ -799,9 +800,18 @@ function ExternalMcpServersCard() {
       {view === null ? (
         <p className="mt-3 text-xs text-zinc-400">Checking MCP servers...</p>
       ) : view.servers.length === 0 ? (
-        <p className="mt-3 text-xs text-zinc-400">
-          No external MCP servers configured.
-        </p>
+        <div className="mt-3 space-y-1.5 text-xs text-zinc-500">
+          <p>
+            No external MCP servers configured. To add one, write it into that
+            file, for example:
+          </p>
+          <pre className="overflow-x-auto rounded border border-zinc-200 bg-zinc-50 p-2.5 font-mono text-[11px] text-zinc-700">
+            {MCP_EXAMPLE}
+          </pre>
+          <p>
+            More under &quot;External MCP servers&quot; in docs/agent-harness.md.
+          </p>
+        </div>
       ) : (
         <div className="mt-3 space-y-2">
           {view.servers.map((srv) => (
@@ -819,16 +829,20 @@ function ExternalMcpServersCard() {
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="font-mono text-[11px] text-zinc-500">
-                    tools: {srv.tools != null ? srv.tools.length : "—"}
-                  </span>
+                  {srv.tools != null && (
+                    <span className="font-mono text-[11px] text-zinc-500">
+                      tools: {srv.tools.length}
+                    </span>
+                  )}
                   <Badge
                     label={
-                      srv.connected === true
-                        ? "connected"
-                        : srv.connected === false
-                          ? "disconnected"
-                          : "unknown"
+                      srv.enabled === false
+                        ? "disabled"
+                        : srv.connected === true
+                          ? "connected"
+                          : srv.connected === false
+                            ? "not connected"
+                            : "unknown"
                     }
                     tone={
                       srv.connected === true
@@ -840,6 +854,11 @@ function ExternalMcpServersCard() {
                   />
                 </div>
               </div>
+              {!!srv.tools?.length && (
+                <p className="mt-1 break-words font-mono text-[11px] text-zinc-500">
+                  {srv.tools.map((t) => t.name).join(", ")}
+                </p>
+              )}
               {(srv.connect_error || srv.error) && (
                 <p className="mt-1 text-[11px] text-red-700">
                   {srv.connect_error || srv.error}

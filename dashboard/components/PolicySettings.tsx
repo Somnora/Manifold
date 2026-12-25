@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   api,
   ApiError,
@@ -8,30 +8,26 @@ import {
   type Preferences,
   type PreferencesPatch,
 } from "@/lib/api";
+import { ONCE, usePolling } from "@/lib/usePolling";
+import { AmountField } from "@/components/AmountField";
+
+// The backend reads 0 as "not set", which is the default and not "nothing".
+const ZERO_IS_NO_LIMIT =
+  "0 does not stop launches. Leave it empty for the default.";
 
 // The three policies that decide how Manifold behaves when nobody is
 // watching: what pauses for you, what pings you, and what happens to your
 // files when a GPU is torn down.
 export function PolicySettings() {
-  const [prefs, setPrefs] = useState<Preferences | null>(null);
-  const [defaults, setDefaults] = useState<{
-    max_concurrent_instances: number;
-    max_hourly_spend_usd: number;
-  } | null>(null);
+  const { data: loaded, error: loadError } = usePolling(
+    () => api.preferences(),
+    ONCE,
+  );
+  const [changed, setPrefs] = useState<Preferences | null>(null);
+  const prefs = changed ?? loaded?.preferences ?? null;
+  const defaults = loaded?.guardrail_defaults;
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    api
-      .preferences()
-      .then((r) => {
-        setPrefs(r.preferences);
-        setDefaults(r.guardrail_defaults);
-      })
-      .catch((err) =>
-        setError(err instanceof ApiError ? err.message : String(err)),
-      );
-  }, []);
 
   // Optimistic: flip the switch immediately, then persist. A settings toggle
   // that lags behind the click feels broken even when it is working.
@@ -66,7 +62,9 @@ export function PolicySettings() {
   if (!prefs) {
     return (
       <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-500">
-        Loading policies...
+        {loadError
+          ? `The policies could not be loaded: ${loadError}`
+          : "Loading policies..."}
       </section>
     );
   }
@@ -91,69 +89,27 @@ export function PolicySettings() {
         </p>
 
         <div className="mt-3 flex flex-wrap gap-6">
-          <label className="block text-xs font-medium text-zinc-600">
-            Max instances at once
-            <input
-              type="number"
-              min={0}
-              step={1}
-              value={prefs.guardrails.max_concurrent_instances || ""}
-              placeholder={String(defaults?.max_concurrent_instances ?? 1)}
-              onChange={(e) =>
-                save({
-                  guardrails: {
-                    max_concurrent_instances: Math.max(
-                      0,
-                      Math.floor(Number(e.target.value) || 0),
-                    ),
-                  },
-                })
-              }
-              className="mt-1 block w-28 rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
-            />
-          </label>
-          <label className="block text-xs font-medium text-zinc-600">
-            Max hourly spend (USD)
-            <input
-              type="number"
-              min={0}
-              step={0.5}
-              value={prefs.guardrails.max_hourly_spend_usd || ""}
-              placeholder={String(defaults?.max_hourly_spend_usd ?? 4)}
-              onChange={(e) =>
-                save({
-                  guardrails: {
-                    max_hourly_spend_usd: Math.max(
-                      0,
-                      Number(e.target.value) || 0,
-                    ),
-                  },
-                })
-              }
-              className="mt-1 block w-28 rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
-            />
-          </label>
-          <label className="block text-xs font-medium text-zinc-600">
-            Monthly budget (USD)
-            <input
-              type="number"
-              min={0}
-              step={25}
-              value={prefs.guardrails.monthly_budget_usd || ""}
-              placeholder="none"
-              onChange={(e) =>
-                save({
-                  guardrails: {
-                    monthly_budget_usd: Math.max(
-                      0,
-                      Number(e.target.value) || 0,
-                    ),
-                  },
-                })
-              }
-              className="mt-1 block w-28 rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
-            />
-          </label>
+          <AmountField
+            label="Max instances at once"
+            value={prefs.guardrails.max_concurrent_instances || ""}
+            placeholder={String(defaults?.max_concurrent_instances ?? "")}
+            rule={{ whole: true, blank: 0, zero: ZERO_IS_NO_LIMIT }}
+            onSave={(n) => save({ guardrails: { max_concurrent_instances: n } })}
+          />
+          <AmountField
+            label="Max hourly spend (USD)"
+            value={prefs.guardrails.max_hourly_spend_usd || ""}
+            placeholder={String(defaults?.max_hourly_spend_usd ?? "")}
+            rule={{ blank: 0, zero: ZERO_IS_NO_LIMIT }}
+            onSave={(n) => save({ guardrails: { max_hourly_spend_usd: n } })}
+          />
+          <AmountField
+            label="Monthly budget (USD)"
+            value={prefs.guardrails.monthly_budget_usd || ""}
+            placeholder="none"
+            rule={{ blank: 0 }}
+            onSave={(n) => save({ guardrails: { monthly_budget_usd: n } })}
+          />
         </div>
         <p className="mt-2 text-[11px] leading-relaxed text-zinc-400">
           The first two are enforced: a launch that would breach either is
@@ -319,27 +275,16 @@ export function PolicySettings() {
               </span>
             </label>
 
-            <label className="block text-xs font-medium text-zinc-600">
-              Transfer at most
-              <span className="mt-1 flex items-center gap-2">
-                <input
-                  type="number"
-                  min={0}
-                  step={5}
-                  value={ds.max_local_gib}
-                  onChange={(e) =>
-                    save({
-                      data_safety: { max_local_gib: Number(e.target.value) },
-                    })
-                  }
-                  className="w-24 rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
-                />
-                <span className="text-xs font-normal text-zinc-500">
-                  GiB per instance. Anything that does not fit is left behind
-                  and reported, never dropped silently.
-                </span>
+            <AmountField
+              label="Transfer at most"
+              value={ds.max_local_gib}
+              onSave={(n) => save({ data_safety: { max_local_gib: n } })}
+            >
+              <span className="text-xs font-normal text-zinc-500">
+                GiB per instance. Anything that does not fit is left behind and
+                reported, never dropped silently.
               </span>
-            </label>
+            </AmountField>
           </div>
         )}
 

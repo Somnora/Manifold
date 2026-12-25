@@ -15,7 +15,9 @@ import {
 import { authHeaders } from "@/lib/token";
 import { usePolling } from "@/lib/usePolling";
 import { useFollow } from "@/lib/useFollow";
+import { CopyButton } from "@/components/CopyButton";
 import { LocalFolderField } from "@/components/LocalFolders";
+import { McpServersField } from "@/components/McpServersField";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import {
@@ -69,29 +71,14 @@ function pathEnd(folder: string): string {
 }
 
 function FencedCodeBlock({ lang, code }: { lang: string; code: string }) {
-  const [copied, setCopied] = useState(false);
-
-  async function copyCode() {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      /* clipboard unavailable */
-    }
-  }
-
   return (
     <div className="overflow-hidden rounded-md border border-zinc-200 bg-zinc-950">
       <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-100 px-3 py-1 font-mono text-[10px] text-zinc-500">
         <span>{lang || "code"}</span>
-        <button
-          type="button"
-          onClick={copyCode}
+        <CopyButton
+          text={code}
           className="rounded border border-zinc-300 bg-white px-1.5 py-0.5 text-[10px] text-zinc-700 hover:bg-zinc-200"
-        >
-          {copied ? "Copied" : "Copy"}
-        </button>
+        />
       </div>
       <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-zinc-800">
         {code}
@@ -716,6 +703,8 @@ export default function WorkbenchPage() {
                         {session.id} · {session.model_ref} · sandbox:{" "}
                         {session.sandbox}
                         {session.sandbox_image && ` (${session.sandbox_image})`}
+                        {!!session.mcp_servers?.length &&
+                          ` · MCP: ${session.mcp_servers.join(", ")}`}
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -1469,6 +1458,7 @@ function NewSessionModal({
   const [spendCap, setSpendCap] = useState("");
   const [deepModel, setDeepModel] = useState("");
   const [swarm, setSwarm] = useState(true);
+  const [mcpServers, setMcpServers] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
@@ -1489,6 +1479,7 @@ function NewSessionModal({
         instance_id: workspaceKind === "remote_gpu" ? instanceId : undefined,
         sandbox,
         sandbox_image: sandboxImage,
+        mcp_servers: mcpServers.length ? mcpServers : undefined,
         message: message.trim() || undefined,
         spend_limit_usd: spendCap ? Number(spendCap) : undefined,
         swarm,
@@ -1630,7 +1621,7 @@ function NewSessionModal({
               }
               className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
             >
-              <option value="none">No workspace (chat + manifold_ops/MCP)</option>
+              <option value="none">None (chat, GPUs, MCP servers)</option>
               <option value="local">Local repository (admin)</option>
               <option value="remote_gpu">Remote GPU instance</option>
             </select>
@@ -1700,6 +1691,8 @@ function NewSessionModal({
             className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
           />
         </label>
+
+        <McpServersField given={mcpServers} onChange={setMcpServers} />
 
         <label className="block space-y-1">
           <span className="font-medium text-zinc-700">

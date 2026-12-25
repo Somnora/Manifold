@@ -1,6 +1,7 @@
 // End-to-end check of a REAL Workbench session: a person allows a folder,
 // picks where commands run, starts an agent on it, approves a command, watches
-// it finish, and is told why it stops when it gets stuck.
+// it finish, and is told why it stops when it gets stuck. Then a session with an
+// external MCP server, and the limits in Settings.
 //
 // The other Workbench check (harness-workbench.mjs) runs against mock mode,
 // where local sessions are refused, so it can only show that pages render.
@@ -42,6 +43,7 @@ const SCRIPTS = {
     { path: "calc.py", old_text: "TEXT THAT IS NOT THERE", new_text: "x" },
   ]),
   "Leave it": ["Leaving calc.py as it is."],
+  "Look it up": [["mcp__notes__search", { text: "add" }], "The notes say it all."],
   // The first reply only writes its call as text. Nothing has run by the next
   // request, so the model sends the same text again.
   "Look again": ['read_file {"path": "calc.py"}', "calc.py holds one function, add()."],
@@ -254,4 +256,80 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   await image.waitFor();
   ok(await inDocker.isChecked() && (await image.inputValue()) === "node:22",
      "the form remembers the image");
+
+  // 10. An external MCP server. Settings listed them, and nothing in the page
+  // could give one to a session.
+  const settings = `${base}/settings/?token=${token}`;
+  await visit(page, settings, "/harness/mcp-servers");
+  const servers = page.locator("section", { hasText: "External MCP Servers" }).last();
+  await servers.getByText('"command": "/path/to/server"').waitFor();
+  ok(true, "without a server, Settings shows what an entry looks like");
+  const python = path.resolve("../backend/.venv/bin/python");
+  fs.writeFileSync(path.join(home, "notes.py"), [
+    "from mcp.server.fastmcp import FastMCP",
+    'server = FastMCP("notes")',
+    "@server.tool()",
+    "def search(text: str) -> str:",
+    '    "Searches the notes."',
+    '    return f"the notes on {text}"',
+    "server.run()", ""].join("\n"));
+  fs.writeFileSync(path.join(place.data, "mcp_servers.json"), JSON.stringify({ mcpServers: {
+    notes: { command: python, args: [path.join(home, "notes.py")], auto_approve: ["search"] },
+    broken: { command: python, autoApprove: [] } } }));
+  await servers.getByRole("button", { name: "Connect & refresh" }).click();
+  await servers.getByText("connected", { exact: true }).waitFor({ timeout: 30000 });
+  ok(/notes stdio tools: 1 connected search/i.test(squash(await servers.innerText())),
+     "it says which tools a server has", squash(await servers.innerText()));
+  await shot("10-mcp-settings");
+
+  await visit(page, `${base}/workbench/?token=${token}`, "/harness/sessions");
+  await page.getByTestId("new-workbench-session-btn").click();
+  await form.getByLabel("Model Ref / Alias").fill(`local:e2e/${MODEL}`);
+  await form.getByRole("combobox", { name: /^Workspace/ }).selectOption("none");
+  await form.getByLabel("First Prompt (optional)").fill("Look it up");
+  await form.getByRole("checkbox", { name: /^notes/ }).check();
+  ok(await form.getByRole("checkbox", { name: /^broken/ }).isDisabled() &&
+     await form.getByText("asks before every tool except search").count() === 1,
+     "the form offers the servers, and says which cannot be used");
+  await shot("10-mcp-form");
+  await form.getByRole("button", { name: "Create Session" }).click();
+  await form.waitFor({ state: "detached" });
+  await page.getByText("The notes say it all.").first().waitFor();
+  const [asked] = (await call("GET", "/harness/sessions")).body.sessions;
+  const found = (await call("GET", `/harness/sessions/${asked.id}`)).body.turns
+    .find((t) => t.role === "tool");
+  ok(found.content.includes("the notes on add"), "the session used it", found.content);
+  ok(await page.getByText("MCP: notes").count() === 1, "and says that it has it");
+
+  // 11. Limits. With every key a new limit was saved, "12" was $1 in between,
+  // and 0 was the default. A cap that is no number made a token without one.
+  await visit(page, settings, "/preferences");
+  const limit = page.getByLabel("Max hourly spend (USD)");
+  const saved = async () =>
+    (await call("GET", "/preferences")).body.preferences.guardrails.max_hourly_spend_usd;
+  await limit.fill("12");
+  await page.getByText("Not saved yet. Press Enter.").waitFor();
+  await new Promise((r) => setTimeout(r, 400));
+  ok(await saved() === 0, "a limit is not saved while it is typed");
+  await limit.press("Enter");
+  await until("the limit", async () => (await saved()) === 12);
+  for (const [typed, says] of [["1,50", "is not an amount"], ["0", "0 does not stop launches"]]) {
+    await limit.fill(typed);
+    await limit.press("Enter");
+    await page.getByText(says).waitFor();
+  }
+  ok(await saved() === 12, "what is no limit is said and not saved");
+
+  const made = async () => (await call("GET", "/principals")).body.principals;
+  await page.getByLabel("Name of the token").fill("helper");
+  await page.getByLabel("Hourly cap in USD").fill("1,50");
+  await page.getByRole("button", { name: "Mint token" }).click();
+  await page.getByText("No token was made.").waitFor();
+  ok((await made()).length === 0, "a cap that is none makes no token");
+  await page.getByLabel("Hourly cap in USD").fill("1.50");
+  await page.getByRole("button", { name: "Mint token" }).click();
+  await page.getByText("Token for 'helper'").waitFor();
+  const [helper] = await made();
+  ok(helper.max_hourly_spend_usd === 1.5, "and one that is makes one with it", JSON.stringify(helper));
+  await shot("11-token");
 });

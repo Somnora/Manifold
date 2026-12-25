@@ -1263,6 +1263,9 @@ the repository, so that the commit its results name can still be looked at.
 ## External MCP servers
 
 A session can use tools from external MCP servers, named `mcp__<server>__<tool>`.
+It gets the ones you pick when you start it: tick them in the Workbench's
+new-session form, or use `manifold-agent --mcp NAME`, or `mcp_servers` in
+`POST /harness/sessions` and the MCP tool `harness_start_session`.
 They are configured in `mcp_servers.json` next to Manifold's database (the
 repository root in development; the file name is `harness.mcp_servers_file`,
 and an absolute path there is used as it is). A folder that holds that
