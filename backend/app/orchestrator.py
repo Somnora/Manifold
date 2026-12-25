@@ -94,6 +94,7 @@ from .connections import (
 )
 from .db import Database, node_status_from_launch, utcnow
 from .disk import disk_is_full, hash_file, keep_room
+from .estimates import free_instead
 from .lambda_api import (
     FilesystemInfo,
     InstanceInfo,
@@ -5817,12 +5818,49 @@ class Orchestrator:
         if not reported:
             return ""
         if not elsewhere:
+            free = self._free_instead(plan, list(types.values()))
             return ("None of those types have capacity in any region right "
-                    "now; try again later.")
+                    "now; try again later"
+                    + (f", or take another machine that is free now and has "
+                       f"at least as much GPU memory: {free}." if free else ".")
+                    + (f" Only a machine in {plan.region} can attach "
+                       f"'{plan.filesystem}'." if free and plan.filesystem else ""))
+        # The files are in this region, and the type asked for is not.
+        free = (self._free_instead(plan, list(types.values()), only_region=True)
+                if plan.filesystem else "")
         return ("Available right now: " + "; ".join(elsewhere)
                 + ". Relaunch there (a persistent filesystem must be in the "
                   "same region), or call list-launch-options for co-located "
-                  "targets.")
+                  "targets."
+                + (f" Free in {plan.region}, with at least as much GPU memory: "
+                   f"{free}." if free else ""))
+
+    def _free_instead(self, plan: "LaunchPlan", types: list, *,
+                      only_region: bool = False) -> str:
+        """What else this launch's owner could take now (estimates.free_instead).
+        Advice: a new launch goes through every guard. A machine that policy or
+        its price alone rules out is not named."""
+        if plan.mesh_mode is not None:
+            # A node of a cluster needs as many of them as the cluster has
+            # nodes, and a catalog does not say how many are free.
+            return ""
+        launch = self.db.get_launch(plan.launch_id) or {}
+        owner = launch.get("created_by")
+        role = self._role_of(owner)
+
+        def may_launch(spec, region: str) -> bool:
+            return (spec.name not in plan.types_to_try
+                    and self.price_over_budget(spec.price_cents_per_hour, owner) is None
+                    and self.policy.allows_launch(
+                        instance_type=spec.name, region=region,
+                        hourly_rate_usd=spec.price_cents_per_hour / 100.0,
+                        max_lifetime_seconds=launch.get("max_lifetime_seconds"),
+                        role=role) is None)
+
+        # Without a filesystem no region is better than another.
+        return free_instead(types, plan.types_to_try[0],
+                            plan.region if plan.filesystem else "",
+                            may_launch=may_launch, only_region=only_region)
 
     async def _wait_until_active(
         self, plan: LaunchPlan, instance_id: str

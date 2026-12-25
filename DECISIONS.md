@@ -19646,3 +19646,21 @@ removes only one of them.
 
 **Found on the way.** .env.example has `GCP_DEFAULT_ZONE=` with nothing after it. In a copy of it the
 usual zone was replaced by an empty one, and a launch that names no zone asked Google for "".
+
+## 2026-12-25 - Phase 200: a launch that finds no capacity says what is free
+
+**Why.** In the owner's December record 5 of 31 launches ended with "None of those types have
+capacity in any region right now; try again later". Each time another machine was launched one and a
+half to two and a half minutes later, and it was free. Four of the five had at least as much GPU
+memory. Manifold had the list that says so in its hands.
+
+**What is said now.** Up to three machines that are free and have at least as much GPU memory, with
+the number of GPUs, the memory and the price. With a filesystem, the ones in its region come first,
+and the text says that only that region can attach it. When the type asked for is free only in
+another region, machines beside the files are named too.
+- *Launching one of them by itself*: another machine is another price, and two GPUs of 48 GB are not
+  one of 96 GB for every program. `fallback_instance_types` in config.yaml is for those who want it.
+- *Smaller machines too*: nobody knows whether the work fits there.
+- Left out: what policy.yaml or the price alone rules out, a machine whose memory the catalog does
+  not say, and a cloud that does not report capacity. A new launch goes through every guard.
+- A node of a cluster gets no such list: a catalog does not say how many machines are free.

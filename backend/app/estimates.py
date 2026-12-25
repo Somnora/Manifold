@@ -347,6 +347,48 @@ def vram_from_spec(spec) -> float | None:
     return None
 
 
+# A Grace CPU is ARM. Most images, and most programs people bring, are x86.
+_ARM_RE = re.compile(r"\bGH200\b|\bGB200\b", re.I)
+
+# How many machines a failed launch names. A list to choose from, not a catalog.
+FREE_INSTEAD = 3
+
+
+def free_instead(specs, wanted: str, region: str, *, may_launch,
+                 only_region: bool = False) -> str:
+    """Machines that are free now and have at least as much GPU memory as
+    `wanted`, the ones in `region` first ("" when none is better) and then the
+    cheapest, as text; "" when there is none (Phase 200).
+
+    `may_launch(spec, region)` says whether a launch of it there could pass
+    the limits. A machine whose memory the catalog does not say is left out:
+    nobody knows whether it is as large. So is every machine of a cloud that
+    does not report capacity. The number of GPUs is said, because two of 48 GB
+    are not one of 96 GB for every program."""
+    by_name = {spec.name: spec for spec in specs}
+    needed = vram_from_spec(by_name[wanted]) if wanted in by_name else None
+    if needed is None:
+        return ""
+    found = []
+    for spec in specs:
+        memory = vram_from_spec(spec)
+        if spec.name == wanted or memory is None or memory < needed:
+            continue
+        regions = sorted(r for r in spec.regions_with_capacity or []
+                         if (r == region or not only_region) and may_launch(spec, r))
+        if not regions:
+            continue
+        here = region in regions
+        gpus = f"{spec.gpus} GPUs, " if spec.gpus > 1 else ""
+        arm = (", ARM processor" if _ARM_RE.search(f"{spec.gpu_type} {spec.description}")
+               else "")
+        found.append((not here, spec.price_cents_per_hour, spec.name,
+                      f"{spec.name} ({gpus}{memory:g} GB{arm}, "
+                      f"${spec.price_cents_per_hour / 100:.2f}/hr) in "
+                      f"{region if here else ', '.join(regions)}"))
+    return "; ".join(text for *_, text in sorted(found)[:FREE_INSTEAD])
+
+
 def model_fit(model_id: str, instance_type_name: str,
               gpu_description: str, exact: dict | None = None, *,
               vram_gb: float | None = None, gpus: int | None = None) -> dict:
