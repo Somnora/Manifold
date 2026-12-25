@@ -82,6 +82,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable, Iterable
 
+import asyncssh
+
 try:  # not on Windows, where local workspaces are refused anyway
     import fcntl
 except ImportError:  # pragma: no cover - Windows
@@ -90,6 +92,7 @@ except ImportError:  # pragma: no cover - Windows
 from app import volumes
 from app.brains import WELL_KNOWN_BIN_DIRS, which_with_fallback
 from app.harness.context_engine import display_name
+from app.uploads import NOT_YOURS
 
 logger = logging.getLogger("manifold.harness.workspace")
 
@@ -3623,7 +3626,10 @@ def _stat_at(parent, name):
             # never "missing", which callers read as "nothing to lose".
             return {"t": "other"}
     if stat.S_ISREG(mode):
-        return {"t": "file", "size": info.st_size, "x": bool(mode & 0o111)}
+        found = {"t": "file", "size": info.st_size, "x": bool(mode & 0o111)}
+        if not os.access(name, os.R_OK, dir_fd=parent):
+            found["closed"] = True
+        return found
     if stat.S_ISDIR(mode):
         return {"t": "dir", "has_git": _has_git_entry(parent, name)}
     return {"t": "other"}
@@ -3657,7 +3663,10 @@ def op_stat(root, paths, root_id=None):
         except ValueError as exc:
             out.append({"t": "invalid", "detail": str(exc)})
             continue
-        item = _stat_one(root, parts, root_id)
+        try:
+            item = _stat_one(root, parts, root_id)
+        except PermissionError:
+            item = {"t": "closed"}      # a folder on the way may not be entered
         inside = git_dir_ancestor(root, parts, cache)
         if inside is not None:
             item["git_dir"] = inside
@@ -4861,10 +4870,12 @@ class WorkspaceAdapter(ABC):
 
     @abstractmethod
     async def stat_paths(self, rel_paths: list[str]) -> list[dict]:
-        """lstat facts for root-relative paths: {"t": missing|blocked|file|
-        link|dir|other|invalid, ...}. `link` carries "target" (bytes);
-        `file` carries "size" and "x"; `dir` carries "has_git". `blocked`
-        means a parent component is a file or symlink."""
+        """lstat facts for root-relative paths: {"t": missing|blocked|closed|
+        file|link|dir|other|invalid, ...}. `link` carries "target" (bytes);
+        `file` carries "size" and "x", and "closed": True when this user may
+        not read it; `dir` carries "has_git". `blocked` means a parent
+        component is a file or symlink, `closed` that this user may not enter
+        one, so nobody knows what is there."""
 
     @abstractmethod
     async def write_entries(self, entries: list[dict], *, replace: bool) -> list[dict]:
@@ -6049,13 +6060,19 @@ class RemoteGpuWorkspaceAdapter(WorkspaceAdapter):
         if self._touch is not None:
             _call_quietly(self._touch, self.instance_id)
         await self._assert_mounted()
-        return await self._executor.read_bytes(facts.real, max_bytes)
+        try:
+            return await self._executor.read_bytes(facts.real, max_bytes)
+        except asyncssh.SFTPError as exc:
+            hint = NOT_YOURS if isinstance(exc, asyncssh.SFTPPermissionDenied) else ""
+            raise WorkspaceError(f"{display_name(path)}: {exc.reason}{hint}") from exc
 
     async def write_text(self, path, text):
         real = await self.resolve(path, for_write=True)
         entry = {"path": self._rel(real), "data": text.encode("utf-8"), "mode": None}
         result = (await self.write_entries([entry], replace=False))[0]
         if not result.get("ok"):
+            if "Permission denied" in (result.get("detail") or ""):
+                result["detail"] += NOT_YOURS
             raise self._results_error(result, path)
 
     async def git(self, args, *, env=None, timeout=60.0, stdin=None,

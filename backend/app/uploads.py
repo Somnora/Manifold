@@ -23,6 +23,8 @@ from typing import AsyncIterator, Callable
 
 import asyncssh
 
+from .data_safety import EPHEMERAL_ROOT
+
 PART = ".part"
 
 # What one write over SFTP carries. It is acknowledged before the next one
@@ -37,6 +39,12 @@ OTHER_WRITER_SECONDS = 20.0
 # How long unpacking may take, besides the time for its bytes. Many small files
 # on a network volume are slow, and a dead link is noticed without this limit.
 UNPACK_SECONDS = 1800.0
+
+
+# Said where the login user may not touch something, and Manifold does not
+# change that by itself.
+NOT_YOURS = (". A container that runs as root may have made it: "
+             "`sudo chown -R $USER <path>` on the instance makes it yours")
 
 
 class UploadRefused(Exception):
@@ -59,9 +67,12 @@ async def arrived(conn, path: str, total: int, *, checksums: bool = False) -> di
     of an older version.
     """
     async with conn.sftp() as sftp:
-        finished = await _look(sftp, path)
+        try:
+            finished = await _look(sftp, path)
+            part = await _look(sftp, path + PART)
+        except asyncssh.SFTPPermissionDenied:
+            finished = part = None      # nobody could look; see make_ours
         _refuse_folder(path, finished)
-        part = await _look(sftp, path + PART)
     size = part.size if part is not None and part.size <= total else 0
     result = {"path": path, "arrived_bytes": max(0, size - WRITE_BYTES)}
     if checksums:
@@ -76,7 +87,9 @@ async def arrived(conn, path: str, total: int, *, checksums: bool = False) -> di
 async def receive(conn, path: str, chunks: AsyncIterator[bytes], *,
                   offset: int = 0, total: int | None = None,
                   sha256: str | None = None, unpack: bool = False,
-                  on_write: Callable[[], None] = lambda: None) -> dict:
+                  on_write: Callable[[], None] = lambda: None,
+                  on_made_ours: Callable[[str], None] = lambda folder: None,
+                  ) -> dict:
     """Write `chunks` into the file from `offset` on. The last of `total`
     bytes finishes it; without a `total`, the end of `chunks` does.
 
@@ -84,8 +97,18 @@ async def receive(conn, path: str, chunks: AsyncIterator[bytes], *,
     file gets its name. With `unpack` the file is a tar archive: it is unpacked
     into the folder it lies in, and removed. What that folder has besides
     stays, and a file of the same name is replaced.
+
+    `on_made_ours` is told the folder when it was root's until now (make_ours).
     """
     async with _only_writer(conn, path), conn.sftp() as sftp:
+        if offset == 0:
+            try:
+                await _begin(sftp, path)
+            except asyncssh.SFTPPermissionDenied:
+                folder = posixpath.dirname(path)
+                await make_ours(conn, folder)
+                on_made_ours(folder)
+                await _begin(sftp, path)
         at = await _write(sftp, path, chunks, offset, total, on_write)
         if total is not None and at < total:
             return {"path": path, "arrived_bytes": at, "complete": False}
@@ -125,23 +148,57 @@ async def _only_writer(conn, path: str):
         conn.uploading.discard(part)
 
 
+async def _begin(sftp, path: str) -> None:
+    """Make the `.part` file, empty, in a folder that is there."""
+    _refuse_folder(path, await _look(sftp, path))
+    folder = posixpath.dirname(path)
+    if await _look(sftp, folder) is None:      # two trips a level
+        await sftp.makedirs(folder, exist_ok=True)
+    file = await sftp.open(path + PART, "wb")
+    await file.close()
+
+
+# Docker makes a folder that a job mounts as root's, and what the job makes in
+# it is root's as well: after the first job that mounts datasets/, nobody could
+# upload into datasets/ (Phase 192). The folder alone is made the login user's.
+# What is in it stays as it is, and a job, being root, still writes there.
+#
+# Only on the two disks that are for files, and by the folder's real place: a
+# link there may lead to /etc. $1 is the folder, $2 the user.
+_MAKE_OURS = f"""
+place=$(realpath -m -- "$1") || exit 1
+case $place/ in
+  {EPHEMERAL_ROOT}/*|/lambda/nfs/?*/*) ;;
+  *) echo "$place belongs to the system" >&2; exit 1;;
+esac
+mkdir -p -- "$place" && chown -h -- "$2" "$place"
+"""
+
+
+def make_ours_line(folder: str) -> str:
+    return (f"sudo -n sh -c {shlex.quote(_MAKE_OURS)} _ {shlex.quote(folder)} "
+            f'"$(id -u)"')
+
+
+async def make_ours(conn, folder: str) -> None:
+    """Make `folder` one that the login user may write into, when it was not."""
+    code, _out, err = await conn.run(make_ours_line(folder), timeout=60.0)
+    if code:
+        raise UploadRefused(
+            422, f"The login user may not write into {folder}, and that could "
+                 f"not be changed: {err.strip()[-200:] or f'exit {code}'}")
+
+
 async def _write(sftp, path: str, chunks: AsyncIterator[bytes], offset: int,
                  total: int | None, on_write: Callable[[], None]) -> int:
     """Returns where the file ends now."""
     part = path + PART
-    if offset == 0:
-        _refuse_folder(path, await _look(sftp, path))
-        folder = posixpath.dirname(path)
-        if await _look(sftp, folder) is None:      # two trips a level
-            await sftp.makedirs(folder, exist_ok=True)
-        file = await sftp.open(part, "wb")
-    else:
-        there = await _look(sftp, part)
-        if there is None or there.size < offset:
-            raise UploadRefused(
-                409, f"{part} holds {there.size if there else 0} bytes, so an "
-                     f"upload cannot go on at {offset}.")
-        file = await sftp.open(part, "r+b")
+    there = await _look(sftp, part)
+    if there is None or there.size < offset:
+        raise UploadRefused(
+            409, f"{part} holds {there.size if there else 0} bytes, so an "
+                 f"upload cannot go on at {offset}.")
+    file = await sftp.open(part, "r+b")
     at = offset
     try:
         async for block in _blocks(chunks):
@@ -193,7 +250,8 @@ async def _unpack(conn, sftp, part: str, size: int) -> None:
         # itself does not help.
         raise UploadRefused(
             422, f"Not everything could be unpacked into {folder}, so some of "
-                 f"its files may be old or missing: {err.strip()[-400:]}")
+                 f"its files may be old or missing: {err.strip()[-400:]}"
+                 + (NOT_YOURS if "Permission denied" in err else ""))
     await sftp.remove(part)
 
 

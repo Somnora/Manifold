@@ -368,20 +368,81 @@ def _validate_mount(host: str, template_name: str) -> None:
         )
 
 
+# Every key a template may have, by the block it stands in. One that is not
+# here does nothing, and was left out without a word: with `mounts:` for
+# `volumes:` a job wrote its results into its container, and they were gone
+# when it ended (Phase 192). `cluster` has its own check.
+KNOWN_KEYS = {
+    "": ("name", "description", "image", "command", "parameters", "volumes",
+         "ports", "env", "gpu", "role", "secret_env", "network", "cluster",
+         "user", "entrypoint"),
+    "parameters": ("name", "type", "description", "default", "arg_allowlist"),
+    "volumes": ("host", "container", "read_only", "fallback_ephemeral",
+                "optional_persistent"),
+    "ports": ("host", "container"),
+    "gpu": ("min_vram_gib", "recommended_types"),
+}
+
+# What an entry looks like, for whoever wrote one as Docker Compose has it.
+ENTRY_EXAMPLES = {
+    "parameters": "- {name: epochs, type: integer, default: 3, "
+                  "description: how often}",
+    "volumes": '- {host: "{persistent}/outputs", container: /outputs}',
+    "ports": "- {host: 8000, container: 8000}",
+    "env": "KEY: value",
+    "gpu": "min_vram_gib: 24",
+}
+
+
+def _check_shape(raw: dict, name: str) -> None:
+    """Lists of entries are lists of entries, and so on. Compose's short forms
+    ("- /a:/b", "- KEY=value") are the usual mistake."""
+    for key in ("parameters", "volumes", "ports"):
+        entries = raw.get(key) or []
+        if not (isinstance(entries, list)
+                and all(isinstance(entry, dict) for entry in entries)):
+            raise TemplateError(
+                f"template '{name}': '{key}' must be a list of entries like "
+                f"this one: {ENTRY_EXAMPLES[key]}")
+    for key in ("env", "gpu"):
+        if not isinstance(raw.get(key) or {}, dict):
+            raise TemplateError(
+                f"template '{name}': '{key}' must have lines like this one "
+                f"below it: {ENTRY_EXAMPLES[key]}")
+
+
+def _unknown_keys(raw: dict) -> str:
+    """The keys that nothing reads, with those that there are. "" when there
+    are none."""
+    said = []
+    for block, known in KNOWN_KEYS.items():
+        value = (raw if not block else raw.get(block)) or {}
+        entries = value if isinstance(value, list) else [value]
+        unknown = sorted({str(key) for entry in entries for key in entry
+                          if key not in known})
+        if unknown:
+            said.append(
+                f"{', '.join(unknown)} {f'in {block} ' if block else ''}"
+                f"(known{' there' if block else ''}: {', '.join(known)})")
+    return "; ".join(said)
+
+
 def parse_template(text: str, source: str = "<inline>", *,
                    author_role: str | None = None) -> JobTemplate:
     """Validate one template's YAML and build its JobTemplate.
 
     author_role is the role of whoever is SAVING this text right now: the
     request's role for the Jobs page and the MCP tool, AUTOPILOT_AUTHOR for
-    a template an Autopilot brain wrote. It decides one thing: only
-    SECRET_ENV_AUTHOR_ROLE may save a template that declares secret_env.
+    a template an Autopilot brain wrote. Only SECRET_ENV_AUTHOR_ROLE may save
+    a template that declares secret_env, and nobody may save one with keys that
+    do nothing (KNOWN_KEYS).
 
     None means nobody is saving: the text is a file read from disk or a
     spec frozen in a run capsule. Those are not re-judged. A file in the
     custom-templates directory got there through a save that passed this
     check, or was put there by someone who can already read .env beside
-    it; a capsule freezes a template that was already loaded.
+    it; a capsule freezes a template that was already loaded. An unknown key
+    in one is a warning.
     """
     raw = yaml.safe_load(text)
     if not isinstance(raw, dict):
@@ -391,6 +452,12 @@ def parse_template(text: str, source: str = "<inline>", *,
         if not raw.get(required_field):
             raise TemplateError(f"{source}: missing required field '{required_field}'")
     name = str(raw["name"])
+    _check_shape(raw, name)
+    unknown = _unknown_keys(raw)
+    if unknown and author_role is not None:
+        raise TemplateError(
+            f"template '{name}': unknown key(s): {unknown}. It was not saved, "
+            f"because a job would run without what they ask for.")
 
     parameters = []
     for p in raw.get("parameters") or []:
@@ -560,6 +627,10 @@ def parse_template(text: str, source: str = "<inline>", *,
     drift = floating_tag_warning(image)
     if drift:
         warnings.append(drift)
+    if unknown:
+        # A file from before this was refused at the save, or one that somebody
+        # put there. It ran until now, so it still does.
+        warnings.append(f"unknown key(s), which do nothing: {unknown}")
 
     return JobTemplate(
         name=name, description=str(raw["description"]), image=image,
@@ -1001,8 +1072,9 @@ def load_templates(directory: Path) -> tuple[dict[str, JobTemplate], dict[str, s
                     f"duplicate template name '{template.name}' in {path.name}"
                 )
             for w in template.warnings:
-                floating.append(template.name)
                 logger.debug("template '%s': %s", template.name, w)
+            if floating_tag_warning(template.image):
+                floating.append(template.name)
             templates[template.name] = template
         except (TemplateError, yaml.YAMLError) as exc:
             errors[path.name] = str(exc)

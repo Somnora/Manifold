@@ -4345,6 +4345,13 @@ def create_app(
             f"{name} -> {instance_id}:{result['path']} ({result['bytes']} bytes)",
         )
 
+    def _made_ours(instance_id: str):
+        """For uploads.receive: who may write into a folder was changed."""
+        return lambda folder: db.record_audit(
+            current_principal(), "folder_made_writable",
+            f"{instance_id}:{folder} was made the login user's, for an "
+            f"upload")
+
     @app.post("/instances/{instance_id}/files/upload")
     async def upload_file(instance_id: str, file: UploadFile,
                           dest: str = Form("inbox/")):
@@ -4364,7 +4371,8 @@ def create_app(
                 yield chunk
 
         with _upload_errors():
-            result = await uploads.receive(conn, remote, chunks())
+            result = await uploads.receive(
+                conn, remote, chunks(), on_made_ours=_made_ours(instance_id))
         _uploaded(instance_id, name, result)
         return {"path": result["path"], "bytes": result["bytes"]}
 
@@ -4400,7 +4408,8 @@ def create_app(
             result = await uploads.receive(
                 conn, remote, request.stream(), offset=offset, total=total,
                 sha256=sha256, unpack=unpack,
-                on_write=lambda: dispatcher.touch_activity(instance_id))
+                on_write=lambda: dispatcher.touch_activity(instance_id),
+                on_made_ours=_made_ours(instance_id))
         if result["complete"]:
             _uploaded(instance_id, result["path"].rsplit("/", 1)[-1], result)
         return result
@@ -6660,7 +6669,8 @@ def create_app(
             with _upload_errors():
                 done = await uploads.receive(
                     conn, remote, chunks(),
-                    sha256=hashlib.sha256(payload).hexdigest())
+                    sha256=hashlib.sha256(payload).hexdigest(),
+                    on_made_ours=_made_ours(req.instance_id))
             dest_path, size_bytes = done["path"], done["bytes"]
 
         recipe = distill_export.build_distillation_recipe(

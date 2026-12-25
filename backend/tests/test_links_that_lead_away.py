@@ -58,7 +58,9 @@ def test_what_links_lead_to_is_found_and_copied(machine):
     machine.link("runs/latest", machine.other / "run")
     machine.link("gone.pt", machine.other / "nothing")
     assert machine.found() == ["here.pt", "outputs/best.pt", "runs/latest/best.pt"]
-    assert look(machine.disk)[0]["others"] == {"count": 2, "size_bytes": 4}
+    others = look(machine.disk)[0]["others"]
+    assert sorted(others.pop("newest")) == ["outputs/train.log", "runs/latest/deep/config.json"]
+    assert others == {"count": 2, "size_bytes": 4}
     wanted = {"here.pt": "here", "outputs/best.pt": "the weights", "outputs/train.log": "{}",
               "runs/latest/best.pt": "the weights", "runs/latest/deep/config.json": "{}",
               "gone.pt": str(machine.other / "nothing")}

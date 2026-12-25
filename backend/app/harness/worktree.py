@@ -514,7 +514,8 @@ async def _check_places(parent: WorkspaceAdapter, plan: _Plan, yours: _Snapshot)
             if not above & leaving:
                 why = "a file is already here where its folder must go"
         elif kind != "missing":
-            why = "a file with that name is already here (git ignores it, or it is too large)"
+            why = ("a file with that name is already here (git ignores it, it is too "
+                   "large, or it may not be read)")
         if why is not None:
             del plan.write[path]
             plan.conflict(path, why)

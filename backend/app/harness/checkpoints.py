@@ -35,6 +35,11 @@ How, and why this way (DESIGN section 6, revised after review):
   snapshot, and a rollback never writes or removes anything in it (review
   round 4: copying it grew every checkpoint, and a rollback once deleted
   the objects of the user's own commits).
+- A file or folder that this user may not read is left out, and the
+  checkpoint says so in its commit message (_NOT_SAVED). Containers run as
+  root, and safetensors gives a model file to its owner alone: one such file
+  used to end checkpoints, git_status and git_diff for the whole session
+  (Phase 192). A rollback never touches what the checkpoint could not save.
 
 The git_status / git_diff / changes_since helpers at the bottom are the
 read-only views the git tools and the per-step reminder use. They
@@ -51,6 +56,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import json
 import os
 import posixpath
 import re
@@ -99,6 +105,14 @@ REASON_TOO_LARGE = "too large to checkpoint"
 # mirror): git lists its files as untracked, but a checkpoint never copies
 # them and a rollback never writes or removes them (review round 4, conf14).
 REASON_GIT_DIR = "git directory"
+REASON_UNREADABLE = "this user may not read it"
+
+# The line of a checkpoint's commit message that lists what was there and could
+# not be saved: a JSON list of paths. A rollback to it reads the list.
+_NOT_SAVED = "Not saved: "
+# What git says on stderr while it lists untracked files.
+_CLOSED_FOLDER = re.compile(r"^warning: could not open directory '(.+?)/?': "
+                            r"Permission denied$", re.MULTILINE)
 
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 _SHA = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
@@ -232,7 +246,8 @@ async def path_coverage(adapter: WorkspaceAdapter, path: str, *,
     Call only when checkpoint_support() is ok. Not covered, with the exact
     reason, when the path is inside a nested repository or submodule, or
     is not tracked in HEAD and is either ignored or (before or after the
-    write, `new_size`) larger than `max_file_bytes`. A check that cannot be
+    write, `new_size`) larger than `max_file_bytes`, or when this user may
+    not read what is there. A check that cannot be
     completed answers "not covered": unknown is never "safe".
     """
     real = await adapter.resolve(path)
@@ -255,6 +270,9 @@ async def path_coverage(adapter: WorkspaceAdapter, path: str, *,
             meta, _, entry = record.partition("\t")
             if meta.split(" ")[0] == "160000" and entry in wanted:
                 return False, REASON_NESTED
+    info = (await adapter.stat_paths([rel]))[0]
+    if _closed(info):
+        return False, REASON_UNREADABLE
     listed = await adapter.git([LITERAL_PATHSPECS, "ls-tree", "-z", "--name-only",
                                 "HEAD", "--", rel],
                                timeout=GIT_TIMEOUT_SECONDS, acting=False)
@@ -266,13 +284,17 @@ async def path_coverage(adapter: WorkspaceAdapter, path: str, *,
         return False, REASON_IGNORED
     if ignored.exit_code != 1:
         return False, "could not determine checkpoint coverage"
-    info = (await adapter.stat_paths([rel]))[0]
     sizes = [new_size]
     if info.get("t") == "file":
         sizes.append(info.get("size"))
     if any(size is not None and size > max_file_bytes for size in sizes):
         return False, REASON_TOO_LARGE
     return True, None
+
+
+def _closed(info: dict) -> bool:
+    """Of stat_paths: may this user not read what is there?"""
+    return info.get("t") == "closed" or bool(info.get("closed"))
 
 
 # -- building a snapshot tree ----------------------------------------------------------
@@ -318,13 +340,15 @@ async def _snapshot_tree(adapter: WorkspaceAdapter, *,
         for record in _split_z(staged.stdout_bytes):
             meta, _, path = record.partition("\t")
             cached[path] = meta.split(" ")[0]
-        others = _split_z((await _git(
-            adapter, ["ls-files", "-z", "-o", "--exclude-standard"], env=env)
-        ).stdout_bytes)
+        listed = await _git(        # in English, for _CLOSED_FOLDER
+            adapter, ["ls-files", "-z", "-o", "--exclude-standard"],
+            env={**env, "LC_ALL": "C"})
+        others = _split_z(listed.stdout_bytes)
         untracked = [p for p in others if not p.endswith("/")]
         not_checkpointed: list[dict] = [
             {"path": p.rstrip("/"), "reason": REASON_NESTED}
             for p in others if p.endswith("/")]   # an untracked nested repository
+        closed = set(_CLOSED_FOLDER.findall(listed.stderr))
 
         candidates = list(cached) + untracked
         infos = dict(zip(candidates, await adapter.stat_paths(candidates)))
@@ -356,7 +380,9 @@ async def _snapshot_tree(adapter: WorkspaceAdapter, *,
                 continue
             info = infos[path]
             kind = info.get("t")
-            if kind == "file":
+            if _closed(info):
+                closed.add(path)           # HEAD's entry stays, as above
+            elif kind == "file":
                 regular.append((path, "100755" if info.get("x") else "100644"))
             elif kind == "link":
                 links.append((path, info["target"]))
@@ -368,7 +394,9 @@ async def _snapshot_tree(adapter: WorkspaceAdapter, *,
         for path in untracked:
             info = infos[path]
             kind = info.get("t")
-            if kind == "file":
+            if _closed(info):
+                closed.add(path)
+            elif kind == "file":
                 if info.get("size", 0) > max_file_bytes:
                     not_checkpointed.append({"path": path, "reason": REASON_TOO_LARGE})
                     continue
@@ -391,6 +419,8 @@ async def _snapshot_tree(adapter: WorkspaceAdapter, *,
                     links.append((path, got["target"]))
                 elif got["t"] == "too_large":
                     not_checkpointed.append({"path": path, "reason": REASON_TOO_LARGE})
+                elif got["t"] == "closed":
+                    closed.add(path)
                 elif path in cached:
                     remove.append(path)    # no file there now: as if the lstat said so
         elif regular:
@@ -407,6 +437,8 @@ async def _snapshot_tree(adapter: WorkspaceAdapter, *,
                        stdin=b"".join(f"{mode} {sha}\t".encode() + _enc(path) + b"\0"
                                       for mode, sha, path in records))
         tree = (await _git(adapter, ["write-tree"], env=env)).stdout.strip()
+        not_checkpointed += [{"path": path, "reason": REASON_UNREADABLE}
+                             for path in sorted(closed)]
         return _Snapshot(tree=tree, base=base, not_checkpointed=not_checkpointed)
 
 
@@ -460,9 +492,9 @@ async def _hash_by_name(adapter: WorkspaceAdapter,
 
 # Errors that mean "there is no file at this name now": it is missing, or a
 # folder on the way is missing, a file, or a symlink (O_NOFOLLOW refuses it;
-# macOS says ENOTDIR, Linux ELOOP). Any other error (a permission refused,
-# an I/O error) fails the checkpoint: an unreadable file must never be
-# recorded as deleted, since a rollback to that checkpoint would remove it.
+# macOS says ENOTDIR, Linux ELOOP). An unreadable file must never be recorded
+# as deleted, since a rollback to that checkpoint would remove it: a permission
+# refused is told apart ("closed"), and any other error fails the checkpoint.
 _NO_FILE_HERE = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
 
 
@@ -540,6 +572,9 @@ def _copy_batch(root: str, root_id: tuple[int, int], batch: list[str],
             try:
                 found.append(_copy_one(root_fd, rel, os.path.join(folder, str(i)),
                                        cap if rel in capped else None))
+            except PermissionError:
+                # macOS refuses some folders that os.access calls readable.
+                found.append({"t": "closed"})
             except OSError as exc:
                 # The checkpoint fails, naming the file (as git did before).
                 raise CheckpointError(f"could not copy {display_name(rel)} for the "
@@ -653,7 +688,8 @@ async def create_checkpoint(adapter: WorkspaceAdapter, session_id: str,
     not_checkpointed, kind}. `files_changed` is relative to
     `previous_commit` (the session's previous checkpoint) or to HEAD for
     the first one; `not_checkpointed` lists [{path, reason}] the snapshot
-    could not hold (nested repositories, oversized untracked files).
+    could not hold (nested repositories, oversized untracked files, what
+    this user may not read).
     """
     _check_ids(session_id, step_index)
     if kind not in HARNESS_CHECKPOINT_KINDS:
@@ -673,8 +709,14 @@ async def store_checkpoint(adapter: WorkspaceAdapter, snapshot: _Snapshot,
     args = ["commit-tree", snapshot.tree]
     if snapshot.base:
         args += ["-p", snapshot.base]
-    args += ["-m", f"manifold harness checkpoint {session_id} step {step_index}"]
-    commit = (await _git(adapter, args, env=MANIFOLD_GIT_IDENTITY)).stdout.strip()
+    message = f"manifold harness checkpoint {session_id} step {step_index}\n"
+    not_saved = [row["path"] for row in snapshot.not_checkpointed
+                 if row["reason"] in (REASON_TOO_LARGE, REASON_UNREADABLE)]
+    if not_saved:
+        message += f"\n{_NOT_SAVED}{json.dumps(not_saved)}\n"
+    # By stdin: the list can be longer than one argument may be.
+    commit = (await _git(adapter, [*args, "-F", "-"], env=MANIFOLD_GIT_IDENTITY,
+                         stdin=message.encode())).stdout.strip()
     ref = await _create_ref(adapter, session_id, step_index, commit)
     files_changed = await _names_between(adapter, previous_commit or snapshot.base,
                                          commit)
@@ -1007,6 +1049,19 @@ def rollback_outcome(result: dict) -> str:
     return "unchanged"
 
 
+async def _not_saved_in(adapter: WorkspaceAdapter, target: str) -> set[str]:
+    """What the checkpoint `target` says was there and not saved. A plain tree
+    (a merge's target) and a checkpoint from before Phase 192 say nothing."""
+    said = await _git(adapter, ["cat-file", "-p", target])
+    for line in said.stdout.split("\n"):
+        if line.startswith(_NOT_SAVED):
+            try:
+                return set(json.loads(line.removeprefix(_NOT_SAVED)))
+            except ValueError:
+                break
+    return set()
+
+
 async def _apply_rollback(adapter: WorkspaceAdapter, target_commit: str, safety: dict,
                           progress: RollbackProgress) -> None:
     """Steps 2 and 3 of rollback_to, recording each change in `progress`
@@ -1018,8 +1073,9 @@ async def _apply_rollback(adapter: WorkspaceAdapter, target_commit: str, safety:
     nested |= {e.path for e in current.values() if e.type == "commit"}
     nested |= {n["path"] for n in safety["not_checkpointed"]
                if n["reason"] == REASON_NESTED}
-    unsaved = {n["path"] for n in safety["not_checkpointed"]
+    unsaved = {n["path"]: n["reason"] for n in safety["not_checkpointed"]
                if n["reason"] not in (REASON_NESTED, REASON_GIT_DIR)}
+    never_saved = await _not_saved_in(adapter, target_commit)
     progress.skipped_nested = sorted(nested)
 
     # Never anything in a git directory: the ones the safety snapshot left
@@ -1049,10 +1105,16 @@ async def _apply_rollback(adapter: WorkspaceAdapter, target_commit: str, safety:
             continue
         if _prefix_of(path, git_dirs):
             continue                   # listed in skipped_git_dirs
-        if path in unsaved:
+        behind = _prefix_of(path, unsaved)
+        if behind:
             errors.append({"path": path, "error": (
                 f"not {progress.verb}: the current file is not in the safety checkpoint "
-                f"(too large to checkpoint), so overwriting it could not be undone")})
+                f"({unsaved[behind]}), so overwriting it could not be undone")})
+            continue
+        if _prefix_of(path, never_saved):
+            errors.append({"path": path, "error": (
+                f"not {progress.verb}: this checkpoint could not read it, so what it "
+                f"held then is not known")})
             continue
         if _under_any(path, nested):
             errors.append({"path": path, "error": (
@@ -1067,7 +1129,7 @@ async def _apply_rollback(adapter: WorkspaceAdapter, target_commit: str, safety:
     fresh = [e for e in to_restore if e.path not in current]
     if fresh:
         occupied = {e.path for e, info in zip(fresh, await adapter.stat_paths(
-            [e.path for e in fresh])) if info.get("t") in ("file", "link", "other")}
+            [e.path for e in fresh])) if info.get("t") in ("file", "link", "other", "closed")}
         for path in sorted(occupied):
             errors.append({"path": path, "error": (
                 f"not {progress.verb}: a file is already there that the safety checkpoint "
@@ -1079,6 +1141,11 @@ async def _apply_rollback(adapter: WorkspaceAdapter, target_commit: str, safety:
     candidates = sorted(p for p, e in current.items()
                         if e.type != "commit" and p not in target
                         and not _under_any(p, nested) and not _prefix_of(p, git_dirs))
+    for path in sorted({_prefix_of(p, never_saved) for p in candidates} - {None}):
+        errors.append({"path": path, "error": (
+            "not removed: it was there when this checkpoint was taken, which "
+            "could not save it")})
+    candidates = [p for p in candidates if not _prefix_of(p, never_saved)]
     if candidates:
         check = await adapter.git(["check-ignore", "-z", "--stdin", "--no-index"],
                                   stdin=b"".join(_enc(p) + b"\0" for p in candidates),

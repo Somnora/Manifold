@@ -19417,3 +19417,37 @@ is now in `RequestModel`, for all of them.
 - A test calls every tool with every argument it has and compares what is sent with the request
   the backend knows; what the dashboard sends was compared once by a script.
 - **Cost:** an older bridge or script that sends a field which never did anything gets a 422 now.
+
+## 2026-12-24 - Phase 192: a machine at work
+
+**Why.** A trial of the whole product on a real Ubuntu machine: jobs, a model server, an agent's
+session, broken links, a restart, a power cut, the idle timer. Most of it held. Four of the five
+faults have one cause: containers run as root, so what a job makes is root's.
+
+**Uploads into a folder that a job made.** They failed with "Permission denied", while deleting
+the same folder worked, because that goes through sudo. The folder becomes the login user's now,
+and the audit log says so (`folder_made_writable`).
+- *Write the file by sudo*: SFTP has no sudo, so the bytes would need a second way with its own
+  resuming and checking.
+- *Change everything below it*: a job may be writing there, and the folder alone is enough.
+- Only below `/workspace/ephemeral` and a persistent disk, judged by the folder's real place. A
+  link there may lead to `/etc`.
+
+**Checkpoints beside files that nobody may read.** One such file ended checkpoints, `git_status`,
+`git_diff` and undo for the session. An agent that works beside a training job meets one at once:
+safetensors gives a model file to its owner alone. They are left out now.
+- *Read them by sudo*: a file closed to the user would then be in the user's repository.
+- The checkpoint must remember what it left out. After `sudo chown` those files look new, and an
+  undo deletes what is new. The list is in its commit message, because the commit is what an undo
+  reads, also in a forked session or after the database is gone.
+- The same was true of a file that had been too large and is small by now. It is on the list too.
+- **Limit:** checkpoints from before this phase have no list.
+
+**Keys that nothing reads in a template.** `mounts:` was accepted and the job ran without them,
+like the dropped fields of Phase 191. Saving refuses them. A file on disk only gets a warning: it
+may have worked for months, and an update must not take it away.
+
+**Files that go with an idle machine ring the bell.** Logs and scripts still stop no termination.
+But where the scratch disk could not be copied, an agent's code went with it and only the audit
+log knew. The bell names the newest five, without the job logs that Manifold has anyway. It is
+silent when somebody asked for the termination: they have the answer in front of them.

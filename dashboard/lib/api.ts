@@ -1084,8 +1084,9 @@ export type RescueReport = {
   files_found: number | null; // null: nobody could look, see check_error
   check_error: string;
   // Logs, scripts, JSON: saved with the rest when there is a filesystem, and
-  // no reason to refuse when there is none. null: not counted.
-  other_files: { count: number; size_bytes: number } | null;
+  // no reason to refuse when there is none. `newest` names five. null: not
+  // counted.
+  other_files: { count: number; size_bytes: number; newest?: string[] } | null;
   synced_to: string | null;
   sync_error: string;
   // All saved copies on that filesystem, this one included. null: not known.

@@ -156,7 +156,8 @@ def walk(root, home, patterns, unread):
 """
 
 # What is there. `files` are those that match a pattern, `others` counts the
-# rest of what somebody put there. A file that changed in the last seconds is
+# rest of what somebody put there and names the newest five, without the job
+# logs, which Manifold has itself. A file that changed in the last seconds is
 # `fresh`: somebody may be writing it. A name that is not UTF-8 is reported with
 # a replacement character: it cannot be downloaded under that name, so it counts
 # as not saved unless the volume gets it.
@@ -164,7 +165,7 @@ _LOOK = _WALK + """
 place, named, patterns = sys.argv[1], int(sys.argv[2]), sys.argv[4:]
 fresh_since = time.time() - float(sys.argv[3])
 home, root = place == "~", os.path.expanduser(place)
-files, others, unread = [], [0, 0], []
+files, others, unread, newest = [], [0, 0], [], []
 for inside, info, wanted, link in walk(root, home, patterns, unread):
     if wanted:
         files.append({
@@ -176,12 +177,17 @@ for inside, info, wanted, link in walk(root, home, patterns, unread):
     else:
         others[0] += 1
         others[1] += info.st_size
+        if not inside.startswith("task-logs/"):
+            newest.append((info.st_mtime, os.fsencode(inside).decode("utf-8", "replace")))
+            if len(newest) > 1000:
+                newest = sorted(newest)[-5:]
 files.sort(key=lambda f: f["size_bytes"], reverse=True)
 print(json.dumps({"count": len(files), "size_bytes": sum(f["size_bytes"] for f in files),
                   "files": files[:named] if named else files,
                   "unread": ["~/" * home + os.fsencode(name).decode("utf-8", "replace")
                              for name in sorted(set(unread))],
-                  "others": {"count": others[0], "size_bytes": others[1]}}))
+                  "others": {"count": others[0], "size_bytes": others[1],
+                             "newest": [name for _, name in sorted(newest)[:-6:-1]]}}))
 """
 
 # Copies the scratch disk. rsync does it as it is; the links that lead off the
@@ -269,7 +275,8 @@ def what_was_found(said: str) -> tuple[dict, list[str]]:
     answer."""
     try:
         answer = json.loads(said)
-        others = {k: int(answer["others"][k]) for k in ("count", "size_bytes")}
+        others = {**{k: int(answer["others"][k]) for k in ("count", "size_bytes")},
+                  "newest": [str(name) for name in answer["others"].get("newest", ())]}
         return ({"count": int(answer["count"]), "size_bytes": int(answer["size_bytes"]),
                  "files": list(answer["files"]), "others": others},
                 [str(name) for name in answer["unread"]])
@@ -290,6 +297,15 @@ def describe_size(size_bytes: int) -> str:
 def describe_home(home: dict) -> str:
     """"3 file(s), 3.8 GB, in the home folder"."""
     return f"{home['count']} file(s), {describe_size(home['size_bytes'])}, in the home folder"
+
+
+def describe_others(others: dict) -> str:
+    """"12 other file(s) (logs, scripts and the like), 3.1 KB (the newest:
+    repo/calc.py, notes.md)"."""
+    names = others.get("newest")
+    return (f"{others['count']} other file(s) (logs, scripts and the like), "
+            f"{describe_size(others['size_bytes'])}"
+            + (f" (the newest: {', '.join(names)})" if names else ""))
 
 
 @dataclass
@@ -545,8 +561,7 @@ def summarize(report: dict) -> str:
                      + (f" and {len(late) - 5} more" if len(late) > 5 else ""))
     others = report.get("other_files")
     if others and others["count"] and not synced:
-        parts.append(f"{others['count']} other file(s) (logs, scripts and the "
-                     f"like), {describe_size(others['size_bytes'])}, left behind"
+        parts.append(f"{describe_others(others)}, left behind"
                      + (f": {report['sync_error']}" if report.get("sync_error") else ""))
     cache = len(report.get("cache_not_saved", []))
     if cache:       # empty when the whole disk was copied

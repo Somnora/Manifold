@@ -65,6 +65,7 @@ from .data_safety import (
     backup_destination,
     copy_command,
     describe_home,
+    describe_others,
     describe_unsaved,
     in_scope,
     local_path,
@@ -4218,6 +4219,8 @@ class Orchestrator:
             self._say_nobody_looked(instance_id, launch, report)
         if home is not None and (home["count"] or report["files_found"] is not None):
             self._say_home_is_gone(instance_id, home, asked=asked)
+        if report is not None and not asked:
+            self._say_others_are_gone(instance_id, report)
         if launch:
             # No resolved_at: that marks an end the sweep concluded from a
             # list, which it takes back if the machine is listed again. The
@@ -4348,6 +4351,24 @@ class Orchestrator:
             f"Instance {instance_id[:12]} was not checked for unsaved files",
             f"It was terminated, and Manifold could not look first: "
             f"{report['check_error']}. Anything on its scratch disk is gone.",
+            ref=instance_id)
+
+    def _say_others_are_gone(self, instance_id: str, report: dict) -> None:
+        """Logs, scripts and the like stop no termination. Where the scratch
+        disk could not be copied they went with the machine, and among them may
+        be the code that an agent wrote there (Phase 192). The audit log has
+        it already (summarize); this is the bell."""
+        others = report.get("other_files")
+        if (self.notifier is None or not others or not others.get("newest")
+                or report["synced_to"]):
+            return
+        why, _, _still_there = report["sync_error"].partition(". ")
+        self.notifier.notify(
+            "data_transferred",
+            f"Files on the scratch disk of {instance_id[:12]} were deleted",
+            f"The instance was terminated automatically, and "
+            f"{describe_others(others)} went with it. They were not copied: "
+            f"{why or 'saving to the persistent disk is off'}.",
             ref=instance_id)
 
     def _say_home_is_gone(self, instance_id: str, home: dict, *, asked: bool) -> None:

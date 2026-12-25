@@ -69,7 +69,8 @@ def test_it_finds_every_type_and_every_name(tmp_path):
 
 def test_no_scratch_disk_has_no_files(tmp_path):
     assert look(tmp_path / "nothing here") == (
-        {"count": 0, "size_bytes": 0, "files": [], "others": {"count": 0, "size_bytes": 0}}, [])
+        {"count": 0, "size_bytes": 0, "files": [],
+         "others": {"count": 0, "size_bytes": 0, "newest": []}}, [])
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")

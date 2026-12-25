@@ -76,6 +76,11 @@ enforces, at save time:
   it.
 - **Placeholders** must all be declared parameters, and every substituted
   value is shell-quoted at dispatch.
+- **Unknown keys** are refused, with the list of known ones: a template that
+  says `mounts:` instead of `volumes:` would run without them. In a file that
+  you put into the folder yourself they are a warning on the Jobs page.
+  Docker Compose's short forms (`"./data:/data"`, `"8000:8000"`) are not
+  understood; the refusal shows how the entry is written here.
 
 Budget, concurrency, and the termination data rescue apply to jobs from
 custom templates exactly as to everything else.

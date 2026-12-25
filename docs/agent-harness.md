@@ -863,7 +863,11 @@ and untracked files larger than `harness.checkpoint_max_file_bytes`)
 stored under
 `refs/manifold/checkpoints/<session>/<step>`. Making one never touches your
 branches, `HEAD`, the index, the stash or `git log`, and runs no hook or
-filter your repository configures. In a local workspace Manifold reads each
+filter your repository configures. Files and folders that your user may not
+read (a container that runs as root makes such files) are left out too: the
+checkpoint names them, and going back to it never changes or deletes them, nor
+a file that was too large to save. `sudo chown -R $USER <path>` makes them
+yours, and the next checkpoint has them. In a local workspace Manifold reads each
 file itself for a checkpoint, never following a symlink, so a file swapped
 for a symlink while the checkpoint is taken is saved as that symlink, never
 as the file it points to. The same holds for `read_file`, `write_file`,
@@ -982,8 +986,8 @@ folder, a `verifier` in the coordinator's folder itself, a `planner`,
 Manifold's own data folder (under `/workspace/ephemeral` on a GPU instance).
 It holds the coordinator's folder as it is at that moment, with work that is
 not committed and files git does not track yet. Files git ignores (a `.venv`,
-`node_modules`) are not in it. Nor are nested repositories and files too large
-to checkpoint; the answer lists those as `not_copied`. Making a copy runs no
+`node_modules`) are not in it. Nor are nested repositories, files too large
+to checkpoint and files your user may not read; the answer lists those as `not_copied`. Making a copy runs no
 hook and no filter of the repository, and commits, stages and changes nothing
 in the folder. No copy can be made when the session's folder is not the top
 level of a git repository: the helper is refused, with the reason.

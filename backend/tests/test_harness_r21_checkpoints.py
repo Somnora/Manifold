@@ -260,17 +260,17 @@ async def test_a_file_swapped_for_a_fifo_never_blocks_the_snapshot(tmp_path):
     assert stat.S_ISFIFO(os.lstat(root / "pipe").st_mode)
 
 
-async def test_an_unreadable_tracked_file_fails_the_checkpoint_not_records_it_deleted(
-        tmp_path):
-    """A file the snapshot cannot open for any reason other than "not
-    there" or "a symlink" is never recorded as deleted: a rollback to that
-    checkpoint would then remove it. The checkpoint fails instead."""
+async def test_an_unreadable_tracked_file_is_never_recorded_as_deleted(tmp_path):
+    """A rollback to that checkpoint would then remove it. HEAD's entry stays,
+    and the checkpoint names the file (Phase 192: it used to fail instead)."""
     if os.geteuid() == 0:
         pytest.skip("root can read a mode-000 file")
     root = _real(make_git_repo(tmp_path / "repo", {"a.txt": "a\n", "locked.txt": "l\n"}))
     (root / "locked.txt").chmod(0)
     try:
-        with pytest.raises(ck.CheckpointError, match="could not copy locked.txt"):
-            await ck.create_checkpoint(LocalWorkspaceAdapter(root), SID, 1)
+        cp = await ck.create_checkpoint(LocalWorkspaceAdapter(root), SID, 1)
     finally:
         (root / "locked.txt").chmod(0o644)
+    assert "locked.txt" in _ls(root, cp["commit_sha"])
+    assert cp["not_checkpointed"] == [{"path": "locked.txt",
+                                       "reason": ck.REASON_UNREADABLE}]

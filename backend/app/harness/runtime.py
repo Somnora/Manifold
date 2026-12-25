@@ -2681,8 +2681,8 @@ class HarnessRuntime:
                 f"that build, test or change files), and none ran after step {step}. "
                 f"Changes made in other ways are not tracked and were not undone: MCP "
                 f"tools, other sessions, and edits to the folder by people or other "
-                f"programs. Files git ignores and files too large to checkpoint are never "
-                f"saved or restored.")
+                f"programs. Files git ignores, files too large to checkpoint and files "
+                f"this user may not read are never saved or restored.")
 
     async def rollback(self, session_id: str, checkpoint_id: str, *,
                        principal: str | None, role: str) -> dict:

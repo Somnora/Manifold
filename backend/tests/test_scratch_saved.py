@@ -81,7 +81,8 @@ def test_two_instances_do_not_overwrite_each_others_files(client, mock_client, m
 def test_other_files_are_saved_too(box):
     rescue = box.end().json()["rescue"]
     assert rescue["files_found"] == 0
-    assert rescue["other_files"] == {"count": 3, "size_bytes": 5_000_000}
+    assert rescue["other_files"] == {"count": 3, "size_bytes": 5_000_000,
+                                     "newest": []}      # an older answer names none
     assert own_folder(rescue["synced_to"]) and box.status() == "terminated"
     assert copies_to(rescue["synced_to"], box.copies[0], everything=False)
     assert "left behind" not in box.rows("data_rescue")[0]
@@ -180,6 +181,8 @@ def test_results_and_other_files_are_told_apart(disk):
     # A project that is a virtual environment itself keeps its results.
     assert sorted(f["path"] for f in found["files"]) == ["out/model.pth", "venv/out/kept.npz"]
     # train.log, config.json, train.py and pyvenv.cfg
+    assert found["others"].pop("newest")[0] in ("train.py", "run/train.log",
+                                                "run/config.json", "venv/pyvenv.cfg")
     assert found["others"] == {"count": 4, "size_bytes": 20} and unread == []
 
 
