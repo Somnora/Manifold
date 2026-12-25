@@ -12,7 +12,9 @@ guardrails:
 launch:
   # Lambda frequently returns insufficient-capacity. One "attempt" tries the
   # requested type plus each fallback type once, in order; between attempts
-  # we back off exponentially (base * 2^n, capped at max).
+  # we back off exponentially (base * 2^n, capped at max). When the cloud's own
+  # list says too that none of them is free in that region, one attempt is
+  # enough: the launch ends at once and names what is free.
   max_attempts: 5
   backoff_base_seconds: 5
   backoff_max_seconds: 120

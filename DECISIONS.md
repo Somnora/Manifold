@@ -19664,3 +19664,19 @@ another region, machines beside the files are named too.
 - Left out: what policy.yaml or the price alone rules out, a machine whose memory the catalog does
   not say, and a cloud that does not report capacity. A new launch goes through every guard.
 - A node of a cluster gets no such list: a catalog does not say how many machines are free.
+
+## 2026-12-25 - Phase 201: a refusal that the cloud's list confirms is the answer
+
+**Why.** A launch without capacity was tried five times, with pauses of 75 seconds in all. In the
+owner's record all 63 launches that got a machine got it at the first attempt, and the 6 that found
+no capacity never got one at a later attempt. An agent sat through those pauses, and the launch kept
+the only slot of the concurrency limit meanwhile.
+
+**What happens now.** After a refusal the cloud's list is read again. When it says that none of the
+types is free in that region, the launch ends there and names what is free (Phase 200). A job that
+waits for capacity goes back to waiting that much sooner.
+- *Fewer attempts for all*: `max_attempts` still counts when the list says there is a machine (it can
+  be behind), when the list cannot be read, and for a cloud that does not report capacity.
+- *Not trying at all when the list says no*: the list can be behind in the other direction too, and
+  one request costs nothing.
+- Google's list says where a type is sold and takes seconds to read, so it is read once.

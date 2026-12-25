@@ -408,7 +408,7 @@ SETTLED_LAUNCH_STATUSES = frozenset({"active", "failed", "terminated"})
 # an empty error string.
 _LAUNCH_PHASES = {
     "launching": ("requesting_capacity",
-                  "Asking Lambda for a matching instance"),
+                  "Asking the cloud for a matching instance"),
     "retrying":  ("retrying_capacity",
                   "No capacity yet; backing off and retrying"),
     "booting":   ("waiting_for_active",
@@ -5565,9 +5565,14 @@ class Orchestrator:
             )
 
     async def _launch_with_retry(self, plan: LaunchPlan) -> tuple[str, str] | None:
-        """Try candidates with backoff. Returns (instance_id, type) or None."""
+        """Try candidates with backoff. Returns (instance_id, type) or None.
+
+        It stops early when the cloud's own live list agrees with its refusal
+        (Phase 201). Trying again is for a list that says there is a machine,
+        and for a cloud that does not say."""
         policy = self.settings.launch
         attempts = 0
+        types: dict | None = None        # what the cloud listed last
         for round_no in range(policy.max_attempts):
             for candidate in plan.types_to_try:
                 # Terminated while we were backing off? terminate_cluster
@@ -5749,15 +5754,23 @@ class Orchestrator:
                     **_NO_CREATE_PENDING,
                 )
                 return instance_id, candidate
+            # A list that does not say what is in stock is read once.
+            if types is None or self._in_stock(plan, types) is not None:
+                types = await self._cloud_types(plan)
+            if self._in_stock(plan, types) is False:
+                break
             if round_no < policy.max_attempts - 1:
                 delay = backoff_delay(
                     round_no, policy.backoff_base_seconds, policy.backoff_max_seconds
                 )
                 await asyncio.sleep(delay)
-        hint = await self._capacity_hint(plan)
+        if (self.db.get_launch(plan.launch_id) or {}).get("status") == "terminated":
+            return None                  # ended while the cloud was asked
+        hint = self._capacity_hint(plan, types)
         self.db.update_launch(
             plan.launch_id, status="failed",
-            error=f"No capacity after {attempts} attempts across "
+            error=f"No capacity after {attempts} "
+                  f"attempt{'' if attempts == 1 else 's'} across "
                   f"{', '.join(plan.types_to_try)} in {plan.region}. "
                   + (hint or "Try again later, launch in another region, or "
                              "add fallback types in config.yaml."),
@@ -5792,14 +5805,31 @@ class Orchestrator:
             f"launch {launch_id}: the create call on {provider} for "
             f"'{name}' did not confirm; a machine may exist")
 
-    async def _capacity_hint(self, plan: "LaunchPlan") -> str:
-        """Best-effort: name where the requested types DO have capacity right
-        now, so the failure is actionable instead of a dead end. Never masks
-        the real failure — any catalog error just yields no hint."""
+    async def _cloud_types(self, plan: "LaunchPlan") -> dict | None:
+        """The cloud's machine types by name, read now. None when it did not
+        answer: that says nothing about what is free."""
         try:
-            cloud_provider = self.providers.get_provider(plan.provider)
-            types = {t.name: t for t in await cloud_provider.list_instance_types()}
-        except Exception:
+            async with asyncio.timeout(ANSWER_SECONDS):
+                cloud = self.providers.get_provider(plan.provider)
+                return {t.name: t for t in await cloud.list_instance_types()}
+        except Exception:   # noqa: BLE001 - it must never hide the refusal
+            return None
+
+    @staticmethod
+    def _in_stock(plan: "LaunchPlan", types: dict | None) -> bool | None:
+        """What the cloud's list says about this launch: True, one of its types
+        is free in its region; False, none of them is; None, it does not say."""
+        said = [types[name].capacity_in(plan.region) if name in types else None
+                for name in plan.types_to_try] if types else [None]
+        if any(said):
+            return True
+        return None if None in said else False
+
+    def _capacity_hint(self, plan: "LaunchPlan", types: dict | None) -> str:
+        """Name where the requested types DO have capacity right now, so the
+        failure is actionable instead of a dead end. "" when the cloud did not
+        say."""
+        if types is None:
             return ""
         elsewhere: list[str] = []
         reported = False

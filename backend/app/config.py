@@ -75,6 +75,7 @@ class Guardrails:
 
 @dataclass(frozen=True)
 class LaunchPolicy:
+    # Fewer when the cloud's own list agrees that nothing is free (Phase 201).
     max_attempts: int = 5
     backoff_base_seconds: float = 5.0
     backoff_max_seconds: float = 120.0
