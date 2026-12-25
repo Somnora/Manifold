@@ -60,7 +60,9 @@ const newPage = async () => {
       return route.fulfill({ contentType: "text/event-stream", body: ": ok\n\n" });
     if (path.endsWith("/swarm")) return route.fulfill({ json: { tree: null } });
     if (path.endsWith("/messages")) {
-      session.turns = [...session.turns, turn(session.turns.length, 1)];
+      // The answer can be there as soon as the message is.
+      const next = session.turns.length;
+      session.turns = [...session.turns, turn(next, 1), turn(next + 1, 30)];
       return route.fulfill({ json: {} });
     }
     return route.fulfill({ json: session });

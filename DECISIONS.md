@@ -19595,3 +19595,20 @@ caches are deep. What one disk does not need goes to the next.
 - *A list of folders to skip* (`site-packages`, `.git`, `blobs`): never complete, and a person may
   want to see just that.
 - *A higher limit*: the page asks every five seconds, and a network disk is slow.
+
+## 2026-12-25 - A message of one's own goes to the end, also when the answer is fast
+
+**Why.** `e2e/follow.mjs` failed at every run on one day and had passed the day before. Somebody who
+has scrolled up and sends a message is taken to the end, and the bar "Jump to latest" goes away. The
+box gets 30 px taller by that, so its position moves up by 30 px. When the answer was drawn in the
+same instant, the box was not at its end any more, and `useFollow` took the 30 px for a person who
+scrolled up. It stopped following, and the answer stayed out of view.
+
+**What counts now.** `useFollow` remembers the height of the box and of what is in it, and a move up
+that these explain is nobody's hand.
+- *Ignoring every scroll for a moment after sending*: a person who scrolls up just then would be
+  pulled back.
+- *Reading the wheel, the keys and the touch instead of the position*: a scrollbar that is dragged
+  sends none of them.
+- The check has a long answer ready as soon as the message is sent, so that it does not depend on
+  how fast the computer is.

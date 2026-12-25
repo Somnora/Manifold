@@ -22,7 +22,7 @@ export function useFollow() {
   // With the state alone, the bar that appears after scrolling up made the
   // box smaller, and the box was sent back to its end.
   const follows = useRef(true);
-  const lastTop = useRef(0);
+  const last = useRef({ top: 0, height: 0, inside: 0 });
   const [following, setFollowing] = useState(true);
 
   const set = useCallback((on: boolean) => {
@@ -30,12 +30,20 @@ export function useFollow() {
     setFollowing(on);
   }, []);
 
+  const remember = useCallback((el: HTMLDivElement) => {
+    last.current = {
+      top: el.scrollTop,
+      height: el.clientHeight,
+      inside: el.scrollHeight,
+    };
+  }, []);
+
   const toEnd = useCallback(() => {
     const el = element.current;
     if (!el || !follows.current) return;
     el.scrollTop = el.scrollHeight;
-    lastTop.current = el.scrollTop;
-  }, []);
+    remember(el);
+  }, [remember]);
 
   const box = useCallback(
     (el: HTMLDivElement) => {
@@ -54,8 +62,15 @@ export function useFollow() {
 
   function onScroll(e: UIEvent<HTMLDivElement>) {
     const el = e.currentTarget;
-    const movedUp = el.scrollTop < lastTop.current;
-    lastTop.current = el.scrollTop;
+    // At the end, a box that gets taller moves up by as much, and so it does
+    // when what is inside gets shorter. That was nobody's hand: the bar goes
+    // away when a message is sent, and the answer can be there already.
+    const { top, height, inside } = last.current;
+    const byItself =
+      Math.max(0, el.clientHeight - height) +
+      Math.max(0, inside - el.scrollHeight);
+    const movedUp = top - el.scrollTop > (byItself && byItself + 1);
+    remember(el);
     const left = el.scrollHeight - el.scrollTop - el.clientHeight;
     // Moved up and still at the end: what is inside became shorter.
     if (left < 2) set(true);
