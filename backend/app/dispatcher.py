@@ -1199,6 +1199,8 @@ class Dispatcher:
         self._group_hold: dict[str, float] = {}
         # {task id: why the last pick left it in the queue} (waiting_reason).
         self._waiting: dict[str, str | None] = {}
+        # Machines that jobs wait for and that no cloud lists, since when.
+        self._unlisted: dict[str, float] = {}
         self._group_tokens: dict[str, list] = {}
         self._group_stopping: set[str] = set()
         self._group_cancel: dict[str, str] = {}
@@ -2673,6 +2675,10 @@ class Dispatcher:
             return f"{instance_id} is still being set up"
         conn = self.orchestrator.connections.get(instance_id)
         if conn is None:
+            if instance_id in self._unlisted:
+                return (f"{instance_id} is not in its cloud's list any more; the "
+                        f"job ends if that is so for "
+                        f"{NOT_LISTED_SECONDS / 60:.0f} minutes")
             return f"Manifold has no connection to {instance_id}"
         return (f"the connection to {instance_id} is {conn.state.value}"
                 + (f" ({conn.last_error[:200]})"
@@ -3061,6 +3067,8 @@ class Dispatcher:
         or the instance it names was terminated while it waited (Phase 191;
         that one stayed queued for ever). A group is settled whole, by
         _settle_unstartable_groups."""
+        gone: dict[str, str | None] = {}
+        unlisted, self._unlisted = self._unlisted, {}
         for task in self.db.queued_tasks():
             if task["id"] in self._dispatching:
                 # Already picked and on its way to 'running'. Settling it
@@ -3073,13 +3081,33 @@ class Dispatcher:
             target = task.get("target_instance_id")
             if task.get("target_launch_id"):
                 self._launch_bound_target(task)
-            elif target and target not in self.orchestrator.connections and \
-                    launch_gone(self.db.find_launch_by_instance(target)):
-                reason = f"its instance {target} was terminated before it started"
+            elif target and target not in self.orchestrator.connections:
+                if target not in gone:
+                    gone[target] = self._gone_for_good(target, unlisted)
+                reason = gone[target]
+                if not reason:
+                    continue
                 self._finish_task(task["id"], exit_code=-1, output_paths=[],
                                   error=f"not started: {reason}")
                 self.db.record_audit("backend", "task_instance_gone",
                                      f"{_job(task)}: {reason}")
+
+    def _gone_for_good(self, instance_id: str, unlisted: dict) -> str | None:
+        """Why nothing will ever run on a machine that jobs wait for.
+
+        Manifold ended it, or its cloud has not listed it for minutes: one list
+        can lack a machine that runs on (Phase 172). A machine that was started
+        outside Manifold has no launch row, and its cloud's lists are all there
+        is (Phase 196). `unlisted` holds since when, from the last look."""
+        launch = self.db.find_launch_by_instance(instance_id)
+        if self._machine_of_a_job(launch, instance_id) != "not listed":
+            return (f"its instance {instance_id} was terminated before it started"
+                    if launch_gone(launch) else None)
+        since = self._unlisted[instance_id] = unlisted.get(instance_id, self._clock())
+        if self._clock() - since < NOT_LISTED_SECONDS:
+            return None
+        return (f"its instance {instance_id} has not been in its cloud's list for "
+                f"{NOT_LISTED_SECONDS / 60:.0f} minutes")
 
     def _launch_bound_target(self, task: dict) -> str | None:
         """The instance a launch-bound task runs on, or None while its

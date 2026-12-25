@@ -19560,3 +19560,17 @@ real keys. A word that is neither yes nor no stops the start.
 **Limit.** A text is taken as it is: a wrong name for a machine type is refused at the launch, which
 knows the right ones. A wrong connection mode is refused there too, and named here as well: a
 machine that was started outside Manifold got no connection because of it, and only the log knew. The keys in `.env` are not checked.
+
+## 2026-12-24 - Phase 196: a job for a machine that ended elsewhere
+
+**Why.** Phase 191 ends a job whose machine is gone, and it asks the launch row whether it is. A
+machine that was started in the cloud's own console has none. When it was ended there, a job that
+named it stayed queued for ever, and its reason said "no connection", as if one could still come.
+
+**Its cloud's lists are the witness then**, by the rule that a running job already has: only a sweep
+that was entitled to conclude something counts (`instance_known_gone`), and only when it has been
+so for five minutes. A cloud that does not answer ends no job.
+
+**The same five minutes for a machine that Manifold launched.** Its row says "terminated" as soon as
+one list lacks it, and that is taken back when the next one has it (Phase 160). The waiting jobs
+had failed by then. What Manifold ended itself still ends its jobs at once.

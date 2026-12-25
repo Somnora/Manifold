@@ -125,6 +125,59 @@ def test_a_job_whose_instance_was_terminated_ends(rig):
     assert rig.queue.get(child)["status"] == "skipped"
 
 
+@pytest.mark.parametrize("launched_here", [True, False])
+async def test_a_job_whose_instance_ended_elsewhere_ends_too(rig, launched_here):
+    """In the cloud's own console, say. A machine that was started there as well
+    has no launch row to tell of it, and its jobs stayed queued for ever."""
+    now = [1000.0]
+    rig.dispatcher._clock = lambda: now[0]
+    rig.launch("i-1", filesystem="fs")
+    if not launched_here:
+        rig.db._execute("DELETE FROM launches")
+    machine = rig.client.instances["i-1"]
+    jobs = [queued(rig, target_instance_id="i-1") for _ in range(2)]
+
+    async def look(*, listed: bool, minutes: float) -> set[str]:
+        now[0] += minutes * 60
+        if listed:
+            rig.client.instances["i-1"] = machine
+        else:
+            rig.client.instances.pop("i-1", None)
+        await rig.orch.instances_with_state()
+        rig.dispatcher._settle_without_machine()
+        return {rig.queue.get(job)["status"] for job in jobs}
+
+    assert await look(listed=True, minutes=0) == {"queued"}
+    assert await look(listed=False, minutes=60) == {"queued"}
+    assert why(rig, jobs[0]) == ("i-1 is not in its cloud's list any more; the job ends "
+                                 "if that is so for 5 minutes")
+    # One list can lack a machine that runs on. The clock begins again.
+    assert await look(listed=True, minutes=4) == {"queued"}
+    assert await look(listed=False, minutes=4) == {"queued"}
+    assert await look(listed=False, minutes=4) == {"queued"}
+    assert await look(listed=False, minutes=2) == {"failed"}
+    assert rig.queue.get(jobs[1])["error"] == (
+        "not started: its instance i-1 has not been in its cloud's list for 5 minutes")
+
+
+async def test_a_cloud_that_does_not_answer_ends_no_job(rig, monkeypatch):
+    now = [1000.0]
+    rig.dispatcher._clock = lambda: now[0]
+    rig.launch("i-1", filesystem="fs")
+    rig.db._execute("DELETE FROM launches")
+    job = queued(rig, target_instance_id="i-1")
+
+    async def silent(*args, **kwargs):
+        raise ConnectionError("no answer")
+    monkeypatch.setattr(rig.client, "list_instances", silent)
+    for _ in range(3):
+        now[0] += 3600
+        await rig.orch.instances_with_state()
+        rig.dispatcher._settle_without_machine()
+    assert rig.queue.get(job)["status"] == "queued"
+    assert why(rig, job) == "Manifold has no connection to i-1"
+
+
 @pytest.fixture
 def client(tmp_path):
     with TestClient(create_app(settings=make_settings(tmp_path), lambda_client=MockLambdaClient(),
