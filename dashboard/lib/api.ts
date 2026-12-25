@@ -170,6 +170,8 @@ export type HomeFiles = {
   count: number;
   size_bytes: number;
   files: FoundFile[];
+  // Logs, scripts and the like, which nobody is asked about. null: not known.
+  others: { count: number; size_bytes: number; newest: string[] } | null;
   check_error: string;
 };
 

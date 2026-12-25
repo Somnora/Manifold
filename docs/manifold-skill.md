@@ -158,7 +158,7 @@ If the listed paths start with `~/`, results lie in the home directory and
 nothing was done yet. Move what matters with `run_command` (`mv ~/results
 /workspace/ephemeral/`) and retry; pass `lose_home_files=true` only when the
 rest may be deleted. Never answer that with force=true: it saves nothing at
-all. Logs, scripts and other file types in `~` are not listed.
+all. Logs and scripts in `~` stop nothing: move them first.
 
 ## Habits of a good Manifold agent
 
@@ -193,9 +193,9 @@ all. Logs, scripts and other file types in `~` are not listed.
   connections retry for ~40s, and in-flight instance work is untouched -
   observed mid-boot and mid-transfer. A parked `wait_for_launch` that
   errors during one should be retried, not read as a failed launch.
-- If results carry a `bridge_version_note`, your MCP bridge predates the
-  backend: tools exist that you cannot see. Finish what is in flight,
-  then restart your session to refresh the tool schema.
+- A `bridge_version_note` in results: your MCP bridge and the app differ
+  in version. Finish what is in flight, then do what it says (restart
+  your session, or ask the user to update the app).
 
 ## Recipes
 

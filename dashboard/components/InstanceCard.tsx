@@ -689,6 +689,13 @@ export function InstanceCard({
               and {homeFiles.count - homeFiles.files.length} smaller ones
             </p>
           )}
+          {!!homeFiles.others?.count && (
+            <p className="mt-1 text-xs text-amber-800">
+              and {homeFiles.others.count} other file
+              {homeFiles.others.count === 1 ? "" : "s"} such as scripts and logs, the
+              newest: <span className="font-mono">{homeFiles.others.newest.join(", ")}</span>
+            </p>
+          )}
           <div className="mt-3 flex flex-wrap gap-2">
             <button
               onClick={() => terminate(false, true)}

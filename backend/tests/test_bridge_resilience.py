@@ -18,6 +18,8 @@ None, not $0, when switched off or unreadable.
 """
 
 import asyncio
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
@@ -171,6 +173,42 @@ async def test_a_current_bridge_adds_no_noise(mcp_wired, monkeypatch):
                         lambda: backend_version)
     result = await mcp_server.list_instances(note="no-drift test")
     assert "bridge_version_note" not in result
+
+
+async def test_an_update_behind_an_open_session_is_noticed(mcp_wired, monkeypatch):
+    """Phase 194: it looked once, and an update comes later than that."""
+    version, asked = ["0.3.3"], []
+
+    async def health(path, **_options):
+        asked.append(path)
+        if version[0] is None:
+            raise httpx.ConnectError("restarting")
+        return httpx.Response(200, json={"version": version[0]})
+
+    now = [1000.0]
+    monkeypatch.setattr(mcp_server, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(mcp_server, "_http", lambda: SimpleNamespace(get=health))
+    monkeypatch.setattr(mcp_server, "_bridge_version", lambda: "0.3.3")
+    monkeypatch.setattr(mcp_server, "_drift_note", None)
+    assert await mcp_server._version_drift() == ""
+    version[0] = "0.3.10"
+    assert await mcp_server._version_drift() == "" and len(asked) == 1
+    now[0] += mcp_server.DRIFT_SECONDS + 1
+    assert "Restart your session" in await mcp_server._version_drift()
+    version[0] = None                               # the app is not there just now
+    now[0] += mcp_server.DRIFT_SECONDS + 1
+    assert "Restart your session" in await mcp_server._version_drift()
+    version[0] = "0.3.3"
+    assert await mcp_server._version_drift() == ""
+
+
+@pytest.mark.parametrize("mine, app, says", [
+    ("0.3.4", "0.3.3", "older, v0.3.3"), ("0.3.10", "0.3.9", "older, v0.3.9"),
+    ("0.3.9", "0.3.10", "Restart your session"), ("0.3.4", "0.3.4", ""),
+    ("unknown", "0.3.4", ""), ("0.3.4", "unknown", "")])
+def test_which_of_the_two_is_behind(mine, app, says):
+    said = mcp_server._drift_between(mine, app)
+    assert says in said and bool(said) == bool(says)
 
 
 # -- the storage estimate -----------------------------------------------------

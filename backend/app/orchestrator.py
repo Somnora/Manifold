@@ -270,7 +270,7 @@ class HomeFilesAtRisk(TerminationBlocked):
     def __init__(self, instance_id: str, home: dict, kind: str = "Instance"):
         Exception.__init__(
             self,
-            f"nothing was terminated: {describe_home(home)} of {instance_id} "
+            f"nothing was terminated: {describe_home(home)} of {instance_id}, "
             f"would be deleted with it, and Manifold does not save that folder. "
             f"Move what you want to keep to /workspace/ephemeral, which is saved "
             f"first, or ask again with lose_home_files=true")
@@ -4380,12 +4380,12 @@ class Orchestrator:
                 f"{instance_id}: could NOT look "
                 f"{'in' if home['count'] is None else 'everywhere in'} the home "
                 f"folder: {home['check_error']}")
-        if not home["count"]:
+        if not home["count"] and not (home.get("others") or {}).get("count"):
             return
         names = ", ".join(f["path"] for f in home["files"][:5])
-        more = home["count"] - len(home["files"][:5])
-        said = (f"{describe_home(home)} went with it: {names}"
-                + (f" and {more} more" if more else ""))
+        more = (home["count"] or 0) - len(home["files"][:5])
+        said = (f"{describe_home(home)}, went with it"
+                + (f": {names}" if names else "") + (f" and {more} more" if more else ""))
         self.db.note("backend", "terminate_home_lost", f"{instance_id}: {said}")
         if self.notifier is not None and not asked:
             self.notifier.notify(
@@ -4425,13 +4425,14 @@ class Orchestrator:
 
     async def _look_in_home(self, instance_id: str) -> dict:
         """What the home folder holds that would be missed: {"count",
-        "size_bytes", "files", "check_error"}. count is None when nobody could
-        look."""
+        "size_bytes", "files", "others", "check_error"}. `others` are the logs,
+        scripts and the like, which stop nothing. count and others are None
+        when nobody could look."""
         conn = self.connections.get(instance_id)
         found, error = ((None, "there is no connection to the instance") if conn is None
                         else await self._ask_over_ssh(conn, look_in_home_command()))
         return {**{key: (found or {"files": []}).get(key)
-                   for key in ("count", "size_bytes", "files")},
+                   for key in ("count", "size_bytes", "files", "others")},
                 "check_error": error}
 
     async def _look_in_cluster_homes(self, cluster: dict) -> dict:
@@ -4447,9 +4448,15 @@ class Orchestrator:
         files = [{**f, "path": f"n{rank}:{f['path']}"}
                  for rank, home in zip(ranks, homes) for f in home["files"]]
         files.sort(key=lambda f: f["size_bytes"], reverse=True)
+        others = [(rank, home["others"]) for rank, home in zip(ranks, homes)
+                  if home.get("others")]
         return {"count": sum(h["count"] or 0 for h in homes),
                 "size_bytes": sum(h["size_bytes"] or 0 for h in homes),
                 "files": files[:HOME_FILES_NAMED],
+                "others": {"count": sum(o["count"] for _, o in others),
+                           "size_bytes": sum(o["size_bytes"] for _, o in others),
+                           "newest": [f"n{rank}:{name}" for rank, o in others
+                                      for name in o["newest"][:2]][:5]},
                 "check_error": "; ".join(f"n{rank}: {home['check_error']}"
                                          for rank, home in zip(ranks, homes)
                                          if home["check_error"])}

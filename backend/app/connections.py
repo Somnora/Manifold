@@ -23,6 +23,7 @@ import abc
 import asyncio
 import contextlib
 import enum
+import fnmatch
 import json
 import logging
 import os
@@ -34,7 +35,7 @@ import asyncssh
 import httpx
 
 from .config import SSHSettings
-from .data_safety import HOME_FILES_NAMED, look_in_home_command
+from .data_safety import HOME_FILES_NAMED, HOME_PATTERNS, look_in_home_command
 from .lambda_api import InstanceInfo
 
 CONNECTION_MODES = ("direct-ssh", "tailscale")
@@ -1182,14 +1183,18 @@ class MockSSHConnection:
 
         if command == look_in_home_command():
             files = [{"path": path, "size_bytes": size, "modified": "2026-01-01T00:00:00+00:00"}
-                     for path, size in self.home_files.items()]
+                     for path, size in self.home_files.items()
+                     if any(fnmatch.fnmatch(path, p) for p in HOME_PATTERNS)]
+            rest = {path: size for path, size in self.home_files.items()
+                    if path not in {f["path"] for f in files}}
 
             class _Home:
                 exit_status = 0
                 stdout = json.dumps({
                     "count": len(files), "size_bytes": sum(f["size_bytes"] for f in files),
                     "files": files[:HOME_FILES_NAMED], "unread": [],
-                    "others": {"count": 0, "size_bytes": 0}})
+                    "others": {"count": len(rest), "size_bytes": sum(rest.values()),
+                               "newest": list(rest)[:5]}})
                 stderr = ""
 
             return _Home()

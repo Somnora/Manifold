@@ -47,7 +47,10 @@ const question = (key, id, prefix) => {
   return {
     detail: "nothing was terminated", blocked: true, [key]: id,
     unpersisted_files: files, rescue: {},
-    home_files: { count: 25, size_bytes: 4100500000, files, check_error: "" },
+    home_files: {
+      count: 25, size_bytes: 4100500000, files, check_error: "",
+      others: { count: 2, size_bytes: 900, newest: [`${prefix}~/train.py`, `${prefix}~/notes.md`] },
+    },
   };
 };
 
@@ -88,6 +91,8 @@ await said.waitFor({ timeout: 30000 });
 let text = await page.locator("body").innerText();
 ok(text.includes("~/results/model.pth") && text.includes("and 23 smaller ones"),
    "it names the biggest files and counts the rest");
+ok(text.includes("and 2 other files such as scripts and logs, the newest: ~/train.py, ~/notes.md"),
+   "and the scripts, which nobody is asked about alone");
 ok(!text.includes("could not be saved"), "and does not say that saving failed");
 await shot("instance");
 await page.getByRole("button", { name: "Keep running" }).click();
@@ -116,6 +121,8 @@ await page.getByText("Still running: files in the home folder would be deleted")
 text = await page.locator("body").innerText();
 ok(text.includes("n0:~/results/model.pth") && text.includes("and 23 smaller ones"),
    "a workspace names its nodes' files as well");
+ok(text.includes("and 2 others such as scripts and logs, for example n0:~/train.py"),
+   "and its scripts");
 await shot("workspace");
 ok((await state()) === "active", "and is still whole");
 await yes.click();

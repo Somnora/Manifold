@@ -244,10 +244,14 @@ _client: httpx.AsyncClient | None = None
 # not of the app, so an upgrade behind it leaves it running an older tool
 # schema until the session restarts. Twice, a tool shipped that a running
 # agent provably needed and could not call - and nothing told it a newer
-# surface existed. Checked once per process against /health, then appended
-# to every result while drift exists. stdlib only: this module may import
-# nothing from the rest of the application (AST-enforced).
+# surface existed. Checked against /health, then appended to every result
+# while drift exists. Asked again every few minutes (Phase 194): one look at
+# the start never sees the update that comes while the session is open, and
+# that is what this is for. stdlib only: this module may import nothing from
+# the rest of the application (AST-enforced).
+DRIFT_SECONDS = 300.0
 _drift_note: str | None = None
+_drift_asked = 0.0
 
 
 def _bridge_version() -> str:
@@ -258,24 +262,31 @@ def _bridge_version() -> str:
         return "unknown"
 
 
+def _drift_between(mine: str, backend: str) -> str:
+    if "unknown" in (mine, backend) or mine == backend:
+        return ""
+    first, second = ([int(n) for n in v.split(".") if n.isdigit()] for v in (mine, backend))
+    if first > second:
+        return (f"your MCP bridge is v{mine} and the running Manifold app is "
+                f"older, v{backend}: a tool or argument that needs the newer "
+                f"app is refused. The user can update the app, or restart it "
+                f"if it was updated already.")
+    return (f"your MCP bridge is v{mine} but the backend is v{backend}: tools "
+            f"added since your session started are invisible to you. Restart "
+            f"your session to refresh the tool schema.")
+
+
 async def _version_drift() -> str:
-    global _drift_note
-    if _drift_note is None:
+    global _drift_note, _drift_asked
+    if _drift_note is None or time.monotonic() - _drift_asked > DRIFT_SECONDS:
         try:
             resp = await _http().get("/health", timeout=5.0)
-            backend = resp.json().get("version", "unknown")
-            mine = _bridge_version()
-            if backend != "unknown" and mine != "unknown" and backend != mine:
-                _drift_note = (
-                    f"your MCP bridge is v{mine} but the backend is "
-                    f"v{backend}: tools added since your session started are "
-                    f"invisible to you. Restart your session to refresh the "
-                    f"tool schema.")
-            else:
-                _drift_note = ""
+            _drift_note = _drift_between(
+                _bridge_version(), str(resp.json().get("version", "unknown")))
+            _drift_asked = time.monotonic()
         except Exception:   # noqa: BLE001 - drift detection must never
             # break a real call; try again next call.
-            return ""
+            return _drift_note or ""
     return _drift_note
 
 
@@ -916,9 +927,9 @@ async def terminate_instance(
     THE HOME FOLDER ($HOME) IS NEVER SAVED. While it holds results (checkpoints, data,
     images, JSON) the answer is blocked=true with paths that start with ~/, and
     nothing was done. Move what matters to /workspace/ephemeral and retry, or
-    pass lose_home_files=true. Logs, scripts and other file types there are not
-    listed. A null files_found or home_files.count: nobody could look
-    (check_error says why), and it was terminated.
+    pass lose_home_files=true. Logs, scripts and the like stop nothing
+    (home_files.others). A null files_found or home_files.count: nobody could
+    look (check_error says why), and it was terminated.
 
     ONLY TERMINATE BOXES YOU LAUNCHED. Check `created_by` and `purpose` in
     list_instances first. An instance launched by another principal is
@@ -2379,10 +2390,10 @@ class _Download:
                             f"the copy.")}
                     continue
                 except _FileStopped as exc:
-                    self.problem = str(exc)
+                    self.problem, final = str(exc), exc.final
                 tries = 1 if self.arrived > furthest else tries + 1
                 furthest = max(furthest, self.arrived)
-                if self.total is None or tries > FILE_TRIES:
+                if final or self.total is None or tries > FILE_TRIES:
                     kept = (f" (what arrived is kept, {self.arrived} bytes; "
                             f"call again to go on)" if self.arrived else "")
                     return {"error": self.problem + kept}
@@ -2446,7 +2457,7 @@ class _Download:
                     raise _FileStopped(_error_text(resp, await resp.aread()))
                 if have and resp.headers.get("X-Offset-SHA256") != have:
                     raise _FileStopped("the running Manifold app is older than "
-                                       "this tool; restart or update it")
+                                       "this tool; restart or update it", final=True)
                 self.problem = ""
                 if params.get("max_bytes") == 0:
                     return

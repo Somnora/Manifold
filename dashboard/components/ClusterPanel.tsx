@@ -173,6 +173,9 @@ export function ClusterPanel() {
           errors: [
             ...home.files.map((f) => `${f.path} (${formatBytes(f.size_bytes)})`),
             ...(more > 0 ? [`and ${more} smaller ones`] : []),
+            ...(home.others?.count
+              ? [`and ${home.others.count} others such as scripts and logs, for example ${home.others.newest.join(", ")}`]
+              : []),
           ],
         });
       } else {

@@ -238,6 +238,24 @@ async def test_an_app_that_cannot_compare_is_named(box, here, monkeypatch):
     assert not here.exists()
 
 
+async def test_nobody_waits_for_an_app_that_cannot_compare(box, here, monkeypatch):
+    """All of it had come from version 0.3.3, and it was tried 20 times."""
+    asked = []
+
+    def old(request):
+        if not request.url.path.endswith("/files/download"):
+            return httpx.Response(404, json={"detail": "Not Found"})
+        asked.append(str(request.url))
+        start = int(request.url.params["offset"])
+        return httpx.Response(200, headers={"X-File-Size": "5"}, content=b"hello"[start:])
+
+    monkeypatch.setattr(mcp_server, "_client", httpx.AsyncClient(
+        base_url="http://old", transport=httpx.MockTransport(old)))
+    result = await fetch(here, instance_id=box.id)
+    assert "older than this tool" in result["error"] and "5 bytes" in result["error"]
+    assert len(asked) == 2 and not here.exists()
+
+
 # -- the route, which the dashboard uses too ----------------------------------------
 
 

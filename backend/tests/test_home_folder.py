@@ -163,7 +163,8 @@ def test_an_empty_home_folder_asks_nothing(box):
     answer = box.end()
     assert answer.status_code == 200 and box.status() == "terminated"
     assert answer.json()["home_files"] == {
-        "count": 0, "size_bytes": 0, "files": [], "check_error": ""}
+        "count": 0, "size_bytes": 0, "files": [], "check_error": "",
+        "others": {"count": 0, "size_bytes": 0, "newest": []}}
     assert not box.rows("terminate_home_lost") and not box.rows("terminate_unchecked")
 
 
@@ -206,6 +207,49 @@ def test_nobody_to_ask_ends_it_and_rings(client, box, os_pings):
     assert box.status() == "terminated"
     [(title, body)] = [ping for ping in os_pings if "home folder" in ping[0]]
     assert "were deleted" in title and "~/results/model.pth" in body
+
+
+# Logs, scripts and notes: nobody is asked about them alone, and nobody finds
+# "0 files" where some were (Phase 194).
+SCRIPTS = {"~/train.py": 900, "~/notes.md": 124}
+
+
+def test_scripts_alone_ask_nothing_and_are_said(box):
+    box.home.clear()
+    box.home.update(SCRIPTS)
+    answer = box.end()
+    assert answer.status_code == 200 and box.status() == "terminated"
+    home = answer.json()["home_files"]
+    assert home["count"] == 0
+    assert home["others"] == {"count": 2, "size_bytes": 1024, "newest": list(SCRIPTS)}
+    [row] = box.rows("terminate_home_lost")
+    assert row.endswith(": 2 other file(s) (logs, scripts and the like), 1.0 KB (the "
+                        "newest: ~/train.py, ~/notes.md), in the home folder, went with it")
+
+
+def test_the_question_names_them_too(box):
+    box.home.update(SCRIPTS)
+    answer = box.end()
+    assert answer.status_code == 409 and box.status() == "active"
+    assert "2 file(s), 3.8 GB, and 2 other file(s)" in answer.json()["detail"]
+    assert answer.json()["home_files"]["others"]["newest"] == list(SCRIPTS)
+
+
+def test_the_bell_names_scripts_when_nobody_was_there(client, box, os_pings):
+    box.home.clear()
+    box.home.update(SCRIPTS)
+    client.portal.call(lambda: box.orchestrator.terminate(box.id, reason="idle"))
+    [(_, body)] = [ping for ping in os_pings if "home folder" in ping[0]]
+    assert "~/train.py" in body
+
+
+def test_a_home_folder_nobody_could_look_into_has_no_number(box, monkeypatch):
+    monkeypatch.setattr(box.orchestrator, "_ask_over_ssh", lambda *_: _nothing())
+    assert box.end().json()["home_files"]["others"] is None
+
+
+async def _nothing():
+    return None, "no answer"
 
 
 # -- a cluster is asked about once, before anything on it is touched -----------------

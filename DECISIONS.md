@@ -19489,3 +19489,35 @@ was: a limit that does not hold is worse there than no start.
 
 **Limit.** A known key with a senseless value is still handled where it is read: some are clamped
 or replaced by the default with a line in the log, and `.env` is not checked at all.
+
+## 2026-12-24 - Phase 194: the update from 0.3.3, tried
+
+**Why.** Phases 170 to 193 reach users in one step, and nobody had taken an installation from the
+one version to the other.
+
+**What was tried.**
+- All 82 tools of the 0.3.3 bridge against this backend, and the other way round. Agent sessions
+  stay open during an update, and their bridge is the old one until they end.
+- The pages of 0.3.3 with this backend: a browser tab stays open too.
+- A database that 0.3.3 filled, and a copy of the owner's: every row is there. 0.3.3 can open it
+  again afterwards.
+- On a real Ubuntu machine 0.3.3 was stopped in the middle of its work and this version started.
+  A job that ran on, one that ended while neither version ran, a job that waited for another,
+  detached commands, a model server, an upload and a download that broke off, a session waiting for
+  an approval, and undoing to a checkpoint: all went on as they should.
+
+**Found and changed.**
+- *An open session never heard of an update.* The bridge compared versions once, at its first
+  call, and kept "the same" for good. It asks again every five minutes. The note also says which
+  side is older: a bridge from the repo beside an installed app was told to restart its session,
+  which changes nothing.
+- *A download from an older app was tried 20 times* in 200 seconds, although its answer cannot
+  change. It ends at once with the reason.
+- *The home folder held "0 files" where scripts were.* Phase 151 asks only about results, because a
+  question that comes every time is answered without reading. That stays. But the search had counted
+  the scripts, and the answer left them out. They are in the question, the answer
+  (`home_files.others`), the audit log, and the bell when a machine ends by itself.
+
+**A schema kept as a file.** `tests/schema_0_3_3.sql` is the database of the last release. A new
+column needs an `_ensure_column`, and no other test notices when it is missing, because they all
+begin with an empty database. The next release gets a file of its own; old ones stay.

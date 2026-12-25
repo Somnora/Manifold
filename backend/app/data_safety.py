@@ -178,7 +178,7 @@ for inside, info, wanted, link in walk(root, home, patterns, unread):
         others[0] += 1
         others[1] += info.st_size
         if not inside.startswith("task-logs/"):
-            newest.append((info.st_mtime, os.fsencode(inside).decode("utf-8", "replace")))
+            newest.append((info.st_mtime, "~/" * home + os.fsencode(inside).decode("utf-8", "replace")))
             if len(newest) > 1000:
                 newest = sorted(newest)[-5:]
 files.sort(key=lambda f: f["size_bytes"], reverse=True)
@@ -295,8 +295,16 @@ def describe_size(size_bytes: int) -> str:
 
 
 def describe_home(home: dict) -> str:
-    """"3 file(s), 3.8 GB, in the home folder"."""
-    return f"{home['count']} file(s), {describe_size(home['size_bytes'])}, in the home folder"
+    """"3 file(s), 3.8 GB, in the home folder". Logs and scripts there are
+    said as well: nobody is asked about them alone (Phase 151), but they are
+    gone with the machine all the same."""
+    others = home.get("others") or {}
+    what = []
+    if home["count"]:
+        what.append(f"{home['count']} file(s), {describe_size(home['size_bytes'])}")
+    if others.get("count"):
+        what.append(describe_others(others))
+    return f"{', and '.join(what)}, in the home folder"
 
 
 def describe_others(others: dict) -> str:
