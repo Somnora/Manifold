@@ -19789,3 +19789,23 @@ for the demo. In a checkout it is `uv run --project`, not `--directory`: the age
 it is started.
 
 **The README** said 46 tools when there were 85. A test compares the number.
+
+## 2026-12-25 - Phase 208: a workspace that has ended costs nothing
+
+**Why.** The page worked out a workspace's burn rate itself: Lambda's price list times the number of nodes.
+So a workspace that had been terminated went on "burning" $1.29 an hour, a node that never started counted
+too, and a machine of another cloud had no price at all.
+
+**What happens now.** `/clusters` says what each workspace costs now (`burn_usd_per_hour`), from its launches:
+the price on record of every machine that was launched and that nobody has seen stopped or gone. The launch's
+status does not count, because a boot that timed out ends nothing. 0 reads "Not billing". Null means not known:
+a machine that may be running has no price on record, or nobody knows whether the cloud started it.
+- *Leaving the burn rate out for ended workspaces, in the page*: the other two faults would have stayed, and
+  a client would still decide what costs money.
+
+**Not loaded is not "none"**, in two more places: "No GPU workspaces yet" stood there while the list was
+loading or had failed, and the form that drafts a training config said that there was no brain and how to set
+one up. Both say what is the case now, and the form asks again (`usePolling`, as in Phase 180).
+
+**The workspace form** proposed a machine with eight H100, at more than $30 an hour. It proposes the cheapest
+one that is free somewhere, as the launch form does.

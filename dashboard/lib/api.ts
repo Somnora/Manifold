@@ -2265,7 +2265,9 @@ export type Cluster = {
   // cluster sweep.
   status_detail?: string | null;
   created_at: string;
-  cost_cents?: number;
+  // What its machines cost now. 0: none is billing. null: one that may be
+  // running has no price on record. Not in the answer to a launch.
+  burn_usd_per_hour?: number | null;
   nodes?: ClusterNode[];
   // Launch response only; see Launch.cross_provider_warning.
   cross_provider_warning?: string;

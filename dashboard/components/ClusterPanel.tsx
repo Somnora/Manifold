@@ -5,6 +5,7 @@ import {
   api,
   ApiError,
   LAMBDA_PROVIDER,
+  launchRegions,
   type Cluster,
   type ClusterMeshStatus,
   type ClusterNode,
@@ -31,7 +32,7 @@ export function ClusterPanel() {
 
   // Form state
   const [name, setName] = useState("gpu-workspace-01");
-  const [pickedType, setPickedType] = useState("gpu_8x_h100_sxm5");
+  const [pickedType, setPickedType] = useState("");
   const [pickedRegion, setPickedRegion] = useState("");
   const [pickedStorage, setPickedStorage] = useState<string | null>(null);
   const [nodeCount, setNodeCount] = useState(1);
@@ -84,7 +85,14 @@ export function ClusterPanel() {
 
   // What the form shows is what it sends: a pick counts as long as it is
   // offered. A filesystem can only be used in its own region.
-  const gpuType = types[pickedType] ? pickedType : (Object.keys(types)[0] ?? "");
+  // Without a pick it is the cheapest that is free somewhere, as in the launch
+  // form. It was a machine with eight H100, for more than $30 an hour.
+  const byPrice = Object.entries(types).sort(
+    ([, a], [, b]) => a.price_usd_per_hour - b.price_usd_per_hour,
+  );
+  const cheapest =
+    byPrice.find(([, t]) => launchRegions(t).length > 0) ?? byPrice[0];
+  const gpuType = types[pickedType] ? pickedType : (cheapest?.[0] ?? "");
   const region =
     [pickedRegion, offer?.filesystems[0]?.region ?? "", "us-east-1"].find(has) ??
     regions[0]?.code ??
@@ -189,18 +197,6 @@ export function ClusterPanel() {
     }
   }
 
-  // null = this panel has no rate for the workspace's type, which is not
-  // the same as free. The catalog held here is Lambda's; a workspace an
-  // agent launched on another cloud (a request that names no provider now
-  // follows the account default) is not in it, and neither is anything
-  // before the catalog has answered. That used to print $0.00/hr on a
-  // machine that was billing.
-  const getBurnRate = (c: Cluster): number | null => {
-    const typeInfo = types[c.gpu_type];
-    if (!typeInfo) return null;
-    return typeInfo.price_usd_per_hour * c.node_count;
-  };
-
   // A node still coming up (the backend's node status). A failed or
   // terminated node with no machine recorded is not provisioning: a create
   // cancelled by a teardown, for one, may never have started anything.
@@ -277,12 +273,16 @@ export function ClusterPanel() {
       <div className="mt-4 space-y-4">
         {!clusters || clusters.length === 0 ? (
           <p className="rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-4 py-3 text-xs text-zinc-500">
-            No GPU workspaces yet. Launch one instance for tensor-parallel
-            serving or single-node multi-GPU training.
+            {clusters
+              ? "No GPU workspaces yet. Launch one instance for " +
+                "tensor-parallel serving or single-node multi-GPU training."
+              : error
+                ? "Not known: the workspaces could not be loaded."
+                : "Loading the workspaces..."}
           </p>
         ) : (
           clusters.map((c) => {
-            const burnRate = getBurnRate(c);
+            const burn = c.burn_usd_per_hour;
             return (
             <motion.div
               key={c.id}
@@ -341,11 +341,17 @@ export function ClusterPanel() {
 
                 <div className="flex flex-col items-end gap-2">
                   <div className="text-xs font-mono bg-white px-2.5 py-1 rounded-md border border-zinc-200 text-zinc-700 flex items-center gap-2">
-                    <span className="text-zinc-500">Burn Rate:</span>
-                    {burnRate != null ? (
-                      <span className="text-amber-700 font-semibold">${burnRate.toFixed(2)}/hr</span>
+                    {burn === 0 ? (
+                      <span className="text-zinc-500">Not billing</span>
                     ) : (
-                      <span className="text-zinc-400">rate unavailable</span>
+                      <>
+                        <span className="text-zinc-500">Burn Rate:</span>
+                        {burn != null ? (
+                          <span className="text-amber-700 font-semibold">${burn.toFixed(2)}/hr</span>
+                        ) : (
+                          <span className="text-zinc-400">rate unavailable</span>
+                        )}
+                      </>
                     )}
                   </div>
                   <div className="flex items-center gap-2">
@@ -581,7 +587,7 @@ export function ClusterPanel() {
                     onChange={(e) => setPickedType(e.target.value)}
                     className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-zinc-900 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all"
                   >
-                    {Object.entries(types).map(([id, info]) => (
+                    {byPrice.map(([id, info]) => (
                       <option key={id} value={id}>
                         {info.description} (${info.price_usd_per_hour}/hr)
                       </option>

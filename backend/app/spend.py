@@ -463,6 +463,29 @@ IDLE_SPEND_DISCLAIMER = (
 )
 
 
+def burn_per_hour(launches: list[dict | None]) -> float | None:
+    """What these launches cost per hour now, in dollars, as their rows say.
+
+    A machine counts from its launch until somebody saw it stopped or gone,
+    whatever the row's status says: a boot that timed out ends nothing. None
+    is "not known": a machine that may be running has no price on record, or
+    nobody knows whether the cloud started it."""
+    cents = 0
+    for row in launches:
+        if row is None:
+            return None
+        if row.get("terminated_at") or row.get("resolved_at"):
+            continue
+        if not row.get("launched_at"):
+            if row.get("create_unconfirmed_at"):
+                return None
+            continue
+        if row.get("hourly_rate_cents") is None:
+            return None
+        cents += row["hourly_rate_cents"]
+    return cents / 100
+
+
 def idle_window(row: dict, *, now_iso: str) -> dict | None:
     """The span an idle-spend judgement may cover, or None if there is none.
 

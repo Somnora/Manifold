@@ -8518,11 +8518,18 @@ def create_app(
     # never reads 'booting' for up to a tick after its launch went active:
     # before Phase 118 a node's status was read live off its launch row on
     # every request, and the routes keep that (review round seven).
+    def _with_burn(cluster: dict) -> dict:
+        """The cluster with what its machines cost now (Phase 208). The page
+        multiplied a price list by the node count, also for an ended one."""
+        launches = [db.get_launch(node["instance_id"])
+                    for node in cluster["nodes"]]
+        return {**cluster, "burn_usd_per_hour": spend.burn_per_hour(launches)}
+
     @app.get("/clusters")
     async def list_clusters_route():
         for cid in db.live_cluster_ids():
             orchestrator.sweep_cluster_now(cid)
-        return {"clusters": db.list_clusters()}
+        return {"clusters": [_with_burn(c) for c in db.list_clusters()]}
 
     @app.get("/clusters/{cluster_id}")
     async def get_cluster_route(cluster_id: str):
@@ -8531,7 +8538,7 @@ def create_app(
         cluster = db.get_cluster(cluster_id)
         if not cluster:
             raise HTTPException(404, f"Cluster {cluster_id} not found")
-        return cluster
+        return _with_burn(cluster)
 
     @app.get("/clusters/{cluster_id}/mesh")
     async def cluster_mesh_route(cluster_id: str):

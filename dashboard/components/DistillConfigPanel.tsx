@@ -1,14 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   api,
   ApiError,
-  type Brain,
   type DistillConfig,
   type Instance,
-  type StudentPreset,
 } from "@/lib/api";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { uploadFile } from "@/lib/uploads";
 
 // Phase 84: draft the training config for a distillation run in plain words.
@@ -27,13 +26,11 @@ export function DistillConfigPanel({
   connected: Instance[];
 }) {
   const [open, setOpen] = useState(false);
-  const [brains, setBrains] = useState<Brain[]>([]);
-  const [brain, setBrain] = useState("");
+  const [pickedBrain, setPickedBrain] = useState("");
   const [spec, setSpec] = useState("");
   const [dataset, setDataset] = useState("");
   const [student, setStudent] = useState("");
   const [result, setResult] = useState<DistillConfig | null>(null);
-  const [presets, setPresets] = useState<StudentPreset[]>([]);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -41,27 +38,26 @@ export function DistillConfigPanel({
   const [saved, setSaved] = useState("");
 
   // Loaded when the panel is opened, not on every Jobs-page render: this is
-  // a rarely-used drawer and the brain list costs a round trip.
-  useEffect(() => {
-    if (!open) return;
-    api
-      .brains()
-      .then((list) => {
-        setBrains(list);
-        setBrain((v) => v || list[0]?.ref || "");
-      })
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
-    // The shelf the backend will validate base_model against. Fetched so the
-    // student field can offer exactly those ids: a free-text student that is
-    // not on the shelf is a guaranteed 422, and finding that out after a
-    // multi-minute brain call is a bad way to learn the rule.
-    api
-      .studentPresets()
-      .then(setPresets)
-      .catch(() => setPresets([]));
-  }, [open]);
-
-  const chosen = brains.find((b) => b.ref === brain);
+  // a rarely-used drawer and the brain list costs a round trip. The presets
+  // are the shelf the backend will validate base_model against, so that the
+  // student field offers exactly those ids: a free-text student that is not
+  // on the shelf is a guaranteed 422, and finding that out after a
+  // multi-minute brain call is a bad way to learn the rule.
+  const { data: offer, error: offerError } = usePolling(
+    async () => {
+      if (!open) return null;
+      const [brains, presets] = await Promise.all([
+        api.brains(),
+        api.studentPresets(),
+      ]);
+      return { brains, presets };
+    },
+    ONCE,
+    open ? "open" : "closed",
+  );
+  const chosen =
+    offer?.brains.find((b) => b.ref === pickedBrain) ?? offer?.brains[0];
+  const brain = chosen?.ref ?? "";
 
   // navigator.clipboard is undefined on a page served over plain HTTP from
   // anything but localhost, so this throws rather than rejecting: catch it
@@ -139,7 +135,15 @@ export function DistillConfigPanel({
 
       {open && (
         <div className="mt-3 space-y-3">
-          {brains.length === 0 ? (
+          {!offer ? (
+            // Not loaded is not "none": that sent somebody off to set up
+            // what may be there.
+            <p className="text-xs text-zinc-500">
+              {offerError
+                ? `The brains could not be loaded: ${offerError}`
+                : "Checking for available brains..."}
+            </p>
+          ) : offer.brains.length === 0 ? (
             <p className="rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-500">
               No brain available to write it. A brain can be a model served on
               a running instance (queue{" "}
@@ -154,9 +158,9 @@ export function DistillConfigPanel({
                 <select
                   className="mt-1 block w-full min-w-0 max-w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
                   value={brain}
-                  onChange={(e) => setBrain(e.target.value)}
+                  onChange={(e) => setPickedBrain(e.target.value)}
                 >
-                  {brains.map((b) => (
+                  {offer.brains.map((b) => (
                     <option key={b.ref} value={b.ref}>
                       {b.label}
                     </option>
@@ -199,7 +203,7 @@ export function DistillConfigPanel({
                     title="The small open base model the LoRA trains on top of. Left empty, the brain recommends one that fits the GPU you described."
                   >
                     <option value="">Let the brain pick</option>
-                    {presets.map((p) => (
+                    {offer.presets.map((p) => (
                       <option key={p.model_id} value={p.model_id}>
                         {p.label} - {p.vram_gib} GB
                       </option>
@@ -271,10 +275,13 @@ export function DistillConfigPanel({
                   title={
                     connected.length === 0
                       ? "The filesystem is reached over an instance's managed connection, so one has to be running."
-                      : `Uploads to ${result.suggested_path} on ${connected[0].name}`
+                      : undefined
                   }
                 >
-                  {saving ? "Saving..." : `Save to ${result.suggested_path}`}
+                  {saving
+                    ? "Saving..."
+                    : `Save to ${result.suggested_path}` +
+                      (connected.length > 0 ? ` on ${connected[0].name}` : "")}
                 </button>
                 {connected.length === 0 && (
                   <span className="text-[11px] text-amber-700">

@@ -160,7 +160,12 @@ async function cluster() {
   storage.open();
   await page.clock.fastForward(11000);
   ok(await until(() => launch.isEnabled(), 3000), "Lambda is asked again without a reload");
-  const [region, disk] = [1, 3].map((i) => form.locator("select").nth(i));
+  const [gpu, region, disk] = [0, 1, 3].map((i) => form.locator("select").nth(i));
+  const types = await (await fetch(`${BASE}/instance-types?provider=lambda`)).json();
+  const free = Object.values(types).filter((t) => t.regions_with_capacity.length > 0);
+  const proposed = types[await gpu.inputValue()];
+  ok(free.includes(proposed) && free.every((t) => t.price_usd_per_hour >= proposed.price_usd_per_hour),
+     `the cheapest machine that is free is proposed ($${proposed?.price_usd_per_hour})`);
   const here = await disk.locator("option:checked").innerText();
   ok(here.includes(await region.inputValue()), `the filesystem is one of the region (${here})`);
   const asked = storage.asked();
@@ -231,6 +236,47 @@ async function deployment() {
   await page.close();
 }
 
+async function workspaces() {
+  const page = await newPage();
+  const list = await refuse(page, "/clusters");
+  await visit(page, `${BASE}/`, "/clusters");
+  ok(await says(page, "Not known: the workspaces could not be loaded.")
+     && await page.getByText("No GPU workspaces yet").count() === 0,
+     "workspaces that could not be loaded are not \"none yet\"");
+  const box = (id, status, burn) => ({ id, name: id, status, gpu_type: "gpu_1x_a10",
+    region: "us-east-1", filesystem: "disk", node_count: 1, created_at: "2026-12-25T10:00:00Z",
+    burn_usd_per_hour: burn, nodes: [] });
+  await page.route((url) => url.pathname === "/clusters", (route) => route.fulfill({ json: {
+    clusters: [box("runs", "active", 1.29), box("ended", "terminated", 0), box("adopted", "active", null)] } }));
+  list.open();
+  await page.clock.fastForward(11000);
+  const card = (name) => page.getByText(name, { exact: true })
+    .locator("xpath=ancestor::div[contains(@class, 'rounded-xl')][1]").innerText();
+  await says(page, "Not billing");
+  ok(/\$1\.29\/hr/.test(await card("runs")) && /Not billing/.test(await card("ended"))
+     && !/\/hr/.test(await card("ended")) && /rate unavailable/.test(await card("adopted")),
+     "a workspace that has ended costs nothing, and a price nobody knows is not a number");
+  await page.close();
+}
+
+async function trainingConfig() {
+  const page = await newPage();
+  const brains = await refuse(page, "/brains");
+  await visit(page, `${BASE}/jobs`, "/templates");
+  await page.getByRole("button", { name: "Draft a config" }).click();
+  ok(await says(page, /The brains could not be loaded: The cloud did not answer/)
+     && await page.getByText("No brain available").count() === 0,
+     "brains that could not be loaded are not \"none\"");
+  await page.route((url) => url.pathname === "/brains", (route) => route.fulfill({ json: { brains: [
+    { ref: "api:test", kind: "api", label: "Test brain", model: "test", ready: true }] } }));
+  brains.open();
+  await page.clock.fastForward(11000);
+  const brain = page.locator('select:has(option[value="api:test"])');
+  ok(await until(async () => await brain.count() === 1 && await brain.inputValue() === "api:test", 3000),
+     "they are asked for again, and the first is chosen");
+  await page.close();
+}
+
 async function storage() {
   const page = await newPage();
   const regions = await refuse(page, "/regions");
@@ -257,7 +303,7 @@ async function storage() {
   await page.close();
 }
 
-const checks = [approvals, brief, cluster, spendHistory, estimate, deployment, storage];
+const checks = [approvals, brief, cluster, workspaces, trainingConfig, spendHistory, estimate, deployment, storage];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

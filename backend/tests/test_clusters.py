@@ -137,10 +137,26 @@ async def test_cluster_api_routes_and_mcp_tools(mcp_cluster_wired):
     assert res_details["id"] == cluster_id
     assert res_details["nodes"][0]["role"] == "head"
 
+    async def burns(at_last: float) -> None:
+        """The page multiplied the price list by the node count, so a
+        workspace that had ended went on costing $1.29 an hour."""
+        for _ in range(200):
+            listed = (await mcp_list_clusters())["clusters"]
+            burn = [c["burn_usd_per_hour"] for c in listed if c["id"] == cluster_id]
+            if burn == [at_last]:
+                break
+            await asyncio.sleep(0.02)
+        assert burn == [at_last]
+        details = await mcp_get_cluster_details(cluster_id)
+        assert details["burn_usd_per_hour"] == at_last
+
+    await burns(1.29)
+
     # 4. Terminate cluster
     res_term = await mcp_terminate_cluster(cluster_id)
     assert res_term["cluster_id"] == cluster_id
     assert res_term["terminated"] is True
+    await burns(0)
 
 
 @pytest.mark.asyncio

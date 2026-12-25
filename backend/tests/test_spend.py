@@ -510,3 +510,24 @@ def test_breakdown_sorts_by_spend(db):
 
     with pytest.raises(ValueError):
         spend.breakdown(db.list_launches(), now_iso=_iso(), by="nonsense")
+
+
+# -- what runs now ------------------------------------------------------------
+
+@pytest.mark.parametrize("rows, burn", [
+    ([], 0),
+    ([{}], 0),                                              # not launched yet
+    ([{"launched_at": "t"}, {"launched_at": "t"}], 2.58),
+    ([{"launched_at": "t", "status": "failed"}], 1.29),     # its boot timed out
+    ([{"launched_at": "t"}, {"launched_at": "t", "terminated_at": "t"}], 1.29),
+    ([{"launched_at": "t", "resolved_at": "t"}], 0),        # gone, unobserved
+    # Not known is not free.
+    ([{"launched_at": "t"}, {"launched_at": "t", "hourly_rate_cents": None}], None),
+    ([{"create_unconfirmed_at": "t"}], None),
+    ([None], None),
+    ([{"launched_at": "t", "terminated_at": "t", "hourly_rate_cents": None}], 0),
+    ([{"create_unconfirmed_at": "t", "resolved_at": "t"}], 0),
+])
+def test_what_launches_cost_per_hour_now(rows, burn):
+    rows = [row if row is None else {"hourly_rate_cents": 129, **row} for row in rows]
+    assert spend.burn_per_hour(rows) == burn
