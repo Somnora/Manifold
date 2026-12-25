@@ -10,6 +10,7 @@
 // that was saved over the real one, a filesystem that does not exist. The page
 // has to say that it does not know, ask again, and send no guess.
 import { chromium } from "playwright";
+import { visit } from "./support/visit.mjs";
 
 const BASE = (process.env.BASE || "http://127.0.0.1:8123").replace(/\/+$/, "");
 const fail = [];
@@ -144,7 +145,7 @@ async function cluster() {
   const page = await newPage();
   const sent = await record(page, "/clusters/launch", "POST", {});
   const storage = await refuse(page, "/filesystems");
-  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+  await visit(page, `${BASE}/`, "/clusters");
   await page.getByRole("button", { name: "+ Launch Workspace" }).click();
   const form = page.locator("form", { has: page.getByPlaceholder("e.g. inference-workspace-01") });
   const launch = form.getByRole("button", { name: "Launch Workspace" });
@@ -214,7 +215,7 @@ async function deployment() {
     plan.hardware = plan.candidates[0];
     return route.fulfill({ json: plan });
   });
-  await page.goto(`${BASE}/models`, { waitUntil: "domcontentloaded" });
+  await visit(page, `${BASE}/models`, "/local-runners");
   await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
   const cloud = page.getByRole("dialog").locator('select:has(option[value="shadeform"])');
   await cloud.selectOption("lambda");
@@ -234,7 +235,7 @@ async function storage() {
   const page = await newPage();
   const regions = await refuse(page, "/regions");
   const files = await refuse(page, "/storage/files", { detail: "The storage did not answer." });
-  await page.goto(`${BASE}/storage`, { waitUntil: "domcontentloaded" });
+  await visit(page, `${BASE}/storage`, "/regions");
   const create = page.getByRole("button", { name: "Create", exact: true }).first();
   await page.getByPlaceholder("e.g. Somnora-Texas").fill("new-disk");
   ok(await says(page, /regions could not be loaded: The cloud did not answer/) && await create.isDisabled(),
