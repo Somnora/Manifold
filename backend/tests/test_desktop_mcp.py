@@ -7,6 +7,9 @@ startup banner (writes stdout) must never run there.
 """
 
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -170,3 +173,18 @@ def test_bridge_parent_watch_stays_quiet_while_parent_lives():
     )
     time.sleep(0.1)
     assert calls == []
+
+
+def test_the_bridge_ends_without_a_traceback(tmp_path):
+    """What PyInstaller's program runs at its end, after a real session: the
+    client closes stdin."""
+    at_the_end = ("import sys; sys.stdout.flush(); (sys.__stdout__.flush "
+                  "if sys.__stdout__ is not sys.stdout else (lambda: None))()")
+    done = subprocess.run(
+        [sys.executable, "-c", f"import desktop; desktop.run_mcp(); {at_the_end}"],
+        input=b"", capture_output=True, timeout=60,
+        cwd=Path(desktop.__file__).parent,
+        env={**os.environ, "HOME": str(tmp_path), "MANIFOLD_DATA_DIR": str(tmp_path),
+             "MANIFOLD_API_URL": "http://127.0.0.1:9"})
+    assert done.returncode == 0, done.stderr.decode()
+    assert b"Traceback" not in done.stderr and done.stdout == b""

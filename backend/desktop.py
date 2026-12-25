@@ -163,6 +163,11 @@ def run_mcp() -> None:
             os.environ["MANIFOLD_API_TOKEN"] = token
     from app import mcp_server
     mcp_server.main()
+    # The library has closed stdout with its last answer. The packaged program
+    # flushes it once more when it ends, and that left a traceback in the
+    # client's log after every session (Phase 203).
+    if sys.stdout.closed:
+        sys.stdout = sys.__stdout__ = open(os.devnull, "w")
 
 
 def run_agent(argv: list[str] | None = None) -> None:
