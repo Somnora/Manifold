@@ -66,6 +66,17 @@ def demo_command() -> str | None:
     return f'"{sys.executable}" --demo' if _FROZEN else None
 
 
+def agent_command(port: str) -> str:
+    """What starts the terminal agent (app/agent_cli.py) of THIS install.
+
+    `--project` and not `--directory`: the agent works in the folder where it
+    is started, and `--directory` would make that backend/."""
+    command = (f'"{sys.executable}" --agent' if _FROZEN else
+               f'uv run --project "{_backend_dir()}" manifold-agent')
+    return command if port == "8000" else (
+        f"{command} --api-url http://127.0.0.1:{port}")
+
+
 def _version() -> str:
     try:
         from importlib.metadata import version

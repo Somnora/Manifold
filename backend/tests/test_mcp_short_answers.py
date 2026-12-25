@@ -102,6 +102,14 @@ def types_of(schema: dict) -> set[str]:
     return {option.get("type") for option in schema.get("anyOf", [schema])}
 
 
+async def test_the_readme_counts_the_tools(only):
+    """It said 46 when there were 85."""
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
+    only("")
+    tools = await mcp_server.mcp.list_tools()
+    assert f"gets {len(tools)}\ntools that flow" in readme
+
+
 async def test_a_shorter_definition_describes_the_same_call():
     for tool in await mcp_server.mcp.list_tools():
         full = mcp_server.mcp._tool_manager.get_tool(tool.name).parameters

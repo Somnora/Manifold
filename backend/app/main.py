@@ -790,6 +790,11 @@ class RunCommandRequest(RequestModel):
     max_output_chars: int = Field(default=RUN_OUTPUT_CHARS, ge=200, le=RUN_OUTPUT_CHARS)
 
 
+def own_port() -> str:
+    """The port that this backend answers on, for commands that name it."""
+    return os.environ.get("MANIFOLD_PORT", "8000").strip() or "8000"
+
+
 def both_ends(text: str, keep: int, more: int = 0) -> str:
     """At most `keep` characters of a text: its beginning and its end, and
     between them how many are missing. A file starts at the top, and how a
@@ -1354,7 +1359,7 @@ def create_app(
                 else ((lambda title, body: None) if mock else os_notify)),
     )
 
-    from .breadcrumb import _version, demo_command
+    from .breadcrumb import _version, agent_command, demo_command
     from .updates import UpdateCheck
     updates = UpdateCheck(_version(), None if mock else latest_release,
                           db, notifier, prefs)
@@ -1981,6 +1986,7 @@ def create_app(
             # Mock mode as `--demo` starts it: beside the app, for one visit.
             "demo": mock and os.environ.get("MANIFOLD_DEMO") == "1",
             "demo_command": demo_command(),
+            "agent_command": agent_command(own_port()),
             "lambda_configured": bool(settings.lambda_api_key),
             "gcp_configured": bool(settings.gcp.project_id),
             "shadeform_configured": bool(settings.shadeform_api_key),
@@ -3574,8 +3580,7 @@ def create_app(
         # with zero setup. Values land in the child's ENV only - nothing is
         # interpolated into a shell command.
         model = ws.query_params.get("model", "")[:200]
-        proxy_port = os.environ.get("MANIFOLD_PORT", "8000")
-        proxy_root = f"http://127.0.0.1:{proxy_port}"
+        proxy_root = f"http://127.0.0.1:{own_port()}"
         proxy_base = f"{proxy_root}/v1"
         pid, fd = pty.fork()
         if pid == 0:                       # child: become the user's shell
@@ -4091,8 +4096,7 @@ def create_app(
         'unused' when open on localhost."""
         from . import client_configs
 
-        port = os.environ.get("MANIFOLD_PORT", "8000").strip() or "8000"
-        base_url = f"http://127.0.0.1:{port}"
+        base_url = f"http://127.0.0.1:{own_port()}"
         auth_mode = (
             "proxy_key" if settings.proxy_api_key
             else "api_token" if settings.api_token
@@ -9052,8 +9056,7 @@ def create_default_app() -> FastAPI:
     # instead of a lost session. Best-effort by contract; only the REAL
     # entry point writes it - create_app stays side-effect-free for tests.
     from .breadcrumb import write_breadcrumb
-    port = os.environ.get("MANIFOLD_PORT", "8000")
-    write_breadcrumb(f"http://127.0.0.1:{port}")
+    write_breadcrumb(f"http://127.0.0.1:{own_port()}")
 
     from .updates import latest_release
     return create_app(mock=mock, lambda_client=lambda_client,

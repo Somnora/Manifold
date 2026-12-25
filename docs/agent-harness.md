@@ -25,7 +25,10 @@ audit log (file reads and searches are not audited).
 
 You drive sessions from the dashboard's Workbench page, from the terminal
 with `manifold-agent`, over HTTP, or from an agent through the MCP bridge
-("From an agent", below). Approvals they ask for appear in the Workbench
+("From an agent", below). The command that starts `manifold-agent` with your
+install is on the Models page, under **Connect Any Agent**; with the Mac app
+it is `/Applications/Manifold.app/Contents/MacOS/manifold-backend --agent`.
+Approvals they ask for appear in the Workbench
 and in the Approvals drawer on every page. See "What is not done" at the
 end before relying on it.
 

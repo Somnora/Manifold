@@ -19764,3 +19764,28 @@ so a link to a part of a page is covered too.
 - *Hiding Claude Code, Codex and the models of this computer in the demo*: that would hide what the
   Workbench is for. They are the visitor's real ones, so the demo no longer says that nothing costs money.
   It says that no GPU is paid for, and that agents and models found on this computer are real.
+
+## 2026-12-25 - Phase 207: what the wizard shows is what it launches
+
+**Why.** The walk through the demo (Phase 206) went on to "Deploy Any Model". The plan stayed on the page
+when the form was changed after it: a 7B model at $1.29 an hour was shown while the 14B one in the field was
+sent. The backend plans again and refuses what does not fit, so nothing wrong was served, but a larger
+context or another engine that does fit would have been launched on a plan that nobody had seen. Next to it:
+- The price and the fit at the top were the ones of the plan's own choice, also when another machine was
+  picked from the list. What a plan notes about each machine (a context that was lowered, other work on its
+  GPU) was not shown at all.
+- A machine that is running already looked like one to launch, with its price and "Launch & Serve Model".
+- A refusal stood at the top of what scrolls, out of view for somebody who was at the button.
+
+**What happens now.** The page keeps with a plan what it was asked for, and shows it only while the form says
+the same. The launch sends those same values. Changed back, the plan is there again.
+- *Sending the plan itself* (the route takes one): it holds the parameters for one machine, and the list
+  lets one pick another. The backend plans for the picked one.
+- *Planning again with every key*: each plan reads Hugging Face and every cloud's list.
+
+**The terminal agent's command** was `uv run manifold-agent` for everybody. The packaged app has no uv, and in
+a checkout it only worked from `backend/`. `/settings/status` names the command of this install now, as it does
+for the demo. In a checkout it is `uv run --project`, not `--directory`: the agent works in the folder where
+it is started.
+
+**The README** said 46 tools when there were 85. A test compares the number.

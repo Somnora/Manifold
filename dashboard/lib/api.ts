@@ -1388,6 +1388,8 @@ export const api = {
       demo: boolean;
       // Starts that demo; null in a checkout.
       demo_command: string | null;
+      // Starts the terminal agent of this install.
+      agent_command: string;
       lambda_configured: boolean;
       s3_configured: boolean;
       gcp_configured: boolean;
@@ -2411,6 +2413,7 @@ export type ModelPlanCandidate = {
   blocked_reason?: string | null;
   storage?: string | null;
   memory?: Record<string, unknown> | null;
+  notes?: string[];
 };
 
 export type ModelPlanResponse = {

@@ -40,14 +40,16 @@ whole ladder, from a single A10 to an 8x B200 node: what each card is for,
 when to step up, and what fits on it - with live provider prices and the
 capability arithmetic labelled as arithmetic, never asserted.
 
-**Two clouds, one door.** Lambda is the first-class provider. Google Cloud
+**Several clouds, one door.** Lambda is the first-class provider. Google Cloud
 works through the same guarded backend: launches ride your own
 `gcloud auth application-default login` (a browser OAuth - no API key ever
 touches Manifold), the catalog shows live zone availability with dated
 list prices labelled as such, and your GPU quota appears on the launch
 form before you click, because fresh GCP projects hold zero and that
 blocks more first launches than anything else. New and scratch-only for
-now; see docs/gcp.md.
+now; see docs/gcp.md. Shadeform, one API over many smaller clouds, is
+behind the same guards once its key is in Settings; it is scratch-only
+too, and no real machine has been run through it yet.
 
 ## Why it exists
 
@@ -107,7 +109,7 @@ new filebases in any region from the Storage page.
 
 ## Built for AI agents
 
-Any MCP client (Claude Code, Claude Desktop, Codex, Gemini CLI) gets 46
+Any MCP client (Claude Code, Claude Desktop, Codex, Gemini CLI) gets 85
 tools that flow through the same guarded backend, so an agent hits the same
 budget walls you do. Several agents can share one account safely: every
 launch carries a required `purpose` and a `created_by`, every instance

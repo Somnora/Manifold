@@ -9,8 +9,10 @@
 // asked for. The check holds them back, chooses something else meanwhile, and
 // looks at what the page says: Lambda's machines and prices stood under
 // Google's name, and the files of one filesystem under the name of another,
-// with Delete buttons that would have deleted the other one's file.
+// with Delete buttons that would have deleted the other one's file. In the
+// wizard the plan and price of one model stayed while another one was sent.
 import { chromium } from "playwright";
+import { visit } from "./support/visit.mjs";
 
 const BASE = (process.env.BASE || "http://127.0.0.1:8123").replace(/\/+$/, "");
 const fail = [];
@@ -378,7 +380,68 @@ async function jobPreview() {
   await page.close();
 }
 
-const checks = [launchForm, launchChoices, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+async function deployWizard() {
+  const page = await newPage();
+  const machine = (type, price, more = {}) => ({
+    kind: "launch", provider: "lambda", instance_type: type, verdict: "fits",
+    price_usd_per_hour: price, regions_with_capacity: ["us-east-1"], notes: [], ...more });
+  const running = machine("gpu_1x_a10", 1.29, {
+    kind: "existing", instance_id: "i-1", verdict: "tight", regions_with_capacity: [] });
+  const big = machine("gpu_1x_h100_pcie", 3.29, { notes: ["context lowered to 24000 tokens"] });
+  let letPlan = Promise.resolve();
+  const sent = [];
+  await page.route((url) => url.pathname === "/models/plan", async (route) => {
+    await letPlan;
+    return route.fulfill({ json: { verdict: "tight", engine: "vllm", deployable: true,
+      hourly_cost_usd: 1.29, hardware: running, candidates: [running, big], warnings: [] } });
+  });
+  await page.route((url) => url.pathname === "/models/deploy", (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: "The budget is used up." } });
+  });
+  await page.setViewportSize({ width: 1400, height: 600 });
+  await visit(page, `${BASE}/models`, "/local-runners");
+  await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
+  const model = page.getByPlaceholder("Qwen/Qwen3-32B");
+  const preview = page.getByTestId("compile-plan-btn");
+  const plan = page.getByTestId("serving-plan-preview");
+  const launch = page.getByRole("button", { name: "Launch & Serve Model" });
+  await model.fill("org/small-7b");
+  await preview.click();
+  await plan.waitFor();
+  ok(await plan.getByText("$1.29/hr (running already)").count() === 1
+     && await page.getByRole("button", { name: "Serve on This Machine" }).count() === 1
+     && await launch.count() === 0, "the wizard says that a machine is running already");
+  await plan.getByText("lambda: gpu_1x_h100_pcie").click();
+  ok(await plan.getByText("$3.29/hr", { exact: true }).count() === 1
+     && await plan.getByText("context lowered to 24000 tokens").count() === 1
+     && await launch.count() === 1, "another machine brings its own price and notes");
+
+  await launch.click();
+  const refusal = page.getByText("The budget is used up.");
+  await refusal.waitFor();
+  const { x, y, width, height } = await refusal.boundingBox();
+  ok(await refusal.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)),
+    [x + width / 2, y + height / 2]), "a refusal is in view beside the button");
+  ok(sent.length === 1 && sent[0].model_id === "org/small-7b"
+     && sent[0].instance_type === "gpu_1x_h100_pcie", "what was shown is what is sent");
+
+  await model.fill("org/large-70b");
+  ok(await plan.count() === 0 && await page.getByText("The form has changed").count() === 1,
+     "another model takes the plan of the one before away");
+  let release;
+  letPlan = new Promise((r) => (release = r));
+  await preview.click();
+  await model.fill("org/other");
+  release();
+  await until(() => preview.isEnabled());
+  ok(await plan.count() === 0, "so it does when the plan comes late");
+  await model.fill("org/large-70b");
+  ok(await plan.count() === 1, "and it is there for the model it was made for");
+  await page.close();
+}
+
+const checks = [deployWizard, launchForm, launchChoices, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

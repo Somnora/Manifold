@@ -82,6 +82,19 @@ def test_the_app_names_the_command_and_a_checkout_does_not(monkeypatch):
     assert breadcrumb.demo_command() == '"/Applications/My Apps/manifold-backend" --demo'
 
 
+def test_the_terminal_agent_is_named_as_this_install_starts_it(client, monkeypatch):
+    # In a checkout it works in the folder where it is started, not in backend/.
+    said = client.get("/settings/status").json()["agent_command"]
+    assert said.startswith('uv run --project "') and said.endswith('backend" manifold-agent')
+    monkeypatch.setattr(breadcrumb, "_FROZEN", True)
+    monkeypatch.setattr(sys, "executable", "/Applications/My Apps/manifold-backend")
+    app = '"/Applications/My Apps/manifold-backend" --agent'
+    assert client.get("/settings/status").json()["agent_command"] == app
+    monkeypatch.setenv("MANIFOLD_PORT", "8123")
+    assert client.get("/settings/status").json()["agent_command"] == (
+        f"{app} --api-url http://127.0.0.1:8123")
+
+
 def test_nothing_else_calls_itself_the_demo(client, monkeypatch):
     monkeypatch.setenv("MANIFOLD_DEMO", "1")       # and not in mock mode
     status = client.get("/settings/status").json()

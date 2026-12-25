@@ -11,6 +11,7 @@ import {
   type GatewaySummaryRow,
   type Instance,
   type ModelPlanCandidate,
+  type ModelPlanRequest,
   type ModelPlanResponse,
   type ModelPreset,
 } from "@/lib/api";
@@ -528,6 +529,11 @@ function candidateRegions(c: ModelPlanCandidate | null | undefined): string[] {
   return c.region ? [c.region] : [];
 }
 
+// A machine that is running already: nothing is launched for the model.
+const runsAlready = (c: ModelPlanCandidate | null | undefined) =>
+  Boolean(c?.instance_id) &&
+  (c?.kind === "existing" || c?.source === "connected");
+
 function DeployModelWizard({
   presets,
   onClose,
@@ -548,7 +554,23 @@ function DeployModelWizard({
   >("all");
   const [enableLora, setEnableLora] = useState(false);
   const [purpose, setPurpose] = useState("Interactive coding agent serving");
-  const [plan, setPlan] = useState<ModelPlanResponse | null>(null);
+  // A plan belongs to what it was asked for, and the launch sends the same.
+  // It used to stay when the form was changed: 7B and $1.29 were on the page
+  // while another model was sent.
+  const asked: ModelPlanRequest = {
+    model_id: modelId.trim(),
+    workload,
+    target_context: targetCtx,
+    engine_preference: enginePref,
+    provider: providerFilter,
+    enable_lora: enableLora,
+  };
+  const askedFor = JSON.stringify(asked);
+  const [planned, setPlanned] = useState<{
+    askedFor: string;
+    plan: ModelPlanResponse;
+  } | null>(null);
+  const plan = planned?.askedFor === askedFor ? planned.plan : null;
   const [selectedCand, setSelectedCand] = useState<ModelPlanCandidate | null>(
     null,
   );
@@ -582,20 +604,13 @@ function DeployModelWizard({
   async function compilePlan() {
     setErr("");
     setPlanning(true);
-    setPlan(null);
+    setPlanned(null);
     setSelectedCand(null);
     setPickedRegion("");
     setPickedFs(null);
     try {
-      const res = await api.planModel({
-        model_id: modelId.trim(),
-        workload,
-        target_context: targetCtx,
-        engine_preference: enginePref,
-        provider: providerFilter,
-        enable_lora: enableLora,
-      });
-      setPlan(res);
+      const res = await api.planModel(asked);
+      setPlanned({ askedFor, plan: res });
       const list = res.candidates ?? [];
       const matched =
         (res.hardware
@@ -617,26 +632,25 @@ function DeployModelWizard({
     }
   }
 
+  const chosen = selectedCand ?? plan?.hardware;
+
   async function deploy() {
     if (!plan) return;
     setErr("");
     setDeploying(true);
     try {
-      const hw = selectedCand ?? plan.hardware;
-      const isConnected =
-        (hw?.source === "connected" || hw?.kind === "existing") &&
-        hw?.instance_id;
+      const hw = chosen;
       const resolvedRegion =
         pickedRegion || candidateRegions(hw)[0] || undefined;
       await api.deployModel({
-        model_id: modelId.trim(),
+        model_id: asked.model_id,
         purpose: purpose.trim() || "Model Hub deploy",
         workload,
         target_context: targetCtx,
         engine_preference: enginePref,
         enable_lora: enableLora,
-        ...(isConnected
-          ? { target_instance_id: hw.instance_id }
+        ...(runsAlready(hw)
+          ? { target_instance_id: hw?.instance_id }
           : {
               auto_launch: true,
               provider: hw?.provider,
@@ -682,12 +696,6 @@ function DeployModelWizard({
         </div>
 
         <div className="space-y-4 overflow-y-auto p-5 text-xs">
-          {err && (
-            <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-red-800">
-              {err}
-            </p>
-          )}
-
           <div className="space-y-1.5">
             <label className="font-medium text-zinc-700">
               HuggingFace Model ID or Local Path
@@ -797,6 +805,13 @@ function DeployModelWizard({
             </button>
           </div>
 
+          {planned && !plan && !planning && (
+            <p className="text-zinc-500">
+              The form has changed since the plan was made. Preview it again to
+              see the machines and prices for it.
+            </p>
+          )}
+
           {plan && (
             <div
               data-testid="serving-plan-preview"
@@ -805,7 +820,7 @@ function DeployModelWizard({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="font-semibold text-zinc-900">
-                    {plan.verdict || "Compiled plan"}
+                    {chosen?.verdict || plan.verdict || "Compiled plan"}
                   </span>
                   <span className="ml-2 rounded bg-zinc-200 px-1.5 py-0.5 font-mono text-[10px]">
                     {plan.engine || plan.template || "auto"}
@@ -817,9 +832,10 @@ function DeployModelWizard({
                   )}
                 </div>
                 <span className="font-mono font-semibold text-zinc-900">
-                  {plan.hourly_cost_usd != null
-                    ? `${formatMoney(plan.hourly_cost_usd)}/hr`
+                  {chosen?.price_usd_per_hour != null
+                    ? `${formatMoney(chosen.price_usd_per_hour)}/hr`
                     : "—"}
+                  {runsAlready(chosen) && " (running already)"}
                 </span>
               </div>
 
@@ -827,6 +843,16 @@ function DeployModelWizard({
                 <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-amber-800">
                   {plan.warnings.map((w, i) => (
                     <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              )}
+
+              {chosen?.notes && chosen.notes.length > 0 && (
+                <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-zinc-600">
+                  {chosen.notes.map((n, i) => (
+                    <li key={i}>
+                      {chosen.instance_type}: {n}
+                    </li>
                   ))}
                 </ul>
               )}
@@ -875,6 +901,11 @@ function DeployModelWizard({
                             <td className="px-2.5 py-1.5">
                               {c.provider || "connected"}:{" "}
                               {c.instance_type || c.instance_id || "—"}
+                              {runsAlready(c) && (
+                                <span className="ml-1.5 font-sans text-teal-700">
+                                  running already
+                                </span>
+                              )}
                             </td>
                             <td className="px-2.5 py-1.5">{regionLabel}</td>
                             <td className="px-2.5 py-1.5 text-right">
@@ -897,8 +928,7 @@ function DeployModelWizard({
               )}
 
               {selectedCand &&
-                selectedCand.kind !== "existing" &&
-                selectedCand.source !== "connected" && (
+                !runsAlready(selectedCand) && (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {candidateRegions(selectedCand).length > 0 && (
                       <label className="space-y-1">
@@ -969,12 +999,26 @@ function DeployModelWizard({
                   onClick={deploy}
                   className="rounded bg-zinc-900 px-4 py-1.5 font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
                 >
-                  {deploying ? "Deploying..." : "Launch & Serve Model"}
+                  {deploying
+                    ? "Deploying..."
+                    : runsAlready(chosen)
+                      ? "Serve on This Machine"
+                      : "Launch & Serve Model"}
                 </button>
               </div>
             </div>
           )}
         </div>
+        {/* Below what scrolls: at its top it was out of view for somebody who
+            had scrolled down to the button. */}
+        {err && (
+          <p
+            role="alert"
+            className="max-h-40 shrink-0 overflow-y-auto border-t border-red-200 bg-red-50 px-5 py-3 text-xs text-red-800"
+          >
+            {err}
+          </p>
+        )}
       </div>
     </ModalPortal>
   );
@@ -1016,12 +1060,18 @@ function ConnectAgentModal({
     };
   }, [clientTab, model]);
 
+  // The packaged app and a checkout start it differently.
+  const { data: setup, error: setupError } = usePolling(
+    () => api.settingsStatus(),
+    ONCE,
+  );
   const effectiveCfg = clientTab === "manifold-agent" ? null : cfg;
-  const effectiveErr = clientTab === "manifold-agent" ? "" : err;
+  const effectiveErr = clientTab === "manifold-agent" ? setupError : err;
 
-  const manifoldAgentCmd = model
-    ? `uv run manifold-agent --model "${model}"`
-    : "uv run manifold-agent";
+  const manifoldAgentCmd =
+    setup && model
+      ? `${setup.agent_command} --model "${model}"`
+      : (setup?.agent_command ?? "");
   const commandText =
     clientTab === "manifold-agent"
       ? manifoldAgentCmd
@@ -1116,6 +1166,12 @@ function ConnectAgentModal({
                 {commandText}
               </pre>
             </div>
+          )}
+
+          {clientTab === "manifold-agent" && (
+            <p className="text-zinc-500">
+              Start it in the folder that it is to work in.
+            </p>
           )}
 
           {effectiveCfg?.config_snippet && (

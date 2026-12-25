@@ -204,6 +204,15 @@ ok(
   !/sk-ant-api03|sk-proj-/i.test(connectText),
   "Connect Any Agent leaks zero raw API secrets",
 );
+// "uv run manifold-agent" was shown in the packaged app too, which has no uv.
+const { agent_command } = await (await fetch(`${BASE}/settings/status`)).json();
+await page.getByRole("button", { name: "manifold-agent CLI" }).click();
+await page.getByLabel("Model ID / Alias (optional)").fill("org/model");
+ok(
+  await page.getByText(`${agent_command} --model "org/model"`, { exact: true })
+    .waitFor({ timeout: 5000 }).then(() => true, () => false),
+  "the terminal agent is started as this install starts it",
+);
 await page.keyboard.press("Escape");
 await connectHeading.waitFor({ state: "detached", timeout: 5000 });
 
