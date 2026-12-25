@@ -20,6 +20,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { check, ok, squash, until } from "./support/live-session.mjs";
+import { visit } from "./support/visit.mjs";
 
 const MODEL = "scripted-coder";
 const BUG = "return a - b";
@@ -71,7 +72,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   const { home, repo, bin, base, token, page, requests, call, shot } = place;
 
   // 1. A folder nobody allowed: refused, and the form says how to allow it.
-  await page.goto(`${base}/workbench/?token=${token}`, { waitUntil: "domcontentloaded" });
+  await visit(page, `${base}/workbench/?token=${token}`, "/harness/sessions");
   await page.getByTestId("new-workbench-session-btn").click();
   const form = page.getByRole("dialog");
   await form.getByLabel("Model Ref / Alias").fill(`local:e2e/${MODEL}`);
@@ -193,7 +194,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   await shot("6-call-as-text");
 
   // 7. Settings lists the folder; removing it closes the session's folder.
-  await page.goto(`${base}/settings/`, { waitUntil: "domcontentloaded" });
+  await visit(page, `${base}/settings/`, "/harness/local-folders");
   const card = page.locator("#local-folders");
   await card.getByText(repo, { exact: true }).waitFor();
   await card.scrollIntoViewIfNeeded();
@@ -201,7 +202,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   await card.getByRole("button", { name: `Stop allowing ${repo}` }).click();
   await card.getByText("No folder is allowed yet").waitFor();
   ok(true, "Settings lists the folder and removes it");
-  await page.goto(`${base}/workbench/`, { waitUntil: "domcontentloaded" });
+  await visit(page, `${base}/workbench/`, "/harness/sessions");
   await page.getByText(session.title).first().click();
   await composer.fill("Fix the bug again");
   await composer.press("Enter");
@@ -210,7 +211,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   await shot("7-removed-folder");
 
   // 8. And back, typed in Settings this time.
-  await page.goto(`${base}/settings/`, { waitUntil: "domcontentloaded" });
+  await visit(page, `${base}/settings/`, "/harness/local-folders");
   await card.getByLabel("Folder to allow").fill(home);
   await card.getByRole("button", { name: "Allow folder" }).click();
   await card.getByText("can never be a workspace").waitFor();
@@ -221,7 +222,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   ok(true, "a folder typed in Settings is allowed");
 
   // 9. A session in Docker with an image of its own, remembered for the next.
-  await page.goto(`${base}/workbench/`, { waitUntil: "domcontentloaded" });
+  await visit(page, `${base}/workbench/`, "/harness/sessions");
   const newSession = page.getByTestId("new-workbench-session-btn");
   await newSession.click();
   ok(await until("the last choice", () => onThisComputer.isChecked()),
