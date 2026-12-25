@@ -54,7 +54,7 @@ const question = (key, id, prefix) => {
   };
 };
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ channel: process.env.PW_CHANNEL });
 const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
 page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
 const shot = async (name) => {

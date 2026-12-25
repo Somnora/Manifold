@@ -139,6 +139,7 @@ jobs:
         working-directory: dashboard
         run: npm ci --no-fund --no-audit && npm run build
       - name: Install a browser
+        id: browser
         working-directory: dashboard
         # This step hung or failed FIVE times in 24 hours (2026-08-18/19),
         # twice until a whole job budget was gone and once holding a release
@@ -163,7 +164,11 @@ jobs:
         run: |
           npm i --no-save --no-fund --no-audit playwright@1.62
           npx playwright install chromium
+      # Each check from here on runs whatever became of the ones before it. One
+      # that failed used to hide all the others, and a release waited for the
+      # next run to hear about them.
       - name: Serve it and check the dialog escapes its parent
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         working-directory: dashboard
         run: |
           npx --yes serve out -l 3111 >/dev/null 2>&1 &
@@ -174,39 +179,13 @@ jobs:
           done
           BASE=http://127.0.0.1:3111 node e2e/modal-portal.mjs
 
-      - name: Check Phase 124 Harness Workbench UI (Model Hub, Workbench, Global Approvals)
+      # Ten checks against one demo backend. The list is in the script, so that
+      # they run here and on a developer's computer in the same order.
+      - name: Check the pages against a demo backend
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         run: |
-          cd backend
-          uv sync --dev
-          export MANIFOLD_DATA_DIR="$(mktemp -d)"
-          MANIFOLD_MOCK=1 MANIFOLD_NO_BREADCRUMB=1 MANIFOLD_PORT=8123 \
-            uv run uvicorn app.main:create_default_app --factory --host 127.0.0.1 --port 8123 \
-            > /tmp/manifold-workbench.log 2>&1 &
-          backend=$!
-          up=""
-          for i in $(seq 1 60); do
-            kill -0 "$backend" 2>/dev/null || break
-            curl -sf -o /dev/null http://127.0.0.1:8123/health && { up=1; break; }
-            sleep 1
-          done
-          if [ -z "$up" ]; then
-            echo "workbench backend never came up; its log:" >&2
-            tail -30 /tmp/manifold-workbench.log >&2
-            exit 1
-          fi
-          cd ../dashboard
-          BASE=http://127.0.0.1:8123 node e2e/harness-workbench.mjs
-          BASE=http://127.0.0.1:8123 node e2e/refused-termination.mjs
-          BASE=http://127.0.0.1:8123 node e2e/home-folder.mjs
-          BASE=http://127.0.0.1:8123 node e2e/silent-cloud.mjs
-          BASE=http://127.0.0.1:8123 node e2e/session-switch.mjs
-          BASE=http://127.0.0.1:8123 node e2e/late-answers.mjs
-          BASE=http://127.0.0.1:8123 node e2e/not-loaded.mjs
-          BASE=http://127.0.0.1:8123 node e2e/questions.mjs
-          BASE=http://127.0.0.1:8123 node e2e/follow.mjs
-          BASE=http://127.0.0.1:8123 node e2e/own-model.mjs
-          kill "$backend" 2>/dev/null || true
-          wait "$backend" 2>/dev/null || true
+          (cd backend && uv sync --dev)
+          dashboard/e2e/mock-checks.sh
 
       # The check above runs in mock mode, where local sessions are refused:
       # it shows that pages render, never that an agent can work. This one
@@ -214,12 +193,14 @@ jobs:
       # and a scripted model, and drives a session from allowing the folder
       # to being stopped for repeating itself.
       - name: Run a real Workbench session
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         working-directory: dashboard
         run: node e2e/workbench-session.mjs
 
       # The same setup with a coordinator and two helpers: merge, conflict,
       # undo, deleting a copy, and a comparison of two models.
       - name: Run a real swarm and a model comparison
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         working-directory: dashboard
         run: node e2e/swarm-session.mjs
 
@@ -227,12 +208,14 @@ jobs:
       # off. This one uploads to a real SSH server on the runner and cuts the
       # connection in the middle.
       - name: Upload a large file over a connection that breaks
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         working-directory: dashboard
         run: node e2e/upload.mjs
 
       # A folder goes up as one archive that the page makes itself. A real tar
       # unpacks it.
       - name: Upload a folder over a connection that breaks
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         working-directory: dashboard
         run: node e2e/upload-folder.mjs
 
@@ -240,6 +223,7 @@ jobs:
       # Manifold's program really running there, and what they show when it
       # does not answer.
       - name: Read a machine's GPUs and files over SSH
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         working-directory: dashboard
         run: node e2e/files-panel.mjs
 
@@ -247,6 +231,7 @@ jobs:
       # against mock mode on the port the export expects (3000). Seeded
       # demo history gives the graph something to lay out.
       - name: Check the job pipeline lays out and fits
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         run: |
           cd backend
           uv sync --dev
@@ -301,6 +286,7 @@ jobs:
       # CI is the natural home for it, because a fresh runner is the only
       # place a virgin audit log happens for free.
       - name: Check the dashboard says when no agent has ever connected
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         run: |
           cd backend
           # The previous step's `pkill` does not WAIT for the process to go,
@@ -370,6 +356,7 @@ jobs:
       # a minute of wall clock. It stays because the bug it catches is the
       # one users actually hit.
       - name: Check a stalled backend does not pile up polls
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         run: |
           cd backend
           pkill -f "uvicorn app.main" || true
@@ -425,6 +412,7 @@ jobs:
       # is the only way to tell "reattached to the same shell" from "started
       # a new one that looks the same".
       - name: Check a dropped terminal reattaches to its shell
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         run: |
           cd backend
           pkill -f "uvicorn app.main" || true

@@ -19612,3 +19612,17 @@ that these explain is nobody's hand.
   sends none of them.
 - The check has a long answer ready as soon as the message is sent, so that it does not depend on
   how fast the computer is.
+
+## 2026-12-25 - Phase 198: one failed check does not hide the others
+
+**Why.** The first try to release 0.3.4 stopped at a browser check that had always passed on the
+owner's Mac. It worked only before a check that leaves a machine running, and only GitHub had the
+two in that order: the order stood in the workflow, and locally the checks were run by hand. Twelve
+later ones were then skipped, so nobody could say whether they pass.
+
+**What runs now.** `dashboard/e2e/mock-checks.sh` starts one demo backend, runs the ten checks that
+share it, goes on after a failure and names all that failed. GitHub and a developer use the same
+script. Every later step of that job runs too, unless the browser could not be installed.
+- *A new backend for each check*: hides just this kind of fault. In real use there is one backend,
+  and something is running on it. The first run in the right order found a fault in the page.
+- *One job per check*: ten more builds of the pages for each push.

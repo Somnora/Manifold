@@ -44,7 +44,7 @@ for (let i = 0; i < 120 && !box; i++) {
 }
 if (!box) throw new Error("the mock box never came up");
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ channel: process.env.PW_CHANNEL });
 const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
 page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
 const asked = []; // every termination the page asks for
