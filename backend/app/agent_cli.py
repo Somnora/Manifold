@@ -745,6 +745,7 @@ class AgentCLI:
         deadline = asyncio.get_event_loop().time() + max_wait_seconds
         launch_id = (deployed.get("launch") or {}).get("id")
         task_id = (deployed.get("task") or {}).get("id")
+        said = None
         while asyncio.get_event_loop().time() < deadline:
             if launch_id:
                 try:
@@ -759,6 +760,10 @@ class AgentCLI:
                     trow = await self._req("GET", f"/tasks/{task_id}")
                     if trow.get("status") == "failed":
                         raise CliHttpError(502, f"serving task {task_id} failed: {trow.get('error')}")
+                    why = trow.get("waiting_reason")
+                    if why and why != said:
+                        said = why
+                        self.ui.line(f"  still queued: {why}")
                 except CliHttpError as exc:
                     if exc.status == 502:
                         raise

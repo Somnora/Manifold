@@ -315,7 +315,7 @@ Some clients can also hide single tools themselves: `enabled_tools` and
 | `sync_outputs(instance_id)` | rsync ephemeral scratch → persistent filesystem, into the instance's own folder (`synced_to` names it) |
 | `get_skill(recipe?)` | How to drive Manifold: the part every session needs and the names of the recipes; with `recipe`, one of them |
 | `list_templates(name?)` | Job templates and the names of their parameters; with `name`, that one in full: types, defaults, what each parameter means |
-| `run_job(template, parameters)` | Enqueue a job; validated immediately |
+| `run_job(template, parameters)` | Enqueue a job; validated immediately. `target_instance_id` picks the machine; while it is queued, `get_job_status` says why (`waiting_reason`) |
 | `get_job_status(id)` / `get_job_logs(id, tail=100)` | Progress and live logs |
 | `stream_job_logs(id, max_seconds?, after?)` | Wait for a job to end and read what it wrote meanwhile; with `after=next_after` only the lines that are new |
 | `list_filesystems()` / `list_persistent_files(prefix)` | Persistent storage; browses over SSH (no S3 keys) when a box is up, else via the S3 Files API |

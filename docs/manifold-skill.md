@@ -329,8 +329,8 @@ after a live test, and a cluster of more nodes is refused until then.
 5. A member that fails stops its whole group. `list_run_capsules(
    group_id=...)` lists the group's records.
 6. Work with no target never lands on a node of a multi-node cluster:
-   `run_job` (which takes no target) and `deploy_model` without
-   `target_instance_id` skip those nodes. A one-node cluster, the only
+   `run_job` and `deploy_model` without `target_instance_id` skip those
+   nodes. A one-node cluster, the only
    kind while `clusters.max_nodes` is 1, is an ordinary machine:
    untargeted work can land on it like on any other box. So can each
    node of a multi-node cluster launched before Phase 118: it has no

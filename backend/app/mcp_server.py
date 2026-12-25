@@ -202,6 +202,15 @@ class _Bridge(FastMCP):
         if self.shown is not None and name not in self.shown:
             raise ValueError(f"{name}: the user has not turned this tool on for this "
                              f"session (MANIFOLD_MCP_TOOLS in the MCP settings).")
+        tool = self._tool_manager.get_tool(name)
+        takes = list(tool.parameters["properties"]) if tool else arguments
+        unknown = [given for given in arguments if given not in takes]
+        if unknown:
+            # The library drops what a tool does not have and calls it all the
+            # same: an agent that named a machine for its job, or asked for a
+            # dry run, was told "ok" (Phase 191).
+            raise ValueError(f"{name} has no argument {', '.join(unknown)}, so nothing "
+                             f"was done. It takes: {', '.join(takes)}.")
         return [_on_one_line(block) for block in await super().call_tool(name, arguments)]
 
 
@@ -1165,19 +1174,21 @@ async def list_templates(name: str = "", note: str = "") -> dict:
 
 @mcp.tool()
 async def run_job(template: str, parameters: dict, note: str = "",
+                  target_instance_id: str = "",
                   depends_on: list[str] | None = None,
                   code_revision: str = "",
                   input_artifacts: list[dict] | None = None) -> dict:
-    """Enqueue a job from a template. Parameters are validated against the
-    template schema immediately. The job runs on the connected instance;
-    poll get_job_status. Logs stream to get_job_logs.
+    """Enqueue a job from a template; its parameters are checked at once. It
+    runs on target_instance_id, or without one on the first free instance
+    (never a cluster's node). While it is queued, get_job_status says why.
 
-    depends_on chains jobs into a pipeline: pass task ids from earlier
-    run_job calls and this job waits until ALL of them succeed, settling as
-    'skipped' if any of them fails. Deps must already exist and may not be
-    servers (a server never exits; to run a batch job against a live server,
-    just run it - server and batch coexist on an instance by design)."""
+    depends_on: ids of earlier jobs. It waits until ALL of them succeed and
+    is 'skipped' if one fails. They must exist and may not be servers (a
+    server never exits; to run a batch job against a live server, just run
+    it: both share the instance)."""
     body: dict = {"template": template, "parameters": parameters}
+    if target_instance_id:
+        body["target_instance_id"] = target_instance_id
     if depends_on:
         body["depends_on"] = depends_on
     if code_revision:
@@ -1187,7 +1198,8 @@ async def run_job(template: str, parameters: dict, note: str = "",
     return await _call(
         "run_job", "POST", "/tasks",
         note=note, args={"template": template, "parameters": parameters,
-                         **({"depends_on": depends_on} if depends_on else {})},
+                         **{k: body[k] for k in ("target_instance_id", "depends_on")
+                            if k in body}},
         body=body,
     )
 
@@ -1693,8 +1705,8 @@ def _without_command(row: dict) -> dict:
 @mcp.tool()
 async def get_job_status(task_id: str, note: str = "") -> dict:
     """Job state (queued|running|succeeded|failed|skipped), exit code, and the
-    persistent output paths it writes to. To wait for its end, use
-    stream_job_logs."""
+    persistent output paths it writes to. waiting_reason: why it is still
+    queued. To wait for its end, use stream_job_logs."""
     return await _call(
         "get_job_status", "GET", f"/tasks/{task_id}",
         note=note, args={"task_id": task_id},

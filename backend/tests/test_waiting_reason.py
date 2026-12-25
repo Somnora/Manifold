@@ -1,0 +1,245 @@
+"""A queued job says what it waits for, and nothing that was asked for is
+dropped without a word (Phase 191).
+
+On two real machines a job was sent with `instance_id` where the field is
+`target_instance_id`. The field was dropped, the job waited for ever, and
+nothing said why.
+"""
+
+import time
+
+import httpx
+import pytest
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+
+from app import mcp_server
+from app.connections import ConnectionState
+from app.lambda_api import MockLambdaClient
+from app.main import RequestModel, create_app
+from tests.conftest import make_settings, mock_connect_fn
+from tests.test_parallel_dispatch import wait_task
+from tests.test_premerge_dispatcher import Rig, templates  # noqa: F401 - a fixture
+from tests.test_safety_hook import launch_and_wait, wait_connected
+
+
+@pytest.fixture
+def rig(tmp_path, db, templates):  # noqa: F811
+    return Rig(tmp_path, db, templates)
+
+
+def queued(rig, template="gpu-smoke", **what) -> str:
+    return rig.queue.enqueue(template=template, parameters=what.pop("parameters", {}), **what)
+
+
+def why(rig, task_id: str) -> str | None:
+    rig.dispatcher._pick_dispatchable()
+    return rig.dispatcher.waiting_reason(rig.queue.get(task_id))
+
+
+# == the reasons ==============================================================================
+
+
+def test_no_instance(rig):
+    job = queued(rig)
+    assert why(rig, job) == "no instance is connected"
+    launch = rig.launch("i-1", filesystem="fs")
+    rig.db.update_launch(launch, status="booting")
+    conn = rig.connect("i-1")
+    assert why(rig, job) == "no instance is ready: i-1 is still being set up"
+    rig.db.update_launch(launch, status="active")
+    conn.state, conn.last_error = ConnectionState.RECONNECTING, "connection dropped"
+    assert why(rig, job) == ("no instance is ready: the connection to i-1 is reconnecting "
+                             "(connection dropped)")
+    conn.state = ConnectionState.CONNECTED
+    assert why(rig, job) is None            # picked
+
+
+def test_every_instance_is_busy(rig):
+    for name in ("i-1", "i-2"):
+        rig.launch(name, filesystem="fs")
+        rig.connect(name)
+        rig.queue.mark_running(running := queued(rig), name)
+    anywhere, there = queued(rig), queued(rig, target_instance_id="i-2")
+    assert why(rig, there) == f"i-2 runs job {running} (gpu-smoke)"
+    assert why(rig, anywhere).startswith("every instance is busy: i-1 runs job ")
+    assert why(rig, running) is None        # it is not queued
+
+
+def test_a_port_that_is_taken_is_named(rig):
+    rig.launch("i-1", filesystem="fs")
+    rig.connect("i-1")
+    model = {"model_id": "Qwen/Qwen3-8B"}
+    rig.queue.mark_running(first := queued(rig, "vllm-serve", parameters=model), "i-1")
+    second = queued(rig, "vllm-serve", parameters=model, target_instance_id="i-1")
+    assert why(rig, second) == f"i-1 runs job {first} (vllm-serve) on port 8080"
+
+
+def test_a_job_after_another_one(rig):
+    rig.launch("i-1", filesystem="fs")
+    rig.connect("i-1")
+    rig.queue.mark_running(parent := queued(rig), "i-1")
+    child = queued(rig, depends_on=[parent])
+    assert why(rig, child) == f"it runs after job {parent} (gpu-smoke), which is running"
+
+
+def test_an_instance_that_an_auto_managed_job_owns(rig):
+    auto = dict(auto_manage=True, gpu_type="gpu_1x_a10", region="us-east-1", filesystem="fs")
+    first, second = queued(rig, **auto), queued(rig, **auto)
+    rig.db.set_task_lifecycle(first, "ready", launch_id=rig.launch("i-1", filesystem="fs"))
+    rig.connect("i-1")
+    loose = queued(rig)
+    assert why(rig, loose) == ("no instance takes jobs that name none: "
+                               "i-1 belongs to an auto-managed job")
+    assert why(rig, second) == (f"auto-managed jobs run one at a time, and job {first} "
+                                f"(gpu-smoke) is ready")
+    rig.db.set_task_lifecycle(second, "waiting", detail="no gpu_1x_a10 capacity in us-east-1")
+    assert why(rig, second) == "no gpu_1x_a10 capacity in us-east-1"
+
+
+def test_a_long_list_is_cut_and_counted(rig):
+    for number in range(5):
+        rig.launch(f"i-{number}", filesystem="fs")
+        rig.connect(f"i-{number}")
+        rig.queue.mark_running(queued(rig), f"i-{number}")
+    said = why(rig, queued(rig))
+    assert said.count(" runs job ") == 3 and said.endswith("; and 2 more")
+
+
+# == a machine that is gone ===================================================================
+
+
+def test_a_job_whose_instance_was_terminated_ends(rig):
+    """It stayed queued for ever."""
+    launch = rig.launch("i-1", filesystem="fs")
+    job = queued(rig, target_instance_id="i-1")
+    child = queued(rig, depends_on=[job])
+    rig.dispatcher._settle_without_machine()
+    assert rig.queue.get(job)["status"] == "queued"     # only not connected yet
+    assert why(rig, job) == "Manifold has no connection to i-1"
+    rig.db.update_launch(launch, status="terminated")
+    rig.dispatcher._settle_without_machine()
+    task = rig.queue.get(job)
+    assert task["status"] == "failed"
+    assert task["error"] == "not started: its instance i-1 was terminated before it started"
+    assert rig.queue.get(child)["status"] == "skipped"
+
+
+@pytest.fixture
+def client(tmp_path):
+    with TestClient(create_app(settings=make_settings(tmp_path), lambda_client=MockLambdaClient(),
+                               connect_fn=mock_connect_fn)) as client:
+        yield client
+
+
+def test_a_job_for_a_machine_that_cannot_run_it_is_refused(client):
+    def send(target):
+        return client.post("/tasks", json={
+            "template": "gpu-smoke", "parameters": {}, "target_instance_id": target})
+    answer = send("i-nobody")
+    assert answer.status_code == 404 and "knows no instance i-nobody" in answer.text
+    there = launch_and_wait(client)
+    wait_connected(client, there)
+    assert send(there).status_code == 202
+    assert client.delete(f"/instances/{there}", params={"force": True}).status_code == 200
+    answer = send(there)
+    assert answer.status_code == 409 and "is not running any more" in answer.text
+
+
+def test_the_routes_say_it(client):
+    job = client.post("/tasks", json={"template": "gpu-smoke", "parameters": {}}).json()["task"]
+    said = None
+    for _ in range(300):
+        if said := client.get(f"/tasks/{job['id']}").json()["waiting_reason"]:
+            break
+        time.sleep(0.02)
+    assert said == "no instance is connected"
+    [listed] = client.get("/tasks").json()["tasks"]
+    assert listed["waiting_reason"] == said
+    wait_connected(client, launch_and_wait(client))
+    done = wait_task(client, job["id"], ("succeeded", "failed"))
+    assert done["waiting_reason"] is None
+
+
+# == nothing is dropped =======================================================================
+
+
+def test_a_field_that_does_not_exist_is_refused(client):
+    answer = client.post("/tasks", json={"template": "gpu-smoke", "parameters": {},
+                                         "instance_id": "i-1"})
+    assert answer.status_code == 422
+    [error] = answer.json()["detail"]
+    assert error["type"] == "extra_forbidden" and error["loc"] == ["body", "instance_id"]
+    assert client.get("/tasks").json()["tasks"] == []
+
+
+def test_no_request_turns_that_off():
+    def below(model):
+        for one in model.__subclasses__():
+            yield one
+            yield from below(one)
+    loose = [m.__name__ for m in below(RequestModel) if m.model_config.get("extra") != "forbid"]
+    assert loose == []
+
+
+async def test_a_tool_of_the_bridge_refuses_what_it_does_not_have(monkeypatch):
+    """The library drops it and calls the tool: "ok", on another machine."""
+    async def never(*args, **options):
+        raise AssertionError("the backend was asked")
+    monkeypatch.setattr(mcp_server, "_call", never)
+    with pytest.raises(ValueError) as refused:
+        await mcp_server.mcp.call_tool("terminate_instance", {
+            "instance_id": "i-1", "dry_run": True})
+    assert "has no argument dry_run, so nothing was done" in str(refused.value)
+    assert "It takes: instance_id" in str(refused.value)
+
+
+def something(schema: dict):
+    """A value that fits an argument of a tool."""
+    kinds = {o.get("type"): o for o in schema.get("anyOf", [schema])}
+    for kind, value in (("string", "x"), ("integer", 1), ("number", 1), ("boolean", True),
+                        ("object", {})):
+        if kind in kinds:
+            return kinds[kind].get("enum", [value])[0]
+    return [something(kinds["array"]["items"])]
+
+
+async def test_the_bridge_sends_no_field_that_the_backend_refuses(client, monkeypatch):
+    """Every tool, with every argument it has."""
+    sent = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/audit/agent" and request.content:
+            sent.append((request.method, request.url.path, request.read()))
+        return httpx.Response(200, json={})
+    monkeypatch.setattr(mcp_server, "_client", httpx.AsyncClient(
+        transport=httpx.MockTransport(handle), base_url="http://manifold.test"))
+    # These read or write files here, or wait.
+    aside = {"upload_file", "download_file", "stream_job_logs", "stream_task_events",
+             "wait_for_launch", "detached_status", "harness_wait_events"}
+    for tool in await mcp_server.mcp.list_tools():
+        if tool.name in aside:
+            continue
+        try:
+            await mcp_server.mcp.call_tool(tool.name, {
+                name: something(schema)
+                for name, schema in tool.inputSchema["properties"].items()})
+        except Exception:       # noqa: BLE001 - an empty answer; what was sent counts
+            pass
+    routes = [r for r in client.app.routes if isinstance(r, APIRoute)]
+    checked = 0
+    for method, path, body in sent:
+        route = next(r for r in routes if method in r.methods and r.path_regex.match(path))
+        if route.body_field is None:
+            continue
+        model = route.body_field.field_info.annotation
+        if not (isinstance(model, type) and issubclass(model, RequestModel)):
+            continue
+        checked += 1
+        try:
+            model.model_validate_json(body)
+        except ValueError as exc:
+            unknown = [e["loc"] for e in getattr(exc, "errors", list)()
+                       if e["type"] == "extra_forbidden"]
+            assert not unknown, (method, path, unknown)
+    assert checked >= 25

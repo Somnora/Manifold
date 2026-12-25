@@ -1061,8 +1061,15 @@ function TaskCard({
 
       {auto && <LifecyclePipeline task={task} />}
 
+      {/* The pipeline above shows its own lifecycle_detail. */}
+      {task.waiting_reason && task.waiting_reason !== task.lifecycle_detail && (
+        <p className="mt-2 break-words text-xs text-zinc-500">
+          Waiting: {task.waiting_reason}
+        </p>
+      )}
+
       {/* Dependency chips: which jobs this one runs after, with each edge's
-          live status. The queued card explains its own wait. */}
+          live status. */}
       {(task.deps ?? []).length > 0 && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
           <span className="text-zinc-400">after:</span>

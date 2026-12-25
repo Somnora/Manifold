@@ -273,9 +273,9 @@ def test_cont1_the_handler_is_app_wide_a_wrong_typed_value_elsewhere_is_422_too(
 
 
 # The bodies FastAPI's own handler could always encode must not change by a
-# byte: clients (the dashboard, the bridge, scripts) read them.
+# byte: clients (the dashboard, the bridge, scripts) read them. The one
+# exception is a field that no request has: its value is left out (Phase 191).
 VALID_BUT_REJECTED = [
-    '{"model": "scripted", "gated_class": ["file_write"]}',       # extra field
     '{"title": "no model"}',                                       # missing field
     '{"model": "scripted", "title": "' + "é" * 201 + '"}',         # non-ASCII, too long
     '{"model": "scripted", "temperature": "hot"}',                 # wrong type

@@ -30,11 +30,16 @@ async def test_api_handshake_and_context(async_api_client):
     assert resp.status_code == 200
     assert resp.json()["session_id"] == "test-session"
 
-    # Update context. A stray session_tokens is ignored, never stored: the
-    # context schema has no such field (secrets belong in .env).
+    # Update context. session_tokens is refused, never stored and not
+    # repeated: the context has no such field (secrets belong in .env).
     resp = await async_api_client.post("/agent/context/test-session/update", json={
         "workspace_environment": {"env": "prod"},
-        "session_tokens": {"token": "123"}
+        "session_tokens": {"token": "s3cr3t"}
+    })
+    assert resp.status_code == 422 and "session_tokens" in resp.text
+    assert "s3cr3t" not in resp.text
+    resp = await async_api_client.post("/agent/context/test-session/update", json={
+        "workspace_environment": {"env": "prod"}
     })
     assert resp.status_code == 200
     data = resp.json()

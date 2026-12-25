@@ -986,6 +986,16 @@ class IdleHold(NamedTuple):
     why: str
 
 
+def _job(task: dict) -> str:
+    return f"job {task['id']} ({task['template']})"
+
+
+def _some(things: list[str], named: int = 3) -> str:
+    """The first few, and how many more there are."""
+    more = len(things) - named
+    return "; ".join(things[:named]) + (f"; and {more} more" if more > 0 else "")
+
+
 def _ssh_never_answered(launch: dict) -> bool:
     """Is this launch KNOWN never to have answered SSH? Only on evidence:
 
@@ -1187,6 +1197,8 @@ class Dispatcher:
         self._group_of: dict[str, str] = {}
         self._group_gates: dict[str, asyncio.Task] = {}
         self._group_hold: dict[str, float] = {}
+        # {task id: why the last pick left it in the queue} (waiting_reason).
+        self._waiting: dict[str, str | None] = {}
         self._group_tokens: dict[str, list] = {}
         self._group_stopping: set[str] = set()
         self._group_cancel: dict[str, str] = {}
@@ -2600,8 +2612,9 @@ class Dispatcher:
         deregistering one never drops the other)."""
         return f"{instance_id}:{remote_port}"
 
-    def _busy_map(self) -> tuple[set[str], dict[str, set[str]]]:
-        """Per-instance busy state from RUNNING tasks: (batch, server slots).
+    def _busy_map(self) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+        """Per-instance busy state from RUNNING tasks: (batch, server slots),
+        {instance: who} and {instance: {slot: who}}, for waiting_reason.
 
         The concurrency rule per instance: one batch task at a time (GPU
         contention); servers coexist when their loopback ports differ
@@ -2610,20 +2623,20 @@ class Dispatcher:
         serve+synthesize pipeline. Registered endpoints hold their port
         too: a template server must not try to bind a socket a
         hand-started server already owns. Instances are independent."""
-        busy_batch: set[str] = set()
-        server_slots: dict[str, set[str]] = {}
+        busy_batch: dict[str, str] = {}
+        server_slots: dict[str, dict[str, str]] = {}
         for task in self.db.running_tasks():
             iid = task.get("instance_id")
             if not iid:
                 continue
             if self._is_server(task):
-                server_slots.setdefault(iid, set()).update(
-                    self._server_slots(task))
+                server_slots.setdefault(iid, {}).update(
+                    dict.fromkeys(self._server_slots(task), _job(task)))
             else:
-                busy_batch.add(iid)
+                busy_batch[iid] = _job(task)
         for row in self.db.list_registered_endpoints():
-            server_slots.setdefault(row["instance_id"], set()).add(
-                f"port:{int(row['port'])}")
+            server_slots.setdefault(row["instance_id"], {})[
+                f"port:{int(row['port'])}"] = "a server somebody registered"
         return busy_batch, server_slots
 
     def _still_provisioning(self, instance_id: str) -> bool:
@@ -2645,6 +2658,48 @@ class Dispatcher:
         """
         launch = self.db.find_launch_by_instance(instance_id)
         return bool(launch) and launch.get("status") == "booting"
+
+    def waiting_reason(self, task: dict) -> str | None:
+        """Why a queued task has not started, as the last pick found it
+        (every tasks.poll_seconds). None: it is not queued, or no pick has
+        seen it yet."""
+        return (self._waiting.get(task["id"])
+                if task.get("status") == "queued" else None)
+
+    def _not_usable(self, instance_id: str) -> str:
+        """Why nothing starts on an instance that is not `connected` in the
+        sense of _pick_dispatchable."""
+        if self._still_provisioning(instance_id):
+            return f"{instance_id} is still being set up"
+        conn = self.orchestrator.connections.get(instance_id)
+        if conn is None:
+            return f"Manifold has no connection to {instance_id}"
+        return (f"the connection to {instance_id} is {conn.state.value}"
+                + (f" ({conn.last_error[:200]})"
+                   if getattr(conn, "last_error", "") else ""))
+
+    def _no_instance_free(self, busy: list[str], connected: dict,
+                          auto_owned: set, multi_node: dict) -> str:
+        """Why a job for any instance has none. `busy`: what the ones it
+        could run on are doing."""
+        if busy:
+            return "every instance is busy: " + _some(busy)
+        if connected:
+            return ("no instance takes jobs that name none: " + _some([
+                f"{iid} belongs to an auto-managed job" if iid in auto_owned else
+                f"{iid} is a node of cluster {multi_node[iid]} (jobs run there "
+                f"with target_instance_id)" for iid in connected]))
+        coming = [self._not_usable(iid) for iid in self.orchestrator.connections]
+        return ("no instance is ready: " + _some(coming) if coming
+                else "no instance is connected")
+
+    def _auto_managed_wait(self, task: dict) -> str | None:
+        """Why an auto-managed job has no machine yet."""
+        if task["lifecycle"] != "queued":
+            return task.get("lifecycle_detail") or None
+        first = self.db.active_auto_managed_task()
+        return (f"auto-managed jobs run one at a time, and {_job(first)} is "
+                f"{first['lifecycle']}" if first else None)
 
     def _pick_dispatchable(self) -> list[tuple[dict, str, ManagedConnection]]:
         """Every queued task that has an eligible connected instance RIGHT
@@ -2671,37 +2726,47 @@ class Dispatcher:
           member's node connected, free, not auto-owned, its cluster
           active with its mesh ready, and no other group running or
           starting on that cluster. Its members then start together.
+
+        Why each of the others has to wait is kept for waiting_reason: said
+        here, where it is decided, or the two would drift apart.
         """
+        self._waiting = waiting = {}
+        queued = self.db.queued_tasks()
+        if not queued:
+            return []
         connected = {
             iid: conn
             for iid, conn in self.orchestrator.connections.items()
             if conn.state == ConnectionState.CONNECTED
             and not self._still_provisioning(iid)
         }
-        if not connected:
-            return []
         auto_owned = self.db.auto_managed_instance_ids()
         busy_batch, server_slots = self._busy_map()
         picks: list[tuple[dict, str, ManagedConnection]] = []
 
-        def free(iid: str, task: dict, server: bool) -> bool:
+        def held(iid: str, task: dict, server: bool) -> str | None:
+            """What is in the way of `task` on a connected instance."""
             if not server:
-                return iid not in busy_batch
-            return not (self._server_slots(task)
-                        & server_slots.get(iid, set()))
+                return (f"{iid} runs {busy_batch[iid]}"
+                        if iid in busy_batch else None)
+            slots = server_slots.get(iid, {})
+            for slot in sorted(self._server_slots(task) & slots.keys()):
+                what = ("" if slot == "portless" else
+                        f" on port {slot.removeprefix('port:')}")
+                return f"{iid} runs {slots[slot]}{what}"
+            return None
 
         def hold(task: dict, iid: str, server: bool) -> None:
             if server:
-                server_slots.setdefault(iid, set()).update(
-                    self._server_slots(task))
+                server_slots.setdefault(iid, {}).update(
+                    dict.fromkeys(self._server_slots(task), _job(task)))
             else:
-                busy_batch.add(iid)
+                busy_batch[iid] = _job(task)
 
         def take(task: dict, iid: str, server: bool) -> None:
             picks.append((task, iid, connected[iid]))
             hold(task, iid, server)
 
-        queued = self.db.queued_tasks()
         # A task picked on an earlier tick is still 'queued' here until its
         # dispatch reaches mark_running, and _busy_map only knows RUNNING
         # tasks. Its slot is held first, before anything is picked: without
@@ -2712,6 +2777,7 @@ class Dispatcher:
             iid = self._dispatching_on.get(task["id"])
             if task["id"] in self._dispatching and iid:
                 hold(task, iid, self._is_server(task))
+                waiting[task["id"]] = f"it is being started on {iid}"
 
         cluster_of, cluster_nodes = self._cluster_members()
         multi_node = self._multi_node(cluster_of, cluster_nodes)
@@ -2728,10 +2794,14 @@ class Dispatcher:
             if group_id:
                 if group_id not in considered:
                     considered.add(group_id)
-                    for member, iid in self._pick_group(
-                            group_id, groups[group_id], connected,
-                            auto_owned, cluster_of, free):
+                    members, why = self._pick_group(
+                        group_id, groups[group_id], connected,
+                        auto_owned, cluster_of, held)
+                    for member, iid in members:
                         take(member, iid, self._is_server(member))
+                    if why:
+                        waiting.update((m["id"], why) for m in groups[group_id]
+                                       if m["id"] not in self._dispatching)
                 continue
             met, blocked = self._dep_state(task)
             if blocked:
@@ -2741,14 +2811,23 @@ class Dispatcher:
                 self._skip_task(task, blocked)
                 continue
             if not met:
-                continue   # waiting on a parent; younger tasks flow past
+                # Waiting on a parent; younger tasks flow past.
+                waiting[task["id"]] = self._parents_left(task)
+                continue
             server = self._is_server(task)
             if task["auto_manage"]:
                 if task["lifecycle"] != "ready" or not task["launch_id"]:
+                    waiting[task["id"]] = self._auto_managed_wait(task)
                     continue
                 launch = self.db.get_launch(task["launch_id"])
                 iid = launch["lambda_instance_id"] if launch else None
-                if iid and iid in connected and free(iid, task, server):
+                if not iid:
+                    continue
+                why = (held(iid, task, server) if iid in connected
+                       else self._not_usable(iid))
+                if why:
+                    waiting[task["id"]] = why
+                else:
                     take(task, iid, server)
             else:
                 target = task.get("target_instance_id")
@@ -2757,73 +2836,100 @@ class Dispatcher:
                     # launch's machine once it is active, never elsewhere.
                     target = self._launch_bound_target(task)
                     if target is None:
+                        waiting[task["id"]] = (
+                            f"its launch {task['target_launch_id']} is not "
+                            f"active yet")
                         continue
-                candidates = [target] if target else [
-                    iid for iid in connected
-                    if iid not in auto_owned and iid not in multi_node]
-                for iid in candidates:
-                    if (iid in connected and iid not in auto_owned
-                            and free(iid, task, server)):
+                if target and target not in connected:
+                    waiting[task["id"]] = self._not_usable(target)
+                    continue
+                if target and target in auto_owned:
+                    waiting[task["id"]] = (
+                        f"{target} belongs to an auto-managed job")
+                    continue
+                busy = []
+                for iid in [target] if target else [
+                        iid for iid in connected
+                        if iid not in auto_owned and iid not in multi_node]:
+                    why = held(iid, task, server)
+                    if why is None:
                         take(task, iid, server)
                         break
+                    busy.append(why)
+                else:
+                    waiting[task["id"]] = busy[0] if target else \
+                        self._no_instance_free(busy, connected, auto_owned,
+                                               multi_node)
         return picks
+
+    def _parents_left(self, task: dict) -> str:
+        """The jobs a task runs after that have not succeeded yet."""
+        left = [dep for dep in map(self.queue.get, task["depends_on"])
+                if dep and dep["status"] != "succeeded"]
+        return "it runs after " + _some(
+            [f"{_job(dep)}, which is {dep['status']}" for dep in left])
 
     def _pick_group(self, group_id: str, queued_members: list[dict],
                     connected: dict, auto_owned: set, cluster_of: dict,
-                    free) -> list[tuple[dict, str]]:
-        """Every member of one cluster group with its node, or [] when the
-        group cannot start whole right now (it then simply waits; one that
-        never can is settled by _settle_unstartable_groups).
+                    held) -> tuple[list[tuple[dict, str]], str | None]:
+        """Every member of one cluster group with its node, or [] and why
+        when the group cannot start whole right now (it then simply waits;
+        one that never can is settled by _settle_unstartable_groups). The
+        reason is None where the group is being started or stopped.
 
         A member that is no longer queued means the group is being
         stopped (the cascade settles the rest); a group held back by a
         failed pre-start re-check waits out its hold; a member already
         mid-dispatch means the group was taken on an earlier tick."""
         if self._clock() < self._group_hold.get(group_id, 0.0):
-            return []
+            return [], ("the check of its cluster's mesh before the start did "
+                        "not pass (its log says why); it is tried again within "
+                        f"{GROUP_HOLD_SECONDS:g} s")
         members = self.db.group_tasks(group_id)
         if self._stranded_group(group_id, members, connected):
-            return []
+            return [], None
         if not members or len(members) != len(queued_members) or any(
                 m["status"] != "queued" or m["id"] in self._dispatching
                 for m in members):
-            return []
+            return [], None
         targets = [m.get("target_instance_id") for m in members]
         clusters = {cluster_of.get(t) for t in targets}
         if len(clusters) != 1 or None in clusters:
-            return []
+            return [], "its machines are not nodes of one running cluster"
         cluster_id = clusters.pop()
         cluster = self.db.get_cluster(cluster_id) or {}
         if cluster.get("status") != "active" or \
                 cluster.get("mesh_state") != "ready":
-            return []
+            return [], (f"cluster {cluster_id} is {cluster.get('status')} and its "
+                        f"mesh is {cluster.get('mesh_state') or 'pending'}")
         # One distributed workload per cluster: no member of another group
         # may be running or starting on any of its nodes.
         nodes = {iid for iid, cid in cluster_of.items() if cid == cluster_id}
         for running in self.db.running_tasks():
             if running.get("group_id") and running.get("group_id") != \
                     group_id and running.get("instance_id") in nodes:
-                return []
+                return [], (f"cluster {cluster_id} runs another group "
+                            f"({running['group_id']})")
         for other_id, iid in self._dispatching_on.items():
             other = self._group_of.get(other_id)
             if other and other != group_id and iid in nodes:
-                return []
+                return [], f"cluster {cluster_id} runs another group ({other})"
         picks = []
         for member in members:
             iid = member.get("target_instance_id")
-            server = self._is_server(member)
-            if iid not in connected or iid in auto_owned or \
-                    not free(iid, member, server):
-                return []
+            why = (self._not_usable(iid) if iid not in connected else
+                   f"{iid} belongs to an auto-managed job" if iid in auto_owned
+                   else held(iid, member, self._is_server(member)))
+            if why:
+                return [], why
             picks.append((member, iid))
-        return picks
+        return picks, None
 
     def _settle_unstartable_groups(self) -> None:
         """Settle every queued cluster group that can never start (see
         _group_never_starts). Runs each tick on its own, like
-        _settle_launch_bound: the pick returns early when no instance is
-        connected, which is exactly what a torn-down cluster leaves. A
-        group being started or stopped is left to that path."""
+        _settle_without_machine. A group being started or stopped is left
+        to that path."""
         queued: dict[str, int] = {}
         for task in self.db.queued_tasks():
             if task.get("group_id"):
@@ -2950,11 +3056,11 @@ class Dispatcher:
                              f"{cause}; stopping {', '.join(touched)}")
         return True
 
-    def _settle_launch_bound(self) -> None:
-        """Fail every queued launch-bound task whose launch has ended.
-        Runs each tick on its own, because the pick returns early when no
-        instance is connected - which is exactly when a failed launch
-        leaves its task behind."""
+    def _settle_without_machine(self) -> None:
+        """Fail every queued task whose machine is gone: its launch ended,
+        or the instance it names was terminated while it waited (Phase 191;
+        that one stayed queued for ever). A group is settled whole, by
+        _settle_unstartable_groups."""
         for task in self.db.queued_tasks():
             if task["id"] in self._dispatching:
                 # Already picked and on its way to 'running'. Settling it
@@ -2962,8 +3068,18 @@ class Dispatcher:
                 # two notifications, and a capsule result that contradicted
                 # the final status. Its own dispatch settles it.
                 continue
-            if task.get("target_launch_id") and not task.get("auto_manage"):
+            if task.get("auto_manage") or task.get("group_id"):
+                continue
+            target = task.get("target_instance_id")
+            if task.get("target_launch_id"):
                 self._launch_bound_target(task)
+            elif target and target not in self.orchestrator.connections and \
+                    launch_gone(self.db.find_launch_by_instance(target)):
+                reason = f"its instance {target} was terminated before it started"
+                self._finish_task(task["id"], exit_code=-1, output_paths=[],
+                                  error=f"not started: {reason}")
+                self.db.record_audit("backend", "task_instance_gone",
+                                     f"{_job(task)}: {reason}")
 
     def _launch_bound_target(self, task: dict) -> str | None:
         """The instance a launch-bound task runs on, or None while its
@@ -3021,7 +3137,7 @@ class Dispatcher:
         for group_id in [g for g, until in self._group_hold.items()
                          if until <= now]:
             del self._group_hold[group_id]
-        self._settle_launch_bound()
+        self._settle_without_machine()
         self._settle_unstartable_groups()
         for task, instance_id, conn in self._pick_dispatchable():
             group_id = task.get("group_id")

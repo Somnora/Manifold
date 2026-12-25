@@ -329,7 +329,7 @@ def _end_shell_group(pid: int, *, grace_seconds: float = 5.0,
 
 
 class RequestModel(BaseModel):
-    """The base of every request body. Three rules, none of them per field:
+    """The base of every request body. Four rules, none of them per field:
 
     1. A float field refuses NaN and Infinity (allow_inf_nan=False), also
        when they arrive as the strings "nan" and "inf" (pydantic turns a
@@ -344,6 +344,9 @@ class RequestModel(BaseModel):
        surrogate do not, at any depth. A lone surrogate is refused in a
        plain `str` field for the same reason (pydantic itself only refuses
        one in a str field that has a max_length).
+    4. A field that the request does not have is refused (Phase 191), not
+       dropped: a job sent with `instance_id` instead of `target_instance_id`
+       could run on any machine, and a misspelled limit was no limit.
 
     Rules 2 and 3 are the validator below. It runs after the fields are
     valid, so every ordinary validation error is still FastAPI's own 422.
@@ -351,7 +354,7 @@ class RequestModel(BaseModel):
     A new request body must derive from this class; a test walks every
     route and fails on one that does not."""
 
-    model_config = ConfigDict(allow_inf_nan=False)
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
 
     @model_validator(mode="after")
     def _can_be_kept(self):
@@ -918,7 +921,6 @@ class ModelPullRequest(RequestModel):
 
 
 class PullCancelRequest(RequestModel):
-    model_config = ConfigDict(extra="forbid")
     discard_partial: bool = False
 
 
@@ -940,7 +942,6 @@ class ModelInstallRequest(RequestModel):
 class LocalRunnerStartRequest(RequestModel):
     """POST /local-runners/start (Phase 121): launch a strictly loopback-only
     managed local inference server (Apple Silicon MLX or llama-server)."""
-    model_config = ConfigDict(extra="forbid")
 
     engine: Literal["mlx", "llamacpp"]
     model: str = Field(min_length=1, max_length=200)
@@ -956,7 +957,6 @@ class LocalRunnerStartRequest(RequestModel):
 
 class TierPolicyRequest(RequestModel):
     """Explicit hybrid local <-> cloud-GPU escalation policy (Phase 121)."""
-    model_config = ConfigDict(extra="forbid")
 
     deep_model: str | None = Field(default=None, max_length=300)
     auto_escalate_after_failures: int = Field(default=2, ge=0, le=20)
@@ -969,7 +969,6 @@ class TierPolicyRequest(RequestModel):
 
 class SealCapsuleRequest(RequestModel):
     """POST /harness/sessions/{session_id}/seal-capsule (Phase 123)."""
-    model_config = ConfigDict(extra="forbid")
 
     parent_capsule_id: str | None = Field(default=None, max_length=64)
     verification_command: str | None = Field(default=None, max_length=2000)
@@ -977,7 +976,6 @@ class SealCapsuleRequest(RequestModel):
 
 
 class EvalTaskSpec(RequestModel):
-    model_config = ConfigDict(extra="forbid")
 
     task_id: str | None = Field(default=None, max_length=64)
     goal: str = Field(min_length=1, max_length=16000)
@@ -986,7 +984,6 @@ class EvalTaskSpec(RequestModel):
 
 
 class EvalCandidateSpec(RequestModel):
-    model_config = ConfigDict(extra="forbid")
 
     label: str = Field(min_length=1, max_length=64)
     model_ref: str = Field(min_length=1, max_length=300)
@@ -998,7 +995,6 @@ class EvalCandidateSpec(RequestModel):
 
 class HarnessEvalCreateRequest(RequestModel):
     """POST /harness/evals (Phase 123): automated multi-model shootout eval."""
-    model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=120)
     source_capsule_ids: list[str] = Field(default_factory=list, max_length=50)
@@ -1011,7 +1007,6 @@ class HarnessEvalCreateRequest(RequestModel):
 
 class ExportDatasetRequest(RequestModel):
     """POST /agent-capsules/export-dataset (Phase 123)."""
-    model_config = ConfigDict(extra="forbid")
 
     capsule_ids: list[str] = Field(min_length=1, max_length=500)
     format: Literal["sharegpt_tools", "openai_messages", "dpo_pairs"] = "sharegpt_tools"
@@ -1043,10 +1038,6 @@ class AgentContextUpdateRequest(RequestModel):
 
 
 # -- agent harness (Phase 119) request bodies ------------------------------------
-# extra="forbid" on all of them, unlike the models above: these carry the
-# session's safety options (gated_classes, mcp_servers, budgets), and a
-# misspelled one that was silently dropped would start a session with
-# FEWER gates than the caller asked for. A typo is a 422 instead.
 
 
 class HarnessSessionCreate(RequestModel):
@@ -1054,7 +1045,6 @@ class HarnessSessionCreate(RequestModel):
     workspace can still talk, use manifold_ops and MCP tools. Every refusal
     beyond these shapes (local roots, roles, models, MCP servers) is the
     runtime's, with its own status and sentence."""
-    model_config = ConfigDict(extra="forbid")
 
     title: str | None = Field(default=None, max_length=200)
     # What gateway.plan() is asked for: a served model id, an alias, a
@@ -1094,17 +1084,14 @@ class HarnessSessionCreate(RequestModel):
 
 class HarnessLocalFolderRequest(RequestModel):
     """POST /harness/local-folders: a folder on the backend's machine."""
-    model_config = ConfigDict(extra="forbid")
     path: str = Field(min_length=1, max_length=4096)
 
 
 class HarnessMessageRequest(RequestModel):
-    model_config = ConfigDict(extra="forbid")
     content: str = Field(min_length=1, max_length=32000)
 
 
 class HarnessInterruptRequest(RequestModel):
-    model_config = ConfigDict(extra="forbid")
     # True ends the session for good (cancelled); false pauses it.
     cancel: bool = False
 
@@ -1112,26 +1099,22 @@ class HarnessInterruptRequest(RequestModel):
 class HarnessResumeRequest(RequestModel):
     """Both caps may only be set here, never cleared: a None leaves the
     current value as it is."""
-    model_config = ConfigDict(extra="forbid")
     # The same bounds as HarnessSessionCreate's.
     token_budget: int | None = Field(default=None, ge=1, le=SQLITE_MAX_INTEGER)
     spend_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
 class HarnessForkRequest(RequestModel):
-    model_config = ConfigDict(extra="forbid")
     from_step: int = Field(ge=0)
     title: str | None = Field(default=None, max_length=200)
     rollback: bool = False
 
 
 class HarnessRollbackRequest(RequestModel):
-    model_config = ConfigDict(extra="forbid")
     checkpoint_id: str = Field(min_length=1, max_length=64)
 
 
 class SwarmSpawnRequest(RequestModel):
-    model_config = ConfigDict(extra="forbid")
     role: str = Field(min_length=1, max_length=64)
     goal: str = Field(min_length=1, max_length=32000)
     model_ref: str | None = Field(default=None, max_length=300)
@@ -1145,23 +1128,19 @@ class SwarmSpawnRequest(RequestModel):
 
 
 class SwarmMessageRequest(RequestModel):
-    model_config = ConfigDict(extra="forbid")
     message: str = Field(min_length=1, max_length=32000)
 
 
 class SwarmWaitRequest(RequestModel):
-    model_config = ConfigDict(extra="forbid")
     timeout_seconds: float = Field(default=120.0, ge=0.1, le=300.0, allow_inf_nan=False)
 
 
 class SwarmIntegrateRequest(RequestModel):
-    model_config = ConfigDict(extra="forbid")
     strategy: Literal["apply_check", "cherry_pick"] = "apply_check"
     cleanup_after: bool = False
 
 
 class SwarmCancelRequest(RequestModel):
-    model_config = ConfigDict(extra="forbid")
     cleanup_worktree: bool | None = None
 
 
@@ -1523,7 +1502,8 @@ def create_app(
     )
     autopilot = Autopilot(settings, orchestrator, queue, templates, db,
                           notifier=notifier, worklog=worklog,
-                          template_saver=save_autopilot_template_text)
+                          template_saver=save_autopilot_template_text,
+                          waiting_reason=dispatcher.waiting_reason)
     from .brains import BrainRegistry
     from .local_runners import LocalRunnerError, LocalRunnerManager
     local_runners = LocalRunnerManager(library_dir_fn=lambda: _library())
@@ -1828,12 +1808,17 @@ def create_app(
     # written, so those bodies stay byte for byte what clients read today.
     @app.exception_handler(RequestValidationError)
     async def _request_invalid(request, exc: RequestValidationError):
-        if request.url.path.startswith(("/settings/", "/research-keys")):
+        def unknown(error) -> bool:
+            return error.get("type") == "extra_forbidden"
+        secrets = request.url.path.startswith(("/settings/", "/research-keys"))
+        if secrets or any(map(unknown, exc.errors())):
             # The settings routes and the research-key vault carry secrets. FastAPI's answer repeats
             # the offending input (a misnamed field holding the key, a key
             # sent as a list), so here each error keeps only where and
-            # what was wrong, never the value.
+            # what was wrong, never the value. The same for a field that no
+            # request has, on any route: nobody knows what is in it.
             errors = [{k: v for k, v in error.items() if k in ("type", "loc", "msg")}
+                      if secrets or unknown(error) else error
                       for error in exc.errors()]
             return SafeJSONResponse(status_code=422, content={"detail": errors})
         try:
@@ -3887,7 +3872,7 @@ def create_app(
         )
 
         executor = ChatToolExecutor(orchestrator, queue, templates, db,
-                                    instance_id)
+                                    instance_id, dispatcher.waiting_reason)
         history = [{"role": "system", "content": TOOLS_PROMPT}] + req.messages
 
         def delta(text: str) -> str:
@@ -4909,6 +4894,7 @@ def create_app(
             target_instance_id=req.target_instance_id, group=None,
             created_by=current_principal())
         if req.target_instance_id and not req.auto_manage:
+            orchestrator.guard_job_target(req.target_instance_id)
             # A loopback port already held on the target box (a running
             # template server or a registered endpoint) is refused NOW,
             # not discovered as a bind error after a multi-GB image pull.
@@ -5285,6 +5271,7 @@ def create_app(
             t["runtime_seconds"] = c["runtime_seconds"] if c else None
             t["actual_cost_cents"] = c["actual_cost_cents"] if c else None
             t["deps"] = _resolve_deps(t, by_id)
+            t["waiting_reason"] = dispatcher.waiting_reason(t)
         return {"tasks": tasks}
 
     def _resolve_deps(task: dict, by_id: dict | None = None) -> list[dict]:
@@ -5307,6 +5294,7 @@ def create_app(
         if task is None:
             raise HTTPException(404, f"task {task_id} not found")
         task["deps"] = _resolve_deps(task)
+        task["waiting_reason"] = dispatcher.waiting_reason(task)
         return task
 
     @app.get("/tasks/{task_id}/logs")

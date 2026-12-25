@@ -893,10 +893,15 @@ async def test_the_group_is_picked_whole_and_only_on_a_ready_mesh(
     worker_iid = cluster["nodes"][1]["lambda_instance_id"]
     h.orch.connections[worker_iid].state = ConnectionState.RECONNECTING
     assert h.dispatcher._pick_dispatchable() == []
+
+    def reasons():
+        return {h.dispatcher.waiting_reason(h.queue.get(i)) for i in ids}
+    assert reasons() == {f"the connection to {worker_iid} is reconnecting"}
     h.orch.connections[worker_iid].state = ConnectionState.CONNECTED
     # The mesh is no longer ready: nobody starts.
     h.db.update_cluster(cluster["id"], mesh_state="degraded")
     assert h.dispatcher._pick_dispatchable() == []
+    assert reasons() == {f"cluster {cluster['id']} is active and its mesh is degraded"}
     h.db.update_cluster(cluster["id"], mesh_state="ready")
     # A member that already settled: the group is being stopped.
     h.queue.mark_finished(result["tasks"][1]["id"], exit_code=1,
@@ -910,6 +915,10 @@ async def test_untargeted_jobs_stay_off_cluster_nodes(tmp_path):
     cluster = await ready_cluster(h.orch)
     loose = h.queue.enqueue(template="gpu-smoke", parameters={})
     assert h.dispatcher._pick_dispatchable() == []
+    # It waited there for ever, and nothing said why (Phase 191).
+    why = h.dispatcher.waiting_reason(h.queue.get(loose))
+    assert why.startswith("no instance takes jobs that name none: ") and \
+        f"is a node of cluster {cluster['id']}" in why
     # Aimed at a node by id, it runs there: that was asked for by name.
     node = cluster["nodes"][0]["lambda_instance_id"]
     aimed = h.queue.enqueue(template="gpu-smoke", parameters={},

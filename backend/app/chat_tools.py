@@ -86,12 +86,13 @@ class ChatToolExecutor:
 
     def __init__(self, orchestrator: Orchestrator, queue: TaskQueue,
                  templates: dict[str, JobTemplate], db: Database,
-                 instance_id: str):
+                 instance_id: str, waiting_reason=lambda task: None):
         self.orchestrator = orchestrator
         self.queue = queue
         self.templates = templates
         self.db = db
         self.instance_id = instance_id
+        self._waiting_reason = waiting_reason     # Dispatcher.waiting_reason
 
     async def execute(self, action: str, args: dict) -> dict:
         handler = getattr(self, f"_act_{action}", None)
@@ -227,8 +228,9 @@ class ChatToolExecutor:
         task = self.queue.get(str(args["task_id"]))
         if task is None:
             return {"error": f"task {args['task_id']} not found"}
-        return {k: task[k] for k in ("id", "status", "exit_code", "error",
-                                     "output_paths", "instance_id")}
+        return {**{k: task[k] for k in ("id", "status", "exit_code", "error",
+                                        "output_paths", "instance_id")},
+                "waiting_reason": self._waiting_reason(task)}
 
     async def _act_get_job_logs(self, args: dict) -> dict:
         task_id = str(args["task_id"])

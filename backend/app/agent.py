@@ -183,7 +183,8 @@ class Autopilot:
     def __init__(self, settings: Settings, orchestrator: Orchestrator,
                  queue: TaskQueue, templates: dict[str, JobTemplate],
                  db: Database, *, sleep=asyncio.sleep, notifier=None,
-                 template_saver=None, worklog=None):
+                 template_saver=None, worklog=None,
+                 waiting_reason=lambda task: None):
         self.settings = settings
         self.orchestrator = orchestrator
         self.queue = queue
@@ -202,6 +203,7 @@ class Autopilot:
         # (save_template action) instead of dead-ending when no bundled
         # template fits; what it saves persists for the user.
         self._template_saver = template_saver
+        self._waiting_reason = waiting_reason     # Dispatcher.waiting_reason
         self.tasks: dict[str, asyncio.Task] = {}
 
     # -- lifecycle ------------------------------------------------------------------
@@ -696,8 +698,9 @@ class Autopilot:
         task = self.queue.get(str(args["task_id"]))
         if task is None:
             return {"error": f"task {args['task_id']} not found"}
-        return {k: task[k] for k in ("id", "status", "exit_code", "error",
-                                     "output_paths", "instance_id")}
+        return {**{k: task[k] for k in ("id", "status", "exit_code", "error",
+                                        "output_paths", "instance_id")},
+                "waiting_reason": self._waiting_reason(task)}
 
     async def _act_get_job_logs(self, args: dict) -> dict:
         task_id = str(args["task_id"])

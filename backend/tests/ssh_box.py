@@ -10,6 +10,7 @@ import contextlib
 import math
 import os
 import shutil
+import subprocess
 import sys
 
 import asyncssh
@@ -186,9 +187,8 @@ class GpuBox(Box):
 
     async def __aexit__(self, *exc):
         await super().__aexit__(*exc)
-        for name in self.closed.read_text().splitlines():      # pytest deletes them
-            if os.path.exists(name):
-                os.chmod(name, 0o700)
+        # The closed folders and copies of them: pytest deletes them later.
+        subprocess.run(["chmod", "-R", "u+rwX", str(self.root)], capture_output=True)
 
     def for_root_alone(self, remote: str) -> None:
         """As a file or folder that a container made: root's, and private."""

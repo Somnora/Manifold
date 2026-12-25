@@ -19383,3 +19383,37 @@ nothing from root and a user without sudo, where the machines were kept and the 
 
 **Not tried:** Lambda's own network disk with files of root (the bundled templates write there as
 root, so it takes them), and Shadeform's clouds, whose login user may have no sudo.
+
+## 2026-12-24 - Phase 191: a queued job says what it waits for
+
+**Why.** On the machines of Phase 189 a job was sent with `instance_id`, where the field is
+`target_instance_id`. The field was dropped without a word. The job then named no machine, the
+only machines were nodes of a cluster, which take no such job, and it stayed `queued` for ever.
+Its row, its log and its events said nothing.
+
+**`waiting_reason` on every task.** The reason is written down where the queue decides against a
+job (`_pick_dispatchable`), at each of its exits.
+- *A function that works it out when somebody asks*: the same rules twice, and the second copy
+  would be wrong the day the first one changes.
+- *An event or a log line each time*: the reason changes with every job that ends, and a job that
+  waits for a night would have hundreds.
+- It is kept in memory only. `null` means that the job is not queued, or that the queue has not
+  looked at it yet (it does once a second).
+
+**A job for a machine that is gone ends.** It is refused when it is sent (404 for a machine that
+Manifold does not know, 409 for one that ended or that belongs to an auto-managed job), and a job
+that was already waiting fails with the reason when its machine is terminated. A machine that is
+booting, or whose connection is down, is waited for as before.
+
+**Nothing that was asked for is dropped.** `extra="forbid"` was on the harness requests only and
+is now in `RequestModel`, for all of them.
+- The same was true one level up, and worse: the MCP library drops an argument that a tool does
+  not have and calls the tool. `terminate_instance(dry_run=true)` would have terminated. The
+  bridge now refuses such a call, says that nothing was done and what the tool takes.
+- *Doing it and naming what was ignored*: too late for a termination or a launch.
+- `run_job` had no way to name a machine at all. It has `target_instance_id` now.
+- The refusal names the field and leaves its value out, on every route: nobody knows what is in
+  it. A `session_tokens` sent to the agent context used to be ignored; it is refused now.
+- A test calls every tool with every argument it has and compares what is sent with the request
+  the backend knows; what the dashboard sends was compared once by a script.
+- **Cost:** an older bridge or script that sends a field which never did anything gets a 422 now.

@@ -1265,6 +1265,6 @@ async def test_a_task_mid_dispatch_is_not_settled_by_the_launch_bound_sweep(
     # A task that is NOT mid-dispatch is still settled by the sweep.
     waiting = rig.queue.enqueue(template="gpu-smoke", parameters={},
                                 target_launch_id=launch_id)
-    rig.dispatcher._settle_launch_bound()
+    rig.dispatcher._settle_without_machine()
     assert rig.queue.get(waiting)["status"] == "failed"
     assert "ended as 'terminated'" in rig.queue.get(waiting)["error"]

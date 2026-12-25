@@ -409,6 +409,7 @@ async def _run_job(ctx, args, principal):
     except ParameterError as exc:
         raise ToolProblem(str(exc)) from exc
     if target:
+        services.orchestrator.guard_job_target(target)
         # A port the target already serves on is refused now, not found as
         # a bind error after a multi-GB image pull (the POST /tasks rule).
         collisions = port_collisions(template, coerced, services.templates,
@@ -436,8 +437,10 @@ async def _get_job_status(ctx, args, principal):
     task = ctx.services.queue.get(args["task_id"])
     if task is None:
         raise ToolProblem(f"task {args['task_id']} not found")
-    return _present(task, ("id", "template", "status", "exit_code", "error",
-                           "output_paths", "instance_id"))
+    if ctx.services.dispatcher is not None:
+        task["waiting_reason"] = ctx.services.dispatcher.waiting_reason(task)
+    return _present(task, ("id", "template", "status", "waiting_reason", "exit_code",
+                           "error", "output_paths", "instance_id"))
 
 
 async def _get_job_logs(ctx, args, principal):

@@ -1738,6 +1738,27 @@ class Orchestrator:
         row = self.db.principal_by_name(created_by)
         return (row.get("role") or "operator") if row else None
 
+    def guard_job_target(self, instance_id: str) -> None:
+        """Refuse a job for one instance that can never run there: it waited
+        in the queue for ever. One that is still booting, or whose connection
+        is down just now, is fine: the job waits for it."""
+        launch = self.db.find_launch_by_instance(instance_id)
+        if instance_id in self.db.auto_managed_instance_ids():
+            raise LaunchRejected(
+                409, f"instance {instance_id} belongs to an auto-managed "
+                     f"job's lifecycle, which terminates it after that job")
+        if instance_id in self.connections:
+            return
+        if launch_gone(launch):
+            raise LaunchRejected(
+                409, f"instance {instance_id} is not running any more "
+                     f"(its launch {launch['id']} is {launch['status']})")
+        if launch is None:
+            raise LaunchRejected(
+                404, f"Manifold knows no instance {instance_id}: it did not "
+                     f"launch it and has no connection to it. GET /instances "
+                     f"lists them")
+
     def guard_remote_code(self, *, template_name: str, parameters: dict,
                           created_by: str | None,
                           task_id: str | None = None,
