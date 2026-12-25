@@ -23,7 +23,10 @@ The gateway translates the other protocols to and from it.
    `sglang-serve` or `llamacpp-serve`; the Jobs page, `deploy_model` over
    MCP, or `POST /models/deploy`). The server listens on the instance's
    loopback only.
-2. Point your client at `http://localhost:8000/v1`.
+2. Point your client at `http://localhost:8000/v1`. (When another program
+   had port 8000 as the app started, Manifold is on the next free one. The
+   bell says which, and **Connect Any Agent** on the Models page shows
+   commands with it.)
 3. The gateway resolves the request's `model` to a server, sends the
    request over the managed SSH connection, and streams the reply back in
    the protocol the client spoke.

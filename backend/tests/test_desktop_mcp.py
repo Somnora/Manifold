@@ -7,14 +7,22 @@ startup banner (writes stdout) must never run there.
 """
 
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import desktop
 from app import mcp_server
+
+
+@pytest.fixture(autouse=True)
+def bridge_as_it_was(monkeypatch):
+    """run_mcp tells the bridge to look for the app; other tests give it one."""
+    monkeypatch.setattr(mcp_server, "the_app", None)
 
 
 def test_mcp_flag_routes_to_bridge(monkeypatch):
@@ -49,43 +57,68 @@ def test_mcp_mode_skips_the_stdin_watchdog(monkeypatch):
     assert watchdog == []
 
 
-def test_mcp_mode_points_bridge_at_the_app_port(monkeypatch):
-    """MANIFOLD_API_URL defaults to this app's own host:port, but an explicit
-    value (bridging to a backend elsewhere) is never overridden."""
-    monkeypatch.delenv("MANIFOLD_API_URL", raising=False)
-    monkeypatch.setenv("MANIFOLD_API_TOKEN", "test-token-not-real")
+def test_mcp_mode_points_bridge_at_the_app_port(monkeypatch, tmp_path):
+    """The bridge goes where the app answers, with the token in its .env, but
+    an explicit value (bridging to a backend elsewhere) is never overridden."""
+    monkeypatch.setattr("app.config.DATA_ROOT", tmp_path)
+    monkeypatch.setattr(desktop, "PORT", 0)
+    monkeypatch.delenv("MANIFOLD_MOCK", raising=False)
+    for name in ("MANIFOLD_API_URL", "MANIFOLD_API_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(mcp_server, "main", lambda: None)
 
     desktop.run_mcp()
-    assert os.environ["MANIFOLD_API_URL"] == f"http://{desktop.HOST}:{desktop.PORT}"
+    assert mcp_server.the_app() == ("http://127.0.0.1:8000", "")
+    # Asked before each call: the app starts for the first time, or again on
+    # another port.
+    (tmp_path / ".env").write_text("MANIFOLD_API_TOKEN=made-up\n")
+    (tmp_path / "running.json").write_text('{"url": "http://127.0.0.1:8001", "pid": 1}')
+    assert mcp_server.the_app() == ("http://127.0.0.1:8001", "made-up")
+    monkeypatch.setattr(desktop, "PORT", 8123)          # MANIFOLD_PORT
+    assert mcp_server.the_app()[0] == "http://127.0.0.1:8123"
 
     monkeypatch.setenv("MANIFOLD_API_URL", "http://127.0.0.1:9999")
+    monkeypatch.setenv("MANIFOLD_API_TOKEN", "of-the-other")
     desktop.run_mcp()
-    assert os.environ["MANIFOLD_API_URL"] == "http://127.0.0.1:9999"
+    assert mcp_server.the_app() == ("http://127.0.0.1:9999", "of-the-other")
 
 
-def test_default_mode_still_serves(monkeypatch):
+def test_default_mode_still_serves(monkeypatch, tmp_path):
     served = []
 
-    def serve(server):
+    def serve(server, sockets):
         server.started = True
-        served.append((server.config.host, server.config.port))
+        served.extend(s.getsockname() for s in sockets)
     monkeypatch.setattr("uvicorn.Server.run", serve)
     monkeypatch.setattr(desktop.sys, "argv", ["manifold-backend"])
     # Stub the factory: this test pins the DISPATCH (default mode serves),
     # not app construction - and since Phase 78 a real create_default_app
     # would generate an API token into the developer's own .env.
     monkeypatch.setattr("app.main.create_default_app", lambda: object())
+    monkeypatch.setattr("app.config.DATA_ROOT", tmp_path)
+    monkeypatch.setattr(desktop, "PORT", 0)
+    monkeypatch.setenv("MANIFOLD_PORT", "")     # put back afterwards
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    monkeypatch.setattr("app.address.PORTS", [port])
+    monkeypatch.setattr("app.address.USUAL_PORT", port)
     desktop.main()
-    assert served == [("127.0.0.1", desktop.PORT)]
+    assert served == [("127.0.0.1", port)]
+    assert os.environ["MANIFOLD_PORT"] == str(port)
 
 
-def test_a_backend_that_could_not_start_says_so(monkeypatch):
+def test_a_backend_that_could_not_start_says_so(monkeypatch, tmp_path):
     """uvicorn returns normally when the app's own start-up fails (an invalid
     policy.yaml, say); the exit code is all a script gets to see."""
-    monkeypatch.setattr("uvicorn.Server.run", lambda server: None)
+    monkeypatch.setattr("uvicorn.Server.run", lambda server, sockets: None)
+    monkeypatch.setattr("app.config.DATA_ROOT", tmp_path)
+    monkeypatch.setattr("app.address.PORTS", [0])
+    monkeypatch.setattr("app.address.USUAL_PORT", 0)
+    monkeypatch.setattr(desktop, "PORT", 0)
+    monkeypatch.setenv("MANIFOLD_PORT", "")
     monkeypatch.setattr(desktop.sys, "argv", ["manifold-backend"])
-    monkeypatch.setattr("app.main.create_default_app", lambda: object())
+    monkeypatch.setattr("app.main.create_default_app", lambda: SimpleNamespace(state=SimpleNamespace()))
     with pytest.raises(SystemExit) as stopped:
         desktop.main()
     assert stopped.value.code == 3
@@ -137,12 +170,14 @@ def test_bridge_parent_watch_exits_on_reparent():
     assert exited.wait(timeout=2.0), "watch thread never called exit"
 
 
-def test_agent_flag_routes_to_agent_cli_with_forwarded_args(monkeypatch):
+def test_agent_flag_routes_to_agent_cli_with_forwarded_args(monkeypatch, tmp_path):
     from app import agent_cli
 
     seen = []
     monkeypatch.setattr(agent_cli, "main", lambda argv=None: seen.append(argv))
     monkeypatch.setattr("uvicorn.Server.run", lambda *a, **k: seen.append("uvicorn"))
+    monkeypatch.setattr("app.config.DATA_ROOT", tmp_path)
+    monkeypatch.setattr(desktop, "PORT", 0)
     monkeypatch.delenv("MANIFOLD_API_URL", raising=False)
     monkeypatch.setenv("MANIFOLD_API_TOKEN", "test-token-not-real")
     monkeypatch.setenv("MANIFOLD_PARENT_WATCHDOG", "1")
@@ -157,7 +192,7 @@ def test_agent_flag_routes_to_agent_cli_with_forwarded_args(monkeypatch):
     desktop.main()
     assert seen == [["--no-workspace", "-p", "--mcp", "--json"]]
     assert watchdog == []
-    assert os.environ["MANIFOLD_API_URL"] == f"http://{desktop.HOST}:{desktop.PORT}"
+    assert os.environ["MANIFOLD_API_URL"] == "http://127.0.0.1:8000"
 
 
 def test_bridge_parent_watch_stays_quiet_while_parent_lives():

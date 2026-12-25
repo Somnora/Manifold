@@ -81,9 +81,10 @@ Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json
 }
 ```
 
-Keep the Manifold app running: the bridge talks to it on
-localhost:8000 (or MANIFOLD_PORT if you changed it; set the same value in
-the MCP server's env). Everything below about dev-checkout registration
+Keep the Manifold app running: the bridge talks to it, on whichever port it
+is (8000, or the next free one when another program has that). If you set
+MANIFOLD_PORT for the app, set the same value in the MCP server's env.
+Everything below about dev-checkout registration
 still works and behaves identically - it is the same bridge.
 
 ## Registering in Claude Code

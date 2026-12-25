@@ -46,7 +46,9 @@ import time
 # imports them inside main().
 
 HOST = "127.0.0.1"
-PORT = int(os.environ.get("MANIFOLD_PORT", "8000"))
+# The port that somebody chose. Without one the server takes 8000, or the next
+# that is free (app/address.py), and the other programs here look where it is.
+PORT = int(os.environ.get("MANIFOLD_PORT") or 0)
 
 # How long quitting the app may take. The shell waits a little longer than the
 # last of these before it ends us by force (STOP_WAIT in main.rs).
@@ -140,31 +142,41 @@ def _watch_bridge_parent(parent_alive=None, exit_fn=None,
     threading.Thread(target=watch, daemon=True).start()
 
 
+def _where_the_app_is() -> str:
+    """The address of this install's backend, for its other programs."""
+    from app import address
+    from app.config import DATA_ROOT
+    if PORT:
+        return f"http://{HOST}:{PORT}"
+    return (address.written(DATA_ROOT).get("url")
+            or f"http://{HOST}:{address.USUAL_PORT}")
+
+
+def _token() -> str:
+    """The API token (Phase 78). MCP clients start this program with a clean
+    environment, so it is read from the app's own .env, where the backend
+    puts it on its first start, and no config has to carry it."""
+    from dotenv import dotenv_values
+
+    from app.config import DATA_ROOT
+    return os.environ.get("MANIFOLD_API_TOKEN") or (
+        dotenv_values(DATA_ROOT / ".env", encoding="utf-8-sig").get(
+            "MANIFOLD_API_TOKEN") or "")
+
+
 def run_mcp() -> None:
     """Run the MCP stdio bridge in place of the server.
 
     stdin/stdout ARE the MCP protocol channel here, so two desktop-mode
     behaviors must not run: the parent watchdog (it reads stdin and would
     eat protocol frames) and the startup banner (a stray stdout line breaks
-    the client's JSON-RPC parse). The bridge talks to whatever backend is
-    listening on MANIFOLD_PORT - normally the running desktop app.
+    the client's JSON-RPC parse). The bridge talks to the running desktop
+    app, or to what MANIFOLD_API_URL or MANIFOLD_PORT name.
     """
     _watch_bridge_parent()
-    os.environ.setdefault("MANIFOLD_API_URL", f"http://{HOST}:{PORT}")
-    # The bridge authenticates like every other client (Phase 78). MCP
-    # clients spawn this binary with a clean env, so when the token is not
-    # already provided, read it from the app's own .env - the file the
-    # backend generated it into on first real-mode boot - instead of
-    # requiring every MCP config to carry the secret by hand.
-    if not os.environ.get("MANIFOLD_API_TOKEN"):
-        from dotenv import dotenv_values
-
-        from app.config import DATA_ROOT
-        token = (dotenv_values(DATA_ROOT / ".env", encoding="utf-8-sig") or {}).get(
-            "MANIFOLD_API_TOKEN") or ""
-        if token:
-            os.environ["MANIFOLD_API_TOKEN"] = token
     from app import mcp_server
+    url = os.environ.get("MANIFOLD_API_URL")
+    mcp_server.the_app = lambda: (url or _where_the_app_is(), _token())
     mcp_server.main()
     # The library has closed stdout with its last answer. The packaged program
     # flushes it once more when it ends, and that left a traceback in the
@@ -177,18 +189,12 @@ def run_agent(argv: list[str] | None = None) -> None:
     """Run the thin-client `manifold-agent` terminal harness CLI.
 
     Interactive REPL / headless `-p` shares stdin/stdout with the user, so the
-    desktop parent watchdog does not run. Points at this app's loopback port
+    desktop parent watchdog does not run. Points at the running app
     and loads MANIFOLD_API_TOKEN from DATA_ROOT/.env when not already set.
     """
-    os.environ.setdefault("MANIFOLD_API_URL", f"http://{HOST}:{PORT}")
-    if not os.environ.get("MANIFOLD_API_TOKEN"):
-        from dotenv import dotenv_values
-
-        from app.config import DATA_ROOT
-        token = (dotenv_values(DATA_ROOT / ".env", encoding="utf-8-sig") or {}).get(
-            "MANIFOLD_API_TOKEN") or ""
-        if token:
-            os.environ["MANIFOLD_API_TOKEN"] = token
+    os.environ.setdefault("MANIFOLD_API_URL", _where_the_app_is())
+    if token := _token():
+        os.environ["MANIFOLD_API_TOKEN"] = token
     from app import agent_cli
     agent_cli.main(argv)
 
@@ -266,27 +272,59 @@ def main() -> None:
     running: dict = {}
     if os.environ.get("MANIFOLD_PARENT_WATCHDOG") == "1":
         _watch_parent(running)
+    try:
+        lock, ours, url = _own_place()
+    except OSError as exc:
+        print(f"manifold: {exc}", file=sys.stderr, flush=True)
+        sys.exit(1)
+    if lock is None:
+        # The app was opened twice, or a checkout serves on port 8000.
+        print(f"manifold: already serving on {url}", flush=True)
+        return
+    # What names the address (the breadcrumb, commands to copy) reads this.
+    os.environ["MANIFOLD_PORT"] = url.rsplit(":", 1)[1]
     import uvicorn
 
+    from app import address
     from app.main import create_default_app
     app = create_default_app()
     server = uvicorn.Server(uvicorn.Config(
-        app, host=HOST, port=PORT, log_level="info",
-        timeout_graceful_shutdown=STREAM_SECONDS))
+        app, log_level="info", timeout_graceful_shutdown=STREAM_SECONDS))
+    if not PORT and ours.getsockname()[1] != address.USUAL_PORT:
+        app.state.usual_port_taken = True       # said in the bell
     running.update(app=app, server=server)
-    print(f"manifold: serving on http://{HOST}:{PORT}", flush=True)
+
+    def show() -> None:
+        while not server.started:
+            time.sleep(0.05)
+        address.say(lock, url)
+        # The shell reads this line and opens the address in its window.
+        print(f"manifold: serving on {url}", flush=True)
+
+    threading.Thread(target=show, daemon=True).start()
     try:
-        server.run()
-        if not server.started:
-            sys.exit(3)         # the app's own start-up failed (it is logged)
-    except SystemExit:
-        raise
-    except OSError as exc:
-        # The one predictable failure: the port is taken. Say so plainly.
-        print(f"manifold: cannot bind {HOST}:{PORT} ({exc}). "
-              f"Set MANIFOLD_PORT to a free port and relaunch.",
-              file=sys.stderr, flush=True)
-        sys.exit(1)
+        server.run(sockets=[ours])
+    finally:
+        address.say(lock, "")
+    if not server.started:
+        sys.exit(3)             # the app's own start-up failed (it is logged)
+
+
+def _own_place():
+    """(the lock on the data folder, the socket, the address), or (None, None,
+    the address) of the Manifold that is there already."""
+    from app import address
+    from app.config import DATA_ROOT
+    lock, url = address.hold_or_find(DATA_ROOT)
+    if lock is None:
+        return None, None, url
+    ours = address.take_port([PORT] if PORT else address.PORTS)
+    port = ours.getsockname()[1]
+    if port not in (PORT, address.USUAL_PORT) and address.is_manifold(address.USUAL_PORT):
+        ours.close()
+        lock.close()
+        return None, None, f"http://{HOST}:{address.USUAL_PORT}"
+    return lock, ours, f"http://{HOST}:{port}"
 
 
 if __name__ == "__main__":

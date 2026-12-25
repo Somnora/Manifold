@@ -2,20 +2,19 @@
 
 The probe asks for steps, runs them in the page and sends back what came out.
 check_window.py hands them in at /probe/run. Started by the copy of the app in
-place of its own backend, from the folder `backend`.
+place of its own backend, from the folder `backend`. It starts as that one does
+(desktop.py), so it finds its port and ends in the same way.
 """
 
 import asyncio
 import json
 import os
 import sys
-import threading
-
-import uvicorn
 
 sys.path.insert(0, os.getcwd())
+import app.main  # noqa: E402
+import desktop  # noqa: E402
 from app import breadcrumb  # noqa: E402
-from app.main import create_default_app  # noqa: E402
 
 # The packaged program starts itself with --demo. Here that is this one.
 breadcrumb.demo_argv = lambda: [sys.executable, "-u", "desktop.py", "--demo"]
@@ -41,7 +40,7 @@ PROBE = b"""<script>(() => {
   });
 })();</script>"""
 
-app = create_default_app()
+manifold = None
 steps: asyncio.Queue = asyncio.Queue()
 waiting: dict[int, asyncio.Future] = {}
 page = ""       # the one that asked last: an older one gets no more steps
@@ -80,10 +79,10 @@ async def run_step(order: dict) -> dict:
 
 async def with_probe(scope, receive, send):
     if scope["type"] != "http":
-        return await app(scope, receive, send)
+        return await manifold(scope, receive, send)
     path = scope["path"]
     if not path.startswith("/probe/"):
-        return await app(scope, receive, into_pages(send))
+        return await manifold(scope, receive, into_pages(send))
     answer: object = {}
     if path == "/probe/next":
         answer = await next_step(scope["query_string"].decode())
@@ -127,6 +126,12 @@ def into_pages(send):
     return forward
 
 
-# The app says goodbye on this pipe, and closes it when it ends.
-threading.Thread(target=lambda: (sys.stdin.read(1), os._exit(0)), daemon=True).start()
-uvicorn.run(with_probe, host="127.0.0.1", port=8000, log_level="warning")
+def create(real=app.main.create_default_app):
+    global manifold
+    manifold = real()
+    with_probe.state = manifold.state
+    return with_probe
+
+
+app.main.create_default_app = create
+desktop.main()

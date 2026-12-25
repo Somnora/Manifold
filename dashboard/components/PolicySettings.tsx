@@ -202,6 +202,7 @@ export function PolicySettings() {
               ["bootstrap_failed", "A launch's bootstrap script fails", "The instance is left running either way: nothing is destroyed because a setup script exited nonzero, so this notification is how you find out."],
               ["update_available", "There is a newer version of Manifold", "Asks GitHub for the newest version once a day. The request says nothing about you. Off means that nothing is asked."],
               ["setting_ignored", "A line in config.yaml or .env has no effect", "A misspelled setting, or a value that makes no sense, leaves the default in force. A spend limit can be one."],
+              ["other_port", "Manifold answers on another port than 8000", "Another program had port 8000 when the app started. A program that you pointed to localhost:8000 yourself does not reach Manifold then."],
             ] as [NotificationKind, string, string][]
           ).map(([kind, label, hint]) => (
             <Toggle

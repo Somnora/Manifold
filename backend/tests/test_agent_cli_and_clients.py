@@ -574,6 +574,8 @@ def test_agent_cli_gives_a_new_session_mcp_servers(monkeypatch, capsys):
     sent = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "mock": True})
         sent.append(json.loads(request.content))
         return httpx.Response(422, json={"detail": "unknown MCP server 'gone'"})
 

@@ -47,6 +47,7 @@ NOTIFICATION_KINDS = (
     "bootstrap_failed",     # a launch's bootstrap script exited nonzero
     "update_available",     # there is a newer Manifold
     "setting_ignored",      # config.yaml or .env says something that nothing reads
+    "other_port",           # port 8000 was taken, so Manifold answers on another
 )
 
 
@@ -122,6 +123,8 @@ class NotificationPrefs:
     # A line of config.yaml has no effect. A misspelled spend limit was no
     # limit, and only the log could have said so (Phase 193).
     setting_ignored: bool = True
+    # What a person pointed at localhost:8000 does not reach us (Phase 216).
+    other_port: bool = True
     # Also raise an OS notification (macOS Notification Center, libnotify on
     # Linux). In-app notifications are always recorded regardless; this only
     # controls the ping outside the window.

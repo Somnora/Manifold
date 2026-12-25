@@ -35,7 +35,7 @@ import sys
 import tarfile
 import time
 import zlib
-from typing import Annotated, Any
+from typing import Annotated, Any, Callable
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -258,6 +258,42 @@ _client: httpx.AsyncClient | None = None
 # that is what this is for. stdlib only: this module may import nothing from
 # the rest of the application (AST-enforced).
 DRIFT_SECONDS = 300.0
+
+# Where the app answers now, and its token. The packaged program puts a
+# function here (desktop.py), and it is asked before each call: the app takes
+# another port when 8000 is somebody else's (Phase 216), and there is no token
+# before its first start, which may come after ours.
+the_app: Callable[[], tuple[str, str]] | None = None
+
+
+class _TokenForManifold(httpx.Auth):
+    """Sends the token to Manifold and to nobody else. When the app is not
+    running, another program may have its port, and got every call together
+    with the token. So who answers is asked first, without it, and again when
+    nothing was heard for a while."""
+    QUIET_SECONDS = 10.0
+
+    def __init__(self, api_url: str, token: str):
+        self._health = f"{api_url.rstrip('/')}/health"
+        self._token = token
+        self._heard = -self.QUIET_SECONDS
+
+    async def async_auth_flow(self, request):
+        if time.monotonic() - self._heard >= self.QUIET_SECONDS:
+            answer = yield httpx.Request(
+                "GET", self._health, extensions=request.extensions)     # its timeouts
+            await answer.aread()
+            try:
+                known = "mock" in answer.json()
+            except (ValueError, TypeError):
+                known = False
+            if not known:
+                # As when nobody answers: the app may be about to start.
+                raise httpx.ConnectError("another program answers there")
+        if self._token:
+            request.headers["Authorization"] = f"Bearer {self._token}"
+        yield request
+        self._heard = time.monotonic()
 _drift_note: str | None = None
 _drift_asked = 0.0
 
@@ -336,13 +372,12 @@ async def _ask(method: str, path: str, *, wait_at_most: float | None = None,
 
 
 def _http() -> httpx.AsyncClient:
-    global _client
+    global _client, API_URL, API_TOKEN
+    if the_app is not None and (now := the_app()) != (API_URL, API_TOKEN):
+        (API_URL, API_TOKEN), _client = now, None
     if _client is None:
         _client = httpx.AsyncClient(
-            base_url=API_URL, timeout=60.0,
-            headers=({"Authorization": f"Bearer {API_TOKEN}"}
-                     if API_TOKEN else {}),
-        )
+            base_url=API_URL, timeout=60.0, auth=_TokenForManifold(API_URL, API_TOKEN))
     return _client
 
 

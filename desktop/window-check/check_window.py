@@ -4,10 +4,10 @@
     cd backend
     uv run python ../desktop/window-check/check_window.py /path/to/Manifold.app
 
-Needs `dashboard/out` (npm run build) and a free port 8000: the app uses no
-other. The app must not be running, and nothing real can be reached. What runs
-is a copy of the app, with a backend from this repository in mock mode, then
-in real mode without any key, both with a home folder of their own.
+Needs `dashboard/out` (npm run build). Manifold must not be running: the copy
+would open that one. Nothing real can be reached. What runs is a copy of the
+app, with a backend from this repository in mock mode, then in real mode
+without any key, both with a home folder of their own.
 
 The browser checks in dashboard/e2e run in Chromium. The app's window is
 Apple's WebKit without a browser around it, and it lacks things: seven buttons
@@ -32,7 +32,8 @@ import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-BACKEND = "http://127.0.0.1:8000"
+sys.path.insert(0, str(REPO / "backend"))
+from app.address import is_manifold  # noqa: E402
 BUNDLE_ID = "app.somnora.manifold.windowcheck"
 failed: list[str] = []
 
@@ -58,7 +59,7 @@ def copy_of(app: Path, folder: Path, home: Path) -> Path:
     # Only what is listed: no cloud keys, no folders of whoever runs this.
     env = {"HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "SHELL": "/bin/zsh",
            "TMPDIR": tempfile.gettempdir(), "LANG": "en_US.UTF-8",
-           "MANIFOLD_NO_BREADCRUMB": "1", "MANIFOLD_PORT": "8000",
+           "MANIFOLD_NO_BREADCRUMB": "1", "MANIFOLD_PARENT_WATCHDOG": "1",
            "BROWSER": "/usr/bin/true %s",       # the demo opens one
            "PYTHONDONTWRITEBYTECODE": "1"}
     words = ["exec", "env", "-i", *(f"{k}={v}" for k, v in env.items())]
@@ -75,16 +76,24 @@ def copy_of(app: Path, folder: Path, home: Path) -> Path:
     return contents / "MacOS/manifold-desktop"
 
 
-def port_is_used(port: int = 8000) -> bool:
+def port_is_used(port: int) -> bool:
     with socket.socket() as probe:
         return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
-def ask(path: str, order: dict | None = None, seconds: float = 10) -> dict:
-    request = urllib.request.Request(
-        BACKEND + path, None if order is None else json.dumps(order).encode())
-    with urllib.request.urlopen(request, timeout=seconds + 10) as answer:
-        return json.load(answer)
+class Other(http.server.BaseHTTPRequestHandler):
+    """A program that is not Manifold, and what it was asked."""
+    asked: list[str] = []
+
+    def log_message(self, *_) -> None:
+        pass
+
+    def do_GET(self) -> None:
+        self.asked.append(f"{self.path} {self.headers.get('authorization') or ''}".strip())
+        self.send_response(200)
+        self.send_header("content-type", "text/html")
+        self.end_headers()
+        self.wfile.write(b"<h1>Another program</h1>")
 
 
 # What every step can use.
@@ -113,8 +122,10 @@ const fill = (field, value) => {
 
 class Window:
     def __init__(self, program: Path, data: Path, mock: bool):
-        if port_is_used():
-            raise SystemExit("Port 8000 is in use. Quit Manifold (or the backend there) first.")
+        if is_manifold(8000):
+            raise SystemExit("Manifold runs on port 8000. Quit it first.")
+        self.port = 0
+        self.address = data / ("running-mock.json" if mock else "running.json")
         env = {**os.environ, "MANIFOLD_DATA_DIR": str(data)}
         env.pop("MANIFOLD_MOCK", None)
         if mock:
@@ -125,9 +136,10 @@ class Window:
     def __enter__(self) -> "Window":
         for _ in range(600):
             try:
-                if ask("/probe/page")["page"]:
+                self.port = int(json.loads(self.address.read_text())["url"].rsplit(":", 1)[1])
+                if self.ask("/probe/page")["page"]:
                     return self
-            except OSError:
+            except (OSError, ValueError):
                 pass        # the backend is still starting
             time.sleep(0.1)
         self.__exit__()
@@ -144,19 +156,26 @@ class Window:
         except subprocess.TimeoutExpired:
             self.app.kill()
         for _ in range(100):
-            if not port_is_used():
+            if not port_is_used(self.port):
                 return
             time.sleep(0.1)
 
+    def ask(self, path: str, order: dict | None = None, seconds: float = 10) -> dict:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            None if order is None else json.dumps(order).encode())
+        with urllib.request.urlopen(request, timeout=seconds + 10) as answer:
+            return json.load(answer)
+
     def run(self, js: str, seconds: float = 20):
-        said = ask("/probe/run", {"js": HELPERS + js, "seconds": seconds}, seconds)
+        said = self.ask("/probe/run", {"js": HELPERS + js, "seconds": seconds}, seconds)
         return said.get("ok", said.get("error"))
 
     def go(self, path: str) -> None:
-        before = ask("/probe/page")
+        before = self.ask("/probe/page")
         self.run(f"setTimeout(() => (location.href = {json.dumps(path)}), 20)")
         for _ in range(200):
-            if ask("/probe/page") != before:
+            if self.ask("/probe/page") != before:
                 return
             time.sleep(0.05)
         raise SystemExit(f"The window did not go to {path}.")
@@ -294,7 +313,33 @@ def session(program: Path, folder: Path) -> None:
                    "-c", "commit.gpgsign=false", "commit", "-qm", "start"]):
         subprocess.run(["git", "-C", str(code), *words], check=True, capture_output=True)
 
+    # Another program has the usual port. The app used to open that one, with
+    # its own token in the address (Phase 216).
+    other = None
+    if not port_is_used(8000):
+        other = http.server.ThreadingHTTPServer(("127.0.0.1", 8000), Other)
+        threading.Thread(target=other.serve_forever, daemon=True).start()
     with Window(program, data, mock=False) as window:
+        ok(window.port != 8000 and set(Other.asked) <= {"/health"},
+           "when another program has port 8000, the app takes another and says nothing to it",
+           (window.port, Other.asked))
+        seen = window.run("""
+          const bell = await until(() => document.querySelector('button[aria-label*=otification]'));
+          bell.click();
+          return !!(await until(() => text().includes('Manifold answers on port'))) || text().slice(0, 300);""")
+        ok(seen is True, "and the bell says which", seen)
+        # Opened a second time: a window on the same Manifold.
+        before = window.ask("/probe/page")
+        with Window(program, data, mock=False) as second:
+            for _ in range(100):
+                if window.ask("/probe/page") != before:
+                    break
+                time.sleep(0.1)
+            ok(window.ask("/probe/page") != before and second.port == window.port,
+               "opened twice, it is one Manifold in two windows", (window.port, second.port))
+            second.port = 0     # it stays, so nobody waits for its end
+        ok(port_is_used(window.port), "and closing one leaves it running")
+        window.run("setTimeout(() => location.reload(), 20)")
         window.go("/workbench")
         seen = window.run(f"""
           document.querySelector('[data-testid=new-workbench-session-btn]').click();
@@ -320,6 +365,9 @@ def session(program: Path, folder: Path) -> None:
         ok(seen is True, "after a yes the page follows it to the end", seen)
         ok(not window.errors(), "no page errors", window.errors())
     model.shutdown()
+    if other:
+        other.shutdown()
+        other.server_close()
 
 
 OPEN_THE_DEMO = """

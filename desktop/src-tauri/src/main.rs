@@ -3,24 +3,22 @@
 // Responsibilities - deliberately tiny, per the thin-client rule:
 // 1. Spawn the PyInstaller'd backend (bundle.externalBin sidecar). ALL
 //    logic lives there; this window is just chrome around localhost.
-// 2. Show the splash until the backend's port answers, then navigate the
-//    window to it.
+// 2. Show the splash until the backend says where it answers, then navigate
+//    the window there. Never to an address that it did not name: another
+//    program may have the usual port, and the address carries our token.
 // 3. On quit, ask the backend to stop and wait for it, so nothing it
 //    started on this computer keeps running after the app is gone.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tauri::{Manager, RunEvent};
-use tauri_plugin_shell::process::CommandChild;
+use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
-
-const PORT: u16 = 8000;
 
 // How long a quit waits before it ends the backend by force. The backend
 // gives itself less (STOP_SECONDS in backend/desktop.py), so this is reached
@@ -58,18 +56,19 @@ fn hide_windows(app: &tauri::AppHandle) {
     }
 }
 
-fn port_open(port: u16) -> bool {
-    TcpStream::connect_timeout(
-        &format!("127.0.0.1:{port}").parse().unwrap(),
-        Duration::from_millis(400),
-    )
-    .is_ok()
+// What the backend prints once it answers, or once it has found out that
+// another one does (main() in backend/desktop.py).
+fn address_in(line: &str) -> Option<String> {
+    ["manifold: serving on ", "manifold: already serving on "]
+        .iter()
+        .find_map(|start| line.strip_prefix(start))
+        .map(|address| address.trim().to_string())
 }
 
 // The app's data dir, mirroring backend/app/config.py::_default_data_root
 // for the packaged (frozen) backend: that is where it keeps its .env, and
 // where it GENERATES MANIFOLD_API_TOKEN on first real-mode boot - before
-// the port ever answers, so by the time we navigate the token exists.
+// it answers, so by the time we navigate the token exists.
 fn data_env_path() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("MANIFOLD_DATA_DIR") {
         return Some(PathBuf::from(dir).join(".env"));
@@ -91,8 +90,8 @@ fn data_env_path() -> Option<PathBuf> {
 }
 
 // MANIFOLD_API_TOKEN from the data-dir .env, if both exist. None on the
-// dev-reuse branch (port 8000 already serving from a repo checkout whose
-// .env lives elsewhere) - the dashboard's paste gate covers that case.
+// dev-reuse branch (a repo checkout serves on port 8000, and its .env lives
+// elsewhere) - the dashboard's paste gate covers that case.
 fn api_token() -> Option<String> {
     let text = std::fs::read_to_string(data_env_path()?).ok()?;
     // A byte-order mark (an editor's "UTF-8 with BOM") is not part of the
@@ -117,58 +116,89 @@ fn api_token() -> Option<String> {
     found
 }
 
+// Leave the splash for the dashboard.
+fn open(app: &tauri::AppHandle, address: &str) {
+    if let Some(window) = app.get_webview_window("main") {
+        // Hand the API token to the dashboard as /?token=<v>: the frontend
+        // stores it and scrubs the URL (TokenGate). The generated token is
+        // urlsafe base64, so it needs no escaping; a hand-edited exotic one
+        // that fails to parse falls back to the bare URL and the paste gate.
+        let url = api_token()
+            .and_then(|token| format!("{address}/?token={token}").parse().ok())
+            .or_else(|| address.parse().ok());
+        if let Some(url) = url {
+            let _ = window.navigate(url);
+        }
+    }
+}
+
+// The backend ended before it answered. The splash used to say "starting" for
+// a minute, and then the window was empty.
+fn say_why(app: &tauri::AppHandle, said: &str) {
+    let said = said.trim_start_matches("manifold: ");
+    if let (Some(window), Ok(text)) = (
+        app.get_webview_window("main"),
+        serde_json::to_string(&format!("Manifold could not start. {said}")),
+    ) {
+        let _ = window.eval(format!(
+            "document.querySelector('.sub').textContent = {text}"
+        ));
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
-            // If the port is already serving (a dev backend, or a second
-            // app launch), reuse it instead of spawning a duplicate that
-            // would fail to bind anyway.
-            if !port_open(PORT) {
-                // MANIFOLD_PARENT_WATCHDOG: the backend watches its stdin
-                // pipe and stops when a byte arrives (on quit, below) or when
-                // the pipe closes, which is what it sees if this program
-                // crashes or is killed.
-                let (mut events, child) = app
-                    .shell()
-                    .sidecar("manifold-backend")
-                    .expect("sidecar binary missing from bundle")
-                    .env("MANIFOLD_PORT", PORT.to_string())
-                    .env("MANIFOLD_PARENT_WATCHDOG", "1")
-                    .spawn()
-                    .expect("failed to spawn manifold-backend");
-                let (alive, ended) = channel::<()>();
-                tauri::async_runtime::spawn(async move {
-                    // Its output arrives here too, and has to be taken: a
-                    // full channel would block the backend.
-                    while events.recv().await.is_some() {}
-                    drop(alive);
-                });
-                app.manage(Running(Mutex::new(Some(Backend { child, ended }))));
-            }
+            // MANIFOLD_PARENT_WATCHDOG: the backend watches its stdin pipe
+            // and stops when a byte arrives (on quit, below) or when the pipe
+            // closes, which is what it sees if this program crashes or is
+            // killed. It picks its own port, and ends at once when Manifold
+            // runs already (the app opened twice, or a dev backend).
+            let (mut events, child) = app
+                .shell()
+                .sidecar("manifold-backend")
+                .expect("sidecar binary missing from bundle")
+                .env("MANIFOLD_PARENT_WATCHDOG", "1")
+                .spawn()
+                .expect("failed to spawn manifold-backend");
+            let (alive, ended) = channel::<()>();
+            app.manage(Running(Mutex::new(Some(Backend { child, ended }))));
 
             let handle = app.handle().clone();
-            std::thread::spawn(move || {
-                // Wait up to 60s for the backend to answer, then leave the
-                // splash for the real dashboard.
-                for _ in 0..150 {
-                    if port_open(PORT) {
-                        break;
+            tauri::async_runtime::spawn(async move {
+                // Its output has to be taken to the end: a full channel would
+                // block the backend.
+                let mut opened = false;
+                let mut said = String::new();
+                while let Some(event) = events.recv().await {
+                    match event {
+                        CommandEvent::Stdout(line) if !opened => {
+                            let line = String::from_utf8_lossy(&line);
+                            if let Some(address) = address_in(line.trim()) {
+                                open(&handle, &address);
+                                opened = true;
+                            }
+                        }
+                        CommandEvent::Stderr(line) if !opened => {
+                            let line = String::from_utf8_lossy(&line);
+                            // Its own reason, which may take several lines, or
+                            // else the last thing it said.
+                            if !said.starts_with("manifold:") {
+                                if !line.trim().is_empty() {
+                                    said = line.trim().to_string();
+                                }
+                            } else if said.len() < 500 {
+                                said = format!("{said} {}", line.trim());
+                            }
+                        }
+                        _ => {}
                     }
-                    std::thread::sleep(Duration::from_millis(400));
                 }
-                if let Some(window) = handle.get_webview_window("main") {
-                    // Hand the API token to the dashboard as /?token=<v>:
-                    // the frontend stores it and scrubs the URL (TokenGate).
-                    // The generated token is urlsafe base64, so it needs no
-                    // escaping; a hand-edited exotic one that fails to parse
-                    // falls back to the bare URL and the paste gate.
-                    let bare = format!("http://127.0.0.1:{PORT}");
-                    let url = api_token()
-                        .and_then(|token| format!("{bare}/?token={token}").parse().ok())
-                        .unwrap_or_else(|| bare.parse().unwrap());
-                    let _ = window.navigate(url);
+                if !opened {
+                    say_why(&handle, &said);
                 }
+                drop(alive);
             });
             Ok(())
         })

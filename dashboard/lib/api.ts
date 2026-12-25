@@ -1038,7 +1038,8 @@ export type NotificationKind =
   | "terminal_reaped"
   | "bootstrap_failed"
   | "update_available"
-  | "setting_ignored";
+  | "setting_ignored"
+  | "other_port";
 
 // `newer` and `latest` are null when the newest version is not known.
 export type UpdateState = {

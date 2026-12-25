@@ -19969,3 +19969,32 @@ training config and the comparison of two models.
   plain HTTP from another computer cannot, and is told to select the text.
 - The policies and the tokens are asked for until there is an answer; one failed request left "Loading
   policies..." for good.
+
+## 2026-12-25 - Phase 216: when port 8000 is somebody else's
+
+**Why.** The app knew one port. When something answered there, it took that for Manifold: the window opened it with
+Manifold's token in the address. Shown with the window program of 0.3.3 and a stand-in: it was sent
+`/?token=...`. Unreal Editor uses port 8000, and so do many development servers. The MCP bridge sent its calls
+and the token there too, whenever the app was not running.
+
+**What happens now.**
+- The backend picks the port: 8000, or the next free one up to 8019. It prints the address once it answers, and the
+  window goes there and nowhere else. A dev backend on 8000 is still opened, but only after it said that it is one.
+- The address stands in `running.json` in the data folder, beside the `.env` with the token. The bridge looks there
+  before each call, so an app that comes back on another port is found by sessions that are open. It reads the token
+  then too: a session that was opened before Manifold's very first start had none until it was opened again.
+- The backend holds a lock on that file. The single port used to be what kept two backends off one database, by
+  accident. A second start finds the first one, waits for it if it is still starting, and takes over if it is stopping.
+- The token is sent only to what answers `/health` as Manifold does, asked first and again after ten quiet
+  seconds. That is against accidents, not against a program that imitates Manifold.
+- The bell says which port it is, because a client that somebody pointed to `localhost:8000/v1` does not follow.
+- A backend that cannot start is no longer 60 seconds of "starting" and then an empty window: the splash shows why.
+
+**Alternatives.**
+- *Any free port, a new one each time*: the pages keep their settings per address, so they would start anew.
+- *Only saying that the port is taken*: true, and Manifold could then not be used beside Unreal Editor at all.
+- *A lock for backends from a checkout too*: `uvicorn --reload` and the tests start and stop them all the time, and
+  their data folder is the checkout. Not done.
+
+**Not tried:** Windows (its lock is `msvcrt.locking`, on a byte behind the text, because Windows does not let others
+read what is locked).

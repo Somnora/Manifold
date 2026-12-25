@@ -49,13 +49,16 @@ from pathlib import Path
 import httpx
 from dotenv import dotenv_values
 
+from . import address
 from .breadcrumb import BREADCRUMB_DIR, register_command
 from .config import DATA_ROOT
 
 
 def default_api_url() -> str:
-    port = os.environ.get("MANIFOLD_PORT", "8000")
-    return os.environ.get("MANIFOLD_API_URL", f"http://127.0.0.1:{port}")
+    port = os.environ.get("MANIFOLD_PORT")
+    app = "" if port else address.written(DATA_ROOT).get("url")
+    return (os.environ.get("MANIFOLD_API_URL") or app
+            or f"http://127.0.0.1:{port or address.USUAL_PORT}")
 
 
 def resolve_token(data_root: Path) -> tuple[str, str]:
@@ -607,9 +610,14 @@ def diagnose(
         mock = False
         try:
             resp = http.get("/health")
-            if resp.status_code == 200 and resp.json().get("status") == "ok":
+            try:
+                said = resp.json()
+            except ValueError:      # another program's web page
+                said = None
+            if (resp.status_code == 200 and isinstance(said, dict)
+                    and said.get("status") == "ok"):
                 backend_up = True
-                mock = bool(resp.json().get("mock"))
+                mock = bool(said.get("mock"))
                 good(f"backend answering at {api_url} "
                      f"({'mock/demo' if mock else 'real'} mode)")
             else:

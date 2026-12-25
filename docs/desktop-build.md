@@ -86,10 +86,10 @@ afterwards it is incremental.
 
 Quick smoke test without the shell: `backend/dist/manifold-backend/
 manifold-backend` is a complete standalone product - run it (optionally
-`MANIFOLD_MOCK=1`) and open http://127.0.0.1:8000.
+`MANIFOLD_MOCK=1`) and open the address that it prints.
 
 To use the dashboard in the app's own window without touching anything real
-(quit Manifold first, it needs port 8000; about 45 seconds):
+(quit Manifold first; about a minute):
 
 ```bash
 cd backend
@@ -177,6 +177,10 @@ server (no Python checkout or `uv` required):
   is a newer version, in the bell and under Settings: it asks GitHub for the
   newest release number once a day. Switch off "There is a newer version of
   Manifold" under Settings, and it asks nothing.
-- If :8000 is already taken by something that is not Manifold, the app
-  window will show that instead; `MANIFOLD_PORT` + a rebuild changes the
-  port. A dynamic-port handshake is a v2 nicety.
+- If another program has port 8000 when the app starts, Manifold takes the
+  next free one (up to 8019) and says so in the bell. The window, the MCP
+  bridge, `--doctor` and `--agent` find it by themselves: the backend writes
+  its address into `running.json` in the data folder. What you pointed to
+  `localhost:8000` yourself does not. `lsof -nP -iTCP:8000 -sTCP:LISTEN`
+  shows which program it is. With `MANIFOLD_PORT` set, that port is used or
+  the start fails.

@@ -596,9 +596,9 @@ class AgentCLI:
         if token:
             self._headers["Authorization"] = f"Bearer {token}"
         self._owns_client = client is None
+        self._is_manifold = not self._owns_client
         self._client = client or httpx.AsyncClient(
             base_url=self.api_url,
-            headers=self._headers,
             timeout=httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0),
         )
         self._input = input_fn or input
@@ -615,6 +615,18 @@ class AgentCLI:
     async def _req(self, method: str, path: str, *, json_body: dict | None = None,
                    params: dict | None = None) -> dict:
         try:
+            if not self._is_manifold:
+                # Asked without the token: when Manifold does not run, another
+                # program may have its port.
+                try:
+                    health = (await self._client.get("/health")).json()
+                except ValueError:
+                    health = None
+                if not isinstance(health, dict) or "mock" not in health:
+                    raise CliHttpError(
+                        0, f"another program answers at {self.api_url}, not Manifold. "
+                           f"Start Manifold, or name its address with --api-url.")
+                self._is_manifold = True
             resp = await self._client.request(
                 method, path, json=json_body, params=params, headers=self._headers
             )

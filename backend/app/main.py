@@ -1574,6 +1574,14 @@ def create_app(
         # A full disk does not keep Manifold from starting (Phase 161): a
         # machine that runs has to be seen, and ended, all the same.
         db.note("backend", "backend_started", f"pid {os.getpid()}")
+        if getattr(app.state, "usual_port_taken", False):       # desktop.py
+            here = f"127.0.0.1:{own_port()}"
+            notifier.notify(
+                "other_port", f"Manifold answers on port {own_port()} this time",
+                f"Another program has port 8000. The app, the MCP bridge and "
+                f"manifold-agent find the new port by themselves. A program that "
+                f"you pointed to localhost:8000 does not: give it {here}, or end "
+                f"the other program and start Manifold again.")
         if settings.config_ignored:
             said = "; ".join(settings.config_ignored)
             notifier.notify_once(
