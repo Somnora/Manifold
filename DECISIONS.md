@@ -19744,3 +19744,23 @@ values that pass, in the one place where the theme is.
 
 **The spend chart** was drawn in a fixed shape and scaled, so in a wide window it filled the middle 40%
 of its card. It is drawn as wide as the card now, and letters keep their size.
+
+## 2026-12-25 - Phase 206: the demo's first job, and a chat one can see
+
+**Why.** The path that the README promises (start the demo, serve a model, chat with it, terminate) was
+walked once in a browser. It broke in four places, three of them in the app itself:
+- A visitor's first job failed. The invented machine was an H100 in a region without the filesystem, and
+  most job templates need it. Its GPU also said that it was an A10.
+- The chat was higher than the dock that it is in. The answer was out of view above, and the field to
+  write in was cut off below.
+- A required field that was left empty was scrolled to behind the menu bar, with the browser's hint.
+- "Recent files (last 24h)" showed files from July.
+
+**What happens now.** The demo's machine is an A10 with the filesystem. The chat fills the dock's pane and
+scrolls its messages only. `scroll-padding-top` keeps whatever the browser scrolls to below the menu bar,
+so a link to a part of a page is covered too.
+- *A height of its own for the chat* (what it had, with a corner to drag): the dock has a handle already,
+  and two heights that do not know each other were the fault.
+- *Hiding Claude Code, Codex and the models of this computer in the demo*: that would hide what the
+  Workbench is for. They are the visitor's real ones, so the demo no longer says that nothing costs money.
+  It says that no GPU is paid for, and that agents and models found on this computer are real.

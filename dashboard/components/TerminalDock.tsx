@@ -534,8 +534,8 @@ export function TerminalDockProvider({
 }
 
 // One dock tab's content, by kind. Terminals fill their pane exactly;
-// chat/files/browse are ordinary flow components, so they get a scroll
-// container - however tall the panel grows, the dock pane scrolls inside
+// files and browse are ordinary flow components, so they get a scroll
+// container (the chat scrolls its messages only) - however tall the panel grows, the dock pane scrolls inside
 // itself and never pushes the tab strip away.
 function SessionBody({ session: s }: { session: Session }) {
   if (s.kind === "local" || s.kind === "instance") {
@@ -560,7 +560,11 @@ function SessionBody({ session: s }: { session: Session }) {
     );
   }
   return (
-    <div className="h-full overflow-y-auto rounded border border-zinc-200 bg-white px-3 pb-3">
+    <div
+      className={`h-full overflow-y-auto rounded border border-zinc-200 bg-white px-3 pb-3 ${
+        s.kind === "chat" ? "flex flex-col" : ""        // it fills the pane
+      }`}
+    >
       {s.kind === "chat" && <ChatPanel instanceId={s.instanceId!} />}
       {s.kind === "files" && <RecentFiles instanceId={s.instanceId!} />}
       {s.kind === "browse" && <FileNavigator instanceId={s.instanceId!} />}

@@ -256,7 +256,9 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
   return (
     <>
     {picker}
-    <div className="mt-3 overflow-hidden rounded border border-zinc-200">
+    {/* As high as the dock's pane, so that the newest answer and the field
+        to write in are both in view. The dock's handle makes it larger. */}
+    <div className="mt-3 flex min-h-48 flex-1 flex-col overflow-hidden rounded border border-zinc-200">
       <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-3 py-1.5">
         <span className="text-xs text-zinc-500">
           Chatting with{" "}
@@ -295,11 +297,10 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
         </span>
       </div>
 
-      {/* resize-y: drag the bottom edge to stretch the conversation area. */}
       <div
         ref={box}
         onScroll={onScroll}
-        className="h-96 min-h-40 resize-y overflow-y-auto p-3"
+        className="min-h-0 flex-1 overflow-y-auto p-3"
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();

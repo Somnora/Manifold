@@ -17,6 +17,7 @@ import functools
 import json
 import math
 import shlex
+from datetime import datetime, timedelta, timezone
 from typing import AsyncIterator
 
 from .config import RESOURCE_ROOT
@@ -167,6 +168,12 @@ class RealSidecarClient(SidecarClient):
                                recursive=recursive)
 
 
+def _hours_ago(hours: float) -> str:
+    """For the mock: "Recent files (last 24h)" showed files from July."""
+    then = datetime.now(timezone.utc) - timedelta(hours=hours)
+    return then.isoformat(timespec="seconds")
+
+
 class MockSidecarClient(SidecarClient):
     """Canned sidecar for tests and mock mode.
 
@@ -178,9 +185,9 @@ class MockSidecarClient(SidecarClient):
     def __init__(self, unpersisted: list[dict] | None = None):
         self.unpersisted = unpersisted if unpersisted is not None else [
             {"path": "checkpoints/step-2000.safetensors",
-             "size_bytes": 4_294_967_296, "modified": "2026-07-10T22:11:00+00:00"},
+             "size_bytes": 4_294_967_296, "modified": _hours_ago(1.2)},
             {"path": "outputs/samples/grid-final.png",
-             "size_bytes": 8_912_896, "modified": "2026-07-10T22:14:00+00:00"},
+             "size_bytes": 8_912_896, "modified": _hours_ago(1.1)},
         ]
         self._tick = 0
         import copy
@@ -196,9 +203,9 @@ class MockSidecarClient(SidecarClient):
             for f in self.unpersisted
         ] + [
             {"root": "persistent", "path": "transcripts/day1.srt",
-             "size_bytes": 48_211, "modified": "2026-07-11T05:58:00+00:00"},
+             "size_bytes": 48_211, "modified": _hours_ago(2.5)},
             {"root": "persistent", "path": "cache/huggingface/blobs/a1b2c3",
-             "size_bytes": 2_147_483_648, "modified": "2026-07-11T05:41:00+00:00"},
+             "size_bytes": 2_147_483_648, "modified": _hours_ago(3)},
         ]
         files.sort(key=lambda f: f["modified"], reverse=True)
         return {"files": files[:limit], "truncated": False, "hours": hours,
@@ -296,7 +303,7 @@ class MockSidecarClient(SidecarClient):
         entries = [
             {"name": name, "is_dir": isinstance(child, dict),
              "size_bytes": 0 if isinstance(child, dict) else child,
-             "modified": "2026-07-11T06:00:00+00:00"}
+             "modified": _hours_ago(3)}
             for name, child in node.items()
         ]
         entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))

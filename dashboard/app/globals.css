@@ -105,6 +105,9 @@
 
 :root {
   color-scheme: dark;
+  /* The menu bar stays at the top. What the browser scrolls to (an empty field
+     that must be filled, a #link) has to end up below it, not behind it. */
+  scroll-padding-top: 5rem;
   --accent: #2dd4bf; /* teal phosphor: the one brand accent */
 }
 

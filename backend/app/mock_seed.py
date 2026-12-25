@@ -314,13 +314,14 @@ def _plan(days: int, now: datetime, rng: Random) -> list[_Row]:
 
     rows: list[_Row] = []
 
-    # billing: the box that is running right now, cost still accruing.
+    # billing: the box that is running right now, cost still accruing. The mock
+    # machines say that they have an A10, and most job templates need the
+    # filesystem, which is in this region: the first job of a visitor runs.
     launched = ago(3.4)
     rows.append(_Row(
         state="billing",
-        requested_type="gpu_1x_h100_sxm5",
-        launched_type="gpu_1x_h100_sxm5",
-        region="us-east-2", rate_cents=429, rate_known=True,
+        requested_type="gpu_1x_a10", launched_type="gpu_1x_a10",
+        region=_MOCK_FILESYSTEM_REGION, rate_cents=129, rate_known=True,
         status="active", attempts=1,
         created_at=launched - timedelta(seconds=40),
         launched_at=launched,

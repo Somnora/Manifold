@@ -229,7 +229,7 @@ def run_demo() -> None:
             while not server.started:
                 time.sleep(0.05)
             print(f"The Manifold demo is at {url}\nThe machines and the history "
-                  f"are invented, and nothing costs money. Ctrl+C ends it and "
+                  f"are invented, and no GPU is paid for. Ctrl+C ends it and "
                   f"deletes its files.", flush=True)
             webbrowser.open(url)
 

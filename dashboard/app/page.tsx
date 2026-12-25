@@ -115,8 +115,9 @@ export default function InstancesPage() {
       )}
       {setup?.demo && (
         <div className="rounded-lg border border-zinc-300 bg-zinc-100 px-4 py-3 text-xs text-zinc-600">
-          This is the demo: the machines and the history are invented, and
-          nothing costs money. Ctrl+C in the terminal that started it ends it.
+          This is the demo: the machines and the history are invented, and no
+          GPU is paid for. Agents and models found on this computer are the real
+          ones. Ctrl+C in the terminal that started it ends it.
         </div>
       )}
       {setup?.mock && !setup.demo && (

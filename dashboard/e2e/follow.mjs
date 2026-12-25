@@ -134,6 +134,14 @@ const newPage = async () => {
   const box = answer.locator("xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]");
   ok(await until(async () => (await answer.innerText()).includes("Line 60."), 8000)
      && await until(() => atEnd(box), 1000), "the chat follows the answer");
+  // At the dock's usual size. The chat was higher than the dock, so the answer
+  // was out of view above and the field cut off below.
+  const seen = (locator, fromBottom) => locator.evaluate((el, fromBottom) => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.left + r.width / 2, r.bottom - fromBottom));
+  }, fromBottom);
+  ok(await seen(field, 2) && await seen(box, 14) && await seen(box, 80),
+     "the newest lines and the whole field to write in are in view");
   await wheel(page, box, -300);
   const top = await box.evaluate((el) => el.scrollTop);
   await sleep(700);

@@ -8,9 +8,10 @@
 // The page is told that this is a new install in real mode. "Skip for now" was
 // saved and never read, so the welcome came back at every visit. The command
 // for the demo was black on black, and the packaged app cannot run it. A limit
-// written "4,00" was saved as 0.
+// written "4,00" was saved as 0. A field that must be filled was behind the menu.
 import { chromium } from "playwright";
 import { unreadable } from "./support/contrast.mjs";
+import { visit } from "./support/visit.mjs";
 
 const BASE = (process.env.BASE || "http://127.0.0.1:8123").replace(/\/+$/, "");
 const fail = [];
@@ -99,6 +100,21 @@ const install = async (status) => {
   await page.goto(`${BASE}/settings`, { waitUntil: "domcontentloaded" });
   ok(await page.getByText("what you save here is deleted with it").waitFor()
        .then(() => true, () => false), "and that a key saved in it is lost");
+
+  // The first job, without the model it needs. The browser goes to the empty
+  // field, which was behind the menu bar.
+  await visit(page, `${BASE}/jobs`, "/templates");
+  const template = page.locator("select").first();
+  await template.locator('option[value="vllm-serve"]').waitFor({ state: "attached" });
+  await template.selectOption("vllm-serve");
+  await page.getByLabel(/^model_id/).waitFor();
+  await page.getByRole("button", { name: "Queue job" }).click();
+  await page.waitForTimeout(500);
+  const [top, bar] = await page.evaluate(() => [
+    document.activeElement.tagName === "INPUT"
+      ? document.activeElement.getBoundingClientRect().top : -1,
+    document.querySelector("header, nav").getBoundingClientRect().bottom]);
+  ok(top >= bar, `a job without its model: the empty field is in view (${top} >= ${bar})`);
   await page.close();
 }
 {

@@ -7,6 +7,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -46,8 +47,17 @@ def test_the_demo_runs_beside_the_app_and_leaves_nothing(tmp_path):
         assert status["mock"] and status["demo"] and not status["auth_required"]
         assert str(temporary) in status["env_path"]
         assert len(_get(f"{url}/launches")["launches"]) > 5
-        # The machine from the invented history leaves room for a first launch.
+        # A first job runs on the machine from the invented history, and that
+        # leaves room for a first launch.
         assert len(_get(f"{url}/instances")["instances"]) == 1
+        queued = httpx.post(f"{url}/tasks", timeout=PATIENCE_SECONDS, json={
+            "template": "gpu-smoke", "parameters": {}}).raise_for_status()
+        end = time.monotonic() + PATIENCE_SECONDS
+        while (task := _get(f"{url}/tasks/{queued.json()['task']['id']}"))[
+                "status"] in ("queued", "running", "starting"):
+            assert time.monotonic() < end, task
+            time.sleep(0.1)
+        assert task["status"] == "succeeded", task
         launched = httpx.post(f"{url}/instances", timeout=PATIENCE_SECONDS, json={
             "instance_type": "gpu_1x_a10", "region": "us-east-1",
             "filesystem": _get(f"{url}/filesystems")["filesystems"][0]["name"],
