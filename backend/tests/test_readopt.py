@@ -38,7 +38,9 @@ class ScriptedConn:
 
 
 @pytest.fixture
-def rig(tmp_path, db):
+def rig(tmp_path, db, monkeypatch):
+    # These stand-ins have no log to read, which is tried five times.
+    monkeypatch.setattr("app.dispatcher.LOOK_AGAIN_SECONDS", 0.01)
     settings = make_settings(tmp_path)
     orch = Orchestrator(settings, MockLambdaClient(), db,
                         connect_fn=mock_connect_fn)

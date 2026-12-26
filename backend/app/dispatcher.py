@@ -699,6 +699,67 @@ CANNOT_LOG_EXIT = 73
 CANNOT_LOG = "manifold: the log of this job cannot be written; nothing ran"
 
 
+# What Docker knows about a container's end and its exit code does not say. The
+# job's own log ends with one of them, and so does its error.
+MEMORY_FULL = ("the main memory of the machine was full (not the GPU's), and "
+               "Linux ended a program of this job")
+STOPPED_THERE = ("something on the machine stopped it, such as docker stop, "
+                 "docker rm or pkill")
+
+
+def docker_events(name: str, since: str, *events: str) -> str:
+    """Shell that prints what Docker saw happen to the container `name`, one
+    line each: `oom`, `kill`, or `die` and the exit code. Docker keeps its
+    last 256 events, also of containers that are removed. It leaves out those
+    of the second that has begun, so this waits for the next one to begin."""
+    wanted = " ".join(f"--filter event={e}" for e in events)
+    return (f"docker events --since {since} --until $(($(date +%s)+1)) "
+            f"--filter container={name} {wanted} "
+            "--format '{{.Action}} {{.Actor.Attributes.exitCode}}' 2>/dev/null")
+
+
+def after_docker_run(name: str, log_q: str) -> str:
+    """Shell for right after a `docker run` that failed: the container's own
+    exit code, and in the log why it ended, when Docker knows (Phase 230).
+
+    `docker run` only waits for the container. Killed itself (`killall -9
+    docker`), it ends with 137 while the container runs on: the job read
+    "failed", its machine counted as idle, and the GPU was still in use. So
+    as long as the container runs, its output is followed another way.
+
+    The trap: a stop (stop_task_command) sends TERM to this shell as well,
+    and the code of a job that had just ended by itself would be lost."""
+    said = docker_events(name, "$began", "oom", "kill", "die")
+    return (
+        "code=$?; if [ $code != 0 ]; then trap : TERM; at=${at:-$(date +%s)}; "
+        "while [ \"$(docker inspect -f '{{.State.Running}}' "
+        f"{name} 2>/dev/null)\" = true ]; do "
+        f"docker logs -f --since $at {name} >> {log_q} 2>&1; "
+        "at=$(date +%s); sleep 1; done; "
+        f"said=$({said}); "
+        "died=$(echo \"$said\" | sed -n 's/^die //p' | tail -n 1); "
+        "code=${died:-$code}; case \"$said\" in "
+        f"*oom*) echo {shlex.quote(f'[manifold] {MEMORY_FULL}')};; "
+        f"*kill*) echo {shlex.quote(f'[manifold] {STOPPED_THERE}')};; "
+        f"esac >> {log_q}; fi; (exit $code)")
+
+
+def follow_again_command(name: str, remote_log: str) -> str:
+    """The remote command that puts a new shell beside a container that runs
+    on although its own was killed, when no docker program follows it any
+    more. The log goes on from the second of its last line."""
+    log_q = shlex.quote(remote_log)
+    base = remote_log.rsplit(".", 1)[0]
+    kept = det.keep_code(shlex.quote(base + ".code"), shlex.quote(base + ".exit"))
+    runner = (f"began=1; at=$(date -r {log_q} +%s); (exit 137); "
+              f"{after_docker_run(name, log_q)}; {kept}")
+    return (f"[ \"$(docker inspect -f '{{{{.State.Running}}}}' {name} "
+            "2>/dev/null)\" = true ] && "
+            f"! pgrep -f '^([^ ]*/)?docker (run|logs) .*{name}' >/dev/null && "
+            f"{{ nohup bash -c {shlex.quote(runner)} "
+            "< /dev/null > /dev/null 2>&1 & }; true")
+
+
 def wrap_remote_command(docker_cmd: str, remote_log: str, *,
                         ensure_dirs: list[str],
                         require_mount: str | None,
@@ -744,8 +805,11 @@ def wrap_remote_command(docker_cmd: str, remote_log: str, *,
     log_q = shlex.quote(remote_log)
     exit_q = shlex.quote(remote_log.rsplit(".", 1)[0] + ".exit")
     code_q = shlex.quote(remote_log.rsplit(".", 1)[0] + ".code")
-    runner = (f"({docker_cmd}) > {log_q} 2>&1; "
-              f"{det.keep_code(code_q, exit_q)}; exit $code")
+    runner = f"({docker_cmd}) > {log_q} 2>&1; "
+    if container_name:
+        runner = (f"began=$(date +%s); at=; {runner}"
+                  f"{after_docker_run(shlex.quote(container_name), log_q)}; ")
+    runner += f"{det.keep_code(code_q, exit_q)}; exit $code"
     if secret_file:
         # The env-file must outlive `docker run` reading it and nothing
         # more. docker reads --env-file while parsing flags, before any
@@ -830,13 +894,18 @@ def job_state_command(task_id: str, exit_file: str) -> str:
     `echo $? > file` creates-then-writes, so a bare `cat` racing that write
     succeeds with empty output - which read as "gone" and failed a task whose
     container had just finished fine. It is looked at again at the end, for a
-    job that ended between the questions."""
+    job that ended between the questions: for some seconds, because its shell
+    asks Docker first how it ended (after_docker_run). Without that shell,
+    Docker's own record of the end has the code."""
     name = f"manifold-task-{task_id}"
     code = f"[ -s {shlex.quote(exit_file)} ] && cat {shlex.quote(exit_file)}"
     return (f"{{ {code}; }} || "
             f"docker inspect -f '{{{{.State.Status}}}}' {name} 2>/dev/null || "
             f"{{ pgrep -f '^docker run --rm --name {name} ' >/dev/null && "
-            f"echo starting; }} || {{ sleep 1; {code}; }} || echo gone")
+            f"echo starting; }} || "
+            f"{{ for i in 1 2 3 4; do sleep 1; {code} && break; done; }} || "
+            f"{{ {docker_events(name, '1', 'die')} | sed -n 's/^die //p' | "
+            f"tail -n 1 | grep .; }} || echo gone")
 
 
 def read_log_command(remote_log: str, after: int, *, follow: bool) -> str:
@@ -3370,8 +3439,7 @@ class Dispatcher:
                     f"{log.remote_log}")
                 self._finish_task(
                     task_id, exit_code=exit_code, output_paths=outputs,
-                    error="" if exit_code == 0
-                          else f"container exited {exit_code}")
+                    error=self._how_it_ended(task_id, exit_code))
                 return
             if state == "gone":
                 # No exit file, no container and no `docker run`: the box was
@@ -3393,8 +3461,7 @@ class Dispatcher:
                     exit_code = -1
                 self._finish_task(
                     task_id, exit_code=exit_code, output_paths=outputs,
-                    error="" if exit_code == 0
-                          else f"container exited {exit_code}")
+                    error=self._how_it_ended(task_id, exit_code))
                 return
             log.follow(conn)
             await asyncio.sleep(LOOK_AGAIN_SECONDS)   # still running; keep waiting
@@ -3750,7 +3817,14 @@ class Dispatcher:
                 # used to miss this branch and end as "internal dispatch
                 # error" with the container still running.
                 killed = isinstance(exc, JobShellEnded)
-                if not killed:
+                if killed:
+                    try:
+                        await conn.run(follow_again_command(
+                            f"manifold-task-{task_id}", remote_log))
+                    except Exception:   # noqa: BLE001 - its end is still seen
+                        logger.warning("the log of %s ends here", task_id,
+                                       exc_info=True)
+                else:
                     self.queue.append_log(
                         task_id, f"[manifold] connection lost: {exc}")
                 # The poller needs the task AS RECORDED, not the dict the
@@ -3834,8 +3908,18 @@ class Dispatcher:
             task_id,
             exit_code=exit_code,
             output_paths=outputs,
-            error="" if exit_code == 0 else f"container exited {exit_code}",
+            error=self._how_it_ended(task_id, exit_code),
         )
+
+    def _how_it_ended(self, task_id: str, exit_code: int) -> str:
+        """The error of a job whose container ended with this code, with the
+        reason when the end of its log names one (after_docker_run)."""
+        if exit_code == 0:
+            return ""
+        end = {row["line"] for row in self.queue.get_logs(task_id, tail=20)}
+        why = [f": {reason}" for reason in (MEMORY_FULL, STOPPED_THERE)
+               if f"[manifold] {reason}" in end]
+        return f"container exited {exit_code}" + "".join(why)
 
     async def _ensure_gpu_ready(self, conn: ManagedConnection,
                                 instance_id: str, task_id: str) -> None:

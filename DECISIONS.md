@@ -20336,3 +20336,31 @@ in one layer, name them differently, or run through their layers several times.
 the command ran. That was Phase 136, and is in 0.3.3 since 23 December.
 
 **Not tried:** a real GPU machine, and a real Nemotron or Granite against the size that vLLM prints.
+
+## 2026-12-26 - Phase 230: how a job ended is what its container says
+
+Phase 229 was tried on a real Ubuntu with a real Docker: a server was ended there in eleven ways, and jobs were run into
+their end. What Phase 229 repaired works. Three other things did not.
+
+**`docker run` only waits for the container.** Killed itself (`killall -9 docker`), it ends with 137 and the container
+runs on. The job read "failed", the machine counted as idle, and the GPU and the port were still in use. When `docker
+run` fails, the job's shell now looks whether the container still runs, follows it with `docker logs`, and takes the exit
+code from Docker's own record (`docker events`).
+
+**A job that filled the machine's memory said "container exited 137".** `docker rm -f` leaves the same number, and an
+agent cannot tell them apart. Docker knows: it records `oom` for the first and `kill` for the second. The reason is now
+the last line of the log and stands in the job's error. When Docker has neither, no reason is given. The extra question
+takes up to a second, and only after a failure.
+
+**A job whose shells were all killed had no result.** Its container ran on and could succeed, and Manifold wrote "result
+unknown". Its log had stopped at the kill as well. Now a new shell takes over the container, and without one the code
+comes from Docker's record.
+
+**What may be wrong with it:** the log goes on from the second of its last line, so lines of that second can come twice.
+None are missing. Docker keeps its last 256 events; on a machine that starts many containers in the last second the
+reason can be lost, not the code of a job whose shell is alive.
+
+**Rejected:** starting containers without `--rm` and reading their state afterwards. It has the same facts, but every
+job would leave a container on the machine's disk until something removes it.
+
+**Not tried:** a machine with a real GPU, and a Docker older than 29.
