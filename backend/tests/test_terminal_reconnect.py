@@ -124,8 +124,12 @@ def test_the_panel_refuses_exactly_the_codes_the_backend_sends():
     used by every WS route in the file.
     """
     panel = (Path(__file__).resolve().parents[2]
-             / "dashboard" / "components" / "TerminalPanel.tsx").read_text()
-    match = re.search(r"const FINAL_CLOSE = \[([0-9,\s]+)\]", panel)
+             / "dashboard" / "components" / "TerminalPanel.tsx").read_text(encoding="utf-8")
+    match = re.search(r"const FINAL_CLOSE: Record<number, string> = \{\n(.*?)\n\};", panel, re.S)
     assert match, "TerminalPanel no longer declares FINAL_CLOSE"
-    listed = {int(n) for n in match.group(1).replace(" ", "").split(",") if n}
-    assert listed == {4403, WS_TAKEN_OVER, WS_SHELL_GONE}
+    # One line for each code, with what the panel says about it.
+    lines = [re.fullmatch(r'  (\d+): "[^"]+",', line) for line in match.group(1).split("\n")]
+    assert all(lines), match.group(1)
+    assert sorted(int(line.group(1)) for line in lines) == sorted(
+        {4403, WS_TAKEN_OVER, WS_SHELL_GONE})
+    assert "ev.code in FINAL_CLOSE" in panel        # and it is what decides
