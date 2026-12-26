@@ -20608,3 +20608,35 @@ Google Cloud, alone among those settings, counts from the next start. It says so
 
 **Not done:** letting such a job wait in the queue until the model it needs
 answers. That would make the old sentence true and is on the list.
+
+## 2026-12-26 - Phase 240: a job waits in the queue for the model it asks
+
+**Problem:** `llm-synthesize`, `llm-judge` and `llm-eval` ask a model that
+another job serves on the same machine. They waited 5 minutes for it, inside
+their container. A first start of a server downloads the engine and the weights,
+which often takes longer, so whoever queued both together found the second one
+failed.
+
+**Decided:** a template can say which model it asks: `needs_model: {port: port,
+unless: teacher_base_url}`. The queue holds the job while a server on that port
+of that machine is running and does not answer yet, and says so as the reason.
+
+- **It never waits for something that is not there.** Where no server of ours is
+  on that port, the job starts as before and says after 5 minutes that nobody
+  answered. The same when the server fails: its place is empty then. So no job
+  waits for ever, and a server started by hand still works.
+- **A job that names no machine goes to one that serves a model on that port.**
+  It went to the first free one.
+- **Servers are looked at first in each round.** Rows made within one second are
+  ordered by their id, which is chance. Servers and batch jobs never compete for
+  a place, so no job loses its turn.
+- **The look at the model** is the one that the chat panel uses (`model_ready`,
+  kept for 3 to 30 seconds), and only while a job in the queue needs it.
+
+**Rejected:** a longer wait in the container (a machine without any model would
+be paid for that long); `depends_on` a server (it means "has succeeded", and a
+server never ends).
+
+**Found on the way:** the copy of a template that a job runs from is written key
+by key, and `x86_only` (Phase 226) was missing. A test now compares every bundled
+template with its copy.

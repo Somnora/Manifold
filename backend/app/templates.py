@@ -242,6 +242,19 @@ class ClusterSpec:
         return out
 
 
+@dataclass(frozen=True)
+class NeedsModel:
+    """The model server a batch job asks its questions (Phase 240): `port` is
+    the parameter with its port on the job's own machine. A value in the
+    parameter `unless` names a server somewhere else instead."""
+    port: str
+    unless: str = ""
+
+    def to_dict(self) -> dict:
+        return {"port": self.port,
+                **({"unless": self.unless} if self.unless else {})}
+
+
 @dataclass
 class JobTemplate:
     name: str
@@ -277,6 +290,8 @@ class JobTemplate:
     # True: the image is not made for ARM processors, so the job is kept away
     # from a GH200 (Phase 226). It would end there with "exec format error".
     x86_only: bool = False
+    # Set: the job stays in the queue while that model is still loading.
+    needs_model: NeedsModel | None = None
     # Non-fatal advisories surfaced to the Jobs page and list_templates (e.g.
     # a floating image tag that may drift). Computed at parse time.
     warnings: list[str] = field(default_factory=list)
@@ -380,12 +395,13 @@ def _validate_mount(host: str, template_name: str) -> None:
 KNOWN_KEYS = {
     "": ("name", "description", "image", "command", "parameters", "volumes",
          "ports", "env", "gpu", "role", "secret_env", "network", "cluster",
-         "user", "entrypoint", "x86_only"),
+         "user", "entrypoint", "x86_only", "needs_model"),
     "parameters": ("name", "type", "description", "default", "arg_allowlist"),
     "volumes": ("host", "container", "read_only", "fallback_ephemeral",
                 "optional_persistent"),
     "ports": ("host", "container"),
     "gpu": ("min_vram_gib", "recommended_types"),
+    "needs_model": ("port", "unless"),
 }
 
 # What an entry looks like, for whoever wrote one as Docker Compose has it.
@@ -396,6 +412,7 @@ ENTRY_EXAMPLES = {
     "ports": "- {host: 8000, container: 8000}",
     "env": "KEY: value",
     "gpu": "min_vram_gib: 24",
+    "needs_model": "port: the_parameter_with_its_port",
 }
 
 
@@ -409,7 +426,7 @@ def _check_shape(raw: dict, name: str) -> None:
             raise TemplateError(
                 f"template '{name}': '{key}' must be a list of entries like "
                 f"this one: {ENTRY_EXAMPLES[key]}")
-    for key in ("env", "gpu"):
+    for key in ("env", "gpu", "needs_model"):
         if not isinstance(raw.get(key) or {}, dict):
             raise TemplateError(
                 f"template '{name}': '{key}' must have lines like this one "
@@ -601,6 +618,8 @@ def parse_template(text: str, source: str = "<inline>", *,
             f"template '{name}': role must be one of "
             f"{', '.join(TEMPLATE_ROLES)}, got '{role}'")
 
+    needs_model = _parse_needs_model(raw.get("needs_model"), name, role, parameters)
+
     secret_env = raw.get("secret_env") or []
     if not isinstance(secret_env, list) or not all(
             isinstance(k, str) for k in secret_env):
@@ -653,10 +672,29 @@ def parse_template(text: str, source: str = "<inline>", *,
         name=name, description=str(raw["description"]), image=image,
         command=command, parameters=parameters, volumes=volumes, ports=ports,
         env=env, gpu=gpu, network=network, user=user, entrypoint=entrypoint,
-        x86_only=x86_only, warnings=warnings, role=role,
+        x86_only=x86_only, needs_model=needs_model, warnings=warnings, role=role,
         secret_env=tuple(dict.fromkeys(secret_env)),
         cluster=cluster,
     )
+
+
+def _parse_needs_model(block, template_name: str, role: str,
+                       parameters: list[TemplateParameter]) -> NeedsModel | None:
+    if not block:
+        return None
+    label = f"template '{template_name}': needs_model"
+    if role == "server":
+        raise TemplateError(f"{label} is for batch jobs, and this is a server")
+    types = {p.name: p.type for p in parameters}
+    port, unless = str(block.get("port") or ""), str(block.get("unless") or "")
+    if types.get(port) != "integer":
+        raise TemplateError(
+            f"{label}.port must name an integer parameter of this template, "
+            f"got '{port}'")
+    if unless and unless not in types:
+        raise TemplateError(
+            f"{label}.unless must name a parameter of this template, got '{unless}'")
+    return NeedsModel(port=port, unless=unless)
 
 
 def _parse_cluster(block, template_name: str, network: str,

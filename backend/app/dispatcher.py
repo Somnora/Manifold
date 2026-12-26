@@ -2655,6 +2655,43 @@ class Dispatcher:
         except ValueError:
             return set()
 
+    def _model_slot(self, task: dict) -> str | None:
+        """The slot ("port:8080") of the server that a batch job asks its
+        questions, on its own machine. None: it asks none, or one elsewhere."""
+        template = self._template_for_task(task)
+        need = template.needs_model if template else None
+        if need is None:
+            return None
+        values = effective_parameters(template, task.get("parameters") or {})
+        if need.unless and str(values.get(need.unless) or "").strip():
+            return None
+        return f"port:{values.get(need.port)}"
+
+    async def _look_at_models(self) -> None:
+        """Ask the servers that a queued job needs whether they answer by now,
+        for the pick that follows. model_ready keeps each answer for a few
+        seconds, and gives up on a server that hangs after ten."""
+        needed = {self._model_slot(task)
+                  for task in self.db.queued_tasks()} - {None}
+        if not needed:
+            return
+        await asyncio.gather(
+            *(self.model_ready(task["instance_id"], task["id"],
+                               int(slot.removeprefix("port:")))
+              for task in self.db.running_tasks()
+              if task.get("instance_id") and self._is_server(task)
+              for slot in self._server_slots(task) & needed),
+            return_exceptions=True)
+
+    def _loading_models(self) -> dict[tuple[str, str], str]:
+        """{(instance, slot): who} for the servers that run and have not
+        answered yet, as far as anybody has looked."""
+        return {(task["instance_id"], slot): _job(task)
+                for task in self.db.running_tasks()
+                if task.get("instance_id") and self._is_server(task)
+                and not (self._readiness.get(task["id"]) or {}).get("ready")
+                for slot in self._server_slots(task)}
+
     def sync_subagent_endpoints(self) -> None:
         """Make the subagent registry match the serving endpoints that are
         reachable right now: running template servers AND registered
@@ -2795,6 +2832,10 @@ class Dispatcher:
         - a manual job with target_instance_id runs only there (and never
           on an auto-owned box); untargeted manual jobs take the first free
           non-auto-owned instance;
+        - a job that asks a model on its own machine (needs_model) goes to a
+          machine that serves one, if there is any, and stays queued while
+          that model is loading. Where nothing is served it starts, and says
+          so itself after a few minutes;
         - per instance: one batch task at a time; servers coexist when
           their ports differ; server+batch coexist (see _busy_map);
         - and never an instance whose launch is still 'booting' (see
@@ -2825,6 +2866,7 @@ class Dispatcher:
         }
         auto_owned = self.db.auto_managed_instance_ids()
         busy_batch, server_slots = self._busy_map()
+        loading = self._loading_models()
         picks: list[tuple[dict, str, ManagedConnection]] = []
 
         def held(iid: str, task: dict, server: bool) -> str | None:
@@ -2834,8 +2876,11 @@ class Dispatcher:
             if wrong:
                 return wrong
             if not server:
-                return (f"{iid} runs {busy_batch[iid]}"
-                        if iid in busy_batch else None)
+                if iid in busy_batch:
+                    return f"{iid} runs {busy_batch[iid]}"
+                who = loading.get((iid, self._model_slot(task)))
+                return (f"the model it asks is still loading on {iid}: {who}"
+                        if who else None)
             slots = server_slots.get(iid, {})
             for slot in sorted(self._server_slots(task) & slots.keys()):
                 what = ("" if slot == "portless" else
@@ -2845,8 +2890,9 @@ class Dispatcher:
 
         def hold(task: dict, iid: str, server: bool) -> None:
             if server:
-                server_slots.setdefault(iid, {}).update(
-                    dict.fromkeys(self._server_slots(task), _job(task)))
+                slots = dict.fromkeys(self._server_slots(task), _job(task))
+                server_slots.setdefault(iid, {}).update(slots)
+                loading.update({(iid, slot): who for slot, who in slots.items()})
             else:
                 busy_batch[iid] = _job(task)
 
@@ -2874,7 +2920,9 @@ class Dispatcher:
                 groups.setdefault(task["group_id"], []).append(task)
         considered: set[str] = set()
 
-        for task in queued:
+        # Servers first: they and batch jobs never compete for a place, and a
+        # job that was queued together with its server then finds it here.
+        for task in sorted(queued, key=lambda task: not self._is_server(task)):
             if task["id"] in self._dispatching:
                 continue   # picked on a previous tick, not yet marked running
             group_id = task.get("group_id")
@@ -2935,18 +2983,23 @@ class Dispatcher:
                         f"{target} belongs to an auto-managed job")
                     continue
                 busy = []
-                for iid in [target] if target else [
-                        iid for iid in connected
-                        if iid not in auto_owned and iid not in multi_node]:
+                open_to_it = [target] if target else [
+                    iid for iid in connected
+                    if iid not in auto_owned and iid not in multi_node]
+                asks = None if server else self._model_slot(task)
+                serving_it = [iid for iid in open_to_it
+                              if asks in server_slots.get(iid, {})]
+                for iid in serving_it or open_to_it:
                     why = held(iid, task, server)
                     if why is None:
                         take(task, iid, server)
                         break
                     busy.append(why)
                 else:
-                    waiting[task["id"]] = busy[0] if target else \
+                    waiting[task["id"]] = (
+                        _some(busy) if target or serving_it else
                         self._no_instance_free(busy, connected, auto_owned,
-                                               multi_node)
+                                               multi_node))
         return picks
 
     def _parents_left(self, task: dict) -> str:
@@ -3215,6 +3268,7 @@ class Dispatcher:
     async def _task_loop(self) -> None:
         while True:
             try:
+                await self._look_at_models()
                 self._dispatch_once()
             except asyncio.CancelledError:
                 raise

@@ -3,7 +3,9 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
+from app.run_capsules import template_spec_yaml
 from app.templates import (
     TemplateError,
     floating_tag_warning,
@@ -280,3 +282,39 @@ def test_sglang_serve_multi_lora_rendering():
     assert "lora_paths" in docker_cmd
     assert "coder=/data/outputs/distill-v1" in docker_cmd
 
+
+# -- a job that asks a model on its own machine (Phase 240) -------------------
+
+
+def test_nothing_of_a_template_is_lost_when_it_is_frozen():
+    """A job runs from the copy in its capsule, which is written key by key:
+    x86_only was missing there."""
+    for name, template in load_templates(REPO_TEMPLATES)[0].items():
+        assert parse_template(template_spec_yaml(template)) == template, name
+
+
+def test_the_jobs_that_ask_a_model_say_so():
+    asks = {name: template.needs_model.to_dict()
+            for name, template in load_templates(REPO_TEMPLATES)[0].items()
+            if template.needs_model}
+    assert asks == {
+        "llm-synthesize": {"port": "port", "unless": "teacher_base_url"},
+        "llm-judge": {"port": "port", "unless": "judge_base_url"},
+        "llm-eval": {"port": "port", "unless": "judge_base_url"}}
+
+
+@pytest.mark.parametrize("needs, more, said", [
+    ({"port": "nope"}, {}, "port must name an integer parameter"),
+    ({"port": "url"}, {}, "port must name an integer parameter"),
+    ({"unless": "url"}, {}, "port must name an integer parameter"),
+    ({"port": "port", "unless": "nope"}, {}, "unless must name a parameter"),
+    ({"port": "port"}, {"role": "server"}, "is for batch jobs"),
+    ("port", {}, "must have lines like this one"),
+])
+def test_a_wrong_needs_model_is_refused(needs, more, said):
+    raw = {"name": "a", "description": "b", "image": "c:1", "command": "d {{port}} {{url}}",
+           "parameters": [{"name": "port", "type": "integer", "description": "p"},
+                          {"name": "url", "type": "string", "description": "u"}],
+           "needs_model": needs, **more}
+    with pytest.raises(TemplateError, match=said):
+        parse_template(yaml.safe_dump(raw))

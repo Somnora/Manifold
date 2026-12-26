@@ -112,8 +112,9 @@ query string or a `user:pass@host`, because those end up in the job log too.
 
 ## 2. Serve the teacher (skip if it is an API)
 
-Jobs -> `vllm-serve` -> pick a preset sized to your GPU. Wait until the chat
-panel opens; that means the teacher is answering.
+Jobs -> `vllm-serve` -> pick a preset sized to your GPU. When its chat panel
+opens, the teacher is answering. The jobs below that ask it wait for that in
+the queue.
 
 Leave this job RUNNING. It is a server, and servers do not finish. Every
 other job in this guide is a batch job and coexists with it on the same

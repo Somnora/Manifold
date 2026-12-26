@@ -6,6 +6,7 @@ On two real machines a job was sent with `instance_id` where the field is
 nothing said why.
 """
 
+import asyncio
 import time
 
 import httpx
@@ -95,6 +96,71 @@ def test_an_instance_that_an_auto_managed_job_owns(rig):
                                 f"(gpu-smoke) is ready")
     rig.db.set_task_lifecycle(second, "waiting", detail="no gpu_1x_a10 capacity in us-east-1")
     assert why(rig, second) == "no gpu_1x_a10 capacity in us-east-1"
+
+
+RECORDS = {"input_path": "raw.jsonl", "instruction": "Tag this."}
+
+
+def _look_and_why(rig, job: str) -> str | None:
+    asyncio.run(rig.dispatcher._look_at_models())
+    return why(rig, job)
+
+
+def test_a_job_waits_until_the_model_it_asks_has_loaded(rig, monkeypatch):
+    """A first start downloads the engine and the weights. The job gave up on
+    that after 5 minutes, with the GPU paid for (Phase 240)."""
+    answers = []
+
+    async def model_ready(instance_id, task_id, port, **_):
+        answers.append((instance_id, port))
+        rig.dispatcher._readiness[task_id] = {"ready": len(answers) > 1}
+
+    monkeypatch.setattr(rig.dispatcher, "model_ready", model_ready)
+    rig.launch("i-1", filesystem="fs")
+    rig.connect("i-1")
+    rig.queue.mark_running(
+        server := queued(rig, "vllm-serve", parameters={"model_id": "a/b", "port": 8081}), "i-1")
+    asks = queued(rig, "llm-synthesize", parameters={**RECORDS, "port": 8081})
+    assert _look_and_why(rig, asks) == (
+        f"the model it asks is still loading on i-1: job {server} (vllm-serve)")
+    assert _look_and_why(rig, asks) is None         # it answers: picked
+    assert answers == [("i-1", 8081)] * 2
+
+
+@pytest.mark.parametrize("template, parameters", [
+    ("llm-synthesize", {**RECORDS, "teacher_base_url": "https://api.example.com/v1"}),
+    ("llm-synthesize", {**RECORDS, "port": 9000}),      # nobody serves there: it says so itself
+    ("gpu-smoke", {}),
+])
+def test_no_other_job_waits_for_that_model(rig, template, parameters):
+    rig.launch("i-1", filesystem="fs")
+    rig.connect("i-1")
+    rig.queue.mark_running(queued(rig, "vllm-serve", parameters={"model_id": "a/b"}), "i-1")
+    assert _look_and_why(rig, queued(rig, template, parameters=parameters)) is None
+
+
+def test_it_goes_where_the_model_is(rig):
+    """Without a machine in the job it went to the first one, where nobody answers."""
+    for name in ("i-1", "i-2"):
+        rig.launch(name, filesystem="fs")
+        rig.connect(name)
+    rig.queue.mark_running(
+        server := queued(rig, "vllm-serve", parameters={"model_id": "a/b"}), "i-2")
+    asks = queued(rig, "llm-synthesize", parameters=RECORDS)
+    assert f"loading on i-2: job {server}" in why(rig, asks)
+    rig.dispatcher._readiness[server] = {"ready": True}
+    assert [(task["id"], iid) for task, iid, _ in rig.dispatcher._pick_dispatchable()] == [
+        (asks, "i-2")]
+
+
+def test_queued_together_the_server_goes_first(rig):
+    """Within one second the queue's order is that of the ids, which is chance."""
+    rig.launch("i-1", filesystem="fs")
+    rig.connect("i-1")
+    asks = queued(rig, "llm-synthesize", parameters=RECORDS)
+    server = queued(rig, "vllm-serve", parameters={"model_id": "a/b"})
+    assert [task["id"] for task, _, _ in rig.dispatcher._pick_dispatchable()] == [server]
+    assert "still loading" in rig.dispatcher.waiting_reason(rig.queue.get(asks))
 
 
 def test_a_long_list_is_cut_and_counted(rig):

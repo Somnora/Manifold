@@ -16,8 +16,8 @@ files there, and are refused without one) and start the model you want to
 synthesize with:
 
 - Jobs → `vllm-serve` with e.g. `Qwen/Qwen2.5-7B-Instruct`
-- Wait until its chat answers. The first start downloads the engine and the
-  weights, which can take longer than step 3 waits.
+- The first start downloads the engine and the weights, which can take many
+  minutes. You need not wait for it: step 3 does.
 
 ## 1. Upload your scraper
 
@@ -66,9 +66,10 @@ Jobs → **llm-synthesize**:
 - `limit`: `5` first, to check quality on a handful before spending GPU time
   on the whole dataset. Then rerun with `0` (= all), which replaces the file.
 
-The job waits up to 5 minutes for the served model to answer and fails if it
-does not. Then it maps your instruction over every record at temperature 0.1
-and writes one line per record to `synthesized/<output_name>.jsonl`:
+The job stays in the queue until the model on this machine answers, so it can
+be queued right after `vllm-serve`. Then it maps your instruction over every
+record at temperature 0.1 and writes one line per record to
+`synthesized/<output_name>.jsonl`:
 
 ```json
 {"record": {...raw scrape...},
@@ -82,8 +83,9 @@ verbatim in `synthesis` and flagged with `"parse_error": true` instead.
 
 Robustness built in: a transient model error is retried before a record is
 counted as failed; a malformed input line is skipped and logged, never
-fatal; a missing input file fails at once, and so does a run that produced
-nothing, each with a message that says what to do. Progress prints every 25
+fatal; a missing input file fails at once, a machine where no model is served
+after 5 minutes, and a run that produced nothing at its end, each with a
+message that says what to do. Progress prints every 25
 records; failures are counted and logged, never silently dropped.
 
 To train a model on the result, use `output_format: alpaca` and go on with

@@ -29,6 +29,8 @@ name: llm-synthesize
 description: Map an instruction over a JSONL/CSV dataset using any reachable teacher (the model served on this instance, or an OpenAI-compatible API). Open-weights teachers are the clean path for training; frontier-API terms usually forbid it.
 image: python:3.11-slim
 network: host
+# While a server on that port is still loading, the job waits in the queue.
+needs_model: {port: port, unless: teacher_base_url}
 
 # $PYCODE must be expanded by the CONTAINER's shell, not the host: it is
 # referenced INSIDE a single-quoted `bash -c` (host leaves it literal), and

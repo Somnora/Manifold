@@ -31,6 +31,8 @@ name: llm-eval
 description: Score a distilled student against its teacher on held-out prompts with a blind judge, writing scorecard.json to <filesystem>/outputs
 image: axolotlai/axolotl:main-latest
 network: host
+# While a server on that port is still loading, the job waits in the queue.
+needs_model: {port: port, unless: judge_base_url}
 
 # Same env-script quoting rule as llm-synthesize: $EVAL_PY is referenced
 # INSIDE a single-quoted `bash -c`, so the INSTANCE shell leaves it literal

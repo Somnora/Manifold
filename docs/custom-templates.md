@@ -65,6 +65,16 @@ gpu:
 If the image is not made for ARM processors, add `x86_only: true`. The job
 then never starts on a GH200, where it would end with "exec format error".
 
+A batch job that asks a model served on its own machine (`network: host`)
+can wait for it in the queue, instead of starting while the model is still
+loading:
+
+```yaml
+needs_model:
+  port: port                # the integer parameter with the model's port
+  unless: api_base_url      # optional: not when this parameter has a value
+```
+
 ## The rules (same jail as the bundled set)
 
 Custom templates get no powers a bundled template lacks. The loader

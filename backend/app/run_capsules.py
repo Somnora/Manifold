@@ -141,6 +141,10 @@ def template_spec_yaml(template: JobTemplate) -> str:
         raw["user"] = template.user
     if template.entrypoint:
         raw["entrypoint"] = template.entrypoint
+    if template.x86_only:
+        raw["x86_only"] = True
+    if template.needs_model:
+        raw["needs_model"] = template.needs_model.to_dict()
     # Phase 114. role is written out explicitly so a frozen spec keeps its
     # classification even if the inference rule ever changes; secret_env
     # carries NAMES only (the value is never part of any template).

@@ -29,6 +29,8 @@ name: llm-judge
 description: Score a synthesized dataset 1 to 10 with a judge model and keep the rows that clear a threshold (curation pass before fine-tuning)
 image: python:3.11-slim
 network: host
+# While a server on that port is still loading, the job waits in the queue.
+needs_model: {port: port, unless: judge_base_url}
 
 # Same env-script quoting rule as llm-synthesize: $PYCODE is referenced INSIDE
 # a single-quoted `bash -c`, so the INSTANCE shell leaves it literal and the
