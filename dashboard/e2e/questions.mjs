@@ -164,19 +164,22 @@ async function workspace() {
 // button answered it.
 async function somebodyElses() {
   const page = await newPage();
-  const started = await (await page.request.post(`${BASE}/instances`, { data: {
-    instance_type: "gpu_1x_a10", region: "us-east-1", filesystem: "manifold-data" } })).json();
+  // The machine that an earlier check left, or one of its own: only one may run.
+  const get = async (path) => (await page.request.get(`${BASE}${path}`)).json();
+  const before = (await get("/instances")).instances.length;
+  if (!before)
+    await page.request.post(`${BASE}/instances`, { data: {
+      instance_type: "gpu_1x_a10", region: "us-east-1", filesystem: "manifold-data" } });
   let fleet, box;
   await until(async () => {
-    const launch = await (await page.request.get(`${BASE}/launches/${started.launch.id}`)).json();
-    fleet = await (await page.request.get(`${BASE}/instances`)).json();
-    box = fleet.instances.find((x) => x.id === launch.lambda_instance_id && x.connection_state === "connected");
+    fleet = await get("/instances");
+    box = fleet.instances.find((x) => x.connection_state === "connected");
     return box;
   }, 60000);
   try {
-    await endedByName(page, box, fleet, started.launch);
+    await endedByName(page, box, fleet, (await get("/launches")).launches[0]);
   } finally {
-    await page.request.delete(`${BASE}/instances/${box.id}?force=true`);
+    if (!before) await page.request.delete(`${BASE}/instances/${box.id}?force=true`);
     await page.close();
   }
 }
