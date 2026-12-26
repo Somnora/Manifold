@@ -27,7 +27,8 @@ import pytest
 
 from app import detached as det
 from tests.conftest import wait_for_launch_status
-from tests.harness_support import PATIENCE_SECONDS, LocalBashConnection
+from tests.harness_support import (
+    PATIENCE_SECONDS, LocalBashConnection, install_executable)
 from tests.test_idle_matrix import NOW, TIMEOUT, Harness
 from tests.test_terminal import launch_connected
 
@@ -408,3 +409,64 @@ async def test_the_first_settle_wins(harness):
     harness.db.finish_detached(handle, 0)
     harness.db.finish_detached(handle, None)     # the race, losing
     assert harness.db.get_detached(handle)["exit_code"] == 0
+
+
+# -- why a command was killed (Phase 231) --------------------------------------------
+
+# The kernel's log of a real Ubuntu, with the second each line was written.
+JOURNALCTL = """#!/bin/bash
+[ "$*" = "-k -q -o cat --since $6" ] || exit 1
+while read -r at line; do
+  [ "$at" -ge "${6#@}" ] && echo "$line"
+done <"$HOME/kernel.log"
+"""
+KILLED = ("Out of memory: Killed process 14433 ({}) total-vm:1965364kB, anon-rss:1951692kB, "
+          "file-rss:8kB, shmem-rss:0kB, UID:1000 pgtables:3876kB oom_score_adj:0")
+
+
+@pytest.fixture
+def ubuntu(tmp_path):
+    conn = LocalBashConnection(tmp_path)
+    install_executable(conn.bin / "journalctl", JOURNALCTL)
+    (conn.home / "kernel.log").write_text(
+        f"1000 {KILLED.format('of-yesterday')}\n1000 usb 1-1: new device\n")
+    return conn
+
+
+def takes_all_memory(program: str, code: int) -> str:
+    return (f'echo hello; echo "$(date +%s) {KILLED.format(program)}" >>"$HOME/kernel.log"; '
+            f"exit {code}")
+
+
+async def both_ways(conn, command: str) -> list[tuple[int | None, str]]:
+    """(its code, what it printed): waited for, and started detached."""
+    handle = det.new_handle()
+    run = det.parse_run(handle, *await conn.run(det.run_line(handle, command, 20)))
+    handle = det.new_handle()
+
+    async def chunks():
+        yield command.encode()
+    await conn.sftp_write(det.upload_sftp_path(handle), chunks())
+    await conn.run(det.launch_line(handle))
+    _state, code, log = await ended(conn, handle)
+    return [(run.exit_code, run.stdout + run.stderr), (code, log)]
+
+
+@pytest.mark.parametrize("code", [137, 1])
+async def test_a_command_that_filled_the_memory_says_so(ubuntu, code):
+    """1: the program goes on without the part of it that Linux ended, and
+    fails by itself, as PyTorch does without one of its workers."""
+    for got in await both_ways(ubuntu, takes_all_memory("pt_data_worker", code)):
+        assert got == (code, f"hello\n{det.MEMORY_WAS_FULL} pt_data_worker\n")
+
+
+@pytest.mark.parametrize("command,code", [("echo hello; exit 137", 137),
+                                          (takes_all_memory("python3", 0), 0)])
+async def test_no_reason_is_given_without_one(ubuntu, command, code):
+    """Killed by somebody, or not failed at all."""
+    assert await both_ways(ubuntu, command) == [(code, "hello\n")] * 2
+
+
+async def test_a_machine_without_that_log_gives_the_code_alone(ubuntu):
+    install_executable(ubuntu.bin / "journalctl", "#!/bin/sh\necho no >&2; exit 1\n")
+    assert await both_ways(ubuntu, takes_all_memory("x", 137)) == [(137, "hello\n")] * 2

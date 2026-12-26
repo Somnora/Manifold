@@ -112,6 +112,27 @@ def keep_code(code_file: str, exit_file: str) -> str:
             f"mv -f {code_file} {exit_file}")
 
 
+# When the main memory of a machine is full, Linux ends a program, and all that
+# is left of the command is the code 137, which `kill -9` leaves too. The
+# kernel's log has the name of the program (Phase 231). It may be a program of
+# somebody else, so the line says no more than what happened, and when.
+MEMORY_WAS_FULL = ("[manifold] While this ran, the main memory of the machine "
+                   "(not of the GPU) was full, and Linux ended:")
+
+
+def note_full_memory(to: str = "") -> str:
+    """Shell for right after work that began at second $began: when it failed
+    and memory was full meanwhile, that goes to its output, or `to` a file.
+    It stands inside single quotes, so there are none in it. The pause: the
+    log is written a moment after the program has ended."""
+    return ('code=$?; if [ $code != 0 ]; then [ $code = 137 ] && sleep 0.3; '
+            'ended=$(journalctl -k -q -o cat --since "@$began" 2>/dev/null | '
+            r'sed -n "s/.*ut of memory: Killed process [0-9]* (\([^)]*\)).*/\1/p" '
+            '| sort -u | head -n 5 | paste -sd " " -); '
+            f'[ "$ended" ] && echo "{MEMORY_WAS_FULL} $ended"{to}; fi; '
+            '(exit $code)')
+
+
 def launch_line(handle: str) -> str:
     """The one shell line that starts an uploaded script detached, once, and
     prints its pid.
@@ -134,7 +155,8 @@ def launch_line(handle: str) -> str:
     the first was lost, the line starts nothing and prints the same pid.
     """
     at = f"{REMOTE_DIR}/{handle}"
-    work = f"bash {at}.sh; {keep_code(f'{at}.code', f'{at}.exit')}"
+    work = (f"began=$(date +%s); bash {at}.sh; {note_full_memory()}; "
+            f"{keep_code(f'{at}.code', f'{at}.exit')}")
     return (
         f'if mkdir {at}.started; then mv {at}.new {at}.sh; '
         f'{ROOM_FOR_CODE}{at}.code; '
@@ -196,7 +218,7 @@ at=$1
   mkfifo "$at.end" && command -v setsid) >/dev/null 2>&1 ||
   { rm -f "$at".* 2>/dev/null; exec bash -c "$2"; }
 exec 3<>"$at.end"
-setsid bash -c 'bash -c "$2" >>"$1.log" 2>>"$1.err"; KEEP
+setsid bash -c 'began=$(date +%s); bash -c "$2" >>"$1.log" 2>>"$1.err"; NOTE; KEEP
   [ -p "$1.end" ] && echo 1<>"$1.end"' _ "$at" "$2" </dev/null >/dev/null 2>&1 3>&- &
 echo $! >"$at.pid"
 read -t "$3" -u 3
@@ -211,7 +233,8 @@ ends() {
 ends "$at.log" "$out"; ends "$at.err" "$err" >&2
 case $state in EXIT*) rm -f "$at".*;; esac
 """.replace("END", str(RUN_END_BYTES)).replace("ROOM", ROOM_FOR_CODE).replace(
-    "KEEP", keep_code('"$1.code"', '"$1.exit"'))
+    "KEEP", keep_code('"$1.code"', '"$1.exit"')).replace(
+    "NOTE", note_full_memory(' >>"$1.err"'))
 
 
 def run_line(handle: str, command: str, seconds: float) -> str:

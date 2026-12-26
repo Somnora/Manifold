@@ -20364,3 +20364,24 @@ reason can be lost, not the code of a job whose shell is alive.
 job would leave a container on the machine's disk until something removes it.
 
 **Not tried:** a machine with a real GPU, and a Docker older than 29.
+
+## 2026-12-26 - Phase 231: a command that filled the machine's memory says so
+
+Phase 230 gave jobs a reason for "137". Most work of the owner's agents does not run as a job but with `run_command` and
+`run_detached`. A Python program that Linux ends there leaves the code 137 and no word, as `kill -9` does.
+
+After a command that failed, its shell on the machine looks into the kernel's log (`journalctl -k`) for programs that
+were ended for lack of memory since it began. If there are some, one line with their names goes to the end of its output.
+Tried on a real Ubuntu 22.04 with programs that fill the memory: the line is there after 4 ms.
+
+- Also after other codes than 137. When Linux ends only a part, such as one of PyTorch's workers, the program fails by
+  itself with 1.
+- The line says "while this ran", not "because": the program can be somebody else's. An end in the same second, before
+  the command began, counts as during it.
+- The login user may read that log on Ubuntu (group `adm`). Where it may not, there is only the code, as before.
+
+**Rejected:** a field of its own in the answer. An agent reads the output of a failed command anyway.
+
+**Rejected:** `sudo dmesg`. It would work without the group, and leave a line in the machine's login log each time.
+
+**Not tried:** a Lambda machine, whose login user should be in that group as on every Ubuntu image.
