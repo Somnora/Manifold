@@ -13,6 +13,7 @@ import {
   type InstanceTypeInfo,
   type HomeFiles,
 } from "@/lib/api";
+import { endAnyway } from "@/lib/endAnyway";
 import { formatBytes } from "@/lib/format";
 import { ask } from "@/components/Ask";
 import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
@@ -148,7 +149,10 @@ export function ClusterPanel() {
     setTermBusy(clusterId);
     setTermError(null);
     try {
-      const res = await api.terminateCluster(clusterId, force, loseHomeFiles);
+      const res = await endAnyway(clusterId, (owner) =>
+        api.terminateCluster(clusterId, force, loseHomeFiles, owner),
+      );
+      if (!res) return;
       if (res.terminated) {
         setTermBlocked(null);
       } else {

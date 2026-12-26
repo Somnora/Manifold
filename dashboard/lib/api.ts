@@ -1223,17 +1223,22 @@ export const api = {
 
   // Only while there is no machine yet. The backend waits up to 20 seconds
   // for a cloud that is answering the request just then.
-  cancelLaunch: (launchId: string) =>
-    request<{ cancelled: string }>(`/launches/${launchId}/cancel`, { method: "POST" }),
+  // `confirmOwner`, here and below: see lib/endAnyway.ts.
+  cancelLaunch: (launchId: string, confirmOwner = "") =>
+    request<{ cancelled: string }>(
+      `/launches/${launchId}/cancel?confirm_owner=${encodeURIComponent(confirmOwner)}`,
+      { method: "POST" },
+    ),
 
   // Termination rescues the instance's data first (sync to the persistent
   // volume and/or download here). That can move real bytes, so it gets a far
   // longer leash than an ordinary call - a 30s abort mid-rescue would look
   // like a failure while the transfer was still going fine.
   // loseHomeFiles is the answer to a 409 with `home_files`.
-  terminate: (instanceId: string, force = false, loseHomeFiles = false) =>
+  terminate: (instanceId: string, force = false, loseHomeFiles = false, confirmOwner = "") =>
     request<{ terminated: boolean; rescue: RescueReport | null }>(
-      `/instances/${instanceId}?force=${force}&lose_home_files=${loseHomeFiles}`,
+      `/instances/${instanceId}?force=${force}&lose_home_files=${loseHomeFiles}` +
+        `&confirm_owner=${encodeURIComponent(confirmOwner)}`,
       { method: "DELETE", timeoutMs: force ? 30_000 : 15 * 60_000 },
     ),
 
@@ -1829,7 +1834,7 @@ export const api = {
   // report `error` — the workspace keeps running and billing.
   // Files in a node's home folder are asked about first, for the whole
   // workspace: a 409 with `home_files`, answered with loseHomeFiles.
-  terminateCluster: (clusterId: string, force = false, loseHomeFiles = false) =>
+  terminateCluster: (clusterId: string, force = false, loseHomeFiles = false, confirmOwner = "") =>
     request<{
       cluster_id: string;
       terminated: boolean;
@@ -1844,7 +1849,8 @@ export const api = {
         error?: string;
       }[];
     }>(
-      `/clusters/${clusterId}/terminate?force=${force}&lose_home_files=${loseHomeFiles}`,
+      `/clusters/${clusterId}/terminate?force=${force}&lose_home_files=${loseHomeFiles}` +
+        `&confirm_owner=${encodeURIComponent(confirmOwner)}`,
       { method: "POST" },
     ),
 

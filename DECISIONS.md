@@ -20773,3 +20773,16 @@ of a machine count together.
 nobody there to read it, and the machine is paid for before the job fails.
 Whoever knows better launches the machine and runs the job there, where the
 number is not compared.
+
+## 2026-12-26 - Phase 251: the page can end what somebody else launched
+
+Whoever ends a machine, a launch or a GPU workspace of another person has to
+name them (`confirm_owner`), so that nobody does it by mistake. The page showed
+that refusal and had no way to answer it. On a Manifold where agents have
+tokens of their own, the owner could not end an agent's machine there at all,
+while it cost money. The page asks now, says whose it is and what for, and
+sends the name after a yes (`lib/endAnyway.ts`).
+
+**Alternative:** let an admin end everything without the question. Not done:
+the check is there for the one who is certain and wrong, and that happens to
+owners too.

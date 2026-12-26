@@ -17,6 +17,7 @@ import {
 } from "@/lib/api";
 import { ask } from "@/components/Ask";
 import { ModalPortal } from "@/components/ModalPortal";
+import { endAnyway } from "@/lib/endAnyway";
 import { usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -330,9 +331,9 @@ export default function JobsPage() {
             `was meant for it, and would pay for it until the idle timeout.`,
           action: "Stop launch",
           no: "Let it go on",
-        }))
+        })) &&
+        (await endAnyway(launch.id, (owner) => api.cancelLaunch(launch.id, owner)))
       ) {
-        await api.cancelLaunch(launch.id);
         setNotice("The job is cancelled, and its launch is stopped.");
         return;
       }

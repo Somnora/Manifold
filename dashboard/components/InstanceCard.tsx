@@ -17,6 +17,7 @@ import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { TelemetryChart } from "@/components/TelemetryChart";
 import { useTerminalDock } from "@/components/TerminalDock";
+import { endAnyway } from "@/lib/endAnyway";
 import { cloudName, formatBytes, formatDate, formatMoney, whatIsLeft } from "@/lib/format";
 import { usePolling } from "@/lib/usePolling";
 import { motion } from "framer-motion";
@@ -106,8 +107,11 @@ export function InstanceCard({
     setBusy("terminating");
     setError("");
     try {
-      await api.terminate(instance.id, force, loseHomeFiles);
-      onChanged();
+      const ended = await endAnyway(instance.id, (owner) =>
+        api.terminate(instance.id, force, loseHomeFiles, owner),
+      );
+      if (ended) onChanged();
+      else setConfirming(false);
     } catch (err) {
       setHomeFiles(null);
       if (err instanceof ApiError && err.status === 409 && err.body?.home_files) {

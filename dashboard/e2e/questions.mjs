@@ -99,7 +99,8 @@ async function deployed(task) {
   await answer(page, "/tasks", { tasks: [{ ...task, status: "queued" }] });
   await record(page, `${BASE}/tasks/${task.id}/cancel`, "POST", { json: {
     cancelled: task.id, launch: { id: "l-1", status: "retrying", instance_id: null } } });
-  const stopped = await record(page, `${BASE}/launches/l-1/cancel`, "POST", { json: { cancelled: "l-1" } });
+  const stopped = await record(page, (url) => url.pathname === "/launches/l-1/cancel", "POST",
+                               { json: { cancelled: "l-1" } });
   await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
   const cancel = page.getByRole("button", { name: "Cancel", exact: true }).first();
   await cancel.waitFor();
@@ -159,7 +160,81 @@ async function workspace() {
   await page.close();
 }
 
-const checks = [jobs, settings, workspace];
+// What an agent with a token of its own launched: the refusal was shown, and no
+// button answered it.
+async function somebodyElses() {
+  const page = await newPage();
+  const started = await (await page.request.post(`${BASE}/instances`, { data: {
+    instance_type: "gpu_1x_a10", region: "us-east-1", filesystem: "manifold-data" } })).json();
+  let fleet, box;
+  await until(async () => {
+    const launch = await (await page.request.get(`${BASE}/launches/${started.launch.id}`)).json();
+    fleet = await (await page.request.get(`${BASE}/instances`)).json();
+    box = fleet.instances.find((x) => x.id === launch.lambda_instance_id && x.connection_state === "connected");
+    return box;
+  }, 60000);
+  try {
+    await endedByName(page, box, fleet, started.launch);
+  } finally {
+    await page.request.delete(`${BASE}/instances/${box.id}?force=true`);
+    await page.close();
+  }
+}
+async function endedByName(page, box, fleet, launched) {
+  await answer(page, "/instances", { ...fleet, instances: [box] });
+  await answer(page, "/launches", { launches: [{ ...launched, id: "l-2", status: "retrying" }] });
+  await answer(page, "/clusters", { clusters: [{
+    id: "c2", name: "night-box", gpu_type: "gpu_1x_a10", region: "us-east-1", filesystem: "",
+    node_count: 1, status: "active", created_at: "2026-12-01T00:00:00+00:00", nodes: [],
+  }] });
+  // The backend's own answer (tests/test_instance_attribution.py), until it is
+  // told whose it is.
+  const guard = async (path, method, done) => {
+    const named = [];
+    await page.route((url) => url.pathname === path, (route) => {
+      if (route.request().method() !== method) return route.fallback();
+      named.push(new URL(route.request().url()).searchParams.get("confirm_owner"));
+      return named.at(-1) === "night-agent" ? route.fulfill({ json: done }) : route.fulfill({
+        status: 409, json: { detail: "launched by 'night-agent'", refused: true,
+          owner: "night-agent", purpose: "nightly evaluation", caller: "owner",
+          override: { confirm_owner: "night-agent" } } });
+    });
+    return named;
+  };
+  const question = page.getByRole("dialog").filter({ hasText: "End what night-agent launched?" });
+  const only = async (what, press, named) => {
+    await press();
+    await question.waitFor();
+    const text = await question.innerText();
+    ok(text.includes("nightly evaluation"), `${what}: the page asks, and says what it is for`);
+    await question.getByRole("button", { name: "Leave it" }).click();
+    await sleep(300);
+    ok(named.join() === "" && named.length === 1 && await page.getByText("launched by 'night-agent'").count() === 0,
+       `${what}: "Leave it" ends nothing (${named.length} sent)`);
+    await press();
+    await question.getByRole("button", { name: "End it anyway" }).click();
+    ok(await until(() => named.at(-1) === "night-agent") && named.length === 3,
+       `${what}: a yes names the owner`);
+  };
+  const instance = await guard(`/instances/${box.id}`, "DELETE", { terminated: true, rescue: null });
+  const launch = await guard("/launches/l-2/cancel", "POST", { cancelled: "l-2" });
+  const cluster = await guard("/clusters/c2/terminate", "POST",
+                              { cluster_id: "c2", terminated: true, reports: [] });
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+  await page.getByText("night-box").first().waitFor();
+  await only("a machine", async () => {
+    await page.getByRole("button", { name: "Terminate", exact: true }).first().click();
+    await page.getByRole("button", { name: "Save files & terminate" }).click();
+  }, instance);
+  await only("a launch", () => page.getByRole("button", { name: "Cancel launch" }).click(), launch);
+  await only("a workspace", async () => {
+    await page.locator("div", { hasText: "night-box" })
+      .getByRole("button", { name: "Terminate", exact: true }).last().click();
+    await page.getByRole("dialog").getByRole("button", { name: "Terminate", exact: true }).click();
+  }, cluster);
+}
+
+const checks = [jobs, settings, workspace, somebodyElses];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

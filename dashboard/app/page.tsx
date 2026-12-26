@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api, type Launch } from "@/lib/api";
+import { endAnyway } from "@/lib/endAnyway";
 import { usePolling } from "@/lib/usePolling";
 import { LaunchForm } from "@/components/LaunchForm";
 import { InstanceCard } from "@/components/InstanceCard";
@@ -281,7 +282,7 @@ function PendingLaunchCard({
     setCancelling(true);
     setRefused("");
     try {
-      await api.cancelLaunch(launch.id);
+      await endAnyway(launch.id, (owner) => api.cancelLaunch(launch.id, owner));
       onChanged();
     } catch (err) {
       setRefused(err instanceof Error ? err.message : String(err));
