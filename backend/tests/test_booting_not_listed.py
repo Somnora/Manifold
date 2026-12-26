@@ -8,6 +8,7 @@ minutes before Manifold knew of it again.
 
 import asyncio
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -169,4 +170,35 @@ async def test_a_machine_ended_while_it_boots_is_ended_and_not_failed(
     row = await asyncio.wait_for(orch.wait_for_launch(launch["id"]), 5)
     assert (row["status"], row["error"]) == ("terminated", None)
     assert row["terminated_at"] == ended["terminated_at"]
+    await orch.shutdown()
+
+
+class AnswersLate(MockLambdaClient):
+    """Answers a question about a machine after it was ended meanwhile."""
+
+    def __init__(self):
+        super().__init__()
+        self.asked, self.ended = asyncio.Event(), asyncio.Event()
+
+    async def get_instance(self, instance_id):
+        if not self.ended.is_set():
+            self.asked.set()
+            await self.ended.wait()
+        machine = await super().get_instance(instance_id)
+        return machine and replace(machine, status="terminating")
+
+
+async def test_a_machine_that_was_ended_while_booting_did_not_fail(settings, db):
+    """Two launches in the owner's list read "failed: instance entered status
+    'terminating' while booting". Manifold itself had ended them, as asked."""
+    cloud = AnswersLate()
+    orch = Orchestrator(settings, cloud, db, connect_fn=mock_connect_fn)
+    launch = await orch.request_launch(**LAUNCH)
+    await asyncio.wait_for(cloud.asked.wait(), 5)
+    machine = db.get_launch(launch["id"])["lambda_instance_id"]
+    await orch.terminate(machine, force=True)
+    cloud.ended.set()
+    await asyncio.wait_for(orch.wait_for_launch(launch["id"]), 5)
+    row = db.get_launch(launch["id"])
+    assert (row["status"], row["error"]) == ("terminated", None)
     await orch.shutdown()

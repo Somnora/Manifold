@@ -30,6 +30,27 @@ QWEN = {"architectures": ["Qwen3_5MoeForConditionalGeneration"],
             "linear_value_head_dim": 128,
             "layer_types": (["linear_attention"] * 3 + ["full_attention"]) * 10}}
 
+# Nemotron 3 Super: one letter for each layer (Phase 229).
+SUPER = ("MEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*"
+         "EMEMEMEM*EMEMEMEME")
+NEMOTRON = {"architectures": ["NemotronHForCausalLM"], "model_type": "nemotron_h",
+            "text_config": {
+                "num_hidden_layers": 88, "num_attention_heads": 32,
+                "num_key_value_heads": 2, "head_dim": 128, "hidden_size": 4096,
+                "max_position_embeddings": 262144, "sliding_window": None,
+                "mamba_num_heads": 128, "mamba_head_dim": 64,
+                "ssm_state_size": 128, "n_groups": 8, "conv_kernel": 4,
+                "hybrid_override_pattern": SUPER}}
+GRANITE = {"architectures": ["GraniteMoeHybridForCausalLM"],
+           "model_type": "granitemoehybrid",
+           "text_config": {
+               "num_hidden_layers": 40, "num_attention_heads": 32,
+               "num_key_value_heads": 8, "hidden_size": 4096,
+               "max_position_embeddings": 131072, "mamba_n_heads": 128,
+               "mamba_d_head": 64, "mamba_d_state": 128, "mamba_n_groups": 1,
+               "mamba_d_conv": 4,
+               "layer_types": (["mamba"] * 9 + ["attention"]) * 4}}
+
 
 def read(config: dict, gigabytes: float = 62.5, **text) -> dict:
     config = {**config, "text_config": {**config["text_config"], **text}}
@@ -65,6 +86,15 @@ def test_the_layers_are_read_from_the_config():
     (GEMMA, {"layer_types": ["mamba"] * 50 + ["full_attention"] * 10}),
     (GEMMA, {"sliding_window": None}),
     (QWEN, {"linear_key_head_dim": None}),
+    (NEMOTRON, {"ssm_state_size": None}),
+    (NEMOTRON, {"hybrid_override_pattern": SUPER.replace("*", "?")}),
+    (NEMOTRON, {"hybrid_override_pattern": SUPER[:52]}),
+    (GRANITE, {"layer_types": ["attention"] * 40}),
+    (GRANITE, {"layer_types": ["mamba"] * 30 + ["hybrid"] * 10}),
+    # Dory 2 lists its MLP layers as Nemotron does, and runs through its
+    # layers four times. Nothing here knows what it keeps of each time.
+    (QWEN, {"n_recurrent_loops": 4, "layer_types": (
+        ["linear_attention", "mlp"] * 3 + ["full_attention", "mlp"]) * 5}),
 ])
 def test_what_the_config_does_not_say_is_counted_in_full(config, text):
     model = read(config, **text)
@@ -108,6 +138,39 @@ def test_a_state_costs_the_same_however_long_the_conversation_is():
     assert "30 keep a state" in basis
 
 
+def test_the_layers_of_nemotron_and_granite_are_read():
+    """Nemotron 3 Super was counted with 88 layers that keep everything. 8 do."""
+    model = read(NEMOTRON)
+    layers = model["kv_layers"]
+    assert (layers["full"], layers["windowed"], layers["state"]) == (8, 0, 40)
+    state = 4 * (128 * 64 * 128 + (128 * 64 + 2 * 8 * 128) * 3)
+    assert layers["state_bytes"] == state
+    kv, _, _ = need(model)
+    assert kv.per_token == 2 * 8 * 2 * 128 * 2 and kv.fixed == 3 * 40 * state
+    # Newer configs have the names, NVIDIA's own and those of transformers 5.13.
+    names = {"M": "mamba", "*": "attention", "E": "moe", "-": "mlp"}
+    for key, others in (("layers_block_type", {}), ("layer_types", {
+            "M": "linear_attention", "*": "full_attention"})):
+        kinds = [{**names, **others}[letter] for letter in SUPER]
+        again = read(NEMOTRON, hybrid_override_pattern=None, **{key: kinds})
+        assert again["kv_layers"] == layers
+
+    granite = read(GRANITE)["kv_layers"]
+    assert (granite["full"], granite["windowed"], granite["state"]) == (4, 0, 36)
+    assert granite["state_bytes"] == 4 * (
+        128 * 64 * 128 + (128 * 64 + 2 * 1 * 128) * 3)
+
+
+def test_the_index_of_qwen4_is_counted():
+    qwen4 = read(QWEN, indexer_head_dim=128, indexer_kv_heads=1,
+                 indexer_compress_ratio=4)
+    kv, _, basis = need(qwen4)
+    assert kv.per_token == 10 * (2 * 2 * 256 * 2 + 128 * 2 / 4)
+    assert "64 bytes for the index" in basis
+    # Each of two ranks has one KV head, and all of the index.
+    assert need(qwen4, tp=2)[0].per_token == 10 * (2 * 2 * 256 * 2 + 2 * 64)
+
+
 def test_sglang_is_counted_its_own_way():
     kv, _, basis = need(read(GEMMA), "sglang")
     assert kv.window == 0 and "upper bound" in basis
@@ -133,7 +196,7 @@ def test_each_rank_keeps_a_head_of_the_full_layers():
     assert eight.per_window_token == one.per_window_token
 
 
-@pytest.mark.parametrize("config", [GEMMA, QWEN])
+@pytest.mark.parametrize("config", [GEMMA, QWEN, NEMOTRON, GRANITE])
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
 @pytest.mark.parametrize("room", [1e6, 1e8, 5e9, 2.5e10, 3e11])
 def test_the_longest_conversation_is_the_longest_that_fits(config, engine, room):
@@ -159,4 +222,15 @@ def test_gemma_4_is_planned_on_one_gpu():
         [option("gpu_1x_gh200", vram=96.0, price=2.29),
          option("gpu_8x_h100_sxm5", gpus=8, price=31.90)])
     assert plan["verdict"] == "fits"
+    assert plan["hourly_cost_usd"] == 2.29
+
+
+def test_nemotron_super_is_planned_on_one_gpu():
+    """With 131k tokens the old count wanted eight GPUs for $31.90 an hour."""
+    plan = compile_serving_plan(
+        read(NEMOTRON, 80.33), PlanRequest(
+            model_id="nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4",
+            target_context=131_072),
+        [option("gpu_1x_gh200", vram=96.0, price=2.29),
+         option("gpu_8x_h100_sxm5", gpus=8, price=31.90)])
     assert plan["hourly_cost_usd"] == 2.29

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import asyncssh
 import pytest
+from asyncssh.packet import Boolean, String
 
 from app import dispatcher as disp
 from app.connections import ManagedConnection
@@ -84,10 +85,22 @@ class JobBox(Box):
                 await process.stdin.read()
             finally:                    # the reader has left, or the link broke
                 ran.stdin.close()
+
+        async def killed():
+            """sshd says at once that a signal ended the command, and keeps
+            the stream open for what else still holds it (tried with the real
+            one, OpenSSH, on 2026-12-25)."""
+            if await ran.wait() < 0:
+                process.channel._send_request(
+                    b"exit-signal", String(signal.Signals(-ran.returncode).name[3:]),
+                    Boolean(False), String(""), String(""))
         asked = asyncio.create_task(stdin())
         await asyncio.gather(pass_on(ran.stdout, process.stdout),
-                             pass_on(ran.stderr, process.stderr))
-        process.exit(await ran.wait())
+                             pass_on(ran.stderr, process.stderr), killed())
+        if ran.returncode < 0:
+            process.close()
+        else:
+            process.exit(ran.returncode)
         asked.cancel()
 
     def say(self, text: str) -> None:
@@ -102,6 +115,14 @@ class JobBox(Box):
     def end(self, code: int) -> None:
         (self.job / "part").write_text(str(code))
         (self.job / "part").rename(self.job / "exit")
+
+    def pkill(self, words: str, number: int) -> None:
+        """`pkill -f`, among the processes of this box only."""
+        for line in subprocess.run(["ps", "-axww", "-o", "pid=,pgid=,command="],
+                                   capture_output=True, text=True).stdout.splitlines():
+            pid, group, command = line.split(None, 2)
+            if int(group) in self.groups and words in command:
+                os.kill(int(pid), number)
 
     def clear(self) -> None:
         for group in self.groups:
@@ -401,3 +422,43 @@ def test_a_second_attempt_is_counted_from_its_own_start(rig):
     assert rig.db.last_box_line(t) == 0
     assert set(q.get_logs(t)[0]) == {"task_id", "seq", "at", "line"}
     assert set(q.get_logs(t, tail=1)[0]) == {"task_id", "seq", "at", "line"}
+
+
+@pytest.mark.parametrize("number", [signal.SIGKILL, signal.SIGTERM])
+async def test_a_job_whose_shell_was_killed_on_the_box_ends(rig, number):
+    """An agent that ends a server with `pkill -9 -f vllm` ends all that has
+    the word in its command line: the shell that waits for the job, and docker.
+    What follows the log has not, and held the job "running", and its machine
+    billed, for good."""
+    box = rig.box
+    box.pull()
+    run = await rig.start(await rig.backend())
+    box.say("one\n")
+    await until(lambda: rig.printed() == ["one"])
+    (box.job / "container").unlink()            # docker's container went too
+    box.pkill("docker run", number)
+    async with asyncio.timeout(PATIENCE_SECONDS):
+        await run
+    task = rig.task()
+    assert task["status"] == "failed"
+    assert "signal" in task["error"] and "result unknown" in task["error"]
+    assert "connection lost" not in "\n".join([*rig.log(), task["error"]])
+
+
+async def test_a_job_goes_on_although_its_shell_was_killed(rig):
+    """Only the shell, not the container: it was called "container exited -1"
+    while it ran on, and its GPU was given to the next job."""
+    box = rig.box
+    box.pull()
+    run = await rig.start(await rig.backend())
+    box.say("one\n")
+    await until(lambda: rig.printed() == ["one"])
+    os.kill(box.groups[-1], signal.SIGKILL)
+    await until(lambda: any("reattached" in x for x in rig.log()))
+    assert rig.task()["status"] == "running"
+    box.say("two\n")
+    await until(lambda: rig.printed() == ["one", "two"])
+    box.end(0)
+    async with asyncio.timeout(PATIENCE_SECONDS):
+        await run
+    assert (rig.task()["status"], rig.task()["exit_code"]) == ("succeeded", 0)

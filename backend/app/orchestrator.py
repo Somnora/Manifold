@@ -5955,9 +5955,13 @@ class Orchestrator:
         def waited() -> float:
             return loop.time() - started
 
+        def settled() -> bool:
+            row = self.db.get_launch(plan.launch_id)
+            return bool(row) and row["status"] in ("terminated", "failed")
+
         while True:
             launch_rec = self.db.get_launch(plan.launch_id)
-            if launch_rec and launch_rec["status"] in ("terminated", "failed"):
+            if settled():
                 return None         # somebody else wrote down how it ended
             if instance_id in self._ending:
                 # terminate() is at it and writes down how it ended. This
@@ -5997,6 +6001,8 @@ class Orchestrator:
                 why = why or type(exc).__name__
                 logger.info("launch %s: could not read instance %s this "
                             "time: %s", plan.launch_id, instance_id, why)
+                if instance_id in self._ending or settled():
+                    continue
                 if waited() >= policy.boot_timeout_seconds:
                     self.db.update_launch(
                         plan.launch_id, status="failed",
@@ -6009,6 +6015,11 @@ class Orchestrator:
                     )
                     return None
                 await asyncio.sleep(policy.boot_poll_seconds)
+                continue
+            if instance_id in self._ending or settled():
+                # It was ended while the cloud answered (Phase 229): what
+                # the answer says of it now is no failed launch, and no
+                # machine to connect to.
                 continue
             if instance is None and not self._missing_for_long(instance_id):
                 await asyncio.sleep(policy.boot_poll_seconds)

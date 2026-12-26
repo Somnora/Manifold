@@ -62,6 +62,14 @@ from .templates import (PLAIN_VALUE_HINT, is_plain_value, mount_escape,
 logger = logging.getLogger("manifold.dispatcher")
 
 
+class JobShellEnded(ConnectionError):
+    """A signal ended the shell that waits for a job on the instance, a
+    `pkill` for example. How the job itself is, only the instance can say."""
+
+    def __init__(self):
+        super().__init__("a signal ended the job's shell")
+
+
 class ParameterError(Exception):
     """User-supplied task parameters don't satisfy the template schema."""
 
@@ -3741,16 +3749,19 @@ class Dispatcher:
                 # ConnectionError, so a drop in the middle of the stream
                 # used to miss this branch and end as "internal dispatch
                 # error" with the container still running.
-                self.queue.append_log(task_id,
-                                      f"[manifold] connection lost: {exc}")
+                killed = isinstance(exc, JobShellEnded)
+                if not killed:
+                    self.queue.append_log(
+                        task_id, f"[manifold] connection lost: {exc}")
                 # The poller needs the task AS RECORDED, not the dict the
                 # pick read while it was still queued: that one has no
                 # instance_id and no storage_mode (both are written at
                 # dispatch), and with those blank the poller could not
                 # find the box or the exit file and failed every task
                 # unpolled.
-                await self._readopt_one(self.queue.get(task_id) or task,
-                                        reason="connection lost")
+                await self._readopt_one(
+                    self.queue.get(task_id) or task,
+                    reason=str(exc) if killed else "connection lost")
                 return
             finally:
                 self.touch_activity(instance_id)
@@ -3905,13 +3916,29 @@ class Dispatcher:
             return exit_code, stdout, stderr
 
         process = await create_process(command)
-        stdout_lines = await copy_lines(process, self.queue, task_id, 0)
+        copying = asyncio.create_task(
+            copy_lines(process, self.queue, task_id, 0))
+        try:
+            while not (await asyncio.wait({copying}, timeout=2))[0]:
+                if process.exit_status == -1:       # asyncssh: by a signal
+                    # The shell could not take its `tail` along, and that
+                    # holds the stream open. It would never end: the job
+                    # stayed "running", and its machine billed, for good.
+                    process.close()
+                    raise JobShellEnded()
+            stdout_lines = copying.result()
+        finally:
+            copying.cancel()
         stderr = await process.stderr.read()
         await process.wait()
         if process.exit_status is None:
             # The stream ended and nobody said how the job did: the link is
             # gone and the container runs on. See ManagedConnection.run.
             raise ConnectionError("the log stream ended without an exit code")
+        if process.exit_status == -1 or (
+                process.exit_status == 143          # its trap: see on_term
+                and self._stop_reason(task_id) is None):
+            raise JobShellEnded()
         return process.exit_status, "\n".join(stdout_lines), stderr or ""
 
     # -- idle loop -----------------------------------------------------------------

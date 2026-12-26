@@ -214,26 +214,69 @@ def _int_field(sources: list[dict], *keys: str) -> int | None:
     return None
 
 
+def _mamba_state_bytes(sources: list[dict]) -> int | None:
+    """What one Mamba layer keeps of a conversation, or None when the config
+    does not give all the sizes. Nemotron and Granite name them differently."""
+    for names in (("mamba_num_heads", "mamba_head_dim", "ssm_state_size",
+                   "n_groups", "conv_kernel"),
+                  ("mamba_n_heads", "mamba_d_head", "mamba_d_state",
+                   "mamba_n_groups", "mamba_d_conv")):
+        sizes = [_int_field(sources, name) for name in names]
+        if all(sizes):
+            heads, dim, state, groups, kernel = sizes
+            # The state, and the last inputs of the convolution before it.
+            # Both in float32: the second may be smaller, and is tiny.
+            return 4 * (heads * dim * state
+                        + (heads * dim + 2 * groups * state) * (kernel - 1))
+    return None
+
+
+# Nemotron's older configs have one letter for each layer.
+_NEMOTRON_LETTERS = {"M": "mamba", "*": "attention", "E": "moe", "-": "mlp"}
+
+
+def _layer_kinds(sources: list[dict], layers: int) -> list[str] | None:
+    for key in ("layer_types", "layers_block_type"):
+        for src in sources:
+            if isinstance(src.get(key), list):
+                return src[key]
+    for src in sources:
+        pattern = src.get("hybrid_override_pattern")
+        if isinstance(pattern, str):
+            return [_NEMOTRON_LETTERS.get(letter, letter) for letter in pattern]
+    interval = _int_field(sources, "full_attention_interval")
+    if interval:                        # Qwen3-Next names no layer
+        return ["linear_attention" if (i + 1) % interval else "full_attention"
+                for i in range(layers)]
+    return None
+
+
 def _kv_layers(sources: list[dict], layers: int | None) -> dict | None:
     """What the layers keep of a conversation, when they are not all alike
     (Phase 223): `full` layers keep every token, `windowed` ones only the
     last `sliding_window`, `state` ones a state of `state_bytes`, however
     long the conversation is. None when all are alike, and when one is of a
     kind that is not known here: the plan then counts every layer in full."""
-    kinds = next((src["layer_types"] for src in sources
-                  if isinstance(src.get("layer_types"), list)), None)
-    interval = _int_field(sources, "full_attention_interval")
-    if not layers:
-        return None
-    if kinds is None and interval:      # Qwen3-Next names no layer
-        kinds = ["linear_attention" if (i + 1) % interval else "full_attention"
-                 for i in range(layers)]
+    kinds = _layer_kinds(sources, layers) if layers else None
     if kinds is None or len(kinds) < layers:
         return None
     kinds = kinds[:layers]              # what follows are helper layers
-    full, windowed, state = (kinds.count(kind) for kind in (
-        "full_attention", "sliding_attention", "linear_attention"))
-    if full + windowed + state != layers or full == layers:
+    mamba = _mamba_state_bytes(sources)
+    if mamba:
+        # These models list their MLP and expert layers too, which keep
+        # nothing. Elsewhere such a name stays unknown: Dory 2 has it, and
+        # runs through its layers four times (Phase 229).
+        names = {"attention": "full", "full_attention": "full",
+                 "mamba": "state", "linear_attention": "state",
+                 "moe": "nothing", "mlp": "nothing"}
+    else:
+        names = {"full_attention": "full", "sliding_attention": "windowed",
+                 "linear_attention": "state"}
+    kept = [names.get(kind) if isinstance(kind, str) else None
+            for kind in kinds]
+    full, windowed, state = (kept.count(what) for what in (
+        "full", "windowed", "state"))
+    if None in kept or full == layers:
         return None
     if windowed and not _int_field(sources, "sliding_window"):
         return None
@@ -241,11 +284,18 @@ def _kv_layers(sources: list[dict], layers: int | None) -> dict | None:
     if state:
         sizes = [_int_field(sources, f"linear_{name}") for name in (
             "num_value_heads", "key_head_dim", "value_head_dim")]
-        if not all(sizes):
+        if not mamba and not all(sizes):
             return None
-        state_bytes = 4 * math.prod(sizes)      # kept in float32
+        state_bytes = mamba or 4 * math.prod(sizes)     # kept in float32
+    # Qwen4 looks up in an index which tokens matter. Its keys are kept
+    # beside the cache of each full layer, one for a few tokens, in 16 bits.
+    index_dim = _int_field(sources, "indexer_head_dim") or 0
     return {"full": full, "windowed": windowed, "state": state,
             "state_bytes": state_bytes,
+            "index_bytes": (2 * index_dim
+                            * (_int_field(sources, "indexer_kv_heads") or 1)
+                            / (_int_field(sources, "indexer_compress_ratio")
+                               or 1)),
             # Gemma 4 gives its full layers other heads than the rest.
             "full_kv_heads": _int_field(sources, "num_global_key_value_heads"),
             "full_head_dim": _int_field(sources, "global_head_dim")}

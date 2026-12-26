@@ -20302,3 +20302,37 @@ upload to go on no earlier than that allows. Going on too late would show in the
 
 **Run on this Mac with the code of today:** the frozen backend with `check-packaged-backend.py` (10 of 10) and the
 window check (24 of 24, three times). **Not tried:** the same on Windows and on an Intel Mac, which only GitHub has.
+
+## 2026-12-25 - Phase 229: a job whose shell was killed ends, and Mamba layers are counted
+
+**Where it came from.** This version was tried on a copy of the owner's real data from 0.3.3, offline: every GET route,
+every page, every reading MCP tool. All of it opens and nothing is lost. Then the failures of December in that data were
+followed to their causes.
+
+**A `pkill` on the machine left a job "running" for good.** A shell on the machine waits for the job, and a `tail` beside
+it sends the log. `pkill -9 -f vllm`, a usual way to end a server, ends the shell and docker, not the `tail`. That held
+the stream open, so the job never ended, its machine never counted as idle, and it was billed. With a plain `pkill` the
+job read "container exited 143" or "-1", also when the container ran on and its GPU was still in use.
+- sshd says at once that a signal ended the shell (tried with OpenSSH on this Mac). Manifold now looks for that every
+  two seconds, and then asks the machine how the job is, as it does after a broken connection.
+- The container runs on: the job goes on. It is gone: the job failed, "a signal ended the job's shell", and its result
+  is unknown. The exit code that the container wrote counts whenever there is one.
+
+**Rejected:** a `tail` that ends with its shell (`--pid`). It would settle the hang, but not say how the job is.
+
+**A machine that was ended while it booted did not fail.** Three launches read "failed: instance entered status
+'terminating' while booting". Manifold had ended all three, as asked. 0.3.4 repaired most of it; what was left is an
+answer from the cloud that was on its way during the termination. After each answer the launch is looked at again.
+
+**Mamba layers are counted** as Phase 223 counts other layers with a state. Of the 88 layers of Nemotron 3 Super 8 keep
+the conversation, 40 keep a state, and 40 are experts that keep nothing. With 131k tokens it was planned on eight GPUs
+for $31.90 an hour where one for $2.29 is enough. The sizes were read in vLLM 0.36.0 and SGLang 1.0.1; the names of the
+fields are those of Nemotron and Granite. Falcon H1, Zamba 2, Jamba and Dory 2 stay counted in full: they mix the kinds
+in one layer, name them differently, or run through their layers several times.
+
+**Qwen4's index is counted too:** 64 bytes for each token and full layer, 3% of its cache. It was missing.
+
+**Looked at and right:** in December, 57 of 71 calls of `run_detached` waited 20 seconds and ended as an error although
+the command ran. That was Phase 136, and is in 0.3.3 since 23 December.
+
+**Not tried:** a real GPU machine, and a real Nemotron or Granite against the size that vLLM prints.

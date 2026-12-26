@@ -580,6 +580,11 @@ def layered_kv_need(model: dict, kv_dtype: str, engine: str, *,
     if copies > 1:
         basis += (f", x {copies:g}: {full_heads} KV heads on {tp} "
                   f"tensor-parallel ranks, and each rank keeps one")
+    index = layers.get("index_bytes") or 0
+    if index:               # every rank keeps the whole index
+        per_token += layers["full"] * index * tp
+        basis += (f"; and {index:g} bytes for the index of the tokens"
+                  + (f" on each of {tp} ranks" if tp > 1 else ""))
     per_window_token, window, fixed = 0.0, 0, 0.0
     if windowed:
         per_window_token = (2 * windowed * heads * dim * b
