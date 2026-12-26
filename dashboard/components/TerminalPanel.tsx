@@ -3,15 +3,22 @@
 import { useEffect, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 import { wsBase } from "@/lib/backend";
-import { getToken } from "@/lib/token";
+import { getToken, notifyUnauthorized } from "@/lib/token";
 
 // The close codes with which the backend says "do not come back"
 // (terminal_sessions.py), and what the word "closed" means then.
 const FINAL_CLOSE: Record<number, string> = {
+  // The gate asks for a token, and loads the page again once it has one.
+  4401: "Manifold did not accept the API token.",
   4403: "Manifold refused to open this terminal.",
   4409: "This shell is open in another tab or window now.",
   4410: "The shell has ended. Close this tab and open a new one.",
 };
+
+// The backend accepts a socket before it refuses it, or the page could not
+// read why. So an open socket is a terminal only once something came through
+// it, or once it has stayed open this long (a shell may be silent).
+const SETTLED_AFTER_MS = 1000;
 
 // A real shell in the dashboard: xterm.js <-> backend WS. Two flavors of
 // the same wire protocol: an instance shell (SSH session over the managed
@@ -55,7 +62,8 @@ export function TerminalPanel({
   const [status, setStatus] = useState<
     "connecting" | "open" | "closed" | "reconnecting"
   >("connecting");
-  const [whyClosed, setWhyClosed] = useState("");
+  // Why there is no terminal now, in the backend's words where it gave any.
+  const [why, setWhy] = useState("");
   // Which renderer actually took: "webgl" draws glyphs on the GPU; "dom" is
   // xterm's fallback, which is MUCH slower under heavy output. Shown in the
   // header because a silent fallback is indistinguishable from a bug — if
@@ -326,14 +334,18 @@ export function TerminalPanel({
       // could see and a dead rectangle was the whole user experience.
       let attempt = 0;
       let reconnectTimer = 0;
+      let settleTimer = 0;
       let reattaching = false;
       // Set by cleanup. `disposed` covers the same case, but an unmount
       // races the socket's own close event and reconnecting out of a
       // torn-down panel would resurrect a shell the user just closed.
       let closing = false;
+      // The backend said "do not come back", and coming back to the page is
+      // no reason to: it opened a new shell where one had ended (Phase 254).
+      let ended = false;
 
       const connect = () => {
-        if (disposed || closing) return;
+        if (disposed || closing || ended) return;
         setStatus(reattaching ? "reconnecting" : "connecting");
         const sock = new WebSocket(socketUrl());
         ws = sock;
@@ -349,8 +361,13 @@ export function TerminalPanel({
         // backend's side of this accounting for each new viewer.
         let unacked = 0;
 
-        sock.onopen = () => {
+        let settled = false;
+        const settle = () => {
+          if (settled || ws !== sock) return;
+          settled = true;
+          window.clearTimeout(settleTimer);
           attempt = 0;
+          setWhy("");
           setStatus("open");
           if (reattaching) {
             reattaching = false;
@@ -368,6 +385,10 @@ export function TerminalPanel({
               );
             }
           }
+        };
+
+        sock.onopen = () => {
+          settleTimer = window.setTimeout(settle, SETTLED_AFTER_MS);
           // The PTY on the far side knows only the size it was last TOLD,
           // and lastCols/lastRows mean exactly that - so a fresh socket has
           // to forget them, or the first refit is deduped away and the shell
@@ -376,9 +397,11 @@ export function TerminalPanel({
           lastRows = 0;
           // Fit once the socket is up so the initial resize reaches the PTY.
           requestAnimationFrame(doFit);
-          term.focus();
+          // Not when it comes back: somebody may be writing somewhere else.
+          if (!reattaching) term.focus();
         };
         sock.onmessage = (event) => {
+          settle();
           const data = event.data as string;
           term.write(data, () => {
             unacked += data.length;
@@ -393,12 +416,16 @@ export function TerminalPanel({
         sock.onerror = () => {};
         sock.onclose = (ev) => {
           if (ws === sock) ws = null;
+          window.clearTimeout(settleTimer);
           if (disposed || closing || ev.code in FINAL_CLOSE) {
-            setWhyClosed(FINAL_CLOSE[ev.code] ?? "");
+            ended = true;
+            setWhy(FINAL_CLOSE[ev.code] ?? "");
             setStatus("closed");
+            if (ev.code === 4401 && !disposed && !closing) notifyUnauthorized();
             return;
           }
           reattaching = true;
+          setWhy(ev.reason);
           setStatus("reconnecting");
           // Backoff, capped at 10s: a backend that is genuinely down gets
           // retried patiently rather than hammered, but the first retry is
@@ -470,6 +497,7 @@ export function TerminalPanel({
         // Before anything else: no close from here may schedule a reconnect.
         closing = true;
         window.clearTimeout(reconnectTimer);
+        window.clearTimeout(settleTimer);
         document.removeEventListener("visibilitychange", onVisible);
         io.disconnect();
         window.clearTimeout(retryTimer);
@@ -529,11 +557,9 @@ export function TerminalPanel({
           <span className="text-zinc-600">·</span>
           <span
             title={
-              status === "reconnecting"
-                ? "The socket dropped. The shell is still running on the backend; this panel is reattaching to it."
-                : status === "closed"
-                  ? whyClosed
-                  : undefined
+              status === "reconnecting" && !why
+                ? "The connection to Manifold dropped. A shell that was running goes on there; this panel is going back for it."
+                : undefined
             }
             className={
               status === "open"
@@ -549,6 +575,15 @@ export function TerminalPanel({
           </span>
         </span>
       </div>
+      {why && (
+        <div
+          role="status"
+          className="shrink-0 border-b border-zinc-200 px-3 py-1.5 text-xs text-zinc-400"
+        >
+          {why}
+          {status === "reconnecting" && " Trying again by itself."}
+        </div>
+      )}
       {/* Padding is on THIS wrapper; the xterm host below fills it exactly
           so FitAddon measures a clean, padding-free box. resize-y gives a
           native drag handle; the ResizeObserver refits rows on every drag

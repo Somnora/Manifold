@@ -924,9 +924,8 @@ class TokenAuthMiddleware:
         # surfaces in browser JS as an opaque handshake failure (a 403 the
         # page cannot inspect); accept-then-close exposes close.code to
         # any client that wants it (4401 no credential, 4403 role too
-        # low). The dashboard deliberately does NOT key on these (its
-        # handlers treat every failure generically), so the code is a
-        # courtesy to non-browser clients, not a contract.
+        # low). The terminal panel reads both (FINAL_CLOSE there): 4401 asks
+        # for the token, and neither is tried again by itself.
         await receive()                    # the websocket.connect event
         await send({"type": "websocket.accept"})
         await send({"type": "websocket.close", "code": code})

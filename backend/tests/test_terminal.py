@@ -6,6 +6,11 @@ difference is what connect_fn dialed.
 
 import time
 
+import pytest
+from starlette.websockets import WebSocketDisconnect
+
+from app.connections import ConnectionState
+from app.terminal_sessions import WS_NO_CONNECTION
 from tests.conftest import wait_for_launch_status
 
 
@@ -79,8 +84,24 @@ def test_terminal_resize_reaches_the_pty(client, mock_client):
 
 def test_terminal_requires_connection(client):
     with client.websocket_connect("/instances/nonexistent/terminal") as ws:
-        message = ws.receive_text()
-        assert "no SSH connection" in message
+        with pytest.raises(WebSocketDisconnect) as end:
+            ws.receive_text()
+    assert end.value.code == WS_NO_CONNECTION
+    assert "no connection to this machine" in end.value.reason
+
+
+def test_a_machine_that_is_not_connected_now_says_so(client):
+    instance_id = launch_connected(client)
+    conn = client.app.state.orchestrator.connections[instance_id]
+    conn.state = ConnectionState.RECONNECTING
+    with client.websocket_connect(f"/instances/{instance_id}/terminal") as ws:
+        with pytest.raises(WebSocketDisconnect) as end:
+            ws.receive_text()
+    assert end.value.code == WS_NO_CONNECTION
+    assert "state: reconnecting" in end.value.reason
+    # What a close frame can carry (RFC 6455); a longer one is an error.
+    assert max(len(state.value) for state in ConnectionState) + len(
+        "No SSH connection to this machine now (state: ).") <= 123
 
 
 def test_terminal_activity_feeds_idle_detection(client):

@@ -62,6 +62,8 @@ FLOW_BUSY_TIMEOUT = 60.0
 # reconnect kicking the other off.
 WS_SHELL_GONE = 4410      # the shell ended; there is nothing to come back to
 WS_TAKEN_OVER = 4409      # another view attached this session; it owns it now
+# And one that says "come back later", with the reason beside it (Phase 254).
+WS_NO_CONNECTION = 4503   # Manifold has no SSH connection to the machine now
 
 
 class TerminalSession:

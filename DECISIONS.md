@@ -20821,3 +20821,24 @@ It asks as the person who started the run now.
 
 Both used to read "pass confirm_owner" in a refusal, which neither can. They
 are told to ask the user instead.
+
+## 2026-12-26 - Phase 254: a refusal is not a connection
+
+The backend accepts a terminal's socket before it refuses it, or the page could
+not read why. The panel took every opened socket for a terminal: it said
+"open", emptied the screen for the replay that a real one sends, took the
+keyboard, and counted its waiting time from the start again. For a machine
+whose SSH connection was down, and for a token that is no longer accepted, it
+did that twice a second (36 times in 18 seconds, counted), and the last copy of
+what was on the screen was gone with the first.
+
+**Decided:** a socket is a terminal once something came through it, or once it
+has been open for a second (a shell may be silent). "No SSH connection" is a
+close code of its own (4503) with the reason beside it, not terminal output:
+the panel shows the reason above the screen and leaves the screen alone. It
+goes on trying, up to ten seconds apart, because that connection comes back by
+itself. 4401 is final and asks for the token.
+
+The panel also opened a new shell where one had ended, as soon as somebody
+looked at another browser tab and came back. "Do not come back" counts there
+too now.

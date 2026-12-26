@@ -21,7 +21,7 @@ different languages and nothing but it connects them.
 import re
 from pathlib import Path
 
-from app.terminal_sessions import WS_SHELL_GONE, WS_TAKEN_OVER
+from app.terminal_sessions import WS_NO_CONNECTION, WS_SHELL_GONE, WS_TAKEN_OVER
 
 from tests.test_terminal import launch_connected, read_until
 from tests.test_terminal_sessions import FakeWS, make_session
@@ -119,17 +119,20 @@ def test_the_panel_refuses_exactly_the_codes_the_backend_sends():
     there means the panel reconnects into a refusal forever; removing one
     there means it gives up on a shell that is still running.
 
-    4403 is the origin/kill-switch refusal in main.py, which has no
-    constant of its own because it is the standard "forbidden" spelling
-    used by every WS route in the file.
+    4401 (no token, auth.py) and 4403 (the origin/kill-switch refusal in
+    main.py) have no constants of their own because they are the standard
+    "who are you" and "forbidden" spellings of every WS route.
     """
     panel = (Path(__file__).resolve().parents[2]
              / "dashboard" / "components" / "TerminalPanel.tsx").read_text(encoding="utf-8")
     match = re.search(r"const FINAL_CLOSE: Record<number, string> = \{\n(.*?)\n\};", panel, re.S)
     assert match, "TerminalPanel no longer declares FINAL_CLOSE"
     # One line for each code, with what the panel says about it.
-    lines = [re.fullmatch(r'  (\d+): "[^"]+",', line) for line in match.group(1).split("\n")]
+    lines = [re.fullmatch(r'  (\d+): "[^"]+",', line) for line in match.group(1).split("\n")
+             if not line.startswith("  //")]
     assert all(lines), match.group(1)
     assert sorted(int(line.group(1)) for line in lines) == sorted(
-        {4403, WS_TAKEN_OVER, WS_SHELL_GONE})
+        {4401, 4403, WS_TAKEN_OVER, WS_SHELL_GONE})
+    # The machine's connection comes back by itself, so this one is not final.
+    assert str(WS_NO_CONNECTION) not in match.group(1)
     assert "ev.code in FINAL_CLOSE" in panel        # and it is what decides

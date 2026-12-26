@@ -146,6 +146,7 @@ from .model_compiler import (SERVING_TEMPLATES, HardwareOption, PlanRequest,
                              compile_serving_plan, gpu_arch)
 from .ide_attach import write_ssh_config_block, get_ide_urls
 from .terminal_sessions import (
+    WS_NO_CONNECTION,
     WS_SHELL_GONE,
     TerminalSession,
     TerminalSessionManager,
@@ -3565,11 +3566,12 @@ def create_app(
         conn = orchestrator.connections.get(instance_id)
         ssh = conn.ssh_connection() if conn else None
         if ssh is None:
-            await ws.send_text(
-                f"\r\n[manifold] no SSH connection to {instance_id} "
-                f"(state: {conn.state.value if conn else 'unknown'})\r\n"
-            )
-            await ws.close()
+            # In the reason and not as terminal output: the panel comes back
+            # for the shell, and what it still shows is worth more than this.
+            await ws.close(code=WS_NO_CONNECTION, reason=(
+                f"No SSH connection to this machine now "
+                f"(state: {conn.state.value})." if conn else
+                "Manifold has no connection to this machine. It may have ended."))
             return
 
         process = await ssh.create_process(

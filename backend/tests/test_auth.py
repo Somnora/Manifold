@@ -17,6 +17,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.auth import NonceStore, is_exempt_path
 from app.image_checker import MockImageChecker
 from app.main import create_app
+from app.terminal_sessions import WS_NO_CONNECTION
 from tests.conftest import make_settings, mock_connect_fn
 
 TOKEN = "test-api-token-abc123"
@@ -97,15 +98,19 @@ def test_websocket_refused_without_credentials(auth_client):
 def test_websocket_accepts_authorization_header(auth_client):
     with auth_client.websocket_connect("/instances/i-x/terminal",
                                        headers=AUTH) as ws:
-        # Reached the route: it answers (no SSH connection here) and closes.
-        assert "no SSH connection" in ws.receive_text()
+        # Reached the route: it says that there is no such machine.
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_text()
+    assert exc.value.code == WS_NO_CONNECTION
 
 
 def test_websocket_accepts_query_token(auth_client):
     # Browser WebSockets cannot set headers; ?token= is their spelling.
     with auth_client.websocket_connect(
             f"/instances/i-x/terminal?token={TOKEN}") as ws:
-        assert "no SSH connection" in ws.receive_text()
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_text()
+    assert exc.value.code == WS_NO_CONNECTION
 
 
 # -- the exempt list -----------------------------------------------------------------

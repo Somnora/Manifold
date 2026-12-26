@@ -154,6 +154,114 @@ ok(
   await socketCount() === beforeExit,
   "no socket was opened after the shell ended",
 );
+// Nor when somebody looks at another tab and comes back (Phase 254: it did).
+await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+await sleep(1500);
+ok(await socketCount() === beforeExit && await statusOf() === "closed",
+  "not even after a look at another tab");
+
+// -- 6. a backend that answers, and says no (Phase 254) ----------------------
+// It accepts a socket before it refuses it, so that the page can read why.
+// The panel took that for a connection: it emptied the screen, and tried again
+// every half second.
+await p.close();
+const ctx2 = await b.newContext({ viewport: { width: 1440, height: 1000 } });
+const q = await ctx2.newPage();
+q.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
+let answer = null;                          // null: the backend's own
+let asked = 0;
+const open = new Set();
+await q.routeWebSocket(/\/terminal/, (ws) => {
+  asked += 1;
+  if (answer) {
+    const no = answer;
+    setTimeout(() => ws.close(no), 50);     // it was open for a moment
+    return;
+  }
+  ws.connectToServer();
+  open.add(ws);
+});
+const drop = async () => {
+  asked = 0;
+  for (const ws of open) await ws.close({ code: 1001 });
+  open.clear();
+};
+const statusQ = async () => (
+  await q.locator("text=/^(open|closed|connecting|reconnecting)$/")
+    .first().innerText().catch(() => "")
+).trim();
+const untilQ = async (look, ms = 15000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await look()) return true;
+    await sleep(100);
+  }
+  return false;
+};
+const screenQ = async () => (
+  await q.locator(".xterm-rows").first().innerText().catch(() => "")
+).replace(/\s+/g, " ");
+
+await q.goto(`${SITE}/?renderer=dom`, { waitUntil: "domcontentloaded" });
+await sleep(1500);
+await q.getByRole("button", { name: /open local terminal/i }).click();
+ok(await untilQ(async () => await statusQ() === "open"), "a second shell connects");
+const word = `keep-${process.pid}`;
+await untilQ(async () => (await screenQ()).length > 1);
+await q.locator("textarea.xterm-helper-textarea").first().focus();
+await q.keyboard.type(`echo ${word}\n`);
+ok(await untilQ(async () => count(await screenQ(), word) === 2), "and answers");
+
+// Somebody writes in another box meanwhile, and keeps the keyboard.
+await q.evaluate(() => {
+  const box = document.createElement("input");
+  box.id = "elsewhere";
+  document.body.prepend(box);
+  box.focus();
+});
+answer = { code: 4503, reason: "No SSH connection to this machine now." };
+await drop();
+const said = new Set();
+const stop = Date.now() + 5000;
+while (Date.now() < stop) { said.add(await statusQ()); await sleep(40); }
+ok(count(await screenQ(), word) === 2, "what was on the screen stays there");
+ok(!said.has("open"), `it does not say open in between (saw: ${[...said].join(", ")})`);
+ok(await q.evaluate(() => document.activeElement?.id) === "elsewhere",
+  "and it does not take the keyboard");
+ok(asked >= 2 && asked <= 5, `it waits longer each time (${asked} times in 5 s)`);
+ok(await q.getByText("No SSH connection to this machine now.").isVisible(), "and says why");
+
+answer = null;
+ok(await untilQ(async () => await statusQ() === "open"), "it is back when the machine is");
+ok(await untilQ(async () => count(await screenQ(), word) === 2), "with the same shell, once");
+ok(!await q.getByText("No SSH connection to this machine now.").isVisible(), "the reason is gone");
+
+// -- 7. the token is not accepted any more -----------------------------------
+answer = { code: 4401 };
+await drop();
+ok(await untilQ(() => q.getByText("API token required").isVisible(), 6000),
+  "a refused token is asked for");
+await sleep(3000);
+ok(await statusQ() === "closed" && asked === 1, `and not tried again (${asked} times)`);
+ok(count(await screenQ(), word) === 2, "the screen is as it was");
+answer = null;
+if (await q.getByText("API token required").isVisible()) {
+  await q.getByPlaceholder("paste the API token").fill("a-new-one");
+  await q.getByRole("button", { name: "Unlock" }).click();
+}
+ok(await untilQ(async () => await statusQ() === "open"
+  && count(await screenQ(), word) === 2), "with a new token the same shell is back");
+
+// -- 8. the backend's own words about a machine it has no connection to ------
+await q.evaluate(() => sessionStorage.setItem("manifold-dock", JSON.stringify({
+  sessions: [{ id: "t-none", kind: "instance", instanceId: "i-none", label: "none" }],
+  active: "t-none", open: true })));
+asked = 0;
+await q.reload({ waitUntil: "domcontentloaded" });
+ok(await untilQ(() => q.getByText(/no connection to this machine/i).isVisible()),
+  "a tab of a machine that is not there says so");
+await sleep(3000);
+ok(await statusQ() !== "open" && asked <= 5, `calmly (${asked} times)`);
 
 await b.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall checks passed");
