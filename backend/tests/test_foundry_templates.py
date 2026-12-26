@@ -75,7 +75,7 @@ def test_lerobot_act_render_is_golden(foundry):
     assert ("-v /lambda/nfs/manifold-data/cache/huggingface:"
             "/root/.cache/huggingface" in cmd)
     # The training invocation, exactly: from-scratch ACT, this dataset,
-    # wandb off (an unattended job must never wait on a login prompt).
+    # tracking off (it would send the run to a Hugging Face Space).
     # lerobot-train entry point and NO --policy.device: both verified
     # against the live image at the 2026-08-14 real gate (the module path
     # python -m lerobot.scripts.train no longer exists, and device is
@@ -86,10 +86,12 @@ def test_lerobot_act_render_is_golden(foundry):
     assert "--output_dir=/data/output/act-run" in cmd
     # Never push to the Hub from an unattended job (current LeRobot
     # DEFAULTS to pushing; validation demands repo_id for it - both
-    # learned at the real gate). Same philosophy as wandb off.
+    # learned at the real gate). Same philosophy as tracking off.
     assert "--policy.push_to_hub=false" in cmd
     assert "--policy.repo_id=local/act-run" in cmd
-    assert "--wandb.enable=false" in cmd
+    # LeRobot 0.7 has Trackio where it had wandb, and stops at the old
+    # option (Phase 222).
+    assert "--trackio.enable=false" in cmd and "wandb" not in cmd
     assert "huggingface/lerobot-gpu:latest" in cmd
 
 

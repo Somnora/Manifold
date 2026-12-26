@@ -205,7 +205,7 @@ def test_the_four_cluster_templates_declare_mesh(bundled):
     # Pinned where the research checked a version, so every node pulls the
     # same build.
     assert bundled["ray-cluster"].image == "rayproject/ray:2.61.0-gpu"
-    assert bundled["vllm-cluster"].image == "vllm/vllm-openai:v0.35.0"
+    assert bundled["vllm-cluster"].image == "vllm/vllm-openai:v0.36.0"
     from app.estimates import DEFAULT_MINUTES
     assert DEFAULT_MINUTES["sglang-cluster"] is None
 
@@ -760,7 +760,7 @@ async def test_a_cluster_whose_mesh_is_not_ready_takes_no_group(tmp_path):
 
 async def test_a_group_is_every_member_and_its_capsule(tmp_path):
     h = Harness(tmp_path, image_checker=MockImageChecker(
-        digests={"vllm/vllm-openai:v0.35.0": DIGEST}))
+        digests={"vllm/vllm-openai:v0.36.0": DIGEST}))
     cluster = await ready_cluster(h.orch, node_count=3)
     result = await h.submit(cluster["id"], shared={
         "model_id": "org/big-model", "tensor_parallel": 1,
@@ -806,11 +806,11 @@ async def test_an_image_whose_digest_is_unknown_says_so(tmp_path):
     result = await h.submit(cluster["id"])
     assert result["image"]["digest"] == GROUP_DIGEST_NOT_CAPTURED
     cap = h.db.get_run_capsule_for_task(result["tasks"][0]["id"])
-    assert cap["snapshot"]["group"]["image_ref"] == "vllm/vllm-openai:v0.35.0"
+    assert cap["snapshot"]["group"]["image_ref"] == "vllm/vllm-openai:v0.36.0"
     assert cap["snapshot"]["template"]["image_digest"] is None
     (tmp_path / "m").mkdir()
     missing = Harness(tmp_path / "m", image_checker=MockImageChecker(
-        missing={"vllm/vllm-openai:v0.35.0"}))
+        missing={"vllm/vllm-openai:v0.36.0"}))
     other = await ready_cluster(missing.orch)
     with pytest.raises(LaunchRejected, match="cannot be pulled"):
         await missing.submit(other["id"])
@@ -944,7 +944,7 @@ async def test_a_member_failing_before_it_starts_settles_its_siblings(
         return []
     h.orch.recheck_mesh = no_recheck
     # The image disappears between submission and dispatch.
-    checker.missing.add("vllm/vllm-openai:v0.35.0")
+    checker.missing.add("vllm/vllm-openai:v0.36.0")
     h.dispatcher._dispatch_once()
     await asyncio.gather(*h.dispatcher._dispatching.values(),
                          return_exceptions=True)
@@ -1839,7 +1839,7 @@ async def stack(tmp_path):
         tasks=TaskSettings(poll_seconds=0.02),
         telemetry=TelemetrySettings(sample_seconds=3600))
     model = MockModelClient()
-    checker = MockImageChecker(digests={"vllm/vllm-openai:v0.35.0": DIGEST})
+    checker = MockImageChecker(digests={"vllm/vllm-openai:v0.36.0": DIGEST})
     app = create_app(
         settings, lambda_client=MockLambdaClient(),
         storage_factory=lambda fs: MockStorage(),

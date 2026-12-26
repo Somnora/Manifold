@@ -20120,3 +20120,28 @@ the pin, which is what most people come with. `scripts/check-engine-names.py` co
 releases in a few seconds, and has to be run now and then.
 
 **Not tried:** a real GPU. The parsers of the options are the engines' own, the servers behind them did not run.
+
+## 2026-12-25 - Phase 222: the libraries of today
+
+**Why.** Phase 221 asked the engines whether they still take what our templates give them. The other templates have the
+same weakness: an image or a library that moves on while the template stays.
+
+**What it found.**
+- **Neither robot training started.** LeRobot 0.7 (5 November) has Trackio where it had wandb and refuses
+  `--wandb.enable`. Trackio is on by default and sends the run to a Hugging Face Space when there is a token, so it is
+  switched off by name.
+- **No picture was made.** `sdxl-generate` used an image of October 2025, `latest` in name only, and installed the
+  newest diffusers into it. Since August the two want different versions of huggingface-hub. SDXL is a fixed model, so
+  it now has a fixed image and fixed libraries. `whisper-batch` still worked, and got fixed versions for the same reason.
+- **A Qwen4 cluster on vLLM would not have started.** That template is pinned to 0.35.0, where the parser `qwen4` is
+  missing. Pinned to 0.36.0 now; its multi-node code was compared with 0.35.0, which phase 118 had checked.
+- `lora-merge`, the training settings that a brain writes for Axolotl, and nanoGPT needed no change.
+
+**vLLM 0.36.0 has a second web server**, written in Rust, and uses it by itself for text models. It has all routes,
+metrics and LoRA calls that Manifold uses (read in its source).
+
+`scripts/check-engine-names.py` looks at LeRobot's options and at the pinned vLLM as well.
+
+**How it was checked.** LeRobot's own option parser and Axolotl's own settings took what we give them. The scripts of
+`lora-merge`, `sdxl-generate` and `whisper-batch` ran on this Mac with the libraries of today, on tiny models and
+without a GPU. **Not tried:** a real GPU, and the images themselves.

@@ -19,7 +19,7 @@ command: >
   --steps={{steps}} --batch_size={{batch_size}} --save_freq={{save_freq}}
   --output_dir=/data/output/{{run_name}}
   --policy.push_to_hub=false --policy.repo_id=local/{{run_name}}
-  --wandb.enable=false
+  --trackio.enable=false
 
 parameters:
   - name: dataset

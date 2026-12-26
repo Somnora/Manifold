@@ -7,7 +7,8 @@
 # run on a plain official PyTorch+CUDA+cuDNN base with `pip install
 # faster-whisper` at start (~30s). No dependency on a third-party image's
 # internal scripts. cuDNN 9 in the base is what CTranslate2 (the
-# faster-whisper backend) needs for CUDA 12.
+# faster-whisper backend) needs for CUDA 12. Both are fixed versions, as the
+# image is: a CTranslate2 for another CUDA would not start in it.
 #
 # Wiring note: the script lives in $PYCODE and parameters arrive as argv via
 # "$@" INSIDE a single-quoted `bash -c` — the host shell must NOT expand
@@ -18,7 +19,7 @@ description: Batch-transcribe audio/video from persistent input to .srt + .json 
 image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime
 
 command: >
-  bash -c 'pip install --quiet --no-cache-dir faster-whisper &&
+  bash -c 'pip install --quiet --no-cache-dir faster-whisper==1.2.1 ctranslate2==4.9.5 &&
   exec python -c "$PYCODE" "$@"' manifold {{model_size}} {{language}}
 
 parameters:

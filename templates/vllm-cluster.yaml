@@ -27,9 +27,10 @@
 # 127.0.0.1 only, as it always did.
 name: vllm-cluster
 description: Serve a very large model with vLLM on one multi-GPU machine, or across every node of a mesh-ready multi-node cluster (tensor parallel inside each node, pipeline parallel across nodes; API on 127.0.0.1 of node 0, reached through the SSH forward and the /v1 gateway).
-# Pinned: every node must run the same vLLM, and v0.35.0 is the version
-# whose multi-node flags Phase 118 was checked against.
-image: vllm/vllm-openai:v0.35.0
+# Pinned: every node must run the same vLLM. Phase 118 checked the multi-node
+# mode in v0.35.0. Phase 222 compared that code with v0.36.0, which is the
+# first version with the tool-call parser of Qwen4.
+image: vllm/vllm-openai:v0.36.0
 
 # Same override as vllm-serve: the image's ENTRYPOINT is `vllm serve`, which
 # would swallow `python3 -c <script>` as its own arguments. With the

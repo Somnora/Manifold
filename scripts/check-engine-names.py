@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Do the newest vLLM and SGLang still take the parser names that we give them?
+"""Do the newest vLLM, SGLang and LeRobot still take what our templates give them?
 
 Our serve templates use the `latest` images. When an engine drops a name, a
 server with it does not start: SGLang 1.0 dropped `qwen25` and `glm45`, and
 every Qwen model on it failed for three weeks before anybody asked (Phase 221).
-Reads four small files of the engines' newest releases. Costs nothing.
+LeRobot 0.7 dropped `--wandb.enable` in the same way (Phase 222). Looks at the parser names
+of the two engines and at the options of the two robot trainings. Reads a few
+small files of the newest releases. Costs nothing.
 
     cd backend && uv run python ../scripts/check-engine-names.py
 """
 
+import itertools
 import json
 import re
 import sys
@@ -18,6 +21,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from app.model_compiler import FALLBACK_RECIPE, RECIPES  # noqa: E402
+
+TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 
 # engine: its repository, and the file that lists the names of each kind
 ENGINES = {
@@ -36,12 +41,49 @@ def get(url: str) -> str:
         return answer.read().decode("utf-8")
 
 
-def main() -> int:
+def newest(repo: str) -> str:
+    return json.loads(get(
+        f"https://api.github.com/repos/{repo}/releases/latest"))["tag_name"]
+
+
+def versions(engine: str, repo: str) -> list[str]:
+    """The newest one, and the one that the cluster template is fixed to."""
+    cluster = (TEMPLATES / f"{engine}-cluster.yaml").read_text(encoding="utf-8")
+    fixed = re.search(r"^image: \S+:(v[\d.]+)$", cluster, re.M)
+    return sorted({newest(repo), *(fixed.groups() if fixed else ())})
+
+
+def check_lerobot() -> int:
+    """Every option of the robot trainings starts with a field of LeRobot's
+    settings (`--steps`, `--policy.path`). What is after the dot is not
+    looked at."""
+    tag = newest("huggingface/lerobot")
+    path = "src/lerobot/configs/train.py"
+    text = get(f"https://raw.githubusercontent.com/huggingface/lerobot/{tag}/{path}")
+    settings = text.partition("class TrainPipelineConfig")[2]
+    theirs = set(re.findall(r"^    (\w+): ", settings, re.M))
+    if not {"steps", "dataset", "policy"} <= theirs:
+        print(f"FAIL  lerobot {tag}: no settings in {path}. They have moved, or "
+              "are written differently: correct this script.")
+        return 1
     failed = 0
+    for name in ("lerobot-act", "smolvla-finetune"):
+        template = (TEMPLATES / f"{name}.yaml").read_text(encoding="utf-8")
+        ours = set(re.findall(r"(?:^| )--(\w+)[.=]", template, re.M))
+        for option in sorted(ours - theirs):
+            print(f"FAIL  lerobot {tag} has no option --{option}, "
+                  f"which {name}.yaml gives it")
+        failed += len(ours - theirs)
+        print(f"      lerobot {tag}: {len(ours & theirs)} of the {len(ours)} "
+              f"options of {name} are there")
+    return failed
+
+
+def main() -> int:
+    failed = check_lerobot()
     for engine, (repo, files) in ENGINES.items():
-        tag = json.loads(get(
-            f"https://api.github.com/repos/{repo}/releases/latest"))["tag_name"]
-        for kind, path in files.items():
+        for tag, (kind, path) in itertools.product(
+                versions(engine, repo), files.items()):
             text = get(f"https://raw.githubusercontent.com/{repo}/{tag}/{path}")
             # "name": (...),  or  name="name",  or  "name",
             theirs = set(re.findall(r'^ +(?:name=)?"([\w.-]+)"(?:: \(|,$)', text, re.M))

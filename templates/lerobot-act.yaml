@@ -14,8 +14,9 @@
 #
 # The image tag floats (the loader warns): LeRobot moves quickly, and the
 # exact CLI surface below is verified against the image at each real-run
-# gate. wandb is disabled explicitly - an unattended job must never sit
-# waiting on a login prompt.
+# gate. Trackio, which took the place of wandb in LeRobot 0.7 (November
+# 2026), is switched off explicitly: it is on by default and sends the run to
+# a Hugging Face Space when a token is there.
 name: lerobot-act
 description: Train an ACT robot policy from scratch on your recorded episodes (LeRobot format)
 image: huggingface/lerobot-gpu:latest
@@ -27,7 +28,7 @@ command: >
   --steps={{steps}} --batch_size={{batch_size}} --save_freq={{save_freq}}
   --output_dir=/data/output/{{run_name}}
   --policy.push_to_hub=false --policy.repo_id=local/{{run_name}}
-  --wandb.enable=false
+  --trackio.enable=false
 
 parameters:
   - name: dataset

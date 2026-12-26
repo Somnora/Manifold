@@ -41,7 +41,7 @@ CASES = [
      "extract key facts"),
     ("script-run", "python:3.11-slim", "RUNNER",
      {"script": "run.py", "args": "a b c"}, "a b c"),
-    ("sdxl-generate", "huggingface/transformers-pytorch-gpu:latest", "PYCODE",
+    ("sdxl-generate", "pytorch/pytorch:2.14.1-cuda12.6-cudnn9-runtime", "PYCODE",
      {"prompt": "a red cat on a mat"}, "a red cat on a mat"),
     ("lora-merge", "axolotlai/axolotl:main-latest", "MERGE_PY",
      {"adapter_dir": "distill-v1", "output_name": "merged",
