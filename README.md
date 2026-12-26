@@ -5,35 +5,30 @@ ever losing a file or leaking a dollar. One guarded FastAPI backend owns
 every action; a dashboard, a desktop app, and an MCP server for AI agents
 are all thin clients of it.
 
-![The Manifold dashboard: the launch form with purpose and runtime ceilings, and an attributed live instance](docs/images/dashboard.png)
+![The Manifold dashboard in the demo: the launch form with purpose and runtime ceilings, and a running instance with its GPU](docs/images/dashboard.png)
 
-## Try it in 90 seconds, no credentials
+## Try it in a minute, no account
 
-Mock mode runs the entire product against a simulated Lambda cloud: full
-catalog, launches, jobs, terminals, telemetry. Zero spend, no API key.
+1. Download the app from the
+   [latest release](https://github.com/Somnora/Manifold/releases/latest): a
+   .dmg for Apple Silicon or Intel Macs (macOS 13.3 or later), an .msi for
+   Windows. On Linux, run it [from source](#from-source).
+2. Open it. Apple and Microsoft have not checked the app, so your computer
+   blocks it the first time. On a Mac, open it once, then go to System
+   Settings > Privacy & Security and click **Open Anyway**. On Windows, click
+   More info, then Run anyway.
+3. Click **Open the demo** in the welcome.
 
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/) for
-the Python side and [Node](https://nodejs.org/) 20+ for the dashboard.
-Neither ships with macOS or Linux by default:
+The demo is the whole product against a simulated cloud: launches, jobs,
+terminals, telemetry, with invented machines and a month of invented history.
+No key, no spend. It opens in your browser beside the app and deletes its
+files when you end it or quit the app. Launch an instance, queue a
+`vllm-serve` job, watch it go ready, open the chat.
 
-```bash
-# macOS / Linux
-curl -LsSf https://astral.sh/uv/install.sh | sh    # or: brew install uv
-node --version                                     # need v20 or newer
-```
+For real work, add your Lambda API key in the welcome or under Settings. The
+app checks it and stores it on your computer.
 
-```bash
-# terminal 1: backend (from backend/)
-uv sync
-MANIFOLD_MOCK=1 uv run uvicorn app.main:create_default_app --factory
-
-# terminal 2: dashboard (from dashboard/)
-npm install && npm run dev    # then open http://localhost:3000
-```
-
-Launch an instance, queue a `vllm-serve` job, watch it go ready, open the
-chat. Everything you see works identically against the real cloud once a
-Lambda API key is pasted into Settings.
+## What it does
 
 **Know your hardware.** The launch form carries a built-in guide to the
 whole ladder, from a single A10 to an 8x B200 node: what each card is for,
@@ -46,10 +41,11 @@ works through the same guarded backend: launches ride your own
 touches Manifold), the catalog shows live zone availability with dated
 list prices labelled as such, and your GPU quota appears on the launch
 form before you click, because fresh GCP projects hold zero and that
-blocks more first launches than anything else. New and scratch-only for
-now; see docs/gcp.md. Shadeform, one API over many smaller clouds, is
-behind the same guards once its key is in Settings; it is scratch-only
-too, and no real machine has been run through it yet.
+blocks more first launches than anything else. A data volume keeps your files
+when the machine is gone; see [docs/gcp.md](docs/gcp.md). Shadeform, one API
+over many smaller clouds, is behind the same guards once its key is in
+Settings. It has no permanent disks yet, and no real machine has been run
+through it.
 
 ## Why it exists
 
@@ -95,19 +91,66 @@ survives disconnects and backend restarts, records its exit code, and
 counts as activity, so the box protects itself from the idle sweep while
 an rsync or a compile runs.
 
-![The Jobs page: a served model ready with tuning flags via extra_args, cost estimate before launch, job history](docs/images/jobs.png)
+![The Jobs page in the demo: a served model ready with tuning flags via extra_args, a cost estimate before the launch, and the job history](docs/images/jobs.png)
 
 The whole distillation loop is templates end to end: `llm-synthesize`
 (teacher writes a training set) -> `axolotl-finetune` (LoRA on the student)
 -> `lora-merge` (fold the adapter into a standalone model) -> `vllm-serve`
-(serve your model by path). See `docs/distill-your-own-model.md`.
+(serve your model by path). See
+[docs/distill-your-own-model.md](docs/distill-your-own-model.md). Your own
+templates go beside the bundled ones:
+[docs/custom-templates.md](docs/custom-templates.md).
 
 Persistent filesystems are first-class: browse, upload, download, and create
 new filebases in any region from the Storage page.
 
-![The Storage page: browse the persistent filesystem, create a filebase in any region](docs/images/storage.png)
+![The Storage page in the demo: browse the persistent filesystem, create a filebase in any region](docs/images/storage.png)
 
-## Built for AI agents
+## Any model, on a GPU or on this computer
+
+On the Models page, name a model from Hugging Face. Manifold works out how much
+memory it needs with its context, picks the engine (vLLM, SGLang or llama.cpp)
+and its settings, and lists the machines that fit across your clouds. One click
+launches the one you choose, through the same guards, and serves the model.
+
+![Deploy Any Model in the demo: a plan for Qwen3 8B with the machines that fit it, at invented prices](docs/images/models.png)
+
+- **Without a GPU to rent.** Paste a link to a GGUF file on Hugging Face,
+  download it, and run it with llama.cpp on your own machine. On Apple Silicon
+  Manifold also starts MLX models, and Ollama and LM Studio are found by
+  themselves. No cloud account needed. Step by step: [docs/local-hub.md](docs/local-hub.md).
+- **One address for all of them.** The gateway at `localhost:8000/v1` speaks
+  the protocols of OpenAI and Anthropic, so Claude Code, Codex, OpenCode, Aider
+  and your own scripts can work with a model on your GPU. **Connect Any
+  Agent** on the Models page shows the one command for each. The model server
+  itself stays on the instance's loopback; requests travel over the managed SSH
+  connection. Aliases, LoRA adapters and several servers behind one name:
+  [docs/openai-proxy.md](docs/openai-proxy.md).
+
+## A coding agent you can stop
+
+The Workbench runs coding sessions on any of these models: in a folder on your
+computer that you allowed, on a GPU instance, or without files. It reads and
+edits by itself and asks before a command that could change something. In a git
+repository it saves a checkpoint before each change, so that you can go back,
+and never touches your branch or index.
+
+![The Workbench: an agent has fixed a function and waits for approval before it runs the test](docs/images/workbench.png)
+
+*A real session in a throwaway repository, driven by a scripted model.*
+
+- Commands run in a Docker container or directly on your computer, as you pick.
+- A session can start helpers, each in a private copy of the folder. Their work
+  comes back file by file, and on a conflict nothing is written.
+- A shootout gives several models the same tasks and scores what the check
+  says, not what the model says about itself.
+- The same sessions run in a terminal with `manifold-agent`.
+
+So far it has been tried with small models on a Mac, not with the large ones a
+rented GPU can serve. [docs/agent-harness.md](docs/agent-harness.md) has the
+whole guide, and ends with what is not done.
+
+## Your own agents, over MCP
 
 Any MCP client (Claude Code, Claude Desktop, Codex, Gemini CLI) gets 85
 tools that flow through the same guarded backend, so an agent hits the same
@@ -140,7 +183,8 @@ Research API keys (YouTube, X, congress.gov) live in one audited vault
 behind the same backend: any agent can deposit or fetch them, every fetch
 records who and what for, and a brand-new agent CLI inherits every key the
 moment it connects instead of needing its own dotfiles married over.
-Full setup for every client: `docs/mcp-setup.md`.
+Full setup for every client: [docs/mcp-setup.md](docs/mcp-setup.md). Several
+people on one Manifold: [docs/team-mode.md](docs/team-mode.md).
 
 To check the wiring instead of guessing, ask the app:
 
@@ -158,45 +202,52 @@ looking where it already looks. The dashboard says "no agent connected"
 until the first MCP call ever arrives.
 
 There is also Autopilot, an agent loop that runs *inside* Manifold, driven
-by any brain: a model served on your own instance, a local Ollama or
-LM Studio model, or a frontier API. Spend actions pause for your approval.
+by any brain: a model served on your own instance, a model on this computer,
+or a frontier API. It works on Manifold itself, with jobs and machines where the
+Workbench works on files. Launches pause for your approval, and jobs and
+shutdowns too if you want.
 
-![Autopilot: give a goal, pick a brain, gate the spend actions on your approval](docs/images/autopilot.png)
+![Autopilot in the demo: give a goal, pick a brain, choose what has to ask first](docs/images/autopilot.png)
 
-And the OpenAI-compatible proxy at `localhost:8000/v1` points any existing
-tool (aider, opencode, your own scripts) at a model served on your GPU. A
-running serve job's card has an "Open in terminal" button that opens a local
-shell already wired to it.
+## From source
 
-## Desktop app
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) for
+the Python side (it fetches the right Python by itself) and
+[Node](https://nodejs.org/) 20 or newer for the dashboard.
 
-Download it from the
-[latest release](https://github.com/Somnora/Manifold/releases/latest): a
-.dmg for Apple Silicon or Intel Macs (macOS 13.3 or later), an .msi for
-Windows. It is a Tauri shell around the same backend with the dashboard
-bundled. First run asks for your Lambda API key, validates it, and stores it
-locally.
+```bash
+# macOS / Linux
+curl -LsSf https://astral.sh/uv/install.sh | sh    # or: brew install uv
+node --version                                     # need v20 or newer
+```
 
-To look around first, with no account and no spend, click **Open the demo** in
-the welcome or under Settings. It opens in your browser beside the app, with
-invented machines and a month of invented history, and deletes its files when
-you end it or quit the app. From a terminal, where Ctrl+C ends it:
+```bash
+# terminal 1: backend in mock mode (from backend/)
+uv sync
+MANIFOLD_MOCK=1 uv run uvicorn app.main:create_default_app --factory
+
+# terminal 2: dashboard (from dashboard/)
+npm install && npm run dev    # then open http://localhost:3000
+```
+
+Mock mode is what the demo runs on: a simulated cloud, no key, no spend. Leave
+out `MANIFOLD_MOCK=1` for the real one.
+
+The desktop app is a Tauri shell around the same backend with the dashboard
+bundled; [docs/desktop-build.md](docs/desktop-build.md) builds it. Its demo also
+starts from a terminal, where Ctrl+C ends it:
 
 ```bash
 "/Applications/Manifold.app/Contents/MacOS/manifold-backend" --demo
 ```
-
-Apple and Microsoft have not checked the app, so your computer blocks it the
-first time. On a Mac, open it once, then go to System Settings > Privacy &
-Security and click **Open Anyway**. On Windows, click More info, then Run
-anyway. Build instructions: `docs/desktop-build.md`.
 
 ## Layout
 
 - `backend/` FastAPI orchestrator (Python 3.14, SQLite, asyncssh)
 - `dashboard/` Next.js dashboard
 - `templates/` bundled YAML job templates
-- `docs/` user guides (MCP setup, distillation, data pipelines, proxy)
+- `desktop/` the desktop app's shell
+- `docs/` user guides
 - `DECISIONS.md` running log of every non-obvious choice and why
 - `CLAUDE.md` build/run/test reference
 
@@ -205,13 +256,13 @@ anyway. Build instructions: `docs/desktop-build.md`.
 ```bash
 cd backend
 uv sync
-uv run pytest          # 9,200+ tests, all against mocks; no live spend
+uv run pytest          # 10,700+ tests, all against mocks; no live spend
 ```
 
 Hard rules: no live spend in tests, all guards live in the backend, clients
-never get a path around them. The full list is in `CLAUDE.md`, and
-`CONTRIBUTING.md` explains how to work with them.
+never get a path around them. The full list is in [CLAUDE.md](CLAUDE.md), and
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to work with them.
 
 ## License
 
-MIT. See `LICENSE`.
+MIT. See [LICENSE](LICENSE).

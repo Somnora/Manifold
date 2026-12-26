@@ -20430,3 +20430,32 @@ it.
 
 **Rejected:** the last lines of the log in the notification. Notifications are kept, and such a log is where a token can
 stand. **Rejected:** `chown` of the whole home folder afterwards: it would also take what others put there.
+
+## 2026-12-26 - Phase 234: the README shows today's app
+
+**Why.** The README is the first page that somebody sees, and it was four months behind. Its pictures had a menu
+without Models and Workbench. It never said that Manifold has a coding agent of its own, deploys a model by its
+name, runs one on this computer, or puts Claude Code on a model of yours. "Try it in 90 seconds" began with
+installing uv and Node, and the app with its demo stood near the end. It called Google Cloud scratch-only, which
+ended with the data volumes.
+
+**What it says now.** The app and "Open the demo" come first, and the way from source later. Two new parts are
+about models and about the Workbench. The second says what has not been tried (large models on a rented GPU),
+because the guide says so too, and somebody who decides by the README should not find out later.
+
+**The pictures** come from `dashboard/e2e/support/readme-pictures.mjs`: one command against a running demo. The old ones
+were made by hand, so nobody made them again.
+- The Workbench picture is a real session in a throwaway repository with a scripted model, and its caption says
+  so. In the demo a session has no files, and its model says that it is none.
+- *Taking them in the tests, and failing when they differ*: every change to a page would fail it, and a picture
+  that is slightly old does no harm.
+- They show the demo as it is, with "DEMO DATA" and invented prices. The list of programs found on this computer
+  is left out of the Autopilot picture.
+
+**Found on the way.**
+- The README promises that the demo deletes its files. It did with Ctrl+C and when the app quits. After `kill`,
+  or when its terminal window was closed, the folder stayed: uvicorn stops on SIGTERM and then sends it again,
+  which ended Python before the folder was deleted, and SIGHUP ended it at once. Both now end the demo as Ctrl+C
+  does (tried with a real terminal that goes away, too).
+- The deploy wizard said that it "computes exact VRAM". It is arithmetic from the model's config, so it says what
+  it does instead.

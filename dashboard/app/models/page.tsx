@@ -701,8 +701,8 @@ function DeployModelWizard({
               Deploy Any Model
             </h2>
             <p className="text-xs text-zinc-500">
-              Backend serving compiler computes exact VRAM, KV cache, engine
-              parsers, and ranked GPUs across Lambda, GCP & Shadeform.
+              Works out how much VRAM the model and its KV cache need, picks the
+              engine and its settings, and lists the machines that fit, best first.
             </p>
           </div>
           <button

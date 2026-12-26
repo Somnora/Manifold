@@ -109,7 +109,7 @@ def test_mock_stays_open_even_after_real_mode_minted_a_token(tmp_path):
 
     Real mode mints a token and persists it to .env. Every later MOCK start
     then read it back and enforced it, so one accidental real-mode start
-    permanently gated the README's "Try it in 90 seconds, no credentials"
+    permanently gated the README's mock mode, "no key, no spend",
     behind a credential the reader does not have. Mock mode has nothing to
     protect - mock client, no cloud, no spend - and NetworkGuardMiddleware
     still refuses any non-loopback caller regardless. Found by the

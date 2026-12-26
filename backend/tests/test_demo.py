@@ -96,6 +96,27 @@ def test_the_demo_runs_beside_the_app_and_leaves_nothing(tmp_path):
     assert not (home / ".config").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("how", ["SIGTERM", "SIGHUP"])
+def test_a_demo_that_is_killed_or_loses_its_window_leaves_nothing(tmp_path, how):
+    """Only Ctrl+C deleted the files. `kill`, and closing the terminal window,
+    left the folder there each time."""
+    demo = subprocess.Popen(
+        [sys.executable, "-u", "desktop.py", "--demo"],
+        cwd=Path(desktop.__file__).parent, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        env={**os.environ, "HOME": str(tmp_path), "TMPDIR": str(tmp_path), "BROWSER": "true %s"})
+    try:
+        assert "The Manifold demo is at" in demo.stdout.readline()
+        assert len(list(tmp_path.glob("manifold-demo-*"))) == 1
+        demo.send_signal(getattr(signal, how))
+        said, _ = demo.communicate(timeout=PATIENCE_SECONDS)
+    finally:
+        demo.kill()
+    assert list(tmp_path.glob("manifold-demo-*")) == [], said
+    assert demo.returncode == 0 and "Traceback" not in said, said
+
+
 def test_the_app_names_the_command_and_a_checkout_does_not(monkeypatch):
     assert breadcrumb.demo_command() is None
     monkeypatch.setattr(breadcrumb, "_FROZEN", True)

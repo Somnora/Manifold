@@ -205,10 +205,22 @@ def run_demo() -> None:
     A process, a port and a folder of its own, so the app may keep running:
     nothing here opens its database or its .env, and no client of it ends up
     at invented machines. The folder is deleted at the end."""
+    import signal
     import socket
     import tempfile
     import webbrowser
     from pathlib import Path
+
+    # `kill`, and a terminal window that is closed (SIGHUP), end it as Ctrl+C
+    # does, so that the folder goes too. uvicorn stops on SIGTERM and then sends
+    # it again, to whoever listened before: that is us.
+    def ended(*_) -> None:
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, ended)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP,
+                      lambda *_: signal.raise_signal(signal.SIGTERM))
 
     with tempfile.TemporaryDirectory(prefix="manifold-demo-",
                                      ignore_cleanup_errors=True) as folder:
