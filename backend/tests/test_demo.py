@@ -55,6 +55,23 @@ def test_the_demo_runs_beside_the_app_and_leaves_nothing(tmp_path):
                       for b in _get(f"{url}/brains")["brains"]):
             assert time.monotonic() < end, _get(f"{url}/tasks")
             time.sleep(0.1)
+        # An agent session to read. Nothing continues it: that would run commands
+        # on this computer, and the demo has no token to guard them.
+        (session,) = _get(f"{url}/harness/sessions")["sessions"]
+        assert session["title"].startswith("Invented example")
+        for action, body in (("messages", {"content": "Go on."}), ("resume", {}),
+                             ("fork", {"from_step": 5}),
+                             ("rollback", {"checkpoint_id": "seed-checkpoint-5"})):
+            refused = httpx.post(f"{url}/harness/sessions/{session['id']}/{action}",
+                                 timeout=PATIENCE_SECONDS, json=body)
+            assert refused.status_code == 409, (action, refused.text)
+            assert "Local workspaces are off" in refused.json()["detail"]
+        # Nor does one start on the invented machine, and it says why.
+        (machine,) = _get(f"{url}/instances")["instances"]
+        refused = httpx.post(f"{url}/harness/sessions", timeout=PATIENCE_SECONDS, json={
+            "model": "support-8b", "workspace_kind": "remote_gpu",
+            "instance_id": machine["id"], "workspace_root": "/lambda/nfs/manifold-data"})
+        assert refused.status_code == 409 and "invented" in refused.json()["detail"]
         # A first job runs on the machine from the invented history, and that
         # leaves room for a first launch.
         assert len(_get(f"{url}/instances")["instances"]) == 1

@@ -1980,6 +1980,10 @@ class HarnessRuntime:
                 executor, root_req, allowed_roots=self._remote_allowed_roots,
                 mount_check=self._mount_check(instance_id))
         except RootRefused as exc:
+            if self._mock_mode and isinstance(exc.__cause__, WorkspaceUnavailable):
+                raise HarnessError(409, "No agent can work on this machine: it is "
+                                        "invented (mock mode), and nothing on it "
+                                        "answers.") from exc
             raise HarnessError(exc.status, exc.message) from exc
         except WorkspaceError as exc:
             raise HarnessError(409, str(exc)) from exc

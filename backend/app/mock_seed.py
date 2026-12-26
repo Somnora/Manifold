@@ -7,10 +7,11 @@ spend page reading $0.00 over an empty ledger. Nothing to look at, nothing
 to screenshot, nothing to check the cost arithmetic against.
 
 This module fills that gap with fixture rows covering every cost state the
-spend feature models, with the jobs that ran on some of those machines, and
-with a model that is served on the one that still runs. It writes invented dollar amounts into a ledger whose
-entire value is being trustworthy, and there is no undo for that, so it is
-gated TWICE and refuses unless BOTH gates agree:
+spend feature models, with the jobs that ran on some of those machines, a
+model that is served on the one that still runs, and one agent session to
+read. It writes invented dollar amounts into a ledger whose entire value is
+being trustworthy, and there is no undo for that, so it is gated TWICE and
+refuses unless BOTH gates agree:
 
   1. the caller passes `mock=True` explicitly, and
   2. the database THIS CONNECTION IS ATTACHED TO is named `<stem>-mock.db`.
@@ -32,8 +33,9 @@ Everything it writes is identifiable by inspection:
 
   - launch ids are `seed-0001`, `seed-0002`, ... never a uuid, so `grep
     seed-` finds every fabricated row in the database, in a screenshot, or
-    in a test assertion; the jobs are `seed-j01`, ..., and the first line of
-    each one's log says that it is invented;
+    in a test assertion; the jobs are `seed-j01`, ..., and the session is
+    `seed-session`; the first line of each says that it is invented,
+    and so does the title of the session;
   - each row gets one `mock_seed` audit entry naming what was fabricated,
     so the Audit tab is a complete account of the invented spend.
 
@@ -51,6 +53,8 @@ number (live burn) it exists to show.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -240,6 +244,7 @@ def seed_mock_history(db, *, days: int, now_iso: str, mock: bool,
         if row.status == "active":
             _queue_served_model(db, f"{SEED_ID_PREFIX}j{len(ids) + 1:02d}",
                                 launch_id, [model_from])
+    _write_session(db, now)
     return len(rows)
 
 
@@ -374,6 +379,63 @@ def register_live_instances(db, client) -> list[str]:
     return registered
 
 
+def _write_session(db, now: datetime) -> None:
+    """One finished agent session, to read on the Workbench.
+
+    The demo refuses a real one in a folder of this computer, and it should: it
+    has no API token, so nothing would guard the commands. This shows what such
+    a session looks like. The rows have the shape of a recorded real one."""
+    session = f"{SEED_ID_PREFIX}session"
+    clock = now - timedelta(hours=20)
+    begun, prompt = _iso(clock), "Invented for the demo: no model has read this."
+    turns = [("user", {"content": _TASK})]
+    used, steps = 0, 0
+    for tokens, cached, written, seconds, call, result in _STEPS:
+        used, steps = used + tokens + written, steps + 1
+        reply = {"latency_ms": int(seconds * 1000), "cached_tokens": cached,
+                 "usage": {"prompt_tokens": tokens, "completion_tokens": written,
+                           "total_tokens": tokens + written,
+                           "prompt_tokens_details": {"cached_tokens": cached}}}
+        if call is None:
+            turns.append(("assistant", {**reply, "content": result}))
+            continue
+        name, arguments, meta = call
+        call_id = f"call_{steps}"
+        turns.append(("assistant", {**reply, "tool_calls": [
+            {"id": call_id, "name": name, "arguments": json.dumps(arguments)}]}))
+        turns.append(("tool", {"content": result, "tool_name": name,
+                               "tool_call_id": call_id,
+                               "meta": {"ok": True, **meta}}))
+    for role, turn in turns:
+        clock += timedelta(milliseconds=turn.get("latency_ms", 0))
+        db.add_harness_turn(session, role, at=_iso(clock), **turn)
+    db.create_harness_session({
+        "id": session, "title": "Invented example: fix the discount",
+        "created_by": _CREATED_BY, "workspace_kind": "local",
+        "workspace_root": "/home/demo/shop", "sandbox": "host",
+        "model_ref": "Qwen/Qwen3-8B", "status": "completed",
+        "system_prompt": prompt, "tools_json": "[]",
+        "system_prompt_hash": hashlib.sha256(f"{prompt}\n[]".encode()).hexdigest(),
+        "tool_mode": "native", "context_window": 32768,
+        "context_window_source": "server", "max_output_tokens": 4096,
+        "gated_classes": ["gpu_spend", "shell_mutating", "shell_destructive",
+                          "external_mcp_write"],
+        "mcp_servers": [], "tokens_used": used,
+        "last_prompt_tokens": _STEPS[-1][0], "last_call_epoch": 0,
+        "steps_this_run": steps, "run_seq": 1,
+        "created_at": begun, "updated_at": _iso(clock)})
+    for step, changed in ((5, []), (7, [{"status": "M", "path": "prices.py"}])):
+        db.add_harness_checkpoint({
+            "id": f"{SEED_ID_PREFIX}checkpoint-{step}", "session_id": session,
+            "step_index": step, "kind": "auto", "files_changed": changed,
+            "git_ref": f"refs/manifold/checkpoints/{session}/{step}",
+            "commit_sha": hashlib.sha1(f"{session}/{step}".encode()).hexdigest(),
+            "created_at": begun})
+    db.record_audit(AUDIT_ACTOR, AUDIT_ACTION,
+                    f"{session}: fabricated agent session; mock-mode demo data, "
+                    f"not real spend")
+
+
 def add_files(storage, now_iso: str) -> None:
     """What the invented jobs read and wrote, on the mock filesystem. The
     dates are those of the jobs, roughly."""
@@ -425,6 +487,39 @@ _TRANSCRIBED = _Job(
     outputs=("transcripts", "cache/huggingface"), log=(
         "loading faster-whisper 'large-v3' on CUDA (float16) ...",
         "done: 1 transcribed, 0 failed -> /data/output"))
+
+# What the agent of the invented session was asked, and its five replies: tokens
+# read (and how many of them from the cache), tokens written, seconds, the call
+# with what the harness notes beside its result, and the result.
+_TASK = ("[demo] This session is invented: nothing ran.\n\nThe discount in "
+         "prices.py is wrong. Find out why, fix it and run the test.")
+_WRONG, _RIGHT = "return price - percent", "return max(0, price - price * percent / 100)"
+_STEPS = (
+    (3196, 0, 31, 1.9, ("read_file", {"path": "prices.py"}, {}),
+     "     1\tdef with_discount(price, percent):\n"
+     '     2\t    """The price after a discount, never below zero."""\n'
+     f"     3\t    {_WRONG}"),
+    (3326, 3216, 33, 0.8, ("read_file", {"path": "test_prices.py"}, {}),
+     "     1\tfrom prices import with_discount\n     2\t\n"
+     '     3\tassert with_discount(80, 25) == 60\n     4\tprint("1 passed")'),
+    (3451, 3344, 78, 1.8,
+     ("edit_file", {"path": "prices.py", "old_text": _WRONG, "new_text": _RIGHT},
+      {"data": {"path": "prices.py", "replacements": 1, "lines": [3]}}),
+     "Edited prices.py: replaced 1 occurrence (line 3).\n"
+     "--- a/prices.py\n+++ b/prices.py\n@@ -1,3 +1,3 @@\n"
+     " def with_discount(price, percent):\n"
+     '     """The price after a discount, never below zero."""\n'
+     f"-    {_WRONG}\n+    {_RIGHT}"),
+    (3642, 3520, 34, 0.9,
+     ("run_shell", {"command": "python3 test_prices.py"},
+      {"approval": "approved", "approval_class": "shell_mutating",
+       "risk": "mutating", "data": {"exit_code": 0, "sandbox": "host",
+                                    "risk": "mutating", "cwd": "."}}),
+     "exit 0\n1 passed"),
+    (3752, 3664, 29, 0.7, None,
+     "It took the percentage off as an amount: 25 % of 80 is 20, not 25. "
+     "The test passes now."),
+)
 
 # On the mock filesystem: name, bytes, hours ago.
 _FILES = (

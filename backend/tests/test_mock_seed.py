@@ -371,6 +371,50 @@ def test_the_jobs_are_ones_that_the_templates_take(mock_db, mock_db_path):
                 template, values, "manifold-data")
 
 
+def test_the_session_to_read_makes_sense(mock_db, mock_db_path):
+    """The Workbench of the demo was empty, and a real session in a folder of
+    this computer is refused there. What this one says is true of its files."""
+    import json
+
+    from app.harness.run_record import what_it_did
+
+    seeded(mock_db, mock_db_path)
+    (session,) = mock_db.list_harness_sessions()
+    turns = mock_db.list_harness_turns(session["id"])
+    assert session["id"].startswith("seed-") and "Invented" in session["title"]
+    assert "invented" in turns[0]["content"]
+    assert session["status"] == "completed"
+    assert session["tokens_used"] == sum(t["usage"]["total_tokens"]
+                                         for t in turns if t["usage"])
+    assert session["created_at"] <= turns[0]["created_at"]
+    assert turns[-1]["created_at"] <= session["updated_at"] < NOW
+
+    calls = {c["id"]: c for t in turns for c in t["tool_calls"] or []}
+    results = [t for t in turns if t["role"] == "tool"]
+    assert [t["tool_call_id"] for t in results] == list(calls)
+    # The files as the session read them, the change it made, and its test.
+    files = {}
+    for turn in results[:2]:
+        path = json.loads(calls[turn["tool_call_id"]]["arguments"])["path"]
+        files[path] = "\n".join(line.split("\t", 1)[1]
+                                for line in turn["content"].splitlines())
+    edit = json.loads(calls[results[2]["tool_call_id"]]["arguments"])
+    before = files["prices.py"]
+    after = before.replace(edit["old_text"], edit["new_text"])
+    for line in after.splitlines():
+        assert line in results[2]["content"]
+    test = files["test_prices.py"].split("\n", 1)[1]
+    exec(after + "\n" + test, {})
+    with pytest.raises(AssertionError):
+        exec(before + "\n" + test, {})
+
+    did = what_it_did(turns, root=session["workspace_root"])
+    assert did["files_written"] == ["prices.py"]
+    assert (did["commands_run"], did["commands_failed"]) == (1, 0)
+    for point in mock_db.list_harness_checkpoints(session["id"]):
+        assert turns[point["step_index"]]["tool_calls"], point
+
+
 def test_a_short_window_holds_the_jobs_too(mock_db, mock_db_path):
     seeded(mock_db, mock_db_path, days=1)
     for task in mock_db.list_tasks():
@@ -407,16 +451,18 @@ def test_seeding_twice_does_not_duplicate(mock_db, mock_db_path):
     assert seeded(mock_db, mock_db_path) == 0
     assert len(mock_db.list_launches()) == created
     assert len(mock_db.list_tasks()) == JOBS
-    assert len(mock_seed_audit(mock_db)) == created + JOBS
+    assert len(mock_db.list_harness_sessions()) == 1
+    assert len(mock_seed_audit(mock_db)) == created + JOBS + 1
 
 
-def test_one_audit_row_per_seeded_launch_and_job(mock_db, mock_db_path):
+def test_one_audit_row_for_everything_that_is_seeded(mock_db, mock_db_path):
     created = seeded(mock_db, mock_db_path)
     audit = mock_seed_audit(mock_db)
 
-    assert len(audit) == created + JOBS
+    assert len(audit) == created + JOBS + 1
     assert {row["actor"] for row in audit} == {"backend"}
-    ids = {row["id"] for row in mock_db.list_launches() + mock_db.list_tasks()}
+    ids = {row["id"] for row in mock_db.list_launches() + mock_db.list_tasks()
+           + mock_db.list_harness_sessions()}
     for row in audit:
         assert row["detail"].split(":")[0] in ids
         assert "not real spend" in row["detail"]

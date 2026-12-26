@@ -4079,8 +4079,10 @@ class Database:
                          usage: dict | None = None,
                          latency_ms: int | None = None,
                          cached_tokens: int | None = None,
-                         meta: dict | None = None) -> dict:
+                         meta: dict | None = None,
+                         at: str | None = None) -> dict:
         """Append one turn and return it decoded, with its step_index.
+        `at` is for the demo's invented session; a real turn takes the clock.
         An empty tool_calls list is stored as NULL (one spelling of "no
         calls"); usage None means the server reported none."""
         if role not in HARNESS_TURN_ROLES:
@@ -4092,7 +4094,7 @@ class Database:
              tool_call_id, tool_name,
              json.dumps(usage) if usage is not None else None,
              latency_ms, cached_tokens,
-             json.dumps(meta) if meta else None, utcnow()),
+             json.dumps(meta) if meta else None, at or utcnow()),
         ).fetchall()
         return self._harness_turn_row(rows[0])
 

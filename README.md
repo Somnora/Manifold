@@ -138,7 +138,8 @@ and never touches your branch or index.
 
 ![The Workbench: an agent has fixed a function and waits for approval before it runs the test](docs/images/workbench.png)
 
-*A real session in a throwaway repository, driven by a scripted model.*
+*A real session in a throwaway repository, driven by a scripted model. The demo
+has an invented one to read.*
 
 - Commands run in a Docker container or directly on your computer, as you pick.
 - A session can start helpers, each in a private copy of the folder. Their work

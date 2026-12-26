@@ -20499,3 +20499,28 @@ row. The graph now leaves room for them, and `job-pipeline.mjs` measures it.
 and the model goes with it. The Workbench starts empty. A session can be
 started there, but the made-up model only lists the machines and says that no
 model answered.
+
+## 2026-12-26 - Phase 236: the demo has an agent session to read
+
+**Problem:** The README shows the Workbench with an agent that fixes a function
+and asks before it runs the test. Whoever then opened the Workbench in the demo
+found an empty page. A session started there can only list the machines.
+
+**Decided:** `mock_seed.py` writes one finished session: the same task, with its
+files, the edit, the approved command, two checkpoints and the answer. The rows
+have the shape of a real session that was recorded for this. A test runs the
+code in it: the test in the session fails before the edit and passes after it.
+
+- **It can be read, not continued.** The demo refuses local folders because it
+  has no API token, so nothing would guard commands on the visitor's computer.
+  A message, a fork, a rollback and a resume are refused with that reason, by
+  the checks that are there for every session.
+- **The title says "Invented example".** The first message says it too, but the
+  page opens at the end of the conversation, where that is out of sight.
+
+**Alternatives:** A real session in a throwaway folder with a scripted model.
+It would need an exception to the rule above, or a token for the demo, and it
+would run commands on a computer whose owner only wanted to look. A session on
+the invented GPU machine: nothing on it answers, so none can be created. Whoever
+tried got "the remote path resolver gave no usable answer"; now the refusal says
+that the machine is invented.
