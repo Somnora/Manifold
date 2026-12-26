@@ -38,6 +38,7 @@ import json
 import logging
 import math
 import os
+import random
 import uuid
 import re
 import sqlite3
@@ -94,7 +95,7 @@ from .connections import (
 )
 from .db import Database, node_status_from_launch, utcnow
 from .disk import disk_is_full, hash_file, keep_room
-from .estimates import free_instead
+from .estimates import free_instead, is_arm
 from .lambda_api import (
     FilesystemInfo,
     InstanceInfo,
@@ -160,6 +161,12 @@ UNCONFIRMED_CREATE_GRACE_SECONDS = 300.0
 # the call (see _launch_with_retry) no longer stands for anything.
 _NO_CREATE_PENDING = {"create_unconfirmed_at": None,
                       "create_unconfirmed_name": None}
+
+# Lambda takes one launch in 12 seconds, at most five a minute. A cluster asks
+# for all its nodes at once, so a launch that was turned away waits for its turn:
+# this long, or up to twice as long, and so many times.
+LAUNCH_TURN_SECONDS = 12.0
+LAUNCH_TURNS = 30
 
 # Launch statuses in which a create call may be in flight right now.
 CREATE_IN_FLIGHT_STATUSES = ("launching", "retrying")
@@ -1746,11 +1753,27 @@ class Orchestrator:
         row = self.db.principal_by_name(created_by)
         return (row.get("role") or "operator") if row else None
 
-    def guard_job_target(self, instance_id: str) -> None:
+    def wrong_processor(self, template, *, instance_id: str = "",
+                        instance_type: str | None = None) -> str | None:
+        """Why a template's image cannot run on a machine: it is for x86, and
+        the machine has an ARM processor. None when it can, and when nobody
+        knows the machine's type (one that Manifold did not launch)."""
+        if instance_id:
+            launch = self.db.find_launch_by_instance(instance_id) or {}
+            instance_type = launch.get("launched_type")
+        if not (template and template.x86_only and is_arm(instance_type)):
+            return None
+        return (f"{instance_id or instance_type} has an ARM processor, and the "
+                f"image of {template.name} is only for x86")
+
+    def guard_job_target(self, instance_id: str, template=None) -> None:
         """Refuse a job for one instance that can never run there: it waited
         in the queue for ever. One that is still booting, or whose connection
         is down just now, is fine: the job waits for it."""
         launch = self.db.find_launch_by_instance(instance_id)
+        why = self.wrong_processor(template, instance_id=instance_id)
+        if why:
+            raise LaunchRejected(409, why)
         if instance_id in self.db.auto_managed_instance_ids():
             raise LaunchRejected(
                 409, f"instance {instance_id} belongs to an auto-managed "
@@ -5577,10 +5600,12 @@ class Orchestrator:
         (Phase 201). Trying again is for a list that says there is a machine,
         and for a cloud that does not say."""
         policy = self.settings.launch
-        attempts = 0
+        attempts = turned_away = 0
         types: dict | None = None        # what the cloud listed last
         for round_no in range(policy.max_attempts):
-            for candidate in plan.types_to_try:
+            waiting = list(plan.types_to_try)
+            while waiting:
+                candidate = waiting.pop(0)
                 # Terminated while we were backing off? terminate_cluster
                 # closes pending rows (and cancels tasks, but a cancel can
                 # lose the race); creating an instance now would bill for a
@@ -5696,6 +5721,20 @@ class Orchestrator:
                                   f"{candidate} in {plan.region}",
                             **_NO_CREATE_PENDING,
                         )
+                        continue
+                    if err.is_turned_away and turned_away < LAUNCH_TURNS:
+                        # Nothing was started, and it says nothing about what
+                        # is free: the same type again, as the same attempt.
+                        turned_away += 1
+                        attempts -= 1
+                        waiting.insert(0, candidate)
+                        self.db.update_launch(
+                            plan.launch_id, status="launching", attempts=attempts,
+                            error="Lambda takes only a few launches a minute; "
+                                  "this one waits for its turn",
+                            **_NO_CREATE_PENDING)
+                        await asyncio.sleep(
+                            LAUNCH_TURN_SECONDS * random.uniform(1, 2))
                         continue
                     if err.status >= 500:
                         # Lambda failed while handling the create. It may

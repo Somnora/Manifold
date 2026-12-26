@@ -348,7 +348,13 @@ def vram_from_spec(spec) -> float | None:
 
 
 # A Grace CPU is ARM. Most images, and most programs people bring, are x86.
-_ARM_RE = re.compile(r"\bGH200\b|\bGB200\b", re.I)
+_ARM_RE = re.compile(r"(?<![a-z0-9])G[HB]200(?![0-9])", re.I)
+
+
+def is_arm(*said: str | None) -> bool:
+    """Whether a machine has an ARM processor, by the name of its type
+    (gpu_1x_gh200) or of its GPU."""
+    return any(_ARM_RE.search(text or "") for text in said)
 
 # How many machines a failed launch names. A list to choose from, not a catalog.
 FREE_INSTEAD = 3
@@ -380,7 +386,7 @@ def free_instead(specs, wanted: str, region: str, *, may_launch,
             continue
         here = region in regions
         gpus = f"{spec.gpus} GPUs, " if spec.gpus > 1 else ""
-        arm = (", ARM processor" if _ARM_RE.search(f"{spec.gpu_type} {spec.description}")
+        arm = (", ARM processor" if is_arm(spec.name, spec.gpu_type, spec.description)
                else "")
         found.append((not here, spec.price_cents_per_hour, spec.name,
                       f"{spec.name} ({gpus}{memory:g} GB{arm}, "

@@ -11,6 +11,7 @@
 name: smolvla-finetune
 description: Fine-tune SmolVLA on your episodes for language-conditioned control
 image: huggingface/lerobot-gpu:latest
+x86_only: true
 
 command: >
   lerobot-train

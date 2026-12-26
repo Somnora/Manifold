@@ -4993,6 +4993,10 @@ def create_app(
                 422, "Nothing was queued: a job with auto_manage: true gets a "
                      "machine of its own, so target_instance_id cannot count. "
                      "Leave one of them out.")
+        if req.auto_manage:
+            why = orchestrator.wrong_processor(template, instance_type=req.gpu_type)
+            if why:
+                raise HTTPException(422, f"Nothing was queued: {why}.")
         # Validate NOW so a bad request fails at enqueue, not minutes later
         # on the instance. The dispatcher re-validates before running.
         try:
@@ -5012,7 +5016,7 @@ def create_app(
             target_instance_id=req.target_instance_id, group=None,
             created_by=current_principal())
         if req.target_instance_id and not req.auto_manage:
-            orchestrator.guard_job_target(req.target_instance_id)
+            orchestrator.guard_job_target(req.target_instance_id, template)
             # A loopback port already held on the target box (a running
             # template server or a registered endpoint) is refused NOW,
             # not discovered as a bind error after a multi-GB image pull.

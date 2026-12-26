@@ -1,7 +1,7 @@
 """Lambda Cloud API client.
 
 LambdaClient is the interface everything else depends on. RealLambdaClient
-speaks to https://cloud.lambda.ai/api/v1 over httpx; MockLambdaClient serves
+speaks to https://cloud.lambda.com/api/v1 over httpx; MockLambdaClient serves
 canned data (including scripted capacity failures) so the entire test suite
 and dashboard development run with zero live spend.
 
@@ -15,16 +15,21 @@ API facts verified against the published OpenAPI spec (v1.10.0, July 2026):
 from __future__ import annotations
 
 import abc
+import asyncio
 import copy
+import random
 import time
 import uuid
 from dataclasses import dataclass, field
 
 import httpx
 
-BASE_URL = "https://cloud.lambda.ai/api/v1"
+# Everything about it: BASE_URL + "/openapi.json". It calls the older addresses,
+# cloud.lambda.ai and cloud.lambdalabs.com, deprecated (December 2026).
+BASE_URL = "https://cloud.lambda.com/api/v1"
 
 INSUFFICIENT_CAPACITY = "instance-operations/launch/insufficient-capacity"
+RATE_LIMITED = "global/rate-limited"
 
 
 class LambdaAPIError(Exception):
@@ -41,6 +46,11 @@ class LambdaAPIError(Exception):
     @property
     def is_capacity_error(self) -> bool:
         return self.code == INSUFFICIENT_CAPACITY
+
+    @property
+    def is_turned_away(self) -> bool:
+        """Too many requests. Lambda has not done what was asked."""
+        return self.status == 429
 
 
 # -- Data shapes (only the fields Manifold uses) ------------------------------
@@ -282,6 +292,12 @@ class SwappableLambdaClient(LambdaClient):
 ASK_SECONDS = 8.0
 ASK_AGAIN_SECONDS = 15.0
 
+# Lambda allows one request a second. How often one that it turned away is sent
+# again, after a second or two each time: a question is asked again by the page
+# anyway, but a machine that is not ended goes on billing.
+READ_TRIES = 4
+CHANGE_TRIES = 12
+
 
 class RealLambdaClient(LambdaClient):
     def __init__(self, api_key: str, base_url: str = BASE_URL,
@@ -309,6 +325,10 @@ class RealLambdaClient(LambdaClient):
         decides from it whether a machine may exist). The rest use _read and
         _change, which say it in words."""
         resp = await self._http.request(method, path, json=json, **options)
+        if resp.status_code == 429:     # may be a page, not JSON
+            raise LambdaAPIError(
+                RATE_LIMITED, "Lambda gets too many requests from this account "
+                "and did not do this one.", "Try again in a minute.", 429)
         body = resp.json() if resp.content else {}
         if resp.status_code >= 400:
             err = body.get("error", {})
@@ -320,11 +340,23 @@ class RealLambdaClient(LambdaClient):
             )
         return body.get("data", {})
 
+    async def _in_turn(self, tries: int, method: str, path: str, **options):
+        """One request, sent again while Lambda turns it away. The times differ,
+        so that several that were turned away together do not come together."""
+        while True:
+            tries -= 1
+            try:
+                return await self._request(method, path, **options)
+            except LambdaAPIError as err:
+                if not err.is_turned_away or not tries:
+                    raise
+            await asyncio.sleep(random.uniform(1, 2))
+
     async def _read(self, path: str, what: str):
         """Ask for something, a second time if there was no answer."""
         try:
-            return await self._request(
-                "GET", path, timeout=httpx.Timeout(ASK_SECONDS))
+            return await self._in_turn(
+                READ_TRIES, "GET", path, timeout=httpx.Timeout(ASK_SECONDS))
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             raise self._no_answer(exc, what) from None
         except (httpx.RequestError, ValueError):
@@ -337,10 +369,10 @@ class RealLambdaClient(LambdaClient):
 
     async def _change(self, method: str, path: str, doubt: str,
                       json: dict | None = None):
-        """Ask for a change, once. `doubt` is what nobody can know when the
-        answer is lost, and what to look at."""
+        """Ask for a change, once, or until Lambda takes it. `doubt` is what
+        nobody can know when the answer is lost, and what to look at."""
         try:
-            return await self._request(method, path, json=json)
+            return await self._in_turn(CHANGE_TRIES, method, path, json=json)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             raise self._no_answer(exc, "this, so nothing was sent") from None
         except (httpx.RequestError, ValueError) as exc:
@@ -384,7 +416,7 @@ class RealLambdaClient(LambdaClient):
         return result
 
     async def list_filesystems(self) -> list[FilesystemInfo]:
-        data = await self._read("/file-systems", "the filesystems")
+        data = await self._read("/filesystems", "the filesystems")
         return [
             FilesystemInfo(
                 id=fs["id"],
@@ -399,8 +431,6 @@ class RealLambdaClient(LambdaClient):
 
     async def create_filesystem(self, *, name: str,
                                 region: str) -> FilesystemInfo:
-        # Lambda API quirk: the LIST route is /file-systems (hyphenated),
-        # the CREATE route is /filesystems. Both verified against the docs.
         data = await self._change(
             "POST", "/filesystems", json={"name": name, "region": region},
             doubt="Whether the filesystem was created is not known. Look at the "
@@ -418,7 +448,6 @@ class RealLambdaClient(LambdaClient):
         )
 
     async def delete_filesystem(self, fs_id: str) -> None:
-        # Same route-naming quirk as create: /filesystems, not /file-systems.
         await self._change(
             "DELETE", f"/filesystems/{fs_id}",
             doubt="Whether the filesystem was deleted is not known. Look at the "

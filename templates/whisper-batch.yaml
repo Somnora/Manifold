@@ -17,6 +17,7 @@
 name: whisper-batch
 description: Batch-transcribe audio/video from persistent input to .srt + .json (faster-whisper)
 image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime
+x86_only: true
 
 command: >
   bash -c 'pip install --quiet --no-cache-dir faster-whisper==1.2.1 ctranslate2==4.9.5 &&

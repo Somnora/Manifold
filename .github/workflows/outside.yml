@@ -1,0 +1,104 @@
+# What others have changed, once a week.
+#
+# The tests compare what we write with what we meant to write. Whether Codex
+# still reads it, or SGLang still starts with it, only the newest Codex and the
+# newest SGLang can say. In December 2026 both had changed for weeks, LeRobot
+# as well, and every test was green (DECISIONS.md, phases 220 to 226).
+#
+# When a job fails, GitHub writes to whoever changed the schedule below last.
+# It is no required check: a change of somebody else must not hold up `main`.
+# GitHub stops the schedule after 60 days without a commit and says so.
+#
+# ZERO SPEND, and no secrets: made-up model, made-up keys. The programs are
+# somebody else's newest ones, so the jobs may read this repository and
+# nothing more.
+name: outside
+on:
+  schedule:
+    - cron: "23 6 * * 1"        # Mondays, 06:23 UTC
+  workflow_dispatch:
+  push:
+    paths:                      # so that a change here is tried at once
+      - .github/workflows/outside.yml
+      - scripts/check-engine-names.py
+      - scripts/check-agent-commands.py
+      - scripts/check-lambda-api.py
+      - backend/app/lambda_api.py
+
+permissions:
+  contents: read
+
+jobs:
+  engines:
+    name: vLLM, SGLang and LeRobot take what our templates give them
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@v5
+      - name: Ask the newest releases
+        working-directory: backend
+        run: uv run python ../scripts/check-engine-names.py
+
+  lambda:
+    name: Lambda takes what we send, and sends what we read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@v5
+      - name: Compare our client with the description Lambda publishes
+        working-directory: backend
+        run: uv run python ../scripts/check-lambda-api.py
+
+  agents:
+    name: the commands of Connect Any Agent reach a model
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: astral-sh/setup-uv@v5
+      - name: Install the newest agents
+        run: |
+          npm install --prefix "$RUNNER_TEMP/agents" --no-fund --no-audit \
+            @anthropic-ai/claude-code @openai/codex opencode-ai
+          uv tool install --python 3.12 aider-chat
+      - name: Ask each one a question
+        working-directory: backend
+        # --all: a program that is missing is a failure here.
+        run: |
+          uv run python ../scripts/check-agent-commands.py --all \
+            "$RUNNER_TEMP/agents/node_modules/.bin"
+
+  images:
+    name: the images of our templates are there, for the processors we say
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Look each one up, without downloading it
+        # NVIDIA's own registry wants a login, so tao-train is left out.
+        run: |
+          failed=0
+          for template in templates/*.yaml; do
+            image=$(sed -n 's/^image: *//p' "$template")
+            case "$image" in nvcr.io/*) echo "left out  $image"; continue;; esac
+            said=ARM; if grep -q '^x86_only: true' "$template"; then said=x86; fi
+            if ! made=$(docker manifest inspect "$image"); then
+              echo "FAIL      $template: there is no $image"; failed=1; continue
+            fi
+            # An image for one processor alone does not name it here: x86.
+            is=x86; case "$made" in *'"arm64"'*) is=ARM;; esac
+            if [ $is = $said ]; then
+              echo "PASS      $template: $image"
+            else
+              echo "FAIL      $template: x86_only is wrong for $image"; failed=1
+            fi
+          done
+          exit $failed

@@ -15,6 +15,7 @@ description: Generate images from a prompt with SDXL (diffusers)
 # 2026 the two stopped fitting together (each wanted another huggingface-hub).
 # Change the versions together, and run the script with them once.
 image: pytorch/pytorch:2.14.1-cuda12.6-cudnn9-runtime
+x86_only: true
 
 # Params go OUTSIDE the single quotes as positional args (reached via "$@"),
 # so a multi-word prompt is not split apart. Inside the quotes the host

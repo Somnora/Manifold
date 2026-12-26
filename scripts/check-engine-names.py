@@ -12,7 +12,6 @@ small files of the newest releases. Costs nothing.
 """
 
 import itertools
-import json
 import re
 import sys
 import urllib.request
@@ -42,8 +41,16 @@ def get(url: str) -> str:
 
 
 def newest(repo: str) -> str:
-    return json.loads(get(
-        f"https://api.github.com/repos/{repo}/releases/latest"))["tag_name"]
+    """The tag that GitHub's page for the newest release leads to. Its API
+    answers only 60 questions an hour, and GitHub's own machines share them."""
+    request = urllib.request.Request(
+        f"https://github.com/{repo}/releases/latest", method="HEAD",
+        headers={"User-Agent": "check-engine-names"})
+    with urllib.request.urlopen(request, timeout=30) as answer:
+        before, found, tag = answer.url.partition("/releases/tag/")
+    if not found:
+        sys.exit(f"FAIL  {repo}: its newest release is not to be found")
+    return tag
 
 
 def versions(engine: str, repo: str) -> list[str]:

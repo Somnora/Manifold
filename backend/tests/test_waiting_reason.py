@@ -62,7 +62,7 @@ def test_every_instance_is_busy(rig):
         rig.queue.mark_running(running := queued(rig), name)
     anywhere, there = queued(rig), queued(rig, target_instance_id="i-2")
     assert why(rig, there) == f"i-2 runs job {running} (gpu-smoke)"
-    assert why(rig, anywhere).startswith("every instance is busy: i-1 runs job ")
+    assert why(rig, anywhere).startswith("no instance is free for it: i-1 runs job ")
     assert why(rig, running) is None        # it is not queued
 
 

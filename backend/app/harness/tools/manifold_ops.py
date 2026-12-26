@@ -409,7 +409,7 @@ async def _run_job(ctx, args, principal):
     except ParameterError as exc:
         raise ToolProblem(str(exc)) from exc
     if target:
-        services.orchestrator.guard_job_target(target)
+        services.orchestrator.guard_job_target(target, template)
         # A port the target already serves on is refused now, not found as
         # a bind error after a multi-GB image pull (the POST /tasks rule).
         collisions = port_collisions(template, coerced, services.templates,

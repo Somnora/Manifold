@@ -9,7 +9,7 @@ import pytest
 from app.config import LaunchPolicy
 from app.connections import ConnectionState
 from app.lambda_api import LambdaAPIError, MockLambdaClient, capacity_error
-from app.orchestrator import Orchestrator
+from app.orchestrator import LAUNCH_TURNS, Orchestrator
 from tests.conftest import make_settings, mock_connect_fn
 
 
@@ -121,6 +121,57 @@ async def test_capacity_failures_then_success(settings, db):
     assert len(mock.launch_calls) == 3
     # No fallbacks configured: every attempt used the requested type.
     assert {c["instance_type"] for c in mock.launch_calls} == {"gpu_1x_a10"}
+
+
+def too_many() -> LambdaAPIError:
+    return LambdaAPIError("global/rate-limited", "Too many requests.", status=429)
+
+
+async def test_a_launch_that_lambda_turned_away_waits_for_its_turn(
+        settings, db, monkeypatch):
+    """Phase 225. It ended as failed, although nothing was wrong with it."""
+    monkeypatch.setattr("app.orchestrator.LAUNCH_TURN_SECONDS", 0)
+    mock = MockLambdaClient(
+        scripted_launch_errors=[too_many()] * 7 + [capacity_error(), too_many()])
+    orch = Orchestrator(settings, mock, db, connect_fn=mock_connect_fn)
+    launch = await orch.request_launch(
+        instance_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data",
+    )
+    final = await orch.wait_for_launch(launch["id"])
+    assert (final["status"], final["error"]) == ("active", None)
+    assert final["attempts"] == 2                 # being turned away is none
+    assert len(mock.launch_calls) == 10
+    assert final["create_unconfirmed_at"] is None
+
+
+async def test_it_does_not_wait_for_ever(settings, db, monkeypatch):
+    monkeypatch.setattr("app.orchestrator.LAUNCH_TURN_SECONDS", 0)
+    mock = MockLambdaClient(scripted_launch_errors=[too_many()] * 99)
+    orch = Orchestrator(settings, mock, db, connect_fn=mock_connect_fn)
+    launch = await orch.request_launch(
+        instance_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data",
+    )
+    final = await orch.wait_for_launch(launch["id"])
+    assert final["status"] == "failed" and "rate-limited" in final["error"]
+    assert len(mock.launch_calls) == LAUNCH_TURNS + 1
+
+
+async def test_a_launch_ended_while_it_waits_starts_no_machine(
+        settings, db, monkeypatch):
+    monkeypatch.setattr("app.orchestrator.LAUNCH_TURN_SECONDS", 0.05)
+    mock = MockLambdaClient(scripted_launch_errors=[too_many()])
+    orch = Orchestrator(settings, mock, db, connect_fn=mock_connect_fn)
+    launch = await orch.request_launch(
+        instance_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data",
+    )
+    while not mock.launch_calls:
+        await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    waiting = db.get_launch(launch["id"])
+    assert waiting["status"] == "launching" and "its turn" in waiting["error"]
+    db.update_launch(launch["id"], status="terminated")
+    await orch.wait_for_launch(launch["id"])
+    assert len(mock.launch_calls) == 1
 
 
 async def test_capacity_exhaustion_fails_loudly(settings, db):

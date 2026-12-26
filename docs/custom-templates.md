@@ -62,6 +62,9 @@ gpu:
   min_vram_gib: 24
 ```
 
+If the image is not made for ARM processors, add `x86_only: true`. The job
+then never starts on a GH200, where it would end with "exec format error".
+
 ## The rules (same jail as the bundled set)
 
 Custom templates get no powers a bundled template lacks. The loader

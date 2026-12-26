@@ -15,6 +15,7 @@
 name: nanogpt-pretrain
 description: Pretrain a small GPT from scratch (nanoGPT Shakespeare) and sample from it
 image: pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime
+x86_only: true
 
 # The three parameters are handed to the script as ARGUMENTS ($1 $2 $3) and
 # are never pasted into its text. A placeholder inside quotes cannot be

@@ -10,7 +10,9 @@ stopped reading OPENAI_BASE_URL, and what people wrote went to OpenAI.
     cd backend
     uv run python ../scripts/check-agent-commands.py /tmp/agents/node_modules/.bin [client ...]
 
-A client whose program is in none of the folders on PATH is left out and named.
+A client whose program is in none of the folders on PATH is left out and named,
+or with --all before the folder counts as failed. GitHub does that once a week
+(.github/workflows/outside.yml).
 """
 
 import json
@@ -99,7 +101,9 @@ def serve(handler) -> int:
 
 
 def main() -> int:
-    bins, only = sys.argv[1] if len(sys.argv) > 1 else "", sys.argv[2:]
+    args = [arg for arg in sys.argv[1:] if arg != "--all"]
+    all_of_them = len(args) < len(sys.argv) - 1
+    bins, only = args[0] if args else "", args[1:]
     path = os.pathsep.join(filter(None, [bins, os.environ["PATH"]]))
     failed = 0
     with socket.create_server(("127.0.0.1", 0)) as free:
@@ -139,7 +143,9 @@ def main() -> int:
             for client in only or ONCE:
                 program, once = ONCE[client]
                 if shutil.which(program, path=path) is None:
-                    print(f"left out  {client}: no {program} here")
+                    print(f"{'FAIL    ' if all_of_them else 'left out'}  "
+                          f"{client}: no {program} here")
+                    failed += all_of_them
                     continue
                 home, work = Path(top, client), Path(top, client, "work")
                 work.mkdir(parents=True)

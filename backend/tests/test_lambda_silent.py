@@ -228,3 +228,54 @@ def test_one_lost_answer_does_not_end_a_launch(tmp_path, lost):
             time.sleep(0.05)
         assert cloud.reads > 1
         assert (row["status"], row["terminated_at"]) == ("active", None), row["error"]
+
+
+# -- too many requests (Phase 225) -----------------------------------------------
+
+
+@pytest.fixture
+def no_waiting(monkeypatch):
+    """The waits, written down instead of waited for."""
+    waits, sleep = [], asyncio.sleep
+
+    async def quickly(seconds, *rest):
+        waits.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", quickly)
+    return waits
+
+
+def turned_away():
+    # From whoever stands in front of Lambda it is a page.
+    return httpx.Response(429, text="<html>Too many requests</html>")
+
+
+def test_a_request_that_was_turned_away_is_sent_again(no_waiting):
+    ended = httpx.Response(200, json={"data": {"terminated_instances": []}})
+    cloud = Lambda(turned_away(), error(429, "global/rate-limited"), ended)
+    asyncio.run(cloud.client().terminate_instance("i-1"))
+    assert len(cloud.asked) == 3 and len(no_waiting) == 2
+
+    cloud = Lambda(turned_away(), httpx.Response(200, json={"data": []}))
+    assert asyncio.run(cloud.client().list_instances()) == []
+
+
+@pytest.mark.parametrize("ask, times", [
+    (lambda c: c.list_instances(), lambda_api.READ_TRIES),
+    (lambda c: c.terminate_instance("i-1"), lambda_api.CHANGE_TRIES),
+])
+def test_it_is_not_sent_for_ever(no_waiting, ask, times):
+    cloud = Lambda(turned_away())
+    with pytest.raises(LambdaAPIError) as said:
+        asyncio.run(ask(cloud.client()))
+    assert said.value.status == 429 and "too many requests" in str(said.value)
+    assert len(cloud.asked) == times
+
+
+def test_every_address_is_one_that_lambda_still_wants(no_waiting):
+    cloud = Lambda(httpx.Response(200, json={"data": []}))
+    client = cloud.client()
+    asyncio.run(client.list_filesystems())
+    assert cloud.asked == ["GET /api/v1/filesystems"]
+    assert client._http.base_url.host == "cloud.lambda.com"

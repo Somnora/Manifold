@@ -53,7 +53,7 @@ def test_job_parks_on_no_capacity_then_launches_when_it_appears(tmp_path):
     sidecar = MockSidecarClient(unpersisted=[])
     app, mock = _app(_fast(tmp_path), sidecar=sidecar)
     with TestClient(app) as client:
-        r = _queue_auto(client, gpu="gpu_1x_gh200")
+        r = _queue_auto(client, template="gpu-smoke", gpu="gpu_1x_gh200")
         task_id = r.json()["task"]["id"]
 
         waiting = _wait_lifecycle(client, task_id, ("waiting", "failed"))
@@ -124,7 +124,7 @@ def test_parked_job_can_be_cancelled(tmp_path):
     sidecar = MockSidecarClient(unpersisted=[])
     app, mock = _app(_fast(tmp_path), sidecar=sidecar)
     with TestClient(app) as client:
-        r = _queue_auto(client, gpu="gpu_1x_gh200")   # no capacity: parks
+        r = _queue_auto(client, template="gpu-smoke", gpu="gpu_1x_gh200")   # no capacity: parks
         task_id = r.json()["task"]["id"]
         _wait_lifecycle(client, task_id, ("waiting",))
 

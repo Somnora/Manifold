@@ -274,6 +274,9 @@ class JobTemplate:
     # --compilation-config (found at the 2026-08-14 real gate). One token
     # only - flags belong in `command`.
     entrypoint: str = ""
+    # True: the image is not made for ARM processors, so the job is kept away
+    # from a GH200 (Phase 226). It would end there with "exec format error".
+    x86_only: bool = False
     # Non-fatal advisories surfaced to the Jobs page and list_templates (e.g.
     # a floating image tag that may drift). Computed at parse time.
     warnings: list[str] = field(default_factory=list)
@@ -377,7 +380,7 @@ def _validate_mount(host: str, template_name: str) -> None:
 KNOWN_KEYS = {
     "": ("name", "description", "image", "command", "parameters", "volumes",
          "ports", "env", "gpu", "role", "secret_env", "network", "cluster",
-         "user", "entrypoint"),
+         "user", "entrypoint", "x86_only"),
     "parameters": ("name", "type", "description", "default", "arg_allowlist"),
     "volumes": ("host", "container", "read_only", "fallback_ephemeral",
                 "optional_persistent"),
@@ -576,6 +579,10 @@ def parse_template(text: str, source: str = "<inline>", *,
             f"template '{name}': entrypoint must be a single binary name "
             f"(no spaces - flags belong in `command`), got '{entrypoint}'"
         )
+    x86_only = raw.get("x86_only", False)
+    if not isinstance(x86_only, bool):
+        raise TemplateError(
+            f"template '{name}': x86_only must be true or false, got '{x86_only}'")
     if network == "host" and ports:
         raise TemplateError(
             f"template '{name}': 'ports' and 'network: host' are mutually "
@@ -646,7 +653,7 @@ def parse_template(text: str, source: str = "<inline>", *,
         name=name, description=str(raw["description"]), image=image,
         command=command, parameters=parameters, volumes=volumes, ports=ports,
         env=env, gpu=gpu, network=network, user=user, entrypoint=entrypoint,
-        warnings=warnings, role=role,
+        x86_only=x86_only, warnings=warnings, role=role,
         secret_env=tuple(dict.fromkeys(secret_env)),
         cluster=cluster,
     )

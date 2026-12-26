@@ -2689,7 +2689,7 @@ class Dispatcher:
         """Why a job for any instance has none. `busy`: what the ones it
         could run on are doing."""
         if busy:
-            return "every instance is busy: " + _some(busy)
+            return "no instance is free for it: " + _some(busy)
         if connected:
             return ("no instance takes jobs that name none: " + _some([
                 f"{iid} belongs to an auto-managed job" if iid in auto_owned else
@@ -2752,6 +2752,10 @@ class Dispatcher:
 
         def held(iid: str, task: dict, server: bool) -> str | None:
             """What is in the way of `task` on a connected instance."""
+            wrong = self.orchestrator.wrong_processor(
+                self.templates.get(task["template"]), instance_id=iid)
+            if wrong:
+                return wrong
             if not server:
                 return (f"{iid} runs {busy_batch[iid]}"
                         if iid in busy_batch else None)

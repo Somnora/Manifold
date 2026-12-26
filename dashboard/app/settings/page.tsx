@@ -173,7 +173,7 @@ export default function SettingsPage() {
               page tracks what Manifold itself spends; for the account-level
               view (credit balance, invoices, payment methods) use{" "}
               <a
-                href="https://cloud.lambda.ai/settings/billing"
+                href="https://cloud.lambda.com/settings/billing"
                 target="_blank"
                 rel="noreferrer"
                 className="text-teal-700 hover:underline"
@@ -210,7 +210,7 @@ export default function SettingsPage() {
             </h2>
             <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs">
               <li>
-                Create a Lambda account at cloud.lambda.ai, then generate an API
+                Create a Lambda account at cloud.lambda.com, then generate an API
                 key under <span className="font-mono">API keys</span>.
               </li>
               <li>

@@ -20170,3 +20170,75 @@ needed, never one that is too small.
 
 **Not tried:** a real GPU. vLLM prints the size of its KV cache in tokens when it starts; the first real Gemma 4 or
 Qwen3.6 should be compared with `max_safe_context` of its plan.
+
+## 2026-12-25 - Phase 224: GitHub asks once a week what others have changed
+
+**Why.** Phases 220 to 222 found faults that other people's releases had made, some of them weeks or months old, while
+every test was green. The two check scripts find most of that kind in a minute, but only when somebody thinks of it.
+
+**What.** `.github/workflows/outside.yml` runs every Monday, by hand, and when one of its scripts changes:
+`check-engine-names.py`; `check-agent-commands.py` with the newest Claude Code, Codex, OpenCode and Aider; and a look
+whether every image that our templates name is still there. When a job fails, GitHub writes a mail.
+
+**Not a required check, and not part of `test.yml`.** Somebody else's release would then stop our own work on `main`.
+
+**It installs programs of others that are hours old**, so it has no secrets, may only read the repository, and does not
+leave GitHub's token in the checkout.
+
+**The newest release is read from GitHub's page, not its API.** The API answers 60 questions an hour for each address,
+and GitHub's own machines share theirs.
+
+**Not covered:** whether an image starts, and whether what `sdxl-generate`, `whisper-batch` and `nanogpt-pretrain`
+install still fits. The first two are fixed versions now. NVIDIA's registry wants a login, so `tao-train` is left out.
+
+**Not tried:** the workflow on GitHub. It runs there for the first time when the branch is pushed.
+
+## 2026-12-25 - Phase 225: what Lambda turns away is asked again
+
+**Why.** Lambda takes one request a second, and one launch in 12 seconds. An answer "too many requests" (429) ended a
+launch as failed, although nothing was wrong with it and nothing had been started. A multi-node cluster asks for all its
+nodes at once, and fallback types follow each other without a pause. A termination that was turned away left the machine
+running. In the owner's 68 launches it never happened: they were single ones.
+
+**What.** `RealLambdaClient` sends a question up to 4 times and a change up to 12 times, one to two seconds apart. A
+429 means that nothing was done, so a change may be sent again. After a lost answer it still may not.
+
+**A launch waits in the orchestrator, not in the client.** The wait can take minutes, and the orchestrator looks before
+each try whether the launch was ended meanwhile. In the client, a machine could have started for a row that says
+"terminated". Being turned away is no attempt: attempts are for "no capacity". It gives up after 30 turns.
+
+**Lambda's current address.** Lambda calls `cloud.lambda.ai` deprecated in favour of `cloud.lambda.com`, and
+`GET /file-systems` in favour of `GET /filesystems`. Neither has an end date, but an installed app cannot be changed
+from here: on that day it could no longer end a machine. Both addresses gave the same answers without a key.
+
+**The check.** Lambda publishes a description of its whole API. `scripts/check-lambda-api.py` runs our real client
+against it, with every field in the answers and with only the promised ones. It finds both faults in the old client. It
+needs no key and runs every Monday with the others (Phase 224).
+
+**Looked at and right:** the list of machines has pages now, but only for those who ask for pages. Every field, state
+and error code that we read is still there.
+
+**Looked at and right: the driver.** Today's images of vLLM and SGLang are made for CUDA 13.2 and 13.4, which need
+driver 580 or newer. On 16 December a Lambda H100 served a model with vLLM 0.35.0, whose image is for CUDA 13.2 too.
+
+**Not tried:** a call with a real key at the new address, and Lambda's real 429.
+
+## 2026-12-25 - Phase 226: a job whose image is only for x86 stays away from ARM machines
+
+**Why.** The GH200 has an ARM processor, and since Phase 221 the planner often proposes one, because it is the cheapest
+way to 96 GB. The images that serve models are made for both processors. Those of `lerobot-act`, `smolvla-finetune`,
+`nanogpt-pretrain`, `sdxl-generate` and `whisper-batch` are not (asked at Docker Hub). Such a job took the GH200 if it
+was free, downloaded several GB and ended with "exec format error".
+
+**What.** A template says `x86_only: true`. A job that names an ARM machine, or wants one launched, is refused with the
+reason. One that names none waits for another machine and says why.
+
+**The processor is known from the name** (GH200, GB200). Lambda's list has a field for it since this year, but the
+other clouds do not, and only these two GPUs come with ARM.
+
+**A machine that Manifold did not launch** has no recorded type. The job goes there, as before.
+
+**No template says "for both".** Leaving the key out means that nobody has said anything, and changes nothing. The
+weekly look at the images (Phase 224) also compares this key with what the registry says.
+
+**Not tried:** a real GH200. `tao-train` is not marked, because NVIDIA's registry wants a login to answer.

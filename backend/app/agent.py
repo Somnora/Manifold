@@ -679,7 +679,7 @@ class Autopilot:
         except ParameterError as exc:
             return {"error": str(exc)}
         if instance_id:         # as POST /tasks does
-            self.orchestrator.guard_job_target(instance_id)
+            self.orchestrator.guard_job_target(instance_id, template)
             collisions = serving.port_collisions(
                 template, coerced, self.templates, self.db, instance_id)
             if collisions:

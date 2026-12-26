@@ -20,6 +20,7 @@
 name: lerobot-act
 description: Train an ACT robot policy from scratch on your recorded episodes (LeRobot format)
 image: huggingface/lerobot-gpu:latest
+x86_only: true
 
 command: >
   lerobot-train
