@@ -3156,24 +3156,24 @@ def create_app(
 
     @app.post("/instances/{instance_id}/ide-attach")
     async def attach_ide(instance_id: str):
+        if mock:
+            raise HTTPException(
+                409, "This machine is invented: there is nothing to connect to, "
+                     "and your ~/.ssh/config was not changed.")
         conn = orchestrator.connections.get(instance_id)
         if conn is None or conn.ssh_connection() is None:
             raise HTTPException(409, f"no connected instance {instance_id}")
 
         # The IdentityFile is the configured SSH private key (config.yaml
-        # ssh.private_key_path, default ~/.ssh/id_ed25519). The known-hosts
-        # file is the TOFU pin store the ConnectionManager writes next to the
-        # database (orchestrator builds HostKeyStore at the same path), so the
-        # IDE's ssh verifies the host against the key Manifold already pinned.
+        # ssh.private_key_path, default ~/.ssh/id_ed25519). The IDE's ssh
+        # verifies the host against the key that Manifold already pinned.
         key_path = os.path.expanduser(settings.ssh.private_key_path)
-        host_keys_path = os.path.join(
-            os.path.dirname(settings.db_path), "host_keys.json")
         try:
             write_ssh_config_block(
                 instance_id=instance_id,
                 host_ip=conn.host,
                 ssh_key_path=key_path,
-                host_keys_file_path=host_keys_path,
+                known_hosts_path=str(orchestrator.host_keys.known_hosts()),
                 # The user and port the managed connection itself dialled.
                 ssh_user=conn.username,
                 ssh_port=conn.port,

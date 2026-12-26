@@ -19,7 +19,19 @@ _TOKEN_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
 _LOGIN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9._-]{0,31}$")
 
 
-def write_ssh_config_block(instance_id: str, host_ip: str, ssh_key_path: str, host_keys_file_path: str,
+def _path(path: str) -> str:
+    """A path as ssh_config takes it. Without quotes it ends at a space, and
+    one line that ssh cannot read stops every ssh of this user. A % starts a
+    placeholder there."""
+    if any(sign in path for sign in '"\r\n'):
+        raise ValueError(f"refusing to write an SSH config block: ssh cannot be "
+                         f"told the path {path!r}")
+    if os.name == "nt":
+        path = path.replace("\\", "/")
+    return '"' + path.replace("%", "%%") + '"'
+
+
+def write_ssh_config_block(instance_id: str, host_ip: str, ssh_key_path: str, known_hosts_path: str,
                            ssh_user: str = "ubuntu", ssh_port: int | None = None):
     # ssh_user and ssh_port are the managed connection's own dial target
     # (Phase 117): an IDE has to log in the way Manifold does, and not every
@@ -38,9 +50,10 @@ def write_ssh_config_block(instance_id: str, host_ip: str, ssh_key_path: str, ho
 Host manifold-{instance_id}
     HostName {host_ip}
     User {ssh_user}
-{port_line}    IdentityFile {ssh_key_path}
+{port_line}    IdentityFile {_path(ssh_key_path)}
+    IdentitiesOnly yes
     StrictHostKeyChecking yes
-    UserKnownHostsFile {host_keys_file_path}
+    UserKnownHostsFile {_path(known_hosts_path)}
 {end}
 """
     
@@ -55,7 +68,7 @@ Host manifold-{instance_id}
         
     pattern = re.compile(rf"{re.escape(start)}.*?{re.escape(end)}\n?", re.DOTALL)
     if pattern.search(content):
-        new_content = pattern.sub(block, content)
+        new_content = pattern.sub(lambda _old: block, content)
     else:
         new_content = content.rstrip() + "\n\n" + block
         

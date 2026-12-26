@@ -15,6 +15,7 @@ __pycache__/
 
 # SSH host-key pins (local state, machine-specific)
 host_keys.json
+/known_hosts
 running.json
 running-mock.json
 

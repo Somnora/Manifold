@@ -1,6 +1,10 @@
+import asyncio
 import os
+import shutil
+from unittest.mock import patch
+
+import asyncssh
 import pytest
-from unittest.mock import patch, mock_open
 
 from app.ide_attach import (
     write_ssh_config_block,
@@ -8,6 +12,7 @@ from app.ide_attach import (
     get_ide_urls,
     SSH_CONFIG_PATH
 )
+from app.connections import HostKeyStore, host_key_name
 from app.dispatcher import Dispatcher
 
 @pytest.fixture
@@ -50,13 +55,13 @@ def test_ssh_config_block_uses_the_connections_login(mock_ssh_config):
     user and a forwarded port gets both."""
     write_ssh_config_block("inst-1", "1.2.3.4", "/key", "/known_hosts")
     content = mock_ssh_config.read_text()
-    assert "    User ubuntu\n    IdentityFile /key" in content
+    assert "    User ubuntu\n    IdentityFile \"/key\"\n" in content
     assert "Port" not in content
 
     write_ssh_config_block("inst-1", "1.2.3.4", "/key", "/known_hosts",
                            ssh_user="shadeform", ssh_port=2222)
     content = mock_ssh_config.read_text()
-    assert "    User shadeform\n    Port 2222\n    IdentityFile /key" in content
+    assert "    User shadeform\n    Port 2222\n    IdentityFile \"/key\"\n" in content
     assert "User ubuntu" not in content
 
 
@@ -192,11 +197,12 @@ def test_attach_happy_path_writes_config(tmp_path):
     content = config_file.read_text()
     assert f"Host manifold-{instance_id}" in content
     assert "HostName " in content
-    # The block references the REAL configured key and the host-keys store,
+    # The block references the REAL configured key and the pinned host keys,
     # not the bogus settings.ssh_key_path/host_keys_path the route used before.
     expected_key = os.path.expanduser(settings.ssh.private_key_path)
-    assert f"IdentityFile {expected_key}" in content
-    assert "host_keys.json" in content
+    assert f'IdentityFile "{expected_key}"' in content
+    assert f'UserKnownHostsFile "{tmp_path / "known_hosts"}"' in content
+    assert (tmp_path / "known_hosts").exists()
 
 
 @pytest.mark.parametrize("field,value", [
@@ -213,8 +219,77 @@ def test_a_value_that_would_add_a_directive_writes_nothing(
     so the block is refused whole and the file is not touched."""
     mock_ssh_config.write_text("Host custom\n  HostName 8.8.8.8\n")
     args = {"instance_id": "inst-1", "host_ip": "203.0.113.9",
-            "ssh_key_path": "/key", "host_keys_file_path": "/known_hosts",
+            "ssh_key_path": "/key", "known_hosts_path": "/known_hosts",
             "ssh_user": "shadeform", field: value}
     with pytest.raises(ValueError):
         write_ssh_config_block(**args)
     assert mock_ssh_config.read_text() == "Host custom\n  HostName 8.8.8.8\n"
+
+
+@pytest.mark.skipif(shutil.which("ssh") is None, reason="needs the ssh program")
+@pytest.mark.parametrize("answers_with_the_pinned_key", [True, False])
+async def test_the_real_ssh_gets_in_with_what_was_written(
+        tmp_path, answers_with_the_pinned_key):
+    """Until Phase 219 it never did: the host key was in a JSON file, which
+    ssh does not read, and a path with a space in it stopped every ssh."""
+    folder = tmp_path / "Application Support 100%"
+    folder.mkdir()
+    ours, pinned, other = (asyncssh.generate_private_key("ssh-ed25519")
+                           for _ in range(3))
+    ours.write_private_key(folder / "id_test")
+    (folder / "id_test").chmod(0o600)
+
+    class Login(asyncssh.SSHServer):
+        def public_key_auth_supported(self):
+            return True
+
+        def validate_public_key(self, username, key):
+            return username == "shadeform" and key == ours.convert_to_public()
+
+    def says(process):
+        process.stdout.write("inside")
+        process.exit(0)
+
+    server = await asyncssh.create_server(
+        Login, "127.0.0.1", 0, process_factory=says,
+        server_host_keys=[pinned if answers_with_the_pinned_key else other])
+    async with server:
+        port = server.get_port()
+        pins = HostKeyStore(str(folder / "host_keys.json"))
+        pins.record(host_key_name("127.0.0.1", port),
+                    pinned.export_public_key().decode())
+        config = folder / "config"
+        with patch("app.ide_attach.SSH_CONFIG_PATH", str(config)):
+            write_ssh_config_block("i-1", "127.0.0.1", str(folder / "id_test"),
+                                   str(pins.known_hosts()), "shadeform", port)
+        ssh = await asyncio.create_subprocess_exec(
+            "ssh", "-F", str(config), "-o", "BatchMode=yes", "manifold-i-1", "true",
+            env={"PATH": os.environ["PATH"]}, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        out, err = await asyncio.wait_for(ssh.communicate(), timeout=30)
+    if answers_with_the_pinned_key:
+        assert (ssh.returncode, out) == (0, b"inside"), err
+    else:
+        assert ssh.returncode == 255 and b"Host key verification failed" in err
+
+
+def test_a_path_that_ssh_cannot_be_told_writes_nothing(mock_ssh_config):
+    with pytest.raises(ValueError, match="ssh cannot be told the path"):
+        write_ssh_config_block("i-1", "192.0.2.1", '/a"b', "/known_hosts")
+    assert not mock_ssh_config.exists()
+
+
+def test_an_invented_machine_never_gets_into_the_users_ssh_config(
+        tmp_path, mock_ssh_config):
+    from fastapi.testclient import TestClient
+    from app.lambda_api import MockLambdaClient
+    from app.main import create_app
+    from tests.conftest import make_settings, mock_connect_fn
+    app = create_app(make_settings(tmp_path), mock=True,
+                     lambda_client=MockLambdaClient(),
+                     connect_fn=mock_connect_fn, env_path=tmp_path / ".env",
+                     custom_templates_dir=tmp_path / "custom-templates")
+    answer = TestClient(app).post("/instances/i-mock/ide-attach")
+    assert answer.status_code == 409
+    assert "This machine is invented" in answer.json()["detail"]
+    assert not mock_ssh_config.exists()

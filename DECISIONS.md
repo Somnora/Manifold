@@ -20040,3 +20040,23 @@ was the alternative; it cannot be tried here without the real programs on a real
 
 **What stays untried:** real Windows. The release build starts the packaged program there, which covers the first point
 and not the others.
+
+## 2026-12-25 - Phase 219: Open in VS Code opens VS Code
+
+**Why.** The button wrote an entry into `~/.ssh/config` that `ssh` could not use. Since Phase 75 it named
+`host_keys.json` as the file with the known hosts. That is Manifold's own JSON, so `ssh` knew no key and refused every
+time. A path was written without quotes: with a space in the key's path, `ssh` stops at that line, whichever host was
+asked for, and `git push` with it. The tests compared the text of the entry with the text that was meant.
+
+**What happens now.** `HostKeyStore.known_hosts()` writes the pinned keys once more in the form that `ssh` reads, when
+the button is pressed. Paths stand in quotes. `IdentitiesOnly` keeps an agent with many keys from using up the tries. A
+test logs in with the real `ssh` program, from a folder with a space and a percent sign in its name, and is refused
+when the machine answers with another key.
+
+**Not a second store.** The JSON stays the truth: a pin is forgotten there when a machine ends, and the file for `ssh`
+is written anew from it each time.
+
+**In the demo the button is refused.** It would have put an invented machine into the person's real `~/.ssh/config`,
+and the demo's folder is deleted without taking it out again.
+
+VS Code and Cursor themselves were not tried: neither is installed here. They start the same `ssh`.

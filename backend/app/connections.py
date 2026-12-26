@@ -36,6 +36,7 @@ import httpx
 
 from .config import SSHSettings
 from .data_safety import HOME_FILES_NAMED, HOME_PATTERNS, look_in_home_command
+from .disk import replace_file
 from .lambda_api import InstanceInfo
 
 CONNECTION_MODES = ("direct-ssh", "tailscale")
@@ -165,6 +166,14 @@ class HostKeyStore:
         tmp.write_text(json.dumps(pins, indent=2, sort_keys=True),
                        encoding="utf-8")
         tmp.replace(self._path)
+
+    def known_hosts(self) -> Path:
+        """The pins once more, as a file that the `ssh` program reads. Written
+        when it is asked for: only an IDE or a terminal of the user's needs it."""
+        path = self._path.with_name("known_hosts")
+        replace_file(path, "".join(
+            f"{host} {key}\n" for host, key in sorted(self._load().items())))
+        return path
 
     def get(self, host: str) -> str | None:
         """The pinned public key line for a host, or None if never seen."""
