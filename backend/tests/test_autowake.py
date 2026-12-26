@@ -1403,7 +1403,9 @@ async def test_hold_open_is_bounded_by_the_clock_not_by_its_pauses(
         err = await h.ask()
         held = time.monotonic() - started
         assert err.code == "model_waking"
-        assert held < 0.3 + 0.15, held
+        # Counting only its pauses it would take 1.5 s; a busy computer
+        # needed 0.6 for what is right.
+        assert held < 1.0, held
     finally:
         h.db.close()
 

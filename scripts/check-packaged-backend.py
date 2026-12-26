@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Does the packaged backend start, on this system, as the app starts it?
+
+    python3 scripts/check-packaged-backend.py backend/dist/manifold-backend/manifold-backend
+
+Runs in the release build before the program is packed, on Windows too: the
+installer cannot be opened there, so nothing had ever started what is in it.
+No key, a data folder and a home folder of its own. About 25 seconds.
+
+One MCP bridge stays open through all of it, as a coding agent keeps one.
+"""
+
+import http.server
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+PROGRAM = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
+failed: list[str] = []
+
+
+def ok(good, what: str, got: object = "") -> None:
+    print(f"{'PASS' if good else 'FAIL'}  {what}", flush=True)
+    if not good:
+        failed.append(what)
+        print(f"      got: {got}", flush=True)
+
+
+class Other(http.server.BaseHTTPRequestHandler):
+    """Another program on the usual port, and what it was asked."""
+    asked: list[tuple[str, bool]] = []
+
+    def log_message(self, *_) -> None:
+        pass
+
+    def do_GET(self) -> None:
+        self.asked.append((self.path, "authorization" in self.headers))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"<h1>Another program</h1>")
+    do_POST = do_GET
+
+
+class App:
+    """The backend with the pipes that the app's window gives it."""
+
+    def __init__(self, env: dict, log: Path):
+        self.process = subprocess.Popen(
+            PROGRAM, env={**env, "MANIFOLD_PARENT_WATCHDOG": "1"}, text=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log.open("a"))
+        self.said = self.process.stdout.readline().strip()     # "" when it ended
+        self.url = self.said.rpartition(" ")[2]
+
+    def quit(self) -> int:
+        self.process.stdin.write("q")
+        self.process.stdin.flush()
+        return self.process.wait(100)
+
+
+class Bridge:
+    """An MCP client that asks for the instances."""
+
+    def __init__(self, env: dict, log: Path):
+        self.log = log
+        self.process = subprocess.Popen(
+            [*PROGRAM, "--mcp"], env=env, text=True, encoding="utf-8",
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log.open("a"))
+        self.asked = 0
+        self.ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                "clientInfo": {"name": "check", "version": "1"}})
+        self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def send(self, message: dict) -> None:
+        self.process.stdin.write(json.dumps(message) + "\n")
+        self.process.stdin.flush()
+
+    def ask(self, method: str, params: dict) -> dict:
+        self.asked += 1
+        self.send({"jsonrpc": "2.0", "id": self.asked, "method": method, "params": params})
+        while True:
+            line = self.process.stdout.readline()
+            if not line:
+                raise SystemExit("the bridge ended: "
+                                 + self.log.read_text(errors="replace")[-2000:])
+            if (answer := json.loads(line)).get("id") == self.asked:
+                return answer["result"]
+
+    def instances(self) -> str:
+        return self.ask("tools/call", {"name": "list_instances", "arguments": {}}
+                        )["content"][0]["text"]
+
+
+def check(folder: Path) -> None:
+    data, log = folder / "data", folder / "log.txt"
+    data.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MANIFOLD_")}
+    env |= {"HOME": str(folder), "USERPROFILE": str(folder), "APPDATA": str(folder),
+            "MANIFOLD_DATA_DIR": str(data), "MANIFOLD_NO_BREADCRUMB": "1"}
+    address = data / "running.json"
+
+    other = http.server.ThreadingHTTPServer(("127.0.0.1", 8000), Other)
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    bridge = Bridge(env, log)
+    running: list[App] = []
+
+    def start() -> App:
+        running.append(App(env, log))
+        return running[-1]
+    try:
+        said = bridge.instances()
+        ok("another program answers there" in said, "an agent is told that the app is not running", said)
+        begin = time.monotonic()
+        app = start()
+        ok(app.said.startswith("manifold: serving on ") and not app.url.endswith(":8000"),
+           f"it starts beside another program, in {time.monotonic() - begin:.0f} s, on another port",
+           app.said or log.read_text(errors="replace")[-2000:])
+        if not app.said:
+            return
+        page = urllib.request.urlopen(app.url, timeout=20).read()
+        ok(b"Manifold" in page, "the pages are in it", page[:200])
+        said = bridge.instances()
+        ok('"instances"' in said, "the agent finds it, with its token", said)
+        again = start()
+        ok(again.said == f"manifold: already serving on {app.url}" and again.process.wait(30) == 0,
+           "opened twice, the second says where the first one is", again.said)
+        app.process.kill()          # as a crash ends it
+        app.process.wait(30)
+        app = start()
+        ok(app.said.startswith("manifold: serving on "), "after a crash it starts again", app.said)
+        ended = app.quit()
+        left = address.read_text() if address.exists() else None
+        ok(ended == 0 and left == "", "it ends when the window is closed", (ended, left))
+        ok(set(Other.asked) == {("/health", False)},
+           "the other program never got the token", Other.asked)
+        other.shutdown()
+        other.server_close()
+        app = start()
+        said = bridge.instances()
+        ok(app.url.endswith(":8000") and '"instances"' in said,
+           "it is back on port 8000, and the agent finds it there", (app.said, said))
+        ok(app.quit() == 0, "and ends")
+    finally:
+        for each in (*running, bridge):
+            if each.process.poll() is None:
+                each.process.kill()
+                each.process.wait(30)
+
+
+if __name__ == "__main__":
+    # Windows may still hold a file for a moment after its program ended.
+    with tempfile.TemporaryDirectory(prefix="manifold-packaged-",
+                                     ignore_cleanup_errors=True) as made:
+        check(Path(made).resolve())
+    print(f"\n{len(failed)} check(s) failed" if failed else "\nall checks passed")
+    sys.exit(1 if failed else 0)

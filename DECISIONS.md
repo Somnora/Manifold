@@ -19998,3 +19998,20 @@ and the token there too, whenever the app was not running.
 
 **Not tried:** Windows (its lock is `msvcrt.locking`, on a byte behind the text, because Windows does not let others
 read what is locked).
+
+## 2026-12-25 - Phase 217: what is shipped is started first, on Windows too
+
+**Why.** The msi cannot be installed on GitHub's Windows machine, and nothing had ever started what is in it. The lock
+of Phase 216 is other code there. If that code were wrong, no Windows installation would open, and the first to notice
+would be a user.
+
+**What happens now.** `scripts/check-packaged-backend.py` runs in the release build on all three machines, before the
+program is packed. It starts the frozen backend with the pipes of the app's window, beside another program on port
+8000: a first start, a second one, a crash, a quit, and one MCP bridge that has to find it each time. It fails with
+0.3.3. It passes with this version on Apple Silicon; the Windows run happens with the next build on GitHub.
+
+The installers are uploaded a second time after three minutes when the first time fails. Release 0.3.4 stopped at
+that: GitHub's storage did not answer, and a finished, tested installer was lost with the run.
+
+The backend's tests ran on Ubuntu 22.04 before this was committed, for everything since Phase 198. One failed there: a
+test measured time with 0.15 s to spare, on a busy machine.

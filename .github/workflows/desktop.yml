@@ -42,6 +42,15 @@ jobs:
         shell: bash
         run: ./scripts/build-backend.sh
 
+      # What is packed next has to start, on Windows too. The msi cannot be
+      # installed on the runner, so nothing had ever run what is in it.
+      - name: Start the packaged backend
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          cd backend
+          uv run python ../scripts/check-packaged-backend.py dist/manifold-backend/manifold-backend*
+
       - name: Stage sidecar for Tauri
         shell: bash
         # Onedir layouts differ per platform (shim on macOS, adjacency on
@@ -130,9 +139,26 @@ jobs:
           cd backend
           uv run python ../desktop/window-check/check_window.py "$RUNNER_TEMP/Manifold.app"
 
+      # Once more after a pause when it fails: on 2026-12-25 GitHub's storage
+      # did not answer for a moment, and a release waited for one finished,
+      # tested installer.
       - uses: actions/upload-artifact@v4
+        id: upload
+        continue-on-error: true
         with:
           name: manifold-${{ matrix.os }}
+          overwrite: true
+          path: |
+            desktop/src-tauri/target/release/bundle/dmg/*.dmg
+            desktop/src-tauri/target/release/bundle/msi/*.msi
+      - if: steps.upload.outcome == 'failure'
+        shell: bash
+        run: sleep 180
+      - if: steps.upload.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: manifold-${{ matrix.os }}
+          overwrite: true
           path: |
             desktop/src-tauri/target/release/bundle/dmg/*.dmg
             desktop/src-tauri/target/release/bundle/msi/*.msi
