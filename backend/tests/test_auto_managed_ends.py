@@ -65,6 +65,42 @@ async def test_a_cancelled_job_asks_for_no_gpu_any_more(rig):
     await rig.orch.shutdown()
 
 
+async def test_a_launch_that_is_just_being_recorded_is_stopped_too(rig, monkeypatch):
+    """The cancel closed the job, and then the job got its launch."""
+    checking, go_on = asyncio.Event(), asyncio.Event()
+    request = rig.orch.request_launch
+
+    async def slowly(**kwargs):
+        checking.set()
+        await go_on.wait()
+        return await request(**kwargs)
+    monkeypatch.setattr(rig.orch, "request_launch", slowly)
+    job = rig.queue.enqueue(
+        template="gpu-smoke", parameters={}, auto_manage=True,
+        gpu_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data")
+    turn = asyncio.create_task(rig.dispatcher._auto_manage_once())
+    await asyncio.wait_for(checking.wait(), 5)
+    cloud = Slow(rig)                           # it has not been asked for a machine
+    cancel = asyncio.create_task(rig.dispatcher.cancel_task(job))
+    await asyncio.sleep(0.05)
+    assert not cancel.done() and rig.queue.get(job)["status"] == "queued"
+
+    ended = []
+
+    async def terminate(instance_id, **_):
+        ended.append(instance_id)
+        return {"terminated": True}
+    rig.orch.terminate = terminate
+    go_on.set()
+    cloud.answer.set()
+    await asyncio.wait_for(asyncio.gather(turn, cancel), 5)
+    task = rig.queue.get(job)
+    assert (task["lifecycle"], task["error"]) == ("cancelled", "cancelled by user")
+    assert ended == list(rig.client.instances)   # one that came up was ended
+    assert rig.db.active_auto_managed_task() is None
+    await rig.orch.shutdown()
+
+
 class Slow:
     """A cloud that answers a request for a machine when it is told to."""
 

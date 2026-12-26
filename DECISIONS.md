@@ -20715,7 +20715,8 @@ too.
 A request that the cloud is answering at that moment is waited for (20 seconds)
 and never cut off: cut off, nobody would know whether a machine was started.
 When the answer is a machine, that machine is ended. When there is no answer in
-time, the cancel is refused (409) and nothing has changed.
+time, the cancel is refused (409) and nothing has changed. A cancel that comes
+while the launch is being checked waits until the job has it.
 
 The other way round, a job whose machine was ended before the job started never
 ended itself, and since these jobs run one at a time, every later one waited

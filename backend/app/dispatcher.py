@@ -1247,6 +1247,8 @@ class Dispatcher:
         # Auto-managed jobs whose cancel is ending their machine right now.
         # Only it settles them: to the loops the machine would just be gone.
         self._cancelling: set[str] = set()
+        # The auto-managed job whose launch is being checked and recorded now.
+        self._launching_for: str | None = None
         # F7b: blocked-termination retry backoff, instance id ->
         # (next attempt at, last delay). See _terminate_for.
         self._blocked_retry: dict[str, tuple[float, float]] = {}
@@ -5075,7 +5077,11 @@ class Dispatcher:
             return
         lc = job["lifecycle"]
         if lc in ("queued", "waiting"):
-            await self._auto_launch(job)
+            self._launching_for = job["id"]
+            try:
+                await self._auto_launch(job)
+            finally:
+                self._launching_for = None
         elif lc == "launching":
             self._auto_check_boot(job)
         elif lc in ("ready", "running"):
@@ -5431,6 +5437,10 @@ class Dispatcher:
         launched, tear it down through the guarded path (nothing ran, so the
         hook passes; if it somehow blocks, surface rather than force). Running
         or tearing-down jobs are left to finish."""
+        while self._launching_for == task_id:
+            # In a moment the job either has a launch, which can be stopped, or
+            # none. Cancelled before that, it was given one all the same.
+            await asyncio.sleep(0.1)
         task = self.queue.get(task_id)
         if task is None:
             raise LaunchRejected(404, f"task {task_id} not found")
