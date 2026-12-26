@@ -12,6 +12,7 @@ falls back to the name parse. A preflight must never become a wall."""
 from __future__ import annotations
 
 import logging
+import math
 
 import httpx
 
@@ -174,6 +175,7 @@ def empty_metadata(model_id: str, source: str, *,
         "kv_lora_rank": None,
         "qk_rope_head_dim": None,
         "sliding_window": None,
+        "kv_layers": None,
         "torch_dtype": None,
         "quantization_config": None,
         "is_gguf": None,
@@ -210,6 +212,43 @@ def _int_field(sources: list[dict], *keys: str) -> int | None:
             if isinstance(value, float) and value.is_integer():
                 return int(value)
     return None
+
+
+def _kv_layers(sources: list[dict], layers: int | None) -> dict | None:
+    """What the layers keep of a conversation, when they are not all alike
+    (Phase 223): `full` layers keep every token, `windowed` ones only the
+    last `sliding_window`, `state` ones a state of `state_bytes`, however
+    long the conversation is. None when all are alike, and when one is of a
+    kind that is not known here: the plan then counts every layer in full."""
+    kinds = next((src["layer_types"] for src in sources
+                  if isinstance(src.get("layer_types"), list)), None)
+    interval = _int_field(sources, "full_attention_interval")
+    if not layers:
+        return None
+    if kinds is None and interval:      # Qwen3-Next names no layer
+        kinds = ["linear_attention" if (i + 1) % interval else "full_attention"
+                 for i in range(layers)]
+    if kinds is None or len(kinds) < layers:
+        return None
+    kinds = kinds[:layers]              # what follows are helper layers
+    full, windowed, state = (kinds.count(kind) for kind in (
+        "full_attention", "sliding_attention", "linear_attention"))
+    if full + windowed + state != layers or full == layers:
+        return None
+    if windowed and not _int_field(sources, "sliding_window"):
+        return None
+    state_bytes = 0
+    if state:
+        sizes = [_int_field(sources, f"linear_{name}") for name in (
+            "num_value_heads", "key_head_dim", "value_head_dim")]
+        if not all(sizes):
+            return None
+        state_bytes = 4 * math.prod(sizes)      # kept in float32
+    return {"full": full, "windowed": windowed, "state": state,
+            "state_bytes": state_bytes,
+            # Gemma 4 gives its full layers other heads than the rest.
+            "full_kv_heads": _int_field(sources, "num_global_key_value_heads"),
+            "full_head_dim": _int_field(sources, "global_head_dim")}
 
 
 def normalize_quantization(raw: Any) -> dict | None:
@@ -362,6 +401,7 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
         meta["num_experts_per_tok"] = _int_field(
             srcs, "num_experts_per_tok", "moe_topk", "num_experts_per_token")
         meta["sliding_window"] = _int_field(srcs, "sliding_window")
+        meta["kv_layers"] = _kv_layers(srcs, meta["num_hidden_layers"])
         dtype = cfg.get("torch_dtype") or cfg.get("dtype") or text.get(
             "torch_dtype")
         meta["torch_dtype"] = str(dtype) if dtype else None

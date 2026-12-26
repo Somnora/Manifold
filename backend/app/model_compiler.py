@@ -506,6 +506,108 @@ def kv_bytes_per_token(model: dict, kv_dtype: str
                              "count: the KV cache cannot be sized")
 
 
+@dataclass(frozen=True)
+class KvNeed:
+    """What ONE conversation takes in the KV cache, in bytes."""
+    per_token: float            # of the layers that keep all of it
+    per_window_token: float = 0.0   # of those that keep only its end,
+    window: int = 0                 # and how many tokens that is
+    fixed: float = 0.0          # of those that keep a state of one size
+
+    def bytes_for(self, tokens: int) -> float:
+        return (self.per_token * tokens
+                + self.per_window_token * min(tokens, self.window) + self.fixed)
+
+    def tokens_in(self, room: float) -> int:
+        """The longest conversation that `room` bytes hold."""
+        room -= self.fixed
+        if room <= 0:
+            return 0
+        if room > (self.per_token + self.per_window_token) * self.window:
+            room -= self.per_window_token * self.window
+            return int(room / self.per_token)
+        return int(room / (self.per_token + self.per_window_token))
+
+
+def _in_equal_groups(full: int, windowed: int) -> tuple[int, int]:
+    """vLLM puts the layers of each kind into groups of one size and fills
+    the last one up: 12 full and 33 windowed layers take the room of 12 and
+    36. With nearly as many of both, all take the room of the larger kind."""
+    size, largest = sorted((full, windowed))
+    if largest < 1.5 * size:
+        size = largest
+    return tuple(math.ceil(count / size) * size for count in (full, windowed))
+
+
+def layered_kv_need(model: dict, kv_dtype: str, engine: str, *,
+                    tensor_parallel: int, pipeline_parallel: int,
+                    gpu_vram_gb: float | None
+                    ) -> tuple[KvNeed, float, str] | None:
+    """(need, copies of the full layers, basis) for a model whose layers do
+    not all keep the whole conversation; None for every other model, and
+    whenever its config.json does not say enough (Phase 223).
+
+    Counted in full, Gemma 4 31B took 32 GB for two conversations of 32k
+    tokens; 10 of its 60 layers keep them. Each engine reserves its own way
+    (read in vLLM 0.36.0 and SGLang 1.0.1):
+      - vLLM: a windowed layer needs the window and the tokens of the
+        batches on their way (two, and one more for each further pipeline
+        stage; 8,192 tokens each, 16,384 from 160 GB of GPU memory on). A
+        state layer needs two states, and a third for the block they share.
+      - SGLang: windowed layers are counted in full, because its pool for
+        them grows with the other one. With state layers it gives them 0.9
+        of what it gives the KV cache.
+      - llama.cpp: not known here, so its models stay counted in full."""
+    layers = model.get("kv_layers")
+    heads = model.get("num_key_value_heads") or model.get("num_attention_heads")
+    dim = model.get("head_dim")
+    if not layers or not layers["full"] or not heads or not dim \
+            or _is_mla(model) or engine not in ("vllm", "sglang"):
+        return None
+    b = _KV_DTYPE_BYTES.get(kv_dtype, 2.0)
+    tp = max(1, int(tensor_parallel or 1))
+    full_heads = layers.get("full_kv_heads") or heads
+    full_dim = layers.get("full_head_dim") or dim
+    # Every rank keeps at least one head: see kv_copies_under_tp.
+    copies = max(1.0, tp / full_heads)
+    full, windowed = layers["full"], layers["windowed"]
+    if windowed and engine == "vllm":
+        full, windowed = _in_equal_groups(full, windowed)
+    per_token = 2 * full * full_heads * full_dim * b * copies
+    basis = (f"{layers['full']} of {model['num_hidden_layers']} layers keep "
+             f"every token: 2 (K,V) x {full_heads} KV heads x {full_dim} "
+             f"head_dim x {b:g} bytes each")
+    if copies > 1:
+        basis += (f", x {copies:g}: {full_heads} KV heads on {tp} "
+                  f"tensor-parallel ranks, and each rank keeps one")
+    per_window_token, window, fixed = 0.0, 0, 0.0
+    if windowed:
+        per_window_token = (2 * windowed * heads * dim * b
+                            * max(1.0, tp / heads))
+        if engine == "vllm":
+            batch = 16_384 if (gpu_vram_gb or 0) >= 160 else 8_192
+            window = (model["sliding_window"]
+                      + (max(1, int(pipeline_parallel or 1)) + 1) * batch)
+            basis += (f"; {layers['windowed']} keep the last "
+                      f"{model['sliding_window']} and what is being worked "
+                      f"on, {window} at most")
+        else:
+            per_token += per_window_token
+            per_window_token = 0.0
+            basis += (f"; an upper bound - {layers['windowed']} "
+                      f"sliding-window layers are counted at full context")
+    if layers["state"]:
+        if engine == "vllm":
+            fixed = 3.0 * layers["state"] * layers["state_bytes"]
+            basis += (f"; {layers['state']} keep a state of one size, "
+                      f"{fixed / 1e9:.2f} GB for each conversation")
+        else:
+            per_token *= 1.9
+            basis += (f"; x 1.9: SGLang sets 0.9 of that aside for the "
+                      f"{layers['state']} layers that keep a state")
+    return KvNeed(per_token, per_window_token, window, fixed), copies, basis
+
+
 def kv_copies_under_tp(model: dict, tensor_parallel: int, engine: str
                        ) -> tuple[float | None, str]:
     """(copies, why): how many copies of the model's KV cache ONE replica
@@ -605,6 +707,15 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
     elif per_token is not None and kv_copies != 1:
         per_token *= kv_copies
         kv_basis = f"{kv_basis}, {copies_why}"
+    need = None if per_token is None else KvNeed(per_token)
+    layered = layered_kv_need(
+        model, kv_dtype, engine, tensor_parallel=tp, pipeline_parallel=pp,
+        gpu_vram_gb=gpu_vram_gb)
+    if layered is not None:
+        need, kv_copies, kv_basis = layered
+        kv_kind = "exact"
+        # What the reader sees is the average over one full conversation.
+        per_token = need.bytes_for(target_context) / target_context
     overhead = round(em.overhead_gb_per_gpu * span, 2)
     if kv_dtype in _FP8_KV and gpu_arch not in FP8_KV_ARCHES:
         notes.append(f"an fp8 KV cache needs Hopper, Ada or Blackwell; "
@@ -704,8 +815,7 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
         out["basis"] = (f"the weights fit with {room:.1f} GB to spare, but "
                         f"the KV cache cannot be sized: {kv_basis}")
         return out
-    per_token_gb = per_token / 1e9
-    single = int(room / per_token_gb)
+    single = need.tokens_in(room * 1e9)
     max_pos = model.get("max_position_embeddings")
     max_safe = min(single, max_pos) if max_pos else single
     out["max_safe_context"] = (max_safe // 1024) * 1024 \
@@ -713,9 +823,10 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
     if not max_pos:
         notes.append("max_safe_context is the KV room only: the model's "
                      "own context limit is unknown")
-    seqs = int(room / (per_token_gb * target_context))
+    one_gb = need.bytes_for(target_context) / 1e9
+    seqs = int(room / one_gb)
     out["sequences_at_target"] = seqs
-    kv_gb = per_token_gb * target_context * max_num_seqs
+    kv_gb = one_gb * max_num_seqs
     out["kv_cache_gb"] = round(kv_gb, 2)
     out["total_required_gb"] = round(static + kv_gb, 2)
     out["verdict"] = ("fits" if seqs >= max_num_seqs else

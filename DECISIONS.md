@@ -20145,3 +20145,28 @@ metrics and LoRA calls that Manifold uses (read in its source).
 **How it was checked.** LeRobot's own option parser and Axolotl's own settings took what we give them. The scripts of
 `lora-merge`, `sdxl-generate` and `whisper-batch` ran on this Mac with the libraries of today, on tiny models and
 without a GPU. **Not tried:** a real GPU, and the images themselves.
+
+## 2026-12-25 - Phase 223: layers that forget are not counted as if they remembered
+
+**Why.** The plan counted the KV cache as if every layer kept the whole conversation. In the models of this year most do
+not. Gemma 4 31B: 10 of 60 layers keep it, 50 keep the last 1,024 tokens. Qwen3.5 to 3.8: one layer in four keeps it, the
+others keep a state of one size. Gemma was planned on eight GPUs for $31.90 an hour where one for $2.29 is enough, and
+Qwen3.6-27B got 107k tokens of context at most on a GH200, where all of its 262k fit.
+
+**What is counted now** is what the engines reserve, read in the sources of vLLM 0.36.0 and SGLang 1.0.1.
+- vLLM, a windowed layer: the window and the tokens of the batches on their way. Two batches of 8,192 tokens, although
+  smaller GPUs use 2,048: a model with pictures may raise that, and too much is the safe side here. The layers are
+  counted in groups of one size, as vLLM reserves them.
+- vLLM, a layer with a state: two states for each conversation, and a third for the block that they share.
+- SGLang: windowed layers stay counted in full, because its pool for them is 0.8 of the other one. With state layers it
+  sets 0.9 of the KV cache's size aside for them, so the cache is counted 1.9 times.
+- llama.cpp: as before, in full. Its GGUF files are planned without a config.json.
+
+**When it cannot be told, every layer is counted in full**, as before: a kind of layer that is not known here (Granite's
+and Nemotron's Mamba), a list that does not cover all layers, a window without a size. That plans a larger machine than
+needed, never one that is too small.
+
+**Rejected:** a factor per model family. The next model would be wrong again, and the config says it exactly.
+
+**Not tried:** a real GPU. vLLM prints the size of its KV cache in tokens when it starts; the first real Gemma 4 or
+Qwen3.6 should be compared with `max_safe_context` of its plan.
