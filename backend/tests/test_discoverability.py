@@ -10,6 +10,7 @@ scope-aware scan of every agent config manifold can be registered in.
 """
 
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -73,7 +74,7 @@ def _write(path, data):
     path.write_text(json.dumps(data))
 
 
-def test_scan_finds_every_config_with_its_scope(tmp_path):
+def test_scan_finds_every_config_with_its_scope(tmp_path, monkeypatch):
     home = tmp_path / "home"
     cwd = tmp_path / "repo"
     cwd.mkdir(parents=True)
@@ -83,9 +84,8 @@ def test_scan_finds_every_config_with_its_scope(tmp_path):
                      "/other": {"mcpServers": {"obsidian": {}}}},
     })
     _write(cwd / ".mcp.json", {"mcpServers": {"manifold": {}}})
-    _write(home / "Library" / "Application Support" / "Claude"
-           / "claude_desktop_config.json",
-           {"mcpServers": {"manifold": {}}})
+    monkeypatch.delenv("APPDATA", raising=False)
+    _write(doctor.claude_desktop_config(home), {"mcpServers": {"manifold": {}}})
     codex = home / ".codex" / "config.toml"
     codex.parent.mkdir(parents=True)
     codex.write_text('[mcp_servers.manifold]\ncommand = "x"\n')
@@ -101,6 +101,21 @@ def test_scan_finds_every_config_with_its_scope(tmp_path):
         ("codex", "global"),
         ("gemini cli", "global"),
     }
+
+
+def test_claude_desktop_is_looked_for_where_this_system_has_it(tmp_path, monkeypatch):
+    """Phase 228: on Windows and Linux it was looked for in the Mac's folder,
+    and a bridge that was set up well was reported as missing."""
+    where = doctor.claude_desktop_config
+    file = "claude_desktop_config.json"
+    monkeypatch.setattr(doctor.sys, "platform", "darwin")
+    assert where(tmp_path) == tmp_path / "Library/Application Support/Claude" / file
+    monkeypatch.setattr(doctor.sys, "platform", "linux")
+    if doctor.os.name != "nt":
+        assert where(tmp_path) == tmp_path / ".config/Claude" / file
+    monkeypatch.setattr(doctor, "os", SimpleNamespace(
+        name="nt", environ={"APPDATA": str(tmp_path / "Roaming")}))
+    assert where(tmp_path) == tmp_path / "Roaming/Claude" / file
 
 
 def test_scan_survives_malformed_and_missing_configs(tmp_path):

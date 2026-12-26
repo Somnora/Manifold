@@ -27,6 +27,15 @@ export const until = async (what, probe, ms = 60000) => {
   }
 };
 
+// How far an upload has come on the instance, and not in the page: what the page
+// has sent can still be on its way, on GitHub's machines 20 MB of it.
+export const arrived = (folder, name) =>
+  fs.statSync(path.join(folder, `${name}.part`), { throwIfNoEntry: false })?.size ?? 0;
+// WRITE_BYTES in backend/app/uploads.py. The last write can have holes after a
+// break, so an upload goes on this much before the end of what is there. That can
+// be more than a check saw at the break: the write that was under way still ends.
+export const LAST_WRITE = 8 * 1024 * 1024;
+
 // Runs check({page, folder, tell, shot}) and ends the process with its result.
 export async function withSshBackend(name, check) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), `manifold-${name}-`));

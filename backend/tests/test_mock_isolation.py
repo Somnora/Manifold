@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.db import Database, live_launches
+from app.liveness import previous_run_ended_cleanly, record_stop
 from app.main import create_app
 from tests.conftest import make_settings
 
@@ -38,6 +39,21 @@ def test_live_launches_reads_the_real_db_readonly(tmp_path):
     _real_db_with_launch(settings, status="terminated")   # settled: ignored
     live = live_launches(settings.db_path)
     assert [l["status"] for l in live] == ["active"]
+
+
+@pytest.mark.parametrize("name", ["a#b", "c?d", "e%20f"])
+def test_a_folder_name_cannot_hide_a_live_machine(tmp_path, name):
+    """Phase 228: these three mean something in the address that sqlite is
+    given. Another file was opened, or even made, and nothing was live."""
+    folder = tmp_path / name
+    folder.mkdir()
+    settings = make_settings(folder)
+    assert previous_run_ended_cleanly(settings.db_path) is None
+    _real_db_with_launch(settings, status="active")
+    assert record_stop(settings.db_path, "quit")
+    assert len(live_launches(settings.db_path)) == 1
+    assert previous_run_ended_cleanly(settings.db_path) is True
+    assert [entry.name for entry in tmp_path.iterdir()] == [name]
 
 
 def test_mock_refuses_to_start_over_live_launches(tmp_path, monkeypatch):

@@ -172,12 +172,16 @@ class Window:
         return said.get("ok", said.get("error"))
 
     def go(self, path: str) -> None:
-        before = self.ask("/probe/page")
-        self.run(f"setTimeout(() => (location.href = {json.dumps(path)}), 20)")
-        for _ in range(200):
-            if self.ask("/probe/page") != before:
-                return
-            time.sleep(0.05)
+        # The page that is left is marked. Asked twice, because a step that a
+        # closing page or window has taken with it gets no answer.
+        leave = (f"window.__left = true; setTimeout(() => "
+                 f"(location.href = {json.dumps(path)}), 20); return true")
+        arrived = "return !window.__left && document.readyState === 'complete'"
+        if self.run(leave, 5) is True or self.run(leave, 5) is True:
+            for _ in range(20):
+                if self.run(arrived, 2) is True:
+                    return
+                time.sleep(0.05)
         raise SystemExit(f"The window did not go to {path}.")
 
     def errors(self) -> list[str]:
@@ -339,10 +343,9 @@ def session(program: Path, folder: Path) -> None:
                "opened twice, it is one Manifold in two windows", (window.port, second.port))
             second.port = 0     # it stays, so nobody waits for its end
         ok(port_is_used(window.port), "and closing one leaves it running")
-        window.run("setTimeout(() => location.reload(), 20)")
         window.go("/workbench")
         seen = window.run(f"""
-          document.querySelector('[data-testid=new-workbench-session-btn]').click();
+          (await until(() => document.querySelector('[data-testid=new-workbench-session-btn]'))).click();
           const form = await until(dialog);
           fill(labelled('Model Ref', form), 'local:check/scripted');
           fill([...form.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === 'local')), 'local');

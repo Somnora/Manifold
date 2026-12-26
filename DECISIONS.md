@@ -20279,3 +20279,26 @@ release of each (read in their source and help, not run with a model).
 **Not tried:** a real key. The tests run against a stand-in that refuses what the three say on their pages that their
 models of today refuse. The old code fails there with all three, in Autopilot and in an agent session with a
 temperature; without one, with OpenAI and Gemini.
+
+## 2026-12-25 - Phase 228: a last look at the packaged app before the release
+
+**The release build would have failed.** Its last step uses the app's own window (`check_window.py`), and since Phase 216
+that check had a race: it asked the page to reload and, before that had happened, to go to the Workbench. The reload was
+taken for the arrival. It failed in three runs of three here. Now the page that is left gets a mark, and the check waits
+for one without it. The app itself was right all the time.
+
+**A folder's name could hide a running machine.** Mock mode does not start while real machines run, and looks for them in
+the real database, for reading only. sqlite wants an address for that, in which `#`, `?` and `%` mean something. With one
+of them in the path of the data folder another file was opened, or an empty one made, and nothing was running. The path
+is encoded now (`open_read_only` in db.py).
+
+**The doctor looks for Claude Desktop's settings where the system has them.** On Windows and Linux it looked in the
+Mac's folder and said that a bridge which was set up was missing. The places are from the MCP project's own page.
+
+**The upload check failed at random on GitHub**, once on `main` on 25 December, on a commit that had passed before. An
+upload goes on 8 MiB before the end of what lies on the instance. The check broke the line when the page had sent 25 MB
+and expected that 16 of them had arrived; there it was 12. It now waits for what is on the instance, and expects the
+upload to go on no earlier than that allows. Going on too late would show in the comparison of the whole file.
+
+**Run on this Mac with the code of today:** the frozen backend with `check-packaged-backend.py` (10 of 10) and the
+window check (24 of 24, three times). **Not tried:** the same on Windows and on an Intel Mac, which only GitHub has.

@@ -91,6 +91,17 @@ def _json_or_none(path: Path) -> dict | None:
         return None
 
 
+def claude_desktop_config(home: Path) -> Path:
+    """Where Claude Desktop keeps its list of MCP servers, on this system."""
+    if sys.platform == "darwin":
+        folder = home / "Library" / "Application Support"
+    elif os.name == "nt":
+        folder = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
+    else:
+        folder = home / ".config"
+    return folder / "Claude" / "claude_desktop_config.json"
+
+
 def scan_agent_configs(home: Path, cwd: Path) -> list[Registration]:
     """Every place a 'manifold' MCP entry can live, with its scope.
 
@@ -110,9 +121,7 @@ def scan_agent_configs(home: Path, cwd: Path) -> list[Registration]:
     if project and "manifold" in (project.get("mcpServers") or {}):
         found.append(Registration("claude code", f"project: {cwd}"))
 
-    desktop_cfg = _json_or_none(
-        home / "Library" / "Application Support" / "Claude"
-        / "claude_desktop_config.json")
+    desktop_cfg = _json_or_none(claude_desktop_config(home))
     if desktop_cfg and "manifold" in (desktop_cfg.get("mcpServers") or {}):
         found.append(Registration("claude desktop", "global"))
 
@@ -443,9 +452,8 @@ def check_handshake(
     if not ok:
         info(HANDSHAKE_FAILURE_CONTEXT + ":")
         info("  claude code:    " + register_command())
-        info("  claude desktop: re-add manifold in ~/Library/Application "
-             "Support/Claude/claude_desktop_config.json, then quit and "
-             "reopen it")
+        info(f"  claude desktop: re-add manifold in "
+             f"{claude_desktop_config(Path.home())}, then quit and reopen it")
         info("  the full walk-through is in docs/mcp-setup.md, "
              "\"Troubleshooting: the client says the server timed out\"")
     return lines, ok

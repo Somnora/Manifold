@@ -12,11 +12,14 @@ import hashlib
 import json
 import logging
 import math
+import os
 import sqlite3
 import threading
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 # What this database, and the JSON every answer is written in, can hold.
 # - SQLite stores integers as signed 64 bits; a larger one fails the
@@ -102,13 +105,21 @@ logger = logging.getLogger("manifold.db")
 LIVE_LAUNCH_STATUSES = ("launching", "retrying", "booting", "active")
 
 
+def open_read_only(db_path: Path | str) -> sqlite3.Connection:
+    """The database at `db_path`, for looking only. sqlite wants an address
+    for that, and in one of those `#`, `?` and `%` mean something: written as
+    they are, a folder named `a#b` had it open, and make, a file named `a`."""
+    address = quote(os.fsencode(db_path))
+    return sqlite3.connect(f"file:{address}?mode=ro", uri=True)
+
+
 def live_launches(db_path: str) -> list[dict]:
     """Launches in the database at `db_path` that may still have a real
     instance behind them. Read-only and tolerant of a missing file or
     table: used by the mock-mode startup guard, which must be able to
     inspect the REAL database without opening it for writing."""
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = open_read_only(db_path)
     except sqlite3.OperationalError:
         return []          # no database yet: nothing live
     try:

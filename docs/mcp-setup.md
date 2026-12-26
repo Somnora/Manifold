@@ -68,7 +68,9 @@ lost the session to filesystem archaeology while the app ran the whole
 time). For a machine-wide tool like Manifold, user scope is the right
 default; drop it only if you deliberately want per-project registration.
 
-Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json`):
+Claude Desktop, in its `claude_desktop_config.json` (on macOS in
+`~/Library/Application Support/Claude/`, on Windows in `%APPDATA%\Claude\`,
+on Linux in `~/.config/Claude/`):
 
 ```json
 {
@@ -101,7 +103,9 @@ manifold-data filesystem" and watch it use the tools.
 
 ## Registering in Claude Desktop
 
-Add to `~/Library/Application Support/Claude/claude_desktop_config.json`
+Add to `~/Library/Application Support/Claude/claude_desktop_config.json`, on
+Windows `%APPDATA%\Claude\claude_desktop_config.json`, on Linux
+`~/.config/Claude/claude_desktop_config.json`
 (create the file if it does not exist), with YOUR absolute repo path:
 
 ```json
@@ -236,7 +240,7 @@ Claude Code:
 claude mcp add manifold --scope user -- "/Applications/Manifold.app/Contents/MacOS/manifold-backend" --mcp
 ```
 
-Claude Desktop, in `~/Library/Application Support/Claude/claude_desktop_config.json`:
+Claude Desktop, in its `claude_desktop_config.json` (macOS here; "Registering in Claude Desktop" above has the other places):
 
 ```json
 {

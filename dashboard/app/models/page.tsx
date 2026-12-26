@@ -494,7 +494,7 @@ export default function ModelsHubPage() {
           <HubDownload />
           <OwnItLocallyPanel
             connected={connectedInstances}
-            startOpen
+            onModelsPage
             onStarted={runnerStarted}
           />
         </div>

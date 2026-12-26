@@ -14,14 +14,15 @@ import { formatBytes } from "@/lib/format";
 // up as a brain on their own.
 export function OwnItLocallyPanel({
   connected,
-  startOpen = false,
+  onModelsPage = false,
   onStarted,
 }: {
   connected: Instance[];
-  startOpen?: boolean;
+  // There it starts open, with the download from Hugging Face above it.
+  onModelsPage?: boolean;
   onStarted: () => void;
 }) {
-  const [open, setOpen] = useState(startOpen);
+  const [open, setOpen] = useState(onModelsPage);
   return (
     <section className="rounded-lg border border-zinc-200 bg-white p-4">
       <div className="flex items-center justify-between gap-3">
@@ -41,16 +42,24 @@ export function OwnItLocallyPanel({
           {open ? "Hide" : "Open"}
         </button>
       </div>
-      {open && <Library connected={connected} onStarted={onStarted} />}
+      {open && (
+        <Library
+          connected={connected}
+          onModelsPage={onModelsPage}
+          onStarted={onStarted}
+        />
+      )}
     </section>
   );
 }
 
 function Library({
   connected,
+  onModelsPage,
   onStarted,
 }: {
   connected: Instance[];
+  onModelsPage: boolean;
   onStarted: () => void;
 }) {
   const {
@@ -133,8 +142,8 @@ function Library({
           <div className="rounded border border-zinc-200">
             {library.models.length === 0 ? (
               <p className="px-3 py-2 text-xs text-zinc-500">
-                Nothing here yet. Download a model from Hugging Face on the
-                Models page, or run{" "}
+                Nothing here yet. Download a model from Hugging Face{" "}
+                {onModelsPage ? "above" : "on the Models page"}, or run{" "}
                 <span className="font-mono">gguf-quantize</span> on your merged
                 model and pull the .gguf it writes.
               </p>

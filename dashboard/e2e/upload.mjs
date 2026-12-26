@@ -10,7 +10,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { ok, until, withSshBackend } from "./support/ssh-backend.mjs";
+import { arrived, LAST_WRITE, ok, until, withSshBackend } from "./support/ssh-backend.mjs";
 
 const MB = 1_000_000;
 
@@ -42,6 +42,7 @@ await withSshBackend("upload", async ({ page, folder, base, tell, shot }) => {
   // The page is somewhere else while the connection breaks.
   await page.getByRole("link", { name: "Jobs", exact: true }).first().click();
   await page.waitForURL("**/jobs");
+  await until("two writes on the instance", () => arrived(inbox, "data set.tar") > 2 * LAST_WRITE);
   tell("refuse");
   tell("break");
   const note = page.getByText("It goes on where it stopped as soon as it can.");
@@ -51,14 +52,15 @@ await withSshBackend("upload", async ({ page, folder, base, tell, shot }) => {
   ok(!/ of 57\.2 MB/.test(await body.innerText()),
      "it does not claim how much of it is there while nobody knows");
   await shot("broken-off");
+  const kept = arrived(inbox, "data set.tar");
   tell("accept");
 
   await body.getByText("Uploaded data set.tar (57.2 MB) to /lambda/nfs/manifold-data/inbox/data set.tar").waitFor({ timeout: 60000 });
   ok(there() === "data set.tar", "then it has its name, and nothing else is left", there());
   const got = createHash("sha256").update(fs.readFileSync(path.join(inbox, "data set.tar"))).digest("hex");
   ok(got === createHash("sha256").update(data).digest("hex"), "it is the same file, byte for byte");
-  ok(puts.length === 2 && puts[0] === 0 && puts[1] >= 8 * 1024 * 1024,
-     "after the break it went on from what had arrived", `offsets ${puts}`);
+  ok(puts.length === 2 && puts[0] === 0 && puts[1] >= kept - LAST_WRITE,
+     "after the break it went on from what had arrived", `offsets ${puts}, ${kept} bytes were there`);
   ok(!(await bar.isVisible()), "the bar is gone when it is done");
   await shot("done");
 

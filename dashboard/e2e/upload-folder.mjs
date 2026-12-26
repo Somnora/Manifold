@@ -12,7 +12,7 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { ok, until, withSshBackend } from "./support/ssh-backend.mjs";
+import { arrived, LAST_WRITE, ok, until, withSshBackend } from "./support/ssh-backend.mjs";
 
 const MB = 1_000_000;
 
@@ -93,9 +93,12 @@ await withSshBackend("upload-folder", async ({ page, folder, base, tell, shot })
   ok(fs.readFileSync(path.join(volume, "code/my proj/train.py"), "utf8") === "old",
      "nothing there is touched before all of it has arrived");
   await shot("under-way");
+  const tar = [path.join(volume, "code/my proj"), ".manifold-upload.tar"];
+  await until("two writes on the instance", () => arrived(...tar) > 2 * LAST_WRITE);
   tell("refuse");
   tell("break");
   await page.getByText("It goes on where it stopped as soon as it can.").waitFor({ timeout: 30000 });
+  const kept = arrived(...tar);
   tell("accept");
   await body.getByText(/^Uploaded my proj: 3007 files \(38\.\d MB\) to \/lambda\/nfs\/manifold-data\/code\/my proj\. Not sent: \.env, \.git, web\/node_modules\. Links are never sent\.$/)
     .waitFor({ timeout: 60000 });
@@ -104,8 +107,8 @@ await withSshBackend("upload-folder", async ({ page, folder, base, tell, shot })
   ok(same(there, { ...sent, "there.txt": Buffer.from("stays") }),
      "every file is there, byte for byte, and what was there besides stays",
      Object.keys(there).filter((n) => !sent[n]).join(" "));
-  ok(puts.length === 2 && puts[0] === 0 && puts[1] > 0,
-     "after the break it went on from what had arrived", `offsets ${puts}`);
+  ok(puts.length === 2 && puts[0] === 0 && puts[1] >= kept - LAST_WRITE,
+     "after the break it went on from what had arrived", `offsets ${puts}, ${kept} bytes were there`);
 
   // Stop leaves what was there alone.
   await into.fill("stopped/");

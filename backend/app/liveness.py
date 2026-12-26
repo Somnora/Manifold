@@ -302,8 +302,9 @@ def previous_run_ended_cleanly(db_path: Path | str) -> bool | None:
     distinction is the same one `busy: null` makes in the instances
     payload, and for the same reason.
     """
+    from .db import open_read_only
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = open_read_only(db_path)
     except sqlite3.OperationalError:
         return None
     try:
