@@ -20,6 +20,7 @@ tested without an instance, an SSH server, or a byte of network.
 from __future__ import annotations
 
 import json
+import os
 import posixpath
 import re
 import shlex
@@ -476,9 +477,14 @@ def local_path(local_dir: str, instance_id: str, rel_path: str) -> Path:
     reads like the box it came from. Same confinement rule as above: a path
     from the instance can never write outside the rescue directory.
     """
+    # Windows cannot have every name that Linux has: "10:30.log" there is a
+    # part of the file "10".
+    reserved = getattr(os.path, "isreserved", None)
+    if reserved and ("\\" in rel_path or reserved(rel_path)):
+        raise ValueError(f"Windows cannot have a file named {rel_path!r}")
     root = Path(local_dir).expanduser().resolve() / instance_id
     target = (root / rel_path.lstrip("/")).resolve()
-    if not str(target).startswith(str(root) + "/") and target != root:
+    if not target.is_relative_to(root):
         raise ValueError(f"path escapes the rescue directory: {rel_path!r}")
     return target
 

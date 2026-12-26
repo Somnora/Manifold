@@ -20015,3 +20015,28 @@ that: GitHub's storage did not answer, and a finished, tested installer was lost
 
 The backend's tests ran on Ubuntu 22.04 before this was committed, for everything since Phase 198. One failed there: a
 test measured time with 0.15 s to spare, on a busy machine.
+
+## 2026-12-25 - Phase 218: what Windows does differently
+
+**Why.** The Windows app had never been started by anybody we know of, and the first build that starts it (Phase 217)
+is the one that is meant to be published. So the code was run here with Python's Windows rules put in its way: none of
+the calls that only Unix has, and cp1252 for every text file without a stated encoding.
+
+**What it found.**
+- **0.3.4 would not have opened on a new Windows computer.** `config.yaml` has a dash in it that is not ASCII. It was
+  read as cp1252, written as UTF-8 (since `replace_file`, after 0.3.3), and the next line could not read it any more.
+  0.3.3 wrote it back as it had read it. Every text file is now opened with its encoding, and a test looks for one
+  that is not.
+- **No file could be rescued to a Windows computer.** The check that a file stays in its folder compared with `/`, so
+  every one was refused, and with it the termination. Older than 0.3.3.
+- An agent's folder upload sent names with backslashes: one file called `src\train.py` instead of a folder.
+- A long output of a session stopped it (`os.O_NOFOLLOW`), and `manifold-agent` stopped at the first sign that cp1252
+  lacks when its output went into a file.
+- A name that Windows cannot have (`10:30.log`) is now named as not saved. There it is a hidden part of the file `10`.
+
+**Agents that are batch files are not offered on Windows.** npm installs `codex` as `codex.cmd`. Windows runs that with
+its command shell, which looks for commands in the arguments, and the prompt is one. Handing the prompt over another way
+was the alternative; it cannot be tried here without the real programs on a real Windows.
+
+**What stays untried:** real Windows. The release build starts the packaged program there, which covers the first point
+and not the others.

@@ -38,7 +38,8 @@ class SidecarRefused(SidecarError):
 
 @functools.lru_cache(maxsize=1)
 def program() -> str:
-    return (RESOURCE_ROOT / "sidecar" / "manifold_sidecar.py").read_text()
+    return (RESOURCE_ROOT / "sidecar" / "manifold_sidecar.py").read_text(
+        encoding="utf-8")
 
 
 def question(ask: str, *, seconds: int, **details) -> str:

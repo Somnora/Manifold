@@ -1552,6 +1552,11 @@ async def _async_main(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
+    for stream in (sys.stdout, sys.stderr):
+        # Into a file or a pipe, Windows takes an encoding that lacks most
+        # signs, and a model's first arrow would end the program.
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.mcp and args.resume:

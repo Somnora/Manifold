@@ -56,6 +56,9 @@ OpenAI-compatible interface:
   do it. (Anthropic and OpenAI have announced sanctioned "sign in with
   your subscription" programs for third-party apps; when those open up,
   a first-party OAuth flow can replace this cleanly.)
+- On Windows a CLI is offered when it is an `.exe`. Installed with npm it is a
+  `.cmd` file, and Windows would run commands that stand in a prompt (a job's
+  log can be part of one), so Manifold leaves it out.
 - API brains use each provider's OpenAI-compatible endpoint. Keys live in
   .env (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) and are
   never stored anywhere else. No key -> the option simply is not offered.

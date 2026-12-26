@@ -178,10 +178,12 @@ def load_policy(path: Path) -> Policy:
     if not path.exists():
         return PERMISSIVE
     try:
-        raw, lost = read_yaml(path.read_text())
+        raw, lost = read_yaml(path.read_text(encoding="utf-8-sig"))
         raw = raw or {}
     except yaml.YAMLError as exc:
         raise PolicyError(f"{path} is not valid YAML: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise PolicyError(f"{path} is not saved as UTF-8: {exc}") from exc
     if lost:
         raise PolicyError(
             f"{path} has a key twice, and only the last one would count: "

@@ -1090,9 +1090,13 @@ def load_settings(
         # bundled default so tunables are discoverable and editable.
         bundled = RESOURCE_ROOT / "config.yaml"
         if bundled.exists():
-            replace_file(path, bundled.read_text())
+            replace_file(path, bundled.read_text(encoding="utf-8"))
     if path.exists():
-        text = path.read_text()
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise SystemExit(f"manifold: refusing to start: {path} is not saved "
+                             f"as UTF-8: {exc}") from exc
         text, applied = apply_config_migrations(text)
         if applied:
             # Persist so the fix survives and the user sees the real value

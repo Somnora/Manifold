@@ -79,7 +79,8 @@ def setup_file_logging(data_root: Path) -> Path | None:
             if getattr(existing, "_manifold_file_handler", False):
                 return path
         handler = logging.handlers.RotatingFileHandler(
-            path, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS)
+            path, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS,
+            encoding="utf-8")
         handler.setFormatter(logging.Formatter(
             "%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
         handler._manifold_file_handler = True     # type: ignore[attr-defined]

@@ -85,7 +85,7 @@ class Registration:
 
 def _json_or_none(path: Path) -> dict | None:
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
@@ -118,7 +118,7 @@ def scan_agent_configs(home: Path, cwd: Path) -> list[Registration]:
 
     codex_path = home / ".codex" / "config.toml"
     try:
-        codex = tomllib.loads(codex_path.read_text())
+        codex = tomllib.loads(codex_path.read_text(encoding="utf-8"))
         if "manifold" in (codex.get("mcp_servers") or {}):
             found.append(Registration("codex", "global"))
     except (OSError, tomllib.TOMLDecodeError):
@@ -303,7 +303,7 @@ def probe_handshake(
         proc = subprocess.Popen(
             command, cwd=cwd, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=stderr_file, text=True, bufsize=1,
+            stderr=stderr_file, text=True, encoding="utf-8", bufsize=1,
             start_new_session=True)      # its own group; see _kill_group
     except OSError as exc:
         stderr_file.close()

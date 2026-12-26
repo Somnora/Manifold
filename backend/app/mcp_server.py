@@ -2065,7 +2065,7 @@ class _Folder:
     def _add(self, name: str, is_folder: bool) -> None:
         file = os.path.join(self.local_path, name)
         now = os.lstat(file)
-        info = tarfile.TarInfo(name)
+        info = tarfile.TarInfo(name.replace(os.sep, "/"))
         info.mode, info.mtime = now.st_mode & 0o777, int(now.st_mtime)
         link = os.path.islink(file)
         if _stays_here(os.path.basename(name)) or not (
@@ -2074,7 +2074,8 @@ class _Folder:
             self.left_out.append(name)
             return
         if link:
-            info.type, info.linkname = tarfile.SYMTYPE, os.readlink(file)
+            info.type = tarfile.SYMTYPE
+            info.linkname = os.readlink(file).replace(os.sep, "/")
         elif is_folder:
             # Unpacking the files makes the folders. On the instance one of
             # them may be a link to another disk, and it stays one.
@@ -2671,6 +2672,11 @@ class _FolderDownload:
 
     @staticmethod
     def _is_name(name: str) -> bool:
+        # Windows cannot have every name that Linux has: "10:30.log" there is
+        # a part of the file "10".
+        reserved = getattr(os.path, "isreserved", None)
+        if reserved and (os.sep in name or reserved(name)):
+            return False
         return os.path.basename(name) not in ("", os.curdir, os.pardir)
 
     def _is_inside(self, name: str) -> bool:

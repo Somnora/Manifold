@@ -75,6 +75,13 @@ def which_with_fallback(name: str) -> str | None:
     return None
 
 
+def reads_prompts_as_commands(executable: str) -> bool:
+    """Windows runs a .cmd or .bat file with its command shell, which looks
+    for commands in the arguments too. A prompt is an argument, and there are
+    logs and web pages in it that anybody may have written."""
+    return executable.lower().endswith((".cmd", ".bat"))
+
+
 @dataclass
 class BrainInfo:
     ref: str                 # "instance:i-...", "local:ollama/llama3", "api:claude"
@@ -306,7 +313,7 @@ class CliBrainClient:
                                  "--skip-git-repo-check", "-s", "read-only",
                                  "--output-last-message", last])
                 from pathlib import Path as _P
-                return _P(last).read_text(errors="replace").strip()
+                return _P(last).read_text(encoding="utf-8", errors="replace").strip()
             finally:
                 try:
                     os.unlink(last)
@@ -595,8 +602,8 @@ class BrainRegistry:
             if adapter is None:
                 continue
             path = self._which(name)
-            if not path:
-                continue      # not installed -> not offered
+            if not path or reads_prompts_as_commands(path):
+                continue      # not installed, or not safe -> not offered
             out.append(BrainInfo(
                 ref=f"cli:{name}", kind="cli",
                 label=f"{name} CLI (your {adapter['provider']} login)",
@@ -690,6 +697,10 @@ class BrainRegistry:
             if not path:
                 raise ValueError(
                     f"the {rest} CLI is not installed (or not on PATH)")
+            if reads_prompts_as_commands(path):
+                raise ValueError(
+                    f"{path} is a batch file, and Windows would run commands that "
+                    f"stand in a prompt. Install the {rest} CLI as an .exe")
             return (CliBrainClient(rest, path), rest, 0)
         if kind == "api":
             provider, sep, model_override = rest.partition("/")

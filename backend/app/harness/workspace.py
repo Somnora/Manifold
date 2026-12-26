@@ -6713,11 +6713,14 @@ def write_spill(directory: str | os.PathLike, step: int, tool: str, text: str) -
     folder.mkdir(parents=True, exist_ok=True)
     safe_tool = _SAFE_TOOL.sub("_", tool or "tool")[:64] or "tool"
     data = text.encode("utf-8")
+    # On Windows there is no O_NOFOLLOW, and without O_BINARY a line end
+    # becomes two bytes.
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
+             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     for _ in range(10):
         name = f"{int(step):04d}-{safe_tool}-{secrets.token_hex(3)}.txt"
         try:
-            fd = os.open(folder / name,
-                         os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            fd = os.open(folder / name, flags, 0o600)
         except FileExistsError:
             continue
         try:

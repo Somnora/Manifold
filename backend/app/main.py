@@ -1397,7 +1397,7 @@ def create_app(
             pub = priv.with_name(priv.name + ".pub")
             try:
                 if pub.exists():
-                    return pub.read_text().strip()
+                    return pub.read_text(encoding="utf-8").strip()
                 import asyncssh
                 key = asyncssh.read_private_key(str(priv))
                 return key.export_public_key().decode().strip()
@@ -1986,7 +1986,7 @@ def create_app(
         path = RESOURCE_ROOT / "docs" / "manifold-skill.md"
         if not path.exists():
             raise HTTPException(404, "manifold-skill.md not bundled")
-        return path.read_text()
+        return path.read_text(encoding="utf-8")
 
     # -- settings (first-run setup; secrets go to .env, never echoed back) --------
 
@@ -4864,7 +4864,8 @@ def create_app(
             entry["favorite"] = t.name in favorites
             if entry["custom"]:
                 path = custom_dir / f"{t.name}.yaml"
-                entry["yaml"] = path.read_text() if path.exists() else ""
+                entry["yaml"] = (path.read_text(encoding="utf-8")
+                                 if path.exists() else "")
             out.append(entry)
         out.sort(key=lambda e: (0, favorites.index(e["name"]))
                  if e["favorite"] else (1, 0))
@@ -6111,7 +6112,7 @@ def create_app(
                 num_ctx=req.num_ctx,
                 temperature=req.temperature,
                 system_prompt=req.system_prompt,
-            ))
+            ), encoding="utf-8")
         except localmodels.LocalModelError as exc:
             raise HTTPException(422, str(exc))
 

@@ -1076,7 +1076,7 @@ def load_templates(directory: Path) -> tuple[dict[str, JobTemplate], dict[str, s
     floating: list[str] = []
     for path in sorted(directory.glob("*.yaml")):
         try:
-            template = parse_template(path.read_text(), source=path.name)
+            template = parse_template(path.read_text(encoding="utf-8"), source=path.name)
             if template.name in templates:
                 raise TemplateError(
                     f"duplicate template name '{template.name}' in {path.name}"
@@ -1086,7 +1086,7 @@ def load_templates(directory: Path) -> tuple[dict[str, JobTemplate], dict[str, s
             if floating_tag_warning(template.image):
                 floating.append(template.name)
             templates[template.name] = template
-        except (TemplateError, yaml.YAMLError) as exc:
+        except (TemplateError, yaml.YAMLError, UnicodeDecodeError) as exc:
             errors[path.name] = str(exc)
     if floating:
         logger.info(

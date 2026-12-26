@@ -130,7 +130,8 @@ def write_breadcrumb(api_url: str, directory: Path | None = None) -> Path | None
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            json.dumps(breadcrumb_content(api_url), indent=2) + "\n")
+            json.dumps(breadcrumb_content(api_url), indent=2) + "\n",
+            encoding="utf-8")
         return path
     except OSError as exc:
         logger.debug("breadcrumb not written to %s: %s", path, exc)

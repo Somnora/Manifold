@@ -182,7 +182,7 @@ def run_mcp() -> None:
     # flushes it once more when it ends, and that left a traceback in the
     # client's log after every session (Phase 203).
     if sys.stdout.closed:
-        sys.stdout = sys.__stdout__ = open(os.devnull, "w")
+        sys.stdout = sys.__stdout__ = open(os.devnull, "w", encoding="utf-8")
 
 
 def run_agent(argv: list[str] | None = None) -> None:
@@ -216,7 +216,7 @@ def run_demo() -> None:
         # of one would refuse the first launch that somebody tries.
         Path(folder, "config.yaml").write_text(
             "guardrails:\n  max_concurrent_instances: 3\n"
-            "  max_hourly_spend_usd: 20.0\n")
+            "  max_hourly_spend_usd: 20.0\n", encoding="utf-8")
         ours = socket.create_server((HOST, 0))      # any free port
         port = ours.getsockname()[1]
         os.environ.pop("MANIFOLD_API_TOKEN", None)

@@ -156,13 +156,14 @@ class HostKeyStore:
 
     def _load(self) -> dict[str, str]:
         try:
-            return json.loads(self._path.read_text())
+            return json.loads(self._path.read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
             return {}
 
     def _save(self, pins: dict[str, str]) -> None:
         tmp = self._path.with_name(self._path.name + ".tmp")
-        tmp.write_text(json.dumps(pins, indent=2, sort_keys=True))
+        tmp.write_text(json.dumps(pins, indent=2, sort_keys=True),
+                       encoding="utf-8")
         tmp.replace(self._path)
 
     def get(self, host: str) -> str | None:
