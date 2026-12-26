@@ -20385,3 +20385,24 @@ Tried on a real Ubuntu 22.04 with programs that fill the memory: the line is the
 **Rejected:** `sudo dmesg`. It would work without the group, and leave a line in the machine's login log each time.
 
 **Not tried:** a Lambda machine, whose login user should be in that group as on every Ubuntu image.
+
+## 2026-12-26 - Phase 232: an agent session is told when memory was full
+
+Phases 230 and 231 gave a reason to jobs and to commands over MCP. A session of the harness runs its commands another way,
+and its model still saw "exit 137" alone. The sandbox makes that likely: Docker ends whatever needs more than its 4 GB.
+
+- In the sandbox Docker is asked, as for a job. The model is told the limit, and to try with fewer workers or a part of
+  the work.
+- On a GPU machine the kernel's log is asked, as for a command.
+- The sentence stands before the usual result, as the one about a missing program does.
+
+Only after the code 137. Here failed commands are everyday, a test that fails is one, and asking Docker takes up to a
+second.
+
+**Rejected:** reading the counter in the container after the command. The command is its container's only process, on
+purpose, and a second step there would have to outlive it.
+
+**Not told:** a command on this computer without the sandbox. macOS does not end programs that way.
+
+**The whole suite was run on a real Ubuntu 22.04 before asking for the release,** because GitHub runs it on Ubuntu, and
+the last three phases have tests that need its shell.

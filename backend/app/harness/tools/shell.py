@@ -471,7 +471,8 @@ def interrupted_note(sandbox: str, info) -> str | None:
 
 
 async def _run_command(ctx: ToolContext, prepared: Prepared):
-    """Run the prepared command; (result, missing-command text or None).
+    """Run the prepared command; (result, what its exit code does not say: a
+    program that the sandbox lacks, or memory that was full; or None).
     An interrupt is audited, then re-raised for the runtime."""
     command = prepared.call.arguments["command"]
     seen: list = []          # the command's ProcessInfo, once it has one
@@ -500,13 +501,13 @@ async def _run_command(ctx: ToolContext, prepared: Prepared):
         _audit_shell(ctx, prepared, None, None,
                      never_started=note is TEXT_NEVER_STARTED_REMOTE)
         raise
-    missing = None
+    unsaid = result.memory_full
     if ctx.session["sandbox"] == "docker" and result.exit_code == 127:
         # Only when the shell's own "not found" line names the program
         # (None otherwise): a program can exit 127 by itself (round 14).
         image = ctx.adapter.describe().get("image") or ctx.settings.sandbox_image
-        missing = docker_missing_command_text(image, result.stderr)
-    return result, missing
+        unsaid = docker_missing_command_text(image, result.stderr)
+    return result, unsaid
 
 
 def _shell_data(ctx: ToolContext, prepared: Prepared, result) -> dict:
@@ -563,17 +564,17 @@ def command_succeeded(result) -> bool | None:
 
 
 async def _run_shell_run(ctx: ToolContext, prepared: Prepared) -> ToolOutput:
-    result, missing = await _run_command(ctx, prepared)
+    result, unsaid = await _run_command(ctx, prepared)
     ok = command_succeeded(result)
     _audit_shell(ctx, prepared, result, ok)
     data = _shell_data(ctx, prepared, result)
     text = (status_line(result, prepared.extra["timeout"])
             + _leftover_note(result, ctx.session["sandbox"])
             + "\n" + output_body(result))
-    if missing is not None:
+    if unsaid is not None:
         # In front of the usual result, never in its place: the output
         # shows what the shell said (review round 14).
-        text = missing + "\n" + text
+        text = unsaid + "\n" + text
     return ToolOutput(text=text, ok=ok, data=data, spillable=True)
 
 
@@ -769,7 +770,7 @@ def verdict_line(*, passed: bool | None, result, timeout: float, parsed: dict) -
 
 
 async def _verify_run(ctx: ToolContext, prepared: Prepared) -> ToolOutput:
-    result, missing = await _run_command(ctx, prepared)
+    result, unsaid = await _run_command(ctx, prepared)
     passed = command_succeeded(result)
     _audit_shell(ctx, prepared, result, passed)
     data = _shell_data(ctx, prepared, result)
@@ -792,8 +793,8 @@ async def _verify_run(ctx: ToolContext, prepared: Prepared) -> ToolOutput:
                 if len(failing) > FAILING_SHOWN else "")
         parts.append(f"Failing ({len(failing)}):\n{shown}{more}")
     parts.append("Output:\n" + output_body(result))
-    if missing is not None:
-        parts.insert(0, missing)        # in front, as in run_shell
+    if unsaid is not None:
+        parts.insert(0, unsaid)         # in front, as in run_shell
     return ToolOutput(text="\n".join(parts), ok=passed, data=data, spillable=True)
 
 

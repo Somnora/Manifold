@@ -170,6 +170,15 @@ async def test_the_time_limit_ends_the_command_and_its_container(box):
     assert infos[0].kind == "docker" and not containers(infos[0].container_name)
 
 
+async def test_a_command_that_needs_too_much_memory_says_so(repo):
+    small = DockerExecutor(IMAGE, os.path.realpath(repo), memory="1g")
+    done = await run(small, "python3 -c 'a = [bytearray(50_000_000) for _ in range(400)]'")
+    assert done.exit_code == 137 and not done.timed_out
+    assert done.memory_full.startswith("The sandbox was out of memory (it gets 1 GB at most)")
+    done = await run(small, "sh -c 'kill -9 $$'")
+    assert (done.exit_code, done.memory_full) == (137, None)
+
+
 async def test_a_command_that_ignores_the_polite_stop_is_killed(box):
     done = await run(box, "trap '' TERM; echo begun; while :; do sleep 1; done", timeout=1)
     assert done.timed_out and done.stdout == "begun\n"

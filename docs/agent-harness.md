@@ -787,7 +787,8 @@ its workspace folder is gone or a folder on its path was replaced by a
 symlink. If one cannot be mounted (a comma in its path, a folder it cannot
 read, more than 300,000 folders or 20 seconds to check), the command is
 refused. The container has no network, no capabilities, a 4 GB memory cap
-and a 512-process cap, and runs as your user. Builds and tests run there
+and a 512-process cap, and runs as your user. A command that is
+killed at the memory cap says so in its result. Builds and tests run there
 without asking. Their fix modes do not (`--fix`, `--fix-only`,
 `--unsafe-fixes`, `ruff check --add-noqa` or an inline
 `--config 'fix = true'`, `jest`/`vitest -u` in any spelling such as `--u`

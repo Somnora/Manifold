@@ -46,6 +46,7 @@ from app.harness.workspace import (
 from app.orchestrator import TerminationBlocked, TerminationRefused
 from tests.harness_support import (
     FakeDockerExecutor,
+    install_executable,
     isolate_home,
     make_git_repo,
     make_manifold_services,
@@ -54,6 +55,7 @@ from tests.harness_support import (
     tool_call,
     tool_session,
 )
+from tests.test_detached import JOURNALCTL, KILLED, takes_all_memory
 from tests.test_harness_mcp_client import FakeConnectors, loader_for, make_fake_server
 
 SID = "hs_tooltest001"
@@ -1072,6 +1074,27 @@ async def test_git_rollback_refusals(host):
 
 
 # -- manifold_ops ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tool", ["run_shell", "verify_workspace"])
+async def test_a_command_that_filled_the_machines_memory_says_so(remote, tool):
+    """The reason stands in front, and the output is still there (Phase 232)."""
+    install_executable(remote.conn.bin / "journalctl", JOURNALCTL)
+    for command, why in ((takes_all_memory("python3", 137), (
+            "While this ran, the main memory of the machine (not of the GPU) was full, "
+            "and Linux ended: python3\n")), ("echo hello; exit 137", "")):
+        (remote.conn.home / "kernel.log").write_text(
+            f"1000 {KILLED.format('of-yesterday')}\n")
+        _, out = await run_tool(remote.ctx, tool, {"command": command})
+        assert out.text.startswith(why) and out.text.endswith("hello"), out.text
+        assert ("memory" in out.text) is bool(why) and out.data["exit_code"] == 137
+
+
+@pytest.mark.parametrize("tool", ["run_shell", "verify_workspace"])
+async def test_a_command_that_filled_the_sandboxs_memory_says_so(docker, tool):
+    docker.executor.result = ExecResult(137, "hello", "", memory_full="It was full.")
+    _, out = await run_tool(docker.ctx, tool, {"command": "make"})
+    assert out.text.startswith("It was full.\n") and out.text.endswith("hello")
 
 
 @pytest.fixture

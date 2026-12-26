@@ -155,3 +155,26 @@ def test_every_shells_way_of_saying_it_names_the_missing_program(line, name):
 async def test_only_docker_naming_the_container_proves_it_gone(root, said, gone):
     docker = FakeDocker(kill=ExecResult(1, "", said + "\n"))
     assert await box(root, docker)._kill("manifold-hx-1") is gone
+
+
+# -- why a command was killed (Phase 232) ----------------------------------------------
+
+
+async def test_a_command_that_reached_the_sandboxs_memory_limit_says_so(root):
+    docker = FakeDocker(run=ExecResult(137, "", ""), events=ExecResult(0, "oom\n", ""))
+    done = await box(root, docker).run("make", cwd=str(root), timeout=600)
+    assert done.exit_code == 137
+    assert done.memory_full.startswith("The sandbox was out of memory (it gets 4 GB at most)")
+    assert docker.verbs() == ["image", "run", "events"]
+
+
+@pytest.mark.parametrize("run, events, asked", [
+    (ExecResult(137, "", ""), ExecResult(0, "", ""), True),             # kill -9
+    (ExecResult(137, "", ""), ExecResult(1, "", "no daemon"), True),
+    (ExecResult(137, "", "", duration_ms=5000), ExecResult(0, "oom\n", ""), False),   # its time was up
+    (ExecResult(1, "", ""), ExecResult(0, "oom\n", ""), False),
+])
+async def test_no_reason_is_given_without_one(root, run, events, asked):
+    docker = FakeDocker(run=run, events=events)
+    done = await box(root, docker).run("make", cwd=str(root), timeout=5)
+    assert done.memory_full is None and ("events" in docker.verbs()) is asked

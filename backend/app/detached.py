@@ -120,15 +120,21 @@ MEMORY_WAS_FULL = ("[manifold] While this ran, the main memory of the machine "
                    "(not of the GPU) was full, and Linux ended:")
 
 
+def ended_for_memory(since: str) -> str:
+    """Shell that prints the names of the programs that Linux ended for lack
+    of memory since that second, in one line. Without single quotes."""
+    return (f'journalctl -k -q -o cat --since "@{since}" 2>/dev/null | '
+            r'sed -n "s/.*ut of memory: Killed process [0-9]* (\([^)]*\)).*/\1/p" '
+            '| sort -u | head -n 5 | paste -sd " " -')
+
+
 def note_full_memory(to: str = "") -> str:
     """Shell for right after work that began at second $began: when it failed
     and memory was full meanwhile, that goes to its output, or `to` a file.
     It stands inside single quotes, so there are none in it. The pause: the
     log is written a moment after the program has ended."""
     return ('code=$?; if [ $code != 0 ]; then [ $code = 137 ] && sleep 0.3; '
-            'ended=$(journalctl -k -q -o cat --since "@$began" 2>/dev/null | '
-            r'sed -n "s/.*ut of memory: Killed process [0-9]* (\([^)]*\)).*/\1/p" '
-            '| sort -u | head -n 5 | paste -sd " " -); '
+            f'ended=$({ended_for_memory("$began")}); '
             f'[ "$ended" ] && echo "{MEMORY_WAS_FULL} $ended"{to}; fi; '
             '(exit $code)')
 

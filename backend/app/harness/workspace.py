@@ -65,6 +65,7 @@ import errno
 import functools
 import json
 import logging
+import math
 import os
 import posixpath
 import re
@@ -91,6 +92,7 @@ except ImportError:  # pragma: no cover - Windows
 
 from app import volumes
 from app.brains import WELL_KNOWN_BIN_DIRS, which_with_fallback
+from app.detached import ended_for_memory
 from app.harness.context_engine import display_name
 from app.uploads import NOT_YOURS
 
@@ -812,6 +814,8 @@ class ExecResult:
     this (review round 12), and so does a command that wrote into its own
     start mark (round 14), so it is never "did not run". `exit_code` is
     then None: the status the shell ended with may be the profile's.
+    `memory_full` is a sentence when the command was killed (137) and Linux
+    did it for lack of memory, None otherwise. `kill -9` leaves the same code.
     """
 
     exit_code: int | None
@@ -827,6 +831,7 @@ class ExecResult:
     leftover_stopped: bool | None = None
     escaped: bool | None = None
     start_unseen: str | None = None
+    memory_full: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -2432,11 +2437,32 @@ class DockerExecutor(Executor):
             if not gone:
                 gone = await asyncio.shield(_stop_task(self._kill(name))) is True
             result.timed_out = _looks_like_timeout(code, result.duration_ms, timeout)
+            if code == 137 and not result.timed_out:
+                result.memory_full = await self._memory_was_full(name)
             return result
         finally:
             shutil.rmtree(id_folder, ignore_errors=True)
             _SANDBOX_ROOTS.leave(held, 0.0 if gone else (
                 timeout + SANDBOX_KILL_AFTER_SECONDS + DOCKER_CLIENT_GRACE_SECONDS))
+
+    async def _memory_was_full(self, name: str) -> str | None:
+        """Docker keeps what happened to a container for a while after it is
+        gone. It leaves out the second that has begun, hence the + 1."""
+        try:
+            seen = await self._host.run(
+                [self._docker, "events", "--since", "1",
+                 "--until", str(int(time.time()) + 1), "--filter", f"container={name}",
+                 "--filter", "event=oom", "--format", "{{.Action}}"],
+                cwd="/", timeout=10.0, max_output_bytes=65536)
+        except Exception:
+            logger.exception("docker events for %s failed", name)
+            return None
+        if "oom" not in seen.stdout:
+            return None
+        return (f"The sandbox was out of memory (it gets "
+                f"{self._memory.upper().replace('G', ' GB')} at most), and "
+                "Linux ended the command. Try it with less: fewer workers at "
+                "once, or a smaller part of the work.")
 
     async def _kill(self, name: str) -> bool:
         """`docker kill`; True when the container is confirmed gone (killed
@@ -2965,6 +2991,9 @@ class SshExecutor(Executor):
             # the status may be the profile's, so it is not reported
             # (review round 12, conf5); whether it ran is not known (round 14).
             start_unseen, exit_code = TEXT_START_UNSEEN, None
+        memory_full = None
+        if exit_code == 137 and not timed_out:
+            memory_full = await self._memory_was_full(conn, duration_ms / 1000)
         return ExecResult(
             exit_code=exit_code,
             stdout=stdout_bytes.decode("utf-8", "replace"),
@@ -2983,7 +3012,21 @@ class SshExecutor(Executor):
                                               and leftover_stopped is not False))
             else None,
             start_unseen=start_unseen,
+            memory_full=memory_full,
         )
+
+    async def _memory_was_full(self, conn, seconds: float) -> str | None:
+        """Asked of the kernel's log there, for as long as the command ran."""
+        since = f"$(($(date +%s) - {math.ceil(seconds) + 1}))"
+        try:
+            _code, names, _err = await conn.run(ended_for_memory(since), timeout=10.0)
+        except Exception:
+            logger.warning("why a command was killed is not known", exc_info=True)
+            return None
+        if not names.strip():
+            return None
+        return ("While this ran, the main memory of the machine (not of the GPU) was "
+                f"full, and Linux ended: {names.strip()}")
 
     @staticmethod
     async def _until_finished(work, end: _EndLine, total: float) -> bool:
