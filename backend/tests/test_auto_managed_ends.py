@@ -1,0 +1,157 @@
+"""A job with a machine of its own, when that machine is not wanted any more or
+is gone before the job starts (Phase 246).
+
+Cancelling such a job while its GPU was still being asked for only closed the
+job: the launch went on, and the machine came up for nobody. And a job whose
+machine was ended while it started stayed as it was for ever, with every later
+job of its kind behind it, because they run one at a time.
+"""
+
+import asyncio
+from dataclasses import replace
+
+import pytest
+
+from app import orchestrator as orchestrator_module
+from app.config import LaunchPolicy
+from app.lambda_api import INSUFFICIENT_CAPACITY, LambdaAPIError
+from app.orchestrator import LaunchRejected
+from tests.test_premerge_dispatcher import Rig, templates   # noqa: F401 - a fixture
+
+LAUNCH = {"instance_type": "gpu_1x_a10", "region": "us-east-1",
+          "filesystem": "manifold-data"}
+
+
+@pytest.fixture
+def rig(tmp_path, db, templates):  # noqa: F811
+    return Rig(tmp_path, db, templates)
+
+
+def job_of(rig, launch_id: str, lifecycle: str = "launching") -> str:
+    task_id = rig.queue.enqueue(
+        template="gpu-smoke", parameters={}, auto_manage=True,
+        gpu_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data")
+    rig.db.set_task_lifecycle(task_id, lifecycle, launch_id=launch_id)
+    return task_id
+
+
+async def until(true, what: str) -> None:
+    for _ in range(300):
+        if true():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"waited in vain for {what}")
+
+
+# == cancelled while the GPU is asked for ======================================================
+
+
+async def test_a_cancelled_job_asks_for_no_gpu_any_more(rig):
+    rig.orch.settings = replace(rig.settings, launch=LaunchPolicy(
+        max_attempts=5, backoff_base_seconds=600, backoff_max_seconds=600))
+    rig.client.scripted_launch_errors = [LambdaAPIError(INSUFFICIENT_CAPACITY, "none left")]
+    launch = (await rig.orch.request_launch(**LAUNCH))["id"]
+    job = job_of(rig, launch)
+    await until(lambda: rig.db.get_launch(launch)["status"] == "retrying", "a refusal")
+
+    await rig.dispatcher.cancel_task(job)
+    task = rig.queue.get(job)
+    assert (task["status"], task["error"], task["lifecycle"]) == (
+        "failed", "cancelled by user", "cancelled")
+    assert rig.db.get_launch(launch)["status"] == "terminated"
+    await until(lambda: rig.orch._launch_tasks[launch].done(), "the launch to end")
+    assert len(rig.client.launch_calls) == 1 and rig.client.instances == {}
+    assert rig.db.active_auto_managed_task() is None
+    await rig.orch.shutdown()
+
+
+class Slow:
+    """A cloud that answers a request for a machine when it is told to."""
+
+    def __init__(self, rig):
+        self.asked, self.answer = asyncio.Event(), asyncio.Event()
+        create = rig.client.launch_instance
+
+        async def launch_instance(**kwargs):
+            self.asked.set()
+            await self.answer.wait()
+            return await create(**kwargs)
+        rig.client.launch_instance = launch_instance
+
+
+async def test_a_machine_that_was_being_started_is_ended(rig):
+    cloud, ended = Slow(rig), []
+
+    async def terminate(instance_id, **_):
+        ended.append(instance_id)
+        return {"terminated": True}
+    rig.orch.terminate = terminate
+    launch = (await rig.orch.request_launch(**LAUNCH))["id"]
+    job = job_of(rig, launch)
+    await asyncio.wait_for(cloud.asked.wait(), 5)
+
+    cancel = asyncio.create_task(rig.dispatcher.cancel_task(job))
+    await asyncio.sleep(0.05)
+    assert not cancel.done()                    # nobody knows yet what was started
+    with pytest.raises(LaunchRejected, match="being cancelled already"):
+        await rig.dispatcher.cancel_task(job)
+    cloud.answer.set()
+    await asyncio.wait_for(cancel, 5)
+    assert ended == list(rig.client.instances) and len(ended) == 1
+    assert rig.queue.get(job)["lifecycle"] == "cancelled"
+    await rig.orch.shutdown()
+
+
+async def test_nothing_is_cancelled_when_the_cloud_does_not_answer(rig, monkeypatch):
+    monkeypatch.setattr(orchestrator_module, "STOP_LAUNCH_SECONDS", 0.3)
+    cloud = Slow(rig)
+    launch = (await rig.orch.request_launch(**LAUNCH))["id"]
+    job = job_of(rig, launch)
+    await asyncio.wait_for(cloud.asked.wait(), 5)
+    with pytest.raises(LaunchRejected, match="has not answered yet"):
+        await rig.dispatcher.cancel_task(job)
+    task = rig.queue.get(job)
+    assert (task["status"], task["lifecycle"]) == ("queued", "launching")
+    assert not rig.orch._launch_tasks[launch].done()
+    await rig.orch.shutdown()
+
+
+# == the machine is gone before the job starts =================================================
+
+
+async def turns(rig, count: int = 4) -> None:
+    for _ in range(count):
+        rig.dispatcher._settle_without_machine()
+        await rig.dispatcher._auto_manage_once()
+
+
+@pytest.mark.parametrize("lifecycle, then", [("launching", "failed"), ("ready", "done")])
+async def test_a_job_ends_with_its_machine(rig, lifecycle, then):
+    launch = rig.launch("i-1", filesystem="manifold-data")
+    job = job_of(rig, launch, lifecycle)
+    rig.db.update_launch(launch, status="terminated", terminated_at="2026-12-26T10:00:00+00:00")
+    await turns(rig)
+    task = rig.queue.get(job)
+    assert (task["status"], task["lifecycle"]) == ("failed", then)
+    assert "i-1 was terminated before it started" in task["error"]
+    assert rig.db.active_auto_managed_task() is None        # the next one may start
+
+
+async def test_one_list_without_it_ends_no_job(rig):
+    """The launch is opened again when the next list has the machine."""
+    launch = rig.launch("i-1", filesystem="manifold-data")
+    job = job_of(rig, launch, "ready")
+    rig.db.update_launch(launch, status="terminated", terminated_at="2026-12-26T10:00:00+00:00",
+                         resolved_at="2026-12-26T10:00:00+00:00")
+    await turns(rig)
+    assert rig.queue.get(job)["status"] == "queued"
+
+
+async def test_a_job_that_is_being_cancelled_is_left_to_that(rig):
+    launch = rig.launch("i-1", filesystem="manifold-data")
+    job = job_of(rig, launch)
+    rig.db.update_launch(launch, status="terminated", terminated_at="2026-12-26T10:00:00+00:00")
+    rig.dispatcher._cancelling.add(job)
+    await turns(rig)
+    task = rig.queue.get(job)
+    assert (task["status"], task["lifecycle"]) == ("queued", "launching")

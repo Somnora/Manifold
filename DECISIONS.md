@@ -20704,3 +20704,21 @@ that a deploy with `auto_launch` already does.
 
 A server that was queued this way before the update still gets its machine;
 cancelling the job gives it back, as before.
+
+## 2026-12-26 - Phase 246: a cancelled job asks for no GPU any more
+
+Cancelling an auto-managed job while its GPU was still being asked for closed
+the job only. The launch went on trying, and its machine came up for nobody and
+was billed until the idle timeout. `Orchestrator.stop_launch` ends the launch
+too.
+
+A request that the cloud is answering at that moment is waited for (20 seconds)
+and never cut off: cut off, nobody would know whether a machine was started.
+When the answer is a machine, that machine is ended. When there is no answer in
+time, the cancel is refused (409) and nothing has changed.
+
+The other way round, a job whose machine was ended before the job started never
+ended itself, and since these jobs run one at a time, every later one waited
+behind it. It settles now by the same rule as a job that names a machine
+(`_settle_without_machine`): at once when Manifold ended the machine, after 5
+minutes when its cloud only stopped listing it.

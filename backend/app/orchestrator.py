@@ -171,6 +171,10 @@ LAUNCH_TURNS = 30
 # Launch statuses in which a create call may be in flight right now.
 CREATE_IN_FLIGHT_STATUSES = ("launching", "retrying")
 
+# How long stop_launch waits for a cloud that is answering a create. Below the
+# 30 seconds after which the dashboard stops waiting for its own backend.
+STOP_LAUNCH_SECONDS = 20.0
+
 # -- the provisioning gate's three questions (Phase 110) -----------------------
 #
 # "The provider says RUNNING" is not "the machine is ready". On Lambda the two
@@ -2949,6 +2953,36 @@ class Orchestrator:
         # unconfirmed create the sweep settled as nothing started).
         return done("not_running", True,
                     detail=launch.get("error") or "no machine was created")
+
+    async def stop_launch(self, launch_id: str) -> str | None:
+        """Ask for no machine any more for this launch. Returns the id of the
+        one it has already, which the caller ends with terminate(); None when
+        there is none.
+
+        A request that the cloud is answering right now is waited for and not
+        cut off: then nobody would know whether a machine was started (see
+        _record_unconfirmed_create). No await between reading the row and
+        closing it, so no request can go out in between."""
+        for _ in range(int(STOP_LAUNCH_SECONDS / 0.1)):
+            launch = self.db.get_launch(launch_id) or {}
+            if launch.get("lambda_instance_id"):
+                return launch["lambda_instance_id"]
+            if launch.get("status") not in CREATE_IN_FLIGHT_STATUSES:
+                return None             # it failed, or was stopped before
+            if not launch.get("create_unconfirmed_at"):
+                self.db.update_launch(launch_id, status="terminated",
+                                      terminated_at=utcnow())
+                task = self._launch_tasks.get(launch_id)
+                if task is not None:
+                    task.cancel()
+                self.db.record_audit(
+                    "backend", "launch_stopped",
+                    f"launch {launch_id}: stopped before a machine was started")
+                return None
+            await asyncio.sleep(0.1)
+        raise LaunchRejected(
+            409, "the cloud has not answered yet whether it started the machine, "
+                 "so nothing was cancelled. Cancel again in a minute.")
 
     def sweep_cluster_now(self, cluster_id: str) -> str | None:
         """Derive and write a cluster's status from its nodes, right now.

@@ -1244,6 +1244,9 @@ class Dispatcher:
         # Task ids the user asked to stop: their completion is labeled
         # "cancelled by user" instead of a raw container exit code.
         self._cancel_requested: set[str] = set()
+        # Auto-managed jobs whose cancel is ending their machine right now.
+        # Only it settles them: to the loops the machine would just be gone.
+        self._cancelling: set[str] = set()
         # F7b: blocked-termination retry backoff, instance id ->
         # (next attempt at, last delay). See _terminate_for.
         self._blocked_retry: dict[str, tuple[float, float]] = {}
@@ -2932,6 +2935,8 @@ class Dispatcher:
         for task in sorted(queued, key=lambda task: not self._is_server(task)):
             if task["id"] in self._dispatching:
                 continue   # picked on a previous tick, not yet marked running
+            if task["id"] in self._cancelling:
+                continue   # its machine is being ended
             group_id = task.get("group_id")
             if group_id:
                 if group_id not in considered:
@@ -3223,9 +3228,15 @@ class Dispatcher:
                 # two notifications, and a capsule result that contradicted
                 # the final status. Its own dispatch settles it.
                 continue
-            if task.get("auto_manage") or task.get("group_id"):
+            if task.get("group_id") or task["id"] in self._cancelling:
                 continue
             target = task.get("target_instance_id")
+            if task.get("auto_manage"):
+                # The one launched for it. _auto_check_boot reports a launch
+                # that failed, with the reason.
+                launch = self.db.get_launch(task["launch_id"] or "") or {}
+                target = (launch.get("lambda_instance_id")
+                          if launch.get("status") != "failed" else None)
             if task.get("target_launch_id"):
                 self._launch_bound_target(task)
             elif target and target not in self.orchestrator.connections:
@@ -5060,6 +5071,8 @@ class Dispatcher:
             job = self._next_ready_auto_job()
             if job is None:
                 return
+        if job["id"] in self._cancelling:
+            return
         lc = job["lifecycle"]
         if lc in ("queued", "waiting"):
             await self._auto_launch(job)
@@ -5286,6 +5299,16 @@ class Dispatcher:
             if iid and conn and conn.state == ConnectionState.CONNECTED:
                 self._transition(job, "ready", instance_id=iid,
                                  detail="instance connected; ready to run")
+        elif launch["status"] == "terminated":
+            # Its machine was ended while it started. Whether for good is
+            # decided where every queued job is (_settle_without_machine);
+            # until Phase 246 nobody did, and every later job of this kind
+            # waited behind this one for ever.
+            task = self.queue.get(job["id"])
+            if not launch["lambda_instance_id"]:
+                self._fail(job, "its launch was stopped before a machine was started")
+            elif task and task["status"] != "queued":
+                self._fail(job, task["error"] or "its instance was terminated")
         # else still booting/retrying: wait for the next tick
 
     def _auto_check_run_done(self, job: dict) -> None:
@@ -5420,21 +5443,32 @@ class Dispatcher:
             raise LaunchRejected(
                 409, f"cannot cancel a job that is {lc}; let it finish or "
                 f"terminate the instance from the instance card")
-        iid = self._job_instance_id(task)
-        if iid:
-            try:
-                await self.orchestrator.terminate(iid, force=False)
-            except TerminationBlocked as exc:
-                raise LaunchRejected(
-                    409, f"instance {iid} has {len(exc.files)} unpersisted "
-                    f"file(s); resolve them before cancelling")
-        self.db.set_task_lifecycle(task_id, "cancelled",
-                                   detail="cancelled by user")
-        if task["status"] == "queued":
-            # notify=False: the user is standing right there having just
-            # clicked Cancel. Pinging them about it would be noise.
-            self._finish_task(task_id, exit_code=-1, output_paths=[],
-                              error="cancelled by user", notify=False)
+        if task_id in self._cancelling:
+            raise LaunchRejected(409, "the job is being cancelled already")
+        self._cancelling.add(task_id)
+        try:
+            # No machine yet: stop asking for one. Left alone, the launch went
+            # on, and its machine came up for nobody (Phase 246).
+            iid = self._job_instance_id(task) or (
+                await self.orchestrator.stop_launch(task["launch_id"])
+                if task.get("launch_id") else None)
+            if iid:
+                try:
+                    await self.orchestrator.terminate(iid, force=False)
+                except TerminationBlocked as exc:
+                    raise LaunchRejected(
+                        409, f"instance {iid} has {len(exc.files)} unpersisted "
+                        f"file(s); resolve them before cancelling")
+            self.db.set_task_lifecycle(task_id, "cancelled",
+                                       detail="cancelled by user")
+            # Asked again: a job that was just starting settled meanwhile.
+            if (self.queue.get(task_id) or {}).get("status") == "queued":
+                # notify=False: the user is standing right there having just
+                # clicked Cancel. Pinging them about it would be noise.
+                self._finish_task(task_id, exit_code=-1, output_paths=[],
+                                  error="cancelled by user", notify=False)
+        finally:
+            self._cancelling.discard(task_id)
         self.db.record_audit(
             "backend", "auto_manage_cancelled",
             f"job {task_id}" + (f" instance {iid}" if iid else "")
