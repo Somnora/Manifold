@@ -1,7 +1,7 @@
 # Driving Manifold from an AI agent (MCP setup)
 
-The MCP server lets any MCP-capable client — Claude Desktop, Claude Code,
-or anything else that speaks the protocol — launch GPUs, run jobs, browse
+The MCP server lets any MCP-capable client (Claude Desktop, Claude Code,
+or anything else that speaks the protocol) launch GPUs, run jobs, browse
 storage, and shut instances down. Every tool call flows through the same
 guarded backend as the dashboard: the budget cap, the concurrency limit,
 the region check, and the termination safety hook all apply identically.
@@ -97,8 +97,8 @@ From the repo root:
 claude mcp add manifold --scope user -- uv run --directory "$(pwd)/backend" manifold-mcp
 ```
 
-Then in any Claude Code session — any directory, thanks to `--scope
-user` (see the note above) — "launch a 1x A10 in us-east-1 with the
+Then, in any Claude Code session and any directory (thanks to `--scope
+user`, see the note above), say "launch a 1x A10 in us-east-1 with the
 manifold-data filesystem" and watch it use the tools.
 
 ## Registering in Claude Desktop
@@ -119,7 +119,7 @@ Windows `%APPDATA%\Claude\claude_desktop_config.json`, on Linux
 }
 ```
 
-Restart Claude Desktop; the tools appear under the hammer icon.
+Restart Claude Desktop, then ask it to list your GPU instances.
 
 If the backend runs somewhere non-default, set the env var in the same
 block: `"env": {"MANIFOLD_API_URL": "http://localhost:8000"}`.
@@ -169,14 +169,14 @@ uv run manifold-doctor                                                  # dev ch
 ```
 
 It reports: is a backend answering (mock or real)? does a token exist
-and does the backend accept it (presence and status only — the value is
+and does the backend accept it (presence and status only; the value is
 never printed)? which agent configs register manifold (Claude Code
 including per-directory scopes, Claude Desktop, Codex, Gemini CLI), and
 at what scope? what is running right now? Each FAIL line carries the
 exact command that fixes it.
 
 **The breadcrumb.** On every boot the backend writes
-`~/.config/manifold/manifold.json` (all platforms — that is where agents
+`~/.config/manifold/manifold.json` (all platforms, because that is where agents
 probe): what Manifold is, where the API answers, the health-check curl,
 and the one-line register + doctor commands. An agent that has never
 heard of Manifold finds it there in seconds. No secrets, ever;
@@ -212,8 +212,8 @@ A healthy machine answers in a couple of seconds:
 ```
 manifold doctor: MCP handshake self-test (deadline 15s per spawn)
   --    probing the command a client spawns: /Applications/Manifold.app/Contents/MacOS/manifold-backend --mcp
-  OK    mcp handshake: initialize 1180ms, tools/list 240ms (60 tools)
-  OK    mcp handshake, 2 clients at once: initialize 1240ms and 1310ms (60 tools each)
+  OK    mcp handshake: initialize 1180ms, tools/list 240ms (85 tools)
+  OK    mcp handshake, 2 clients at once: initialize 1240ms and 1310ms (85 tools each)
   clean: a client that spawns this command gets the tools.
 ```
 
@@ -310,30 +310,30 @@ Some clients can also hide single tools themselves: `enabled_tools` and
 
 | Tool | What it does |
 | --- | --- |
-| `list_launch_options(provider?)` | Ranked {type, region, filesystem} targets that have capacity NOW, co-located with your data first - call before `launch_gpu`. Targets come from the account's default cloud and every row names it; pass `provider` only to look at another one. `provider="all"` (with optional `model_id` and `persistent`) ranks every configured cloud together and names any cloud it could not read in `unavailable_providers` |
+| `list_launch_options(provider?, model_id?, persistent?)` | Ranked {type, region, filesystem} targets that have capacity NOW, co-located with your data first - call before `launch_gpu`. Targets come from the account's default cloud and every row names it; pass `provider` only to look at another one. `provider="all"` (with optional `model_id` and `persistent`) ranks every configured cloud together and names any cloud it could not read in `unavailable_providers` |
 | `launch_gpu(instance_type, region, filesystem, purpose, name?, max_active_seconds?, provider?, extra_filesystems?, bootstrap?, ...)` | Launch through ALL guards; `purpose` is required (it is what other agents see); returns a launch id. Leave `provider` empty to use the account's default cloud; `extra_filesystems` mounts up to 4 more same-region filesystems alongside the primary, for your own commands and file access (jobs still use the primary). `bootstrap` is a bash script the box runs ONCE when it comes up (the clone, the install, the model pull), started detached so it survives a backend restart and its exit code is recorded; a nonzero exit is reported and never terminates the box. It counts as activity while it runs, so a bootstrap that HANGS holds the box as busy for as long as it hangs and the idle timeout will never fire: `max_active_seconds` / `max_lifetime_seconds` are the ceilings that do stop it |
 | `get_launch_status(launch_id)` | One snapshot: phase + boot countdown while it boots |
 | `wait_for_launch(launch_id, timeout?)` | Wait for active or failed, as long as the client lets a call take ([how long](#how-long-one-call-waits)); call it again while it still boots (slow SXM4 boots) |
 | `list_instances()` | Live instances: SSH state, `created_by`, `purpose`, the idle sweep's `activity` verdict, and the last GPU telemetry sample. `clouds_not_answering` names a cloud that could not be read, with what may be running there |
-| `get_spend()` | What the launches have cost (today / week / month to date / all time) + the current $/hour burn — call it before an expensive launch so the agent can limit itself |
-| `terminate_instance(id, force=false, confirm_owner?, lose_home_files=false)` | force=false saves the files in ephemeral scratch first, and returns their list instead of terminating when some could not be saved. Results in the home folder are never saved: while there are any it lists them and does nothing, until they are moved or `lose_home_files=true` says that they may go. Logs and scripts there stop nothing; the answer counts them and names the newest (`home_files.others`). Another principal's box is refused unless `confirm_owner` names them |
+| `get_spend()` | What the launches have cost (today / week / month to date / all time) + the current $/hour burn. Call it before an expensive launch so the agent can limit itself |
+| `terminate_instance(instance_id, force=false, confirm_owner?, lose_home_files=false)` | force=false saves the files in ephemeral scratch first, and returns their list instead of terminating when some could not be saved. Results in the home folder are never saved: while there are any it lists them and does nothing, until they are moved or `lose_home_files=true` says that they may go. Logs and scripts there stop nothing; the answer counts them and names the newest (`home_files.others`). Another principal's box is refused unless `confirm_owner` names them |
 | `sync_outputs(instance_id)` | rsync ephemeral scratch → persistent filesystem, into the instance's own folder (`synced_to` names it) |
 | `get_skill(recipe?)` | How to drive Manifold: the part every session needs and the names of the recipes; with `recipe`, one of them |
 | `list_templates(name?)` | Job templates and the names of their parameters; with `name`, that one in full: types, defaults, what each parameter means |
-| `run_job(template, parameters)` | Enqueue a job; validated immediately. `target_instance_id` picks the machine; while it is queued, `get_job_status` says why (`waiting_reason`) |
-| `get_job_status(id)` / `get_job_logs(id, tail=100)` | Progress and live logs |
-| `stream_job_logs(id, max_seconds?, after?)` | Wait for a job to end and read what it wrote meanwhile; with `after=next_after` only the lines that are new |
-| `list_filesystems()` / `list_persistent_files(prefix)` | Persistent storage; browses over SSH (no S3 keys) when a box is up, else via the S3 Files API |
-| `upload_file(local_path, remote_path, stop=False)` | Push a file or a whole folder of any size from this machine to the instance. A folder is merged into `remote_path`; `.git`, `node_modules`, virtual environments, `.env` files and links that lead out of it are not sent, and `left_out` in the answer names them. A large upload answers `complete: false` after 40 seconds (in Claude Code after 25 minutes) and goes on by itself; the same call again waits for it. After a break it goes on where it stopped. The file has its name there only when all of it arrived and its SHA-256 was compared |
-| `download_file(remote_path, local_path, stop=False)` | Pull a file or a whole folder of any size back to this machine; goes on by itself between calls, and after a break where it stopped. A file is compared by SHA-256. A folder is merged into `local_path`, and only files are sent whose size or time is another one than here: the same call later brings what is new. In the answer, `kept_newer_here` names files that were changed here later than there and were not replaced, `changed_meanwhile` files that something still writes to, and `left_out` links that lead out of the folder |
+| `run_job(template, parameters, target_instance_id?, depends_on?, ...)` | Enqueue a job; validated immediately. `target_instance_id` picks the machine; while it is queued, `get_job_status` says why (`waiting_reason`) |
+| `get_job_status(task_id)` / `get_job_logs(task_id, tail=100)` | Progress and live logs |
+| `stream_job_logs(task_id, max_seconds?, after?)` | Wait for a job to end and read what it wrote meanwhile; with `after=next_after` only the lines that are new |
+| `list_filesystems()` / `list_persistent_files(prefix?, filesystem?)` | Persistent storage; browses over SSH (no S3 keys) when a box is up, else via the S3 Files API |
+| `upload_file(local_path, remote_path?, instance_id?, stop=false)` | Push a file or a whole folder of any size from this machine to the instance. A folder is merged into `remote_path`; `.git`, `node_modules`, virtual environments, `.env` files and links that lead out of it are not sent, and `left_out` in the answer names them. A large upload answers `complete: false` after 40 seconds (in Claude Code after 25 minutes) and goes on by itself; the same call again waits for it. After a break it goes on where it stopped. The file has its name there only when all of it arrived and its SHA-256 was compared |
+| `download_file(remote_path, local_path, instance_id?, stop=false)` | Pull a file or a whole folder of any size back to this machine; goes on by itself between calls, and after a break where it stopped. A file is compared by SHA-256. A folder is merged into `local_path`, and only files are sent whose size or time is another one than here: the same call later brings what is new. In the answer, `kept_newer_here` names files that were changed here later than there and were not replaced, `changed_meanwhile` files that something still writes to, and `left_out` links that lead out of the folder |
 | `run_command(instance_id, command, timeout=45, max_output_chars=20000)` | ONE shell command, audited with its exit code. One that takes longer than `timeout` (at most 50 s) goes on: the answer has what it printed so far and a handle for `detached_status`. From a longer stdout or stderr the middle is left out, and a line there says how much |
-| `run_detached(instance_id, command, purpose)` / `detached_status(id, handle?, wait_seconds?, after?)` | Long work that outlives the call (and backend restarts). `wait_seconds` waits for its end; without a handle, the list of what was started on the box, a launch's `bootstrap` included. A running detached pid counts as activity, so the box protects itself from the idle sweep |
-| `register_endpoint(instance_id, port, model_id)` / `deregister_endpoint(...)` | Adopt a hand-started model server into the OpenAI proxy: routed, listed, and its traffic counts as activity |
+| `run_detached(instance_id, command, purpose)` / `detached_status(instance_id, handle?, wait_seconds?, after?)` | Long work that outlives the call (and backend restarts). `wait_seconds` waits for its end; without a handle, the list of what was started on the box, a launch's `bootstrap` included. A running detached pid counts as activity, so the box protects itself from the idle sweep |
+| `register_endpoint(instance_id, port, model_id)` / `deregister_endpoint(instance_id, port)` | Adopt a hand-started model server into the OpenAI proxy: routed, listed, and its traffic counts as activity |
 | `load_lora_adapter(instance_id, lora_name, lora_path)` / `unload_lora_adapter(instance_id, lora_name)` | Load a LoRA adapter on a running vllm-serve or sglang-serve server (path inside `/data/outputs/` or `/data/models/`); the adapter is then a model name of its own at the `/v1` gateway |
 | `get_gateway_metrics(limit, protocol)` | What the `/v1` gateway served: per-request protocol, model, tokens, time to first token, tokens per second, tool calls and repairs. A null means "not measured", never zero |
-| `list_research_keys()` / `get_research_key(name, purpose)` / `set_research_key(name, value)` | The shared research-key vault: list is presence/length only, fetches are audited with a required purpose, deposits make a key every agent's key |
+| `list_research_keys()` / `get_research_key(name, purpose)` / `set_research_key(name, value, purpose?)` | The shared research-key vault: list is presence/length only, fetches are audited with a required purpose, deposits make a key every agent's key |
 | `set_keep_alive(instance_id, enabled)` | Switch idle auto-termination off for one box (for work that uses hardly any GPU, CPU or disk; everything else is seen); the max-lifetime ceiling still applies |
-| `get_spend_breakdown(by)` | Spend by `created_by`, `purpose`, type, region — "what did MY project cost" on a shared account |
+| `get_spend_breakdown(by?, days?)` | Spend by `created_by`, `purpose`, type, region: "what did MY project cost" on a shared account |
 | `save_template(yaml_text)` / `delete_template(name)` | Author a custom job template (see docs/custom-templates.md) |
 | `launch_cluster(instance_type, region, filesystem, node_count=1, mesh_mode?, name?, provider?)` | Launch N identical machines as one cluster. The spend and concurrency guards admit it as ONE request: every node or none. Above one node the nodes are joined by a private mesh (`tailscale` or `wireguard`) behind a host firewall on each node. Multi-node is off until the owner raises `clusters.max_nodes` |
 | `list_clusters()` / `get_cluster_details(cluster_id)` | Clusters, their status and each node's own state (node_rank 0 is the head) |
@@ -342,16 +342,33 @@ Some clients can also hide single tools themselves: `enabled_tools` and
 | `run_on_cluster(cluster_id, template, parameters?, purpose?)` | Run `ray-cluster` or `deepspeed-cluster` (or a cluster serving template with your own parameters) as one group across the nodes; the per-node values are filled in by the backend |
 | `terminate_cluster(cluster_id, force=false, confirm_owner?, lose_home_files=false)` | Rescue-first teardown of every node at once, with an outcome per node; a `blocked` node stays up with its unsaved files listed. Results in the nodes' home folders are asked about first, for the whole cluster |
 | `list_run_capsules(limit?, group_id?)` / `get_run_capsule(capsule_id)` | Durable run records; `group_id` lists the members of one cluster group. `get_run_capsule` also reads an Agent Run Capsule (`ac_...`, from `list_agent_capsules`) |
-| `harness_start_session(...)`, `harness_wait_events(id, after?)` and the other `harness_*` tools | Manifold's own coding agent, on any model the gateway serves: [agent-harness.md](agent-harness.md) |
+| `plan_model_deployment(model_id, workload?, ...)` | Which engine, settings and machine would serve a model. Launches and queues nothing |
+| `deploy_model(purpose, model_id?, plan?, target_instance_id?, auto_launch?, ...)` | Serve a model: plans it (or takes a plan) and queues the server on a connected machine. Only with `auto_launch=true` does it launch a new one, through all the guards |
+| `get_model_status(instance_id, model_id?)` | Whether the model answers yet, and whether a real tool call came back from it (`agent_ready`) |
+| `create_filesystem(name, region)` / `list_volumes()` | A new Lambda filesystem (billed by what is stored); the data volumes on Google Cloud, which only you create and delete, on the Storage page |
+| `stream_task_events(task_id, max_seconds?)` | Wait for a job and read what happened to it (queued, started, finished) instead of its log |
+| `replay_run_capsule(capsule_id)` / `export_run_capsule(capsule_id, format?)` | Run a recorded job again, exactly as it was; the whole record as JSON or Markdown |
+| `generate_training_config(spec, dataset, brain, student_model?)` | A training config for `axolotl-finetune`, written by a model from your words and checked by the backend. It is returned for review; nothing is trained |
+| `get_work_log(limit?)` | What finished lately, one entry for each job and Autopilot run |
+| `get_pending_approvals()` / `decide_approval(approval_id, approve)` | What waits for an Approve or Deny. The playbook tells agents to decide only what you told them to |
+| `agent_handshake(session_id)`, `get_agent_context(session_id)`, `update_agent_context(session_id, ...)` | Notes that agents share with each other, kept across their sessions |
+| `list_local_runners()`, `start_local_runner(engine, model, ...)`, `stop_local_runner(runner_id)` | Model servers on this computer (MLX, llama.cpp): [local-hub.md](local-hub.md) |
+| `list_model_pulls()` / `delete_local_model(name)` | Model downloads to this computer; delete one of its models |
+| `list_local_subagent_models()`, `dispatch_local_subagent(model, prompt, ...)`, `get_swarm_status()` | Give one question to a model on this computer or on an instance |
+| `spawn_harness_subagent(session_id, role, goal, ...)`, `get_harness_swarm(session_id)`, `integrate_subagent_diff(subagent_id)`, `cancel_harness_subagent(subagent_id)` | Helpers of a harness session: start one in its own copy of the folder, watch them, merge its changes, stop it |
+| `set_harness_tier_policy(session_id, deep_model?, ...)` | When a harness session may use a larger model for a step |
+| `run_model_shootout(name, workspace_root, candidates, ...)` / `get_model_shootout(eval_id)` | The same tasks for several models, each in its own copy of the folder, with a scorecard |
+| `seal_agent_capsule(session_id)`, `list_agent_capsules()`, `export_capsules_to_dataset(capsule_ids, dataset_name, ...)` | A harness session as a record that cannot be changed, and such records as a training dataset |
+| `harness_start_session(...)`, `harness_wait_events(session_id, after?)` and the other `harness_*` tools | Manifold's own coding agent, on any model the gateway serves: [agent-harness.md](agent-harness.md) |
 
 Two honest limits on every number `get_spend` returns: it counts only
 launches Manifold itself started (a box created in the Lambda console, and
 filesystem storage, are outside it), and what it does count is an upper
 bound, because the clock starts when the cloud accepted the launch rather
 than when billing did. Costs it cannot know come back as `unresolved` (a
-range) or `rate_unknown` — never folded into a total as $0.
+range) or `rate_unknown`, never folded into a total as $0.
 
-Every tool takes an optional `note` — one line of intent that lands in the
+Every tool takes an optional `note`, one line of intent that lands in the
 audit log. Everything an agent does is visible live on the dashboard's
 **Activity → Audit trail** page (filter: Agent actions), and any job it
 queues appears on the Jobs page with streaming logs.
@@ -379,8 +396,8 @@ You say to the agent:
 
 > Transcribe everything in /inbox with whisper-large, then shut down.
 
-A well-behaved session looks like this (all of it visible on Agent
-Activity):
+A well-behaved session looks like this (all of it visible on the Activity
+page):
 
 1. `list_templates(note="find transcription template")` → sees
    `whisper-batch`; `list_templates(name="whisper-batch")` → its parameters
@@ -398,14 +415,14 @@ Activity):
    "large-v3"}, note="transcribe inbox")` → task id.
 6. `get_job_status(...)` until `succeeded`; `get_job_logs(...)` to confirm;
    outputs recorded under `<filesystem>/transcripts`.
-7. `terminate_instance(id, note="job done")` → Manifold saves what is still
+7. `terminate_instance(instance_id, note="job done")` → Manifold saves what is still
    in ephemeral scratch, then terminates. Billing stopped. Had a file been
    impossible to save, or had results been in the home folder, the tool would
    have returned the list instead and left the box running.
 
 ## Do agents get everything SSH would give them?
 
-Yes — the difference is not capability, it is visibility.
+Yes. The difference is not capability, it is visibility.
 
 - `run_command` is full shell parity: anything an agent could type over
   raw SSH, it can run through the tool. The difference is that every
@@ -417,11 +434,12 @@ Yes — the difference is not capability, it is visibility.
 - What agents can NOT do through the tools: bypass a guard. Budget,
   concurrency, the mount jail, and the termination data rescue bind every
   tool identically. Raw SSH from your own terminal could sidestep the
-  audit trail — which is exactly why the one instruction worth giving
+  audit trail, which is exactly why the one instruction worth giving
   every agent is: **use the manifold tools, not ssh**.
 
 ## Non-MCP agents
 
-Anything that can speak HTTP can use the backend directly — the API the
-MCP tools wrap is plain REST on localhost:8000 (see `backend/app/main.py`).
+Anything that can speak HTTP can use the backend directly: the API the
+MCP tools wrap is plain REST on localhost:8000 (see `backend/app/main.py`),
+with the same token as `Authorization: Bearer <token>`.
 The guards live in the backend, so they hold for those clients too.

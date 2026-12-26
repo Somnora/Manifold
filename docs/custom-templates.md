@@ -2,14 +2,14 @@
 
 A template turns a workflow into a one-click job: a Docker image, a command
 with `{{parameter}}` placeholders, and a parameter schema that becomes a
-form on the Jobs page. Manifold ships nine; this page is about writing your
-own — by hand, or by having an agent write one for you.
+form on the Jobs page. Manifold ships more than twenty; this page is about
+writing your own, by hand or by having an agent write one for you.
 
 The point is self-sufficiency. The first time you do something new (say,
 turning 2D concept art into 3D renders), do it WITH an agent: give it the
 goal, let it work on the instance, iterate until the pipeline is right.
 Then have it save the working pipeline as a template. From that day on it
-is a form on the Jobs page — no agent, no tokens, no re-explaining. The
+is a form on the Jobs page: no agent, no tokens, no re-explaining. The
 agent is scaffolding, not a dependency.
 
 ## Where they live
@@ -20,7 +20,7 @@ agent is scaffolding, not a dependency.
   "We proved this pipeline works. Save it as a Manifold template named
   `sketch-to-3d`, parameterizing the input directory and the resolution."
 - On disk: one YAML file per template in `custom-templates/` under the data
-  dir (next to `manifold.db`). They are files, not database rows — back
+  dir (next to `manifold.db`). They are files, not database rows: back
   them up, commit them to your own repo, share them.
 
 Saved templates are live immediately (no restart), appear in the Jobs
@@ -38,7 +38,7 @@ image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime
 # {{placeholders}} are filled from the parameter form and shell-quoted.
 # The bash -c '...' argv0 pattern keeps $vars for the CONTAINER shell.
 command: >-
-  bash -c 'python /work/render.py --in /images --out /out
+  bash -c 'python /scripts/render.py --in /images --out /out
   --resolution {{resolution}}' argv0
 parameters:
   - name: input_dir
@@ -50,14 +50,21 @@ parameters:
     description: Output resolution
     default: 512
 volumes:
+  # Your own script: put render.py into scripts/ on the filesystem.
+  - host: "{persistent}/scripts"
+    container: /scripts
+    read_only: true
   # {persistent} expands to /lambda/nfs/<your filesystem> at dispatch.
   - host: "{persistent}/{{input_dir}}"
     container: /images
     read_only: true
   - host: "{persistent}/renders"
     container: /out
+  # Downloads stay on the machine's own disk, for the next job there.
+  - host: /workspace/ephemeral/hf-cache
+    container: /cache
 env:
-  HF_HOME: /workspace/ephemeral/hf-cache
+  HF_HOME: /cache
 gpu:
   min_vram_gib: 24
 ```
@@ -186,8 +193,9 @@ cluster:
 ## Tips
 
 - Put model caches in `/workspace/ephemeral` (fast, free, dies with the
-  box) and results under `{persistent}` (survives).
-- Prefer parameters over hardcoded values — a parameterized template
+  box) and results under `{persistent}` (survives). Both need a line under
+  `volumes`: what a job writes anywhere else is gone when its container ends.
+- Prefer parameters over hardcoded values: a parameterized template
   serves every future variation of the task.
-- Test with the cheapest GPU that fits, then let the History page's
-  right-size hint tell you if you over-provisioned.
+- Test with the cheapest GPU that fits, then let the right-size hint
+  on the Activity page (Spend) tell you if you over-provisioned.

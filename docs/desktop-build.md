@@ -1,14 +1,14 @@
 # Desktop builds: .dmg and .msi
 
 Manifold ships as a native desktop app: a Tauri window around the whole
-product compiled into ONE process. Users double-click Manifold.app; nothing
+product, with its backend frozen into one program. Users double-click Manifold.app; nothing
 else to install.
 
 ```
 Manifold.app / Manifold.msi
-  [ Tauri shell (~10MB) - native window, spawns and reaps the backend ]
+  [ Tauri shell (~7MB) - native window, spawns and reaps the backend ]
         |
-  [ manifold-backend (PyInstaller ONEDIR, ~100MB unpacked) - the entire
+  [ manifold-backend (PyInstaller ONEDIR, ~120MB unpacked) - the entire
       product: FastAPI backend + templates/ + sidecar + the dashboard
       baked in, serving http://127.0.0.1:8000 on loopback only ]
 ```
@@ -80,7 +80,7 @@ npm install
 npx tauri build --bundles dmg       # -> src-tauri/target/release/bundle/dmg/
 ```
 
-Requirements: Node 20+, uv, Rust (`brew install rustup && rustup default
+Requirements: Node 20.9+, uv, Rust (`brew install rustup && rustup default
 stable`). The first Tauri build compiles the Rust world (several minutes);
 afterwards it is incremental.
 
@@ -103,8 +103,8 @@ folder. The release build runs it on both kinds of Mac.
 ## CI
 
 `.github/workflows/desktop.yml` builds two .dmgs (macos-15 for Apple
-Silicon, macos-15-intel for Intel) and the .msi (windows-2022/x64) on every `v*` tag or manual dispatch, and uploads them
-as artifacts. On macOS it then spawns the built bundle's own sidecar path
+Silicon, macos-15-intel for Intel) and the .msi (windows-2022/x64) on every
+`v*` tag or manual dispatch, and uploads them as artifacts. On macOS it then spawns the built bundle's own sidecar path
 (the shim) and requires the real MCP JSON-RPC handshake to answer - the
 regression this packaging exists to prevent, proven on every build. It also
 verifies the app's signature, opens the app and waits for its backend.
@@ -113,7 +113,7 @@ verifies the app's signature, opens the app and waits for its backend.
 
 Never commit a `.dmg`/`.msi` into the repo - git isn't built for binary
 diffs, and every clone would carry that weight forever. Push a version tag
-and CI attaches both installers to a **GitHub Release** instead: a stable
+and CI attaches all three installers to a **GitHub Release** instead: a stable
 link at `https://github.com/<org>/<repo>/releases/latest` that anyone can
 open and download from, no GitHub login required (unlike the 90-day
 build-artifact uploads above, which do require one).
@@ -123,9 +123,14 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-That's it - the `release` job in the workflow waits for both platform
-builds, then publishes them together as one release. Share the `/releases/latest` URL or the specific
-`/releases/tag/v0.1.0` link.
+Set the version first, or the app asks its users to update to what they have:
+in `backend/pyproject.toml`, `dashboard/package.json`, `desktop/package.json`,
+`desktop/src-tauri/Cargo.toml` and `desktop/src-tauri/tauri.conf.json`, and in
+the lock files beside them.
+
+The `release` job in the workflow waits for the three builds, then publishes
+them together as one release, or nothing when one is missing. Share the
+`/releases/latest` URL or the specific `/releases/tag/v0.1.0` link.
 
 > `/releases/latest` resolves to the newest NON-prerelease release, and
 > 404s when every release is marked prerelease. If you publish a
@@ -160,15 +165,17 @@ No bundle is signed with a developer's name until accounts exist:
 
 ## Bundled CLI subcommands
 
-The frozen `manifold-backend` binary ships three CLI modes alongside the default
+The frozen `manifold-backend` binary ships four CLI modes alongside the default
 server (no Python checkout or `uv` required):
 
-- `manifold-backend --mcp` — runs the MCP stdio bridge against the running app
+- `manifold-backend --mcp` runs the MCP stdio bridge against the running app
   (auto-loading `MANIFOLD_API_TOKEN` from `DATA_ROOT/.env`).
-- `manifold-backend --doctor [--handshake]` — runs the outside-in wiring
+- `manifold-backend --doctor [--handshake]` runs the outside-in wiring
   checklist and real MCP handshake self-test.
-- `manifold-backend --agent [args...]` — runs the interactive `manifold-agent`
+- `manifold-backend --agent [args...]` runs the interactive `manifold-agent`
   terminal coding harness CLI against the running app.
+- `manifold-backend --demo` runs the demo: invented machines and history, a
+  port and a temporary folder of its own, and no GPU that costs anything.
 
 ## Known limits
 

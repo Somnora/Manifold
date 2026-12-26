@@ -572,6 +572,24 @@ async def test_the_setup_guide_lists_the_groups_as_they_are():
         assert f"| `{group}` | {len(tools)} |" in guide, group
 
 
+async def test_the_setup_guide_names_every_tool_and_its_arguments():
+    """It left out 32 of the 85, deploy_model among them, and called an argument
+    `id` that is `instance_id`: a call with it is refused (Phase 241)."""
+    guide = (Path(__file__).resolve().parents[2] / "docs" / "mcp-setup.md").read_text(
+        encoding="utf-8")
+    table = guide.split("## The tools")[1].split("### How long one call waits")[0]
+    tools = {tool.name: tool.inputSchema for tool in await mcp_server.mcp.list_tools()}
+    said = dict(re.findall(r"`(\w+)\(([^`]*)\)`", table))
+    assert {name for name in tools if not name.startswith("harness_")} <= set(said)
+    assert set(said) <= set(tools)
+    for name, arguments in said.items():
+        named = {part.strip().split("=")[0].rstrip("?")
+                 for part in arguments.split(",") if part.strip()}
+        assert named - {"..."} <= set(tools[name]["properties"]), name
+        if "..." not in named:
+            assert set(tools[name].get("required", [])) <= named, name
+
+
 def test_everyday_has_what_the_first_part_of_the_playbook_uses():
     first, _ = mcp_server._playbook_parts(PLAYBOOK)
     every = {name for tools in mcp_server.TOOL_GROUPS.values() for name in tools}

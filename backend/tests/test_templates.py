@@ -1,5 +1,6 @@
 """Template registry: schema validation and the volume-separation rule."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -318,3 +319,16 @@ def test_a_wrong_needs_model_is_refused(needs, more, said):
            "needs_model": needs, **more}
     with pytest.raises(TemplateError, match=said):
         parse_template(yaml.safe_dump(raw))
+
+
+def test_the_guide_shows_a_template_that_can_run():
+    """Its example started a script that nothing put into the container, and
+    kept downloads where they are gone with it (Phase 241)."""
+    guide = (REPO_TEMPLATES.parent / "docs" / "custom-templates.md").read_text(
+        encoding="utf-8")
+    example = re.search(r"## The format\n+```yaml\n(.*?)```", guide, re.S)[1]
+    template = parse_template(example, author_role="operator")
+    assert template.warnings == []
+    script = re.search(r"python (/\S+)/\w+\.py", template.command)[1]
+    mounted = {volume.container for volume in template.volumes}
+    assert {script, "/images", "/out", template.env["HF_HOME"]} == mounted

@@ -20640,3 +20640,21 @@ server never ends).
 **Found on the way:** the copy of a template that a job runs from is written key
 by key, and `x86_only` (Phase 226) was missing. A test now compares every bundled
 template with its copy.
+
+## 2026-12-26 - Phase 241: the setup guide names every tool
+
+**Found by reading the last four guides against the code:** `docs/mcp-setup.md`
+left out 32 of the 85 tools, `deploy_model` among them, and called an argument
+`id` that is `instance_id` or `task_id`. Since Phase 191 a call with such a name
+is refused, so an agent that learned from the guide failed. The example in
+`docs/custom-templates.md` started a script that nothing put into the container,
+and kept its downloads inside the container, where they are gone with it.
+
+**Decided:** two tests read the guides: every tool is in the table with
+arguments that it has, and the example is a template that is accepted, with a
+mount for its script and its downloads.
+
+**Left as it is:** an agent with an operator token may answer an approval
+(`decide_approval`). The playbook tells it to do so only when the user said so.
+It could do most of what waits there itself, and what runs on this computer
+needs an admin.
