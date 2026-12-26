@@ -277,8 +277,17 @@ Good to know:
 ```bash
 export ANTHROPIC_BASE_URL=http://localhost:8000
 export ANTHROPIC_AUTH_TOKEN=<MANIFOLD_PROXY_KEY or MANIFOLD_API_TOKEN>
+export ANTHROPIC_MODEL=Qwen/Qwen3-8B
+export ANTHROPIC_DEFAULT_HAIKU_MODEL=$ANTHROPIC_MODEL   # its side jobs
+export ANTHROPIC_DEFAULT_SONNET_MODEL=$ANTHROPIC_MODEL  # and its helpers
+export ANTHROPIC_DEFAULT_OPUS_MODEL=$ANTHROPIC_MODEL
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=40960             # the model's window
 claude
 ```
+
+Claude Code takes a model that it does not know for one with 1M tokens.
+**Connect Any Agent** on the Models page fills all of this in, for the other
+programs too.
 
 What the gateway does for it:
 
@@ -326,6 +335,16 @@ env_key = "MANIFOLD_API_TOKEN"
 wire_api = "responses"
 ```
 
+These lines have to stand above everything else in the file. For one session
+without changing it, give the same as options, as **Connect Any Agent** does:
+
+```bash
+codex -c model_provider=manifold -c 'model_providers.manifold={name="Manifold", base_url="http://localhost:8000/v1", env_key="MANIFOLD_API_TOKEN", wire_api="responses"}' -m Qwen/Qwen3-8B
+```
+
+`OPENAI_BASE_URL` alone does nothing: Codex 0.180 does not read it and sends
+the conversation to OpenAI.
+
 The gateway emits the Responses event stream Codex consumes
 (`response.created`, `response.output_item.added`, text and
 function-argument deltas, `response.output_item.done` with each complete
@@ -340,6 +359,36 @@ As with OpenAI, `instructions` are not inherited by the next response;
 system and developer messages sent in `input` are. A conversation larger
 than `gateway.response_max_bytes` is not kept, and the response says so
 (`"store": false`).
+
+## OpenCode
+
+It knows a server as a provider with its models. In `opencode.json`, in the
+project or in `~/.config/opencode/`:
+
+```json
+{
+  "model": "manifold/Qwen/Qwen3-8B",
+  "provider": {
+    "manifold": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Manifold",
+      "options": {
+        "baseURL": "http://localhost:8000/v1",
+        "apiKey": "{env:MANIFOLD_API_TOKEN}"
+      },
+      "models": {
+        "Qwen/Qwen3-8B": { "name": "Qwen/Qwen3-8B" }
+      }
+    }
+  }
+}
+```
+
+## Cursor
+
+Cursor cannot use a model behind Manifold. It sends every request through its
+own servers, and those cannot reach an address on your computer. It can use
+Manifold's tools over MCP ([mcp-setup.md](mcp-setup.md)).
 
 ## The openai SDK
 

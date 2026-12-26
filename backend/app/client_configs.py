@@ -78,6 +78,62 @@ def _env_token_value(auth_mode: str) -> str:
     return "unused"
 
 
+# The variable that holds what /v1 accepts, by auth mode.
+KEY_NAMES = {"proxy_key": "MANIFOLD_PROXY_KEY", "api_token": "MANIFOLD_API_TOKEN", "open": ""}
+
+
+def _toml(text: str) -> str:
+    return json.dumps(text, ensure_ascii=False)     # the same quoting
+
+
+def claude_code_env(root_url: str, token: str, model: str,
+                    context_tokens: int | None) -> dict[str, str]:
+    """What Claude Code needs so that all of it runs on `model`. The address is
+    without /v1: it adds /v1/messages itself. An unknown model is taken for one
+    with 1M tokens, and the conversation would be cut far too late."""
+    env = {"ANTHROPIC_BASE_URL": root_url, "ANTHROPIC_AUTH_TOKEN": token,
+           "ANTHROPIC_MODEL": model}
+    for size in ("HAIKU", "SONNET", "OPUS"):
+        env[f"ANTHROPIC_DEFAULT_{size}_MODEL"] = model
+    if context_tokens:
+        env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(context_tokens)
+    env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+    return env
+
+
+def codex_options(v1_url: str, key_name: str, context_tokens: int | None) -> list[str]:
+    """Codex reads an address only from its settings. With OPENAI_BASE_URL alone
+    it asked OpenAI, with whatever login it had (Phase 220)."""
+    provider = {"name": "Manifold", "base_url": v1_url,
+                **({"env_key": key_name} if key_name else {}), "wire_api": "responses"}
+    fields = ", ".join(f"{name}={_toml(value)}" for name, value in provider.items())
+    options = ["-c", "model_provider=manifold",
+               "-c", f"model_providers.manifold={{{fields}}}"]
+    if context_tokens:
+        options += ["-c", f"model_context_window={context_tokens}"]
+    return options
+
+
+def opencode_config(v1_url: str, key: str, model: str,
+                    context_tokens: int | None) -> dict[str, Any]:
+    """OpenCode knows a server only as a provider with its models. `key` may be
+    {env:NAME}, which it fills in itself."""
+    entry: dict[str, Any] = {"name": model}
+    if context_tokens:
+        # It wants both. A quarter for the answer, and never more than it asks for.
+        entry["limit"] = {"context": context_tokens,
+                          "output": min(32_000, context_tokens // 4)}
+    return {
+        "model": f"manifold/{model}",
+        "provider": {"manifold": {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "Manifold",
+            "options": {"baseURL": v1_url, "apiKey": key},
+            "models": {model: entry},
+        }},
+    }
+
+
 def generate_client_config(
     client: str,
     *,
@@ -85,10 +141,14 @@ def generate_client_config(
     model: str | None = None,
     auth_mode: str = "open",
     ready_models: Sequence[str] | None = (),
+    context_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Generate truthful, copy-paste-ready wiring for one external coding client.
 
-    `ready_models` None means that Manifold could not find out."""
+    `ready_models` None means that Manifold could not find out, and so does
+    `context_tokens`. What comes out was tried with the real programs (Phase
+    220, scripts/check-agent-commands.py): they change, and a text that looks
+    right says nothing."""
     key = (client or "").strip().lower()
     if key not in SUPPORTED_CLIENTS:
         raise ClientConfigError(
@@ -126,77 +186,60 @@ def generate_client_config(
 
     if key == "claude-code":
         protocol = "anthropic_messages"
-        env = {
-            "ANTHROPIC_BASE_URL": root_url,
-            "ANTHROPIC_AUTH_TOKEN": env_tok,
-            "ANTHROPIC_MODEL": chosen,
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-        }
-        command = (
-            f"ANTHROPIC_BASE_URL={shlex.quote(root_url)} "
-            f"ANTHROPIC_AUTH_TOKEN={shell_tok} "
-            f"ANTHROPIC_MODEL={q_model} "
-            f"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 "
-            f"claude"
+        env = claude_code_env(root_url, env_tok, chosen, context_tokens)
+        command = " ".join([
+            f"{name}={shell_tok if name == 'ANTHROPIC_AUTH_TOKEN' else shlex.quote(value)}"
+            for name, value in env.items()] + ["claude"])
+        notes.append(
+            "The model stands there four times because Claude Code gives its side "
+            "jobs and helpers to the names Haiku, Sonnet and Opus."
         )
         notes.append(
-            "ANTHROPIC_BASE_URL omits '/v1' because Claude Code appends /v1/messages automatically."
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 switches its telemetry and "
+            "update checks off."
         )
-        notes.append(
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 keeps background telemetry/checks off so traffic stays 100% local."
-        )
+        if context_tokens is None:
+            notes.append(
+                "Manifold does not know this model's context window, and Claude Code "
+                "assumes 1M tokens. Add CLAUDE_CODE_MAX_CONTEXT_TOKENS with the real one."
+            )
     elif key == "codex":
         protocol = "openai_responses"
-        env = {
-            "OPENAI_BASE_URL": v1_url,
-            "OPENAI_API_KEY": env_tok,
-        }
-        command = (
-            f"OPENAI_BASE_URL={shlex.quote(v1_url)} "
-            f"OPENAI_API_KEY={shell_tok} "
-            f"codex -m {q_model}"
+        key_name = KEY_NAMES[auth_mode]
+        env = {key_name: env_tok} if key_name else {}
+        command = shlex.join(
+            ["codex", *codex_options(v1_url, key_name, context_tokens), "-m", chosen])
+        notes.append(
+            "Keep the -c options. Codex does not read OPENAI_BASE_URL any more: "
+            "without them the conversation goes to OpenAI."
         )
-        env_key_name = (
-            "MANIFOLD_PROXY_KEY" if auth_mode == "proxy_key"
-            else "MANIFOLD_API_TOKEN" if auth_mode == "api_token"
-            else "OPENAI_API_KEY"
+        notes.append(
+            "The command is for one session. The snippet makes Manifold the default "
+            "of every Codex session; it has to stand above everything else in the file."
         )
         config_path_hint = "~/.codex/config.toml"
+        window = (f"model_context_window = {context_tokens}\n"
+                  if context_tokens else "")
         config_snippet = (
+            f"model = {_toml(chosen)}\n"
+            'model_provider = "manifold"\n'
+            f"{window}\n"
             "[model_providers.manifold]\n"
             'name = "Manifold"\n'
-            f'base_url = "{v1_url}"\n'
-            f'env_key = "{env_key_name}"\n'
-            'wire_api = "responses"\n'
+            f"base_url = {_toml(v1_url)}\n"
+            + (f"env_key = {_toml(key_name)}\n" if key_name else "")
+            + 'wire_api = "responses"\n'
         )
     elif key == "opencode":
         protocol = "openai_chat"
-        env = {
-            "OPENAI_BASE_URL": v1_url,
-            "OPENAI_API_KEY": env_tok,
-        }
-        command = (
-            f"OPENAI_BASE_URL={shlex.quote(v1_url)} "
-            f"OPENAI_API_KEY={shell_tok} "
-            f"opencode -m {q_model}"
-        )
+        config = opencode_config(v1_url, cfg_tok, chosen, context_tokens)
+        env = {"OPENCODE_CONFIG_CONTENT": json.dumps(config)}
+        command = f"OPENCODE_CONFIG_CONTENT={shlex.quote(json.dumps(config))} opencode"
         config_path_hint = "opencode.json"
-        config_snippet = json.dumps(
-            {
-                "provider": {
-                    "manifold": {
-                        "npm": "@ai-sdk/openai-compatible",
-                        "options": {
-                            "baseURL": v1_url,
-                            "apiKey": cfg_tok,
-                        },
-                        "models": {
-                            chosen: {"name": chosen},
-                        },
-                    }
-                }
-            },
-            indent=2,
+        config_snippet = json.dumps(config, indent=2)
+        notes.append(
+            "The command is for one session. The snippet, as opencode.json in a "
+            "project, does the same for every session there."
         )
     elif key == "aider":
         protocol = "openai_chat"
@@ -211,24 +254,16 @@ def generate_client_config(
         )
         notes.append("Aider uses the 'openai/' prefix to talk to OpenAI-compatible gateways.")
     elif key == "cursor":
+        # No command: there is none that works.
         protocol = "openai_chat"
-        command = (
-            f"Cursor Settings -> Models -> Override OpenAI Base URL: {v1_url} "
-            f"(add custom model '{chosen}')"
-        )
-        config_path_hint = "Cursor Settings -> Models"
-        config_snippet = json.dumps(
-            {
-                "overrideOpenAIBaseUrl": v1_url,
-                "apiKey": env_tok,
-                "customModel": chosen,
-            },
-            indent=2,
-        )
-        notes.append(
-            "Cursor's cloud proxy cannot reach 127.0.0.1 unless running locally without cloud relay; "
-            "for direct local loopback agent coding, prefer manifold-agent, Claude Code, Codex, or Aider."
-        )
+        command = ""
+        notes = [
+            "Cursor cannot use a model behind Manifold. It sends every request through "
+            "its own servers, and those cannot reach an address on this computer.",
+            "Cursor can use Manifold's tools (launch a GPU, run a job) over MCP: see "
+            "docs/mcp-setup.md. For a coding agent on your own model, take Claude Code, "
+            "Codex, OpenCode, Aider or manifold-agent.",
+        ]
     else:  # curl
         protocol = "openai_chat"
         chat_body = json.dumps({

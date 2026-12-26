@@ -22,6 +22,7 @@ import math
 import os
 import re
 import secrets
+import shlex
 import sqlite3
 import time
 from contextlib import asynccontextmanager, contextmanager
@@ -3629,6 +3630,28 @@ def create_app(
         proxy_root = f"http://127.0.0.1:{own_port()}"
         proxy_base = f"{proxy_root}/v1"
         env = for_programs()
+        codex_command = ""
+        if model:
+            from . import client_configs
+            # The credential /v1 actually accepts: the dedicated proxy key when
+            # set, else the API token (real mode always has one). When neither
+            # is set the proxy is open and the placeholder only satisfies SDKs
+            # that refuse an empty key string.
+            gw_key = settings.proxy_api_key or settings.api_token or "unused"
+            window = None
+            with contextlib.suppress(Exception):    # not known: said nowhere
+                window = _context_window(await brains.list_brains(), model)
+            env.update({
+                "OPENAI_BASE_URL": proxy_base,
+                "OPENAI_API_BASE": proxy_base,      # older SDKs
+                "OPENAI_API_KEY": gw_key,
+                "MANIFOLD_MODEL": model,
+                "OPENCODE_CONFIG_CONTENT": json.dumps(client_configs.opencode_config(
+                    proxy_base, "{env:OPENAI_API_KEY}", model, window)),
+                **client_configs.claude_code_env(proxy_root, gw_key, model, window),
+            })
+            codex_command = shlex.join(["codex", *client_configs.codex_options(
+                proxy_base, "OPENAI_API_KEY", window), "-m", model])
         pid, fd = pty.fork()
         if pid == 0:                       # child: become the user's shell
             # The child must NEVER return into this code: if exec fails (a
@@ -3637,28 +3660,6 @@ def create_app(
             # database handles. _exit skips all of that - no unwinding, no
             # atexit, no shared-state teardown.
             try:
-                if model:
-                    gw_key = (
-                        settings.proxy_api_key or settings.api_token
-                        or "unused")
-                    env["OPENAI_BASE_URL"] = proxy_base
-                    env["OPENAI_API_BASE"] = proxy_base  # older SDKs
-                    # The credential /v1 actually accepts: the dedicated
-                    # proxy key when set, else the API token (real mode
-                    # always has one). The old hardcoded "manifold" literal
-                    # died with the open proxy - it would now be a wrong
-                    # key baked into every shell. When neither is set the
-                    # proxy is open and the placeholder only satisfies
-                    # SDKs that refuse an empty key string.
-                    env["OPENAI_API_KEY"] = gw_key
-                    # Phase 122: Anthropic-protocol wiring so Claude Code
-                    # launched in this shell hits Manifold's /v1/messages
-                    # gateway immediately with zero cloud telemetry.
-                    env["ANTHROPIC_BASE_URL"] = proxy_root
-                    env["ANTHROPIC_AUTH_TOKEN"] = gw_key
-                    env["ANTHROPIC_MODEL"] = model
-                    env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
-                    env["MANIFOLD_MODEL"] = model
                 os.execvpe(shell, [shell, "-l"], env)
             except BaseException:
                 pass
@@ -3786,9 +3787,10 @@ def create_app(
                 f"\r\n[manifold]   OPENAI_BASE_URL={proxy_base}"
                 f"\r\n[manifold]   ANTHROPIC_BASE_URL={proxy_root}"
                 f"\r\n[manifold]   MANIFOLD_MODEL={model}"
-                f"\r\n[manifold] ready for claude, codex, aider, opencode, or "
-                f"manifold-agent (e.g.: claude  |  codex -m $MANIFOLD_MODEL  |  "
-                f"aider --model openai/$MANIFOLD_MODEL)"
+                f"\r\n[manifold] ready for: claude  |  opencode  |  "
+                f"aider --model openai/$MANIFOLD_MODEL  |  manifold-agent"
+                f"\r\n[manifold] codex asks OpenAI unless you start it with all of this:"
+                f"\r\n{codex_command}"
                 f"\r\n\r\n")
         db.record_audit(current_principal(), "local_terminal_open",
                         f"{shell} (model env: {model})" if model else shell)
@@ -4132,6 +4134,11 @@ def create_app(
         is listed under "invalid" with the reason, and is not routed."""
         return gateway.config()
 
+    def _context_window(known: list, model: str) -> int | None:
+        """The smallest window that a server of `model` has, None: not known."""
+        return min((b.context_length for b in known
+                    if model in (b.ref, b.model) and b.context_length), default=None)
+
     @app.get("/gateway/client-config")
     async def get_gateway_client_config(
         client: str = "claude-code",
@@ -4149,17 +4156,27 @@ def create_app(
             else "api_token" if settings.api_token
             else "open"
         )
+        known = []          # what the picker shows, with each context window
         ready_models: list[str] | None = []
+        try:
+            known = await brains.list_brains()
+        except Exception:
+            logger.exception("could not list the models")
+            ready_models = None         # not known, which is not "none"
         if not (model and model.strip()):
             try:
-                listed = await gateway.list_models()
-                ready_models = [
-                    m["id"] for m in listed
+                listed = [
+                    m["id"] for m in await gateway.list_models()
                     if isinstance(m, dict) and isinstance(m.get("id"), str)
                 ]
+                # /v1/models leaves the engines of this computer out unless
+                # they are switched on there; by their full name they answer.
+                listed += [b.ref for b in known if b.kind == "local" and b.ready]
+                ready_models = listed or ready_models
             except Exception:
                 logger.exception("could not list the gateway's models")
-                ready_models = None     # not known, which is not "none"
+                ready_models = None
+        wanted = (model or "").strip() or next(iter(ready_models or []), "")
         try:
             return client_configs.generate_client_config(
                 client,
@@ -4167,6 +4184,7 @@ def create_app(
                 model=model,
                 auth_mode=auth_mode,
                 ready_models=ready_models,
+                context_tokens=_context_window(known, wanted),
             )
         except client_configs.ClientConfigError as exc:
             raise HTTPException(422, str(exc))

@@ -10,6 +10,8 @@ import ast
 import asyncio
 import dataclasses
 import json
+import re
+import shlex
 import sys
 import time
 import tomllib
@@ -20,6 +22,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import agent_cli, client_configs, doctor
+from app.brains import BrainInfo, BrainRegistry
 from app.gateway_router import Gateway
 from app.sidecar_client import MockSidecarClient
 from tests.harness_support import (
@@ -150,7 +153,7 @@ def test_client_config_all_six_clients_and_zero_secret_leakage(tmp_path):
             # Hard rule: raw secrets NEVER appear anywhere in the response.
             assert proxy_secret not in dumped
             assert api_secret not in dumped
-            assert "MANIFOLD_PROXY_KEY" in dumped
+            assert ("MANIFOLD_PROXY_KEY" in dumped) == (cname != "cursor")
 
             if cname == "claude-code":
                 assert body["protocol"] == "anthropic_messages"
@@ -160,17 +163,35 @@ def test_client_config_all_six_clients_and_zero_secret_leakage(tmp_path):
                 assert body["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
                 assert "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1" in body["command"]
                 assert "claude" in body["command"]
+                # Its side jobs and helpers ask for these three.
+                for size in ("HAIKU", "SONNET", "OPUS"):
+                    assert body["env"][f"ANTHROPIC_DEFAULT_{size}_MODEL"] == (
+                        "Qwen/Qwen3-32B")
             elif cname == "codex":
-                assert body["env"]["OPENAI_BASE_URL"] == "http://127.0.0.1:8000/v1"
-                assert "codex -m" in body["command"]
-                assert "wire_api" in (body["config_snippet"] or "")
+                # Not OPENAI_BASE_URL: Codex does not read it, and what was
+                # written went to OpenAI (Phase 220).
+                assert "OPENAI_BASE_URL" not in body["command"]
+                words = shlex.split(body["command"])
+                assert words[:3] == ["codex", "-c", "model_provider=manifold"]
+                assert words[-2:] == ["-m", "Qwen/Qwen3-32B"]
+                provider = {"name": "Manifold", "base_url": "http://127.0.0.1:8000/v1",
+                            "env_key": "MANIFOLD_PROXY_KEY", "wire_api": "responses"}
+                assert tomllib.loads(words[4]) == {
+                    "model_providers": {"manifold": provider}}
+                assert tomllib.loads(body["config_snippet"]) == {
+                    "model": "Qwen/Qwen3-32B", "model_provider": "manifold",
+                    "model_providers": {"manifold": provider}}
             elif cname == "opencode":
-                assert "opencode -m" in body["command"]
-                assert "baseURL" in (body["config_snippet"] or "")
+                name, value = shlex.split(body["command"])[0].split("=", 1)
+                assert name == "OPENCODE_CONFIG_CONTENT"
+                assert json.loads(value) == json.loads(body["config_snippet"])
+                assert json.loads(value)["model"] == "manifold/Qwen/Qwen3-32B"
             elif cname == "aider":
                 assert "aider --model openai/Qwen/Qwen3-32B" in body["command"]
             elif cname == "cursor":
-                assert "overrideOpenAIBaseUrl" in (body["config_snippet"] or "")
+                # Its requests go through its own servers: no command works.
+                assert body["command"] == "" and body["config_snippet"] is None
+                assert "cannot reach" in body["notes"][0]
             elif cname == "curl":
                 assert "/v1/chat/completions" in body["command"]
                 assert "/v1/messages" in body["extra_commands"]["anthropic_messages"]
@@ -178,6 +199,36 @@ def test_client_config_all_six_clients_and_zero_secret_leakage(tmp_path):
         # Unknown client -> 422.
         bad = client.get("/gateway/client-config", params={"client": "nonexistent"})
         assert bad.status_code == 422
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex", "opencode"])
+def test_a_client_is_told_the_window_when_it_is_known(client):
+    """Without it Claude Code takes a small model for one with 1M tokens."""
+    def told(window):
+        made = client_configs.generate_client_config(
+            client, base_url="http://127.0.0.1:8000", model="m", context_tokens=window)
+        return made["command"], json.dumps(made)
+
+    assert "40960" in told(40960)[0]
+    command, everything = told(None)
+    assert not re.search("MAX_CONTEXT_TOKENS=|model_context_window|limit", command)
+    assert ("does not know this model's context window" in everything) == (
+        client == "claude-code")
+
+
+def test_a_model_of_this_computer_is_offered_by_the_name_that_answers(
+        tmp_path, monkeypatch):
+    """/v1/models leaves those out, and the answer was "no model is ready"."""
+    async def known(self):
+        return [BrainInfo(ref="local:ollama/qwen3:8b", kind="local", label="",
+                          model="qwen3:8b", context_length=40960)]
+
+    monkeypatch.setattr(BrainRegistry, "list_brains", known)
+    application, _ = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]))
+    with TestClient(application) as client:
+        body = client.get("/gateway/client-config", params={"client": "codex"}).json()
+    assert body["model"] == "local:ollama/qwen3:8b"
+    assert "model_context_window=40960" in body["command"]
 
 
 def test_client_config_open_mode_uses_unused_placeholder(tmp_path, monkeypatch):
@@ -240,6 +291,9 @@ def test_local_terminal_injects_both_openai_and_anthropic_env(tmp_path):
                     break
             assert "DUAL_http://127.0.0.1:8000/v1_http://127.0.0.1:8000_Qwen/Qwen3-32B_1" in seen
             assert "ANTHROPIC_BASE_URL=http://127.0.0.1:8000" in seen
+            # Codex would ask OpenAI from here as well: the whole command.
+            assert "codex asks OpenAI unless" in seen
+            assert "codex -c model_provider=manifold -c" in seen
             # Secret credential lives in env only, NEVER printed in scrollback banner.
             assert "secret-proxy-key-never-in-banner" not in seen
 

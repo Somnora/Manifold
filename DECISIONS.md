@@ -20060,3 +20060,32 @@ is written anew from it each time.
 and the demo's folder is deleted without taking it out again.
 
 VS Code and Cursor themselves were not tried: neither is installed here. They start the same `ssh`.
+
+## 2026-12-25 - Phase 220: ask the real program
+
+**Why.** "Connect Any Agent" gives out one command per coding agent. The tests compared its text with the text that was
+meant, and nobody had run the commands since the programs changed. So they were run: Claude Code 2.1.358, Codex
+0.180.0, OpenCode 1.19.6 and Aider 0.86.2, each in a home folder of its own, with a made-up model behind Manifold.
+
+**What it found.**
+- **Codex went to OpenAI.** It does not read `OPENAI_BASE_URL` any more. Without a login it stopped; with one it sent
+  the conversation to `api.openai.com`, while the page said that it was the person's own model. The snippet for its
+  settings did not help: it described Manifold and did not choose it.
+- **OpenCode ended with an error.** It knows a server only as a provider with a list of models.
+- **Claude Code** worked, but gives its side jobs to the names Haiku, Sonnet and Opus, and takes a model that it does
+  not know for one with 1M tokens.
+- With a model of this computer the page said that no model was ready.
+
+**What happens now.** Codex gets its provider with `-c`, for one session, so that nobody's `config.toml` changes.
+OpenCode gets its settings in `OPENCODE_CONFIG_CONTENT`. Its second version names the fields differently and still
+reads these. Claude Code gets the model under all four names. All three get the context window when Manifold knows it,
+and Claude Code's note says so when it does not. The terminal in the app sets the same, and prints the whole command
+for Codex, which takes no setting from a variable.
+
+**Cursor gets a reason, not a command.** Its requests go through its own servers, by the reports of its users and its
+staff, and those cannot reach an address on this computer. A public tunnel to the gateway would be the way around it,
+and is what "nothing listens but this computer" rules out.
+
+**`scripts/check-agent-commands.py` is run by hand.** It needs the four programs, which are over a gigabyte and change
+every week: in CI it would fail for reasons that are not in the commit. It counts as failed when the model was not
+asked, whatever the program printed, and when a program wanted the servers of its own maker.

@@ -81,6 +81,25 @@ def test_local_brains_detected_and_api_brains_gated(tmp_path, monkeypatch):
         assert any(b["ref"] == "api:claude" for b in brains)
 
 
+def test_the_window_of_a_llamacpp_server_is_that_of_one_slot(tmp_path, monkeypatch):
+    """ctx_size is shared by the slots: 98304 for three is 32768 for each."""
+    from tests.test_reconcile import launch_connected
+    app, _, _ = registry_client(tmp_path)
+    with TestClient(app) as client:
+        _, instance_id = launch_connected(client)
+        # As in make_serving_task: the app's own dispatcher starts nothing.
+        monkeypatch.setattr(app.state.dispatcher, "_pick_dispatchable", lambda: [])
+        task = client.post("/tasks", json={
+            "template": "llamacpp-serve",
+            "parameters": {"model": "acme/m-GGUF:Q4_K_M", "ctx_size": 98304,
+                           "parallel": 3}})
+        assert task.status_code == 202, task.text
+        app.state.queue.mark_running(task.json()["task"]["id"], instance_id)
+        brain = next(b for b in client.get("/brains").json()["brains"]
+                     if b["kind"] == "instance")
+    assert brain["context_length"] == 32768
+
+
 def test_instance_brains_come_from_served_models(tmp_path):
     async def probe(url):
         return None

@@ -499,6 +499,10 @@ class BrainRegistry:
                             for key in ("max_model_len", "ctx_size", "max_context", "context_length"):
                                 parsed = _positive_int(params.get(key))
                                 if parsed is not None:
+                                    # llama.cpp shares it among its slots.
+                                    if key == "ctx_size":
+                                        slots = _positive_int(params.get("parallel")) or 1
+                                        parsed = parsed // slots or None
                                     context_length = parsed
                                     break
                             q = params.get("quantization")

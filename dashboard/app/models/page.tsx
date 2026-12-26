@@ -1172,7 +1172,7 @@ function ConnectAgentModal({
                   />
                 )}
               </div>
-              <pre className="overflow-x-auto rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-800">
+              <pre className="whitespace-pre-wrap break-words rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-800">
                 {commandText}
               </pre>
             </div>

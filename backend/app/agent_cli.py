@@ -1323,7 +1323,10 @@ class AgentCLI:
                 params["model"] = model_arg
             cfg = await self._req("GET", "/gateway/client-config", params=params)
             self.ui.line(f"[{cfg.get('client')}] ({cfg.get('protocol')})")
-            self.ui.line("  " + str(cfg.get("command") or ""))
+            if cfg.get("command"):
+                self.ui.line("  " + str(cfg["command"]))
+            for note in cfg.get("notes") or []:
+                self.ui.line(f"  - {note}")
             if cfg.get("config_snippet"):
                 self.ui.line(f"\nConfig ({cfg.get('config_path_hint') or 'snippet'}):")
                 self.ui.line(str(cfg["config_snippet"]))
