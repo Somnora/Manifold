@@ -121,6 +121,30 @@ await withSshBackend("files-panel", async ({ page, folder, base, tell, shot }) =
      "the chart connects again after the stream ended", `${streams} stream(s)`);
   await later.close();
 
+  // A launch's script failed: the card leads to the end of its log, and to that
+  // of no other command (Phase 233).
+  const failed = await page.context().browser().newPage();
+  const runs = ["d00000000001", "d00000000002"].map((handle) => ({
+    handle, command: "true", note: "a run", started_at: "2026-12-26T00:00:00Z",
+    exited_at: "2026-12-26T00:00:01Z", exit_code: 1 }));
+  await failed.route(/\/instances$/, async (route) => {
+    const answer = await route.fetch();
+    const fleet = await answer.json();
+    fleet.instances[0].bootstrap = { state: "exited", exit_code: 1, handle: runs[1].handle };
+    await route.fulfill({ response: answer, json: fleet });
+  });
+  await failed.route(/\/detached$/, (route) => route.fulfill({ json: { detached: runs } }));
+  await failed.route(/\/detached\/d0/, (route) => route.fulfill({ json: {
+    ...runs[0], handle: route.request().url().slice(-12), state: "exited",
+    log_tail: `the log of ${route.request().url().slice(-12)}` } }));
+  await failed.goto(base, { waitUntil: "domcontentloaded" });
+  await failed.getByRole("button", { name: "See why in its log" }).click();
+  await failed.getByText(`the log of ${runs[1].handle}`).waitFor();
+  ok(!(await failed.getByText(`the log of ${runs[0].handle}`).count()),
+     "a launch script that failed leads to its own log");
+  if (process.env.SHOTS) await failed.screenshot({ path: path.join(process.env.SHOTS, "files-panel-script.png") });
+  await failed.close();
+
   // The machine stops answering. Rows of one folder must not stand under
   // another one's name, and an unknown folder is not an empty one.
   tell("silent");

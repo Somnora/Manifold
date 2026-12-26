@@ -30,6 +30,11 @@ set -euxo pipefail
 exec > /var/log/manifold-init.log 2>&1
 
 export DEBIAN_FRONTEND=noninteractive
+# Two programs that install packages at the same time: the second one waits
+# for the first, up to 10 minutes, where it would fail at once. Ubuntu's own
+# updates run soon after a boot, and people's scripts and agents install
+# their packages here too (Phase 233).
+echo 'DPkg::Lock::Timeout "600";' > /etc/apt/apt.conf.d/90manifold-wait
 {cluster_block}
 # When each part below began, by this machine's clock. Manifold reads it once
 # the machine is ready and says where the boot time went (Phase 147).
@@ -125,8 +130,10 @@ apt-get install -y -qq python3-pip || true
 
 # --- Claude Code CLI (auth is manual/interactive on first use) -------------
 began claude
-curl -fsSL https://claude.ai/install.sh | HOME=/home/{login_user} bash || true
-chown -R {login_user}:{login_user} /home/{login_user}/.local || true
+# As the login user, not as root: it makes ~/.cache too, and what root makes
+# there, pip, torch and others may not write into later (Phase 233).
+curl -fsSL https://claude.ai/install.sh \\
+  | runuser -u {login_user} -- env HOME=/home/{login_user} bash || true
 # The installer drops the binary in ~/.local/bin but does not put it on PATH,
 # so a fresh Open Terminal shell can't find `claude`. Add it for every login
 # shell (profile.d) AND interactive bash (.bashrc), so it just works.

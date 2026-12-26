@@ -120,20 +120,23 @@ def report(row: dict | None, *, connected: bool) -> dict | None:
                          cannot see is never reported as having stopped.
       open, connected -> running.
 
+    `handle` is what detached_status takes: its answer has the end of the log.
+
     None when there is no row yet - the launch carries a script and the
     sweep has not reached it. That is none of the four states and is not
     invented into one; the field appears the moment the bootstrap starts.
     """
     if row is None:
         return None
+    handle = {"handle": row["handle"]}
     if row.get("exited_at"):
         exit_code = row.get("exit_code")
         if exit_code is None:
-            return {"state": "vanished"}
-        return {"state": "exited", "exit_code": exit_code}
+            return {"state": "vanished", **handle}
+        return {"state": "exited", "exit_code": exit_code, **handle}
     if not connected:
-        return {"state": "unreachable"}
-    return {"state": "running"}
+        return {"state": "unreachable", **handle}
+    return {"state": "running", **handle}
 
 
 def announce_exit(notifier, *, instance_id: str, handle: str,
@@ -166,8 +169,9 @@ def announce_exit(notifier, *, instance_id: str, handle: str,
             f"Bootstrap script failed on {instance_id} (exit {exit_code})",
             f"The instance is still running and was NOT terminated: work "
             f"already on its disk is safe, and so is anything else you "
-            f"started. Read the log at ~/.manifold/detached/{handle}.log on "
-            f"the box, fix the script, and run the rest by hand.",
+            f"started. Why it failed is at the end of its log: Detached Runs "
+            f"on the instance's card, or ~/.manifold/detached/{handle}.log on "
+            f"the instance. Fix the script, and run the rest by hand.",
             ref=f"{NOTE_PREFIX}{handle}",
         )
     except Exception:   # noqa: BLE001 - a ping must never break the work

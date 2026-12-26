@@ -20406,3 +20406,27 @@ purpose, and a second step there would have to outlive it.
 
 **The whole suite was run on a real Ubuntu 22.04 before asking for the release,** because GitHub runs it on Ubuntu, and
 the last three phases have tests that need its shell.
+
+## 2026-12-26 - Phase 233: what a launch script needs from its machine
+
+The database of the installed app says that 5 of 19 launch scripts failed, each within a second or two. The logs of the
+sessions around them name two reasons that Manifold can prevent. Both were made to happen again on a real Ubuntu 22.04.
+
+**Two programs that install packages at the same time.** Ubuntu lets the second one fail at once ("Could not get lock").
+It hits people's scripts and agents, which install beside each other, and it hits Manifold: while an updater was at work,
+the boot script ended there and the machine came up without Docker. The boot script now begins with a setting for the
+whole machine: whoever comes second waits, for up to 10 minutes. Phase 104 left such collisions to the user. That was
+wrong, since neither side knows of the other.
+
+**A home folder that partly belonged to root.** The boot script ran Claude Code's installer as root in the login user's
+home and gave back only `~/.local`. The installer makes `~/.cache`, `~/.claude` and `~/.claude.json` too, so torch and
+Playwright were refused their cache, and Claude Code could not keep its settings. It now runs as the login user.
+
+**A script that failed leads to its log.** The card has a button for it, and the API names the handle, so that an agent
+needs one call where it needed two.
+
+**Not covered:** two `apt-get update` at the same time. They use another lock, and Ubuntu's apt has no setting to wait for
+it.
+
+**Rejected:** the last lines of the log in the notification. Notifications are kept, and such a log is where a token can
+stand. **Rejected:** `chown` of the whole home folder afterwards: it would also take what others put there.

@@ -84,7 +84,8 @@ export function InstanceCard({
     ssh_command: string;
   } | null>(null);
   const [attachingIde, setAttachingIde] = useState(false);
-  const [detachedOpen, setDetachedOpen] = useState(false);
+  // The run whose log is shown first; "" is the list alone, null is closed.
+  const [detachedOpen, setDetachedOpen] = useState<string | null>(null);
 
   // Latch "has been connected". The SSH supervisor can briefly flip to
   // reconnecting when the box is saturated (e.g. downloading a 15GB model),
@@ -482,10 +483,22 @@ export function InstanceCard({
             : instance.bootstrap.state === "exited"
               ? instance.bootstrap.exit_code === 0
                 ? "Bootstrap script finished successfully."
-                : `Bootstrap script failed (exit ${instance.bootstrap.exit_code}). The instance was left running and nothing was destroyed; the log is at ~/.manifold/detached/ on the box.`
+                : `Bootstrap script failed (exit ${instance.bootstrap.exit_code}). The instance was left running and nothing was destroyed.`
               : instance.bootstrap.state === "vanished"
                 ? "Bootstrap script ended without recording a result, so how it ended is not knowable. A reboot or something stopping it would both look like this."
                 : "Bootstrap script state unknown: this instance cannot be reached right now, which says nothing about whether the script is still running."}
+          {instance.bootstrap.state === "exited" && instance.bootstrap.exit_code !== 0 ? (
+            <>
+              {" "}
+              <button
+                type="button"
+                onClick={() => setDetachedOpen(instance.bootstrap?.handle ?? "")}
+                className="underline"
+              >
+                See why in its log
+              </button>
+            </>
+          ) : null}
         </p>
       ) : null}
 
@@ -603,7 +616,7 @@ export function InstanceCard({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setDetachedOpen(true)}
+                onClick={() => setDetachedOpen("")}
                 className="rounded border border-zinc-300 bg-white px-3 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100"
                 title="Inspect detached background commands and log tails on this instance"
               >
@@ -790,11 +803,12 @@ export function InstanceCard({
         </div>
       )}
 
-      {detachedOpen && (
+      {detachedOpen !== null && (
         <DetachedCommandsModal
           instanceId={instance.id}
           instanceLabel={instance.name || instance.id}
-          onClose={() => setDetachedOpen(false)}
+          firstShown={detachedOpen || null}
+          onClose={() => setDetachedOpen(null)}
         />
       )}
 
@@ -818,10 +832,12 @@ export function InstanceCard({
 function DetachedCommandsModal({
   instanceId,
   instanceLabel,
+  firstShown,
   onClose,
 }: {
   instanceId: string;
   instanceLabel: string;
+  firstShown: string | null;
   onClose: () => void;
 }) {
   const loadList = useCallback(() => api.detachedCommands(instanceId), [instanceId]);
@@ -832,7 +848,7 @@ function DetachedCommandsModal({
     lastSuccess,
     refresh,
   } = usePolling<DetachedCommandRow[]>(loadList, 4000);
-  const [selectedHandle, setSelectedHandle] = useState<string | null>(null);
+  const [selectedHandle, setSelectedHandle] = useState<string | null>(firstShown);
 
   return (
     <ModalPortal onClose={onClose} labelledBy="detached-commands-title">

@@ -95,14 +95,13 @@ that safe, each learned from a real incident:
    not spend it), `max_lifetime_seconds` (boot included), or both.
 4. If the box needs setup (a clone, a pip install), hand it over in the same
    call as `bootstrap`: a bash script it runs ONCE when it comes up, detached.
-   Read it with `detached_status` (without a handle it lists the box's
-   detached commands; this one's note is `bootstrap:<launch id>`), or see how
-   it ended in `list_instances`. A nonzero exit does NOT terminate the box. A
-   bootstrap that HANGS (a prompt waiting on stdin, an apt lock it never
-   gets) counts as activity, so the idle timeout never fires on that box:
-   only a ceiling stops it. And nothing waits for a bootstrap: a job you
-   queue can start while it is still installing, so if both touch apt or the
-   same files, put them in order yourself.
+   `list_instances` says how it ended (`bootstrap`), and `detached_status`
+   with the `handle` given there has the end of its log. A nonzero exit does
+   NOT terminate the box. A bootstrap that HANGS (a prompt waiting on stdin)
+   counts as activity, so the idle timeout never fires on that box: only a
+   ceiling stops it. And nothing waits for a bootstrap: a job or command of
+   yours can start while it is still installing, so if both touch the same
+   files, put them in order yourself. Two apt installs wait for each other.
 5. `wait_for_launch` with the returned launch id, again until `settled` is
    true; do not write your own poll loop. Boots take 2 to 10 minutes for
    PCIe cards and 15 to 40 minutes for SXM/multi-GPU boxes. That is Lambda,

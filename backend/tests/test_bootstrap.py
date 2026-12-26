@@ -137,16 +137,18 @@ def test_the_fingerprint_is_size_and_hash_and_nothing_else():
 
 def test_report_never_invents_a_state():
     assert boot.report(None, connected=True) is None
-    assert boot.report({"exited_at": None}, connected=True) == {
-        "state": "running"}
+    row = {"handle": "d0123456789a", "exited_at": None}
+    ended = {"handle": "d0123456789a", "exited_at": "t"}
+    assert boot.report(row, connected=True) == {
+        "state": "running", "handle": "d0123456789a"}
     # A box we cannot see is never reported as a command that stopped.
-    assert boot.report({"exited_at": None}, connected=False) == {
-        "state": "unreachable"}
-    assert boot.report({"exited_at": "t", "exit_code": 0}, connected=True) == {
-        "state": "exited", "exit_code": 0}
+    assert boot.report(row, connected=False) == {
+        "state": "unreachable", "handle": "d0123456789a"}
+    assert boot.report({**ended, "exit_code": 0}, connected=True) == {
+        "state": "exited", "exit_code": 0, "handle": "d0123456789a"}
     # Ended, and HOW is not knowable. Never dressed up as an exit code.
-    assert boot.report({"exited_at": "t", "exit_code": None},
-                       connected=True) == {"state": "vanished"}
+    assert boot.report({**ended, "exit_code": None}, connected=True) == {
+        "state": "vanished", "handle": "d0123456789a"}
 
 
 # -- starting it (API level, mock connection) ----------------------------------
@@ -348,13 +350,14 @@ def test_a_launch_row_that_goes_back_to_booting_starts_nothing(client):
 def test_the_state_goes_running_then_exited(client):
     launch_id, instance_id = launch_with_bootstrap(client)
     sweep(client, instance_id)
-    assert instance_of(client, instance_id)["bootstrap"] == {"state": "running"}
-
     handle = bootstrap_row(client, launch_id)["handle"]
+    assert instance_of(client, instance_id)["bootstrap"] == {
+        "state": "running", "handle": handle}
+
     client.app.state.orchestrator.db.finish_detached(handle, 0)
 
     assert instance_of(client, instance_id)["bootstrap"] == {
-        "state": "exited", "exit_code": 0}
+        "state": "exited", "exit_code": 0, "handle": handle}
 
 
 def test_an_unreachable_box_is_not_a_finished_bootstrap(client):
@@ -363,7 +366,8 @@ def test_an_unreachable_box_is_not_a_finished_bootstrap(client):
     client.app.state.orchestrator.connections.pop(instance_id)
 
     assert instance_of(client, instance_id)["bootstrap"] == {
-        "state": "unreachable"}
+        "state": "unreachable",
+        "handle": bootstrap_row(client, launch_id)["handle"]}
 
 
 def test_the_handle_is_findable_the_way_the_docs_say(client):
@@ -393,7 +397,7 @@ def test_a_nonzero_exit_surfaces_and_the_box_survives(client, os_pings):
                        instance_id, ProbeConn(f"{handle} EXIT 3"))
 
     assert instance_of(client, instance_id)["bootstrap"] == {
-        "state": "exited", "exit_code": 3}
+        "state": "exited", "exit_code": 3, "handle": handle}
     launch = db.get_launch(launch_id)
     assert launch["status"] == "active"
     assert launch["terminated_at"] is None

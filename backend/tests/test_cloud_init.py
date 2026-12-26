@@ -147,3 +147,26 @@ def test_the_script_writes_down_when_each_part_began(tmp_path):
     folder.rmdir()
     folder.write_text("in the way")
     assert run("\n".join([*ours, "echo went on"]), "-euc") == "went on\n"
+
+
+def test_package_installs_wait_for_each_other_from_the_first_one_on():
+    """Without it a machine whose updater was at work came up without Docker,
+    seen on a real Ubuntu (Phase 233)."""
+    for script in (build_user_data(), build_user_data(
+            cluster_mesh_mode="wireguard", cluster_mesh_port=51820)):
+        commands = [line for line in script.splitlines()
+                    if not line.lstrip().startswith("#")]
+        waits = commands.index("echo 'DPkg::Lock::Timeout \"600\";' "
+                               "> /etc/apt/apt.conf.d/90manifold-wait")
+        installs = [i for i, line in enumerate(commands)
+                    if re.search(r"apt-get|get\.docker\.com|install\.sh", line)]
+        assert installs and waits < min(installs)
+
+
+def test_the_claude_installer_runs_as_the_login_user():
+    """It makes ~/.cache, ~/.claude and ~/.claude.json too. Made by root, pip,
+    torch and Claude Code itself could not write there (Phase 233)."""
+    script = build_user_data(login_user="shadeform")
+    as_user = "runuser -u shadeform -- env HOME=/home/shadeform bash"
+    assert f"claude.ai/install.sh \\\n  | {as_user} || true\n" in script
+    assert "HOME=/home/shadeform bash" not in script.replace(as_user, "")

@@ -441,6 +441,8 @@ export type Instance = {
     state: "running" | "exited" | "vanished" | "unreachable";
     // Present only for "exited". Absent is not zero.
     exit_code?: number;
+    // Which of the detached commands it is.
+    handle: string;
   };
 };
 
