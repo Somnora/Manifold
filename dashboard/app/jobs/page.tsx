@@ -449,7 +449,11 @@ export default function JobsPage() {
 
               {/* Rent a GPU just for this job (launch -> run -> sync ->
                   terminate), or leave off to run on a connected instance. */}
-              <AutoManageControls value={auto} onChange={setAuto} />
+              <AutoManageControls
+                value={auto}
+                isServer={serverTemplates.has(selected)}
+                onChange={setAuto}
+              />
 
               {/* Manual jobs: which running instance takes this job. With
                   one instance this is informational; with several it is the
@@ -481,8 +485,10 @@ export default function JobsPage() {
               {!auto.enabled && instances != null && connected.length === 0 && (
                 <p className="rounded border border-zinc-200 bg-zinc-100 px-3 py-2 text-xs text-zinc-500">
                   No instance is connected: this job will wait in the queue
-                  until one is running (launch one on Instances), or turn on
-                  auto-manage above to rent a GPU just for it.
+                  until one is running (launch one on Instances)
+                  {serverTemplates.has(selected)
+                    ? ". Or deploy the model from the Model Hub, which can rent the GPU too."
+                    : ", or turn on auto-manage above to rent a GPU just for it."}
                 </p>
               )}
 

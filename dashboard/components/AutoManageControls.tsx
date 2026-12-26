@@ -44,9 +44,13 @@ export type AutoManageState = {
 // the region-locked filesystems.
 export function AutoManageControls({
   value,
+  isServer,
   onChange,
 }: {
   value: AutoManageState;
+  // The chosen job runs until it is stopped. The backend refuses one here:
+  // its machine would never be given back. Said before it is sent.
+  isServer: boolean;
   onChange: (next: AutoManageState) => void;
 }) {
   const { data: offer, error: loadError } = usePolling(
@@ -151,6 +155,14 @@ export function AutoManageControls({
 
       {value.enabled && (
         <>
+          {isServer && (
+            <p className="mt-2 text-xs text-amber-700">
+              This job is a server and never ends by itself, so it cannot have a
+              GPU just for itself: it would cost money until you cancel it.
+              Deploy the model from the Model Hub, where the idle timeout
+              applies, or launch an instance and run it there.
+            </p>
+          )}
           <LambdaOnlyNote className="mt-2" />
           {loadError && (
             <p className="mt-2 text-xs text-red-700">{loadError}</p>

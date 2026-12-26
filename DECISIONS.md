@@ -20689,3 +20689,18 @@ A server that itself runs after other jobs does not count: in a training chain
 the asking job can be one of those, and the two would wait for each other for
 ever. Nor do a cluster's servers and those with a machine of their own, where
 such a job never runs.
+
+## 2026-12-26 - Phase 245: a server gets no machine of its own
+
+A machine that `auto_manage` launched is given back when its job ends, and
+until then neither the idle timeout nor the lifetime limit touches it. A server
+never ends, so its GPU was billed until somebody cancelled the job. That is why
+a deploy does not use auto-manage (Phase 115), but the Jobs page and
+`POST /tasks` still took it. Refused now (422), in a replay too.
+
+**Alternative:** let the idle timeout stop such a machine. Then two loops would
+tear down the same machine, which the code avoids on purpose, for something
+that a deploy with `auto_launch` already does.
+
+A server that was queued this way before the update still gets its machine;
+cancelling the job gives it back, as before.

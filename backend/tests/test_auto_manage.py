@@ -17,6 +17,7 @@ from app.config import (
 from app.lambda_api import MockLambdaClient
 from app.main import create_app
 from app.model_client import MockModelClient
+from app.run_capsules import build_capsule_snapshot
 from app.sidecar_client import MockSidecarClient
 from app.storage import MockStorage
 from tests.conftest import make_settings, mock_connect_fn
@@ -69,6 +70,46 @@ def _wait_lifecycle(client, task_id, targets, timeout=10.0):
     raise AssertionError(
         f"task {task_id} never reached {targets}; last: {task.get('lifecycle')} "
         f"({task.get('lifecycle_detail')})")
+
+
+# -- a job that would only cost money there ----------------------------------------
+
+
+def test_a_server_gets_no_machine_of_its_own(tmp_path):
+    """It never ends, so its machine was never given back: the idle timeout and
+    the lifetime limit both leave the machine of such a job alone (Phase 245)."""
+    app, mock = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]))
+    with TestClient(app) as client:
+        for template, parameters in (("vllm-serve", {"model_id": "a/b"}),
+                                     ("ray-cluster", {})):
+            refused = client.post("/tasks", json={
+                "template": template, "parameters": parameters, "auto_manage": True,
+                "gpu_type": "gpu_1x_a10", "region": "us-east-1",
+                "filesystem": "manifold-data"})
+            assert refused.status_code == 422, refused.text
+            assert f"{template} is a server" in refused.json()["detail"]
+            assert "auto_launch" in refused.json()["detail"]
+        assert client.get("/tasks").json()["tasks"] == []
+
+
+def test_nor_does_the_replay_of_one_from_before(tmp_path):
+    app, mock = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]))
+    with TestClient(app) as client:
+        template = app.state.dispatcher.templates["vllm-serve"]
+        where = dict(gpu_type="gpu_1x_a10", region="us-east-1",
+                     filesystem="manifold-data", provider="lambda")
+        parameters = {"model_id": "a/b"}
+        old = app.state.dispatcher.queue.enqueue(
+            template="vllm-serve", parameters=parameters,
+            capsule_snapshot=build_capsule_snapshot(
+                template=template, parameters=parameters, auto_manage=True,
+                target_instance_id=None, dependency_graph=[], created_by="owner",
+                code_revision=None, input_artifacts=[], **where))
+        capsule = app.state.orchestrator.db.get_run_capsule_for_task(old)["id"]
+        refused = client.post(f"/run-capsules/{capsule}/replay")
+        assert refused.status_code == 422, refused.text
+        assert "vllm-serve is a server" in refused.json()["detail"]
+        assert [t["id"] for t in client.get("/tasks").json()["tasks"]] == [old]
 
 
 # -- happy path: the whole lifecycle, no instance running to start ---------------

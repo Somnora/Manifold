@@ -5046,16 +5046,8 @@ def create_app(
             parameters = coerce_parameters(template, req.parameters)
         except ParameterError as exc:
             raise HTTPException(422, str(exc))
-        if req.auto_manage and model_port(template, parameters) is not None:
-            # It would pay for the boot, wait 5 minutes and fail (Phase 243).
-            elsewhere = template.needs_model.unless
-            raise HTTPException(
-                422, f"Nothing was queued: {template.name} asks a model on its "
-                     f"own machine, and one that is launched for a single job "
-                     f"serves none. Serve a model first and run this job there, "
-                     f"without auto_manage"
-                     + (f", or give the address of another model in {elsewhere}."
-                        if elsewhere else "."))
+        if req.auto_manage:
+            _refuse_a_machine_of_its_own(template, parameters)
         # --trust-remote-code is policy-gated (Phase 115); a refusal is a
         # 403 from the orchestrator, audited, before anything is queued.
         orchestrator.guard_remote_code(
@@ -5287,6 +5279,7 @@ def create_app(
                 raise HTTPException(409, "; ".join(collisions))
         replay_provider = env.get("provider") or "lambda"
         if auto_manage:
+            _refuse_a_machine_of_its_own(template, parameters)
             replay_req = TaskRequest(
                 template=template.name,
                 parameters=parameters,
@@ -5380,6 +5373,30 @@ def create_app(
         except ProviderError as exc:
             raise HTTPException(502, str(exc))
         return {spec.name: spec for spec in specs}
+
+    def _refuse_a_machine_of_its_own(template, parameters: dict) -> None:
+        """422 for a job that auto_manage would pay a machine for in vain."""
+        if template.is_server:
+            # The machine is given back when its job ends, and neither the
+            # idle timeout nor the lifetime limit touches it before (Phase 245).
+            raise HTTPException(
+                422, f"Nothing was queued: {template.name} is a server and "
+                     f"never ends by itself, so a machine launched only for it "
+                     f"would cost money until you cancel the job, without the "
+                     f"idle timeout. Deploy the model from the Model Hub "
+                     f"(POST /models/deploy with auto_launch), or launch an "
+                     f"instance and run {template.name} there without "
+                     f"auto_manage.")
+        if model_port(template, parameters) is not None:
+            # It would pay for the boot, wait 5 minutes and fail (Phase 243).
+            elsewhere = template.needs_model.unless
+            raise HTTPException(
+                422, f"Nothing was queued: {template.name} asks a model on its "
+                     f"own machine, and one that is launched for a single job "
+                     f"serves none. Serve a model first and run this job there, "
+                     f"without auto_manage"
+                     + (f", or give the address of another model in {elsewhere}."
+                        if elsewhere else "."))
 
     async def _validate_auto_manage(req: "TaskRequest",
                                     provider: str = "lambda") -> None:
