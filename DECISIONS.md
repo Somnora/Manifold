@@ -20524,3 +20524,32 @@ would run commands on a computer whose owner only wanted to look. A session on
 the invented GPU machine: nothing on it answers, so none can be created. Whoever
 tried got "the remote path resolver gave no usable answer"; now the refusal says
 that the machine is invented.
+
+## 2026-12-26 - Phase 237: a closed terminal window stops the backend properly
+
+**Problem:** Whoever runs the backend from source has it in a terminal. When its
+window is closed the system sends SIGHUP, and that ended the backend on the
+spot. Tried with a real session: the command that an agent was running, which a
+person had approved, went on with nobody watching it until the next start, which
+looks for such commands. The session still said "running", and that next start
+reported a crash.
+
+**Decided:** SIGHUP now stops the backend as Ctrl+C does. The handler passes it
+on as SIGTERM, which uvicorn answers with a clean stop, and the audit log says
+"its terminal was closed". It is set when the app starts up, so it counts for
+`uvicorn`, `uvicorn --reload`, `uv run` and the packaged program alike. All four
+were tried with a real terminal that goes away.
+
+- **`nohup` still works.** It has the signal ignored, so that a program outlives
+  its terminal. An answer that is there already is left alone, and so is the
+  demo's own (Phase 234).
+- **The installed app was never affected.** It notices through its pipe that the
+  window is gone (`_watch_parent` in desktop.py).
+
+**Alternatives:** Leaving agent commands in the backend's own process group, so
+that the terminal ends them too: a stop could then not reach everything that a
+command had started. Relying on the next start alone: it may come days later.
+
+**Limits:** a backend that is killed outright (SIGKILL) still leaves such a
+command running until the next start. Closing the console window on Windows was not looked at; agents
+have no local folders there.

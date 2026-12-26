@@ -23,7 +23,9 @@ import os
 import re
 import secrets
 import shlex
+import signal
 import sqlite3
+import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
@@ -265,7 +267,6 @@ def _end_shell_group(pid: int, *, grace_seconds: float = 5.0,
     already-dead shell: signalling errors are ignored and the reap still
     collects the zombie. POSIX only (the local terminal endpoint already
     refuses Windows)."""
-    import signal
 
     def signal_group(sig: int) -> None:
         """killpg, falling back to a direct kill if the group does not
@@ -1156,6 +1157,29 @@ class SwarmCancelRequest(RequestModel):
     cleanup_worktree: bool | None = None
 
 
+def _stop_when_the_terminal_closes(app: FastAPI):
+    """A backend whose terminal window is closed stops as on Ctrl+C (Phase 237).
+
+    The system sends SIGHUP then, which ends a program on the spot: a command
+    that an agent was running went on alone, and nothing recorded the stop.
+    Gives back what takes this away again.
+
+    Left alone: `nohup`, which ignores the signal so that the backend lives on,
+    the demo, which has its own answer, and Windows, which has no SIGHUP. Only
+    the main thread may set this, and uvicorn runs us there."""
+    if (not hasattr(signal, "SIGHUP")
+            or threading.current_thread() is not threading.main_thread()
+            or signal.getsignal(signal.SIGHUP) is not signal.SIG_DFL):
+        return lambda: None
+
+    def closed(*_) -> None:
+        app.state.stop_reason = "its terminal was closed"
+        signal.raise_signal(signal.SIGTERM)     # uvicorn's own way to stop
+
+    signal.signal(signal.SIGHUP, closed)
+    return lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL)
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -1567,6 +1591,7 @@ def create_app(
         # quit on 2026-08-16 was chased for hours as a silent crash. None
         # means "no prior marker", which is not the same as "it crashed" and
         # must not be reported as one.
+        terminal_stays = _stop_when_the_terminal_closes(app)
         from .liveness import previous_run_ended_cleanly
         clean = previous_run_ended_cleanly(settings.db_path)
         if clean is False:
@@ -1684,7 +1709,7 @@ def create_app(
                 threshold_seconds=settings.diagnostics.loop_lag_seconds))
         yield
         # The other half of the tombstone. This runs on a GRACEFUL stop:
-        # uvicorn caught SIGTERM/SIGINT, the app was quit, or the test
+        # uvicorn caught SIGTERM/SIGINT, its terminal closed, the app was quit, or the test
         # harness exited the context. desktop.py says why the app stopped
         # and watches `stop_begun`; when a stop hangs, it ends the process
         # and writes this row itself.
@@ -1731,6 +1756,7 @@ def create_app(
         await orchestrator.shutdown()
         await lambda_client.close()
         db.close()
+        terminal_stays()
 
     # SafeJSONResponse writes every answer a route returns (see the class);
     # ManifoldRoute is set before any route is declared, so every route in
