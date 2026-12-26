@@ -20670,3 +20670,12 @@ Nothing is deleted: the rows are what the spend history is made of.
 
 Not done: a check of the processor when a recorded job runs again. It runs on
 the same machine or the same kind of GPU, which was checked the first time.
+
+## 2026-12-26 - Phase 243: no GPU for a job that cannot work there
+
+`llm-synthesize`, `llm-judge` and `llm-eval` with `auto_manage` got a GPU of
+their own. Nothing serves a model on such a machine, and no other job may go
+there, so each paid for the boot and 5 minutes of waiting, and failed. The
+request is refused now (422), unless it names the address of a model elsewhere.
+The rule is the one that keeps such a job in the queue (`model_port` in
+templates.py), so a custom template with `needs_model` gets it too.

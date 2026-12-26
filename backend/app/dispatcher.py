@@ -52,7 +52,7 @@ from . import instance_disks, serving
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
 from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
-                        effective_parameters, resolve_ports,
+                        effective_parameters, model_port, resolve_ports,
                         runs_without_filesystem)
 from . import volumes
 from .templates import (PLAIN_VALUE_HINT, is_plain_value, mount_escape,
@@ -2658,14 +2658,8 @@ class Dispatcher:
     def _model_slot(self, task: dict) -> str | None:
         """The slot ("port:8080") of the server that a batch job asks its
         questions, on its own machine. None: it asks none, or one elsewhere."""
-        template = self._template_for_task(task)
-        need = template.needs_model if template else None
-        if need is None:
-            return None
-        values = effective_parameters(template, task.get("parameters") or {})
-        if need.unless and str(values.get(need.unless) or "").strip():
-            return None
-        return f"port:{values.get(need.port)}"
+        port = model_port(self._template_for_task(task), task.get("parameters"))
+        return None if port is None else f"port:{port}"
 
     async def _look_at_models(self) -> None:
         """Ask the servers that a queued job needs whether they answer by now,

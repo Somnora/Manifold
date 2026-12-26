@@ -859,6 +859,18 @@ def effective_parameters(template: JobTemplate, raw: dict) -> dict:
     return values
 
 
+def model_port(template: JobTemplate | None, raw: dict | None):
+    """The port on its own machine where a job with these parameters asks a
+    model (`needs_model`). None: it asks none, or one somewhere else."""
+    need = template.needs_model if template else None
+    if need is None:
+        return None
+    values = effective_parameters(template, raw or {})
+    if need.unless and str(values.get(need.unless) or "").strip():
+        return None
+    return values.get(need.port)
+
+
 def substitute_parameters(text: str, parameters: dict, quote=None) -> str:
     """Replace every {{name}} in `text` with its parameter value, in ONE
     pass over the template's own text.

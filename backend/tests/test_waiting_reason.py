@@ -163,6 +163,20 @@ def test_queued_together_the_server_goes_first(rig):
     assert "still loading" in rig.dispatcher.waiting_reason(rig.queue.get(asks))
 
 
+def test_no_gpu_is_launched_for_a_job_that_would_find_no_model_there(client):
+    """A machine launched for one job serves nothing: it paid for the boot and
+    for 5 minutes of waiting, and failed (Phase 243)."""
+    job = {"template": "llm-synthesize", "parameters": RECORDS, "auto_manage": True,
+           "gpu_type": "gpu_1x_a10", "region": "us-east-1", "filesystem": "manifold-data"}
+    refused = client.post("/tasks", json=job)
+    assert refused.status_code == 422, refused.text
+    assert "Nothing was queued" in refused.json()["detail"]
+    assert "teacher_base_url" in refused.json()["detail"]
+    assert client.get("/tasks").json()["tasks"] == []
+    elsewhere = {**RECORDS, "teacher_base_url": "https://api.example.com/v1"}
+    assert client.post("/tasks", json={**job, "parameters": elsewhere}).status_code == 202
+
+
 def test_a_long_list_is_cut_and_counted(rig):
     for number in range(5):
         rig.launch(f"i-{number}", filesystem="fs")

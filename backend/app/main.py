@@ -134,7 +134,8 @@ from .image_checker import MockImageChecker, RealImageChecker
 from .storage import MockStorage, S3AdapterStorage, StorageClient
 from .strict_yaml import yes_or_no
 from .task_queue import SQLiteTaskQueue
-from .templates import AUTOPILOT_AUTHOR, load_templates, parse_template
+from .templates import (AUTOPILOT_AUTHOR, load_templates, model_port,
+                        parse_template)
 from .run_capsules import (UNSTORABLE_TEXT, build_capsule_snapshot,
                            capsule_markdown, model_pin, storable)
 from .hf_lookup import empty_metadata, local_metadata, split_model_ref
@@ -5045,6 +5046,16 @@ def create_app(
             parameters = coerce_parameters(template, req.parameters)
         except ParameterError as exc:
             raise HTTPException(422, str(exc))
+        if req.auto_manage and model_port(template, parameters) is not None:
+            # It would pay for the boot, wait 5 minutes and fail (Phase 243).
+            elsewhere = template.needs_model.unless
+            raise HTTPException(
+                422, f"Nothing was queued: {template.name} asks a model on its "
+                     f"own machine, and one that is launched for a single job "
+                     f"serves none. Serve a model first and run this job there, "
+                     f"without auto_manage"
+                     + (f", or give the address of another model in {elsewhere}."
+                        if elsewhere else "."))
         # --trust-remote-code is policy-gated (Phase 115); a refusal is a
         # 403 from the orchestrator, audited, before anything is queued.
         orchestrator.guard_remote_code(
