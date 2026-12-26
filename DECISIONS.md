@@ -20760,3 +20760,16 @@ offers a queued job **Cancel** only.
 **Alternative:** let removing do what cancelling does. Not done: cancelling can
 be refused or take a while, and it names what goes on, which a removal has no
 place to say.
+
+## 2026-12-26 - Phase 250: no machine that is too small for its only job
+
+A template says how much GPU memory it needs (`min_vram_gib`). The Jobs page
+showed it and nothing compared it, so auto-manage rented a 16 GB T4 for a
+training that asks 24, or a machine without a GPU. Such a job is refused with
+422 before anything is launched. An unknown size refuses nothing, and all GPUs
+of a machine count together.
+
+**Alternative:** only a warning. Not done: an agent queues such a job with
+nobody there to read it, and the machine is paid for before the job fails.
+Whoever knows better launches the machine and runs the job there, where the
+number is not compared.

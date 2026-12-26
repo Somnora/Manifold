@@ -5120,7 +5120,7 @@ def create_app(
             # Fail fast on a bad GPU/region/filesystem here; the guarded launch
             # path validates again (and enforces budget/concurrency) when the
             # lifecycle actually fires.
-            await _validate_auto_manage(req, provider)
+            await _validate_auto_manage(req, provider, template)
             task_id = queue.enqueue(
                 template=req.template, parameters=req.parameters,
                 auto_manage=True, gpu_type=req.gpu_type, region=req.region,
@@ -5290,7 +5290,7 @@ def create_app(
                 filesystem=env.get("filesystem"),
                 provider=replay_provider,
             )
-            await _validate_auto_manage(replay_req, replay_provider)
+            await _validate_auto_manage(replay_req, replay_provider, template)
 
         replay_snapshot = build_capsule_snapshot(
             template=template,
@@ -5399,8 +5399,8 @@ def create_app(
                      + (f", or give the address of another model in {elsewhere}."
                         if elsewhere else "."))
 
-    async def _validate_auto_manage(req: "TaskRequest",
-                                    provider: str = "lambda") -> None:
+    async def _validate_auto_manage(req: "TaskRequest", provider: str,
+                                    template) -> None:
         if not orchestrator.providers.get_provider(
                 provider).filesystem_supported:
             # Refused at submission. An auto-managed job needs a
@@ -5424,6 +5424,13 @@ def create_app(
         if req.gpu_type not in types:
             raise HTTPException(
                 400, f"Unknown {provider} instance type '{req.gpu_type}'")
+        from .estimates import too_small
+        why = too_small(template, types[req.gpu_type])
+        if why:
+            raise HTTPException(
+                422, f"Nothing was queued: {why}. Choose a larger machine. If "
+                     f"you know that this one is enough, launch it yourself "
+                     f"and run the job there without auto_manage.")
         if provider != "lambda":
             # Lambda filesystems are listed (and region-locked) below; any
             # other cloud's storage is validated by the guarded launch path

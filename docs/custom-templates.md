@@ -69,6 +69,11 @@ gpu:
   min_vram_gib: 24
 ```
 
+`min_vram_gib` is compared when a machine is launched only for this job: one
+with less GPU memory is refused before it costs anything. The memory of all its
+GPUs counts together. On a machine that you launched yourself the job runs
+anyway.
+
 If the image is not made for ARM processors, add `x86_only: true`. The job
 then never starts on a GH200, where it would end with "exec format error".
 

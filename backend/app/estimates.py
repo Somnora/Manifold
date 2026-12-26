@@ -347,6 +347,22 @@ def vram_from_spec(spec) -> float | None:
     return None
 
 
+def too_small(template, spec) -> str | None:
+    """Why a job would pay for this machine in vain: its template needs more
+    GPU memory than the machine has (Phase 250). None when it is enough, and
+    when the catalog does not say how much there is.
+
+    All GPUs of the machine count together. Whether a program can share itself
+    out over them is not known here, and a doubt refuses nothing."""
+    needed = template.gpu.get("min_vram_gib")
+    memory = 0.0 if spec.gpus == 0 else vram_from_spec(spec)
+    if not isinstance(needed, (int, float)) or memory is None or memory >= needed:
+        return None
+    has = f"{memory:g} GB" if memory else "no GPU"
+    return (f"{spec.name} has {has}, and {template.name} needs at least "
+            f"{needed:g} GB of GPU memory")
+
+
 # A Grace CPU is ARM. Most images, and most programs people bring, are x86.
 _ARM_RE = re.compile(r"(?<![a-z0-9])G[HB]200(?![0-9])", re.I)
 
