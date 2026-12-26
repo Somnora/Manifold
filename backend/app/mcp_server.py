@@ -1952,6 +1952,11 @@ async def list_persistent_files(
         listing = await _call(
             "list_persistent_files", "GET", "/filesystems", note="",
         )
+        if listing.get("error"):
+            # "available: (none)" would say that there are none.
+            await _audit("list_persistent_files",
+                         {"prefix": prefix}, note, listing["error"])
+            return listing
         names = [f["name"] for f in listing.get("filesystems", [])]
         if len(names) != 1:
             result = {
@@ -3215,7 +3220,8 @@ async def list_local_subagent_models(note: str = "") -> dict:
 
 @mcp.tool()
 async def get_swarm_status(note: str = "") -> dict:
-    """Returns swarm health, queue depth, and active subagent stats."""
+    """Returns swarm health (idle: no model is served; degraded: none of those
+    served answers), queue depth, and active subagent stats."""
     return await _call("get_swarm_status", "GET", "/subagents/swarm/status", note=note)
 
 

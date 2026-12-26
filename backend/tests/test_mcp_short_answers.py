@@ -324,6 +324,21 @@ async def test_a_long_folder_is_listed_in_part_and_counted(backend_says):
     assert got["files"] == files[:200] and "left_out" not in got
 
 
+async def test_filesystems_that_cannot_be_read_are_not_none(monkeypatch):
+    """Phase 255: it said "available: (none)" when the cloud had not answered."""
+    said = {"/instances": httpx.Response(200, json={"instances": []}),
+            "/filesystems": httpx.Response(503, json={
+                "detail": "Lambda API: no answer", "code": "manifold/unreachable"})}
+    monkeypatch.setattr(mcp_server, "_client", httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda q: said.get(q.url.path, httpx.Response(201, json={}))),
+        base_url="http://manifold.test"))
+    got = await mcp_server.list_persistent_files()
+    assert "no answer" in got["error"] and "(none)" not in got["error"]
+    said["/filesystems"] = httpx.Response(200, json={"filesystems": []})
+    assert "(none)" in (await mcp_server.list_persistent_files())["error"]
+
+
 async def test_a_blocked_termination_names_fifty_files_and_counts_the_rest(
         monkeypatch):
     files = [{"path": f"/workspace/ephemeral/{i}.pt", "size_bytes": i} for i in range(4_000)]

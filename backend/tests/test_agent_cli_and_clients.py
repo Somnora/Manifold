@@ -312,7 +312,9 @@ def test_doctor_reports_gateway_local_engines_and_harness(tmp_path, monkeypatch)
         if path == "/health":
             return httpx.Response(200, json={"status": "ok", "mock": True})
         if path == "/instances":
-            return httpx.Response(200, json={"instances": [], "mock": True})
+            return httpx.Response(200, json={
+                "instances": [], "mock": True, "clouds_not_answering": [
+                    {"provider": "gcp", "problem": "timed out", "on_record": []}]})
         if path == "/v1/models":
             return httpx.Response(200, json={
                 "object": "list",
@@ -346,6 +348,8 @@ def test_doctor_reports_gateway_local_engines_and_harness(tmp_path, monkeypatch)
     )
     report = "\n".join(lines)
     assert ok is True
+    # "0 known" alone would read as "nothing runs" (Phase 255).
+    assert "gcp did not say what is running there (timed out)" in report
     assert "gateway /v1 ready" in report
     assert "Qwen/Qwen3-32B" in report
     assert "local engines: mlx, llamacpp (1 managed runner(s) active)" in report

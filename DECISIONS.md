@@ -20842,3 +20842,13 @@ itself. 4401 is final and asks for the token.
 The panel also opened a new shell where one had ended, as soon as somebody
 looked at another browser tab and came back. "Do not come back" counts there
 too now.
+
+## 2026-12-26 - Phase 255: "nothing runs" is not "something is wrong"
+
+Found by asking every tool on a sealed copy of a real installation, as before a
+release. `get_swarm_status` said `degraded` on a Manifold where no model is
+served. It is `idle` now; `degraded` is left for models that are registered and
+do not answer. `list_persistent_files` said "available: (none)" when the list
+of filesystems could not be read. It passes the reason on, as `_pick_instance`
+beside it already did. The doctor counted "0 known" instances while a cloud did
+not answer, and names that cloud now.

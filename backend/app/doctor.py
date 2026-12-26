@@ -680,6 +680,10 @@ def diagnose(
                     good("no token needed (backend is open"
                          + (", mock mode)" if mock else " on localhost)"))
                 instances = probe.json().get("instances", [])
+                for cloud in probe.json().get("clouds_not_answering") or []:
+                    info(f"{cloud.get('provider')} did not say what is running "
+                         f"there ({cloud.get('problem')}); more may be running "
+                         f"than the next line says")
                 names = ", ".join(
                     f"{i.get('name') or i.get('id')} ({i.get('status')})"
                     for i in instances[:5])

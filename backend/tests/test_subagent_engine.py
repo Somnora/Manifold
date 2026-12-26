@@ -338,6 +338,14 @@ def test_swarm_status_healthy_when_endpoint_registered(client, monkeypatch):
     assert body["active_subagents"] == 1
 
 
+def test_a_swarm_without_models_is_idle_and_not_degraded(client, monkeypatch):
+    """Phase 255: an agent that reads "degraded" looks for a fault."""
+    assert client.get("/subagents/swarm/status").json()["health"] == "idle"
+    engine.register_endpoint("vllm-coder", url="http://127.0.0.1:8000")
+    monkeypatch.setattr(engine, "_check_endpoint", AsyncMock(return_value=False))
+    assert client.get("/subagents/swarm/status").json()["health"] == "degraded"
+
+
 # -- dispatcher registration wiring ------------------------------------------
 
 

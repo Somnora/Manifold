@@ -5659,8 +5659,14 @@ def create_app(
         except Exception:
             logger.exception("could not read the gateway's endpoints")
             gw_load = None      # not known, which is not "none"
+        if active > 0 or active_harness > 0:
+            health = "ok"
+        elif any(engine.endpoints.values()):
+            health = "degraded"     # models are registered and none answers
+        else:
+            health = "idle"         # nothing is served here: nothing is wrong
         return {
-            "health": "ok" if (active > 0 or active_harness > 0) else "degraded",
+            "health": health,
             "queue_depth": engine.queue.qsize(),
             "active_subagents": active,
             "inflight_dispatches": engine.inflight_count,
