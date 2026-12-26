@@ -39,7 +39,8 @@ from .frontier import limit_with_thinking
 from .lambda_api import LambdaAPIError
 from .model_client import ModelClientError
 from .gateway_middleware import sse_data
-from .orchestrator import LaunchRejected, Orchestrator, TerminationBlocked
+from .orchestrator import (LaunchRejected, Orchestrator, TerminationBlocked,
+                           TerminationRefused)
 from .preferences import GATEABLE_ACTIONS
 from .providers.base import ProviderError
 from .run_capsules import manual_job_snapshot
@@ -57,7 +58,7 @@ MAX_HISTORY_MESSAGES = 40      # system prompt + trailing window
 # be judged by what it DID rather than by whether it managed to say "done".
 EFFECTFUL_ACTIONS = frozenset({
     "launch_gpu", "run_job", "save_template", "sync_outputs",
-    "terminate_instance",
+    "terminate_instance", "cancel_launch", "cancel_job",
 })
 
 
@@ -69,11 +70,13 @@ ACTION_ARGS = {
     "list_instances": (),
     "launch_gpu": ("instance_type", "region", "filesystem", "provider"),
     "get_launch_status": ("launch_id",),
+    "cancel_launch": ("launch_id",),
     "list_templates": (),
     "run_job": ("template", "parameters", "instance_id"),
     "save_template": ("yaml",),
     "get_job_status": ("task_id",),
     "get_job_logs": ("task_id", "tail"),
+    "cancel_job": ("task_id",),
     "sync_outputs": ("instance_id",),
     "terminate_instance": ("instance_id", "force", "lose_home_files"),
     "wait": ("seconds",),
@@ -127,7 +130,7 @@ def run_effect(steps: list[dict]) -> dict:
       effect     "acted" if any effectful action actually went through,
                  else "no_effect"
       launched   this run started an instance
-      terminated this run stopped one
+      terminated this run stopped one, or gave its launch up in time
     """
     launched = terminated = acted = False
     for step in steps or []:
@@ -137,7 +140,7 @@ def run_effect(steps: list[dict]) -> dict:
         acted = True
         if action == "launch_gpu":
             launched = True
-        elif action == "terminate_instance":
+        elif action in ("terminate_instance", "cancel_launch"):
             terminated = True
     return {
         "effect": "acted" if acted else "no_effect",
@@ -185,11 +188,13 @@ Actions:
 - list_instances {} -> running instances with connection state
 - launch_gpu {"instance_type": str, "region": str, "filesystem": str, "provider"?: str} -> start a GPU (async; poll get_launch_status). Pass the "provider" list_instance_types reported, so the launch goes to the cloud whose catalog you chose from
 - get_launch_status {"launch_id": str} -> launching|retrying|booting|active|failed
+- cancel_launch {"launch_id": str} -> give up a launch that still waits for a GPU (launching or retrying); later, terminate_instance ends its machine
 - list_templates {} -> runnable job templates and their parameters
 - run_job {"template": str, "parameters": {...}, "instance_id"?: str} -> queue a job on that instance; without instance_id on the first free one, which may be a machine you did not start
 - save_template {"yaml": str} -> create a custom job template (image, command with {{param}} placeholders, parameter schema; mounts only under {persistent} or /workspace/ephemeral). Use when the goal needs a job no existing template covers - then run it with run_job. The template stays for the user afterwards, so parameterize it well.
 - get_job_status {"task_id": str} -> queued|running|succeeded|failed|skipped + outputs
 - get_job_logs {"task_id": str, "tail": int} -> recent log lines
+- cancel_job {"task_id": str} -> stop a job, queued or running; the instance goes on and bills
 - sync_outputs {"instance_id": str} -> save ephemeral scratch to persistent storage
 - terminate_instance {"instance_id": str, "force": bool, "lose_home_files"?: bool} -> stop billing; force=false first RESCUES ephemeral files (saving them to persistent storage), and is blocked only if some file still could not be saved, or if the home folder holds files: those are never saved, so move what matters to /workspace/ephemeral or pass lose_home_files=true
 - wait {"seconds": number} -> pause before polling again
@@ -218,7 +223,7 @@ class Autopilot:
                  queue: TaskQueue, templates: dict[str, JobTemplate],
                  db: Database, *, sleep=asyncio.sleep, notifier=None,
                  template_saver=None, worklog=None,
-                 waiting_reason=lambda task: None):
+                 waiting_reason=lambda task: None, cancel_task=None):
         self.settings = settings
         self.orchestrator = orchestrator
         self.queue = queue
@@ -238,6 +243,7 @@ class Autopilot:
         # template fits; what it saves persists for the user.
         self._template_saver = template_saver
         self._waiting_reason = waiting_reason     # Dispatcher.waiting_reason
+        self._cancel_task = cancel_task           # Dispatcher.cancel_task
         self.tasks: dict[str, asyncio.Task] = {}
 
     # -- lifecycle ------------------------------------------------------------------
@@ -584,6 +590,8 @@ class Autopilot:
         except TerminationBlocked as exc:
             return {"blocked": True, "error": str(exc),
                     "unpersisted_files": exc.files}
+        except TerminationRefused as exc:
+            return {"error": exc.for_a_model}
         except LambdaAPIError as exc:
             return {"error": exc.message}
         except ProviderError as exc:
@@ -652,6 +660,10 @@ class Autopilot:
             return {"error": f"launch {args['launch_id']} not found"}
         return {k: launch[k] for k in ("id", "status", "lambda_instance_id",
                                        "launched_type", "attempts", "error")}
+
+    async def _act_cancel_launch(self, args: dict) -> dict:
+        return await self.orchestrator.cancel_launch(
+            str(args["launch_id"]), caller=current_principal())
 
     async def _act_list_templates(self, args: dict) -> dict:
         return {"templates": [
@@ -748,14 +760,27 @@ class Autopilot:
         lines = self.queue.get_logs(task_id, tail=tail)
         return {"lines": [l["line"] for l in lines]}
 
+    async def _act_cancel_job(self, args: dict) -> dict:
+        task_id = str(args["task_id"])
+        if self._cancel_task is None:
+            return {"error": "cancelling a job is not available in this run"}
+        if (self.queue.get(task_id) or {}).get("auto_manage"):
+            # A run starts no such job. Its machine would end with it, also in
+            # a run where ending a machine needs a person's yes.
+            return {"error": f"job {task_id} has a machine of its own, which would "
+                             f"end with it. Only the user cancels it, on the page."}
+        return await self._cancel_task(task_id, caller=current_principal())
+
     async def _act_sync_outputs(self, args: dict) -> dict:
         return await self.orchestrator.sync_ephemeral(str(args["instance_id"]))
 
     async def _act_terminate_instance(self, args: dict) -> dict:
         # Only a real true: a model that writes "false" in quotes means no, and
         # both of these delete files.
+        # As the person who started the run: somebody else's machine is refused.
         return await self.orchestrator.terminate(
             str(args["instance_id"]), force=args.get("force") is True,
+            caller=current_principal(),
             lose_home_files=args.get("lose_home_files") is True,
         )
 

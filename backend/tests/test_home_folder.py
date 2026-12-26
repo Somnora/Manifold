@@ -378,6 +378,8 @@ async def test_autopilot_is_asked_too():
     await act(pilot, {"instance_id": "i", "lose_home_files": True})
     await act(pilot, {"instance_id": "i", "force": "false", "lose_home_files": "false"})
     await act(pilot, {"instance_id": "i", "force": True})
+    # "api" is who asks where nobody has a token (Phase 253: it was not said).
+    assert [options.pop("caller") for options in asked] == ["api"] * 4
     assert asked == [{"force": False, "lose_home_files": False},
                      {"force": False, "lose_home_files": True},
                      {"force": False, "lose_home_files": False},

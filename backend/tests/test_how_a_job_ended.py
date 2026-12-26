@@ -132,6 +132,7 @@ class Machine:
         docker.chmod(0o755)
         self.env = dict(os.environ, PATH=f"{root}/bin:{os.environ['PATH']}")
         self.node = SshNode(self.env)
+        self.shells = []            # what start() ran, each in a group of its own
 
     def wrapped(self, task_id: str, work: str) -> str:
         name = f"manifold-task-{task_id}"
@@ -168,9 +169,11 @@ def machine(tmp_path):
     it = Machine(tmp_path)
     yield it
     it.node.cleanup()
-    for pid in it.state.glob("*.pid"):
+    # The groups of the shells too: a `tail` whose shell was killed ran on for
+    # ever, four more after each run of the tests.
+    for pid in [*it.shells, *(f.read_text() for f in it.state.glob("*.pid"))]:
         try:
-            os.killpg(int(pid.read_text()), signal.SIGKILL)
+            os.killpg(int(pid), signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
 
@@ -239,9 +242,10 @@ async def test_a_job_that_failed_by_itself_gets_no_reason(rig, machine):   # noq
 
 
 def start(machine, task_id, work):
-    subprocess.Popen(["bash", "-c", machine.wrapped(task_id, work)], env=machine.env,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
+    machine.shells.append(subprocess.Popen(
+        ["bash", "-c", machine.wrapped(task_id, work)], env=machine.env,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True).pid)
 
 
 def kill_every_shell(machine, task_id):

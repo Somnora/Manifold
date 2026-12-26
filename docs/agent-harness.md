@@ -295,7 +295,7 @@ Who can do what:
   the folder.
 
 An interrupt never cuts a `manifold_ops` launch, termination, job
-submission or sync in half: once one has started it is left to finish, and
+submission, cancel or sync in half: once one has started it is left to finish, and
 the audit log records how it really ended (`harness_op` with
 `finished_after_interrupt`). The model's result for that call says its
 outcome is unknown (`ok: null`), never that it was stopped or failed. When

@@ -76,8 +76,8 @@ SHELL_TOOLS = frozenset({"run_shell", "verify_workspace"})
 SPEND_OPS = frozenset({"launch_gpu", "run_job"})
 UNGATED_OPS = frozenset({
     "list_instances", "list_instance_types", "get_launch_status",
-    "terminate_instance", "list_templates", "get_job_status",
-    "get_job_logs", "sync_outputs", "spend_summary", "list_models"})
+    "terminate_instance", "cancel_launch", "list_templates", "get_job_status",
+    "get_job_logs", "cancel_job", "sync_outputs", "spend_summary", "list_models"})
 
 MCP_PREFIX = "mcp__"
 

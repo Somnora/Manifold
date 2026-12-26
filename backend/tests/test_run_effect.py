@@ -61,6 +61,12 @@ def test_launched_without_terminating_is_visible():
         "effect": "acted", "launched": True, "terminated": False}
 
 
+def test_a_launch_given_up_in_time_left_nothing_running():
+    effect = run_effect([step("launch_gpu", {"launch": {"id": "l1"}}),
+                         step("cancel_launch", {"cancelled": "l1"})])
+    assert effect == {"effect": "acted", "launched": True, "terminated": True}
+
+
 def test_json_string_results_are_parsed():
     """Steps come back from SQLite with result as TEXT in some paths; an
     unparsed string must not be mistaken for a successful action."""

@@ -82,11 +82,13 @@ OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool]] = {
     "launch_gpu": (("instance_type", "region", "filesystem"),
                    ("provider", "purpose", "name"), False),
     "get_launch_status": (("launch_id",), (), True),
+    "cancel_launch": (("launch_id",), (), False),
     "terminate_instance": (("instance_id",), ("lose_home_files",), False),
     "list_templates": ((), (), True),
     "run_job": (("template",), ("parameters", "instance_id"), False),
     "get_job_status": (("task_id",), (), True),
     "get_job_logs": (("task_id",), ("tail",), True),
+    "cancel_job": (("task_id",), (), False),
     "sync_outputs": (("instance_id",), (), False),
     "spend_summary": ((), (), True),
     "list_models": ((), (), True),
@@ -137,6 +139,7 @@ DESCRIPTION = (
     "never swapped for another type: with no capacity the launch fails, and you "
     "may ask for another type\n"
     "- get_launch_status {launch_id}\n"
+    "- cancel_launch {launch_id}: gives up a launch that still waits for a GPU\n"
     "- terminate_instance {instance_id, lose_home_files?}: saves the files in "
     "/workspace/ephemeral first; refused while the home folder, which is never "
     "saved, holds files\n"
@@ -144,6 +147,7 @@ DESCRIPTION = (
     "- run_job {template, parameters?, instance_id?}: queues a job\n"
     "- get_job_status {task_id}\n"
     "- get_job_logs {task_id, tail?}\n"
+    "- cancel_job {task_id}: stops a job, queued or running; its instance goes on\n"
     "- sync_outputs {instance_id}: copies scratch files to persistent storage\n"
     "- spend_summary {}\n"
     "- list_models {}: models the gateway can serve right now")
@@ -381,6 +385,17 @@ async def _get_launch_status(ctx, args, principal):
                              "region", "provider", "attempts", "error"))
 
 
+async def _cancel_launch(ctx, args, principal):
+    return await ctx.services.orchestrator.cancel_launch(
+        args["launch_id"], caller=principal)
+
+
+async def _cancel_job(ctx, args, principal):
+    if ctx.services.dispatcher is None:
+        raise ToolProblem("jobs cannot be cancelled in this session")
+    return await ctx.services.dispatcher.cancel_task(args["task_id"], caller=principal)
+
+
 async def _terminate_instance(ctx, args, principal):
     # force is never passed: termination rescues the instance's files first.
     return await ctx.services.orchestrator.terminate(
@@ -418,6 +433,9 @@ async def _run_job(ctx, args, principal):
             raise ToolProblem("; ".join(collisions))
     services.orchestrator.guard_remote_code(
         template_name=name, parameters=coerced, created_by=principal, stage="harness")
+    services.orchestrator.guard_mesh_task(
+        template=template, parameters=coerced, target_instance_id=target,
+        group=None, stage="harness", created_by=principal)
     # Every submitted job gets a run capsule: the frozen spec dispatch runs.
     snapshot = manual_job_snapshot(
         template=template, parameters=coerced,
@@ -483,11 +501,13 @@ HANDLERS: dict[str, Handler] = {
     "list_instance_types": _list_instance_types,
     "launch_gpu": _launch_gpu,
     "get_launch_status": _get_launch_status,
+    "cancel_launch": _cancel_launch,
     "terminate_instance": _terminate_instance,
     "list_templates": _list_templates,
     "run_job": _run_job,
     "get_job_status": _get_job_status,
     "get_job_logs": _get_job_logs,
+    "cancel_job": _cancel_job,
     "sync_outputs": _sync_outputs,
     "spend_summary": _spend_summary,
     "list_models": _list_models,
@@ -514,11 +534,12 @@ REFUSALS = (LaunchRejected, TerminationBlocked, TerminationRefused, ToolProblem,
             ProviderError, LambdaAPIError)
 
 # Ops whose own cloud call is a WRITE the op waits on: terminate_instance
-# deletes the box before it returns. launch_gpu is not one: request_launch
+# deletes the box before it returns, and cancel_job the box of an auto-managed
+# job. launch_gpu is not one: request_launch
 # only admits the launch (its cloud calls before it returns are reads), and
 # the create call runs in a background task that reports through the
 # launch row. run_job and sync_outputs make no cloud call.
-CLOUD_WRITE_OPS = frozenset({"terminate_instance"})
+CLOUD_WRITE_OPS = frozenset({"terminate_instance", "cancel_job"})
 
 # Shielded ops that may still run after their caller stopped waiting. Held
 # here so finish_in_flight() can wait for them before the backend closes its
@@ -647,8 +668,8 @@ def _log_failure(op: str, exc: BaseException, ok: bool | None, when: str = "") -
 
 def _left_to_finish_text(op: str) -> str:
     return (f"The session was interrupted while manifold_ops {op} was running. "
-            f"Manifold never cuts a launch, a termination, a job submission or a "
-            f"sync in half, so it was left to finish; how it ended was not known "
+            f"Manifold never cuts a launch, a termination, a job submission, a "
+            f"cancel or a sync in half, so it was left to finish; how it ended was not known "
             f"when the session stopped. Check with list_instances, get_launch_status "
             f"or get_job_status before relying on it or repeating it.")
 
@@ -657,6 +678,8 @@ def _guard_message(exc: Exception) -> str:
     """The guard's own sentence for the model (DESIGN 10.2)."""
     if isinstance(exc, LaunchRejected):
         return exc.detail
+    if isinstance(exc, TerminationRefused):
+        return exc.for_a_model
     if isinstance(exc, HomeFilesAtRisk):
         return f"{exc}. The biggest: " + ", ".join(f["path"] for f in exc.files)
     if isinstance(exc, TerminationBlocked):

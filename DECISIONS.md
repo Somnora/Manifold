@@ -20804,3 +20804,20 @@ session. Four others are shorter for it (`get_spend`, `run_detached`,
 
 **Not done:** the same for Manifold's own agent sessions and for Autopilot,
 which start jobs through actions of their own.
+
+## 2026-12-26 - Phase 253: agent sessions and Autopilot can cancel too
+
+Both start jobs and launches through actions of their own, and could take
+neither back. They have `cancel_job` and `cancel_launch` now. Neither waits for
+a person's yes, as ending a machine does not: a question that nobody answers
+would keep a GPU billing. Autopilot leaves an auto-managed job alone. It starts
+none, and that job's machine would end with it, also in a run where ending a
+machine does need a yes.
+
+Autopilot also never said who was asking when it ended a machine, so the owner
+check did not count there. On a Manifold with several people, a run of one
+could end the machine of another, with `force` even without saving its files.
+It asks as the person who started the run now.
+
+Both used to read "pass confirm_owner" in a refusal, which neither can. They
+are told to ask the user instead.

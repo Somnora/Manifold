@@ -228,3 +228,17 @@ def test_references_and_merges_are_no_doubles():
     many = "l0: &l0 [1]\n" + "".join(
         f"l{n}: &l{n} [{', '.join([f'*l{n - 1}'] * 9)}]\n" for n in range(1, 9))
     assert read_yaml(many + "l8: 1\n")[1] == ["l8 (line 9)"]
+
+
+def test_autopilot_does_not_end_somebody_elses_machine(
+        tmp_path, mock_client, mock_storage, mock_sidecar, monkeypatch):
+    """It did, with force and without a word: it never said who was asking."""
+    from app import agent
+    monkeypatch.setattr(agent, "current_principal", lambda: "bob")
+    iid, steps, _, _ = autopilot(
+        tmp_path, mock_client, mock_storage, mock_sidecar,
+        '{"action": "terminate_instance", "args": {"instance_id": "$ID", "force": true}}')
+    refused = steps[0]["result"]["error"]
+    assert "launched by 'api', not by 'bob'" in refused
+    assert "confirm_owner" not in refused
+    assert mock_client.instances[iid].status == "active"

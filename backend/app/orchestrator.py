@@ -318,12 +318,16 @@ class TerminationRefused(Exception):
             "launched", "terminated",
             ": a box that looks idle may be loading a model"))
         detail = f" It is described as: {purpose}." if purpose else ""
+        whose = (f"{kind} {instance_id} was {did} by {owner!r}, not by "
+                 f"{caller!r}.{detail}")
         super().__init__(
-            f"{kind} {instance_id} was {did} by {owner!r}, not by "
-            f"{caller!r}.{detail} If you are certain it should be "
+            f"{whose} If you are certain it should be "
             f"{end}, pass confirm_owner={owner!r}. Prefer asking its "
             f"owner first{why}."
         )
+        # For Autopilot and agent sessions, which cannot pass confirm_owner.
+        self.for_a_model = (f"{whose} Nothing was done. Only {owner!r} can end it, or "
+                            f"the user on the page: ask them, and do not try again.")
         self.instance_id = instance_id
         self.kind = kind
         self.owner = owner

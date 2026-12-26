@@ -165,8 +165,9 @@ def test_builtin_schemas_are_strict_and_byte_stable():
     ops = FULL.get("manifold_ops").parameters
     assert ops["properties"]["op"]["enum"] == [
         "list_instances", "list_instance_types", "launch_gpu", "get_launch_status",
-        "terminate_instance", "list_templates", "run_job", "get_job_status",
-        "get_job_logs", "sync_outputs", "spend_summary", "list_models"]
+        "cancel_launch", "terminate_instance", "list_templates", "run_job",
+        "get_job_status", "get_job_logs", "cancel_job", "sync_outputs",
+        "spend_summary", "list_models"]
     assert ops["properties"]["args"]["additionalProperties"] is False
 
 
@@ -1212,6 +1213,44 @@ async def test_run_job_enqueues_with_a_capsule(ops):
     assert task["created_by"] == "tester" and task["status"] == "queued"
     assert task["capsule_id"]
     assert ops.db.get_run_capsule(task["capsule_id"]) is not None
+
+
+async def test_a_session_cancels_what_it_started(ops):
+    """It had run_job and launch_gpu, and nothing that took them back (253)."""
+    from app.dispatcher import Dispatcher
+    services = ops.services
+    services.dispatcher = Dispatcher(
+        ops.orchestrator.settings, ops.orchestrator, services.queue,
+        services.templates, ops.db, None)
+    started = json.loads((await op(ops, "run_job", {
+        "template": "script-run", "parameters": {"script": "scrape.py"}}))[1].text)
+    task_id = started["task"]["id"]
+    prepared, out = await op(ops, "cancel_job", {"task_id": task_id})
+    assert prepared.approval_class is None and out.ok is True, out.text
+    assert services.queue.get(task_id)["error"] == "cancelled by user"
+
+    launch_id = ops.db.create_launch(
+        requested_type="gpu_1x_a10", region="us-east-1", filesystem="",
+        connection_mode="direct-ssh", hourly_rate_cents=129, created_by="tester")
+    ops.db.update_launch(launch_id, status="retrying")
+    prepared, out = await op(ops, "cancel_launch", {"launch_id": launch_id})
+    assert prepared.approval_class is None and out.ok is True, out.text
+    assert ops.db.get_launch(launch_id)["status"] == "terminated"
+
+
+async def test_a_session_does_not_cancel_somebody_elses(ops):
+    from app.dispatcher import Dispatcher
+    services = ops.services
+    services.dispatcher = Dispatcher(
+        ops.orchestrator.settings, ops.orchestrator, services.queue,
+        services.templates, ops.db, None)
+    task_id = services.queue.enqueue(template="gpu-smoke", parameters={},
+                                     created_by="alice")
+    _, out = await op(ops, "cancel_job", {"task_id": task_id})
+    assert out.ok is False and "started by 'alice'" in out.text
+    # It cannot pass confirm_owner, so it is not told to.
+    assert "confirm_owner" not in out.text and "ask them" in out.text
+    assert services.queue.get(task_id)["status"] == "queued"
 
 
 async def test_run_job_problems_are_found_before_approval(ops):

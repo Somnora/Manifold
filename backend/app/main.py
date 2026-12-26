@@ -1545,7 +1545,8 @@ def create_app(
     autopilot = Autopilot(settings, orchestrator, queue, templates, db,
                           notifier=notifier, worklog=worklog,
                           template_saver=save_autopilot_template_text,
-                          waiting_reason=dispatcher.waiting_reason)
+                          waiting_reason=dispatcher.waiting_reason,
+                          cancel_task=dispatcher.cancel_task)
     from .brains import BrainRegistry
     from .local_runners import LocalRunnerError, LocalRunnerManager
     local_runners = LocalRunnerManager(library_dir_fn=lambda: _library())
