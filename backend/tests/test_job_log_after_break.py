@@ -6,6 +6,7 @@ runs a small script. The script prints what a test tells it to."""
 
 import asyncio
 import os
+import re
 import signal
 import subprocess
 from dataclasses import replace
@@ -120,9 +121,11 @@ class JobBox(Box):
         """`pkill -f`, among the processes of this box only."""
         for line in subprocess.run(["ps", "-axww", "-o", "pid=,pgid=,command="],
                                    capture_output=True, text=True).stdout.splitlines():
-            pid, group, command = line.split(None, 2)
-            if int(group) in self.groups and words in command:
-                os.kill(int(pid), number)
+            # Some other program's command can have a line separator (U+2028):
+            # what follows it is a line without numbers.
+            entry = re.match(r"\s*(\d+)\s+(\d+)\s+(.*)", line)
+            if entry and int(entry[2]) in self.groups and words in entry[3]:
+                os.kill(int(entry[1]), number)
 
     def clear(self) -> None:
         for group in self.groups:
