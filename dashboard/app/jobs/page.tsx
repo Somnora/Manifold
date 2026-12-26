@@ -329,6 +329,7 @@ export default function JobsPage() {
             `The job is cancelled. Manifold is still asking for the GPU that ` +
             `was meant for it, and would pay for it until the idle timeout.`,
           action: "Stop launch",
+          no: "Let it go on",
         }))
       ) {
         await api.cancelLaunch(launch.id);

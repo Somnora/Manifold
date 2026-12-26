@@ -16,6 +16,8 @@ type Question = {
   text: string;
   // What the button does, in a word or two: "Terminate", never "OK".
   action: string;
+  // The other button. "Cancel" would be unclear where something is cancelled.
+  no?: string;
 };
 type Asked = Question & { answer: (yes: boolean) => void };
 
@@ -62,7 +64,7 @@ export function AskHost() {
             onClick={() => answer(false)}
             className="rounded border border-zinc-300 px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50"
           >
-            Cancel
+            {question.no ?? "Cancel"}
           </button>
           <button
             onClick={() => answer(true)}

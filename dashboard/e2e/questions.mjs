@@ -105,7 +105,9 @@ async function deployed(task) {
   await cancel.waitFor();
   ok(await page.getByRole("button", { name: "Remove", exact: true }).count() === 0,
      "a queued job is cancelled, not removed");
-  names(await asks(page, "the launch of a cancelled job", cancel, "Stop launch", stopped), "Stop its launch too?");
+  const text = await asks(page, "the launch of a cancelled job", cancel, "Stop launch", stopped);
+  names(text, "Stop its launch too?");
+  ok(/Let it go on/.test(text) && !/^Cancel$/m.test(text), "and no button of it is just called Cancel");
   ok(await until(async () => await page.getByText("and its launch is stopped.").count() === 1),
      "and the page says what was stopped");
   await page.close();
