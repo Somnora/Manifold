@@ -163,6 +163,29 @@ def test_queued_together_the_server_goes_first(rig):
     assert "still loading" in rig.dispatcher.waiting_reason(rig.queue.get(asks))
 
 
+def test_it_waits_for_a_server_whose_machine_is_still_coming_up(rig):
+    """It went to the machine that was idle meanwhile, and failed there."""
+    rig.launch("i-idle", filesystem="fs")
+    rig.connect("i-idle")
+    rig.db.update_launch(launch := rig.launch("i-new", filesystem="fs"), status="booting")
+    rig.connect("i-new")
+    server = queued(rig, "vllm-serve", parameters={"model_id": "a/b"}, target_instance_id="i-new")
+    asks = queued(rig, "llm-synthesize", parameters=RECORDS)
+    other = queued(rig, "llm-synthesize", parameters={**RECORDS, "port": 9000})
+    assert why(rig, asks) == f"the model it asks has not started yet: job {server} (vllm-serve)"
+    assert why(rig, other) is None                  # nobody will serve there
+    rig.db.update_launch(launch, status="active")
+    assert f"still loading on i-new: job {server}" in why(rig, asks)
+
+
+def test_it_does_not_wait_for_a_server_that_waits_for_it(rig):
+    rig.launch("i-1", filesystem="fs")
+    rig.connect("i-1")
+    asks = queued(rig, "llm-synthesize", parameters=RECORDS)
+    queued(rig, "vllm-serve", parameters={"model_id": "a/b"}, depends_on=[asks])
+    assert why(rig, asks) is None
+
+
 def test_no_gpu_is_launched_for_a_job_that_would_find_no_model_there(client):
     """A machine launched for one job serves nothing: it paid for the boot and
     for 5 minutes of waiting, and failed (Phase 243)."""

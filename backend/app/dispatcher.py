@@ -2686,6 +2686,18 @@ class Dispatcher:
                 and not (self._readiness.get(task["id"]) or {}).get("ready")
                 for slot in self._server_slots(task)}
 
+    def _server_to_come(self, slot: str, queued: list[dict]) -> str | None:
+        """The queued server that will have this slot once its machine is
+        ready. Not one that runs after other jobs: the job that asks may be
+        one of those, and the two would wait for each other for ever."""
+        for task in queued:
+            if (self._is_server(task) and task["id"] not in self._dispatching
+                    and not task["auto_manage"] and not task.get("group_id")
+                    and slot in self._server_slots(task)
+                    and self._dep_state(task)[0]):
+                return _job(task)
+        return None
+
     def sync_subagent_endpoints(self) -> None:
         """Make the subagent registry match the serving endpoints that are
         reachable right now: running template servers AND registered
@@ -2828,7 +2840,8 @@ class Dispatcher:
           non-auto-owned instance;
         - a job that asks a model on its own machine (needs_model) goes to a
           machine that serves one, if there is any, and stays queued while
-          that model is loading. Where nothing is served it starts, and says
+          that model is loading. One that names no machine also waits for a
+          server that is queued. Where nothing is served it starts, and says
           so itself after a few minutes;
         - per instance: one batch task at a time; servers coexist when
           their ports differ; server+batch coexist (see _busy_map);
@@ -2983,6 +2996,12 @@ class Dispatcher:
                 asks = None if server else self._model_slot(task)
                 serving_it = [iid for iid in open_to_it
                               if asks in server_slots.get(iid, {})]
+                if asks and not target and not serving_it:
+                    to_come = self._server_to_come(asks, queued)
+                    if to_come:
+                        waiting[task["id"]] = (
+                            f"the model it asks has not started yet: {to_come}")
+                        continue
                 for iid in serving_it or open_to_it:
                     why = held(iid, task, server)
                     if why is None:

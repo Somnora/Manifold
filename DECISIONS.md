@@ -20679,3 +20679,13 @@ there, so each paid for the boot and 5 minutes of waiting, and failed. The
 request is refused now (422), unless it names the address of a model elsewhere.
 The rule is the one that keeps such a job in the queue (`model_port` in
 templates.py), so a custom template with `needs_model` gets it too.
+
+## 2026-12-26 - Phase 244: a job also waits for a server that is still queued
+
+A model deployed to a new machine is queued until that machine is up. A job
+that asks it and names no machine went to another one that was idle, and failed
+there after 5 minutes. It waits now (Phase 240 only looked at servers that run).
+A server that itself runs after other jobs does not count: in a training chain
+the asking job can be one of those, and the two would wait for each other for
+ever. Nor do a cluster's servers and those with a machine of their own, where
+such a job never runs.
