@@ -17,7 +17,8 @@ from app.config import LaunchPolicy
 from app.lambda_api import INSUFFICIENT_CAPACITY, LambdaAPIError
 from app.orchestrator import LaunchRejected, TerminationRefused, launch_progress
 from app.spend import launch_cost
-from tests.test_premerge_dispatcher import Rig, templates   # noqa: F401 - a fixture
+from tests.test_premerge_dispatcher import (Rig, hold_in_preflight,
+                                            templates)   # noqa: F401 - a fixture
 
 LAUNCH = {"instance_type": "gpu_1x_a10", "region": "us-east-1",
           "filesystem": "manifold-data"}
@@ -137,6 +138,30 @@ async def test_a_machine_that_was_being_started_is_ended(rig):
     assert ended == list(rig.client.instances) and len(ended) == 1
     assert rig.queue.get(job)["lifecycle"] == "cancelled"
     await rig.orch.shutdown()
+
+
+async def test_a_cancelled_job_that_was_about_to_start_does_not(rig, monkeypatch):
+    """Its checks before the start went on, and marked it as running after it
+    had been cancelled."""
+    gate = hold_in_preflight(rig, monkeypatch)
+
+    async def terminate(instance_id, **_):
+        return {"terminated": True}
+    monkeypatch.setattr(rig.orch, "terminate", terminate)
+    job = job_of(rig, rig.launch("i-1", filesystem="manifold-data"), "ready")
+    rig.connect("i-1")
+    rig.dispatcher._gpu_ready.add("i-1")
+    rig.dispatcher._dispatch_once()
+    start = rig.dispatcher._dispatching[job]
+    await asyncio.sleep(0)
+
+    await rig.dispatcher.cancel_task(job)
+    gate.set()
+    await asyncio.wait([start], timeout=5)
+    assert start.cancelled()
+    task = rig.queue.get(job)
+    assert (task["status"], task["error"], task["lifecycle"], task["started_at"]) == (
+        "failed", "cancelled by user", "cancelled", None)
 
 
 async def test_nothing_is_cancelled_when_the_cloud_does_not_answer(rig, monkeypatch):

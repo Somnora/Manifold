@@ -5389,6 +5389,15 @@ class Dispatcher:
             return f"a machine was launched for it, and that goes on. {instead}"
         return None
 
+    def _stop_start(self, task_id: str) -> None:
+        """A task picked on an earlier tick is still 'queued' while its
+        pre-start checks run. Its dispatch is stopped too, so it cannot go on
+        to start a container after a cancel (Phase 118: a cancelled cluster
+        group member would otherwise still start)."""
+        start = self._dispatching.get(task_id)
+        if start is not None and not start.done():
+            start.cancel()
+
     def _live_launch_for(self, task: dict) -> dict | None:
         """The launch that a deploy started for this job, while it goes on."""
         launch = self.db.get_launch(task.get("target_launch_id") or "")
@@ -5416,13 +5425,7 @@ class Dispatcher:
         if task["auto_manage"] and task["status"] != "running":
             return await self.cancel_auto_managed(task_id)
         if task["status"] == "queued":
-            # A task picked on an earlier tick is still 'queued' while its
-            # pre-start checks run; its dispatch is stopped too, so it
-            # cannot go on to start a container after this (Phase 118: a
-            # cancelled cluster group member would otherwise still start).
-            fut = self._dispatching.get(task_id)
-            if fut is not None and not fut.done():
-                fut.cancel()
+            self._stop_start(task_id)
             self._finish_task(task_id, exit_code=-1, output_paths=[],
                               error="cancelled by user", notify=False)
             self.db.record_audit("backend", "task_cancelled",
@@ -5488,6 +5491,8 @@ class Dispatcher:
             raise LaunchRejected(409, "the job is being cancelled already")
         self._cancelling.add(task_id)
         try:
+            if task["status"] == "queued":
+                self._stop_start(task_id)
             # No machine yet: stop asking for one. Left alone, the launch went
             # on, and its machine came up for nobody (Phase 246).
             iid = self._job_instance_id(task) or (
