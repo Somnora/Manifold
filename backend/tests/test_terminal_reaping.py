@@ -19,6 +19,7 @@ import time
 import pytest
 
 from app.main import _end_shell_group
+from tests.conftest import local_terminal
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX pty only")
 
@@ -130,8 +131,6 @@ async def test_children_of_the_shell_die_with_the_group():
 
 # -- fd lifecycle: churn must not leak master descriptors -------------------------
 
-ORIGIN = {"origin": "http://localhost:3000"}
-
 
 def _fd_count() -> int:
     return len(os.listdir("/dev/fd"))
@@ -159,14 +158,13 @@ def test_abrupt_teardown_churn_leaks_no_descriptors(client, monkeypatch):
     is a leak in the master-fd lifecycle."""
     monkeypatch.setenv("SHELL", "/bin/sh")     # fast, hermetic shell
     # Warm-up: first session pays one-time import/allocation costs.
-    with client.websocket_connect("/local/terminal", headers=ORIGIN) as ws:
+    with local_terminal(client) as ws:
         ws.receive_text()
     time.sleep(0.5)
     base = _fd_count()
 
     for _ in range(10):
-        with client.websocket_connect("/local/terminal",
-                                      headers=ORIGIN) as ws:
+        with local_terminal(client) as ws:
             ws.receive_text()                  # shell is up
         # context exit = abrupt socket drop, no clean close message
 
@@ -179,12 +177,12 @@ def test_natural_shell_exit_closes_the_master_fd(client, monkeypatch):
     open (and unregistered from nothing but the selector) until the
     backend itself exited - one descriptor per exited shell."""
     monkeypatch.setenv("SHELL", "/bin/sh")
-    with client.websocket_connect("/local/terminal", headers=ORIGIN) as ws:
+    with local_terminal(client) as ws:
         ws.receive_text()
     time.sleep(0.5)
     base = _fd_count()
 
-    with client.websocket_connect("/local/terminal", headers=ORIGIN) as ws:
+    with local_terminal(client) as ws:
         ws.receive_text()
         ws.send_json({"type": "input", "data": "exit\n"})
         try:
@@ -205,13 +203,12 @@ def test_shell_exiting_while_detached_still_closes_the_master_fd(
     exited session without ever closing its master fd, one leaked
     descriptor per such shell for the life of the backend."""
     monkeypatch.setenv("SHELL", "/bin/sh")
-    with client.websocket_connect("/local/terminal", headers=ORIGIN) as ws:
+    with local_terminal(client) as ws:
         ws.receive_text()
     time.sleep(0.5)
     base = _fd_count()
 
-    with client.websocket_connect("/local/terminal?session=fd-detach",
-                                  headers=ORIGIN) as ws:
+    with local_terminal(client, "?session=fd-detach") as ws:
         ws.receive_text()
         ws.send_json({"type": "input", "data": "sleep 1; exit\n"})
         # Context exit drops the socket NOW; with a session id that

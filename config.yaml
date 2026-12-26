@@ -318,10 +318,12 @@ hub:
         base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
         model: gemini-3.8-flash, api_key_env: GEMINI_API_KEY }
   # Frontier CLIs offered as brains when installed + logged in (their own
-  # official OAuth; Manifold never sees a token). Remove a name to hide it.
+  # official OAuth; Manifold never sees a token). Remove a name to hide it;
+  # [] offers none. On a shared backend every operator may use them, under
+  # your login (docs/team-mode.md).
   cli_brains: [claude, codex, gemini]
-  # The in-dashboard terminal on THIS machine (Hub page). Loopback-only and
-  # origin-checked; set false to remove the endpoint entirely.
+  # The in-dashboard terminal on THIS machine (the >_ button). It opens only
+  # from this machine; set false to switch it off here too.
   local_terminal: true
   # A refresh (or frozen tab) no longer kills dock shells: the shell stays
   # alive waiting for the page to reattach. This is how long a DETACHED

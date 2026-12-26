@@ -18,6 +18,7 @@ from app.brains import CliBrainClient
 from app.config import for_programs, load_settings
 from app.local_runners import LocalRunnerManager
 from app.notifications import os_notify
+from tests.conftest import local_terminal
 
 APP = Path(config.__file__).parent
 KEYS = ("ANTHROPIC_API_KEY", "LAMBDA_API_KEY", "MANIFOLD_API_TOKEN", "HF_TOKEN",
@@ -79,8 +80,7 @@ def test_a_model_server_gets_the_token_for_gated_models_alone(keys, tmp_path):
 def test_the_terminal_is_the_persons_own(client, keys, tmp_path, monkeypatch, model):
     program, seen = _program(tmp_path, "shell")
     monkeypatch.setenv("SHELL", program)
-    with client.websocket_connect(f"/local/terminal{model}", headers={
-            "origin": "http://localhost:3000"}) as ws:
+    with local_terminal(client, model) as ws:
         end = time.monotonic() + 20
         while not (seen.exists() and seen.read_text()):
             assert time.monotonic() < end

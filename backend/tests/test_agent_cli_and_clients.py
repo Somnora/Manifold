@@ -25,6 +25,7 @@ from app import agent_cli, client_configs, doctor
 from app.brains import BrainInfo, BrainRegistry
 from app.gateway_router import Gateway
 from app.sidecar_client import MockSidecarClient
+from tests.conftest import local_terminal
 from tests.harness_support import (
     Reply,
     ScriptedModel,
@@ -272,10 +273,7 @@ def test_local_terminal_injects_both_openai_and_anthropic_env(tmp_path):
     )
     application, _ = _app(settings, sidecar=MockSidecarClient(unpersisted=[]))
     with TestClient(application) as client:
-        with client.websocket_connect(
-            "/local/terminal?model=Qwen/Qwen3-32B",
-            headers={"origin": "http://localhost:3000"},
-        ) as ws:
+        with local_terminal(client, "?model=Qwen/Qwen3-32B") as ws:
             ws.send_json({
                 "type": "input",
                 "data": (

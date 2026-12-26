@@ -21,6 +21,14 @@ every request by the interface the connection actually arrived on:
 
 Local requests on 127.0.0.1 are never affected by either wall.
 
+The installed app listens on its own computer only. Team mode runs the
+backend from a checkout of the repo, which serves the dashboard too once its
+pages are built:
+
+```bash
+cd dashboard && npm install && npm run build
+```
+
 ## Recommended: serve over Tailscale
 
 The backend host joins your tailnet, and the wire is encrypted end to end
@@ -47,8 +55,9 @@ No config opt-in needed; the plaintext wall only watches `http`.
 
 ## Tokens: one per person, one per agent
 
-On the Settings page (API access), mint a principal per teammate and per
-agent, each with a role and, where it makes sense, an hourly ceiling:
+In Settings, under Guardrails & Team, "API access" makes a token per
+teammate and per agent, each with a role and, where it makes sense, an
+hourly ceiling:
 
 - **role** - `viewer` observes (spend, instances, logs; launches
   nothing), `operator` works (launches, jobs, terminals, files),
@@ -64,20 +73,30 @@ Activity page's "Where it went" groups spend **by principal**.
 
 ## What stays local-only
 
-- The **Hub page local terminal** is a shell on the BACKEND machine. Its
-  origin allowlist already blocks remote browsers, but on a shared host
-  set `hub.local_terminal: false` in `config.yaml` and remove the
-  endpoint entirely.
-- **Settings that write secrets** (`.env` writers) are admin-only; the
-  `.env` itself never leaves the backend machine.
+- **The terminal behind the `>_` button** is a shell on the backend's
+  computer, as the user the backend runs as, so it can read the `.env`. It
+  opens only on that computer: a token from elsewhere is refused, an admin's
+  too. `hub.local_terminal: false` in `config.yaml` switches it off there as
+  well.
+- **Agent sessions in a folder of that computer** are for admins, and only
+  someone who is at it can add a folder (docs/agent-harness.md).
+- **Settings that write secrets** (`.env` writers) are admin-only, and no
+  route returns what is in the `.env`.
 - **Mock mode** stays a zero-credential local demo; the no-token wall
   applies to it too, so a demo backend does not serve the LAN.
+
+What an operator does reach there: **the command-line models** (`cli:claude`,
+`cli:codex`, `cli:gemini`), when those programs are installed on the
+backend's computer. They run under the login of whoever set them up, and a
+prompt can ask them to read files. If your operators should not have that,
+write `hub: {cli_brains: []}` into `config.yaml`.
 
 ## The policy file: guardrails you review like code
 
 `policy.yaml` (next to `config.yaml` in the data dir) constrains WHICH
 launches are possible - instance-type and region allowlists, a
-per-instance rate cap, a required max lifetime - globally and per role,
+per-instance rate cap, a required max lifetime, and whether a model server
+may run code from the model's repo - globally and per role,
 binding every principal **including the owner**. Role blocks tighten the
 global block; they can never widen it. The repo-root `policy.yaml`
 template documents every rule.
@@ -87,7 +106,8 @@ boot, `GET /policy` (and the Settings page) shows exactly what is
 enforced, and changing it means editing the file and restarting - so in
 a team repo, every guardrail change is a reviewed commit with an author.
 
-Missing file = fully permissive. Invalid file = the backend **refuses to
+Missing file = every launch is allowed, and code from a model's repo is
+refused. Invalid file = the backend **refuses to
 start**, unknown keys included: a typo that silently constrained nothing
 would be a hole shaped exactly like a guard.
 

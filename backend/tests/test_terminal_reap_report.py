@@ -17,6 +17,7 @@ import pytest
 
 from app.terminal_sessions import TerminalSession, TerminalSessionManager
 
+from tests.conftest import local_terminal
 from tests.test_terminal import launch_connected, read_until
 
 
@@ -254,9 +255,7 @@ def test_the_local_shell_follows_the_same_rule(client):
     """Both terminal routes feed this notice; the local one is where the
     user's Claude sessions actually live, so it is asserted separately
     rather than assumed to match."""
-    with client.websocket_connect(
-            "/local/terminal?session=fresh",
-            headers={"origin": "http://localhost:3000"}) as ws:
+    with local_terminal(client, "?session=fresh") as ws:
         first = ws.receive_text()
     assert "previous shell" not in first
 

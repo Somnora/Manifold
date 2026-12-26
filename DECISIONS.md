@@ -20553,3 +20553,39 @@ command had started. Relying on the next start alone: it may come days later.
 **Limits:** a backend that is killed outright (SIGKILL) still leaves such a
 command running until the next start. Closing the console window on Windows was not looked at; agents
 have no local folders there.
+
+## 2026-12-26 - Phase 238: the terminal of the backend's computer stays there
+
+**Problem:** `WS /local/terminal` is a shell as the user the backend runs as. It
+asked for the operator role and for an Origin of localhost. A browser sets the
+Origin; a script writes what it likes. So in team mode an operator's token was
+enough, from anywhere on the network, to read the `.env`: the owner's token and
+the keys of the cloud accounts. Phase 119 saw this and left it to the owner,
+because making the route admin-only changes who may do what. Meanwhile
+docs/team-mode.md listed the terminal under "What stays local-only".
+
+**Decided:** the code now does what that guide promised. The terminal opens only
+for a caller on this computer (`from_this_machine`, as for the harness's folders
+and the demo), whatever the role. No browser user loses anything: a dashboard
+opened from elsewhere was refused by its Origin before. The role stays operator,
+so that question is still the owner's.
+
+- **A refusal is said.** The connection was closed before it was accepted. A
+  browser sees that as a lost line, so the panel showed "reconnecting" for good
+  and claimed that the shell was still running. It is accepted now, told why,
+  and closed with 4403. Another web page still gets no word.
+- **`cli_brains: []` offers none.** The empty list counted as a missing one and
+  brought all three programs back, so nobody could switch them off. The same for
+  `api_brains` and `local_endpoints`.
+
+**Left to the owner, and now in the guide:** an operator can also choose a
+command-line model (`cli:codex`), which runs on this computer under its owner's
+login and can read files. Making those admin-only would take them from agents
+that work with an operator's token today.
+
+**Rejected:** asking for the admin role instead of the place (an admin's token
+that leaks would still be a shell on this computer); switching the terminal off
+once a token exists (every real backend has one, so everybody would lose it).
+
+**Also wrong in the guides:** without a policy.yaml not everything is allowed:
+code from a model's repo is refused. The template named every rule but that one.

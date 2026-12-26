@@ -3614,17 +3614,29 @@ def create_app(
         hub. Same wire protocol as the instance terminal, so the same panel
         drives both.
 
-        Security posture (see DECISIONS.md): the backend only listens on
-        loopback, but browsers allow cross-origin WebSocket connections, so
-        a malicious web page could otherwise reach this endpoint. Defense:
-        a strict Origin allowlist (localhost only) - checked HERE because
-        CORS middleware does not cover WebSockets - plus a config kill
-        switch (hub.local_terminal).
+        Who may have it (see DECISIONS.md, Phase 238). This shell reads
+        whatever the backend's user can, .env included, so on a shared
+        backend it is only for someone who is at this computer: an operator's
+        token from elsewhere is not enough. A web page is stopped by its
+        Origin, checked HERE because CORS middleware does not cover
+        WebSockets. And there is a switch (hub.local_terminal).
         """
-        origin = ws.headers.get("origin", "")
-        host = origin.split("://", 1)[-1].split(":")[0].lower()
-        if not settings.hub.local_terminal or host not in (
-                "localhost", "127.0.0.1"):
+        refused = ""
+        if not from_this_machine(ws.scope):
+            refused = ("This terminal is a shell on the computer that Manifold "
+                       "runs on, and it opens only there.")
+        elif ws.headers.get("origin", "").split("://", 1)[-1].split(":")[
+                0].lower() not in ("localhost", "127.0.0.1"):
+            await ws.close(code=4403)       # another web page: not a word
+            return
+        elif not settings.hub.local_terminal:
+            refused = ("The local terminal is switched off "
+                       "(hub.local_terminal in config.yaml).")
+        if refused:
+            # Accepted first: a browser is told neither the text nor the code
+            # of a connection that never opened, and would keep on trying.
+            await ws.accept()
+            await ws.send_text(f"\r\n[manifold] {refused}\r\n")
             await ws.close(code=4403)
             return
         if os.name == "nt":

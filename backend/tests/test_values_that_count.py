@@ -90,6 +90,16 @@ def test_a_switch_means_what_it_says(tmp_path, written, meant):
     assert loaded.config_ignored == ()
 
 
+@pytest.mark.parametrize("key", ["cli_brains", "api_brains", "local_endpoints"])
+def test_an_empty_list_offers_none(tmp_path, key):
+    """It offered all of them again: "remove a name to hide it" was true for
+    every name but the last."""
+    none = load(tmp_path, f"hub: {{{key}: []}}\n")
+    assert getattr(none.hub, key) == () and none.config_ignored == ()
+    missing = load(tmp_path, "hub: {local_terminal: true}\n")
+    assert getattr(missing.hub, key) == getattr(D.hub, key) != ()
+
+
 def test_numbers_in_quotes_and_limits_without_an_end(tmp_path):
     loaded = load(tmp_path, "guardrails: {max_hourly_spend_usd: '2.5', max_concurrent_instances: .inf}\n"
                             "launch: {boot_timeout_seconds: .inf}\n"

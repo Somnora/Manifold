@@ -138,6 +138,16 @@ def tmp_path_factory_dir(settings) -> "Path":
     return Path(settings.db_path).parent / "custom-templates"
 
 
+def local_terminal(client: TestClient, query: str = "", *,
+                   caller: str = "127.0.0.1", server: str = "127.0.0.1",
+                   origin: str = "http://localhost:3000"):
+    """The shell on the backend's computer, opened from that computer unless
+    told otherwise. A TestClient has no address of its own."""
+    client._transport.client = (caller, 50000)
+    return client.websocket_connect(
+        f"ws://{server}:8000/local/terminal{query}", headers={"origin": origin})
+
+
 def set_data_safety(client: TestClient, **policy) -> dict:
     """Set the data-safety policy through the real API (Settings does the
     same PUT). Returns the resulting policy."""

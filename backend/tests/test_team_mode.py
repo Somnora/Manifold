@@ -11,12 +11,15 @@ whoever caused them. Spend gains a by-principal grouping so the team
 question - whose work is the money - has an answer.
 """
 
+import sys
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app.auth import NetworkGuardMiddleware, _is_nonloopback_ip
+from app.config import HubSettings, ServerSettings
 from app.main import create_app
-from tests.conftest import make_settings, mock_connect_fn
+from tests.conftest import local_terminal, make_settings, mock_connect_fn
 
 OWNER = "owner-token-for-tests"
 
@@ -250,3 +253,61 @@ def test_breakdown_groups_by_principal(owner):
     assert rows["worker"]["usd"] == pytest.approx(2.58)
     # Pre-attribution rows are a true statement, not a guess.
     assert rows["unattributed"]["count"] == 1
+
+
+# -- the shell on the backend's own computer (Phase 238) ----------------------
+
+
+@pytest.fixture
+def shell_ran(tmp_path, monkeypatch):
+    """The login shell is a program that leaves a file behind."""
+    ran = tmp_path / "a-shell-ran"
+    shell = tmp_path / "shell"
+    shell.write_text(f"#!/bin/sh\ntouch '{ran}'\necho here\nexec cat\n",
+                     encoding="utf-8")
+    shell.chmod(0o755)
+    monkeypatch.setenv("SHELL", str(shell))
+    return ran.exists
+
+
+def _refusal(ws) -> str:
+    """What the panel shows; the code after it says not to come back."""
+    text = ws.receive_text()
+    assert ws.receive()["code"] == 4403
+    return text
+
+
+@pytest.mark.parametrize("caller, server", [
+    ("100.64.0.9", "100.64.0.1"),       # over the tailnet
+    ("100.64.0.9", "127.0.0.1"),        # through `tailscale serve` or nginx
+])
+def test_no_token_from_elsewhere_gets_a_shell_here(
+        tmp_path, mock_client, mock_storage, mock_sidecar, shell_ran,
+        caller, server):
+    """That shell reads .env, so an operator had the owner's token and the
+    cloud's keys. The Origin is no protection: a script writes what it likes."""
+    with _owner_client(tmp_path, mock_client, mock_storage, mock_sidecar,
+                       server=ServerSettings(allow_plaintext_lan=True)) as owner:
+        for who in (owner, capped_client(owner, "worker", 5.00)):
+            with local_terminal(who, caller=caller, server=server) as ws:
+                assert "opens only there" in _refusal(ws)
+    assert not shell_ran()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pty is POSIX-only")
+def test_whoever_is_at_the_computer_still_gets_it(owner, shell_ran):
+    with local_terminal(owner) as ws:
+        while "here" not in ws.receive_text():
+            pass
+    assert shell_ran()
+
+
+def test_a_terminal_that_is_switched_off_says_so(
+        tmp_path, mock_client, mock_storage, mock_sidecar, shell_ran):
+    """It closed before it opened, which a browser cannot tell from a lost
+    connection: the panel said "reconnecting" for good."""
+    with _owner_client(tmp_path, mock_client, mock_storage, mock_sidecar,
+                       hub=HubSettings(local_terminal=False)) as owner:
+        with local_terminal(owner) as ws:
+            assert "hub.local_terminal" in _refusal(ws)
+    assert not shell_ran()

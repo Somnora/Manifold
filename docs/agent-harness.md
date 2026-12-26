@@ -283,12 +283,11 @@ Who can do what:
   list leaves it out, and its cards are hidden from Approvals. Its control
   routes (messages, interrupt, resume, fork, rollback, command-allows)
   answer 403 to a non-admin, which does confirm that the id exists.
-  This is a rule of the harness routes, not a wall around this machine:
-  while `hub.local_terminal` is `true` (the default), an operator can open
-  the Hub page's local terminal, a shell on the backend machine as the
-  backend's user, and read anything that user can, the database and `.env`
-  included. On a shared backend set `hub.local_terminal: false`
-  (docs/team-mode.md).
+  This is a rule of the harness routes, not a wall around this machine.
+  Whoever is at it has the dashboard's own terminal, which opens nowhere
+  else; and an operator can use the command-line models installed on it,
+  which can read files as the backend's user. docs/team-mode.md says how to
+  switch both off.
 - What a non-admin CAN see of a `local` session: its id, who started it,
   the names of the tools it ran with their `ok` flags, the approval class it
   asked for, and when, in the audit log and the notification bell (both are

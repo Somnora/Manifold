@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from app.brains import BrainRegistry
 from app.config import AutopilotSettings
 from app.sidecar_client import MockSidecarClient
-from tests.conftest import make_settings
+from tests.conftest import local_terminal, make_settings
 from tests.test_auto_manage import _app, _fast
 from tests.test_chat import make_serving_task
 
@@ -363,15 +363,11 @@ def test_local_terminal_echoes_and_respects_origin(tmp_path):
     with TestClient(app) as client:
         # Evil origin -> refused before any shell is spawned.
         with pytest.raises(Exception):
-            with client.websocket_connect(
-                    "/local/terminal",
-                    headers={"origin": "https://evil.example"}) as ws:
+            with local_terminal(client, origin="https://evil.example") as ws:
                 ws.receive_text()
 
         # Localhost origin -> a real shell on this machine echoes.
-        with client.websocket_connect(
-                "/local/terminal",
-                headers={"origin": "http://localhost:3000"}) as ws:
+        with local_terminal(client) as ws:
             ws.send_json({"type": "input",
                           "data": "echo manifold_$((20+16))\n"})
             deadline = time.monotonic() + 8
@@ -389,9 +385,7 @@ def test_local_terminal_model_env_wires_the_shell(tmp_path):
     banner that lands in scrollback."""
     app, _, _ = registry_client(tmp_path)
     with TestClient(app) as client:
-        with client.websocket_connect(
-                "/local/terminal?model=Qwen/Qwen3-8B",
-                headers={"origin": "http://localhost:3000"}) as ws:
+        with local_terminal(client, "?model=Qwen/Qwen3-8B") as ws:
             ws.send_json({"type": "input",
                           "data": "echo wired_${MANIFOLD_MODEL}"
                                   "_${OPENAI_BASE_URL}\n"})

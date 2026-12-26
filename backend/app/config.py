@@ -261,7 +261,7 @@ class HubSettings:
     # gemini): each authenticates with the provider's official OAuth, and
     # Manifold just invokes the CLI - no tokens or keys ever touch Manifold.
     cli_brains: tuple[str, ...] = ("claude", "codex", "gemini")
-    # The in-dashboard terminal on THIS machine (loopback + origin-checked).
+    # The in-dashboard terminal on THIS machine. It opens only from here.
     local_terminal: bool = True
     # How long a terminal session whose browser tab went away (refresh,
     # freeze, crash) keeps its shell alive waiting for a reattach. A refresh
@@ -1073,6 +1073,11 @@ ENV_OR_GCP = {"GCP_PROJECT_ID": "project_id", "GCP_DEFAULT_ZONE": "default_zone"
               "GOOGLE_APPLICATION_CREDENTIALS": "credentials_file"}
 
 
+def _or_default(found: tuple, section: Section, key: str, default: tuple) -> tuple:
+    """`key: []` offers none of them. Only a list that is missing is the default."""
+    return found or (() if section.values.get(key) == [] else default)
+
+
 def _still_offered(model: str, wrong: list[str]) -> str:
     """A frontier model as config.yaml names it, or its successor when its
     maker has switched it off: we wrote that name, on the first start, and
@@ -1235,18 +1240,19 @@ def load_settings(
             approval_timeout_seconds=autopilot.number("approval_timeout_seconds", 600),
         ),
         hub=HubSettings(
-            local_endpoints=tuple(
+            local_endpoints=_or_default(tuple(
                 LocalBrainEndpoint(str(e.get("name", "")),
                                    str(e.get("base_url", "")))
                 for e in hub.entries("local_endpoints")
-            ) or DEFAULT_LOCAL_ENDPOINTS,
-            api_brains=tuple(
+            ), hub, "local_endpoints", DEFAULT_LOCAL_ENDPOINTS),
+            api_brains=_or_default(tuple(
                 ApiBrain(str(b.get("name", "")), str(b.get("base_url", "")),
                          _still_offered(str(b.get("model", "")), wrong),
                          str(b.get("api_key_env", "")))
                 for b in hub.entries("api_brains")
-            ) or DEFAULT_API_BRAINS,
-            cli_brains=hub.names("cli_brains") or ("claude", "codex", "gemini"),
+            ), hub, "api_brains", DEFAULT_API_BRAINS),
+            cli_brains=_or_default(hub.names("cli_brains"), hub, "cli_brains",
+                                   HubSettings.cli_brains),
             local_terminal=hub.yes("local_terminal", True, unclear=False),
             terminal_grace_seconds=hub.number("terminal_grace_seconds", 28800),
         ),
