@@ -483,6 +483,9 @@ def launch_progress(launch: dict, boot_timeout_seconds: float,
             detail = (f"{inst} booting; waited {round(elapsed)}s of "
                       f"{round(boot_timeout_seconds)}s "
                       f"(~{round(remaining)}s left before timeout)")
+    elif status == "terminated" and not (launch.get("lambda_instance_id")
+                                         or launch.get("create_unconfirmed_at")):
+        detail = "Cancelled before a machine was started"
     enriched["phase_detail"] = detail
     return enriched
 

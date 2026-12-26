@@ -15,7 +15,8 @@ import pytest
 from app import orchestrator as orchestrator_module
 from app.config import LaunchPolicy
 from app.lambda_api import INSUFFICIENT_CAPACITY, LambdaAPIError
-from app.orchestrator import LaunchRejected, TerminationRefused
+from app.orchestrator import LaunchRejected, TerminationRefused, launch_progress
+from app.spend import launch_cost
 from tests.test_premerge_dispatcher import Rig, templates   # noqa: F401 - a fixture
 
 LAUNCH = {"instance_type": "gpu_1x_a10", "region": "us-east-1",
@@ -166,7 +167,15 @@ async def test_a_launch_that_has_no_machine_yet_can_be_cancelled(rig):
     assert rig.db.get_launch(launch)["status"] == "retrying"
 
     assert await rig.orch.cancel_launch(launch, caller="ann") == {"cancelled": launch}
-    assert rig.db.get_launch(launch)["status"] == "terminated"
+    now = "2026-12-26T10:00:00+00:00"
+    row = launch_progress(rig.db.get_launch(launch), 600, now)
+    assert (row["status"], row["settled"]) == ("terminated", True)
+    # Whoever waits for it is not told that a machine was terminated.
+    assert row["phase_detail"] == "Cancelled before a machine was started"
+    assert launch_cost(row, now_iso=now)["state"] == "never_started"
+    # With no answer from the cloud nobody knows that, so it is not said.
+    unknown = launch_progress({**row, "create_unconfirmed_at": now}, 600, now)
+    assert "before a machine" not in unknown["phase_detail"]
     await until(lambda: rig.orch._launch_tasks[launch].done(), "the launch to end")
     assert len(rig.client.launch_calls) == 1 and rig.client.instances == {}
     with pytest.raises(LaunchRejected, match=r"over already \(terminated\)"):
