@@ -335,11 +335,15 @@ def session(program: Path, folder: Path) -> None:
         # Opened a second time: a window on the same Manifold.
         before = window.ask("/probe/page")
         with Window(program, data, mock=False) as second:
+            # Seen once is enough: with both open, the two pages take turns
+            # as the one that asked last.
+            seen = False
             for _ in range(100):
-                if window.ask("/probe/page") != before:
+                seen = window.ask("/probe/page") != before
+                if seen:
                     break
                 time.sleep(0.1)
-            ok(window.ask("/probe/page") != before and second.port == window.port,
+            ok(seen and second.port == window.port,
                "opened twice, it is one Manifold in two windows", (window.port, second.port))
             second.port = 0     # it stays, so nobody waits for its end
         ok(port_is_used(window.port), "and closing one leaves it running")
