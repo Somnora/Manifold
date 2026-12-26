@@ -20658,3 +20658,15 @@ mount for its script and its downloads.
 (`decide_approval`). The playbook tells it to do so only when the user said so.
 It could do most of what waits there itself, and what runs on this computer
 needs an admin.
+
+## 2026-12-26 - Phase 242: an ended workspace is one line
+
+Each GPU workspace kept its whole card on the Instances page after its last
+machine was gone, so the list only grew. Now they are one line, "3 ended
+workspaces", that opens to a list. A workspace counts as ended when its status
+is `terminated` and it is known to cost nothing; one whose price nobody knows, a
+failed one, and one with an answer about its termination on the card stay cards.
+Nothing is deleted: the rows are what the spend history is made of.
+
+Not done: a check of the processor when a recorded job runs again. It runs on
+the same machine or the same kind of GPU, which was checked the first time.

@@ -247,15 +247,21 @@ async function workspaces() {
     region: "us-east-1", filesystem: "disk", node_count: 1, created_at: "2026-12-25T10:00:00Z",
     burn_usd_per_hour: burn, nodes: [] });
   await page.route((url) => url.pathname === "/clusters", (route) => route.fulfill({ json: {
-    clusters: [box("runs", "active", 1.29), box("ended", "terminated", 0), box("adopted", "active", null)] } }));
+    clusters: [box("runs", "active", 1.29), box("broken", "failed", 0), box("adopted", "active", null),
+      { ...box("over", "terminated", 0), terminated_at: "2026-12-25T12:00:00Z" }] } }));
   list.open();
   await page.clock.fastForward(11000);
   const card = (name) => page.getByText(name, { exact: true })
     .locator("xpath=ancestor::div[contains(@class, 'rounded-xl')][1]").innerText();
   await says(page, "Not billing");
-  ok(/\$1\.29\/hr/.test(await card("runs")) && /Not billing/.test(await card("ended"))
-     && !/\/hr/.test(await card("ended")) && /rate unavailable/.test(await card("adopted")),
-     "a workspace that has ended costs nothing, and a price nobody knows is not a number");
+  ok(/\$1\.29\/hr/.test(await card("runs")) && /Not billing/.test(await card("broken"))
+     && !/\/hr/.test(await card("broken")) && /rate unavailable/.test(await card("adopted")),
+     "a workspace without machines costs nothing, and a price nobody knows is not a number");
+  const over = page.locator("details", { hasText: "ended workspace" }).getByRole("listitem");
+  const folded = await over.count() === 0;
+  await page.getByText("1 ended workspace", { exact: true }).click();
+  ok(folded && /1 node gpu_1x_a10 in us-east-1 · ended /.test(await over.innerText()),
+     "a workspace that has ended is one line, folded away");
   await page.close();
 }
 

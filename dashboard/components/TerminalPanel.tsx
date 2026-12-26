@@ -5,6 +5,13 @@ import "@xterm/xterm/css/xterm.css";
 import { wsBase } from "@/lib/backend";
 import { getToken } from "@/lib/token";
 
+// The close codes with which the backend says "do not come back"
+// (terminal_sessions.py), and what the word "closed" means then.
+const FINAL_CLOSE: Record<number, string> = {
+  4403: "Manifold refused to open this terminal.",
+  4409: "This shell is open in another tab or window now.",
+  4410: "The shell has ended. Close this tab and open a new one.",
+};
 
 // A real shell in the dashboard: xterm.js <-> backend WS. Two flavors of
 // the same wire protocol: an instance shell (SSH session over the managed
@@ -48,6 +55,7 @@ export function TerminalPanel({
   const [status, setStatus] = useState<
     "connecting" | "open" | "closed" | "reconnecting"
   >("connecting");
+  const [whyClosed, setWhyClosed] = useState("");
   // Which renderer actually took: "webgl" draws glyphs on the GPU; "dom" is
   // xterm's fallback, which is MUCH slower under heavy output. Shown in the
   // header because a silent fallback is indistinguishable from a bug — if
@@ -310,15 +318,12 @@ export function TerminalPanel({
         return `${wsBase()}${path}${qs}`;
       };
 
-      // The backend says "do not come back" with a close code: the shell
-      // ended (4410), another view stole this session (4409), or the origin
-      // was refused (4403). See terminal_sessions.py. EVERY other close is
+      // Every close that is not in FINAL_CLOSE is
       // a lost socket - a slept laptop, a backend restart - and with a
       // session id the shell is still there, parked, waiting for exactly
       // this reattach. Phase 91 gave it an 8 hour grace to be parked IN;
       // nothing used to go back for it, so the grace bought nothing you
       // could see and a dead rectangle was the whole user experience.
-      const FINAL_CLOSE = [4403, 4409, 4410];
       let attempt = 0;
       let reconnectTimer = 0;
       let reattaching = false;
@@ -388,7 +393,8 @@ export function TerminalPanel({
         sock.onerror = () => {};
         sock.onclose = (ev) => {
           if (ws === sock) ws = null;
-          if (disposed || closing || FINAL_CLOSE.includes(ev.code)) {
+          if (disposed || closing || ev.code in FINAL_CLOSE) {
+            setWhyClosed(FINAL_CLOSE[ev.code] ?? "");
             setStatus("closed");
             return;
           }
@@ -526,7 +532,7 @@ export function TerminalPanel({
               status === "reconnecting"
                 ? "The socket dropped. The shell is still running on the backend; this panel is reattaching to it."
                 : status === "closed"
-                  ? "The shell has ended. Close this tab and open a new one."
+                  ? whyClosed
                   : undefined
             }
             className={

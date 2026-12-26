@@ -206,6 +206,13 @@ export function ClusterPanel() {
     return head?.lambda_instance_id ?? null;
   };
 
+  // Over for good: every machine is gone, nothing bills, and no answer about
+  // its termination is still on the card.
+  const isOver = (c: Cluster): boolean =>
+    c.status === "terminated" && c.burn_usd_per_hour === 0 &&
+    termError?.clusterId !== c.id && termBlocked?.clusterId !== c.id;
+  const current = clusters?.filter((c) => !isOver(c)) ?? [];
+
   return (
     <div className="relative overflow-hidden rounded-xl border border-zinc-200 bg-white/80 p-6 shadow-sm backdrop-blur-md">
       <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-emerald-500/40 to-transparent" />
@@ -266,17 +273,18 @@ export function ClusterPanel() {
       {/* Workspace list. Existing multi-node rows remain visible so their
           cost and safe termination controls do not disappear. */}
       <div className="mt-4 space-y-4">
-        {!clusters || clusters.length === 0 ? (
+        {current.length === 0 ? (
           <p className="rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-4 py-3 text-xs text-zinc-500">
             {clusters
-              ? "No GPU workspaces yet. Launch one instance for " +
-                "tensor-parallel serving or single-node multi-GPU training."
+              ? (clusters.length ? "No GPU workspace is running. " : "No GPU workspaces yet. ") +
+                "Launch one instance for tensor-parallel serving or " +
+                "single-node multi-GPU training."
               : error
                 ? "Not known: the workspaces could not be loaded."
                 : "Loading the workspaces..."}
           </p>
         ) : (
-          clusters.map((c) => {
+          current.map((c) => {
             const burn = c.burn_usd_per_hour;
             return (
             <motion.div
@@ -515,6 +523,7 @@ export function ClusterPanel() {
             );
           })
         )}
+        <EndedWorkspaces clusters={clusters?.filter(isOver) ?? []} />
       </div>
 
       {/* Launch Modal */}
@@ -723,6 +732,27 @@ export function ClusterPanel() {
         />
       )}
     </div>
+  );
+}
+
+// One line each. Every one kept its whole card for good, and the list only grew.
+function EndedWorkspaces({ clusters }: { clusters: Cluster[] }) {
+  if (clusters.length === 0) return null;
+  return (
+    <details className="text-xs text-zinc-500">
+      <summary className="cursor-pointer">
+        {clusters.length === 1 ? "1 ended workspace" : `${clusters.length} ended workspaces`}
+      </summary>
+      <ul className="mt-2 max-h-60 space-y-1 overflow-y-auto">
+        {clusters.map((c) => (
+          <li key={c.id}>
+            <span className="font-medium text-zinc-700">{c.name || c.id}</span>
+            {` · ${c.node_count === 1 ? "1 node" : `${c.node_count} nodes`} ${c.gpu_type} in ${c.region}`}
+            {c.terminated_at && ` · ended ${new Date(c.terminated_at).toLocaleString()}`}
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
