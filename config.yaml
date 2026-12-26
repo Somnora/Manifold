@@ -311,12 +311,12 @@ hub:
   # Frontier APIs usable as brains once their key env var is in .env.
   api_brains:
     - { name: claude, base_url: "https://api.anthropic.com/v1",
-        model: claude-sonnet-4-5, api_key_env: ANTHROPIC_API_KEY }
+        model: claude-sonnet-5-6, api_key_env: ANTHROPIC_API_KEY }
     - { name: openai, base_url: "https://api.openai.com/v1",
-        model: gpt-4o, api_key_env: OPENAI_API_KEY }
+        model: gpt-6-luna, api_key_env: OPENAI_API_KEY }
     - { name: gemini,
         base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
-        model: gemini-2.5-pro, api_key_env: GEMINI_API_KEY }
+        model: gemini-3.8-flash, api_key_env: GEMINI_API_KEY }
   # Frontier CLIs offered as brains when installed + logged in (their own
   # official OAuth; Manifold never sees a token). Remove a name to hide it.
   cli_brains: [claude, codex, gemini]

@@ -878,6 +878,10 @@ def render_turn(turn: dict, *, tool_mode: str, replay_reasoning: bool) -> dict:
                                   "arguments": _arguments_text(
                                       call.get("arguments"))}}
                     for call in calls]
+                extras = _meta(turn).get("call_extras") or {}
+                for sent in message["tool_calls"]:
+                    if extras.get(sent["id"]):
+                        sent["extra_content"] = extras[sent["id"]]
         reasoning = turn.get("reasoning_content")
         if replay_reasoning and isinstance(reasoning, str) and reasoning:
             message["reasoning_content"] = reasoning

@@ -20242,3 +20242,40 @@ other clouds do not, and only these two GPUs come with ARM.
 weekly look at the images (Phase 224) also compares this key with what the registry says.
 
 **Not tried:** a real GH200. `tao-train` is not marked, because NVIDIA's registry wants a login to answer.
+
+## 2026-12-25 - Phase 227: the frontier models of today, and what they refuse
+
+**Why.** Whoever put a key for Claude, OpenAI or Gemini into Settings got a model of 2025. Claude's has been switched
+off since 30 November, Google's is answered by a newer one since 1 December, and OpenAI's ends on 14 January. The new
+name alone would not have helped: each of the three refuses something that we sent. Claude answers a `temperature` with
+an error, and Autopilot always sent one. OpenAI wants `max_completion_tokens`. Gemini signs its tool calls and refuses
+the next step without the signature, so an agent session ended after its first tool call.
+
+**What.** `frontier.py` fits each request to the address it goes to. It is called in the one client that all of them go
+through, so Autopilot, agent sessions, the gateway and the distill page have it alike. Every other address gets the
+request unchanged: a server that only looks like OpenAI may want the opposite.
+
+**The old models are listed, not the new ones.** A new model that we have never heard of then gets no `temperature`,
+which every new one has refused so far.
+
+**Gemini's signature** is kept beside the stored call, in the turn's `meta`, and goes back with it. It is not in the
+event feed: it is long and says nothing to a reader. A call that has none (another model made it, or a /v1 client
+dropped it) gets the word that Google documents for that.
+
+**config.yaml is not written again.** It is made once, on the first start, so the old names stay in it for good.
+`RETIRED` holds them with their last day; from that day the successor that the maker names counts, and the bell says so.
+A model that somebody asks for by name (`api:claude/...`) is left alone: the maker's own answer is clear.
+
+**Room to think.** What these models think counts as output. Autopilot's limit of 2,048 could be gone before the answer
+began, so there it is 16,384. A limit is no order: a short answer costs the same as before.
+
+**200,000 tokens of conversation, not a million.** Sessions on them summed up at 25,000 tokens, because the default
+window is made for small models. All current ones take more than 200,000. Not the whole million: each step sends and
+pays for the whole conversation, and OpenAI charges more for all of it above 272,000.
+
+**Looked at and right:** the options that we give Claude Code, Codex, Gemini CLI, llama.cpp and MLX exist in the newest
+release of each (read in their source and help, not run with a model).
+
+**Not tried:** a real key. The tests run against a stand-in that refuses what the three say on their pages that their
+models of today refuse. The old code fails there with all three, in Autopilot and in an agent session with a
+temperature; without one, with OpenAI and Gemini.

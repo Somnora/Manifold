@@ -64,6 +64,7 @@ from .db import (LIVE_LAUNCH_STATUSES, SQLITE_MAX_INTEGER, SQLITE_MIN_INTEGER,
                  Database, not_finite, unstorable_json, unstorable_number, utcnow)
 from .config import env_value_problem, update_env_file
 from .disk import DISK_FULL, disk_is_full, replace_file
+from .frontier import limit_with_thinking
 from .lambda_api import (
     FilesystemInfo,
     InstanceTypeInfo,
@@ -5693,7 +5694,7 @@ def create_app(
             reply = await client.chat_completion(brain_port, {
                 "model": brain_model,
                 "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 2048,
+                "max_tokens": limit_with_thinking(client, 2048),
                 # A config, not prose: near-greedy keeps the same spec from
                 # producing a different set of hyperparameters every click.
                 "temperature": 0.2,

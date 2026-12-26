@@ -35,6 +35,7 @@ from .auth import bind_principal, current_principal
 from .config import Settings
 from .db import Database, utcnow
 from .dispatcher import ParameterError, coerce_parameters
+from .frontier import limit_with_thinking
 from .lambda_api import LambdaAPIError
 from .model_client import ModelClientError
 from .gateway_middleware import sse_data
@@ -500,7 +501,7 @@ class Autopilot:
         payload = {
             "model": model,
             "messages": messages,
-            "max_tokens": 2048,
+            "max_tokens": limit_with_thinking(client, 2048),
             "temperature": 0.0,   # agent turns want determinism, not flair
         }
         parts: list[str] = []

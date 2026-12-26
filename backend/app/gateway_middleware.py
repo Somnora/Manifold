@@ -117,6 +117,9 @@ class ToolCall:
     parsed: dict | None
     repaired: bool = False     # a syntactic repair was applied
     leaked: bool = False       # recovered from <tool_call> text in content
+    # What the server hung on the call for itself and wants back with it:
+    # Gemini's signature (frontier.py). Handed on as it came.
+    extra_content: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -887,7 +890,8 @@ class ChatStreamNormalizer:
             index, slot = fresh, None
         if slot is None:
             slot = self._slots[index] = {"id": None, "name": "",
-                                         "arguments": "", "object": None}
+                                         "arguments": "", "object": None,
+                                         "extra": None}
         if call_id:
             slot["id"] = call_id
         if isinstance(name, str) and name and name != slot["name"]:
@@ -899,6 +903,8 @@ class ChatStreamNormalizer:
             slot["arguments"] += arguments
         elif isinstance(arguments, dict):
             slot["object"] = arguments
+        if isinstance(call.get("extra_content"), dict):
+            slot["extra"] = call["extra_content"]
 
     def _drop_truncated_call(self) -> None:
         """The reply hit its token limit. If that fell inside the LAST tool
@@ -944,7 +950,7 @@ class ChatStreamNormalizer:
                 id=slot["id"] or synth_call_id(
                     self.options.id_seed, index, slot["name"]),
                 name=slot["name"], arguments=text, parsed=parsed,
-                repaired=repaired)))
+                repaired=repaired, extra_content=slot["extra"])))
         self._slots = {}
         return events
 
@@ -1079,6 +1085,8 @@ def collect_message(events: list, *, repairs: int = 0) -> CanonicalMessage:
 def _openai_tool_call(call: ToolCall, *, with_index: bool) -> dict:
     out = {"id": call.id, "type": "function",
            "function": {"name": call.name, "arguments": call.arguments}}
+    if call.extra_content:
+        out["extra_content"] = call.extra_content
     return {"index": call.index, **out} if with_index else out
 
 

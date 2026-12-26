@@ -3,7 +3,7 @@
 # The tests compare what we write with what we meant to write. Whether Codex
 # still reads it, or SGLang still starts with it, only the newest Codex and the
 # newest SGLang can say. In December 2026 both had changed for weeks, LeRobot
-# as well, and every test was green (DECISIONS.md, phases 220 to 226).
+# as well, and every test was green (DECISIONS.md, phases 220 to 227).
 #
 # When a job fails, GitHub writes to whoever changed the schedule below last.
 # It is no required check: a change of somebody else must not hold up `main`.
@@ -23,7 +23,9 @@ on:
       - scripts/check-engine-names.py
       - scripts/check-agent-commands.py
       - scripts/check-lambda-api.py
+      - scripts/check-frontier-models.py
       - backend/app/lambda_api.py
+      - backend/app/frontier.py
 
 permissions:
   contents: read
@@ -52,6 +54,18 @@ jobs:
       - name: Compare our client with the description Lambda publishes
         working-directory: backend
         run: uv run python ../scripts/check-lambda-api.py
+
+  frontier:
+    name: Claude, OpenAI and Gemini still offer the models we start with
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@v5
+      - name: Read what each of them is about to switch off
+        working-directory: backend
+        run: uv run python ../scripts/check-frontier-models.py
 
   agents:
     name: the commands of Connect Any Agent reach a model

@@ -62,6 +62,16 @@ OpenAI-compatible interface:
 - API brains use each provider's OpenAI-compatible endpoint. Keys live in
   .env (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) and are
   never stored anywhere else. No key -> the option simply is not offered.
+  Which model of each is asked stands in `config.yaml` under
+  `hub.api_brains`: `claude-sonnet-5-6`, `gpt-6-luna` and `gemini-3.8-flash`.
+  For another one, write `api:claude/claude-opus-5-6` wherever a model is
+  chosen, or change the file. A name that Manifold itself wrote there and
+  that is no longer offered is replaced by the successor its maker names,
+  and the bell says so.
+- These models choose their own `temperature`, so one that you set for an
+  agent session is left out for them. An agent session keeps up to 200,000
+  tokens of a conversation there before it sums up; `context_window` takes
+  another number. Each step sends the whole conversation and is paid for.
 - The Autopilot page lists everything currently available (the Brains
   section) and its run form picks from the same list.
 

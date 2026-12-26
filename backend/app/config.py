@@ -17,6 +17,7 @@ import re
 import sys
 import unicodedata
 from dataclasses import dataclass, field, replace
+from datetime import date
 from functools import partial
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from dotenv.parser import parse_stream
 
 from .disk import replace_file
 from .env_names import without_effect
+from .frontier import model_of_today
 from .preferences import (Preferences, preferences_from_dict,
                           wrong_preferences)
 from .strict_yaml import Asked, Section, never_asked, read_yaml
@@ -220,12 +222,12 @@ DEFAULT_LOCAL_ENDPOINTS = (
 )
 DEFAULT_API_BRAINS = (
     ApiBrain("claude", "https://api.anthropic.com/v1",
-             "claude-sonnet-4-5", "ANTHROPIC_API_KEY"),
+             "claude-sonnet-5-6", "ANTHROPIC_API_KEY"),
     ApiBrain("openai", "https://api.openai.com/v1",
-             "gpt-4o", "OPENAI_API_KEY"),
+             "gpt-6-luna", "OPENAI_API_KEY"),
     ApiBrain("gemini",
              "https://generativelanguage.googleapis.com/v1beta/openai",
-             "gemini-2.5-pro", "GEMINI_API_KEY"),
+             "gemini-3.8-flash", "GEMINI_API_KEY"),
 )
 
 
@@ -1071,6 +1073,16 @@ ENV_OR_GCP = {"GCP_PROJECT_ID": "project_id", "GCP_DEFAULT_ZONE": "default_zone"
               "GOOGLE_APPLICATION_CREDENTIALS": "credentials_file"}
 
 
+def _still_offered(model: str, wrong: list[str]) -> str:
+    """A frontier model as config.yaml names it, or its successor when its
+    maker has switched it off: we wrote that name, on the first start, and
+    never write the file again."""
+    now = model_of_today(model, date.today())
+    if now != model:
+        wrong.append(f"hub.api_brains: {model} is no longer offered, so {now} counts")
+    return now
+
+
 def load_settings(
     config_path: Path | None = None, env_path: Path | None = None
 ) -> Settings:
@@ -1230,7 +1242,7 @@ def load_settings(
             ) or DEFAULT_LOCAL_ENDPOINTS,
             api_brains=tuple(
                 ApiBrain(str(b.get("name", "")), str(b.get("base_url", "")),
-                         str(b.get("model", "")),
+                         _still_offered(str(b.get("model", "")), wrong),
                          str(b.get("api_key_env", "")))
                 for b in hub.entries("api_brains")
             ) or DEFAULT_API_BRAINS,

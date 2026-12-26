@@ -34,6 +34,7 @@ from typing import AsyncIterator
 import httpx
 
 from .config import DATA_ROOT, Settings, for_programs
+from .frontier import fit_request
 from .model_client import (ModelClientError, never_reached, sse_events,
                            sse_lines)
 
@@ -177,7 +178,8 @@ class ExternalBrainClient:
         return body
 
     async def chat_completion(self, port: int, payload: dict) -> dict:
-        return await self._post_json("/chat/completions", payload)
+        return await self._post_json(
+            "/chat/completions", fit_request(self.base_url, payload))
 
     async def embeddings(self, port: int, payload: dict) -> dict:
         """POST <base>/embeddings (Ollama and LM Studio both serve it)."""
@@ -210,7 +212,7 @@ class ExternalBrainClient:
                           payload: dict) -> AsyncIterator[str]:
         """Whole SSE events, each ending in a blank line: the same contract
         as ModelClient.chat_stream."""
-        payload = {**payload, "stream": True}
+        payload = {**fit_request(self.base_url, payload), "stream": True}
         client = self._get_client()
         try:
             async with client.stream(

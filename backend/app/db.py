@@ -673,7 +673,7 @@ CREATE TABLE IF NOT EXISTS harness_sessions (
     tool_mode_reason      TEXT,
     context_window        INTEGER,            -- NULL = unknown
     context_window_source TEXT,               -- server | request | config_default
-                                              -- | observed_truncation
+                                              -- | assumed | observed_truncation
     max_output_tokens     INTEGER NOT NULL,
     temperature           REAL,
     gated_classes_json    TEXT NOT NULL,      -- JSON list

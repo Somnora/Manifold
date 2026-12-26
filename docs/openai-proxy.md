@@ -81,8 +81,8 @@ The `model` field is resolved in this order:
 3. **An alias** you configured (below).
 4. **A local engine**: `local:ollama/<model>` or `local:lmstudio/<model>`.
 5. **The only model there is.** When exactly one name is served anywhere,
-   any `model` value routes to it. This is what lets Claude Code's
-   `claude-sonnet-4-5` or Codex's `gpt-5-codex` land on your one local
+   any `model` value routes to it. This is what lets the names that Claude
+   Code and Codex ask for (`claude-sonnet-5-6`, say) land on your one local
    model with no configuration.
 
 With two or more different names served, an unknown name is a `404` that
@@ -130,7 +130,7 @@ curl -X PUT http://localhost:8000/gateway/aliases \
   -d '{"aliases": {
         "manifold/coder": {"targets": ["coder", "Qwen/Qwen3-8B",
                                        "local:ollama/qwen3:8b"]},
-        "claude-sonnet-4-5": {"targets": ["Qwen/Qwen3-8B"]}
+        "claude-sonnet-5-6": {"targets": ["Qwen/Qwen3-8B"]}
       }}'
 ```
 

@@ -83,6 +83,7 @@ from app import volumes
 from app.auth import bind_principal
 from app.brains import which_with_fallback
 from app.config import DATA_ROOT, HARNESS_LOCAL_SANDBOXES, SANDBOX_IMAGE_NAME
+from app.frontier import limit_with_thinking, working_window
 from app.gateway_balance import affinity_key
 from app.gateway_middleware import (
     ChatStreamNormalizer,
@@ -2193,7 +2194,10 @@ class HarnessRuntime:
         elif requested is not None:
             window, source = requested, "request"
         else:
-            window, source = None, "config_default"
+            # A frontier API does not say it here. Its models take far more
+            # than the default, which is meant for a small one on a GPU.
+            window = working_window(attempt.client, attempt.upstream_model or "")
+            source = "assumed" if window else "config_default"
 
         if tool_mode in ("native", "fallback"):
             mode, reason = tool_mode, "requested"
@@ -4527,6 +4531,12 @@ class HarnessRuntime:
                 stored["arguments"] = shorter
         if originals:
             meta["original_arguments"] = originals
+        # What the server wants back with a call (Gemini's signature). Beside
+        # the calls and not in them: it is long, and no reader needs it.
+        extras = {row["id"]: ce.storable_value(call.extra_content)
+                  for row, call in zip(calls, reply.calls) if call.extra_content}
+        if extras:
+            meta["call_extras"] = extras
         turn = self.db.add_harness_turn(
             sid, "assistant", content=ce.storable_text(reply.content) or None,
             reasoning_content=ce.storable_text(reply.reasoning) or None,
@@ -4968,6 +4978,8 @@ class HarnessRuntime:
                                            affinity=affinity_key({}, explicit=sid),
                                            principal=session.get("created_by"))
             sent = True
+            if plan.attempts:
+                payload["max_tokens"] = limit_with_thinking(plan.attempts[0].client, cap)
             response = await self.gateway.chat_completion(plan, payload)
             choices = response.get("choices") if isinstance(response, dict) else None
             choice = choices[0] if isinstance(choices, list) and choices else {}

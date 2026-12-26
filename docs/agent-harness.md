@@ -57,8 +57,8 @@ The other fields, all optional:
 | `sandbox_image` | local only: the Docker image for them, such as `node:22`. Naming one asks for Docker (default `harness.sandbox_image`, `python:3.12-slim`) |
 | `message` | the first message; the run starts at once when it is given (while a rollback of the same workspace, or a merge into it, is in progress, when that ends) |
 | `max_output_tokens` | per reply (default `harness.max_output_tokens`, 16384) |
-| `context_window` | the context window to assume. When the model server reports its own, the smaller of the two is used; with neither, `harness.default_context_window` (32768), lowered to what the server read if it is then seen to cut a prompt short |
-| `temperature` | 0 to 2 |
+| `context_window` | the context window to assume. When the model server reports its own, the smaller of the two is used; with neither, 200000 for a current model of Claude, OpenAI or Gemini and `harness.default_context_window` (32768) for every other, lowered to what the server read if it is then seen to cut a prompt short |
+| `temperature` | 0 to 2. Current models of Claude, OpenAI and Gemini choose their own: it is not sent to them |
 | `tool_mode` | `auto` (default), `native` or `fallback` (tool calls written as text, for models without native tool calling) |
 | `token_budget` | pause once this many tokens are used |
 | `spend_limit_usd` | pause once the instances this session launched reach this cost |

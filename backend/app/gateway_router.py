@@ -22,7 +22,7 @@ DECISIONS.md):
        targets; the first usable one answers, the next is the fallback)
     4. a local engine ref        ("local:ollama/qwen3:8b")
     5. the only model there is   (lenient: a single-model fleet answers to
-       any name, which is what lets Claude Code's "claude-sonnet-4-5" land
+       any name, which is what lets Claude Code's "claude-sonnet-5-6" land
        on your one local model. With two different names served, an unknown
        name is a 404, never a guess.)
 
