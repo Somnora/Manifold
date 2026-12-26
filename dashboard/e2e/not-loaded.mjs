@@ -265,6 +265,26 @@ async function workspaces() {
   await page.close();
 }
 
+async function pendingLaunch() {
+  const page = await newPage();
+  const launch = (id, status, machine) => ({ id, status, lambda_instance_id: machine,
+    requested_type: "gpu_1x_a10", launched_type: null, region: "us-east-1", filesystem: "disk",
+    connection_mode: "direct-ssh", hourly_rate_cents: null, attempts: 1, error: null,
+    created_at: "2026-12-26T10:00:00Z", launched_at: null, active_at: null, terminated_at: null });
+  await page.route((url) => url.pathname === "/launches", (route) => route.fulfill({ json: {
+    launches: [launch("asks", "retrying", null), launch("boots", "booting", "i-1")] } }));
+  const cancel = await refuse(page, "/launches/asks/cancel",
+    { method: "POST", detail: "The cloud has not answered yet." });
+  await visit(page, `${BASE}/`, "/launches");
+  const button = page.getByRole("button", { name: "Cancel launch" });
+  await button.first().waitFor();
+  ok(await button.count() === 1, "a launch can be cancelled as long as it has no machine");
+  await button.click();
+  ok(await says(page, "The cloud has not answered yet.") && cancel.asked() === 1
+     && await button.isEnabled(), "and the page says why it was not");
+  await page.close();
+}
+
 async function trainingConfig() {
   const page = await newPage();
   const brains = await refuse(page, "/brains");
@@ -309,7 +329,7 @@ async function storage() {
   await page.close();
 }
 
-const checks = [approvals, brief, cluster, workspaces, trainingConfig, spendHistory, estimate, deployment, storage];
+const checks = [approvals, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

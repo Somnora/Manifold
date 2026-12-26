@@ -180,7 +180,7 @@ export default function InstancesPage() {
             Pending launches
           </h2>
           {inFlight.map((l) => (
-            <PendingLaunchCard key={l.id} launch={l} />
+            <PendingLaunchCard key={l.id} launch={l} onChanged={refresh} />
           ))}
           {failed.map((l) => (
             <FailedLaunchCard
@@ -266,7 +266,29 @@ function mmss(seconds: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-function PendingLaunchCard({ launch }: { launch: Launch }) {
+function PendingLaunchCard({
+  launch,
+  onChanged,
+}: {
+  launch: Launch;
+  onChanged: () => void;
+}) {
+  const [cancelling, setCancelling] = useState(false);
+  const [refused, setRefused] = useState("");
+  // Once there is a machine, its own card ends it.
+  const canCancel = launch.status === "launching" || launch.status === "retrying";
+  async function cancel() {
+    setCancelling(true);
+    setRefused("");
+    try {
+      await api.cancelLaunch(launch.id);
+      onChanged();
+    } catch (err) {
+      setRefused(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCancelling(false);
+    }
+  }
   const booting =
     launch.phase === "waiting_for_active" &&
     launch.boot_elapsed_seconds != null &&
@@ -286,7 +308,18 @@ function PendingLaunchCard({ launch }: { launch: Launch }) {
             {launch.requested_type} in {launch.region}
           </span>
         </div>
-        <span className="text-xs text-zinc-500">attempt {launch.attempts}</span>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-zinc-500">attempt {launch.attempts}</span>
+          {canCancel && (
+            <button
+              onClick={cancel}
+              disabled={cancelling}
+              className="rounded border border-zinc-300 px-2 py-0.5 text-xs text-zinc-600 hover:bg-white disabled:opacity-50"
+            >
+              {cancelling ? "Cancelling..." : "Cancel launch"}
+            </button>
+          )}
+        </div>
       </div>
       {booting && (
         <div className="mt-2">
@@ -315,6 +348,7 @@ function PendingLaunchCard({ launch }: { launch: Launch }) {
       {launch.error && (
         <p className="mt-2 text-xs text-amber-800">{launch.error}</p>
       )}
+      {refused && <p className="mt-2 text-xs text-red-700">{refused}</p>}
     </div>
   );
 }

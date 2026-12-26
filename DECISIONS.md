@@ -20723,3 +20723,14 @@ ended itself, and since these jobs run one at a time, every later one waited
 behind it. It settles now by the same rule as a job that names a machine
 (`_settle_without_machine`): at once when Manifold ended the machine, after 5
 minutes when its cloud only stopped listing it.
+
+## 2026-12-26 - Phase 247: a launch can be cancelled before it has a machine
+
+Nothing could stop a launch while it was still asking for a GPU: there was no
+instance to terminate yet, and Manifold went on trying for minutes. `POST
+/launches/{id}/cancel` and a button on the launch's card do it now, with
+`stop_launch` (Phase 246) and the same owner check as a termination.
+
+A launch that has its machine is refused and names it. Ending a machine saves
+its files first, and only `terminate` does that. A node of a GPU workspace is
+refused too: the workspace ends as a whole.

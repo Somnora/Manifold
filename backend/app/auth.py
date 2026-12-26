@@ -273,6 +273,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/templates/{name}/render"): "operator",
     ("POST", "/tasks"): "operator",
     ("POST", "/tasks/{task_id}/cancel"): "operator",
+    ("POST", "/launches/{launch_id}/cancel"): "operator",
     ("DELETE", "/tasks/finished"): "operator",
     ("DELETE", "/tasks/{task_id}"): "operator",
     ("POST", "/run-capsules/{capsule_id}/replay"): "operator",

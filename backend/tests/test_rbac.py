@@ -94,6 +94,7 @@ def test_viewer_cannot_spend_or_act(viewer):
     assert viewer.post("/instances", json=LAUNCH).status_code == 403
     assert viewer.post("/tasks", json={"template": "gpu-smoke",
                                        "parameters": {}}).status_code == 403
+    assert viewer.post("/launches/l-1/cancel").status_code == 403
     assert viewer.post("/downloads/token").status_code == 403
     assert viewer.delete("/tasks/finished").status_code == 403
 

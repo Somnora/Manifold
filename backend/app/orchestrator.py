@@ -2954,7 +2954,7 @@ class Orchestrator:
         return done("not_running", True,
                     detail=launch.get("error") or "no machine was created")
 
-    async def stop_launch(self, launch_id: str) -> str | None:
+    async def stop_launch(self, launch_id: str, *, actor: str = "backend") -> str | None:
         """Ask for no machine any more for this launch. Returns the id of the
         one it has already, which the caller ends with terminate(); None when
         there is none.
@@ -2976,13 +2976,44 @@ class Orchestrator:
                 if task is not None:
                     task.cancel()
                 self.db.record_audit(
-                    "backend", "launch_stopped",
+                    actor, "launch_stopped",
                     f"launch {launch_id}: stopped before a machine was started")
                 return None
             await asyncio.sleep(0.1)
         raise LaunchRejected(
             409, "the cloud has not answered yet whether it started the machine, "
                  "so nothing was cancelled. Cancel again in a minute.")
+
+    async def cancel_launch(self, launch_id: str, *, caller: str | None = None,
+                            confirm_owner: str = "") -> dict:
+        """Give up a launch that has no machine yet (Phase 247). One that has
+        its machine is refused: terminate() ends that, and saves its files."""
+        launch = self.db.get_launch(launch_id)
+        if launch is None:
+            raise LaunchRejected(404, f"launch {launch_id} not found")
+        node = self.db.cluster_node_for_launch(launch_id)
+        if node is not None:
+            raise LaunchRejected(
+                409, f"launch {launch_id} is a node of GPU workspace "
+                     f"{node['cluster_id']}; terminate the workspace instead")
+        owner = launch.get("created_by") or ""
+        if caller is not None and owner and owner != caller and confirm_owner != owner:
+            self.db.record_audit(
+                caller, "terminate_refused",
+                f"launch {launch_id}: launched by {owner}, not {caller}; "
+                f"refused (pass confirm_owner to override)")
+            raise TerminationRefused(launch_id, owner, launch.get("purpose"),
+                                     caller, kind="Launch")
+        if launch["status"] in CREATE_IN_FLIGHT_STATUSES:
+            await self.stop_launch(launch_id, actor=caller or "backend")
+            launch = self.db.get_launch(launch_id) or launch
+            if launch["status"] == "terminated":
+                return {"cancelled": launch_id}
+        if launch["status"] in ("booting", "active"):
+            raise LaunchRejected(
+                409, f"the machine {launch['lambda_instance_id']} was started "
+                     f"already; terminate that instead")
+        raise LaunchRejected(409, f"the launch is over already ({launch['status']})")
 
     def sweep_cluster_now(self, cluster_id: str) -> str | None:
         """Derive and write a cluster's status from its nodes, right now.

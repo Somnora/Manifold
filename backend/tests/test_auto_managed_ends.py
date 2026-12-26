@@ -15,7 +15,7 @@ import pytest
 from app import orchestrator as orchestrator_module
 from app.config import LaunchPolicy
 from app.lambda_api import INSUFFICIENT_CAPACITY, LambdaAPIError
-from app.orchestrator import LaunchRejected
+from app.orchestrator import LaunchRejected, TerminationRefused
 from tests.test_premerge_dispatcher import Rig, templates   # noqa: F401 - a fixture
 
 LAUNCH = {"instance_type": "gpu_1x_a10", "region": "us-east-1",
@@ -150,6 +150,37 @@ async def test_nothing_is_cancelled_when_the_cloud_does_not_answer(rig, monkeypa
     assert (task["status"], task["lifecycle"]) == ("queued", "launching")
     assert not rig.orch._launch_tasks[launch].done()
     await rig.orch.shutdown()
+
+
+# == a launch without a job (Phase 247) ========================================================
+
+
+async def test_a_launch_that_has_no_machine_yet_can_be_cancelled(rig):
+    rig.orch.settings = replace(rig.settings, launch=LaunchPolicy(
+        max_attempts=5, backoff_base_seconds=600, backoff_max_seconds=600))
+    rig.client.scripted_launch_errors = [LambdaAPIError(INSUFFICIENT_CAPACITY, "none left")]
+    launch = (await rig.orch.request_launch(**LAUNCH, created_by="ann"))["id"]
+    await until(lambda: rig.db.get_launch(launch)["status"] == "retrying", "a refusal")
+    with pytest.raises(TerminationRefused, match="launched by 'ann'"):
+        await rig.orch.cancel_launch(launch, caller="bob")
+    assert rig.db.get_launch(launch)["status"] == "retrying"
+
+    assert await rig.orch.cancel_launch(launch, caller="ann") == {"cancelled": launch}
+    assert rig.db.get_launch(launch)["status"] == "terminated"
+    await until(lambda: rig.orch._launch_tasks[launch].done(), "the launch to end")
+    assert len(rig.client.launch_calls) == 1 and rig.client.instances == {}
+    with pytest.raises(LaunchRejected, match=r"over already \(terminated\)"):
+        await rig.orch.cancel_launch(launch, caller="ann")
+    await rig.orch.shutdown()
+
+
+async def test_one_that_has_its_machine_is_not(rig):
+    launch = rig.launch("i-1", filesystem="manifold-data")
+    with pytest.raises(LaunchRejected, match="machine i-1 was started already"):
+        await rig.orch.cancel_launch(launch)
+    assert rig.db.get_launch(launch)["status"] == "active"
+    with pytest.raises(LaunchRejected, match="not found"):
+        await rig.orch.cancel_launch("nothing")
 
 
 # == the machine is gone before the job starts =================================================

@@ -1941,7 +1941,8 @@ def create_app(
         # A refused cluster teardown names the CLUSTER under cluster_id: a
         # cluster id under instance_id is a value of the wrong kind, and
         # terminate_instance with it is a 404 (review round four).
-        id_key = "cluster_id" if exc.kind == "Cluster" else "instance_id"
+        id_key = {"Cluster": "cluster_id", "Launch": "launch_id"}.get(
+            exc.kind, "instance_id")
         return SafeJSONResponse(
             status_code=409,
             content={
@@ -7355,6 +7356,13 @@ def create_app(
             launch, settings.launch.boot_timeout_seconds, utcnow(),
             settings.launch.provisioning_timeout_seconds,
         )
+
+    @app.post("/launches/{launch_id}/cancel")
+    async def cancel_launch(launch_id: str, confirm_owner: str = ""):
+        """Stop asking for a machine. Once there is one, DELETE
+        /instances/{instance_id} ends it."""
+        return await orchestrator.cancel_launch(
+            launch_id, caller=current_principal(), confirm_owner=confirm_owner)
 
     @app.get("/launches/{launch_id}/wait")
     async def wait_launch(launch_id: str, timeout: FiniteFloat = 120.0):

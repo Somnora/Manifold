@@ -1221,6 +1221,11 @@ export const api = {
       body: JSON.stringify(body),
     }).then((r) => r.launch),
 
+  // Only while there is no machine yet. The backend waits up to 20 seconds
+  // for a cloud that is answering the request just then.
+  cancelLaunch: (launchId: string) =>
+    request<{ cancelled: string }>(`/launches/${launchId}/cancel`, { method: "POST" }),
+
   // Termination rescues the instance's data first (sync to the persistent
   // volume and/or download here). That can move real bytes, so it gets a far
   // longer leash than an ordinary call - a 30s abort mid-rescue would look
