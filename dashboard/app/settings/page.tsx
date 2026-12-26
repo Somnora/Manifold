@@ -954,7 +954,10 @@ function GcpConfigForm({ onSaved }: { onSaved: () => void }) {
     setNotice("");
     try {
       await api.setGcpConfig(projectId.trim(), zone.trim(), credentialsPath.trim());
-      setNotice("Google Cloud configuration saved.");
+      // The clouds are set up when the backend starts.
+      setNotice(
+        "Saved. Restart Manifold to use Google Cloud; until then it is shown as missing.",
+      );
       setProjectId("");
       setZone("");
       setCredentialsPath("");

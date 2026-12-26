@@ -20589,3 +20589,22 @@ once a token exists (every real backend has one, so everybody would lose it).
 
 **Also wrong in the guides:** without a policy.yaml not everything is allowed:
 code from a model's repo is refused. The template named every rule but that one.
+
+## 2026-12-26 - Phase 239: two guides from the summer, read against the code
+
+The README leads to the guides now, so somebody will follow them. What was wrong
+in docs/data-pipeline.md would have cost a reader GPU time:
+
+- Its script wrote into a folder that nothing makes, and ended there.
+- `scripts/` was to be made "by uploading into it". The file browser cannot open
+  a folder that is not there; uploading a folder of that name makes it.
+- It called `llm-synthesize` safe to queue while the model is still loading. The
+  job waits 5 minutes, and a first start downloads the engine and the weights.
+- It did not say that both jobs need a filesystem.
+
+docs/gcp.md sent readers of the installed app to an `.env` they have never seen;
+Settings has had a form for it. That form said "saved" and no more, although
+Google Cloud, alone among those settings, counts from the next start. It says so.
+
+**Not done:** letting such a job wait in the queue until the model it needs
+answers. That would make the old sentence true and is on the list.

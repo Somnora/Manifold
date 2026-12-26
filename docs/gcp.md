@@ -1,13 +1,13 @@
 # Google Cloud on Manifold
 
-Phase 87 wires Manifold's second provider for real: launch GCE GPU
-machines with the same guards, the same jobs, and the same teardown safety
-as Lambda. Same door, second cloud.
+Launch Google's GPU machines (Compute Engine) with the same guards, the same
+jobs, and the same teardown safety as Lambda. Same door, second cloud.
 
 ## Sign in - no API key
 
-Manifold never takes a Google key. Authentication is Application Default
-Credentials, the SDK's own mechanism:
+Manifold never takes a Google key. It uses the sign-in of Google's own
+[`gcloud` program](https://cloud.google.com/sdk/docs/install) (Application
+Default Credentials), on the computer that Manifold runs on:
 
 ```bash
 gcloud auth login                          # the CLI itself
@@ -17,16 +17,14 @@ gcloud auth application-default login      # ADC - what Manifold's SDK uses
 Both open a browser OAuth into your Google account. Tokens live under
 `~/.config/gcloud/`, are revocable from your account page, and expire on
 Google's schedule - when they do, Manifold's error says exactly the
-command above instead of a traceback. Headless installs can set
-`GOOGLE_APPLICATION_CREDENTIALS` to a service-account JSON instead; that
-path goes in `.env` like every other secret.
+command above instead of a traceback. A computer without a browser can use a
+service account's JSON file instead.
 
-Then tell Manifold which project pays:
-
-```bash
-# .env
-GCP_PROJECT_ID=your-project-id
-```
+Then tell Manifold which project pays: Settings, **Google Cloud
+Configuration**. Only the project ID is needed; the default zone and the path
+of a service account's file are optional. It is saved in `.env` as
+`GCP_PROJECT_ID`, `GCP_DEFAULT_ZONE` and `GOOGLE_APPLICATION_CREDENTIALS`.
+**Restart Manifold**: the clouds are set up when it starts.
 
 Anything launched bills that project - which is exactly how GCP credits
 get used.
