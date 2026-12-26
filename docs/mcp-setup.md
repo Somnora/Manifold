@@ -212,8 +212,8 @@ A healthy machine answers in a couple of seconds:
 ```
 manifold doctor: MCP handshake self-test (deadline 15s per spawn)
   --    probing the command a client spawns: /Applications/Manifold.app/Contents/MacOS/manifold-backend --mcp
-  OK    mcp handshake: initialize 1180ms, tools/list 240ms (85 tools)
-  OK    mcp handshake, 2 clients at once: initialize 1240ms and 1310ms (85 tools each)
+  OK    mcp handshake: initialize 1180ms, tools/list 240ms (87 tools)
+  OK    mcp handshake, 2 clients at once: initialize 1240ms and 1310ms (87 tools each)
   clean: a client that spawns this command gets the tools.
 ```
 
@@ -272,7 +272,7 @@ its logs are the next place to look.
 ## Showing an agent only some of the tools
 
 An agent reads the definition of every tool it is given, in every session.
-All 85 are about 70,000 characters. To show an agent fewer, set
+All 87 are about 70,000 characters. To show an agent fewer, set
 `MANIFOLD_MCP_TOOLS` where its other settings for Manifold are:
 
 ```json
@@ -284,10 +284,10 @@ commas in between (`everyday,harness` or `everyday,launch_cluster`):
 
 | Group | Tools | For |
 | --- | --- | --- |
-| `everyday` | 29 | launching a GPU, running commands, moving files, jobs, serving a model, cleaning up. About 30,000 characters |
-| `instances` | 13 | launching, watching and terminating GPUs, commands on them, what they cost |
+| `everyday` | 31 | launching a GPU, running commands, moving files, jobs, serving a model, cleaning up. About 30,000 characters |
+| `instances` | 14 | launching, watching and terminating GPUs, commands on them, what they cost |
 | `files` | 6 | uploads, downloads, filesystems and volumes |
-| `jobs` | 13 | templates, jobs and their logs, run capsules |
+| `jobs` | 14 | templates, jobs and their logs, run capsules |
 | `models` | 8 | planning and serving a model, LoRA adapters, the gateway |
 | `clusters` | 7 | several machines as one |
 | `harness` | 20 | Manifold's own coding agent, its helpers, model comparisons |
@@ -314,6 +314,7 @@ Some clients can also hide single tools themselves: `enabled_tools` and
 | `launch_gpu(instance_type, region, filesystem, purpose, name?, max_active_seconds?, provider?, extra_filesystems?, bootstrap?, ...)` | Launch through ALL guards; `purpose` is required (it is what other agents see); returns a launch id. Leave `provider` empty to use the account's default cloud; `extra_filesystems` mounts up to 4 more same-region filesystems alongside the primary, for your own commands and file access (jobs still use the primary). `bootstrap` is a bash script the box runs ONCE when it comes up (the clone, the install, the model pull), started detached so it survives a backend restart and its exit code is recorded; a nonzero exit is reported and never terminates the box. It counts as activity while it runs, so a bootstrap that HANGS holds the box as busy for as long as it hangs and the idle timeout will never fire: `max_active_seconds` / `max_lifetime_seconds` are the ceilings that do stop it |
 | `get_launch_status(launch_id)` | One snapshot: phase + boot countdown while it boots |
 | `wait_for_launch(launch_id, timeout?)` | Wait for active or failed, as long as the client lets a call take ([how long](#how-long-one-call-waits)); call it again while it still boots (slow SXM4 boots) |
+| `cancel_launch(launch_id, confirm_owner?)` | Give up a launch that still waits for a GPU. Once it has its machine this is refused, and `terminate_instance` ends that. Another principal's launch is refused unless `confirm_owner` names them |
 | `list_instances()` | Live instances: SSH state, `created_by`, `purpose`, the idle sweep's `activity` verdict, and the last GPU telemetry sample. `clouds_not_answering` names a cloud that could not be read, with what may be running there |
 | `get_spend()` | What the launches have cost (today / week / month to date / all time) + the current $/hour burn. Call it before an expensive launch so the agent can limit itself |
 | `terminate_instance(instance_id, force=false, confirm_owner?, lose_home_files=false)` | force=false saves the files in ephemeral scratch first, and returns their list instead of terminating when some could not be saved. Results in the home folder are never saved: while there are any it lists them and does nothing, until they are moved or `lose_home_files=true` says that they may go. Logs and scripts there stop nothing; the answer counts them and names the newest (`home_files.others`). Another principal's box is refused unless `confirm_owner` names them |
@@ -323,6 +324,7 @@ Some clients can also hide single tools themselves: `enabled_tools` and
 | `run_job(template, parameters, target_instance_id?, depends_on?, ...)` | Enqueue a job; validated immediately. `target_instance_id` picks the machine; while it is queued, `get_job_status` says why (`waiting_reason`) |
 | `get_job_status(task_id)` / `get_job_logs(task_id, tail=100)` | Progress and live logs |
 | `stream_job_logs(task_id, max_seconds?, after?)` | Wait for a job to end and read what it wrote meanwhile; with `after=next_after` only the lines that are new |
+| `cancel_job(task_id, confirm_owner?)` | Stop a job, queued or running, a model server too. The machine goes on, except the one that an auto-managed job has for itself: its files are saved and it is terminated. `launch` in the answer names a machine that is still being started for the job. Another principal's job is refused unless `confirm_owner` names them |
 | `list_filesystems()` / `list_persistent_files(prefix?, filesystem?)` | Persistent storage; browses over SSH (no S3 keys) when a box is up, else via the S3 Files API |
 | `upload_file(local_path, remote_path?, instance_id?, stop=false)` | Push a file or a whole folder of any size from this machine to the instance. A folder is merged into `remote_path`; `.git`, `node_modules`, virtual environments, `.env` files and links that lead out of it are not sent, and `left_out` in the answer names them. A large upload answers `complete: false` after 40 seconds (in Claude Code after 25 minutes) and goes on by itself; the same call again waits for it. After a break it goes on where it stopped. The file has its name there only when all of it arrived and its SHA-256 was compared |
 | `download_file(remote_path, local_path, instance_id?, stop=false)` | Pull a file or a whole folder of any size back to this machine; goes on by itself between calls, and after a break where it stopped. A file is compared by SHA-256. A folder is merged into `local_path`, and only files are sent whose size or time is another one than here: the same call later brings what is new. In the answer, `kept_newer_here` names files that were changed here later than there and were not replaced, `changed_meanwhile` files that something still writes to, and `left_out` links that lead out of the folder |

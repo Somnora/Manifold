@@ -37,7 +37,8 @@ that safe, each learned from a real incident:
 - **Never terminate an instance you did not launch.** `list_instances`
   shows `created_by` and `purpose` for every box; termination refuses
   another principal's instance unless you pass `confirm_owner`, and the
-  right move is to ask the human instead.
+  right move is to ask the human instead. The same holds for `cancel_job`
+  and `cancel_launch`.
 - **A box that looks idle is the case to be MOST careful about.** Read
   `activity` in `list_instances` before concluding anything: `state`
   (loading | serving | gpu_busy | cpu_busy | booting | ...) and

@@ -313,12 +313,16 @@ class TerminationRefused(Exception):
                  caller: str, *, kind: str = "Instance"):
         # kind="Cluster" (Phase 118): terminate_cluster checks the owner of
         # the whole cluster once, and says that is what it checked.
+        # kind="Job" (Phase 252): the dispatcher's cancel_task.
+        did, end, why = (("started", "cancelled", "") if kind == "Job" else (
+            "launched", "terminated",
+            ": a box that looks idle may be loading a model"))
         detail = f" It is described as: {purpose}." if purpose else ""
         super().__init__(
-            f"{kind} {instance_id} was launched by {owner!r}, not by "
+            f"{kind} {instance_id} was {did} by {owner!r}, not by "
             f"{caller!r}.{detail} If you are certain it should be "
-            f"terminated, pass confirm_owner={owner!r}. Prefer asking its "
-            f"owner first: a box that looks idle may be loading a model."
+            f"{end}, pass confirm_owner={owner!r}. Prefer asking its "
+            f"owner first{why}."
         )
         self.instance_id = instance_id
         self.kind = kind

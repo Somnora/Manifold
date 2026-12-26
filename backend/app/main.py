@@ -1941,8 +1941,8 @@ def create_app(
         # A refused cluster teardown names the CLUSTER under cluster_id: a
         # cluster id under instance_id is a value of the wrong kind, and
         # terminate_instance with it is a 404 (review round four).
-        id_key = {"Cluster": "cluster_id", "Launch": "launch_id"}.get(
-            exc.kind, "instance_id")
+        id_key = {"Cluster": "cluster_id", "Launch": "launch_id",
+                  "Job": "task_id"}.get(exc.kind, "instance_id")
         return SafeJSONResponse(
             status_code=409,
             content={
@@ -5448,13 +5448,14 @@ def create_app(
                 f"region-locked; pick {fs.region}.")
 
     @app.post("/tasks/{task_id}/cancel")
-    async def cancel_task(task_id: str):
+    async def cancel_task(task_id: str, confirm_owner: str = ""):
         """Cancel any job: queued jobs settle as cancelled; running jobs get
         their container stopped on the instance (including servers like
         vllm-serve, which otherwise never exit); an auto-managed job's
         lifecycle tears down whatever it already launched, guarded."""
         try:
-            return await dispatcher.cancel_task(task_id)
+            return await dispatcher.cancel_task(
+                task_id, caller=current_principal(), confirm_owner=confirm_owner)
         except LaunchRejected as exc:
             raise HTTPException(exc.status_code, exc.detail)
 

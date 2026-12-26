@@ -1,7 +1,7 @@
 import { ask } from "@/components/Ask";
 import { ApiError } from "@/lib/api";
 
-// What somebody else launched, an agent with a token of its own for example,
+// What somebody else started, an agent with a token of its own for example,
 // is only ended by whoever names them (confirm_owner). The page showed that
 // refusal and had no way to answer it, so the machine could not be ended here.
 
@@ -21,10 +21,10 @@ export async function endAnyway<T>(
     const owner = said?.owner;
     if (!said?.refused || typeof owner !== "string") throw err;
     const yes = await ask({
-      title: `End what ${owner} launched?`,
+      title: `End what ${owner} started?`,
       text:
         (said.purpose ? `It is described as: ${said.purpose}. ` : "") +
-        `You did not launch it. If it looks idle, it may still be loading a ` +
+        `You did not start it. If it looks idle, it may still be loading a ` +
         `model, so ask ${owner} first if you can.`,
       action: "End it anyway",
       no: "Leave it",

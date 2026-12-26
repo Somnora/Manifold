@@ -97,7 +97,7 @@ async function jobs() {
 async function deployed(task) {
   const page = await newPage();
   await answer(page, "/tasks", { tasks: [{ ...task, status: "queued" }] });
-  await record(page, `${BASE}/tasks/${task.id}/cancel`, "POST", { json: {
+  await record(page, (url) => url.pathname === `/tasks/${task.id}/cancel`, "POST", { json: {
     cancelled: task.id, launch: { id: "l-1", status: "retrying", instance_id: null } } });
   const stopped = await record(page, (url) => url.pathname === "/launches/l-1/cancel", "POST",
                                { json: { cancelled: "l-1" } });
@@ -201,7 +201,7 @@ async function endedByName(page, box, fleet, launched) {
     });
     return named;
   };
-  const question = page.getByRole("dialog").filter({ hasText: "End what night-agent launched?" });
+  const question = page.getByRole("dialog").filter({ hasText: "End what night-agent started?" });
   const only = async (what, press, named) => {
     await press();
     await question.waitFor();
@@ -232,6 +232,13 @@ async function endedByName(page, box, fleet, launched) {
       .getByRole("button", { name: "Terminate", exact: true }).last().click();
     await page.getByRole("dialog").getByRole("button", { name: "Terminate", exact: true }).click();
   }, cluster);
+
+  await answer(page, "/tasks", { tasks: [{
+    id: "t-2", template: "gpu-smoke", parameters: {}, status: "queued", depends_on: [], output_paths: [],
+    lifecycle_events: {}, created_at: "2026-12-01T00:00:00+00:00", created_by: "night-agent" }] });
+  const job = await guard("/tasks/t-2/cancel", "POST", { cancelled: "t-2" });
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  await only("a job", () => page.getByRole("button", { name: "Cancel", exact: true }).first().click(), job);
 }
 
 const checks = [jobs, settings, workspace, somebodyElses];

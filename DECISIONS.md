@@ -20786,3 +20786,21 @@ sends the name after a yes (`lib/endAnyway.ts`).
 **Alternative:** let an admin end everything without the question. Not done:
 the check is there for the one who is certain and wrong, and that happens to
 owners too.
+
+## 2026-12-26 - Phase 252: an agent can cancel what it started
+
+A connected agent had `run_job` and `launch_gpu`, and no tool that took either
+back. A job with a mistake in it ran to its end on a paid machine, and a launch
+that nobody needed any more went on asking for one. `cancel_job` and
+`cancel_launch` are the page's two buttons.
+
+With them, one agent could stop another's job by its id. So cancelling a job
+has the owner check that machines and launches have (`confirm_owner`), and the
+audit log names who cancelled, where it said "backend".
+
+The two descriptions had to fit into what an agent reads at the start of every
+session. Four others are shorter for it (`get_spend`, `run_detached`,
+`set_keep_alive`, `list_persistent_files`), and none lost a rule.
+
+**Not done:** the same for Manifold's own agent sessions and for Autopilot,
+which start jobs through actions of their own.

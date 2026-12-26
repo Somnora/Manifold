@@ -507,3 +507,42 @@ def test_the_verdict_reaches_the_instances_payload(owner):
     iid = launch(owner)
     assert "activity" in instance(owner, iid)
     assert "state" in instance(owner, iid)["activity"]
+
+
+# -- a job is somebody's too (Phase 252) ----------------------------------------
+
+
+def start_job(client):
+    resp = client.post("/tasks", json={"template": "gpu-smoke", "parameters": {}})
+    assert resp.status_code == 202, resp.text
+    return resp.json()["task"]["id"]
+
+
+def test_another_principals_job_is_cancelled_only_by_name(owner):
+    """An agent can cancel jobs since Phase 252. On a shared Manifold the next
+    queued job may be another project's."""
+    tally = principal(owner, "tally")
+    redhope = principal(owner, "red-hope")
+    task_id = start_job(tally)
+
+    refused = redhope.post(f"/tasks/{task_id}/cancel")
+    assert refused.status_code == 409
+    body = refused.json()
+    assert (body["refused"], body["owner"], body["task_id"]) == (True, "tally", task_id)
+    assert body["override"] == {"confirm_owner": "tally"}
+    assert "loading a model" not in body["detail"] and "gpu-smoke" in body["detail"]
+    assert redhope.post(f"/tasks/{task_id}/cancel?confirm_owner=x").status_code == 409
+    assert owner.app.state.queue.get(task_id)["status"] == "queued"
+
+    assert redhope.post(f"/tasks/{task_id}/cancel?confirm_owner=tally").json() == {
+        "cancelled": task_id}
+    assert owner.app.state.queue.get(task_id)["error"] == "cancelled by user"
+    said = [(row["actor"], row["action"]) for row in owner.get("/audit").json()["entries"]
+            if row["action"].startswith("task_cancel")]
+    assert said == [("red-hope", "task_cancelled"), ("red-hope", "task_cancel_refused"),
+                    ("red-hope", "task_cancel_refused")]
+
+
+def test_your_own_job_is_cancelled_without_a_word(owner):
+    tally = principal(owner, "tally")
+    assert tally.post(f"/tasks/{start_job(tally)}/cancel").status_code == 200

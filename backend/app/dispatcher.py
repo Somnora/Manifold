@@ -45,7 +45,7 @@ from .image_checker import ImageChecker
 from .lambda_api import LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
-                           Orchestrator, TerminationBlocked, launch_gone,
+                           Orchestrator, TerminationBlocked, TerminationRefused, launch_gone,
                            nodes_are_separate_machines)
 from . import detached as det
 from . import instance_disks, serving
@@ -5403,8 +5403,11 @@ class Dispatcher:
         launch = self.db.get_launch(task.get("target_launch_id") or "")
         return launch if launch and launch["status"] in LIVE_LAUNCH_STATUSES else None
 
-    async def cancel_task(self, task_id: str) -> dict:
-        """Cancel any job, in any pre-terminal state.
+    async def cancel_task(self, task_id: str, *, caller: str | None = None,
+                          confirm_owner: str = "") -> dict:
+        """Cancel any job, in any pre-terminal state. One that somebody else
+        started only for a `caller` who names them, as with a machine
+        (Orchestrator.terminate; Phase 252).
 
         Field gap: the old endpoint only cancelled auto-managed jobs, so a
         vllm-serve started from the Jobs page could not be stopped through
@@ -5422,13 +5425,21 @@ class Dispatcher:
         task = self.queue.get(task_id)
         if task is None:
             raise LaunchRejected(404, f"task {task_id} not found")
+        actor, owner = caller or "backend", task.get("created_by") or ""
+        if caller is not None and owner and owner != caller and confirm_owner != owner:
+            self.db.record_audit(
+                caller, "task_cancel_refused",
+                f"{task_id}: started by {owner}, not {caller}; refused (pass "
+                f"confirm_owner to override)")
+            raise TerminationRefused(task_id, owner, task["template"], caller,
+                                     kind="Job")
         if task["auto_manage"] and task["status"] != "running":
-            return await self.cancel_auto_managed(task_id)
+            return await self.cancel_auto_managed(task_id, actor=actor)
         if task["status"] == "queued":
             self._stop_start(task_id)
             self._finish_task(task_id, exit_code=-1, output_paths=[],
                               error="cancelled by user", notify=False)
-            self.db.record_audit("backend", "task_cancelled",
+            self.db.record_audit(actor, "task_cancelled",
                                  f"{task_id}: cancelled while queued")
             launch = self._live_launch_for(task)
             if launch is None:
@@ -5460,11 +5471,12 @@ class Dispatcher:
                 502, f"could not stop the container on {instance_id}: {exc}")
         self.queue.append_log(task_id, "[manifold] stop requested by user")
         self.db.record_audit(
-            "backend", "task_cancelled",
+            actor, "task_cancelled",
             f"{task_id} on {instance_id}: container stopped by user")
         return {"cancelled": task_id}
 
-    async def cancel_auto_managed(self, task_id: str) -> dict:
+    async def cancel_auto_managed(self, task_id: str, *,
+                                  actor: str = "backend") -> dict:
         """Cancel an auto-managed job that has not started running.
 
         Allowed while queued/waiting/launching/ready. If a box was already
@@ -5516,7 +5528,7 @@ class Dispatcher:
         finally:
             self._cancelling.discard(task_id)
         self.db.record_audit(
-            "backend", "auto_manage_cancelled",
+            actor, "auto_manage_cancelled",
             f"job {task_id}" + (f" instance {iid}" if iid else "")
             + ": cancelled by user")
         return {"cancelled": task_id}

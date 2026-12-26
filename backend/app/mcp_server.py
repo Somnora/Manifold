@@ -76,17 +76,17 @@ def _unreachable_hint(program: str = "") -> str:
 TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     "everyday": (
         "get_skill", "get_work_log", "list_launch_options", "launch_gpu",
-        "wait_for_launch", "list_instances", "terminate_instance",
-        "set_keep_alive", "sync_outputs", "get_spend", "run_command",
+        "wait_for_launch", "cancel_launch", "list_instances",
+        "terminate_instance", "set_keep_alive", "sync_outputs", "get_spend", "run_command",
         "run_detached", "detached_status", "upload_file", "download_file",
         "list_persistent_files", "list_filesystems", "list_templates",
-        "run_job", "get_job_status", "get_job_logs", "stream_job_logs",
+        "run_job", "get_job_status", "get_job_logs", "stream_job_logs", "cancel_job",
         "plan_model_deployment", "deploy_model", "get_model_status",
         "get_pending_approvals", "list_research_keys", "get_research_key",
         "set_research_key"),
     "instances": (
         "list_launch_options", "launch_gpu", "get_launch_status",
-        "wait_for_launch", "list_instances", "terminate_instance",
+        "wait_for_launch", "cancel_launch", "list_instances", "terminate_instance",
         "set_keep_alive", "sync_outputs", "get_spend", "get_spend_breakdown",
         "run_command", "run_detached", "detached_status"),
     "files": (
@@ -94,7 +94,7 @@ TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "list_filesystems", "create_filesystem", "list_volumes"),
     "jobs": (
         "list_templates", "run_job", "get_job_status", "get_job_logs",
-        "stream_job_logs", "stream_task_events", "save_template",
+        "stream_job_logs", "stream_task_events", "cancel_job", "save_template",
         "delete_template", "generate_training_config", "list_run_capsules",
         "get_run_capsule", "replay_run_capsule", "export_run_capsule"),
     "models": (
@@ -1029,6 +1029,18 @@ async def terminate_instance(
 
 
 @mcp.tool()
+async def cancel_launch(launch_id: str, confirm_owner: str = "", note: str = "") -> dict:
+    """Give up a launch that is still waiting for a GPU. Once it has its
+    machine this is refused: terminate_instance ends that. For your own
+    launches; confirm_owner as in terminate_instance."""
+    return await _call(
+        "cancel_launch", "POST", f"/launches/{launch_id}/cancel",
+        note=note, args={"launch_id": launch_id, "confirm_owner": confirm_owner},
+        params={"confirm_owner": confirm_owner} if confirm_owner else None,
+    )
+
+
+@mcp.tool()
 async def register_endpoint(instance_id: str, port: int, model_id: str,
                             purpose: str = "", note: str = "") -> dict:
     """Adopt a model server YOU started by hand into the OpenAI proxy.
@@ -1147,12 +1159,10 @@ async def set_keep_alive(
     of that for longer than the idle timeout - a program that mostly waits
     for a remote API, a box you want to find as you left it.
 
-    THIS COSTS MONEY IF YOU FORGET IT. A box with keep-alive on bills until
-    something else stops it, and the idle sweep is the thing that usually
-    would. Switch it back on (enabled=false) the moment the long stretch
-    ends, and prefer a max_lifetime_seconds ceiling at launch as the backstop
-    — the ceiling still applies with keep-alive on, and is the only guard
-    that does."""
+    THIS COSTS MONEY IF YOU FORGET IT: the box bills until something else
+    stops it. Pass enabled=false the moment the long stretch ends, and give
+    the launch a max_lifetime_seconds ceiling as the backstop: it is the only
+    guard that still applies with keep-alive on."""
     return await _call(
         "set_keep_alive", "POST", f"/instances/{instance_id}/keep-alive",
         note=note, args={"instance_id": instance_id, "enabled": enabled},
@@ -1196,29 +1206,21 @@ async def get_spend(note: str = "") -> dict:
     """What Manifold's launches have cost: today, this week, month to date,
     all time, and the rate money is burning at right now ($/hour).
 
-    Call this BEFORE launching anything expensive. An agent that can start
-    GPUs but cannot see the bill cannot limit itself; this is how you check
-    what the session has already spent, and how you notice a box that is
-    still running.
+    Call this BEFORE launching anything expensive, and to notice a box that
+    is still running.
 
     Two honest limits on every number here:
 
-    - It is MANIFOLD-OBSERVED. Only launches Manifold itself started are
-      counted. An instance created in the Lambda console is not in these
-      figures, and filesystem storage (billed per GB-month for as long as
-      it exists) is not in the TOTALS - it appears as its own
-      `storage_estimate` block, at the user-configured rate, never folded
-      in. `lower_bound` says so in the response.
-    - It is an UPPER BOUND on what it does count: the clock starts when the
-      cloud accepted the launch, while billing really starts a little later,
-      when the instance passes health checks. Over-reporting is the safe
-      direction for a spend guard; `disclaimer` carries the same sentence
-      the dashboard shows.
+    - Only launches that Manifold started are counted, not an instance
+      created in the Lambda console. Filesystem storage is not in the totals:
+      `storage_estimate` has it, at the rate the user set.
+    - What is counted is an UPPER BOUND: the clock starts when the cloud
+      accepted the launch, and billing starts a little later.
 
-    Costs that cannot be known are reported as `unresolved` (a low/high
-    range, with launch ids) and `rate_unknown` (a count) — never folded into
-    a total as $0. Report them as unknown too; do not treat them as free.
-    Times are bucketed in UTC. `mock: true` means fixture data, not spend.
+    Costs that cannot be known are `unresolved` (a low/high range, with
+    launch ids) and `rate_unknown` (a count), never in a total as $0. Report
+    them as unknown too; do not treat them as free. Times are UTC.
+    `mock: true` means fixture data, not spend.
     """
     return await _call("get_spend", "GET", "/spend/summary", note=note)
 
@@ -1699,9 +1701,8 @@ async def run_command(instance_id: str, command: str, timeout: float = 45,
     out, and a line there says how much (`truncated` is true). Use this for
     the quick real commands in between: inspecting files, checking
     nvidia-smi, preparing directories. Anything longer belongs in a job (run_job
-    streams logs and survives restarts) or in run_detached - do NOT
-    hand-roll `nohup ... &` or `sleep` here: run_detached records the exit
-    code and keeps the idle sweep off the box, and detached_status and
+    streams logs and survives restarts) or in run_detached: do NOT
+    hand-roll `nohup ... &` or `sleep` here. detached_status and
     stream_job_logs do the waiting."""
     timeout = max(1.0, min(float(timeout), 50.0))
     return await _call(
@@ -1722,12 +1723,9 @@ async def run_detached(instance_id: str, command: str, purpose: str = "",
     the SSH connection, this call, and even a backend restart; its exit
     code is recorded when it finishes.
 
-    THIS ALSO PROTECTS THE BOX. While the command runs, Manifold's
-    telemetry probe counts it as activity, so the idle sweep will not reap
-    the instance mid-transfer even at 0% GPU - the case where a working box
-    is otherwise indistinguishable from an abandoned one. You do NOT need
-    to poll to keep it alive, and you do not need set_keep_alive for work
-    started this way.
+    THIS ALSO PROTECTS THE BOX. While the command runs it counts as
+    activity, so the idle sweep will not reap the instance mid-transfer even
+    at 0% GPU. You need neither polling nor set_keep_alive for it.
 
     `purpose` is what the work IS, in words - it appears in the activity
     verdict every other agent sees, so a good purpose is how your box
@@ -1794,6 +1792,20 @@ async def get_job_status(task_id: str, note: str = "") -> dict:
     return await _call(
         "get_job_status", "GET", f"/tasks/{task_id}",
         note=note, args={"task_id": task_id},
+    )
+
+
+@mcp.tool()
+async def cancel_job(task_id: str, confirm_owner: str = "", note: str = "") -> dict:
+    """Stop a job, queued or running; also how a model server is stopped. The
+    machine goes on and bills, except an auto-managed job's own. `launch` in
+    the answer: a machine being started for this job that goes on too
+    (cancel_launch, or terminate_instance). For your own jobs; confirm_owner
+    as in terminate_instance."""
+    return await _call(
+        "cancel_job", "POST", f"/tasks/{task_id}/cancel",
+        note=note, args={"task_id": task_id, "confirm_owner": confirm_owner},
+        params={"confirm_owner": confirm_owner} if confirm_owner else None,
     )
 
 
@@ -1903,10 +1915,8 @@ async def list_persistent_files(
 ) -> dict:
     """Browse one directory level of a persistent filesystem.
 
-    Prefers a RUNNING instance: if one is connected and mounts the target
-    filesystem, this browses over its SSH connection (at
-    local-disk speed and needing NO S3 keys) — the same path the dashboard's
-    per-instance Files panel uses. It returns {source, filesystem, root, path,
+    If a connected instance mounts the target filesystem, this browses over
+    its SSH connection and needs NO S3 keys. It returns {source, filesystem, root, path,
     entries:[{name, is_dir, size_bytes, modified}]}. `prefix` is relative to
     the filesystem, e.g. "outputs/images".
 

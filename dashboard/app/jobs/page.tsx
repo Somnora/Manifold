@@ -318,7 +318,9 @@ export default function JobsPage() {
     setError("");
     setNotice("");
     try {
-      const { launch } = await api.cancelTask(id);
+      const cancelled = await endAnyway(id, (owner) => api.cancelTask(id, owner));
+      if (!cancelled) return;
+      const { launch } = cancelled;
       refresh();
       if (!launch) return;
       const asking = launch.status === "launching" || launch.status === "retrying";

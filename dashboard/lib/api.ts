@@ -1319,11 +1319,12 @@ export const api = {
     }).then((r) => r.task),
 
   // `launch`: the machine that a deploy launched for this job, which goes on.
-  cancelTask: (taskId: string) =>
+  cancelTask: (taskId: string, confirmOwner = "") =>
     request<{
       cancelled: string;
       launch?: { id: string; status: string; instance_id: string | null };
-    }>(`/tasks/${taskId}/cancel`, { method: "POST" }),
+    }>(`/tasks/${taskId}/cancel?confirm_owner=${encodeURIComponent(confirmOwner)}`,
+       { method: "POST" }),
 
   taskLogs: (taskId: string, tail?: number) =>
     request<{ lines: { seq: number; at: string; line: string }[] }>(
