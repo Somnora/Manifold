@@ -380,7 +380,7 @@ def test_sglang_cluster_head_and_worker(bundled, monkeypatch):
     assert flag(args, "--ep-size") == "8"
     assert flag(args, "--host") == "127.0.0.1"
     assert flag(args, "--port") == "8124"
-    assert flag(args, "--tool-call-parser") == "qwen25"
+    assert flag(args, "--tool-call-parser") == "qwen"
     assert flag(args, "--reasoning-parser") == "qwen3"
     # Ruled out by SGLang 1.0's own source: rejected across nodes, or not
     # a flag at all.

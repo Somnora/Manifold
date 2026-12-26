@@ -178,15 +178,16 @@ FIXTURES: dict[str, dict] = {
             "torch_dtype": "bfloat16",
         },
     },
-    # MXFP4: packed fp4 in U8, so the element count is not the parameter
-    # count (withheld), while the byte count is exact.
+    # MXFP4: fp4 packed in U8. HuggingFace counts the parameters, so the
+    # size is what it says about the files, not the count x 1 byte.
     "openai/gpt-oss-20b": {
         "api": {
             "id": "openai/gpt-oss-20b", "sha": _sha(0xA009), "gated": False,
             "tags": ["transformers", "safetensors", "gpt_oss"],
             "safetensors": {"parameters": {"BF16": 1_804_459_584,
-                                           "U8": 10_150_215_680},
-                            "total": 11_954_675_264},
+                                           "U8": 19_110_297_600},
+                            "total": 20_914_757_184,
+                            "totalFileSize": 13_761_353_259},
             "siblings": [{"rfilename": "config.json", "size": 1806}]
             + _shards("model", 3, 13_759_134_848),
         },
@@ -202,14 +203,15 @@ FIXTURES: dict[str, dict] = {
             "torch_dtype": "bfloat16",
         },
     },
-    # AWQ: int4 packed into I32.
+    # AWQ: int4 packed into I32, eight parameters in each.
     "Qwen/Qwen2.5-7B-Instruct-AWQ": {
         "api": {
             "id": "Qwen/Qwen2.5-7B-Instruct-AWQ", "sha": _sha(0xA00A),
             "gated": False, "tags": ["transformers", "safetensors", "awq"],
-            "safetensors": {"parameters": {"I32": 887_095_296,
-                                           "F16": 1_089_994_752},
-                            "total": 1_977_090_048},
+            "safetensors": {"parameters": {"I32": 6_525_288_448,
+                                           "F16": 1_090_328_064},
+                            "total": 7_615_616_512,
+                            "totalFileSize": 5_570_892_422},
             "siblings": [{"rfilename": "config.json", "size": 912}]
             + _shards("model", 2, 5_728_370_688),
         },

@@ -1,6 +1,8 @@
 """Model-fit preflight: weights-vs-VRAM sanity check from the model name.
 Advisory only. Born from a 27B Int4 checkpoint OOMing a 24 GB A10."""
 
+import pytest
+
 from app.estimates import (
     model_fit,
     parse_model_params_b,
@@ -160,19 +162,22 @@ def test_no_exact_falls_back_to_name_parse():
     assert "estimated from the model name" in fit["basis"]
 
 
-def test_hf_dtype_math():
-    """The lookup translates the HF safetensors dtype map into bytes."""
+@pytest.mark.parametrize("safetensors, expected", [
+    ({"parameters": {"BF16": 8_000_000_000, "F32": 1_000_000_000},
+      "total": 9_000_000_000}, {"params_b": 9.0, "weights_gb": 20.0, "gated": True}),
+    # Qwen3-32B-AWQ. Count x 4 bytes made 128 GB of it.
+    ({"parameters": {"I32": 31_205_621_760, "BF16": 1_556_501_504},
+      "total": 32_762_123_264, "totalFileSize": 19_325_613_342},
+     {"params_b": 32.76, "weights_gb": 19.3, "gated": True}),
+    ({"parameters": {"I32": 31_205_621_760}, "total": 31_205_621_760}, None)])
+def test_hf_dtype_math(safetensors, expected):
+    """The lookup takes the size of the files, or counts bytes where a count
+    means something."""
     import asyncio
     import httpx
     from app import hf_lookup
 
-    payload = {
-        "gated": "auto",
-        "safetensors": {
-            "parameters": {"BF16": 8_000_000_000, "F32": 1_000_000_000},
-            "total": 9_000_000_000,
-        },
-    }
+    payload = {"gated": "auto", "safetensors": safetensors}
 
     class FakeClient:
         def __init__(self, *a, **k): ...
@@ -188,7 +193,7 @@ def test_hf_dtype_math():
         out = asyncio.run(hf_lookup.lookup_weights_gb("meta/gated-model"))
     finally:
         hf_lookup.httpx.AsyncClient = orig
-    assert out == {"params_b": 9.0, "weights_gb": 20.0, "gated": True}
+    assert out == expected
 
 
 def test_hf_lookup_fails_open():

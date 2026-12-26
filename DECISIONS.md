@@ -20089,3 +20089,34 @@ and is what "nothing listens but this computer" rules out.
 **`scripts/check-agent-commands.py` is run by hand.** It needs the four programs, which are over a gigabyte and change
 every week: in CI it would fail for reasons that are not in the commit. It counts as failed when the model was not
 asked, whatever the program printed, and when a program wanted the servers of its own maker.
+
+## 2026-12-25 - Phase 221: the engines and the models of today
+
+**Why.** The serve templates use the `latest` images of vLLM and SGLang, so what they are given has to fit whatever was
+released last. The last look was in August. The sources of vLLM 0.36.0 and SGLang 1.0.1 were read, and their own option
+parsers were run on this Mac with every command that our templates can make.
+
+**What it found.**
+- **No Qwen and no GLM model started on SGLang.** Version 1.0 (4 December) removed the tool-call parser names `qwen25`
+  and `glm45` and stops at them. `qwen` and `glm` mean the same and are in 0.5.5 as well, so they are used without
+  asking for the version. A saved job may still have the old names: the start script passes the new ones.
+- **Of 24 current models, 20 got the wrong tool-call parser on vLLM and all 24 on SGLang**, or none. The table ended
+  with Qwen3 and GLM-4.6. Such a server starts and answers, and every tool call arrives as plain text, so no coding agent
+  works on it. Qwen3.5 to 3.8 write their calls as Qwen3-Coder does. The names now come from the engines' own
+  documents, the types from each model's `config.json`.
+- **A 4-bit model counted as up to eight times its size.** HuggingFace now counts the parameters in packed weights
+  where it counted the stored elements. Count x element size made 128 GB of Qwen3-32B-AWQ, which has 19. The plan for
+  gpt-oss-120b went to eight H100s for $31.90 an hour instead of one GH200 for $2.29. HuggingFace states the size of
+  the files, and that is taken. Without it, the size of packed weights is unknown and not guessed.
+
+**An unknown family gets `auto` on SGLang.** It reads the format from the model's chat template, and turns tool calls
+off with a line in its log when it does not know it. vLLM has no such name; there it stays Hermes, called a guess.
+
+**Kimi K2's thinking** is read by the parser named after it, as SGLang's guide says and vLLM offers, no longer by
+DeepSeek R1's.
+
+**The images stay `latest`.** Pinned ones would have started in December, and could not serve a model released after
+the pin, which is what most people come with. `scripts/check-engine-names.py` compares our names with the newest
+releases in a few seconds, and has to be run now and then.
+
+**Not tried:** a real GPU. The parsers of the options are the engines' own, the servers behind them did not run.

@@ -23,13 +23,22 @@ _DTYPE_BYTES = {
     "F64": 8.0, "F32": 4.0, "BF16": 2.0, "F16": 2.0,
     "I8": 1.0, "U8": 1.0, "F8_E4M3": 1.0, "F8_E5M2": 1.0,
     "I4": 0.5, "U4": 0.5, "F4": 0.5,
-    # Phase 115. Safetensors counts ELEMENTS of the stored dtype, so the
-    # bytes are count x element size, exactly. Packed int4 checkpoints
-    # (AWQ, GPTQ) store their weights as I32, and the old 2-byte fallback
-    # costed those at half their real size; MXFP4 scales are F8_E8M0.
+    # Phase 115; MXFP4 scales are F8_E8M0.
     "I64": 8.0, "U64": 8.0, "I32": 4.0, "U32": 4.0, "I16": 2.0,
     "U16": 2.0, "BOOL": 1.0, "F8_E8M0": 1.0,
 }
+
+
+# Types that hold several packed parameters per element (AWQ and GPTQ in I32,
+# bitsandbytes and MXFP4 in U8). HuggingFace counts the parameters, not the
+# elements, so count x size is up to eight times the real size (Phase 221).
+_MAY_BE_PACKED = frozenset({"I32", "U32", "U8"})
+
+
+def _published_bytes(safetensors: dict) -> int | None:
+    """The size of the repo's weight files, as HuggingFace states it."""
+    size = safetensors.get("totalFileSize")
+    return size if type(size) is int and size > 0 else None
 
 
 async def lookup_weights_gb(model_id: str, token: str = "") -> dict | None:
@@ -59,10 +68,14 @@ async def lookup_weights_gb(model_id: str, token: str = "") -> dict | None:
     total = st.get("total")
     if not total or not isinstance(per_dtype, dict):
         return None          # no safetensors metadata (e.g. GGUF-only repo)
-    bytes_total = 0.0
-    for dtype, count in per_dtype.items():
+    bytes_total = _published_bytes(st)
+    if bytes_total is None:
+        if _MAY_BE_PACKED & {str(dtype).upper() for dtype in per_dtype}:
+            return None      # several times too much is worse than unknown
         try:
-            bytes_total += _DTYPE_BYTES.get(str(dtype).upper(), 2.0) * int(count)
+            bytes_total = sum(
+                _DTYPE_BYTES.get(str(dtype).upper(), 2.0) * int(count)
+                for dtype, count in per_dtype.items())
         except (TypeError, ValueError):
             return None
     return {
@@ -104,9 +117,9 @@ _REPO_ID_RE = re.compile(
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 # Quantization schemes whose safetensors store several parameters per
-# element (int4 packed into I32, fp4 packed into U8). The HF element count
-# then UNDER-counts parameters, so params_b is withheld rather than wrong;
-# the byte count (weights_gb) stays exact either way.
+# element (int4 packed into I32, fp4 packed into U8). HuggingFace has counted
+# them both ways: by element, which is too few parameters, and since some time
+# in 2026 by parameter, which is too many bytes. The file size tells which.
 _PACKED_METHODS = frozenset({"awq", "gptq", "bnb-4bit", "mxfp4", "nvfp4",
                              "int4"})
 
@@ -375,6 +388,8 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
     per_dtype = st.get("parameters") if isinstance(st.get("parameters"),
                                                    dict) else {}
     total = st.get("total")
+    published = _published_bytes(st)
+    nbytes = 0.0
     if per_dtype:
         try:
             nbytes = sum(_DTYPE_BYTES.get(str(d).upper(), 0.0) * int(n)
@@ -383,7 +398,16 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
                        if str(d).upper() not in _DTYPE_BYTES]
         except (TypeError, ValueError):
             nbytes, unknown = 0.0, ["(malformed)"]
-        if nbytes and not unknown:
+        if published:
+            meta["weights_gb"] = round(published / 1e9, 2)
+            meta["weights_basis"] = (
+                "exact: size of the safetensors files reported by HuggingFace")
+        elif method in _PACKED_METHODS or (
+                _MAY_BE_PACKED & {str(d).upper() for d in per_dtype}):
+            meta["notes"].append(
+                "weights size withheld: the weights are packed, and "
+                "HuggingFace did not say how large the files are")
+        elif nbytes and not unknown:
             meta["weights_gb"] = round(nbytes / 1e9, 2)
             meta["weights_basis"] = (
                 "exact: safetensors tensor sizes reported by HuggingFace")
@@ -392,7 +416,8 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
                 f"weights size withheld: unrecognised safetensors dtype(s) "
                 f"{', '.join(map(str, unknown))}")
     if isinstance(total, int) and total > 0:
-        if method in _PACKED_METHODS:
+        counts_parameters = published and nbytes > 1.05 * published
+        if method in _PACKED_METHODS and not counts_parameters:
             meta["notes"].append(
                 f"parameter count withheld: {method} packs several "
                 f"parameters per stored element, so HuggingFace's element "

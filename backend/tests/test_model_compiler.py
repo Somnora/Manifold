@@ -96,15 +96,39 @@ def test_fp8_mla_model_keeps_head_dim_unknown_and_says_why():
     assert per_token == 61 * (512 + 64) * 2     # the compressed latent
 
 
-def test_packed_quantization_withholds_params_and_costs_int32_at_4_bytes():
+def test_a_4_bit_model_is_as_large_as_its_files():
+    """HuggingFace counts the packed parameters. Count x element size made
+    28.3 GB of these 5.6, and a GPU many times too expensive (Phase 221)."""
     awq = meta("Qwen/Qwen2.5-7B-Instruct-AWQ")
     assert awq["quantization_config"]["method"] == "awq"
-    assert awq["params_b"] is None            # packed: a count would lie
-    assert any("packs" in n for n in awq["notes"])
-    assert 5 < awq["weights_gb"] < 6.5        # I32 at 4 bytes, not 2
+    assert awq["weights_gb"] == 5.57 and awq["params_b"] == 7.62
+    assert "files" in awq["weights_basis"]
     oss = meta("openai/gpt-oss-20b")
     assert oss["quantization_config"]["method"] == "mxfp4"
-    assert oss["params_b"] is None
+    assert oss["weights_gb"] == 13.76 and oss["params_b"] == 20.91
+
+
+def inspected(monkeypatch, model_id, **safetensors):
+    from app import hf_fixtures
+    monkeypatch.setitem(hf_fixtures.FIXTURES[model_id]["api"], "safetensors", safetensors)
+    return meta(model_id)
+
+
+def test_the_size_of_packed_weights_is_not_guessed_from_their_count(monkeypatch):
+    m = inspected(monkeypatch, "Qwen/Qwen2.5-7B-Instruct-AWQ",
+                  parameters={"I32": 6_525_288_448, "F16": 1_090_328_064},
+                  total=7_615_616_512)
+    assert m["weights_gb"] is None and m["params_b"] is None
+    assert any("weights size withheld" in n for n in m["notes"])
+
+
+def test_a_count_of_elements_is_not_given_out_as_the_parameters(monkeypatch):
+    # As HuggingFace counted before: eight parameters in one I32.
+    m = inspected(monkeypatch, "Qwen/Qwen2.5-7B-Instruct-AWQ",
+                  parameters={"I32": 815_661_056, "F16": 1_090_328_064},
+                  total=1_905_989_120, totalFileSize=5_570_892_422)
+    assert m["weights_gb"] == 5.57 and m["params_b"] is None
+    assert any("under-counts" in n for n in m["notes"])
 
 
 def test_gguf_repo_lists_quants_and_sizes_shards():
@@ -323,14 +347,14 @@ def test_tensor_parallel_divides_heads_and_kv_heads():
 
 
 @pytest.mark.parametrize("model_id,vllm,sglang", [
-    ("Qwen/Qwen3-8B", ("hermes", "qwen3"), ("qwen25", "qwen3")),
+    ("Qwen/Qwen3-8B", ("hermes", "qwen3"), ("qwen", "qwen3")),
     ("Qwen/Qwen3-Coder-30B-A3B-Instruct", ("qwen3_coder", ""),
      ("qwen3_coder", "")),
     ("meta-llama/Llama-3.1-8B-Instruct", ("llama3_json", ""), ("llama3", "")),
     ("mistralai/Mistral-7B-Instruct-v0.3", ("mistral", ""), ("mistral", "")),
     ("deepseek-ai/DeepSeek-V3", ("deepseek_v3", ""), ("deepseekv3", "")),
     ("moonshotai/Kimi-K2-Instruct", ("kimi_k2", ""), ("kimi_k2", "")),
-    ("zai-org/GLM-4.5-Air", ("glm45", "glm45"), ("glm45", "glm45")),
+    ("zai-org/GLM-4.5-Air", ("glm45", "glm45"), ("glm", "glm45")),
     ("openai/gpt-oss-20b", ("openai", "openai_gptoss"),
      ("gpt-oss", "gpt-oss")),
 ])
@@ -343,13 +367,77 @@ def test_parsers_per_family(model_id, vllm, sglang):
                            m["model_type"]) == sglang
 
 
+# The type is the one in the model's config.json, read on 2026-12-25.
+@pytest.mark.parametrize("model_id, model_type, vllm, sglang", [
+    ("Qwen/Qwen3-Next-80B-A3B-Instruct", "qwen3_next", ("hermes", ""), ("qwen", "")),
+    ("Qwen/Qwen3-Coder-Next", "qwen3_next", ("qwen3_coder", ""), ("qwen3_coder", "")),
+    ("Qwen/Qwen3-VL-8B-Thinking", "qwen3_vl", ("hermes", "qwen3"), ("qwen", "qwen3")),
+    ("Qwen/Qwen3.5-27B", "qwen3_5", ("qwen3_coder", "qwen3"), ("qwen3_coder", "qwen3")),
+    ("Qwen/Qwen3.6-35B-A3B", "qwen3_5_moe", ("qwen3_coder", "qwen3"),
+     ("qwen3_coder", "qwen3")),
+    ("Qwen/Qwen4-35B-A3B", "qwen4_moe", ("qwen4", "qwen4"), ("qwen4", "qwen4")),
+    ("zai-org/GLM-4.6", "glm4_moe", ("glm45", "glm45"), ("glm", "glm45")),
+    ("zai-org/GLM-4.7", "glm4_moe", ("glm47", "glm47"), ("glm47", "glm45")),
+    ("zai-org/GLM-4.7-Flash", "glm4_moe_lite", ("glm47", "glm47"), ("glm47", "glm45")),
+    ("zai-org/GLM-5.3", "glm_moe_dsa", ("glm47", "glm47"), ("glm47", "glm45")),
+    ("zai-org/GLM-5.3-Flash", "glm5_next", ("glm47", "glm47"), ("glm47", "glm45")),
+    ("deepseek-ai/DeepSeek-V3.1", "deepseek_v3", ("deepseek_v31", "deepseek_v3"),
+     ("deepseekv31", "deepseek-v3")),
+    ("deepseek-ai/DeepSeek-V3.2", "deepseek_v32", ("deepseek_v32", "deepseek_v3"),
+     ("deepseekv32", "deepseek-v3")),
+    ("deepseek-ai/DeepSeek-V4-Flash", "deepseek_v4", ("deepseek_v4", "deepseek_v4"),
+     ("deepseekv4", "deepseek-v4")),
+    ("deepseek-ai/DeepSeek-V4.1-Flash", "deepseek_v41",
+     ("deepseek_v41", "deepseek_v41"), ("deepseekv41", "deepseek-v41")),
+    ("moonshotai/Kimi-K2.6", "kimi_k25", ("kimi_k2", "kimi_k2"), ("kimi_k2", "kimi_k2")),
+    ("moonshotai/Kimi-K3", "kimi_k3", ("kimi_k3", "kimi_k3"), ("kimi_k3", "kimi_k3")),
+    ("MiniMaxAI/MiniMax-M2.7", "minimax_m2", ("minimax_m2", "minimax_m2_append_think"),
+     ("minimax-m2", "minimax-append-think")),
+    ("MiniMaxAI/MiniMax-M3", "minimax_m3_vl", ("minimax_m3", "minimax_m3"),
+     ("minimax-m3", "minimax-m3")),
+    ("google/gemma-4-31B-it", "gemma4", ("gemma4", "gemma4"), ("gemma4", "gemma4")),
+    ("XiaomiMiMo/MiMo-V2.6-Flash-RL", "mimo_v2", ("mimo", "mimo"), ("mimo", "mimo")),
+    ("stepfun-ai/Step-3.7-Flash", "step3p7", ("step3p5", "step3p5"),
+     ("step3p5", "step3p5")),
+    ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "nemotron_h",
+     ("qwen3_coder", "nemotron_v3"), ("qwen3_coder", "nemotron_3")),
+    ("ibm-granite/granite-4.2-8b", "granite",
+     ("granite_toolcall_parser", "granite_thinking_parser"),
+     ("granite_toolcall_parser", "granite_thinking_parser")),
+])
+def test_models_of_2026_get_their_own_parsers(model_id, model_type, vllm, sglang):
+    """20 of them got another parser on vLLM and all of them on SGLang, and
+    their tool calls would have come out as text (Phase 221)."""
+    recipe, confidence = match_recipe(model_id, model_type)
+    assert confidence == "known"
+    assert resolve_parsers(recipe, "vllm", model_id, model_type) == vllm
+    assert resolve_parsers(recipe, "sglang", model_id, model_type) == sglang
+
+
+@pytest.mark.parametrize("model_id, model_type", [
+    ("nvidia/NVIDIA-Nemotron-Nano-9B-v2", "nemotron_h"),
+    ("ibm-granite/granite-3.3-8b-instruct", "granite"),
+    ("XiaomiMiMo/MiMo-V2-Flash", "mimo_v2")])
+def test_an_older_model_of_the_same_type_is_not_taken_for_the_new_one(
+        model_id, model_type):
+    assert match_recipe(model_id, model_type) == (FALLBACK_RECIPE, "fallback")
+
+
+@pytest.mark.parametrize("model_id, family", [
+    ("someone/Qwen3.6-27B-AWQ", "qwen3.5"), ("someone/GLM-4.7-FP8", "glm-5"),
+    ("someone/DeepSeek-V3.1", "deepseek_v3.1"), ("someone/DeepSeek-V3", "deepseek"),
+    ("someone/Kimi-K2.6", "kimi_k2.5"), ("someone/Qwen3-8B", "qwen3")])
+def test_the_name_decides_when_the_type_could_not_be_read(model_id, family):
+    assert match_recipe(model_id, None)[0].family == family
+
+
 def test_thinking_variants_switch_reasoning_on():
     r, _ = match_recipe("deepseek-ai/DeepSeek-R1", "deepseek_v3")
     assert resolve_parsers(r, "vllm", "deepseek-ai/DeepSeek-R1",
                            "deepseek_v3") == ("deepseek_v3", "deepseek_r1")
     r, _ = match_recipe("moonshotai/Kimi-K2-Thinking", "kimi_k2")
     assert resolve_parsers(r, "vllm", "moonshotai/Kimi-K2-Thinking",
-                           "kimi_k2")[1] == "deepseek_r1"
+                           "kimi_k2")[1] == "kimi_k2"
     # Qwen3 "Instruct-2507" is the non-thinking line.
     r, _ = match_recipe("Qwen/Qwen3-8B-Instruct-2507", "qwen3")
     assert resolve_parsers(r, "vllm", "Qwen/Qwen3-8B-Instruct-2507",
@@ -620,16 +708,26 @@ def test_extra_args_are_shlex_split_and_allowlisted(templates, extra):
                           {"model_id": "m/m", "extra_args": extra})
 
 
+@pytest.mark.parametrize("saved, passed", [
+    ("qwen25", "qwen"), ("glm45", "glm"), ("mistral", "mistral")])
+def test_a_saved_job_gets_the_parser_name_that_sglang_still_takes(
+        templates, saved, passed):
+    """SGLang 1.0 removed two names and does not start with them (Phase 221)."""
+    got = bootstrap(templates["sglang-serve"],
+                    {"model_id": "m/m", "tool_call_parser": saved})
+    assert flag(got["args"], "--tool-call-parser") == passed
+
+
 def test_sglang_serve_has_parity(templates):
     t = templates["sglang-serve"]
     sha = "b" * 40
     got = bootstrap(t, {
-        "model_id": "Qwen/Qwen3-8B", "tool_call_parser": "qwen25",
+        "model_id": "Qwen/Qwen3-8B", "tool_call_parser": "qwen",
         "reasoning_parser": "qwen3", "served_model_name": "q",
         "kv_cache_dtype": "fp8_e4m3", "revision": sha,
         "extra_args": "--dp-size 2 --disable-radix-cache"})
     a = got["args"]
-    assert flag(a, "--tool-call-parser") == "qwen25"
+    assert flag(a, "--tool-call-parser") == "qwen"
     assert flag(a, "--reasoning-parser") == "qwen3"
     assert flag(a, "--served-model-name") == "q"
     assert flag(a, "--kv-cache-dtype") == "fp8_e4m3"

@@ -141,8 +141,12 @@ command: >
   if mem_fraction_static.strip():
       cmd.extend(["--mem-fraction-static", mem_fraction_static.strip()])
 
-  if tool_call_parser.strip():
-      cmd.extend(["--tool-call-parser", tool_call_parser.strip()])
+  renamed = {"qwen25": "qwen", "glm45": "glm"}
+
+  tool_call_parser = renamed.get(tool_call_parser.strip(), tool_call_parser.strip())
+
+  if tool_call_parser:
+      cmd.extend(["--tool-call-parser", tool_call_parser])
 
   if reasoning_parser.strip():
       cmd.extend(["--reasoning-parser", reasoning_parser.strip()])
@@ -215,10 +219,12 @@ parameters:
     type: integer
     default: 32768
     description: Maximum context length in tokens.
+  # SGLang 1.0 stops at the names qwen25 and glm45. A saved job may still have
+  # them, so the start script passes the new ones, which 0.5 knows as well.
   - name: tool_call_parser
     type: string
     default: ""
-    description: SGLang tool-call parser (qwen25, qwen3_coder, llama3, mistral, deepseekv3, kimi_k2, glm45, gpt-oss, ...). Empty = no tool calling.
+    description: SGLang tool-call parser (qwen, qwen3_coder, llama3, mistral, deepseekv3, kimi_k2, glm, gpt-oss, ...). Empty = no tool calling.
   - name: reasoning_parser
     type: string
     default: ""
