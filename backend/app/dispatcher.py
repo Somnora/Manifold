@@ -5370,6 +5370,30 @@ class Dispatcher:
                     "backend", "auto_manage_terminate_blocked",
                     f"job {job['id']} instance {iid}: {msg}")
 
+    def why_not_removed(self, task: dict) -> str | None:
+        """What still goes on for a job that is not running. Its row is what
+        leads to that, so it may not be removed yet (Phase 249). None: nothing."""
+        task_id = task["id"]
+        instead = f"Cancel it instead (POST /tasks/{task_id}/cancel)"
+        if self._launching_for == task_id or task_id in self._cancelling or (
+                self.db.owns_a_machine(task)):
+            if task["status"] == "queued":
+                return f"Manifold is starting a machine for it. {instead}"
+            return "its machine is not ended yet. Remove it after that"
+        if task["status"] != "queued":
+            return None
+        start = self._dispatching.get(task_id)
+        if start is not None and not start.done():
+            return f"it is just being started. {instead}"
+        if self._live_launch_for(task) is not None:
+            return f"a machine was launched for it, and that goes on. {instead}"
+        return None
+
+    def _live_launch_for(self, task: dict) -> dict | None:
+        """The launch that a deploy started for this job, while it goes on."""
+        launch = self.db.get_launch(task.get("target_launch_id") or "")
+        return launch if launch and launch["status"] in LIVE_LAUNCH_STATUSES else None
+
     async def cancel_task(self, task_id: str) -> dict:
         """Cancel any job, in any pre-terminal state.
 
@@ -5403,8 +5427,8 @@ class Dispatcher:
                               error="cancelled by user", notify=False)
             self.db.record_audit("backend", "task_cancelled",
                                  f"{task_id}: cancelled while queued")
-            launch = self.db.get_launch(task.get("target_launch_id") or "")
-            if launch is None or launch["status"] not in LIVE_LAUNCH_STATUSES:
+            launch = self._live_launch_for(task)
+            if launch is None:
                 return {"cancelled": task_id}
             # A deploy launched a machine for this job, and that goes on. It is
             # said and not ended here: other work may have been sent there.

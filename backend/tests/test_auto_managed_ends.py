@@ -231,3 +231,43 @@ async def test_a_job_that_is_being_cancelled_is_left_to_that(rig):
     await turns(rig)
     task = rig.queue.get(job)
     assert (task["status"], task["lifecycle"]) == ("queued", "launching")
+
+
+# == removed while something goes on for it (Phase 249) ========================================
+
+
+async def test_the_history_keeps_a_job_until_its_machine_is_ended(rig):
+    """Clearing it took the row that leads to the machine, which then ran on
+    until the idle timeout."""
+    launch = rig.launch("i-1", filesystem="manifold-data")
+    ending, over = job_of(rig, launch, "syncing"), job_of(rig, launch, "done")
+    for job in (ending, over):
+        rig.db.update_task(job, status="succeeded", exit_code=0)
+    assert "machine is not ended yet" in rig.dispatcher.why_not_removed(rig.queue.get(ending))
+    assert rig.dispatcher.why_not_removed(rig.queue.get(over)) is None
+
+    assert rig.queue.clear_finished() == 1
+    assert [t["id"] for t in rig.queue.list()] == [ending]
+    assert rig.db.auto_managed_instance_ids() == {"i-1"}
+    rig.db.set_task_lifecycle(ending, "done")
+    assert rig.queue.clear_finished() == 1
+
+
+async def test_a_queued_job_with_something_under_way_is_cancelled_instead(rig):
+    launch = rig.launch("i-1", filesystem="manifold-data")
+
+    def why(job: str) -> str:
+        return rig.dispatcher.why_not_removed(rig.queue.get(job)) or ""
+
+    assert "is starting a machine for it" in why(job_of(rig, launch))
+    deployed = rig.queue.enqueue(template="gpu-smoke", parameters={}, target_launch_id=launch)
+    assert "a machine was launched for it" in why(deployed)
+    rig.db.update_launch(launch, status="terminated")
+    assert why(deployed) == ""
+
+    loose = rig.queue.enqueue(template="gpu-smoke", parameters={})
+    assert why(loose) == ""
+    rig.dispatcher._dispatching[loose] = start = asyncio.get_running_loop().create_future()
+    assert f"just being started. Cancel it instead (POST /tasks/{loose}/cancel)" in why(loose)
+    start.cancel()
+    assert why(loose) == ""

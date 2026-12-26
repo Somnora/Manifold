@@ -20746,3 +20746,17 @@ stop it while it has no machine yet; later it says where to end the machine.
 may have been sent to that machine, and it is a launch of its own on the
 Instances page. An auto-managed job's machine is that job's alone, so there the
 launch does end with it (Phase 246).
+
+## 2026-12-26 - Phase 249: a job is not removed while something goes on for it
+
+The row of an auto-managed job is what leads to its machine: saving its files
+and ending it both start there. **Clear history** removed that row as soon as
+the container had ended, and the machine then ran until the idle timeout.
+Clearing leaves such a job alone now. Removing a single one is refused while
+its machine is not ended, while it is just being started, and while the launch
+of its deploy goes on; the answer says to cancel it instead. The Jobs page
+offers a queued job **Cancel** only.
+
+**Alternative:** let removing do what cancelling does. Not done: cancelling can
+be refused or take a while, and it names what goes on, which a removal has no
+place to say.

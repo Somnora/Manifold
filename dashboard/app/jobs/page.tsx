@@ -1092,7 +1092,8 @@ function TaskCard({
               {task.status === "running" ? "Stop" : "Cancel"}
             </button>
           )}
-          {task.status !== "running" && !inFlightAuto && (
+          {/* A queued job is cancelled first: that also says what goes on. */}
+          {!canCancel && task.status !== "running" && !inFlightAuto && (
             <button
               onClick={() => onRemove(task.id)}
               title="Remove from history"

@@ -48,6 +48,17 @@ def test_cannot_delete_running_task(client):
     assert client.get(f"/tasks/{a}").status_code == 200
 
 
+def test_a_job_with_something_under_way_is_not_removed(client, monkeypatch):
+    a = _enqueue(client, "a")
+    dispatcher = client.app.state.dispatcher
+    monkeypatch.setattr(dispatcher, "why_not_removed", lambda task: f"{task['id']} goes on")
+    resp = client.delete(f"/tasks/{a}")
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == f"job {a} cannot be removed yet: {a} goes on"
+    monkeypatch.undo()
+    assert client.delete(f"/tasks/{a}").status_code == 200
+
+
 def test_delete_unknown_task_404(client):
     assert client.delete("/tasks/nope").status_code == 404
 

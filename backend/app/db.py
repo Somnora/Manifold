@@ -2718,6 +2718,10 @@ class Database:
         ).fetchone()
         return self._task_row(row) if row else None
 
+    def owns_a_machine(self, task: dict) -> bool:
+        """Is this an auto-managed job whose machine is not ended yet?"""
+        return bool(task["auto_manage"]) and task["lifecycle"] in self._OWNING_LIFECYCLE
+
     def auto_managed_instance_ids(self) -> set[str]:
         """Instance ids owned by an in-flight auto-managed job. The idle loop
         skips these (their lifecycle owns teardown) and manual jobs never
@@ -2787,9 +2791,15 @@ class Database:
         Active jobs (queued/running) are left untouched, and so is any
         finished task a QUEUED task still depends on - clearing a succeeded
         parent while its child waits to dispatch would sever the edge the
-        child's gate reads. Returns the count removed."""
+        child's gate reads. An auto-managed one stays until its machine is
+        ended, which follows the job's row: without it nobody did (Phase 249).
+        Returns the count removed."""
         keep = {dep for t in self.queued_tasks()
                 for dep in (t.get("depends_on") or [])}
+        owning = ", ".join("?" for _ in self._OWNING_LIFECYCLE)
+        keep |= {r["id"] for r in self._execute(
+            f"SELECT id FROM tasks WHERE auto_manage = 1 "
+            f"AND lifecycle IN ({owning})", self._OWNING_LIFECYCLE)}
         placeholders = ", ".join("?" for _ in self.FINISHED_STATUSES)
         with self._lock:
             ids = [r["id"] for r in self._conn.execute(

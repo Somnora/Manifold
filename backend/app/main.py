@@ -5665,7 +5665,8 @@ def create_app(
     async def clear_finished_tasks():
         """Clear finished (succeeded/failed/skipped) jobs from history.
         Active jobs (queued/running) are left untouched, as is any finished
-        task a queued job still depends on."""
+        task a queued job still depends on, or whose own machine is not
+        ended yet."""
         return {"cleared": queue.clear_finished()}
 
     @app.delete("/tasks/{task_id}")
@@ -5697,6 +5698,8 @@ def create_app(
                 409,
                 f"queued job(s) depend on this one: {names}. Their gate "
                 f"reads this task's row; remove or cancel them first")
+        if why := dispatcher.why_not_removed(task):
+            raise HTTPException(409, f"job {task_id} cannot be removed yet: {why}")
         queue.delete(task_id)
         return {"deleted": task_id}
 
