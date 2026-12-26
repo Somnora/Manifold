@@ -6,8 +6,8 @@
 //   uv run --project ../backend python ../backend/desktop.py --demo     # terminal 1
 //   BASE=<its address> node e2e/support/readme-pictures.mjs             # terminal 2
 //
-// The demo's machines are invented and so are these jobs, which it runs at once.
-// The Workbench needs a model that works, so its session is a real one in a
+// The demo brings its own machines, jobs and model (backend/app/mock_seed.py). The
+// Workbench needs a model that works, so its session is a real one in a
 // throwaway repository with a scripted model (live-session.mjs).
 // OUT=<folder> puts the pictures somewhere else.
 import path from "node:path";
@@ -21,13 +21,7 @@ const OUT = process.env.OUT ||
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../docs/images");
 const SIZE = { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.5 };
 
-const ask = async (url, body) => {
-  const answer = await fetch(BASE + url, body && {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const said = await answer.json();
-  if (!answer.ok) throw new Error(`${url}: ${JSON.stringify(said.detail)}`);
-  return said;
-};
+const ask = async (url) => (await fetch(BASE + url)).json();
 const settled = async (page) => {
   await page.waitForLoadState("networkidle").catch(() => {});   // some pages keep a stream open
   await page.waitForTimeout(1500);
@@ -35,26 +29,12 @@ const settled = async (page) => {
 
 // -- the demo ---------------------------------------------------------------------
 
-// "A model of your own", from the teacher to the model that answers.
-const JOBS = [
-  ["llm-synthesize", { input_path: "prompts.jsonl", instruction: "Answer as our support team would." }],
-  ["axolotl-finetune", { config_path: "support-7b.yaml", output_dir: "support-lora" }],
-  ["lora-merge", { adapter_dir: "support-lora", output_name: "support-7b" }],
-  ["whisper-batch", {}],
-  ["vllm-serve", { model_id: "Qwen/Qwen3-8B", extra_args: "--max-num-seqs 8" }],
-];
-
 async function demo() {
   if (!(await ask("/settings/status")).demo) throw new Error(`${BASE} is not the demo`);
-  for (const [template, parameters] of JOBS) {
-    const { task } = await ask("/tasks", { template, parameters });
-    if (template !== "vllm-serve") {
-      await until(`${template} to end`, async () =>
-        !["queued", "running"].includes((await ask(`/tasks/${task.id}`)).status), 30000);
-    }
-  }
-  await until("the model to answer", async () =>
-    (await ask("/brains")).brains.some((b) => b.model === "Qwen/Qwen3-8B" && b.ready), 30000);
+  await until("its model to answer", async () =>
+    (await ask("/brains")).brains.some((b) => b.model === "support-8b" && b.ready), 30000);
+  await until("a reading of its GPU", async () =>
+    (await ask("/instances")).instances[0].telemetry, 60000);
 
   const browser = await chromium.launch({ channel: process.env.PW_CHANNEL });
   const page = await browser.newPage(SIZE);

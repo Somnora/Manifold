@@ -26,6 +26,9 @@ const ROW_GAP = 30;
 const NODE_H = 104;          // measured card height; only layout math uses it
 const COL_STRIDE = NODE_W + COL_GAP;
 const ROW_STRIDE = NODE_H + ROW_GAP;
+// Around the graph. On the left there is room for the zoom buttons, which
+// otherwise lie on the first job of the lowest row.
+const PADDING = { x: 0.12, y: 0.12, left: "56px" } as const;
 
 function TaskNode({ data }: { data: { task: Task } }) {
   const { task } = data;
@@ -222,7 +225,7 @@ function Canvas({
     // silently drifts off screen - which is what left this panel showing a
     // clipped middle band of a much taller column.
     const frame = requestAnimationFrame(() =>
-      fitView({ padding: 0.12, duration: 250 }),
+      fitView({ padding: PADDING, duration: 250 }),
     );
     return () => cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -245,7 +248,7 @@ function Canvas({
       nodeTypes={nodeTypes}
       onNodeClick={onNodeClick}
       fitView
-      fitViewOptions={{ padding: 0.12 }}
+      fitViewOptions={{ padding: PADDING }}
       // The default floor is 0.5, which cannot fit a tall graph into a
       // short canvas - fitView silently gives up and the graph stays
       // clipped. 0.04 lets it zoom out to whatever the data needs.

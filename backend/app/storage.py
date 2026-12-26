@@ -82,10 +82,12 @@ class MockStorage(StorageClient):
             "datasets/interviews/day1.wav": 412_318_720,
             "outputs/whisper/day1.srt": 48_211,
         }
+        self.modified: dict[str, str] = {}      # key -> when, where it is known
 
     def list_files(self, prefix: str = "") -> list[StoredFile]:
         return [
-            StoredFile(key=k, size_bytes=v, last_modified="2026-07-10T00:00:00+00:00")
+            StoredFile(key=k, size_bytes=v, last_modified=self.modified.get(
+                k, "2026-07-10T00:00:00+00:00"))
             for k, v in sorted(self.files.items())
             if k.startswith(prefix)
         ]

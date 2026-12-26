@@ -42,6 +42,10 @@ def mock_db(mock_db_path):
     database.close()
 
 
+# Five that ended, and the server that is queued on the machine that runs.
+JOBS = 6
+
+
 def seeded(database, path, *, days=DAYS, now=NOW) -> int:
     return seed_mock_history(database, days=days, now_iso=now,
                              mock=True, db_path=path)
@@ -306,6 +310,74 @@ def test_the_billing_row_is_left_alone_by_the_reconcile_sweep(
     assert billing[0]["last_seen_at"] is not None
 
 
+# -- the jobs ----------------------------------------------------------------
+
+
+def test_every_job_ran_inside_a_machine_that_was_there(mock_db, mock_db_path):
+    """The Jobs page of the demo was empty, and the Models page too."""
+    seeded(mock_db, mock_db_path)
+    launches = {row["lambda_instance_id"]: row for row in mock_db.list_launches()
+                if row["lambda_instance_id"]}
+    done = [task for task in mock_db.list_tasks() if task["finished_at"]]
+    assert len(done) == JOBS - 1
+    for task in done:
+        machine = launches[task["instance_id"]]
+        assert machine["active_at"] <= task["created_at"] < task["started_at"]
+        assert task["started_at"] < task["finished_at"] <= (
+            machine["terminated_at"] or NOW)
+        # Its results lie on a filesystem that this machine had.
+        assert machine["filesystem"] and task["output_paths"]
+        first, *said = mock_db.get_task_logs(task["id"])
+        assert "invented" in first["line"] and said
+    assert [task["exit_code"] for task in done].count(1) == 1
+
+
+def test_the_model_that_is_served_comes_from_the_jobs_before(mock_db, mock_db_path):
+    """Trained, merged, served: the pipeline on the first page draws the arrows,
+    and the Storage page has the files."""
+    from app.mock_seed import add_files
+    from app.storage import MockStorage
+
+    seeded(mock_db, mock_db_path)
+    tasks = {task["id"]: task for task in mock_db.list_tasks()}
+    (served,) = [task for task in tasks.values() if not task["finished_at"]]
+    (merged,) = [tasks[i] for i in served["depends_on"]]
+    (trained,) = [tasks[i] for i in merged["depends_on"]]
+    assert [t["template"] for t in (trained, merged, served)] == [
+        "axolotl-finetune", "lora-merge", "vllm-serve"]
+    assert served["status"] == "queued" and served["parameters"]["port"] != 8080
+    assert merged["parameters"]["adapter_dir"] == trained["parameters"]["output_dir"]
+    model = served["parameters"]["model_id"].removeprefix("/data/")
+    assert model == f"models/{merged['parameters']['output_name']}"
+    storage = MockStorage()
+    add_files(storage, NOW)
+    assert storage.list_files(model)[0].last_modified < NOW
+    assert storage.list_files(f"configs/{trained['parameters']['config_path']}")
+    # Eight characters are what the pipeline shows of an id.
+    assert len({i[:8] for i in tasks}) == JOBS
+
+
+def test_the_jobs_are_ones_that_the_templates_take(mock_db, mock_db_path):
+    from app.dispatcher import coerce_parameters, output_paths_for
+    from app.templates import load_templates
+
+    seeded(mock_db, mock_db_path)
+    templates, _ = load_templates(Path(__file__).resolve().parents[2] / "templates")
+    for task in mock_db.list_tasks():
+        template = templates[task["template"]]
+        values = coerce_parameters(template, task["parameters"])
+        if task["finished_at"]:
+            assert task["output_paths"] == output_paths_for(
+                template, values, "manifold-data")
+
+
+def test_a_short_window_holds_the_jobs_too(mock_db, mock_db_path):
+    seeded(mock_db, mock_db_path, days=1)
+    for task in mock_db.list_tasks():
+        if task["finished_at"]:
+            assert task["started_at"] < task["finished_at"] <= NOW, task
+
+
 # -- determinism, idempotence, and the audit trail --------------------------
 
 
@@ -334,16 +406,17 @@ def test_seeding_twice_does_not_duplicate(mock_db, mock_db_path):
     # Documented choice: no-op rather than clear-and-reseed.
     assert seeded(mock_db, mock_db_path) == 0
     assert len(mock_db.list_launches()) == created
-    assert len(mock_seed_audit(mock_db)) == created
+    assert len(mock_db.list_tasks()) == JOBS
+    assert len(mock_seed_audit(mock_db)) == created + JOBS
 
 
-def test_one_audit_row_per_seeded_launch(mock_db, mock_db_path):
+def test_one_audit_row_per_seeded_launch_and_job(mock_db, mock_db_path):
     created = seeded(mock_db, mock_db_path)
     audit = mock_seed_audit(mock_db)
 
-    assert len(audit) == created
+    assert len(audit) == created + JOBS
     assert {row["actor"] for row in audit} == {"backend"}
-    ids = {launch["id"] for launch in mock_db.list_launches()}
+    ids = {row["id"] for row in mock_db.list_launches() + mock_db.list_tasks()}
     for row in audit:
         assert row["detail"].split(":")[0] in ids
         assert "not real spend" in row["detail"]

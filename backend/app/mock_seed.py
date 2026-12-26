@@ -7,7 +7,8 @@ spend page reading $0.00 over an empty ledger. Nothing to look at, nothing
 to screenshot, nothing to check the cost arithmetic against.
 
 This module fills that gap with fixture rows covering every cost state the
-spend feature models. It writes invented dollar amounts into a ledger whose
+spend feature models, with the jobs that ran on some of those machines, and
+with a model that is served on the one that still runs. It writes invented dollar amounts into a ledger whose
 entire value is being trustworthy, and there is no undo for that, so it is
 gated TWICE and refuses unless BOTH gates agree:
 
@@ -31,7 +32,8 @@ Everything it writes is identifiable by inspection:
 
   - launch ids are `seed-0001`, `seed-0002`, ... never a uuid, so `grep
     seed-` finds every fabricated row in the database, in a screenshot, or
-    in a test assertion;
+    in a test assertion; the jobs are `seed-j01`, ..., and the first line of
+    each one's log says that it is invented;
   - each row gets one `mock_seed` audit entry naming what was fabricated,
     so the Audit tab is a complete account of the invented spend.
 
@@ -112,7 +114,8 @@ _RUNS_PER_DAY = (0, 1, 1, 2)
 _MOCK_FILESYSTEM = "manifold-data"
 _MOCK_FILESYSTEM_REGION = "us-east-1"
 
-# The long fine-tune that dominates a month's bill.
+# The long fine-tune that dominates a month's bill. On one GPU: on eight it was
+# $1,160 on one day, and next to that every other day of the chart was flat.
 _LONG_RUN_HOURS = 52.0
 
 # The address the fixture's running instance answers on. TEST-NET-1
@@ -123,6 +126,19 @@ _MOCK_INSTANCE_IP = "192.0.2.20"
 
 class SeedRefused(RuntimeError):
     """A safety gate said no. Nothing was written."""
+
+
+@dataclass(frozen=True)
+class _Job:
+    """One fixture job on a fixture launch."""
+    template: str
+    parameters: dict
+    begins: float                   # minutes after the machine was ready
+    minutes: float | None           # None: until shortly before the machine ended
+    outputs: tuple[str, ...]        # folders on the filesystem
+    log: tuple[str, ...]
+    exit_code: int = 0
+    chained: bool = False           # waited for the job before it
 
 
 @dataclass(frozen=True)
@@ -142,6 +158,8 @@ class _Row:
     terminated_at: datetime | None
     error: str | None
     with_instance: bool             # did a cloud instance id ever exist
+    jobs: tuple[_Job, ...] = ()
+    purpose: str | None = None
 
 
 # -- writing --------------------------------------------------------------
@@ -208,8 +226,20 @@ def seed_mock_history(db, *, days: int, now_iso: str, mock: bool,
 
     rows = sorted(_plan(days, now, Random(_RNG_SEED)),
                   key=lambda r: r.created_at)
+    ids: list[str] = []
+    model_from = None
     for number, row in enumerate(rows, start=1):
-        _write(db, f"{SEED_ID_PREFIX}{number:04d}", row)
+        launch_id = f"{SEED_ID_PREFIX}{number:04d}"
+        _write(db, launch_id, row)
+        for job in row.jobs:
+            after = ids[-1:] if job.chained else None
+            ids.append(f"{SEED_ID_PREFIX}j{len(ids) + 1:02d}")
+            _write_job(db, ids[-1], job, launch_id, row, after)
+            if job is _MERGED:
+                model_from = ids[-1]
+        if row.status == "active":
+            _queue_served_model(db, f"{SEED_ID_PREFIX}j{len(ids) + 1:02d}",
+                                launch_id, [model_from])
     return len(rows)
 
 
@@ -234,6 +264,7 @@ def _write(db, launch_id: str, row: _Row) -> None:
         hourly_rate_cents=row.rate_cents,
         launch_id=launch_id,
         created_at=_iso(row.created_at),
+        created_by=_CREATED_BY, purpose=row.purpose,
     )
 
     fields: dict = {"status": row.status, "attempts": row.attempts}
@@ -256,6 +287,48 @@ def _write(db, launch_id: str, row: _Row) -> None:
     db.update_launch(launch_id, **fields)
 
     db.record_audit(AUDIT_ACTOR, AUDIT_ACTION, _audit_detail(launch_id, row))
+
+
+def _write_job(db, task_id: str, job: _Job, launch_id: str, row: _Row,
+               after: list[str] | None) -> None:
+    """Persist one finished fixture job, on the machine of `launch_id`."""
+    started = row.active_at + timedelta(minutes=job.begins)
+    finished = (started + timedelta(minutes=job.minutes)
+                if job.minutes is not None
+                else row.terminated_at - timedelta(minutes=10))
+    db.create_task(template=job.template, parameters=job.parameters,
+                   task_id=task_id, depends_on=after, created_by=_CREATED_BY,
+                   created_at=_iso(started - timedelta(seconds=20)))
+    db.update_task(
+        task_id, status="failed" if job.exit_code else "succeeded",
+        instance_id=_instance_id(launch_id), started_at=_iso(started),
+        finished_at=_iso(finished), exit_code=job.exit_code,
+        output_paths=[f"/lambda/nfs/{_MOCK_FILESYSTEM}/{folder}"
+                      for folder in job.outputs])
+    for line in ("[demo] This job is invented: nothing ran.", *job.log):
+        db.append_task_log(task_id, line, at=_iso(finished))
+    db.record_audit(AUDIT_ACTOR, AUDIT_ACTION,
+                    f"{task_id}: fabricated {job.template} job on {launch_id}; "
+                    f"mock-mode demo data, not real spend")
+
+
+def _queue_served_model(db, task_id: str, launch_id: str,
+                        after: list[str]) -> None:
+    """The model from the invented jobs, served on the machine that runs.
+
+    Only queued here. The dispatcher starts it like any other job, so what the
+    pages say about it (ready, chat, a session with it) is what the mock cloud
+    really does. Not on the usual port: that stays free for the first server
+    that a visitor starts."""
+    db.create_task(template="vllm-serve", task_id=task_id, parameters={
+        "model_id": f"/data/models/{_MODEL}", "served_model_name": _MODEL,
+        "port": 8081, "extra_args": "--max-num-seqs 8"},
+        target_instance_id=_instance_id(launch_id), depends_on=after,
+        created_by=_CREATED_BY)
+    db.record_audit(AUDIT_ACTOR, AUDIT_ACTION,
+                    f"{task_id}: queued a server for the invented model "
+                    f"{_MODEL} on {launch_id}; mock-mode demo data, not real "
+                    f"spend")
 
 
 def register_live_instances(db, client) -> list[str]:
@@ -301,7 +374,68 @@ def register_live_instances(db, client) -> list[str]:
     return registered
 
 
+def add_files(storage, now_iso: str) -> None:
+    """What the invented jobs read and wrote, on the mock filesystem. The
+    dates are those of the jobs, roughly."""
+    now = _parse(now_iso)
+    for name, size, hours_ago in _FILES:
+        storage.files[name] = size
+        storage.modified[name] = _iso(now - timedelta(hours=hours_ago))
+
+
 # -- the fixture ----------------------------------------------------------
+
+# Whose machines and jobs these are: nobody's, and the pages say so.
+_CREATED_BY = "demo"
+
+# The model that the invented jobs make: trained, merged, and served now.
+_MODEL = "support-8b"
+
+# The A10 had too little memory for the training, an A100 did it, and then the
+# adapter was merged.
+_TRAINING = {"config_path": f"{_MODEL}.yaml", "output_dir": f"{_MODEL}-lora"}
+_TOO_SMALL = _Job(
+    "axolotl-finetune", _TRAINING, begins=3, minutes=6.5,
+    outputs=("outputs", "cache/huggingface"), exit_code=1, log=(
+        "Loading Qwen/Qwen3-8B",
+        "torch.OutOfMemoryError: CUDA out of memory."))
+_TRAINED = _Job(
+    "axolotl-finetune", _TRAINING, begins=5, minutes=112,
+    outputs=("outputs", "cache/huggingface"), log=(
+        "Loading Qwen/Qwen3-8B",
+        "{'loss': 1.412, 'epoch': 0.5}",
+        "{'loss': 0.973, 'epoch': 1.0}",
+        "{'loss': 0.861, 'epoch': 2.0}",
+        f"Model saved to /data/output/{_MODEL}-lora"))
+_MERGED = _Job(
+    "lora-merge", {"adapter_dir": f"{_MODEL}-lora", "output_name": _MODEL},
+    begins=121, minutes=9, outputs=("models", "cache/huggingface"),
+    chained=True, log=(
+        "manifold: merging adapter into base weights...",
+        f"manifold: merged model written to /data/models/{_MODEL}"))
+_LONG = _Job(
+    "axolotl-finetune",
+    {"config_path": "contracts-14b.yaml", "output_dir": "contracts-lora"},
+    begins=12, minutes=None, outputs=("outputs", "cache/huggingface"), log=(
+        "Loading Qwen/Qwen3-14B",
+        "{'loss': 0.644, 'epoch': 3.0}",
+        "Model saved to /data/output/contracts-lora"))
+_TRANSCRIBED = _Job(
+    "whisper-batch", {"input_dir": "datasets/interviews"}, begins=8, minutes=47,
+    outputs=("transcripts", "cache/huggingface"), log=(
+        "loading faster-whisper 'large-v3' on CUDA (float16) ...",
+        "done: 1 transcribed, 0 failed -> /data/output"))
+
+# On the mock filesystem: name, bytes, hours ago.
+_FILES = (
+    (f"configs/{_MODEL}.yaml", 1_204, 191),
+    (f"synthesized/{_MODEL}.jsonl", 18_734_112, 192),
+    (f"outputs/{_MODEL}-lora/adapter_model.safetensors", 174_655_536, 68),
+    (f"models/{_MODEL}/model.safetensors", 16_381_517_208, 67.7),
+    ("configs/contracts-14b.yaml", 1_377, 59),
+    ("outputs/contracts-lora/adapter_model.safetensors", 256_939_432, 6.2),
+    ("transcripts/day1.srt", 48_211, 2.4),
+)
 
 
 def _plan(days: int, now: datetime, rng: Random) -> list[_Row]:
@@ -333,7 +467,7 @@ def _plan(days: int, now: datetime, rng: Random) -> list[_Row]:
         # cloud's listing, so the row is genuinely running rather than
         # merely claiming to be: the sweep leaves it alone, and the spend
         # page shows real live burn.
-        with_instance=True,
+        with_instance=True, jobs=(_TRANSCRIBED,), purpose=f"serves {_MODEL}",
     ))
 
     # never_started: capacity ran out, no instance ever existed, so the cost
@@ -378,7 +512,7 @@ def _plan(days: int, now: datetime, rng: Random) -> list[_Row]:
         launched_at=launched,
         active_at=launched + timedelta(minutes=3),
         terminated_at=launched + timedelta(hours=3.5),
-        error=None, with_instance=True,
+        error=None, with_instance=True, jobs=(_TOO_SMALL,),
     ))
 
     # billed, multi-day: the long fine-tune. Clamped so it still fits when
@@ -388,14 +522,13 @@ def _plan(days: int, now: datetime, rng: Random) -> list[_Row]:
     launched = ended - timedelta(hours=long_hours)
     rows.append(_Row(
         state="billed",
-        requested_type="gpu_8x_a100_80gb_sxm4",
-        launched_type="gpu_8x_a100_80gb_sxm4",
-        region="us-midwest-1", rate_cents=2232, rate_known=True,
+        requested_type="gpu_1x_a100_sxm4", launched_type="gpu_1x_a100_sxm4",
+        region="us-east-1", rate_cents=199, rate_known=True,
         status="terminated", attempts=1,
         created_at=launched - timedelta(seconds=55),
         launched_at=launched,
         active_at=launched + timedelta(minutes=6),
-        terminated_at=ended, error=None, with_instance=True,
+        terminated_at=ended, error=None, with_instance=True, jobs=(_LONG,),
     ))
 
     # billed, after a fallback: asked for an H100, got an A100 after two
@@ -410,7 +543,7 @@ def _plan(days: int, now: datetime, rng: Random) -> list[_Row]:
         launched_at=launched,
         active_at=launched + timedelta(minutes=4),
         terminated_at=launched + timedelta(hours=2.75),
-        error=None, with_instance=True,
+        error=None, with_instance=True, jobs=(_TRAINED, _MERGED),
     ))
 
     # billed, filler: ordinary finished runs spread over the window.

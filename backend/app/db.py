@@ -2218,10 +2218,14 @@ class Database:
                     capsule_snapshot: dict | None = None,
                     parent_capsule_id: str | None = None,
                     provider: str | None = None,
-                    target_launch_id: str | None = None) -> str:
-        task_id = uuid.uuid4().hex[:12]
+                    target_launch_id: str | None = None,
+                    task_id: str | None = None,
+                    created_at: str | None = None) -> str:
+        """`task_id` and `created_at` are for the demo's invented history
+        (mock_seed.py); every real job gets a fresh id and the clock."""
+        task_id = task_id or uuid.uuid4().hex[:12]
         capsule_id = f"cap_{uuid.uuid4().hex[:12]}" if capsule_snapshot else None
-        created_at = utcnow()
+        created_at = created_at or utcnow()
         # Auto-managed jobs start in lifecycle 'queued' with a first event
         # stamp; manual jobs leave lifecycle NULL (the field is unused for
         # them, so the dispatcher and UI treat them exactly as before).
@@ -2802,7 +2806,8 @@ class Database:
     # -- task logs ---------------------------------------------------------------
 
     def append_task_log(self, task_id: str, line: str,
-                        box_line: int | None = None) -> None:
+                        box_line: int | None = None,
+                        at: str | None = None) -> None:
         with self._lock:
             cur = self._conn.execute(
                 "SELECT COALESCE(MAX(seq), -1) + 1 AS seq FROM task_logs WHERE task_id = ?",
@@ -2812,7 +2817,7 @@ class Database:
             self._conn.execute(
                 "INSERT INTO task_logs (task_id, seq, at, line, box_line) "
                 "VALUES (?, ?, ?, ?, ?)",
-                (task_id, seq, utcnow(), line, box_line),
+                (task_id, seq, at or utcnow(), line, box_line),
             )
             self._conn.commit()
 

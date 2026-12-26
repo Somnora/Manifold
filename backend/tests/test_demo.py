@@ -49,6 +49,12 @@ def test_the_demo_runs_beside_the_app_and_leaves_nothing(tmp_path):
         assert status["mock"] and status["demo"] and not status["auth_required"]
         assert str(temporary) in status["env_path"]
         assert len(_get(f"{url}/launches")["launches"]) > 5
+        # Something to talk to from the start, on a port that is not the usual one.
+        end = time.monotonic() + PATIENCE_SECONDS
+        while not any(b["model"] == "support-8b" and b["ready"]
+                      for b in _get(f"{url}/brains")["brains"]):
+            assert time.monotonic() < end, _get(f"{url}/tasks")
+            time.sleep(0.1)
         # A first job runs on the machine from the invented history, and that
         # leaves room for a first launch.
         assert len(_get(f"{url}/instances")["instances"]) == 1

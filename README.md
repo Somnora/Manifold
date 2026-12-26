@@ -20,10 +20,11 @@ are all thin clients of it.
 3. Click **Open the demo** in the welcome.
 
 The demo is the whole product against a simulated cloud: launches, jobs,
-terminals, telemetry, with invented machines and a month of invented history.
-No key, no spend. It opens in your browser beside the app and deletes its
-files when you end it or quit the app. Launch an instance, queue a
-`vllm-serve` job, watch it go ready, open the chat.
+terminals, telemetry, with an invented month behind it, from a training that
+ran out of memory to the model that is served now. No key, no spend. It opens
+in your browser beside the app and deletes its files when you end it or quit
+the app. Look at the jobs, open the chat on the running machine, or launch
+another one and queue a `vllm-serve` job.
 
 For real work, add your Lambda API key in the welcome or under Settings. The
 app checks it and stores it on your computer.

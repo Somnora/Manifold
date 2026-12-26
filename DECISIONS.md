@@ -20459,3 +20459,43 @@ were made by hand, so nobody made them again.
   does (tried with a real terminal that goes away, too).
 - The deploy wizard said that it "computes exact VRAM". It is arithmetic from the model's config, so it says what
   it does instead.
+
+## 2026-12-26 - Phase 235: the demo has a past, and a model that answers
+
+**Problem:** The README and the welcome send every newcomer to the demo. It
+had a month of invented launches, but no job ever ran on them: Jobs, Models
+and the pipeline on the first page were empty, and the chat had nobody to talk
+to. One machine of $1,160 made every other day of the spend chart flat.
+
+**Decided:** `mock_seed.py` writes jobs too, as one story: a training runs out
+of memory on an A10, works on an A100, the adapter is merged, and the model is
+served on the machine that runs now. Beside it are a long training and a
+transcription. The files that these jobs read and wrote lie on the Storage
+page.
+
+- **The jobs hang on the invented launches.** Each lies inside the time of a
+  machine that was there, so run time and cost come from the ordinary queries.
+  The one on the machine whose price was never recorded has no cost, as it
+  would in real use.
+- **The server is only queued.** The dispatcher starts it as it starts any
+  job. "Ready" is then what the mock cloud really says and not a row that
+  claims it. It takes port 8081: a second server on the same port would wait,
+  and 8080 is what a visitor's own first `vllm-serve` asks for.
+- **Nothing passes for real.** Ids start with `seed-`, the maker is `demo`, the
+  first line of every log says that the job is invented, and each one has its
+  `mock_seed` row in the audit trail.
+- **The long training runs on one GPU** ($103 instead of $1,160).
+
+**Alternatives:** Jobs sent through the API when the demo starts, as the
+script for the README's pictures did: they would all be a second old and have
+no history. A finished database shipped with the app: it would grow stale, and
+its dates too. Run capsules for the invented jobs: a capsule promises an exact
+record of a run, and there was none.
+
+**Also:** the zoom buttons of the pipeline lay on the first job of its lowest
+row. The graph now leaves room for them, and `job-pipeline.mjs` measures it.
+
+**Limits:** the demo's machine ends after 30 idle minutes, as a real one would,
+and the model goes with it. The Workbench starts empty. A session can be
+started there, but the made-up model only lists the machines and says that no
+model answered.

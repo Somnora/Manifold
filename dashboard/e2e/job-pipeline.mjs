@@ -57,6 +57,7 @@ const geom = await p.evaluate(() => {
   const vp = document.querySelector(".react-flow__viewport");
   const pane = document.querySelector(".react-flow__pane");
   const pr = pane.getBoundingClientRect();
+  const buttons = document.querySelector(".react-flow__controls").getBoundingClientRect();
   const rects = nodes.map((n) => n.getBoundingClientRect());
   const inside = rects.filter(
     (r) => r.top >= pr.top - 2 && r.bottom <= pr.bottom + 2 &&
@@ -70,6 +71,8 @@ const geom = await p.evaluate(() => {
     edges: document.querySelectorAll(".react-flow__edge").length,
     markers: document.querySelectorAll("marker").length,
     minimaps: document.querySelectorAll(".react-flow__minimap").length,
+    underButtons: rects.filter((r) => r.left < buttons.right && r.right > buttons.left &&
+                                      r.top < buttons.bottom && r.bottom > buttons.top).length,
   };
 });
 console.log("  geometry:", JSON.stringify(geom));
@@ -78,6 +81,7 @@ ok(geom.count === expected.total,
    `every job rendered (${geom.count}/${expected.total})`);
 ok(geom.inside === geom.count,
    `every node is inside the canvas (${geom.inside}/${geom.count}) - nothing clipped`);
+ok(geom.underButtons === 0, `no job lies under the zoom buttons (${geom.underButtons})`);
 // The grid only kicks in once there are enough independent jobs to wrap.
 const isolated = expected.total - expected.chained;
 if (isolated >= 4) {

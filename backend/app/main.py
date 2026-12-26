@@ -1245,6 +1245,9 @@ def create_app(
         lambda_client = lambda_client or MockLambdaClient()
         if storage_factory is None:
             shared = MockStorage()
+            if mock_seed_days > 0:      # what the invented jobs wrote
+                from .mock_seed import add_files
+                add_files(shared, utcnow())
             storage_factory = lambda fs: shared  # noqa: E731
         if connect_fn is None:
             async def _mock_dial():
