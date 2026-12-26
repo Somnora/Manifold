@@ -90,6 +90,23 @@ async function jobs() {
   const recipe = page.getByRole("listitem").filter({ hasText: "my-recipe" });
   names(await asks(page, "a template", recipe.getByRole("button", { name: "Delete" }), "Delete", deleted), "my-recipe");
   await page.close();
+  await deployed(task);
+}
+
+// Cancelling the job of a deploy left its launch running without a word.
+async function deployed(task) {
+  const page = await newPage();
+  await answer(page, "/tasks", { tasks: [{ ...task, status: "queued" }] });
+  await record(page, `${BASE}/tasks/${task.id}/cancel`, "POST", { json: {
+    cancelled: task.id, launch: { id: "l-1", status: "retrying", instance_id: null } } });
+  const stopped = await record(page, `${BASE}/launches/l-1/cancel`, "POST", { json: { cancelled: "l-1" } });
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  const cancel = page.getByRole("button", { name: "Cancel", exact: true }).first();
+  await cancel.waitFor();
+  names(await asks(page, "the launch of a cancelled job", cancel, "Stop launch", stopped), "Stop its launch too?");
+  ok(await until(async () => await page.getByText("and its launch is stopped.").count() === 1),
+     "and the page says what was stopped");
+  await page.close();
 }
 
 async function settings() {

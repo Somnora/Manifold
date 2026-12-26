@@ -315,9 +315,31 @@ export default function JobsPage() {
 
   async function cancelTask(id: string) {
     setError("");
+    setNotice("");
     try {
-      await api.cancelTask(id);
+      const { launch } = await api.cancelTask(id);
       refresh();
+      if (!launch) return;
+      const asking = launch.status === "launching" || launch.status === "retrying";
+      if (
+        asking &&
+        (await ask({
+          title: "Stop its launch too?",
+          text:
+            `The job is cancelled. Manifold is still asking for the GPU that ` +
+            `was meant for it, and would pay for it until the idle timeout.`,
+          action: "Stop launch",
+        }))
+      ) {
+        await api.cancelLaunch(launch.id);
+        setNotice("The job is cancelled, and its launch is stopped.");
+        return;
+      }
+      setNotice(
+        `The job is cancelled. The GPU launched for it ` +
+          (asking ? "is still being asked for. " : "goes on and costs money. ") +
+          `End it under Instances, or the idle timeout does.`,
+      );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     }
@@ -1061,7 +1083,9 @@ function TaskCard({
               title={
                 task.status === "running"
                   ? "Stop the container on the instance"
-                  : "Cancel and tear down any instance it launched"
+                  : task.auto_manage
+                    ? "Cancel and tear down any instance it launched"
+                    : "Take it out of the queue"
               }
               className="rounded border border-amber-200 px-2 py-0.5 text-amber-700 hover:bg-amber-50"
             >

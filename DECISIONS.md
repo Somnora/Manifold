@@ -20734,3 +20734,15 @@ instance to terminate yet, and Manifold went on trying for minutes. `POST
 A launch that has its machine is refused and names it. Ending a machine saves
 its files first, and only `terminate` does that. A node of a GPU workspace is
 refused too: the workspace ends as a whole.
+
+## 2026-12-26 - Phase 248: cancelling a deployed model says that its GPU goes on
+
+A deploy with `auto_launch` starts a machine and queues the server for it.
+Cancelling that job while it waited left the launch running, and the page did
+not say so. The answer now names the launch, and the Jobs page asks whether to
+stop it while it has no machine yet; later it says where to end the machine.
+
+**Alternative:** stop the launch together with the job. Not done: other jobs
+may have been sent to that machine, and it is a launch of its own on the
+Instances page. An auto-managed job's machine is that job's alone, so there the
+launch does end with it (Phase 246).

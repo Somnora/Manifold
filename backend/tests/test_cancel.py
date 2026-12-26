@@ -46,6 +46,22 @@ async def test_cancel_queued_manual_task(rig):
     assert task["error"] == "cancelled by user"
 
 
+async def test_the_launch_of_a_cancelled_deploy_is_named(rig):
+    """It went on without a word, and its GPU came up for nobody (Phase 248)."""
+    d, orch, queue = rig
+    launch = orch.db.create_launch(
+        requested_type="gpu_1x_a10", region="us-east-1", filesystem="",
+        connection_mode="direct-ssh", hourly_rate_cents=129)
+    first, second = [queue.enqueue(template="vllm-serve", parameters={},
+                                   target_launch_id=launch) for _ in range(2)]
+    status = orch.db.get_launch(launch)["status"]
+    assert await d.cancel_task(first) == {"cancelled": first, "launch": {
+        "id": launch, "status": status, "instance_id": None}}
+    assert orch.db.get_launch(launch)["status"] == status       # said, not ended
+    orch.db.update_launch(launch, status="failed")
+    assert await d.cancel_task(second) == {"cancelled": second}
+
+
 async def test_cancel_running_task_stops_the_container(rig):
     d, orch, queue = rig
     task_id = queue.enqueue(template="vllm-serve", parameters={})

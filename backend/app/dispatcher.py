@@ -5403,7 +5403,14 @@ class Dispatcher:
                               error="cancelled by user", notify=False)
             self.db.record_audit("backend", "task_cancelled",
                                  f"{task_id}: cancelled while queued")
-            return {"cancelled": task_id}
+            launch = self.db.get_launch(task.get("target_launch_id") or "")
+            if launch is None or launch["status"] not in LIVE_LAUNCH_STATUSES:
+                return {"cancelled": task_id}
+            # A deploy launched a machine for this job, and that goes on. It is
+            # said and not ended here: other work may have been sent there.
+            return {"cancelled": task_id, "launch": {
+                "id": launch["id"], "status": launch["status"],
+                "instance_id": launch["lambda_instance_id"]}}
         if task["status"] != "running":
             raise LaunchRejected(409, f"job is already {task['status']}")
 
