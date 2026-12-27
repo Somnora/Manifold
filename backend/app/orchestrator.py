@@ -164,9 +164,11 @@ UNCONFIRMED_CREATE_GRACE_SECONDS = 300.0
 # Written with a create's known outcome: the call answered (an instance id,
 # or a refusal that means nothing was started), so the stamp made before
 # the call (see _launch_with_retry) no longer stands for anything.
-_NOT_KNOWN = ". Whether a machine was started"
 _NO_CREATE_PENDING = {"create_unconfirmed_at": None,
                       "create_unconfirmed_name": None}
+# Begins what a launch's error says about a create that got no answer. It is
+# replaced once Manifold has looked for the machine.
+_NOT_KNOWN = ". Whether a machine was started"
 
 # Lambda takes one launch in 12 seconds, at most five a minute. A cluster asks
 # for all its nodes at once, so a launch that was turned away waits for its turn:
@@ -4939,6 +4941,8 @@ class Orchestrator:
                 plan.skipped.append({**f, "reason": full})
                 continue
             try:
+                # Asked first: now nothing is there but an earlier file.
+                name = saved_as(prefs.local_dir, instance_id, f["path"])
                 written = await self._download_to_local(
                     instance_id, real_name(f), prefs.local_dir)
             except Exception as exc:   # noqa: BLE001 - report, never raise
@@ -4950,7 +4954,7 @@ class Orchestrator:
                 plan.skipped.append({**f, "reason": reason})
                 continue
             here[f["path"]] = {**f, "bytes_written": written}
-            if name := saved_as(prefs.local_dir, instance_id, f["path"]):
+            if name:
                 here[f["path"]]["saved_as"] = name
             safe[f["path"]] = version(f)
         report["downloaded"] = list(here.values())

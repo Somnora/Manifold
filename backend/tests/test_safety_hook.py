@@ -9,6 +9,7 @@ when an unattended run would just leave the GPU billing against a 409.
 
 import os
 import re
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -223,6 +224,27 @@ def test_two_names_that_differ_only_in_case_are_two_files_here(client, tmp_path)
     said = [e["detail"] for e in client.get("/audit").json()["entries"]
             if e["action"] == "data_rescue"]
     assert ("2 of them under another name" in said[0]) is one_name
+
+
+def test_a_disk_that_spells_a_name_in_its_own_way(client, tmp_path, monkeypatch):
+    """The older format of a Mac (HFS+) lists "\u00fc" as "u" and two dots. What
+    was just saved there looked like another file in its place, and the report
+    named a file that was not there (Phase 303)."""
+    instance_id = launch_and_wait(client)
+    wait_connected(client, instance_id)
+    orch = client.app.state.orchestrator
+    ssh = orch.connections[instance_id].ssh_connection()
+    ssh.sftp_files["/workspace/ephemeral/outputs/m\u00fc.pt"] = b"weights"
+
+    async def look(_instance_id):
+        return [{"path": "outputs/m\u00fc.pt", "size_bytes": 7, "modified": "x"}], None, ""
+    orch._look_for_files = look
+    listed = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda *place: [
+        unicodedata.normalize("NFD", name) for name in listed(*place)])
+    set_data_safety(client, to_filesystem=False, to_local=True, local_dir=str(tmp_path))
+    rescue = client.post(f"/instances/{instance_id}/rescue").json()["rescue"]
+    assert rescue["unsaved"] == [] and "saved_as" not in rescue["downloaded"][0]
 
 
 def test_a_name_that_is_taken_gets_a_mark_and_keeps_its_ending(tmp_path, monkeypatch):

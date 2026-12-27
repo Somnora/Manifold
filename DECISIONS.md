@@ -21897,3 +21897,14 @@ almost seven hours of a GPU, and the scorecard had no number in it.
 **What.** The failures are counted for each question by itself: the server, the model and what it is told
 to do. The last one matters when one model is teacher and judge. The text is the same in all three
 templates, as before.
+
+## 2026-12-27 - Phase 303: phases 296 to 302 read once more
+
+One fault. The name under which a file is saved here (Phase 299) was asked again after the copy, for the
+report. A disk in the older format of a Mac (HFS+) lists "ü" as "u" and two dots. The file that had just
+arrived looked like another one in its place, and the report named a file that does not exist. The name is
+asked before the copy now. Tried on such a disk.
+
+**Known and left.** On such a disk a second try of a refused termination copies a file with such a letter
+once more, under a marked name. Nobody can tell there whether the file in its place has the same name or
+the other spelling of it, and two copies are better than one too few.
