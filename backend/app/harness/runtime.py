@@ -201,6 +201,7 @@ from app.harness.workspace import (
 )
 from app.harness.workspace import same_or_inside as same_or_inside_local
 from app.model_client import ModelClientError
+from app.patience import Patience
 
 log = logging.getLogger("manifold.harness.runtime")
 
@@ -217,9 +218,6 @@ BUSY_STATUSES = ("running", "waiting_approval")
 # APIs (kind "api") may reject the field, so it is not replayed there.
 REPLAY_REASONING_KINDS = ("instance", "local")
 
-# Retries of one model call when the gateway says "not now" (retry_after).
-MAX_MODEL_RETRIES = 3
-MAX_RETRY_WAIT_SECONDS = 30.0
 # The compaction trigger when the server answered context_length_exceeded.
 OVERFLOW_CAUSE = "context_length_exceeded"
 # Consecutive repair requests (a reply that tried to call a tool and has no
@@ -991,6 +989,9 @@ class _Reply:
     tier: str | None = None
     escalated_model: str | None = None
     escalation_reason: str | None = None
+    # The stream ended before the reply did, so the same request may bring a whole
+    # one. Not true of a reply that Manifold itself stopped reading.
+    broke_off: bool = False
 
 
 # -- the runtime ----------------------------------------------------------------------
@@ -4195,7 +4196,7 @@ class HarnessRuntime:
         "final" (no tool calls) or "stop" (the run already wrote its
         status)."""
         sid = run.sid
-        retries = 0
+        patience = Patience()
         while True:
             session = self._session_or_404(sid)
             turns = self.db.list_harness_turns(sid)
@@ -4204,6 +4205,7 @@ class HarnessRuntime:
             except (RouteError, ModelClientError) as raw_exc:
                 exc = (raw_exc if isinstance(raw_exc, RouteError)
                        else route_error_from_upstream(raw_exc))
+                failed = "model call failed"
                 if exc.code == "context_length_exceeded":
                     if run.overflow_retried:
                         self._pause(run, "context_exhausted")
@@ -4222,28 +4224,30 @@ class HarnessRuntime:
                         and not any(t["role"] == "assistant" for t in turns)):
                     self._switch_to_fallback(run, session, exc.message)
                     continue
-                if exc.retry_after is not None and retries < MAX_MODEL_RETRIES:
-                    # A retry is a model call too (DESIGN 8.4): a failed
-                    # attempt the server began answering was counted, so
-                    # the cap is checked before another goes out.
-                    if self._budget_reached(run):
-                        return "stop"
-                    retries += 1
-                    wait = min(float(exc.retry_after) * (2 ** (retries - 1)),
-                               MAX_RETRY_WAIT_SECONDS)
-                    self.events.publish(sid, "model_retry", {
-                        "attempt": retries, "wait_seconds": wait, "code": exc.code,
-                        "message": exc.message[:500]})
-                    await self._sleep(wait)
-                    continue
-                self._fail(run, f"model call failed: {exc.message}")
+            else:
+                # The server answered: a later overflow gets its own retry.
+                run.overflow_retried = False
+                if reply.error is None:
+                    return await self._after_reply(run, reply)
+                failed = "model stream failed"
+                exc = RouteError(502, reply.error, "upstream_error",
+                                 lost=reply.broke_off)
+            wait = patience.wait_after(exc)
+            if wait is None:
+                again = (f" (asked again {patience.tries} "
+                         f"time{'' if patience.tries == 1 else 's'})"
+                         if patience.tries else "")
+                self._fail(run, f"{failed}: {exc.message}{again}")
                 return "stop"
-            # The server answered: a later overflow gets its own retry.
-            run.overflow_retried = False
-            if reply.error is not None:
-                self._fail(run, f"model stream failed: {reply.error}")
+            # A retry is a model call too (DESIGN 8.4): a failed attempt the
+            # server began answering was counted, so the cap is checked before
+            # another goes out.
+            if self._budget_reached(run):
                 return "stop"
-            return await self._after_reply(run, reply)
+            self.events.publish(sid, "model_retry", {
+                "attempt": patience.tries, "wait_seconds": wait, "code": exc.code,
+                "message": exc.message[:500]})
+            await self._sleep(wait)
 
     async def _call_model(self, run: _Run, session: dict, turns: list[dict]) -> _Reply:
         """Build the request from stored rows, stream the reply, emit its
@@ -4400,12 +4404,13 @@ class HarnessRuntime:
             handle(item)
         run.streaming = False
         if error is not None:
-            # The stream itself said it failed: the caller fails the run
-            # without _after_reply, so the request is counted here.
+            # The stream itself said it failed: the caller does not get to
+            # _after_reply, so the request is counted here.
             count_failed()
         return _Reply(
             content="".join(run.partial_content), reasoning="".join(run.partial_reasoning),
-            calls=calls, finish=finish, error=error, raw_content="".join(raw),
+            calls=calls, finish=finish, error=error, broke_off=error is not None,
+            raw_content="".join(raw),
             dropped_calls=normalizer.dropped_calls, repairs=normalizer.repairs,
             latency_ms=int((self._clock() - started) * 1000), payload=payload, step=step,
             label=run.stream_label, replay_reasoning=replay,

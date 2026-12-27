@@ -37,7 +37,9 @@ from .db import Database, utcnow
 from .dispatcher import ParameterError, coerce_parameters
 from .frontier import limit_with_thinking
 from .lambda_api import LambdaAPIError
+from .gateway_router import RouteError, route_error_from_upstream
 from .model_client import ModelClientError
+from .patience import Patience
 from .gateway_middleware import sse_data
 from .orchestrator import (LaunchRejected, Orchestrator, TerminationBlocked,
                            TerminationRefused)
@@ -347,6 +349,7 @@ class Autopilot:
             {"role": "user", "content": "Begin. What is your first action?"},
         ]
         failures = 0
+        patience = Patience()
         # max_steps == 0 means UNLIMITED (an explicit user choice): the run
         # ends only via done/cancel/failure. Still bounded in every way that
         # matters - the money is behind approval gates and the launch guards,
@@ -356,22 +359,21 @@ class Autopilot:
         try:
             for seq in steps:
                 try:
-                    reply = await asyncio.wait_for(
-                        self._chat(client_fn, brain_model,
-                                   brain_port, messages),
-                        timeout=self.settings.autopilot.chat_timeout_seconds,
-                    )
+                    reply = await self._reply(run_id, patience, client_fn, brain_model,
+                                              brain_port, messages)
                 except (ModelClientError, asyncio.TimeoutError) as exc:
                     failures += 1
+                    said = str(exc) or "no answer in time"
                     self._record(run_id, seq, thought="",
                                  action="__brain_error__", args={},
-                                 result={"error": str(exc)})
-                    if failures >= MAX_CONSECUTIVE_FAILURES:
+                                 result={"error": said})
+                    if patience.tries or failures >= MAX_CONSECUTIVE_FAILURES:
                         self._finish(run_id, seq, "failed",
-                                     error=f"brain unreachable: {exc}")
+                                     error=f"brain unreachable: {said}")
                         return
                     await self._sleep(2)
                     continue
+                patience = Patience()
 
                 messages.append({"role": "assistant", "content": reply})
                 parsed, parse_err = parse_action(reply)
@@ -499,11 +501,36 @@ class Autopilot:
 
     # -- talking to the brain ------------------------------------------------------------
 
+    async def _reply(self, run_id: str, patience: Patience, client_fn, model: str,
+                     port: int, messages: list[dict]) -> str:
+        """The next reply. A model that gives no answer for a moment is asked again,
+        which takes no step of the run; its card says so meanwhile (Phase 277)."""
+        while True:
+            try:
+                reply = await asyncio.wait_for(
+                    self._chat(client_fn, model, port, messages),
+                    timeout=self.settings.autopilot.chat_timeout_seconds)
+            except (ModelClientError, asyncio.TimeoutError) as exc:
+                wait = patience.wait_after(
+                    route_error_from_upstream(exc) if isinstance(exc, ModelClientError)
+                    else RouteError(504, "", "timeout", lost=True))
+                if wait is None:
+                    raise
+                self.db.update_agent_run(run_id, error=(
+                    f"the model gives no answer, and is asked again: "
+                    f"{str(exc) or 'no answer in time'}"))
+                await self._sleep(wait)
+                continue
+            if patience.tries:
+                self.db.update_agent_run(run_id, error=None)
+            return reply
+
     async def _chat(self, client_fn, model: str, port: int,
                     messages: list[dict]) -> str:
         client = client_fn()
         if client is None:
-            raise ModelClientError("brain unreachable: no connection/client")
+            raise ModelClientError("brain unreachable: no connection/client",
+                                   unreachable=True)
         payload = {
             "model": model,
             "messages": messages,

@@ -163,7 +163,7 @@ class RouteError(Exception):
     def __init__(self, status: int, message: str, code: str,
                  kind: str = "invalid_request_error", *,
                  retry_after: int | None = None, upstream: bool = False,
-                 extra: dict | None = None):
+                 extra: dict | None = None, lost: bool = False):
         super().__init__(message)
         self.status = status
         self.message = message
@@ -178,6 +178,9 @@ class RouteError(Exception):
         # quote the request back (validation errors do), so it goes to the
         # client that sent the request and is NOT kept in the request log.
         self.upstream = upstream
+        # The server had the request, and its answer never came or broke off. It
+        # may have worked on it, so only who can afford that sends it again.
+        self.lost = lost
 
 
 def _targets_for_name(requested: str,
@@ -603,7 +606,9 @@ def route_error_from_upstream(exc: ModelClientError) -> RouteError:
         return RouteError(503, message, "upstream_unavailable", "api_error",
                           retry_after=5, upstream=quoted)
     return RouteError(502, message, "upstream_error", "api_error",
-                      upstream=quoted)
+                      upstream=quoted,
+                      retry_after=5 if exc.unreachable else None,
+                      lost=not exc.unreachable and (status is None or status >= 500))
 
 
 # Tokens left unasked-for when max_tokens is cut to fit the context: the

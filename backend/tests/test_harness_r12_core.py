@@ -286,8 +286,9 @@ async def test_conf4_a_reply_that_fails_mid_stream_is_counted(tmp_path, runtimes
     sid = await start(runtime, "go")
     row = await wait_run_end(runtime, sid)
     assert (row["status"], row["status_reason"]) == ("failed", "model_error")
-    assert len(model.payloads) == 1
-    assert row["tokens_used"] > 4000 // 4, row["tokens_used"]   # the prompt and the text
+    assert len(model.payloads) == 4         # asked again three times (Phase 277)
+    # the prompt and the text, of each
+    assert row["tokens_used"] > 4 * 4000 // 4, row["tokens_used"]
     assert row["tokens_estimated"] in (1, True)
 
 
@@ -306,7 +307,8 @@ async def test_conf4_repeated_failures_trip_the_token_budget(tmp_path, runtimes)
     runtime = runtimes(tmp_path, model)
     sid = await start(runtime, "go", token_budget=1000)
     row = await wait_run_end(runtime, sid)
-    assert row["status"] == "failed" and row["tokens_used"] >= 1000, row["tokens_used"]
+    assert (row["status"], row["status_reason"]) == ("paused", "token_budget_reached")
+    assert row["tokens_used"] >= 1000, row["tokens_used"]
     await runtime.resume(sid, **ADMIN)
     row = await wait_run_end(runtime, sid)
     assert (row["status"], row["status_reason"]) == ("paused", "token_budget_reached")

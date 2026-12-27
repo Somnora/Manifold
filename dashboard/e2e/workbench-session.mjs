@@ -30,6 +30,7 @@ const CHECK = "sh check.sh";
 // -- the scripted model ------------------------------------------------------------
 
 let finish;               // ends the reply to "Say it slowly"
+let away = false;         // the model server answers "not now"
 
 // What the model does, by a word in the person's newest message. Each entry
 // is one reply: [tool, arguments], or text, which ends the run.
@@ -46,6 +47,7 @@ const SCRIPTS = {
   ]),
   "Leave it": ["Leaving calc.py as it is."],
   "Say it slowly": [{ text: "This much is there already.", until: new Promise((r) => (finish = r)) }],
+  "Are you there": ["Yes, here again."],
   "Look it up": [["mcp__notes__search", { text: "add" }], "The notes say it all."],
   // The first reply only writes its call as text. Nothing has run by the next
   // request, so the model sends the same text again.
@@ -53,6 +55,7 @@ const SCRIPTS = {
 };
 
 function answer({ messages }) {
+  if (away) return { status: 503, error: "The server is busy" };
   const said = (m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content));
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role !== "user") continue;
@@ -240,6 +243,22 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   ok((await results()).at(-1).content.includes("def add(a, b)"),
      "the call it sent again ran");
   await shot("6-call-as-text");
+
+  // 6b. The model's server gives no answer for a moment. That was the end of the
+  // run after half a minute (Phase 277), and nothing on the page said why it stood.
+  away = true;
+  await composer.fill("Are you there?");
+  await composer.press("Enter");
+  const noAnswer = stream.getByText("The model gives no answer, so it is asked again");
+  await noAnswer.waitFor();
+  ok(squash(await noAnswer.innerText()).includes("The server is busy") &&
+     (await view()).status === "running", "the page says that the model gives no answer");
+  await until("the newest line in view", atTheEnd, 5000);
+  await shot("6b-no-answer");
+  away = false;
+  await page.getByText("Yes, here again.").first().waitFor();
+  await noAnswer.waitFor({ state: "detached" });
+  ok(true, "and goes on when it answers again");
 
   // 7. Settings lists the folder; removing it closes the session's folder.
   await visit(page, `${base}/settings/`, "/harness/local-folders");

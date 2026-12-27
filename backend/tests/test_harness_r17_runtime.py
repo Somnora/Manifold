@@ -142,7 +142,8 @@ async def test_conf0_a_mid_stream_failure_inside_a_call_counts_its_arguments(tmp
     runtime, sid = await _argument_session(tmp_path, runtimes, model, token_budget=5000)
     await runtime.send_message(sid, "write a big file", **ADMIN)
     row = await wait_run_end(runtime, sid)
-    assert (row["status"], row["status_reason"]) == ("failed", "model_error")
+    # It would be asked again (Phase 277), but this one used up the budget.
+    assert (row["status"], row["status_reason"]) == ("paused", "token_budget_reached")
     prompt = estimate_tokens(model.payloads[0])
     assert row["tokens_used"] == prompt + _generated(ARG_CHARS), (row["tokens_used"], prompt)
     assert row["tokens_estimated"]

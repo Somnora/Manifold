@@ -890,14 +890,16 @@ async def test_a_retry_after_error_is_retried_with_backoff(tmp_path, repo, runti
     assert retry["attempt"] == 1 and retry["wait_seconds"] == 5.0
 
 
-async def test_retries_give_up_after_three(tmp_path, repo, runtimes):
-    model = ScriptedModel([Reply(error="overloaded", status=503) for _ in range(4)])
+async def test_a_busy_server_is_asked_for_ten_minutes(tmp_path, repo, runtimes):
+    model = ScriptedModel([Reply(error="overloaded", status=503) for _ in range(40)])
     runtime = runtimes(tmp_path, model)
     sid = await start(runtime, "hello", **local(repo))
     row = await wait_run_end(runtime, sid)
     assert row["status"] == "failed" and "overloaded" in row["last_error"]
     waits = [s for s in runtime._sleep.calls if s >= 5]
-    assert waits == [5.0, 10.0, 20.0]
+    assert waits[:5] == [5.0, 10.0, 20.0, 30.0, 30.0]
+    assert 600 <= sum(waits) < 630
+    assert f"asked again {len(waits)} times" in row["last_error"]
 
 
 OVERFLOW = ("This model's maximum context length is 4096 tokens. However, you requested "
@@ -928,12 +930,13 @@ async def test_an_overflow_that_survives_compaction_pauses(tmp_path, repo, runti
 
 
 async def test_a_cut_stream_fails_the_session_honestly(tmp_path, repo, runtimes):
-    model = ScriptedModel([Reply(content="partial", cut=True)])
+    model = ScriptedModel([Reply(content="partial", cut=True) for _ in range(9)])
     runtime = runtimes(tmp_path, model)
     sid = await start(runtime, "go", **local(repo))
     row = await wait_run_end(runtime, sid)
     assert row["status"] == "failed"
     assert "closed the stream" in row["last_error"]
+    assert len(model.payloads) == 4         # each of them is paid for
 
 
 # == creation checks, visibility, model info ======================================================

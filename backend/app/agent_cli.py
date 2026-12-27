@@ -980,6 +980,11 @@ class AgentCLI:
                 f"Auto-escalation armed for next turn -> {data.get('deep_model')} "
                 f"({data.get('reason')})"
             )
+        elif kind == "model_retry":
+            self.ui.finish_assistant(None)      # the reply starts from the beginning
+            self.ui.warn(f"The model gives no answer, and is asked again in "
+                         f"{float(data.get('wait_seconds') or 0):.0f}s: "
+                         f"{data.get('message') or ''}")
         elif kind == "compaction":
             self.ui.warn("Context compacted to preserve prompt window.")
         elif kind == "error":

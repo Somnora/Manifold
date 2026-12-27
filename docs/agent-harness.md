@@ -1093,6 +1093,11 @@ the repository, so that the commit its results name can still be looked at.
   answering is not counted. Neither is a summarizer request that fails: it
   is not streamed, so nothing shows the server began answering it. A retry checks the
   budget before it is sent.
+- A model that gives no answer is asked again. When it cannot be reached, or says that
+  it is busy or still loading, the session waits for up to ten minutes; when a reply
+  broke off or the server had an error, it asks three more times. Each time there is a
+  `model_retry` event with the reason. Only then is the session `failed`. A refusal,
+  such as a wrong key, ends it at once.
 - `manifold_ops` `launch_gpu` launches exactly the instance type the model
   asked for, the one its approval card names. `launch.fallback_instance_types`
   in `config.yaml` is never used for a session's launch: when the type has

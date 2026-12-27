@@ -95,6 +95,21 @@ def test_the_end_of_a_reply_deleted_from_the_feed_is_still_printed(db):
     asyncio.run(http.aclose())
 
 
+def test_a_model_that_gives_no_answer_is_named(db):
+    """The reply starts again after it (Phase 277), on a line of its own."""
+    hub = EventHub(HarnessStore(db), clock=FakeClock())
+    cli, http, out = _cli(lambda request: httpx.Response(404))
+    hub.delta("hs_a", "text_delta", "The ans")
+    hub.publish("hs_a", "model_retry", {"attempt": 1, "wait_seconds": 5.0,
+                                        "code": "upstream_error", "message": "no network"})
+    hub.publish("hs_a", "assistant_turn", {"content": "The answer is 42."})
+    _feed(cli, db, 0)
+    said, note, answer = "".join(out).strip().split("\n")
+    assert (said, answer) == ("The ans", "The answer is 42.")
+    assert "asked again in 5s: no network" in note
+    asyncio.run(http.aclose())
+
+
 def test_a_reply_read_only_after_it_was_saved_is_printed_once(db):
     hub = EventHub(HarnessStore(db), clock=FakeClock())
     cli, http, out = _cli(lambda request: httpx.Response(404))

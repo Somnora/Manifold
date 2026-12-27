@@ -21305,3 +21305,32 @@ asked once in a pass.
   because only one machine may run. The older job has the first turn after that.
 - *Several at once when the limits allow it*: the limits, the teardown and the idle
   check all count on one such job at a time, so that is a change of its own.
+
+## 2026-12-27 - Phase 277: an agent waits for its model
+
+An agent session was "failed" half a minute after its model stopped answering, and at
+once when the model could not be reached at all or a reply broke off. Autopilot gave up
+after three tries, two seconds apart. A computer that wakes up without network, or an
+SSH connection that is made again, ended the work of a night that way.
+
+Both now ask again, by the same rule (`patience.py`):
+- The request never left, or the server said "not now": for ten minutes, at most 30
+  seconds apart. That costs nothing. Only the waits count, so a sleep of this computer
+  does not use them up.
+- The server had the request, and its answer never came or broke off: three times. Each
+  one is paid for, and it may be the request that breaks the server. This includes a
+  server error (500).
+- Any other refusal, such as a wrong key: not at all.
+
+Nothing of a broken reply is kept and none of its tools ran, so the second request is
+the same as the first. The token budget is checked before each. A reply that Manifold
+stopped reading because it was too long is still not asked for again. The Workbench,
+`manifold-agent` and the run's card in Autopilot say meanwhile that the model gives no
+answer, and Interrupt works at once.
+
+The gateway itself still sends a request only once (`is_retriable`): its clients have
+their own rules. An unreachable model server now gets a `Retry-After` there.
+
+- *Pause the session instead*: then somebody has to be there to resume it, which is
+  what was missing at night.
+- *Wait for hours*: a machine that this session keeps busy costs money meanwhile.

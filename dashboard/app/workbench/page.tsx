@@ -152,6 +152,8 @@ export default function WorkbenchPage() {
   // Live SSE streaming deltas (reset whenever turn completes or session changes).
   const [liveThinking, setLiveThinking] = useState("");
   const [liveText, setLiveText] = useState("");
+  // What the model's server said, while it is asked again and again.
+  const [noAnswer, setNoAnswer] = useState("");
   const [liveToolOutput, setLiveToolOutput] = useState("");
   const [sseConnected, setSseConnected] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
@@ -246,6 +248,19 @@ export default function WorkbenchPage() {
 
     function onEvent({ kind, data }: SessionEvent) {
       const text = data?.text ? String(data.text) : "";
+      if (kind === "model_retry") {
+        // The reply starts again from the beginning.
+        setLiveThinking("");
+        setLiveText("");
+        setNoAnswer(String(data?.message ?? ""));
+      } else if (
+        kind === "reasoning_delta" ||
+        kind === "text_delta" ||
+        kind === "assistant_turn" ||
+        kind === "session_status"
+      ) {
+        setNoAnswer("");
+      }
       if (kind === "reasoning_delta") {
         setLiveThinking((prev) => prev + text);
       } else if (kind === "text_delta") {
@@ -282,6 +297,7 @@ export default function WorkbenchPage() {
     async function follow() {
       setLiveThinking("");
       setLiveText("");
+      setNoAnswer("");
       setLiveToolOutput("");
       setSseConnected(false);
       if (activeId) await followSession(activeId, ctrl.signal, onEvent, setSseConnected);
@@ -935,6 +951,16 @@ export default function WorkbenchPage() {
                             </pre>
                           )}
                         </div>
+                      )}
+
+                      {noAnswer && session.running && (
+                        <p
+                          role="status"
+                          className="break-words rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+                        >
+                          The model gives no answer, so it is asked again:{" "}
+                          {noAnswer}
+                        </p>
                       )}
 
                       {/* What the run did by Manifold's own records, below
