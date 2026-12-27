@@ -1,7 +1,8 @@
 """Phase 263: a machine that bills and does not answer rings the bell.
 
 Nothing ends such a machine, because its files could not be saved. That is
-right, and nobody was told: it billed until somebody happened to look.
+right, and nobody was told: it billed until somebody happened to look. One that
+has never answered has no files, so the idle timeout ends it (Phase 270).
 """
 
 import asyncio
@@ -9,8 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.config import SSHSettings
+from app.config import LaunchPolicy, SSHSettings
 from app.connections import ConnectionState, ManagedConnection
+from app.dispatcher import Dispatcher
+from app.lambda_api import MockLambdaClient
+from app.orchestrator import OBSERVED_STOP_STATUSES, Orchestrator
+from app.task_queue import SQLiteTaskQueue
+from tests.conftest import make_settings
 from tests.test_idle_matrix import Harness
 
 
@@ -60,6 +66,143 @@ async def test_it_is_said_once_with_what_it_costs(rig):
     assert rig.harness.terminated == []
     [row] = [e for e in rig.db.list_audit() if e["action"] == "instance_unreachable"]
     assert "no SSH connection for 10 min" in row["detail"]
+
+
+# == it has never answered at all (Phase 270) =====================================
+
+
+def never(rig, instance_id="i-1", **fields):
+    """As a boot leaves it whose machine never took an SSH connection: closed
+    as failed, and set back to active because its cloud lists it."""
+    launch = rig.add(instance_id, connected=False)
+    rig.db.update_launch(launch, ssh_unanswered_at="2026-12-27T01:00:00+00:00", **fields)
+    return launch
+
+
+async def test_the_idle_timeout_ends_one_that_never_answered(rig):
+    """Every job and file comes over that connection, so there is nothing to
+    save. It billed until somebody came."""
+    never(rig, idle_timeout_seconds=1800)
+    await rig.minutes(11)
+    [(kind, title, body)] = rig.told
+    assert (kind, title) == ("instance_unreachable", "gpu_1x_a10 has never answered")
+    assert "costs $1.29 an hour" in body and "ends it in 20 minutes unless it answers" in body
+    assert rig.d.activity_status("i-1") == {
+        "state": "never_answered", "busy": None, "age_seconds": 0.0,
+        "reason": "it has never answered over SSH, so nothing was put on it; the idle "
+                  "timeout ends it in 20 min unless it answers"}
+    silent = rig.d.never_answered_for("i-1", rig.db.find_launch_by_instance("i-1"))
+    assert rig.d.idle_status("i-1", silent) == {
+        "idle_seconds": 600, "timeout_seconds": 1800, "keep_alive": False}
+    await rig.minutes(19)
+    assert rig.harness.terminated == []
+    await rig.minutes(1)
+    [(ended, how)] = rig.harness.terminated
+    assert ended == "i-1" and how["force"] is False
+    assert "never answered over SSH" in how["reason"] and len(rig.told) == 1
+
+
+async def test_one_with_a_script_of_its_own_is_left_alone(rig):
+    """The script may have written something there, and ran without us."""
+    never(rig, idle_timeout_seconds=1800, max_lifetime_seconds=3600,
+          launched_at="2026-12-20T01:00:00+00:00")
+    rig.db._execute("UPDATE launches SET bootstrap = 'python train.py'")
+    await rig.minutes(100)
+    assert rig.harness.terminated == []
+
+
+@pytest.mark.parametrize("fields", [
+    {"connected_at": "2026-12-27T01:00:00+00:00"},
+    {"keep_alive": 1},
+    {"ssh_unanswered_at": None}])               # nobody wrote down that it never did
+async def test_every_other_machine_out_of_reach_is_left_alone(rig, fields):
+    never(rig, idle_timeout_seconds=1800)
+    rig.db.update_launch(rig.db.find_launch_by_instance("i-1")["id"], **fields)
+    await rig.minutes(100)
+    assert rig.harness.terminated == []
+    assert "Manifold ends it" not in rig.told[0][2]
+
+
+async def test_one_that_answers_after_all_is_an_ordinary_machine(rig):
+    launch = never(rig, idle_timeout_seconds=1800)
+    await rig.minutes(25)
+    rig.link(True)
+    rig.db.update_launch(launch, ssh_unanswered_at=None)    # as the connection does
+    await rig.minutes(1)
+    rig.link(False)
+    await rig.minutes(100)
+    assert rig.harness.terminated == []
+
+
+async def test_a_restart_gives_it_the_whole_time_again(rig):
+    never(rig, idle_timeout_seconds=1800)
+    await rig.minutes(25)
+    rig.orch.restarted.add("i-1")
+    await rig.minutes(29)
+    assert rig.harness.terminated == []
+    await rig.minutes(2)
+    assert len(rig.harness.terminated) == 1
+
+
+async def test_it_is_not_ended_while_this_computer_may_be_the_reason(rig):
+    never(rig, idle_timeout_seconds=1800)
+    await rig.minutes(25)
+    rig.orch._live_ids = set()                  # its cloud does not list it now
+    await rig.minutes(20)
+    assert rig.harness.terminated == []
+    rig.orch._live_ids = {"i-1"}
+    rig.clock.awake = False                     # and then the computer slept
+    await rig.minutes(5)
+    assert rig.harness.terminated == []
+    rig.clock.awake = True
+    await rig.minutes(1)
+    assert len(rig.harness.terminated) == 1
+
+
+async def test_from_the_launch_to_its_end(tmp_path, db):
+    """Everything between them is real: the boot's own time limit, the sync that
+    sets the launch back to active, the idle check and the termination."""
+    settings = make_settings(tmp_path, launch=LaunchPolicy(
+        boot_timeout_seconds=5, boot_poll_seconds=0.01, provisioning_timeout_seconds=0.05))
+
+    def refused(_host):
+        async def dial():
+            raise ConnectionError("connection refused")
+        return dial
+
+    client = MockLambdaClient()
+    orch = Orchestrator(settings, client, db, connect_fn=refused)
+    told = []
+    orch.notifier = SimpleNamespace(
+        notify=lambda kind, title, body="", ref=None: told.append((kind, title)))
+    d = Dispatcher(settings, orch, SQLiteTaskQueue(db), {}, db, client)
+    d.notifier = orch.notifier
+    d.awake = SimpleNamespace(long_enough=lambda limit: True, seconds=lambda: 9e9)
+    clock = SimpleNamespace(now=1000.0)
+    d._clock = lambda: clock.now
+    launch = await orch.request_launch(
+        instance_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data")
+    assert (await orch.wait_for_launch(launch["id"], timeout=5.0))["status"] == "failed"
+    [machine] = client.instances
+    await orch.instances_with_state()
+    assert db.get_launch(launch["id"])["status"] == "active"
+    for _ in range(int(settings.idle.timeout_seconds // 60)):
+        await d._check_idle()
+        clock.now += 60
+    assert client.instances[machine].status == "active"
+    await d._check_idle()
+    assert client.instances[machine].status in OBSERVED_STOP_STATUSES
+    assert db.get_launch(launch["id"])["status"] == "terminated"
+    # Not also "was not checked for unsaved files": there were none.
+    assert [kind for kind, _ in told] == ["setup_incomplete", "instance_unreachable"]
+    await orch.shutdown()
+
+
+async def test_its_max_lifetime_ends_it_too(rig):
+    never(rig, keep_alive=1, max_lifetime_seconds=3600,
+          launched_at="2026-12-20T01:00:00+00:00")
+    await rig.minutes(1)
+    assert [ended for ended, _ in rig.harness.terminated] == ["i-1"]
 
 
 async def test_a_short_break_says_nothing(rig):
@@ -176,3 +319,24 @@ async def test_why_is_never_empty(error, says):
         assert conn.last_error == says
     finally:
         await conn.close()
+
+
+def test_only_one_that_never_answered_has_a_countdown_without_a_connection(client):
+    from tests.test_safety_hook import launch_and_wait, wait_connected
+    iid = launch_and_wait(client)
+    wait_connected(client, iid)
+    app = client.app
+    app.state.orchestrator.connections[iid].state = ConnectionState.RECONNECTING
+
+    def idle():
+        [machine] = client.get("/instances").json()["instances"]
+        assert machine["connection_state"] == "reconnecting"
+        return machine["idle"]
+
+    assert idle() is None
+    app.state.dispatcher._out_of_reach[iid] = app.state.dispatcher._clock() - 300
+    app.state.orchestrator.db._execute(
+        "UPDATE launches SET connected_at = NULL, ssh_unanswered_at = '2026-12-27T01:00:00+00:00'")
+    assert 299 <= idle()["idle_seconds"] <= 330 and idle()["keep_alive"] is False
+    assert client.post(f"/instances/{iid}/keep-alive", json={"enabled": True}).status_code == 200
+    assert idle()["keep_alive"] is True

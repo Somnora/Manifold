@@ -3111,9 +3111,13 @@ def create_app(
             # Idle auto-termination countdown + keep-alive switch state, so
             # the card can warn BEFORE the dispatcher acts (a live instance
             # vanished mid-test-session with no warning; never again).
+            # Without a connection only for a machine that has never answered:
+            # the idle timeout ends no other one (Phase 270).
+            silent = dispatcher.never_answered_for(inst["id"], launch)
             inst["idle"] = (
-                dispatcher.idle_status(inst["id"])
-                if inst["connection_state"] == "connected" else None
+                dispatcher.idle_status(inst["id"], silent)
+                if inst["connection_state"] == "connected" or silent is not None
+                else None
             )
             # WHY the sweep judges it that way (Phase 94). idle_seconds alone
             # cannot distinguish a model loading its weights from a box

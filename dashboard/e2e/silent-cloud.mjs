@@ -228,6 +228,23 @@ await page.getByText("Its cloud was asked to restart it at").waitFor({ timeout: 
 ok(restarts.join() === ",night-agent", "a yes restarts it, and the card says so");
 await shot("restarted");
 
+// 8a. One that has never answered is ended by the idle timeout (Phase 270).
+const never = "it has never answered over SSH, so nothing was put on it; " +
+  "the idle timeout ends it in 25 min unless it answers";
+answer = { ...answer, instances: [{ ...box, connection_state: "reconnecting",
+  connection_error: "no answer",
+  idle: { idle_seconds: 300, timeout_seconds: 1800, keep_alive: false },
+  activity: { state: "never_answered", busy: null, reason: never, age_seconds: 1 } }] };
+await open();
+await page.getByText(`Connection: no answer. It costs money meanwhile: ${never}.`)
+  .waitFor({ timeout: 10000 });
+ok(!(await body.innerText()).includes("does not end it"),
+   "a machine that never answered says when it is ended");
+ok((await body.innerText()).includes("Idle timeout: 30m") &&
+   await page.getByRole("button", { name: "Keep alive", exact: true }).isVisible(),
+   "and can be kept, as the notification says");
+await shot("never-answered");
+
 // 8b. A machine that runs and whose setup did not finish (Phase 267).
 const problem = "Manifold's setup of this machine did not complete. It stopped at: docker (E: Could not get lock).";
 answer = { ...answer, instances: [{ ...box, setup_problem: problem }] };

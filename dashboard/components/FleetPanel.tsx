@@ -50,6 +50,7 @@ const STATES: Record<string, StateStyle> = {
   detached_running: { label: "detached run", dot: "bg-emerald-500", text: "text-emerald-700" },
   idle_countdown: { label: "idle", dot: "bg-zinc-400", text: "text-zinc-500" },
   unreachable: { label: "unreachable", dot: "bg-amber-500", text: "text-amber-700" },
+  never_answered: { label: "never answered", dot: "bg-amber-500", text: "text-amber-700" },
   // "unknown" covers both "the sweep has not judged it yet" and "the sweep
   // could not tell" (for example the harness could not be asked); the
   // sweep's own reason is shown under it and on hover (review round 21).

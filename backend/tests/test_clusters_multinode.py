@@ -1015,6 +1015,28 @@ async def test_an_unreachable_node_holds_an_idle_cluster(idle):
     assert idle.terminated == [] and idle.cluster_calls == []
 
 
+async def test_a_node_that_never_answered_does_not_hold_an_idle_cluster(idle):
+    """One worker never took an SSH connection, so no mesh and no work: the
+    whole cluster billed until somebody came (Phase 270). A node that did
+    answer once still holds it, as above."""
+    cluster, ids = await idle.cluster(2)
+    idle.orch.connections[ids[1]].state = ConnectionState.RECONNECTING
+    idle.orch.connections[ids[1]].last_error = "no answer"
+    idle.orch._live_ids = set(ids.values())
+    idle.db.update_launch(cluster["nodes"][1]["instance_id"],
+                          connected_at=None, ssh_unanswered_at=utcnow())
+    await idle.dispatcher._check_idle()
+    assert idle.cluster_calls == []             # it has its idle timeout first
+    assert "it ends with its cluster" in \
+        idle.dispatcher.activity_status(ids[1])["reason"]
+    clock = idle.dispatcher._clock
+    idle.dispatcher._clock = lambda: clock() + 7200
+    await idle.dispatcher._check_idle()
+    assert [c for c, _ in idle.cluster_calls] == [cluster["id"]]
+    assert idle.cluster_calls[0][1]["force"] is False
+    assert sorted(i for i, _ in idle.terminated) == sorted(ids.values())
+
+
 async def test_a_node_past_its_ceiling_takes_the_cluster_down(idle):
     """max_lifetime on one node: the whole cluster goes, through
     terminate_cluster(force=False), even while the head serves."""

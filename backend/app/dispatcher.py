@@ -2257,7 +2257,7 @@ class Dispatcher:
             return launch["idle_timeout_seconds"]
         return self.settings.idle.timeout_seconds
 
-    def idle_status(self, instance_id: str) -> dict:
+    def idle_status(self, instance_id: str, silent: float | None = None) -> dict:
         """Idle countdown info for the instance card. idle_seconds counts
         from the last job/terminal activity (0 if none recorded yet).
 
@@ -2269,6 +2269,8 @@ class Dispatcher:
         A cluster node counts from its cluster's most recent activity, as
         the sweep judges it: a worker whose head serves requests is not
         "0m left" (Phase 118 review, round six).
+
+        `silent` is never_answered_for: such a machine's time counts from there.
         """
         last = self.last_activity.get(instance_id)
         cluster_id = self._idle_cluster_of.get(instance_id)
@@ -2279,7 +2281,7 @@ class Dispatcher:
                 if cid == cluster_id and other in self.last_activity])
         idle = max(0.0, self._clock() - last) if last is not None else 0.0
         return {
-            "idle_seconds": round(idle),
+            "idle_seconds": round(idle if silent is None else silent),
             "timeout_seconds": round(self._effective_timeout(instance_id)),
             "keep_alive": self.keep_alive_enabled(instance_id),
         }
@@ -4237,6 +4239,10 @@ class Dispatcher:
         'running', so a ceiling that deferred to it would be permanently
         unreachable on the most expensive workload Manifold runs.
 
+        Neither ends a machine out of reach, whose files could not be saved,
+        unless it has never answered at all: then there are none (Phase 270,
+        never_answered_for).
+
         IDLE (on by default). Connected, no running BATCH task, no agent
         harness session using it (asked live, see _harness_use), no activity
         (job, terminal, or a request to a served model) for
@@ -4331,13 +4337,14 @@ class Dispatcher:
                     if active_over is not None:
                         over, over_kind = active_over, "max_active"
 
+                silent = self.never_answered_for(instance_id, launch)
                 if over is not None:
                     # -- ceiling verdict. At most ONE terminate per instance
                     # per pass: two independent blocks would let the same box
                     # be terminated twice, and the second call re-enters
                     # rescue() against an already-popped connection, gets an
                     # empty report back, and fires a second provider destroy.
-                    if not connected:
+                    if not connected and silent is None:
                         # We cannot rescue what we cannot reach: rescue()
                         # returns an empty report over a dead connection, so
                         # terminating here would destroy data behind a rescue
@@ -4394,6 +4401,28 @@ class Dispatcher:
                         instance_id, "batch_running", True,
                         "a batch job is running here; it pins the instance "
                         "until it completes")
+                    continue
+                if silent is not None:
+                    self.last_activity.pop(instance_id, None)
+                    timeout = self._effective_timeout(instance_id)
+                    left = timeout - silent
+                    if self.keep_alive_enabled(instance_id):
+                        ends = "the idle timeout is switched off for it"
+                    elif left > 0 or not self.awake.long_enough(timeout):
+                        ends = (f"the idle timeout ends it in "
+                                f"{max(1, round(left / 60))} min unless it answers"
+                                if instance_id not in cluster_of else
+                                "it ends with its cluster, when that is idle")
+                    else:
+                        await self._reap(
+                            instance_id, "idle",
+                            f"has never answered over SSH ({silent:.0f}s)",
+                            cluster_of, cluster_verdicts)
+                        continue
+                    self._note_activity(
+                        instance_id, "never_answered", None,
+                        f"it has never answered over SSH, so nothing was put on "
+                        f"it; {ends}")
                     continue
                 if not connected:
                     # Not reachable: don't count unreachable time as idle.
@@ -4785,10 +4814,11 @@ class Dispatcher:
 
         - no batch job is running on a node now (batch_running, busy
           true);
-        - every node is still connected: the single-box path never destroys
-          a box it cannot reach, because the rescue of an unreachable box
-          reports nothing found and the destroy would go ahead
-          (unreachable, busy null: nothing can be concluded about it);
+        - every node is still connected, or has never answered at all: the
+          single-box path never destroys a box it cannot reach, because the
+          rescue of an unreachable box reports nothing found and the destroy
+          would go ahead (unreachable, busy null: nothing can be concluded
+          about it);
         - no node was switched to keep-alive. set_keep_alive touches
           nothing, so the clock below cannot see it (review round four;
           keep_alive, busy false, as the per-node pass says);
@@ -4834,6 +4864,10 @@ class Dispatcher:
         if iid in batch:
             return IdleHold(iid, "batch_running", True,
                             f"a batch job started on n{rank}")
+        if self.never_answered_for(iid, self.db.find_launch_by_instance(iid)
+                                    if iid else None) is not None \
+                and not self.keep_alive_enabled(iid):
+            return None
         if conn is None or conn.state != ConnectionState.CONNECTED:
             return IdleHold(iid, "unreachable", None,
                             f"n{rank} is no longer reachable, so its "
@@ -5031,12 +5065,34 @@ class Dispatcher:
             f"{instance_id} is past its max lifetime but {why}; "
             f"not terminating")
 
+    def never_answered_for(self, instance_id: str | None,
+                            launch: dict | None) -> float | None:
+        """How long Manifold has tried in vain to reach a machine that has
+        never answered it. None for every other machine (Phase 270).
+
+        Such a machine holds nothing: every job, file and terminal comes over
+        that connection. So there is nothing to save, which is why a machine
+        out of reach is otherwise left alone. Its launch has to say so
+        (_ssh_never_answered), and a script that it was launched with could
+        have written something, so one with a script does not count. As for
+        the bell, its cloud has to list it as running: when no cloud answers,
+        it is this computer that has no network."""
+        since = self._out_of_reach.get(instance_id)
+        running, _ = self.orchestrator.last_cloud_snapshot()
+        if (since is None or not launch or launch.get("bootstrap")
+                or launch["status"] in ("launching", "retrying", "booting")
+                or not _ssh_never_answered(launch)
+                or instance_id not in (running or ())):
+            return None
+        return self._clock() - since
+
     def _say_if_out_of_reach(self, instance_id: str, conn,
                              launch: dict | None) -> None:
         """Ring for a machine that runs and does not answer (Phase 263).
 
-        Nothing ends it then, because its files could not be saved, and nobody
-        was told: it billed until somebody happened to look. Said only while
+        Nothing ends it then, unless it has never answered, because its files
+        could not be saved, and nobody was told: it billed until somebody
+        happened to look. Said only while
         its cloud lists it as running. When the cloud does not answer either,
         it is this computer that has no network."""
         if conn.state == ConnectionState.CONNECTED:
@@ -5075,6 +5131,17 @@ class Dispatcher:
                 or instance_id[:12])
         cents = launch.get("hourly_rate_cents")
         cost = f" and costs ${cents / 100:.2f} an hour" if cents else ""
+        silent = self.never_answered_for(instance_id, launch)
+        if silent is not None and not self.keep_alive_enabled(instance_id) \
+                and instance_id not in self._idle_cluster_of:
+            left = max(1, round((self._effective_timeout(instance_id) - silent) / 60))
+            self.notifier.notify(
+                "instance_unreachable", f"{name} has never answered",
+                f"It runs{cost}, but Manifold has had no SSH connection to it "
+                f"since it was started ({why}). Nothing was put on it, so Manifold "
+                f"ends it in {left} minutes unless it answers. To keep it, press "
+                f"Keep alive on its card.", ref=instance_id)
+            return
         self.notifier.notify(
             "instance_unreachable", f"{name} cannot be reached",
             f"It runs{cost}, but Manifold has had no SSH connection to it for "

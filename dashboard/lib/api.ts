@@ -429,6 +429,7 @@ export type Instance = {
       | "idle_countdown"
       | "booting"
       | "unreachable"
+      | "never_answered"
       | "unknown";
     busy: boolean | null;
     reason: string;

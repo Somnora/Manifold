@@ -4563,7 +4563,8 @@ class Orchestrator:
         got to the end of its boot."""
         self.db.note("backend", "terminate_unchecked",
                      f"{instance_id}: {summarize(report)}")
-        if self.notifier is None or (launch and launch["status"] != "active"):
+        if self.notifier is None or (launch and (
+                launch["status"] != "active" or launch["ssh_unanswered_at"])):
             return
         self.notifier.notify(
             "data_transferred",

@@ -98,9 +98,11 @@ export function InstanceCard({
   // terminated (it drops out of the list), so nothing lingers.
   const connected = instance.connection_state === "connected";
   // It runs and nobody can reach it: the idle check or the max lifetime says so.
+  const neverAnswered = !connected && instance.activity?.state === "never_answered";
   const outOfReach =
     !connected &&
-    (instance.activity?.state === "unreachable" ||
+    (neverAnswered ||
+      instance.activity?.state === "unreachable" ||
       instance.ceiling_deferred_by === "instance unreachable");
   const [everConnected, setEverConnected] = useState(false);
   if (connected && !everConnected) setEverConnected(true);
@@ -436,7 +438,7 @@ export function InstanceCard({
         </p>
       )}
 
-      {instance.idle && instance.connection_state === "connected" && (
+      {instance.idle && (connected || neverAnswered) && (
         <div className="mt-2 flex items-center gap-2 text-xs">
           {instance.idle.keep_alive ? (
             <span className="text-emerald-700">
@@ -446,6 +448,10 @@ export function InstanceCard({
                 ? " or it reaches its max lifetime below (keep-alive does not lift that)"
                 : ""}
               .
+            </span>
+          ) : neverAnswered ? (
+            <span className="text-zinc-500">
+              Idle timeout: {Math.round(instance.idle.timeout_seconds / 60)}m
             </span>
           ) : (
             <span
@@ -884,12 +890,17 @@ export function InstanceCard({
         <p className="mt-2 text-xs text-amber-700">
           Connection: {instance.connection_error}
           {outOfReach &&
-            ". It costs money meanwhile, and the idle timeout does not end it. " +
+            ". It costs money meanwhile" +
+              (neverAnswered
+                ? `: ${instance.activity?.reason}. `
+                : ", and the idle timeout does not end it. ") +
               (instance.restart_asked_at
                 ? `Its cloud was asked to restart it at ${new Date(
                     instance.restart_asked_at,
                   ).toLocaleTimeString()}, which can take some minutes.`
-                : "If it hangs, try Restart first: ending it deletes its files.")}
+                : neverAnswered
+                  ? ""
+                  : "If it hangs, try Restart first: ending it deletes its files.")}
         </p>
       )}
       {error && <p className="mt-2 text-xs text-red-700">{error}</p>}

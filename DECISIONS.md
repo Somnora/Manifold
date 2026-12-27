@@ -21154,3 +21154,35 @@ a launch goes on by itself after that. Trying every such test with a launch that
 takes 0.4 s found seven that could fail that way. They now wait for what they
 count (`launch_calls` in `tests/conftest.py`), because one of them would turn a
 release red by chance.
+
+## 2026-12-27 - Phase 270: a machine that has never answered is ended by the idle timeout
+
+Neither the idle timeout nor a max lifetime ends a machine that Manifold cannot
+reach, because its files could not be saved (Phase 263). That also held for one
+that never answered at all since it was started: a boot that hangs, a network
+that does not come up. It is of no use to anybody, holds nothing, and billed until
+somebody came. The bell rang, which helps nobody who is asleep, and an agent or a
+capacity watch may have started it.
+
+Every job, file and terminal of Manifold comes over that connection, so on such a
+machine there is nothing to save. The launch row already says which ones they are
+(`ssh_unanswered_at`, written when a boot ran out of time and cleared at the first
+answer); a cluster's max lifetime has read it since Phase 118. Now the idle check
+does too: the machine's own idle timeout counts from the first look at which it
+was out of reach, and then it is ended as any other, `force=False`. Its card and
+the bell say when. A cluster whose other nodes are all idle no longer waits for
+such a node.
+
+Left alone as before: a machine that answered once, one with a script of its own
+(it ran without us and may have written something), one whose idle timeout is
+switched off (a max lifetime still ends it), and one that its cloud does not list
+as running, because then it is this computer that has no network.
+
+- *End it when its boot has failed*: some machines take longer than the limit, and
+  answer a few minutes later. The idle timeout gives them that time, and a person
+  the time to say no.
+- *A new setting*: the idle timeout is what people set for "do not let it bill for
+  nothing".
+
+A model alias whose machine never came up (Phase 117) is freed by this as well. It
+used to stay blocked until somebody ended that machine.
