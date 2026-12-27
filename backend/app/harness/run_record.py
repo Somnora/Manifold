@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import posixpath
 
-from app.agent_capsules import command_ran, last_check
+from app.agent_capsules import command_ran, last_check, original_turns
 from app.harness.context_engine import INBOX_NOTE_KEY
 
 FILES_LISTED = 20
@@ -80,7 +80,7 @@ def what_it_did(turns: list[dict], *, root: str | None = None) -> dict | None:
     refused: calls a person did not allow. unknown: calls whose end nobody
     saw. check: the last verify_workspace, None when there was none; a test
     started with run_shell is one of the commands. text: all of it in words."""
-    run = latest_run(turns)
+    run = latest_run(original_turns(turns))
     if not any(turn["role"] == "user" for turn in run):
         return None
     asked = _asked_paths(run, root)

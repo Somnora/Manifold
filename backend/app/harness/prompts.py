@@ -435,6 +435,20 @@ def render_fallback_tools(tools: list[dict]) -> str:
     return "\n\n".join(blocks)
 
 
+def tool_protocol(tools: list[dict]) -> str:
+    """What fallback mode adds to a prompt: the tools, and how to call them in
+    text."""
+    return render_fallback_tools(tools) + "\n\n" + FALLBACK_PROTOCOL
+
+
+def without_tool_protocol(system_prompt: str, tools: list[dict]) -> str | None:
+    """A fallback session's prompt as a server with tool calling of its own would
+    have got it. None when the part to take out is not in it word for word: an
+    older version wrote it."""
+    before, found, after = system_prompt.partition("\n\n" + tool_protocol(tools))
+    return before + after if found else None
+
+
 def build_system_prompt(*, workspace: dict, tool_mode: str,
                         tool_names: list[str],
                         pinned: list[tuple[str, str]],
@@ -476,8 +490,7 @@ def build_system_prompt(*, workspace: dict, tool_mode: str,
     if project_brief and project_brief.strip():
         sections.append("## Project brief\n" + project_brief.strip())
     if tool_mode == "fallback":
-        sections.append(render_fallback_tools(list(fallback_tools or [])))
-        sections.append(FALLBACK_PROTOCOL)
+        sections.append(tool_protocol(list(fallback_tools or [])))
     return "\n\n".join(sections)
 
 

@@ -6862,6 +6862,8 @@ def create_app(
                 only_verified_passing=req.only_verified_passing,
                 include_reasoning=req.include_reasoning,
                 extra_secrets=extra,
+                sessions={cap["session_id"]: db.get_harness_session(cap["session_id"])
+                          for cap in capsules},
             )
         except distill_export.DistillExportError as exc:
             raise HTTPException(exc.status, exc.message)
@@ -6903,6 +6905,7 @@ def create_app(
         recipe = distill_export.build_distillation_recipe(
             dataset_name=dataset_name,
             fmt=req.format,
+            rows=rows,
             student_base_model=req.student_base_model,
         )
         db.record_audit(

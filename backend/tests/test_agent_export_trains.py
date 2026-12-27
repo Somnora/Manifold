@@ -12,6 +12,8 @@ import yaml
 from app.agent_capsules import compute_agent_capsule_sha256
 from app.dispatcher import coerce_parameters
 from app.harness.distill_export import build_dataset_rows, build_distillation_recipe
+from app.harness.prompts import build_system_prompt
+from app.harness.run_record import what_it_did
 from app.templates import load_templates
 
 BUNDLED = Path(__file__).resolve().parents[2] / "templates"
@@ -95,7 +97,7 @@ def test_a_call_that_the_model_wrote_broken_is_not_taught():
         turn("assistant", "Done."))], fmt="openai_messages")
     assert [(m["role"], m["content"]) for m in rows[0]["messages"]] == [
         ("user", "Fix it."), ("assistant", ""), ("tool", "written"),
-        ("assistant", "I write it."), ("assistant", "Done.")]
+        ("assistant", "I write it.\n\nDone.")]
     assert rows[0]["messages"][1]["tool_calls"][0]["function"]["arguments"] == "{}"
 
 
@@ -120,3 +122,104 @@ def test_a_pair_needs_two_answers():
     assert (rows[0]["chosen"][-1]["content"], rows[0]["rejected"][-1]["content"]) == (
         "Right.", "Wrong.")
     assert stats["skipped_capsules"] == 2
+
+
+# -- what the model had been given (Phase 288) ----------------------------------
+
+TOOLS = [{"type": "function", "function": {
+    "name": "write_file", "description": "Write a file.",
+    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}]
+
+
+def session(tool_mode="native", pinned=f"Use tabs. API_KEY={SECRET}"):
+    return {"id": "s", "tool_mode": tool_mode, "tools_json": json.dumps(TOOLS),
+            "system_prompt": build_system_prompt(
+                workspace={"kind": "local", "root": "/work", "sandbox": "host"},
+                tool_mode=tool_mode, tool_names=["write_file"],
+                pinned=[("AGENTS.md", pinned)], project_brief=None,
+                fallback_tools=TOOLS)}
+
+
+def exported(given, fmt="openai_messages"):
+    runs = [capsule(wrote({"path": "a"}), answered(), turn("assistant", "Done."))]
+    if fmt == "dpo_pairs":
+        runs.append(capsule(turn("assistant", "No."), passed=False, id="ac_2"))
+    (row,), hidden, _ = build_dataset_rows(runs, fmt=fmt, sessions={"s": given})
+    return row, hidden
+
+
+def test_a_row_has_the_instructions_and_the_tools():
+    """A server gives the student both. Trained without them, it would have learned
+    to call tools that nobody had told it about."""
+    row, hidden = exported(session())
+    first, second = row["messages"][:2]
+    assert (first["role"], second["role"]) == ("system", "user")
+    assert "Use tabs." in first["content"] and "/work" in first["content"]
+    assert SECRET not in json.dumps(row) and hidden >= 1
+    assert json.loads(row["tools"]) == TOOLS
+
+    pair, _ = exported(session(), "dpo_pairs")
+    assert pair["chosen"][0] == pair["rejected"][0] == first
+    assert json.loads(pair["tools"]) == TOOLS
+
+    other, _ = exported(session(), "sharegpt_tools")
+    assert (other["system"], json.loads(other["tools"])) == (first["content"], TOOLS)
+    assert other["conversations"][0]["from"] == "human"
+
+    # Notes of the project may not be for everybody: the recipe names them.
+    for fmt, made in (("openai_messages", row), ("dpo_pairs", pair), ("sharegpt_tools", other)):
+        recipe = build_distillation_recipe(dataset_name="d.jsonl", fmt=fmt, rows=[made])
+        assert "AGENTS.md" in recipe["note"]
+        assert "AGENTS.md" not in build_distillation_recipe(
+            dataset_name="d.jsonl", fmt=fmt)["note"]
+
+
+def test_calls_that_were_text_are_not_explained_in_a_row_with_real_ones():
+    """A model without tool calling of its server gets the tools and how to write a
+    call as text in its instructions. The rows make real calls."""
+    in_text, native = session("fallback", "Use tabs."), session(pinned="Use tabs.")
+    assert "<tool_call>" in in_text["system_prompt"]
+    assert exported(in_text)[0] == exported(native)[0]
+    # The helper's role stands after it.
+    in_text["system_prompt"] += "\n\nYou review."
+    assert exported(in_text)[0]["messages"][0]["content"].endswith("\n\nYou review.")
+    # Written by an older version, with other words: rather none than wrong ones.
+    in_text["system_prompt"] = in_text["system_prompt"].replace("<tool_call>", "<call>")
+    row, _ = exported(in_text)
+    assert row["messages"][0]["role"] == "user" and json.loads(row["tools"]) == TOOLS
+
+
+def test_a_run_whose_session_is_unknown_is_exported_without_them():
+    row, _ = exported(None)
+    assert row["messages"][0]["role"] == "user" and "tools" not in row
+
+
+def test_rows_longer_than_the_trainer_takes_are_named():
+    def config(*lengths):
+        recipe = build_distillation_recipe(
+            dataset_name="d.jsonl", fmt="openai_messages",
+            rows=[{"messages": [{"role": "user", "content": "x" * n}]} for n in lengths])
+        return (yaml.safe_load(recipe["stages"][0]["axolotl_config_yaml"])["sequence_len"],
+                recipe["note"])
+
+    assert config(1000)[0] == 16384 and "sequence_len" not in config(1000)[1]
+    assert config(1000, 70_000)[0] == 32768 and "sequence_len" not in config(70_000)[1]
+    length, note = config(1000, 70_000, 200_000)
+    assert length == 32768 and "About 1 of the 3 rows" in note
+
+
+def test_what_a_compaction_copied_happened_once():
+    call = wrote({"path": "a.py"}, usage={"prompt_tokens": 5, "completion_tokens": 2})
+    result = turn("tool", "written", tool_call_id="1", tool_name="write_file",
+                  meta={"ok": False})
+    copies = [{**t, "meta": {**t.get("meta", {}), "copied_from_step": n}}
+              for n, t in enumerate((call, result), 1)]
+    turns = [call, result, turn("compaction", "What happened so far."), *copies,
+             turn("assistant", "Done.")]
+    (row,), _, _ = build_dataset_rows([capsule(*turns)], fmt="openai_messages")
+    assert [m["role"] for m in row["messages"]] == ["user", "assistant", "tool", "assistant"]
+
+    ran = [turn("user", "Go.")] + [
+        {**t, "tool_name": "run_shell", "meta": {**t.get("meta", {}), "data": {"exit_code": 1}}}
+        if t["role"] == "tool" else t for t in turns]
+    assert what_it_did(ran)["commands_run"] == 1

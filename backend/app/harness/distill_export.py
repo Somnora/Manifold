@@ -24,9 +24,15 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
-from app.agent_capsules import counts_as_verified, verify_agent_capsule_integrity
+from app.agent_capsules import (
+    counts_as_verified,
+    original_turns,
+    verify_agent_capsule_integrity,
+)
+from app.harness.context_engine import estimate_tokens_text
+from app.harness.prompts import without_tool_protocol
 
 SUPPORTED_FORMATS = ("sharegpt_tools", "openai_messages", "dpo_pairs")
 _DATASET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.jsonl$")
@@ -168,6 +174,19 @@ def redact_value(
 # -- trajectory formatters -----------------------------------------------------
 
 
+def _given(session: Mapping[str, Any] | None) -> tuple[str | None, list]:
+    """The instructions and the tools that the model had, from the session's
+    row. A model that was asked in text, without tool calling of its server, had
+    both in one: that part is taken out, because the rows make real calls."""
+    if not session:
+        return None, []
+    tools = json.loads(session.get("tools_json") or "[]")
+    prompt = session.get("system_prompt") or None
+    if prompt and session.get("tool_mode") == "fallback":
+        prompt = without_tool_protocol(prompt, tools)
+    return prompt, tools
+
+
 def _turns_to_train_on(
     capsule: dict[str, Any], *, include_reasoning: bool, extra_secrets: Sequence[str]
 ) -> tuple[list[dict[str, Any]], int]:
@@ -180,17 +199,27 @@ def _turns_to_train_on(
 
     A thought goes into the text, where every chat template keeps it. Beside it,
     as `reasoning_content`, some templates wrote it twice and others left it out.
+
+    What a compaction copied stands in it once, and two messages in a row from
+    one side are one: Gemma's and Mistral's templates refuse them.
     """
     turns: list[dict[str, Any]] = []
     broken = set()
-    for t in capsule.get("trajectory") or []:
+
+    def add(role: str, content: str, **more: Any) -> None:
+        last = turns[-1] if turns else {}
+        if role != "tool" and last.get("role") == role and not last.get("calls"):
+            content = "\n\n".join(filter(None, (last["content"], content)))
+            turns.pop()
+        turns.append({"role": role, "content": content, **more})
+
+    for t in original_turns(capsule.get("trajectory") or []):
         role, content = t.get("role"), t.get("content") or ""
         if role == "user":
-            turns.append({"role": role, "content": content})
+            add(role, content)
         elif role == "tool" and t.get("tool_call_id") not in broken:
-            turns.append({"role": role, "content": content,
-                          "id": t.get("tool_call_id") or "",
-                          "name": t.get("tool_name") or ""})
+            add(role, content, id=t.get("tool_call_id") or "",
+                name=t.get("tool_name") or "")
         elif role == "assistant":
             thought = t.get("reasoning_content")
             if include_reasoning and thought:
@@ -209,7 +238,7 @@ def _turns_to_train_on(
                 else:
                     broken.add(tc.get("id"))
             if content or calls:
-                turns.append({"role": role, "content": content, "calls": calls})
+                add(role, content, calls=calls)
     return redact_value(turns, extra_secrets=extra_secrets)
 
 
@@ -250,8 +279,14 @@ def build_dataset_rows(
     only_verified_passing: bool = True,
     include_reasoning: bool = True,
     extra_secrets: Sequence[str] = (),
+    sessions: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], int, dict[str, int]]:
     """Build redacted JSONL rows from sealed capsules.
+
+    sessions: the rows of the sessions that the capsules were made of, by id.
+    With them each row has the instructions and tools the model worked with,
+    which a server gives the student too. `tools` is JSON text: in a dataset file
+    every tool would otherwise get the parameters of all others, empty.
 
     Returns `(rows, redactions_count, stats)`.
     """
@@ -286,9 +321,18 @@ def build_dataset_rows(
         total_redactions += n
         return out
 
+    def given_to(cap: dict[str, Any]) -> tuple[str | None, dict[str, str]]:
+        prompt, tools = _given((sessions or {}).get(cap["session_id"]))
+        return clean(prompt), (
+            {"tools": json.dumps(clean(tools), ensure_ascii=False)} if tools else {})
+
+    def chat(turns: list[dict[str, Any]], prompt: str | None) -> list[dict[str, Any]]:
+        first = [{"role": "system", "content": prompt}] if prompt else []
+        return first + _to_openai_messages(turns)
+
     if fmt == "dpo_pairs":
         # Group by task identity: (eval_id or parent_capsule_id or "", goal_prompt)
-        groups: dict[tuple[str, str], dict[str, list[tuple[dict, list]]]] = {}
+        groups: dict[tuple[str, str], dict[str, list[tuple[dict, list, dict]]]] = {}
         for cap in capsules:
             key = (
                 str(cap.get("eval_id") or cap.get("parent_capsule_id") or ""),
@@ -308,12 +352,14 @@ def build_dataset_rows(
             if not turns or turns[-1]["role"] != "assistant" or turns[-1]["calls"]:
                 skipped += 1
                 continue
-            bucket[side].append((cap, _to_openai_messages(turns)))
+            prompt, tools = given_to(cap)
+            bucket[side].append((cap, chat(turns, prompt), tools))
 
         for (_grp_id, goal), bucket in groups.items():
-            for chosen_cap, chosen in bucket["chosen"]:
-                for rej_cap, rejected in bucket["rejected"]:
+            for chosen_cap, chosen, tools in bucket["chosen"]:
+                for rej_cap, rejected, _ in bucket["rejected"]:
                     rows.append({
+                        **tools,
                         "prompt": clean(goal),
                         "chosen": chosen,
                         "rejected": rejected,
@@ -331,9 +377,12 @@ def build_dataset_rows(
                 skipped += 1
                 continue
             turns = turns_of(cap)
-            row = ({"messages": _to_openai_messages(turns)}
-                   if fmt == "openai_messages"
-                   else {"conversations": _to_sharegpt(turns)})
+            prompt, tools = given_to(cap)
+            row: dict[str, Any] = (
+                {"messages": chat(turns, prompt)} if fmt == "openai_messages"
+                else {"conversations": _to_sharegpt(turns),
+                      **({"system": prompt} if prompt else {})})
+            row.update(tools)
             row["metadata"] = clean({
                 "capsule_id": cap["id"],
                 "session_id": cap["session_id"],
@@ -352,23 +401,36 @@ def build_dataset_rows(
     return rows, total_redactions, stats
 
 
+def row_tokens(row: dict[str, Any]) -> int:
+    """About how many tokens a row is for the trainer. An estimate."""
+    said = row.get("messages") or row.get("chosen") or row.get("conversations")
+    return estimate_tokens_text(json.dumps(said, ensure_ascii=False) + row.get("tools", ""))
+
+
 def build_distillation_recipe(
     *,
     dataset_name: str,
     fmt: str,
+    rows: Sequence[dict[str, Any]] = (),
     student_base_model: str = "Qwen/Qwen2.5-7B-Instruct",
 ) -> dict[str, Any]:
     """Advisory, human-reviewable distillation pipeline recipe (never auto-runs).
 
     The config and every parameter are what the bundled templates take; a test
     holds them against the templates (Phase 286: none of it had fitted)."""
+    given = (
+        " The rows start with the instructions that the model had. The project's own "
+        "notes for agents, such as AGENTS.md, are part of them."
+        if any(row.get("system") or [
+            m for m in row.get("messages") or row.get("chosen") or []
+            if m["role"] == "system"] for row in rows) else "")
     if fmt == "sharegpt_tools":
         return {
             "auto_enqueued": False,
             "note": (
                 "There is no training config for this format: Axolotl no longer "
                 "reads it. It is for other trainers, such as LLaMA-Factory. To "
-                "train here, export as openai_messages."
+                "train here, export as openai_messages." + given
             ),
             "student_base_model": student_base_model,
             "stages": [],
@@ -382,7 +444,20 @@ def build_distillation_recipe(
         "config of stage 1 on the instance's filesystem, under the path given with "
         f"it. The job reads the dataset from <filesystem>/datasets/{dataset_name}; "
         "a file that was exported to this computer has to be uploaded there first."
+        + given
     )
+    # Axolotl leaves out a row that is longer than this and says so in its log
+    # only. The instructions and tools alone are several thousand tokens.
+    sizes = [row_tokens(row) for row in rows]
+    sequence_len = 32768 if any(size > 16384 for size in sizes) else 16384
+    too_long = sum(size > sequence_len for size in sizes)
+    if too_long:
+        note += (
+            f" About {too_long} of the {len(sizes)} rows are longer than the config's "
+            f"sequence_len of {sequence_len} tokens (an estimate), and Axolotl leaves "
+            "those out. A higher number needs more GPU memory and a student that "
+            "reads that much."
+        )
     if is_dpo:
         note += (
             " Axolotl compares only the last answer of each pair, after the steps of "
@@ -397,7 +472,7 @@ def build_distillation_recipe(
         + f"datasets:\n"
         f"  - path: /data/datasets/{dataset_name}\n"
         f"    type: {ds_type}\n"
-        f"sequence_len: 16384\n"
+        f"sequence_len: {sequence_len}\n"
         f"lora_r: 32\n"
         f"lora_alpha: 64\n"
         f"lora_target_linear: true\n"

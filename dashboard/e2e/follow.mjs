@@ -3,7 +3,8 @@
 // Same setup as harness-workbench.mjs (a mock backend that serves the static
 // export, zero spend); what is said is made up here:
 //   BASE=http://127.0.0.1:8123 node e2e/follow.mjs
-// PW_CHANNEL=chrome uses the installed Chrome instead of Playwright's own.
+// PW_CHANNEL=chrome uses the installed Chrome instead of Playwright's own;
+// SHOTS=<folder> keeps a screenshot.
 //
 // Both the Workbench and the chat with a served model keep the newest words in
 // view. Whoever scrolled up in the Workbench could be sent back to the end at
@@ -97,6 +98,20 @@ const newPage = async () => {
   await page.locator("textarea").press("Enter");
   await page.getByText("Turn 6.").first().waitFor({ state: "attached" });
   ok(await until(() => atEnd(stream), 1500), "a message of one's own goes to the end");
+
+  // A long session goes on from a summary, with the newest turns copied after it.
+  session.turns = [turn(0, 1), turn(1, 1),
+    { step_index: 2, role: "compaction", content: "What was found out." },
+    ...[0, 1].map((n) => ({ ...turn(n, 1), step_index: n + 3,
+                            meta: { copied_from_step: n } })), turn(5, 1)];
+  await page.getByText(/Context compacted at step 2/).click();
+  ok(await page.getByText("What was found out.").isVisible(),
+     "the summary that a long session goes on from can be read");
+  const said = await stream.innerText();
+  ok(["Turn 0.", "Turn 1.", "Turn 5."].every((t) => said.split(t).length === 2),
+     "and what it copied for the model is shown once");
+  if (process.env.SHOTS)
+    await stream.screenshot({ path: `${process.env.SHOTS}/compacted.png` });
   await page.close();
 }
 

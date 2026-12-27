@@ -21573,3 +21573,34 @@ it names `sharegpt` and `chatml.argilla`.
   would check the values too, but it needs several GB and a GPU build of PyTorch.
 - `lora-merge` and `llm-eval` pass `dtype` instead of `torch_dtype`, which transformers 5 only still
   accepts. `sdxl-generate` keeps it: its libraries are fixed versions, so nothing changes there.
+
+## 2026-12-27 - Phase 288: an exported run has the instructions and tools it worked with
+
+The rows of an agent export began with the user's message. The model had been given Manifold's
+instructions and the list of its tools before it, and a server gives the student the same. Trained
+without them, a student learns to call tools that nobody told it about.
+
+- Each row starts with the session's instructions as a `system` message and has its tools under
+  `tools`. Tried with a real session, Axolotl 0.22.0's own functions and the templates of seven Qwen
+  models and SmolLM2: the text in front of the first answer is, character for character, what a
+  server makes of the harness's own request (for Qwen3 with thinking off, up to its empty thought).
+- They come from the session's row and not from the capsule. *Keeping them in the capsule* would add
+  some 10 KB to each and need a second version of its checksum, for something that is written once
+  and never deleted. Both may change in one case: before the first answer, when the server turns out
+  to have no tool calling, and that part is taken out again (next point).
+- A model without tool calling of its server gets the tools and the way to write a call as text in
+  its instructions. The rows make real calls, so that part is taken out. When it is not there word for
+  word, because an older version wrote it, the row has the tools but no instructions.
+- `tools` is JSON text, which Axolotl reads. As a list, the dataset library would give every tool the
+  parameters of all others, empty.
+- The project's notes for agents (AGENTS.md, CLAUDE.md) are part of the instructions. Secrets are
+  hidden in them as everywhere, and the recipe says that they are in there.
+- Axolotl leaves out rows longer than `sequence_len` and says so only in its log. Instructions and
+  tools are 3,000 tokens and more, so the config takes 32,768 when a row needs it, and the recipe
+  names how many are still longer (an estimate from the size of the text).
+
+When a session is compacted, its newest turns are stored once more after the summary, for the
+model. Whoever retold the session told them twice: the export, the figures of a capsule (turns,
+tokens, tool calls), the record of what a run did, and the Workbench, where one's own message seemed
+to be sent again. All of them leave the copies out now. A sealed capsule keeps its figures, because
+its checksum covers them. The Workbench also shows the summary when its line is opened.

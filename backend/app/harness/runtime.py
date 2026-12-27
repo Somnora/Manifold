@@ -4453,8 +4453,7 @@ class HarnessRuntime:
         prompt built in fallback mode from the start); tools_json stays as
         it was (fallback requests never send it)."""
         tools = json.loads(session["tools_json"] or "[]")
-        prompt = (session["system_prompt"] + "\n\n" + prompts.render_fallback_tools(tools)
-                  + "\n\n" + prompts.FALLBACK_PROTOCOL)
+        prompt = session["system_prompt"] + "\n\n" + prompts.tool_protocol(tools)
         # The server's own words: storable, like any text a server wrote.
         reason = ce.storable_text(
             f"switched after the server refused native tools: {server_message[:300]}")

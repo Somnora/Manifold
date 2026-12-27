@@ -24,7 +24,9 @@ import json
 
 import pytest
 
+from app.agent_capsules import seal_session_capsule
 from app.harness.context_engine import canonical_json
+from app.harness.distill_export import build_dataset_rows
 from tests.harness_support import (
     Reply,
     ScriptedModel,
@@ -167,6 +169,20 @@ async def test_prefix_is_stable_across_turns_and_restarts_cleanly_after_compacti
                           if t["step_index"] == copies[-1]["meta"]["copied_from_step"])
             assert copies[-1]["meta"]["reminder"]
             assert copies[-1]["meta"]["reminder"] != source["meta"].get("reminder")
+
+        # 6. Sealed and exported, each reply is there once, with the same
+        # instructions and tools in both modes.
+        capsule = seal_session_capsule(runtime.db, sid, verification_passed=True)
+        assert capsule["metrics"]["turns"] == total
+        assert capsule["metrics"]["tool_calls_total"] == total - 1
+        (exported,), _, _ = build_dataset_rows(
+            [capsule], fmt="openai_messages", sessions={sid: row})
+        said = [m for m in exported["messages"] if m["role"] == "assistant"]
+        assert [len(m.get("tool_calls", [])) for m in said] == [1] * (total - 1) + [0]
+        first = exported["messages"][0]
+        assert first["role"] == "system" and "<tool_call>" not in first["content"]
+        assert row["system_prompt"].startswith(first["content"])
+        assert canonical_json(json.loads(exported["tools"])) == row["tools_json"]
     finally:
         await runtime.stop()
         runtime.db.close()

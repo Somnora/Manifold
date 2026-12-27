@@ -124,6 +124,12 @@ def _truncate_with_hash(text: str | None, *, limit: int = MAX_TOOL_OUTPUT_CHARS)
     return clipped, digest, True, orig_len
 
 
+def original_turns(turns) -> list[dict]:
+    """The turns without the copies that a compaction writes after its summary:
+    each thing that happened, once. For whoever counts or retells a session."""
+    return [turn for turn in turns if "copied_from_step" not in (turn.get("meta") or {})]
+
+
 def _serialize_trajectory(turns: list[dict]) -> list[dict]:
     out: list[dict] = []
     for t in turns:
@@ -284,6 +290,8 @@ def _compute_metrics(
     estimated_cost_usd: float | None = None,
 ) -> dict[str, Any]:
     """Compute strictly truthful metrics; unmeasured quantities stay None."""
+    # A copy has the numbers of the turn that it was made from.
+    turns = original_turns(turns)
     assistants = [t for t in turns if t.get("role") == "assistant"]
     tool_turns = [t for t in turns if t.get("role") == "tool"]
 

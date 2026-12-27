@@ -744,6 +744,9 @@ export default function WorkbenchPage() {
                   >
                     <div className="space-y-3">
                       {(session.turns ?? []).map((t: HarnessTurn, idx: number) => {
+                        // After a summary the newest turns are stored once
+                        // more, for the model. They happened once.
+                        if (t.meta?.copied_from_step != null) return null;
                         if (t.role === "user") {
                           // Manifold writes to the model in the user's place
                           // when a reply could not be used. Those are not the
@@ -924,12 +927,18 @@ export default function WorkbenchPage() {
                         }
 
                         return (
-                          <div
+                          <details
                             key={`${t.step_index}-${idx}`}
                             className="rounded border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800"
                           >
-                            Context compacted at step {t.step_index}
-                          </div>
+                            <summary className="cursor-pointer">
+                              Context compacted at step {t.step_index}. The model goes on
+                              from a summary of the earlier steps, which all stay here.
+                            </summary>
+                            <p className="mt-1.5 whitespace-pre-wrap break-words">
+                              {t.content}
+                            </p>
+                          </details>
                         );
                       })}
 

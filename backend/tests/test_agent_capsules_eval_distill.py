@@ -331,7 +331,9 @@ def test_shootout_two_models_isolated_worktrees_scorecard_and_dpo_export(
         pair = json.loads(lines[0])
         assert pair["metadata"]["chosen_capsule_id"] == cap_smart["id"]
         assert pair["metadata"]["rejected_capsule_id"] == cap_weak["id"]
-        assert "<think>" in pair["chosen"][1]["content"]
+        assert [m["role"] for m in pair["chosen"][:3]] == ["system", "user", "assistant"]
+        assert "<think>" in pair["chosen"][2]["content"]
+        assert "write_file" in {t["function"]["name"] for t in json.loads(pair["tools"])}
 
 
 def test_shootout_budget_cap_stops_a_run_and_skips_the_rest(tmp_path, monkeypatch):
