@@ -6635,6 +6635,8 @@ class Orchestrator:
         launch = self.db.get_launch(launch_id)
         if self.notifier is None or launch is None:
             return
+        if launch["lambda_instance_id"] in self.db.auto_managed_instance_ids():
+            return      # its job rings, and ends the machine (Phase 268)
         name = (self.db.instance_names().get(launch["lambda_instance_id"])
                 or launch["launched_type"] or launch["requested_type"])
         text = (launch["error"] or "").rstrip(".")

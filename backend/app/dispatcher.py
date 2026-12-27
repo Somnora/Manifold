@@ -5468,6 +5468,9 @@ class Dispatcher:
                     (self._job_provider(job), job["gpu_type"], job["region"]))
                 self._park_for_capacity(job, quiet=True)
                 return
+            if launch["lambda_instance_id"] and not launch["terminated_at"]:
+                self._fail_and_end_its_machine(job, launch, error)
+                return
             self._fail(job, error)
             return
         if launch["status"] == "active":
@@ -5487,6 +5490,24 @@ class Dispatcher:
             elif task and task["status"] != "queued":
                 self._fail(job, task["error"] or "its instance was terminated")
         # else still booting/retrying: wait for the next tick
+
+    def _fail_and_end_its_machine(self, job: dict, launch: dict,
+                                  error: str) -> None:
+        """The machine was started and did not get ready in time. It was
+        rented for this job alone, and nothing ran there, so it is ended as
+        after a run (Phase 268). It used to be left to whoever read the error,
+        and one that never answers over SSH is ended by nothing else."""
+        # The launch says who has to end the machine, which is over here.
+        error = re.split(r"[;.] it may still be running", error,
+                         flags=re.IGNORECASE)[0]
+        iid = launch["lambda_instance_id"]
+        task = self.queue.get(job["id"])
+        if task and task["status"] == "queued":
+            self._finish_task(job["id"], exit_code=-1, output_paths=[],
+                              error=f"{error}. Manifold ends that machine")
+        self._transition(job, "terminating", instance_id=iid,
+                         detail=f"{error}; ending the machine",
+                         audit_action="auto_manage_failed")
 
     def _auto_check_run_done(self, job: dict) -> None:
         """running -> syncing once the dispatched task settles."""
@@ -5524,8 +5545,10 @@ class Dispatcher:
             return
         try:
             await self.orchestrator.terminate(iid, force=False)
-            self._transition(job, "done", instance_id=iid,
-                             detail="synced and terminated")
+            self._transition(job, "done", instance_id=iid, detail=(
+                "terminated; it had not become ready"
+                if launch and not launch["active_at"]
+                else "synced and terminated"))
         except TurnedOff:
             self._transition(job, "done", instance_id=iid,
                              detail="the instance was turned off; its disk "

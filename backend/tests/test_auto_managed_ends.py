@@ -238,6 +238,86 @@ async def test_a_job_ends_with_its_machine(rig, lifecycle, then):
     assert rig.db.active_auto_managed_task() is None        # the next one may start
 
 
+# == the machine never gets ready (Phase 268) ===================================================
+
+TOO_SLOW = ("instance i-1 did not become active within 2400s; it may still be running and "
+            "billing; check the dashboard and terminate it if unwanted.")
+
+
+@pytest.mark.parametrize("error, said", [
+    (TOO_SLOW, "instance i-1 did not become active within 2400s"),
+    ("instance i-1 could not be seen to become active within 5s; the last read failed (X). "
+     "It may still be running and billing; check the dashboard and terminate it if unwanted.",
+     "instance i-1 could not be seen to become active within 5s; the last read failed (X)"),
+    ("instance entered status 'unhealthy' while booting",
+     "instance entered status 'unhealthy' while booting")])
+async def test_its_job_ends_a_machine_that_does_not_get_ready(rig, error, said):
+    """The job was closed and its machine billed on. One that never answers over
+    SSH is ended by nothing else, because the idle check cannot see it."""
+    launch = rig.launch("i-1", filesystem="manifold-data")
+    job = job_of(rig, launch)
+    later = rig.queue.enqueue(template="gpu-smoke", parameters={}, depends_on=[job])
+    rig.db.update_launch(launch, status="failed", error=error)
+    asked = []
+    end = rig.client.terminate_instance
+
+    async def terminate_instance(instance_id):
+        asked.append(instance_id)
+        if len(asked) == 1:
+            raise LambdaAPIError("internal", "try again")
+        return await end(instance_id)
+    rig.client.terminate_instance = terminate_instance
+
+    await rig.dispatcher._auto_manage_once()
+    task = rig.queue.get(job)
+    assert (task["status"], task["lifecycle"]) == ("failed", "terminating")
+    assert task["error"] == f"{said}. Manifold ends that machine"
+    assert rig.db.owns_a_machine(rig.db.get_task(job))
+    with pytest.raises(LambdaAPIError):         # the loop writes it down and comes again
+        await rig.dispatcher._auto_manage_once()
+    assert rig.queue.get(job)["lifecycle"] == "terminating"
+    await rig.dispatcher._auto_manage_once()
+    task = rig.queue.get(job)
+    assert (task["lifecycle"], task["lifecycle_detail"]) == (
+        "done", "terminated; it had not become ready")
+    assert asked == ["i-1", "i-1"]
+    assert rig.db.get_launch(launch)["status"] == "terminated"
+    assert rig.db.active_auto_managed_task() is None
+    assert rig.queue.get(later)["status"] == "skipped"      # it waited for this job
+
+
+async def test_the_bell_says_it_once(rig):
+    """The job says that it failed and why; "it costs money until it is ended"
+    beside it would be wrong a moment later."""
+    rung = []
+
+    class Bell:
+        def notify(self, kind, title, body="", **_more):
+            rung.append(kind)
+    rig.orch.notifier = Bell()
+    launch = rig.launch("i-1", filesystem="manifold-data")
+    rig.db.update_launch(launch, status="booting")
+    rig.orch._fail_provisioning(launch, "instance i-1 did not finish provisioning")
+    assert rung == ["setup_incomplete"]
+    rig.db.update_launch(launch, status="booting")
+    job_of(rig, launch)
+    rig.orch._fail_provisioning(launch, "instance i-1 did not finish provisioning")
+    assert rung == ["setup_incomplete"]
+
+
+@pytest.mark.parametrize("fields", [
+    {"lambda_instance_id": None, "error": "the cloud refused the launch"},
+    {"terminated_at": "2026-12-26T10:00:00+00:00", "error": "instance i-1 no longer exists"}])
+async def test_a_launch_that_left_no_machine_ends_none(rig, fields):
+    launch = rig.launch("i-1", filesystem="manifold-data")
+    job = job_of(rig, launch)
+    rig.db.update_launch(launch, status="failed", **fields)
+    await turns(rig)
+    task = rig.queue.get(job)
+    assert (task["status"], task["lifecycle"], task["error"]) == (
+        "failed", "failed", fields["error"])
+
+
 async def test_one_list_without_it_ends_no_job(rig):
     """The launch is opened again when the next list has the machine."""
     launch = rig.launch("i-1", filesystem="manifold-data")

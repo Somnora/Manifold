@@ -21112,3 +21112,27 @@ keeps it, because the end of the setup does not say that the volume is mounted.
   time. It rings only where a machine costs money.
 - *A button that runs the setup again*: since Phase 266 the setup tries again by
   itself, and what still stops it will most likely stop it again.
+
+## 2026-12-27 - Phase 268: an auto-managed job ends a machine that never got ready
+
+"Manifold launches it, runs the job, syncs outputs, then terminates it." That
+held once the machine was ready. When it was started and did not become active or
+finish its setup in time, the job was closed as failed with "it may still be
+running; terminate it if unwanted", and nobody ended the machine. If it answered
+over SSH, the idle check took it half an hour later. If it never did, nothing
+would have, because that check leaves alone what it cannot see.
+
+The job now fails with the reason and goes on to `terminating`, the same step as
+after a run, so a cloud that refuses is asked again and a restart of Manifold goes
+on there. Nothing ran on that machine, so there is nothing to save, and the
+usual look for files still happens where one is possible.
+
+The bell for an unfinished setup (Phase 267) is silent for such a machine: its
+job rings with the reason, and "it costs money until it is ended" would be wrong a
+moment later.
+
+- *The same for every launch that fails*: a person or an agent may want to look
+  at the machine, and a data volume may be the reason. Only a job that rented its
+  machine for itself says by that that nobody else needs it.
+- *Auto-wake keeps its machine as well*: it names the machine and starts no second
+  one (Phase 117). Whether it should end it is a separate question.
