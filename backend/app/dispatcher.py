@@ -4317,10 +4317,13 @@ class Dispatcher:
         cluster_of, cluster_nodes = self._cluster_members()
         self._idle_cluster_of = cluster_of
         cluster_verdicts: dict[str, dict[str, tuple[str, str]]] = {}
+        # Those that have no connection at all as well: they cost as much.
+        machines = {**self.orchestrator.without_a_connection(),
+                    **self.orchestrator.connections}
         for known in (self._out_of_reach, self._told_out_of_reach):
-            for ended in known.keys() - self.orchestrator.connections.keys():
+            for ended in known.keys() - machines.keys():
                 del known[ended]
-        for instance_id, conn in list(self.orchestrator.connections.items()):
+        for instance_id, conn in machines.items():
             # One poison instance must not disable termination for every box
             # behind it in this iteration. Only TerminationBlocked used to be
             # caught, so a ProviderError out of terminate() escaped to the

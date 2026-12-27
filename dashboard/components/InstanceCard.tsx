@@ -886,9 +886,9 @@ export function InstanceCard({
           {instance.setup_problem}
         </p>
       )}
-      {instance.connection_error && (
+      {(instance.connection_error || outOfReach) && (
         <p className="mt-2 text-xs text-amber-700">
-          Connection: {instance.connection_error}
+          Connection: {instance.connection_error || "none"}
           {outOfReach &&
             ". It costs money meanwhile" +
               (neverAnswered

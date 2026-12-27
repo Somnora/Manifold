@@ -228,3 +228,61 @@ async def test_a_connection_knows_since_when_nobody_answers():
 
 def test_two_minutes():
     assert orchestrator_module.RESTART_AFTER_SECONDS == 120
+
+
+@pytest.mark.parametrize("cloud_says", ["unhealthy", "booting"])
+async def test_a_machine_that_never_got_a_connection_can_be_restarted(box, db, cloud_says):
+    """Its cloud never called it active, so Manifold never connected to it, and
+    said that it knew no such machine (Phase 271)."""
+    del box.connections["i-1"]
+    box.client.instances["i-1"] = SimpleNamespace(
+        id="i-1", name="m", status=cloud_says, ip=None, region="us-east-1", provider="lambda",
+        instance_type="gpu_1x_a10", gpu_description="", hourly_rate_cents=129,
+        file_system_names=[], is_running=True)
+    [card] = await box.instances_with_state()
+    assert card["connection_error"] == f"its cloud calls it {cloud_says}"
+    with pytest.raises(RestartRefused, match="less than two minutes"):
+        await box.restart("i-1", caller="mia")
+    box.without_a_connection()["i-1"].no_answer_since -= 600
+    await box.restart("i-1", caller="mia")
+    assert box.asked == ["i-1"]
+    [card] = await box.instances_with_state()
+    assert card["restart_asked_at"]
+    with pytest.raises(RestartRefused, match="less than two minutes"):      # a second click
+        await box.restart("i-1", caller="mia")
+
+
+async def test_one_that_boots_is_not_called_a_problem(box, db):
+    del box.connections["i-1"]
+    db.update_launch(box.launch_id, status="booting")
+    box.client.instances["i-1"] = SimpleNamespace(
+        id="i-1", name="m", status="booting", ip=None, region="us-east-1", provider="lambda",
+        instance_type="gpu_1x_a10", gpu_description="", hourly_rate_cents=129,
+        file_system_names=[], is_running=True)
+    [card] = await box.instances_with_state()
+    assert card["connection_error"] == "" and box.without_a_connection() == {}
+
+
+async def test_a_cloud_that_misses_one_answer_does_not_start_the_time_again(box):
+    """The idle timeout of a machine without a connection would never run out
+    under a cloud that fails now and then."""
+    del box.connections["i-1"]
+    box.client.instances["i-1"] = SimpleNamespace(
+        id="i-1", name="m", status="unhealthy", ip=None, region="us-east-1",
+        provider="lambda", instance_type="gpu_1x_a10", gpu_description="",
+        hourly_rate_cents=129, file_system_names=[], is_running=True)
+    await box.instances_with_state()
+    first = box.without_a_connection()["i-1"]
+    lists = box.client.list_instances
+
+    async def silent():
+        raise LambdaAPIError("internal", "no answer", status=500)
+    box.client.list_instances = silent
+    box.clouds.changed("lambda")
+    assert (await box.fleet())["clouds_not_answering"]
+    assert box.without_a_connection()["i-1"] is first
+    box.client.list_instances = lists
+    box.client.instances.clear()                            # and now it is gone
+    box.clouds.changed("lambda")
+    await box.fleet()
+    assert box.without_a_connection() == {}

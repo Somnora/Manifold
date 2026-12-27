@@ -91,6 +91,7 @@ from .connections import (
     DirectSSHConnectionManager,
     HostKeyStore,
     ManagedConnection,
+    NoConnection,
     TailscaleConnectionManager,
     backoff_delay,
 )
@@ -1263,6 +1264,7 @@ class Orchestrator:
         # of their own. None until the first sweep — "no snapshot", which the
         # cost model reads as "trust the row" rather than "it all stopped".
         self._live_ids: set[str] | None = None
+        self._unlinked: dict[str, NoConnection] = {}    # see without_a_connection
         self._listed_providers: set[str] | None = None
         # Providers that could not be read AT ALL in that sweep (see
         # _may_conclude for why they are not the same as "did not answer").
@@ -4351,7 +4353,8 @@ class Orchestrator:
         if owner and owner != caller and confirm_owner != owner:
             raise TerminationRefused(instance_id, owner, launch.get("purpose"),
                                      caller, kind="Restart")
-        conn = self.connections.get(instance_id)
+        conn = (self.connections.get(instance_id)
+                or self.without_a_connection().get(instance_id))
         if launch.get("status") == "booting":
             raise RestartRefused(
                 "It is still starting. A restart would break off its setup, "
@@ -5156,6 +5159,7 @@ class Orchestrator:
         live_ids = set(live)
         self._live_ids, self._listed_providers = live_ids, listed_providers
         self._unavailable_providers = unavailable_providers
+        self._note_unlinked(live)
         self._note_turned_off(clouds)
 
         # What the clouds run is shown whether or not it can be written down.
@@ -5316,7 +5320,8 @@ class Orchestrator:
             ref=launch["id"])
 
     def _fleet_row(self, inst, aliases: dict) -> dict:
-        conn = self.connections.get(inst.id)
+        conn = (self.connections.get(inst.id)
+                or self.without_a_connection().get(inst.id))
         launch = self.db.find_launch_by_instance(inst.id)
         return {
             "id": inst.id,
@@ -5358,6 +5363,34 @@ class Orchestrator:
             "created_by": (launch.get("created_by") if launch else None),
             "purpose": (launch.get("purpose") if launch else None),
         }
+
+    def _note_unlinked(self, live: dict) -> None:
+        """Since when each machine that runs has had no connection. One whose
+        cloud does not answer now keeps its time."""
+        kept = {instance_id: none for instance_id, none in self._unlinked.items()
+                if not self.instance_known_gone(instance_id)}
+        self._unlinked = {
+            instance_id: kept.get(instance_id) or NoConnection()
+            for instance_id in {**kept, **live}
+            if instance_id not in self.connections}
+        for instance_id in self._unlinked.keys() & live.keys():
+            status = live[instance_id].status
+            self._unlinked[instance_id].last_error = (
+                "" if status == "active" else f"its cloud calls it {status}")
+
+    def without_a_connection(self) -> dict[str, NoConnection]:
+        """Machines of ours that run and have no connection, although their
+        launch is over (Phase 271). Manifold connects to a machine that its
+        cloud calls active. One that it calls unhealthy, or that still boots
+        after the time limit, never gets there, and costs as much."""
+        found = {}
+        for instance_id, none in self._unlinked.items():
+            if instance_id in self.connections or instance_id in self._ending:
+                continue
+            launch = self.db.find_launch_by_instance(instance_id)
+            if launch and launch["status"] in ("active", "failed"):
+                found[instance_id] = none
+        return found
 
     def last_cloud_snapshot(self) -> tuple[set[str] | None, set[str] | None]:
         """What the most recent instances_with_state() sweep saw: the ids the
@@ -6296,6 +6329,7 @@ class Orchestrator:
                               f"last read failed ({why}). It may still "
                               f"be running and billing; check the "
                               f"dashboard and terminate it if unwanted.",
+                        ssh_unanswered_at=utcnow(),   # no connection was opened
                     )
                     self._ring_unfinished(plan.launch_id)
                     return None
@@ -6345,6 +6379,8 @@ class Orchestrator:
                     # no timestamps — it is still running, and still billing.
                     fields["terminated_at"] = fields["resolved_at"] = utcnow()
                 self.db.update_launch(plan.launch_id, **fields)
+                if "terminated_at" not in fields:
+                    self._ring_unfinished(plan.launch_id)
                 return None
             if self._took_too_long(waited(), policy.boot_timeout_seconds):
                 self.db.update_launch(

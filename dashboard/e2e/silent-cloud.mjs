@@ -244,6 +244,20 @@ ok((await body.innerText()).includes("Idle timeout: 30m") &&
    await page.getByRole("button", { name: "Keep alive", exact: true }).isVisible(),
    "and can be kept, as the notification says");
 await shot("never-answered");
+// And one that Manifold never connected to, because its cloud never called it
+// active (Phase 271). Without a reason the line said nothing at all.
+for (const [status, error, says] of [
+  ["unhealthy", "its cloud calls it unhealthy", "its cloud calls it unhealthy"],
+  ["active", "", "none"]]) {
+  answer.instances = [{ ...answer.instances[0], status, ip: null,
+    connection_state: "disconnected", connection_error: error }];
+  await open();
+  await page.getByText(`Connection: ${says}. It costs money meanwhile: ${never}.`)
+    .waitFor({ timeout: 10000 });
+  ok(await page.getByRole("button", { name: "Restart", exact: true }).isVisible(),
+     `a machine without a connection (${status}) says what happens to it, and can be restarted`);
+}
+await shot("no-connection");
 
 // 8b. A machine that runs and whose setup did not finish (Phase 267).
 const problem = "Manifold's setup of this machine did not complete. It stopped at: docker (E: Could not get lock).";

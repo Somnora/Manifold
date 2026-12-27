@@ -29,6 +29,7 @@ import logging
 import os
 import shlex
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -77,6 +78,18 @@ class ConnectionState(str, enum.Enum):
     RECONNECTING = "reconnecting"
     DISCONNECTED = "disconnected"   # deliberately closed
     FAILED = "failed"
+
+
+@dataclass
+class NoConnection:
+    """Stands in for the connection of a running machine that has none, for
+    whoever asks how long it has not answered and why (Phase 271; see
+    Orchestrator.without_a_connection)."""
+    last_error: str = ""
+    state: ConnectionState = ConnectionState.DISCONNECTED
+    no_answer_since: float = field(default_factory=time.monotonic)
+    restart_asked_at: str | None = None
+    was_up: bool = False
 
 
 class ConnectionManager(abc.ABC):

@@ -21186,3 +21186,24 @@ as running, because then it is this computer that has no network.
 
 A model alias whose machine never came up (Phase 117) is freed by this as well. It
 used to stay blocked until somebody ended that machine.
+
+## 2026-12-27 - Phase 271: a machine without any connection is seen too
+
+Manifold connects to a machine once its cloud calls it active. One that its cloud
+calls unhealthy, or that still boots after the time limit, never gets a connection,
+and the idle check went through the connections. So Phases 263, 264 and 270 passed
+by the machines they are most about: no bell, no restart ("Manifold knows no
+running machine"), no idle timeout and no max lifetime. The test of Phase 270 from
+the launch to the end had only the kind that is active and refuses SSH.
+
+`without_a_connection` names them: ours, listed as running, launch over, nothing
+connected. Each has a `NoConnection` in the place of its connection, with the time
+since when and the cloud's own word as the reason, so that the bell, the card, the
+restart and the idle check need no case of their own. One whose cloud misses an
+answer keeps its time, or the idle timeout would never run out under a cloud that
+fails now and then; nothing is ended during that silence. A launch whose cloud says
+"unhealthy" also rings at once now, as one does that took too long.
+
+- *Connect to them anyway*: an unhealthy machine may answer, but an address may be
+  missing, and a second meaning of "active" would run through the whole launch.
+- *A loop of its own for them*: a second place that ends machines.

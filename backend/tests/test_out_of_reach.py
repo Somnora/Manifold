@@ -159,22 +159,36 @@ async def test_it_is_not_ended_while_this_computer_may_be_the_reason(rig):
     assert len(rig.harness.terminated) == 1
 
 
-async def test_from_the_launch_to_its_end(tmp_path, db):
+@pytest.mark.parametrize("cloud_says, why", [
+    ("active", "(connection refused)"),
+    # Manifold never connects to these two, and the idle check only went
+    # through its connections: no bell, no end, no max lifetime (Phase 271).
+    ("unhealthy", "(its cloud calls it unhealthy)"),
+    ("booting", "(its cloud calls it booting)")])
+async def test_from_the_launch_to_its_end(tmp_path, db, cloud_says, why):
     """Everything between them is real: the boot's own time limit, the sync that
     sets the launch back to active, the idle check and the termination."""
     settings = make_settings(tmp_path, launch=LaunchPolicy(
-        boot_timeout_seconds=5, boot_poll_seconds=0.01, provisioning_timeout_seconds=0.05))
+        boot_timeout_seconds=5 if cloud_says == "active" else 0.05,
+        boot_poll_seconds=0.01, provisioning_timeout_seconds=0.05))
 
     def refused(_host):
         async def dial():
             raise ConnectionError("connection refused")
         return dial
 
-    client = MockLambdaClient()
+    class Cloud(MockLambdaClient):
+        async def get_instance(self, instance_id):
+            found = await super().get_instance(instance_id)
+            if found and found.status in ("active", "booting"):
+                found.status = cloud_says
+            return found
+
+    client = Cloud(polls_until_active=0)
     orch = Orchestrator(settings, client, db, connect_fn=refused)
     told = []
     orch.notifier = SimpleNamespace(
-        notify=lambda kind, title, body="", ref=None: told.append((kind, title)))
+        notify=lambda kind, title, body="", ref=None: told.append((kind, body)))
     d = Dispatcher(settings, orch, SQLiteTaskQueue(db), {}, db, client)
     d.notifier = orch.notifier
     d.awake = SimpleNamespace(long_enough=lambda limit: True, seconds=lambda: 9e9)
@@ -185,16 +199,22 @@ async def test_from_the_launch_to_its_end(tmp_path, db):
     assert (await orch.wait_for_launch(launch["id"], timeout=5.0))["status"] == "failed"
     [machine] = client.instances
     await orch.instances_with_state()
-    assert db.get_launch(launch["id"])["status"] == "active"
+    assert db.get_launch(launch["id"])["status"] == (
+        "active" if cloud_says == "active" else "failed")
+    assert (machine in orch.connections) == (cloud_says == "active")
     for _ in range(int(settings.idle.timeout_seconds // 60)):
         await d._check_idle()
         clock.now += 60
-    assert client.instances[machine].status == "active"
+    assert client.instances[machine].status == cloud_says
+    [card] = await orch.instances_with_state()
+    assert card["connection_state"] != "connected" and card["connection_error"] in why
     await d._check_idle()
     assert client.instances[machine].status in OBSERVED_STOP_STATUSES
     assert db.get_launch(launch["id"])["status"] == "terminated"
     # Not also "was not checked for unsaved files": there were none.
     assert [kind for kind, _ in told] == ["setup_incomplete", "instance_unreachable"]
+    assert why in told[1][1]
+    assert orch.without_a_connection() == {}
     await orch.shutdown()
 
 
