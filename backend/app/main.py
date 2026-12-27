@@ -5539,6 +5539,7 @@ def create_app(
             await asyncio.sleep(min(1.0, left))
         return {"task_id": task_id, "status": task["status"],
                 "exit_code": task.get("exit_code"), "settled": settled,
+                "waiting_reason": dispatcher.waiting_reason(task),
                 "lines": queue.get_logs(task_id, tail, after)}
 
     @app.get("/tasks/{task_id}/logs/stream")

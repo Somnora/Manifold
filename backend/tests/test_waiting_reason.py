@@ -302,6 +302,36 @@ def test_a_job_for_a_machine_that_cannot_run_it_is_refused(client):
     assert answer.status_code == 409 and "is not running any more" in answer.text
 
 
+def test_a_running_job_whose_machine_does_not_answer(rig):
+    """It said "running" for as long as nobody could see it (Phase 265)."""
+    rig.launch("i-1", filesystem="fs")
+    conn = rig.connect("i-1")
+    job = queued(rig)
+    rig.queue.mark_running(job, "i-1")
+    assert why(rig, job) is None
+    conn.state, conn.last_error = ConnectionState.RECONNECTING, "Connection refused"
+    conn.no_answer_since = time.monotonic() - 14 * 60 - 5
+    unseen = ". Whether the job still runs is not known until it answers"
+    assert why(rig, job) == f"i-1 has not answered for 14 min (Connection refused){unseen}"
+    conn.no_answer_since, conn.last_error = time.monotonic(), ""
+    assert why(rig, job) == f"i-1 has not answered for a moment (no answer){unseen}"
+    rig.orch.connections.clear()
+    assert why(rig, job) == f"Manifold has no connection to i-1{unseen}"
+    rig.queue.mark_finished(job, exit_code=0, output_paths=[])
+    assert why(rig, job) is None
+
+
+def test_who_waits_for_a_job_is_told_too(client):
+    """stream_job_logs is what agents wait with."""
+    job = client.post("/tasks", json={"template": "gpu-smoke", "parameters": {}}).json()["task"]
+    for _ in range(300):
+        answer = client.get(f"/tasks/{job['id']}/logs").json()
+        if answer["waiting_reason"]:
+            break
+        time.sleep(0.02)
+    assert answer["waiting_reason"] == "no instance is connected" and not answer["settled"]
+
+
 def test_the_routes_say_it(client):
     job = client.post("/tasks", json={"template": "gpu-smoke", "parameters": {}}).json()["task"]
     said = None

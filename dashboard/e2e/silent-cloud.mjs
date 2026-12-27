@@ -228,6 +228,20 @@ await page.getByText("Its cloud was asked to restart it at").waitFor({ timeout: 
 ok(restarts.join() === ",night-agent", "a yes restarts it, and the card says so");
 await shot("restarted");
 
+// 9. A job on such a machine (Phase 265). It only said "running".
+const { task } = await (await fetch(`${BASE}/tasks`, { method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ template: "gpu-smoke", parameters: {} }) })).json();
+const unseen = "box has not answered for 14 min (no answer). Whether the job still runs is not known until it answers";
+await page.route(`${BASE}/tasks`, (route) =>
+  route.request().resourceType() === "document" ? route.continue() : route.fulfill({ json: { tasks: [
+    { ...task, deps: [], runtime_seconds: null, actual_cost_cents: null,
+      status: "running", instance_id: box.id, waiting_reason: unseen }] } }));
+await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+await page.getByText(unseen, { exact: true }).first().waitFor({ timeout: 10000 });
+ok(true, "a job whose machine does not answer says that nobody can see it");
+await shot("job-out-of-reach");
+
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");
 process.exit(fail.length ? 1 : 0);

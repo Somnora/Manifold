@@ -21042,3 +21042,19 @@ network is broken while it trains, and a restart ends the training.
 short. **Not said:** that the files survive. Google's documentation says that
 the disks stay, and that a file system can be damaged. Lambda's and Shadeform's
 say nothing about it. That ending the machine deletes them is certain.
+
+## 2026-12-26 - Phase 265: a job that nobody can see does not just say "running"
+
+A job goes on when the link to its machine breaks, so Manifold keeps it as
+running and asks the machine again once it answers. Meanwhile nothing said that
+this was a guess: the Jobs page and the agents' tools read "running" for as long
+as a hung machine stayed silent, and an agent that waited for the job's end
+waited for ever.
+
+`waiting_reason`, which says why a queued job has not started, says it now for a
+running one: how long its machine has not answered, and why. It is also in the
+answer that agents wait with (`/tasks/{id}/logs`).
+
+**Not a new status.** The job very likely runs on, and everything that depends
+on it (the jobs after it, the machine of an auto-managed one) must go on
+treating it as running.

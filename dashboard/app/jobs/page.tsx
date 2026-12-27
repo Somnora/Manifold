@@ -1113,8 +1113,13 @@ function TaskCard({
 
       {/* The pipeline above shows its own lifecycle_detail. */}
       {task.waiting_reason && task.waiting_reason !== task.lifecycle_detail && (
-        <p className="mt-2 break-words text-xs text-zinc-500">
-          Waiting: {task.waiting_reason}
+        <p
+          className={`mt-2 break-words text-xs ${
+            task.status === "running" ? "text-amber-700" : "text-zinc-500"
+          }`}
+        >
+          {task.status === "running" ? "" : "Waiting: "}
+          {task.waiting_reason}
         </p>
       )}
 

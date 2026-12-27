@@ -660,8 +660,8 @@ export type Task = {
   // than the list call) - treat undefined as [].
   depends_on: string[];
   deps?: TaskDep[];
-  // Why a queued job has not started. null: it is not queued, or the queue
-  // has not looked at it yet.
+  // Why a queued job has not started, or that the machine of a running one
+  // does not answer. null: neither, or the queue has not looked at it yet.
   waiting_reason?: string | null;
   // Phase 79: who enqueued this job (null on pre-attribution rows).
   created_by?: string | null;

@@ -2783,10 +2783,26 @@ class Dispatcher:
 
     def waiting_reason(self, task: dict) -> str | None:
         """Why a queued task has not started, as the last pick found it
-        (every tasks.poll_seconds). None: it is not queued, or no pick has
-        seen it yet."""
-        return (self._waiting.get(task["id"])
-                if task.get("status") == "queued" else None)
+        (every tasks.poll_seconds). Of a running one (Phase 265): that its
+        machine does not answer, so nobody can see whether it still runs.
+        None: neither, or no pick has seen it yet."""
+        if task.get("status") == "queued":
+            return self._waiting.get(task["id"])
+        instance_id = task.get("instance_id")
+        if task.get("status") != "running" or not instance_id:
+            return None
+        conn = self.orchestrator.connections.get(instance_id)
+        if conn is None:
+            why = self._not_usable(instance_id)
+        elif conn.state == ConnectionState.CONNECTED:
+            return None
+        else:
+            since = getattr(conn, "no_answer_since", None)
+            minutes = int((time.monotonic() - since) // 60) if since else 0
+            why = (f"{instance_id} has not answered for "
+                   f"{f'{minutes} min' if minutes else 'a moment'} "
+                   f"({conn.last_error[:200] or 'no answer'})")
+        return f"{why}. Whether the job still runs is not known until it answers"
 
     def _not_usable(self, instance_id: str) -> str:
         """Why nothing starts on an instance that is not `connected` in the

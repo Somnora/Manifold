@@ -1795,9 +1795,9 @@ def _without_command(row: dict) -> dict:
 
 @mcp.tool()
 async def get_job_status(task_id: str, note: str = "") -> dict:
-    """Job state (queued|running|succeeded|failed|skipped), exit code, and the
-    persistent output paths it writes to. waiting_reason: why it is still
-    queued. To wait for its end, use stream_job_logs."""
+    """Job state (queued|running|succeeded|failed|skipped), exit code and output
+    paths. waiting_reason: why it is still queued, or that its machine does
+    not answer. To wait for the end: stream_job_logs."""
     return await _call(
         "get_job_status", "GET", f"/tasks/{task_id}",
         note=note, args={"task_id": task_id},
