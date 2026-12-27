@@ -21437,5 +21437,26 @@ recording of the same name gets `<name>-2`.
 - `axolotl-finetune` leaves the folder in place when the config mentions it or resumes
   from a checkpoint, and when only checkpoints are there: moving them would break the
   training that goes on from them.
-- `lerobot-act` and `smolvla-finetune` need nothing: LeRobot itself refuses a folder that
-  exists. `tao-train` and `nanogpt-pretrain` still write into the folder they are given.
+- `tao-train` and `nanogpt-pretrain` still write into the folder they are given.
+
+## 2026-12-27 - Phase 282: a robot training goes on from its last checkpoint
+
+The guide said that a termination costs a robot training only the steps since the last
+checkpoint. It cost all of them: LeRobot refuses an output folder that exists unless it
+is told to resume, and nothing told it. The same job, started again, ended at once. So
+did the full training after the short trial that the guide recommends, because both have
+the same default `run_name`.
+
+A small program now looks into the folder before LeRobot starts (`TRAIN_PY`, the same text
+in `lerobot-act` and `smolvla-finetune`). It resumes when the last checkpoint belongs to
+a training on the same recordings with the same kind of policy that did not reach its
+own number of steps. Everything else that lies there is renamed as in Phase 281, and the
+training begins.
+
+- *Go on after a complete training too, when more steps are asked for*: LeRobot can do it,
+  but whoever tries 2,000 steps first and then asks for 100,000 wants 100,000 steps of
+  one training. The learning rate of the short one was planned for its own length.
+- *A parameter `resume`*: whoever starts the job again after a night would have to know
+  it, and the auto-managed job had already paid for its machine when LeRobot refused.
+- Read in LeRobot's source (`configs/train.py`, `common/train_utils.py`); not tried with a
+  real training yet.

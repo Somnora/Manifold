@@ -63,7 +63,7 @@ def versions(engine: str, repo: str) -> list[str]:
 def check_lerobot() -> int:
     """Every option of the robot trainings starts with a field of LeRobot's
     settings (`--steps`, `--policy.path`). What is after the dot is not
-    looked at."""
+    looked at, and `--config_path` belongs to LeRobot's reader of the command."""
     tag = newest("huggingface/lerobot")
     path = "src/lerobot/configs/train.py"
     text = get(f"https://raw.githubusercontent.com/huggingface/lerobot/{tag}/{path}")
@@ -76,7 +76,7 @@ def check_lerobot() -> int:
     failed = 0
     for name in ("lerobot-act", "smolvla-finetune"):
         template = (TEMPLATES / f"{name}.yaml").read_text(encoding="utf-8")
-        ours = set(re.findall(r"(?:^| )--(\w+)[.=]", template, re.M))
+        ours = set(re.findall(r"(?:^|[ \"])--(\w+)[.=]", template, re.M)) - {"config_path"}
         for option in sorted(ours - theirs):
             print(f"FAIL  lerobot {tag} has no option --{option}, "
                   f"which {name}.yaml gives it")

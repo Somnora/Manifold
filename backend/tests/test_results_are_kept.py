@@ -1,4 +1,4 @@
-"""A second run does not write over the first one's result (Phase 281).
+"""A second run does not write over the first one's result (Phases 281 and 282).
 
 The names have defaults (`merged`, `lora-out`, `sdxl`), so the second run of a template
 often wrote to the same place. These run the templates' own programs, with stand-ins
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from app.dispatcher import coerce_parameters
+from app.dispatcher import coerce_parameters, render_docker_command
 from app.templates import load_templates
 from tests.test_distill_v2 import _eval, held
 
@@ -115,8 +115,6 @@ def train(tmp_path):
     fake.write_text('#!/bin/sh\necho "TRAIN $*"\n')
     fake.chmod(0o755)
     t = TEMPLATES["axolotl-finetune"]
-    # As the machine's shell reads it: the quotes and the values are the command's own.
-    from app.dispatcher import render_docker_command
 
     def run(config, finished=True, name="my config.yaml"):
         (data / "config" / name).write_text(config)
@@ -159,6 +157,96 @@ def test_a_training_that_goes_on_finds_its_files(train, line):
 def test_a_training_that_was_broken_off_is_not_moved(train):
     _, there = train("base_model: x\n", finished=False)
     assert there == ["lora-out"]
+
+
+# -- lerobot-act and smolvla-finetune (Phase 282) --------------------------------
+
+
+def test_the_two_robot_trainings_go_on_in_the_same_way():
+    assert (TEMPLATES["lerobot-act"].env["TRAIN_PY"]
+            == TEMPLATES["smolvla-finetune"].env["TRAIN_PY"])
+
+
+KINDS = {"lerobot-act": "act", "smolvla-finetune": "smolvla"}
+
+
+@pytest.fixture(params=KINDS)
+def robot(request, tmp_path):
+    """The whole command as the machine's shell reads it, with a `docker` and a
+    `lerobot-train` that only say how they were called."""
+    data, bindir = tmp_path / "data", tmp_path / "bin"
+    (data / "output").mkdir(parents=True)
+    bindir.mkdir()
+    t = TEMPLATES[request.param]
+    for name, text in {
+            "docker": '#!/bin/sh\nwhile [ "$1" != "%s" ]; do shift; done\nshift\n'
+                      'exec "$@"\n' % t.image,
+            "lerobot-train": '#!/bin/sh\nfor a in "$@"; do echo "ARG $a"; done\n',
+            "python3": f'#!/bin/sh\nexec "{sys.executable}" "$@"\n'}.items():
+        (bindir / name).write_text(text)
+        (bindir / name).chmod(0o755)
+    out = data / "output" / "run 1"
+
+    def run(**params):
+        command = render_docker_command(
+            t, coerce_parameters(t, {"dataset": "desk", "run_name": "run 1", **params}),
+            filesystem="fs", task_id="t1")
+        script = t.env["TRAIN_PY"].replace('"/data/', f'"{data}/')
+        result = subprocess.run(
+            ["/bin/bash", "-c", command], capture_output=True, text=True, timeout=30,
+            env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
+                 "TRAIN_PY": script})
+        assert result.returncode == 0, result.stderr
+        return result.stdout, [line[4:] for line in result.stdout.splitlines()
+                               if line.startswith("ARG ")]
+
+    def trained(step, steps, dataset="desk", kind=KINDS[request.param]):
+        for folder, name, content in (
+                ("pretrained_model", "train_config.json",
+                 {"steps": steps, "dataset": {"repo_id": dataset},
+                  "policy": {"type": kind}}),
+                ("training_state", "training_step.json", {"step": step})):
+            path = out / "checkpoints" / f"{step:06d}" / folder
+            path.mkdir(parents=True)
+            (path / name).write_text(json.dumps(content))
+        (out / "checkpoints" / "last").symlink_to(f"{step:06d}")
+    run.trained, run.out = trained, out
+    return run
+
+
+def test_a_robot_training_begins(robot):
+    _, args = robot(steps=2000)
+    assert args[0].startswith("--policy.") and "--steps=2000" in args
+    assert "--dataset.repo_id=desk" in args and "--resume=true" not in args
+    assert "--output_dir=/data/output/run 1" in args
+
+
+def test_a_robot_training_that_was_broken_off_goes_on(robot):
+    robot.trained(8000, 10000)
+    said, args = robot(steps=10000, save_freq=500, batch_size=2)
+    assert "going on after step 8000" in said
+    # LeRobot takes no --policy.path beside --resume.
+    assert args == ["--resume=true", f"--config_path={robot.out}/checkpoints/last/"
+                    "pretrained_model/train_config.json",
+                    "--steps=10000", "--batch_size=2", "--save_freq=500"]
+    assert [p.name for p in robot.out.parent.iterdir()] == ["run 1"]
+
+
+@pytest.mark.parametrize("earlier", [
+    dict(step=2000, steps=2000),                        # the short trial, complete
+    dict(step=2000, steps=4000, dataset="kitchen"),
+    dict(step=2000, steps=4000, kind="diffusion"),
+    None])                                              # ended before a checkpoint
+def test_another_robot_training_is_kept(robot, earlier):
+    if earlier:
+        robot.trained(**earlier)
+    else:
+        robot.out.mkdir()
+    said, args = robot(steps=10000)
+    assert "--resume=true" not in args
+    assert not robot.out.exists()                       # or LeRobot refuses to begin
+    kept, = robot.out.parent.iterdir()
+    assert kept.name.startswith("run 1-before-") and str(kept) in said
 
 
 # -- sdxl-generate --------------------------------------------------------------

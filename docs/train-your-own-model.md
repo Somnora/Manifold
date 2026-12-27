@@ -70,7 +70,10 @@ GPU, trains, syncs, and terminates without you. Two habits worth having:
 
 Checkpoints hit the persistent filesystem every `save_freq` steps, so an
 idle-timeout or ceiling termination costs at most the steps since the
-last save - the termination rescue covers the rest.
+last save. Queue the same job again (same `dataset` and `run_name`), and it
+goes on from the last checkpoint; the log says from which step. A training
+that was complete is not continued: the new one starts from the beginning, and
+the earlier folder is kept as `<run_name>-before-<date and time>`.
 
 ### 4. Bring the policy home
 

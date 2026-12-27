@@ -23,6 +23,7 @@ image: huggingface/lerobot-gpu:latest
 x86_only: true
 
 command: >
+  bash -c 'exec python3 -c "$TRAIN_PY" "$@"' manifold {{run_name}} {{dataset}} {{steps}}
   lerobot-train
   --policy.type=act
   --dataset.repo_id={{dataset}} --dataset.root=/data/datasets/{{dataset}}
@@ -38,7 +39,7 @@ parameters:
   - name: run_name
     type: string
     default: act-run
-    description: Output directory name, created under <filesystem>/outputs
+    description: Output directory name, created under <filesystem>/outputs. A training that was broken off there goes on; a complete one is kept under another name.
   - name: steps
     type: integer
     default: 100000
@@ -63,6 +64,50 @@ volumes:
 
 env:
   HF_HOME: /root/.cache/huggingface
+  # The same text stands in lerobot-act and smolvla-finetune. A test compares it.
+  # LeRobot refuses an output folder that exists, unless it is told to resume.
+  # So the same job, started again, ended at once, and what it had trained
+  # until its machine was gone was of no use (Phase 282).
+  TRAIN_PY: |
+    import json, os, sys, time
+
+    run_name, dataset, steps, *command = sys.argv[1:]
+    out = "/data/output/" + run_name
+    last = out + "/checkpoints/last"
+
+    def broken_off_at():
+        # The step of the last checkpoint, when this very training was broken
+        # off. None when there is none, when it was complete, or when it was
+        # another one (other recordings, or another kind of policy).
+        try:
+            with open(last + "/pretrained_model/train_config.json") as f:
+                was = json.load(f)
+            with open(last + "/training_state/training_step.json") as f:
+                step = int(json.load(f)["step"])
+            kind = [a for a in command if a.startswith("--policy.type=")
+                    or a.startswith("--policy.path=")][0]
+            if (was["dataset"]["repo_id"] == dataset
+                    and was["policy"]["type"] in kind
+                    and step < was["steps"] and step < int(steps)):
+                return step
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
+            pass
+
+    step = broken_off_at()
+    if step is not None:
+        print(f"manifold: going on after step {step}, where this training was "
+              f"broken off", flush=True)
+        # Everything else is in the checkpoint's own settings.
+        command = [command[0], "--resume=true",
+                   "--config_path=" + last + "/pretrained_model/train_config.json",
+                   *(a for a in command if a.startswith(
+                       ("--steps=", "--batch_size=", "--save_freq=")))]
+    elif os.path.isdir(out):
+        before = out + time.strftime("-before-%Y%m%d-%H%M%S")
+        os.rename(out, before)
+        print(f"manifold: the training that was in {out} is now in {before} "
+              f"(delete it when you no longer need it)", flush=True)
+    os.execvp(command[0], command)
 
 gpu:
   min_vram_gib: 16
