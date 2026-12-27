@@ -148,6 +148,10 @@ Using an API teacher instead? Set `teacher_base_url` (e.g.
 both fall back to the model this instance is serving, discovered from
 `/v1/models`, which is exactly what the template did before v2.
 
+When the teacher (or later the judge) stops answering, the job waits up to 10
+minutes for it and then fails, so that no training starts on a part of the
+rows. The file with the rows done until then stays where it is.
+
 Rough rate: about two seconds per record on a served 7B-class teacher. 1000
 records is therefore roughly half an hour of teacher time. See "Costs" for
 what that means in dollars.

@@ -120,7 +120,7 @@ env:
   HF_HOME: /data/cache/huggingface
   TMPDIR: /tmp/eval
   EVAL_PY: |
-    import json, os, sys, time, urllib.request
+    import json, os, sys, time, urllib.error, urllib.request
 
     eval_name, student_path, output_name, instruction, port = (
         sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]))
@@ -163,7 +163,13 @@ env:
     # Overridable so tests can fail fast; ops rarely needs to touch it.
     READY_TIMEOUT = int(os.environ.get("MANIFOLD_EVAL_READY_TIMEOUT", "300"))
 
-    def api(base, key, path, payload=None, timeout=600):
+    # -- asking a model -------------------------------------------------------
+    # The same text stands in llm-synthesize, llm-judge and llm-eval, because
+    # each template is a file of its own. A test compares them.
+    # Seconds for one answer.
+    ANSWER_TIME = int(os.environ.get("MANIFOLD_ANSWER_TIME", "600"))
+
+    def api(base, key, path, payload=None, timeout=ANSWER_TIME):
         headers = {"Content-Type": "application/json"}
         if key:
             headers["Authorization"] = "Bearer " + key
@@ -174,24 +180,85 @@ env:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
 
-    def chat(base, key, model, system, user, temperature=0.0):
-        # Retry transient errors so a single blip never drops an item.
-        last = None
-        for attempt in range(3):
+    # How long a server that gives no answer is waited for, in seconds. Then
+    # the job ends. It used to go on: every further row failed after some
+    # seconds, for hours, on a machine that costs money, and in the end the
+    # job was green with a part of the rows (Phase 279).
+    PATIENCE = int(os.environ.get("MANIFOLD_MODEL_PATIENCE", "600"))
+    # So many failures in a row are not the fault of the rows. Three are
+    # enough when each took all of ANSWER_TIME.
+    ROWS_LOST = 20
+    TOO_SLOW = f"no answer within {ANSWER_TIME} s"
+    lost = []
+    own_temperature = set()     # models that refuse to be given one
+
+    def ask(base, key, model, system, user, temperature, patience=PATIENCE):
+        # One reply. What passes is waited for, and what is wrong with this
+        # row alone raises. What no row can get past ends the job.
+        def end(why):
+            sys.exit(f"{why}. The job ends here, because the other rows would "
+                     f"fail as well. A file it has begun is not complete. Check "
+                     f"that {base} can be reached from this machine, the model "
+                     f"name, and the key in env_file.")
+
+        payload = {"model": model, "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user}]}
+        if model not in own_temperature:
+            payload["temperature"] = temperature
+        tries, pause, since = 0, 1, None
+        while True:
+            passes = False
             try:
-                reply = api(base, key, "/chat/completions", {
-                    "model": model,
-                    "temperature": temperature,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user},
-                    ],
-                })
-                return reply["choices"][0]["message"]["content"]
+                reply = api(base, key, "/chat/completions", payload)
+                content = reply["choices"][0]["message"]["content"]
+                lost.clear()
+                if "temperature" not in payload:
+                    own_temperature.add(model)
+                return content
+            except urllib.error.HTTPError as exc:
+                # The server says what is wrong. Not repeated for a 401: that
+                # can hold a part of the key.
+                said = "" if exc.code == 401 else " ".join(
+                    exc.read(2000).decode(errors="replace").split())[:300]
+                if key:
+                    said = said.replace(key, "(the key)")
+                why = f"HTTP {exc.code} {said or exc.reason}"
+                if (exc.code == 400 and "temperature" in said
+                        and payload.pop("temperature", None) is not None):
+                    continue
+                if exc.code in (401, 404):
+                    end(f"{model} at {base} refused: {why}")
+                passes = exc.code in (429, 502, 503, 504, 529)
+                if exc.code < 500 and not passes:
+                    tries = 3               # the same request, the same answer
+            except urllib.error.URLError as exc:
+                why, passes = str(exc.reason), True
+            except TimeoutError:
+                why, tries = TOO_SLOW, 3        # it would take as long again
             except Exception as exc:
-                last = exc
-                time.sleep(1 + attempt)
-        raise last
+                why = f"{type(exc).__name__}: {exc}"
+            if passes:
+                now = time.monotonic()
+                if since is None:
+                    since = now
+                    print(f"no answer from {base} ({why}); waiting up to "
+                          f"{patience} s for it", flush=True)
+                elif now - since >= patience:
+                    end(f"{model} at {base} did not answer for "
+                        f"{now - since:.0f} s ({why})")
+                time.sleep(pause)
+                pause = min(2 * pause, 30)
+                continue
+            tries += 1
+            if tries >= 3:
+                break
+            time.sleep(tries)
+        lost.append(why)
+        if len(lost) >= ROWS_LOST or lost[-3:] == [TOO_SLOW] * 3:
+            end(f"{len(lost)} rows in a row failed, the last one with: {why}")
+        raise RuntimeError(why)
+    # -- end of asking a model -------------------------------------------------
 
     # -- preflights: fail in seconds, not after a 40s torch import ------------
     stem = eval_name[:-6] if eval_name.endswith(".jsonl") else eval_name
@@ -276,7 +343,8 @@ env:
     def confirm(base, key, model, what):
         print(f"checking the {what} {model} at {base} ...", flush=True)
         try:
-            chat(base, key, model, "Reply with OK.", "Say OK.")
+            ask(base, key, model, "Reply with OK.", "Say OK.", 0.0,
+                patience=min(PATIENCE, 15))
         except Exception as exc:
             sys.exit(f"the {what} {model} at {base} did not answer ({exc}). "
                      f"Check the URL, the model id, and that the key in "
@@ -378,8 +446,8 @@ env:
         answer_student = student_answer(task)
         answer_teacher = stored
         if not answer_teacher:
-            answer_teacher = chat(teacher_base, teacher_key, teacher,
-                                  instruction or "Answer the task.", task)
+            answer_teacher = ask(teacher_base, teacher_key, teacher,
+                                 instruction or "Answer the task.", task, 0.0)
         # Deterministic by index, so the assignment is reproducible and
         # position bias cancels across the run instead of favouring one side.
         student_is_a = index % 2 == 0
@@ -388,7 +456,7 @@ env:
         user = (f"TASK\n{task}\n\nANSWER A\n{first}\n\nANSWER B\n{second}")
         try:
             winner, reason = parse_winner(
-                chat(judge_base, judge_key, judge, JUDGE_SYSTEM, user))
+                ask(judge_base, judge_key, judge, JUDGE_SYSTEM, user, 0.0))
         except Exception as exc:
             winner, reason = None, f"judge call failed after retries: {exc}"
         if winner is None:

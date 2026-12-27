@@ -101,7 +101,7 @@ volumes:
 
 env:
   PYCODE: |
-    import csv, json, os, sys, time, urllib.request
+    import csv, json, os, sys, time, urllib.error, urllib.request
     inp, out_name, instruction, port, limit = (
         sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]))
 
@@ -139,16 +139,102 @@ env:
     # Overridable so tests can fail fast; ops rarely needs to touch it.
     READY_TIMEOUT = int(os.environ.get("MANIFOLD_SYNTH_READY_TIMEOUT", "300"))
 
-    def api(path, payload=None, timeout=600):
+    # -- asking a model -------------------------------------------------------
+    # The same text stands in llm-synthesize, llm-judge and llm-eval, because
+    # each template is a file of its own. A test compares them.
+    # Seconds for one answer.
+    ANSWER_TIME = int(os.environ.get("MANIFOLD_ANSWER_TIME", "600"))
+
+    def api(base, key, path, payload=None, timeout=ANSWER_TIME):
         headers = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = "Bearer " + api_key
+        if key:
+            headers["Authorization"] = "Bearer " + key
         req = urllib.request.Request(
             base + path,
             data=json.dumps(payload).encode() if payload else None,
             headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
+
+    # How long a server that gives no answer is waited for, in seconds. Then
+    # the job ends. It used to go on: every further row failed after some
+    # seconds, for hours, on a machine that costs money, and in the end the
+    # job was green with a part of the rows (Phase 279).
+    PATIENCE = int(os.environ.get("MANIFOLD_MODEL_PATIENCE", "600"))
+    # So many failures in a row are not the fault of the rows. Three are
+    # enough when each took all of ANSWER_TIME.
+    ROWS_LOST = 20
+    TOO_SLOW = f"no answer within {ANSWER_TIME} s"
+    lost = []
+    own_temperature = set()     # models that refuse to be given one
+
+    def ask(base, key, model, system, user, temperature, patience=PATIENCE):
+        # One reply. What passes is waited for, and what is wrong with this
+        # row alone raises. What no row can get past ends the job.
+        def end(why):
+            sys.exit(f"{why}. The job ends here, because the other rows would "
+                     f"fail as well. A file it has begun is not complete. Check "
+                     f"that {base} can be reached from this machine, the model "
+                     f"name, and the key in env_file.")
+
+        payload = {"model": model, "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user}]}
+        if model not in own_temperature:
+            payload["temperature"] = temperature
+        tries, pause, since = 0, 1, None
+        while True:
+            passes = False
+            try:
+                reply = api(base, key, "/chat/completions", payload)
+                content = reply["choices"][0]["message"]["content"]
+                lost.clear()
+                if "temperature" not in payload:
+                    own_temperature.add(model)
+                return content
+            except urllib.error.HTTPError as exc:
+                # The server says what is wrong. Not repeated for a 401: that
+                # can hold a part of the key.
+                said = "" if exc.code == 401 else " ".join(
+                    exc.read(2000).decode(errors="replace").split())[:300]
+                if key:
+                    said = said.replace(key, "(the key)")
+                why = f"HTTP {exc.code} {said or exc.reason}"
+                if (exc.code == 400 and "temperature" in said
+                        and payload.pop("temperature", None) is not None):
+                    continue
+                if exc.code in (401, 404):
+                    end(f"{model} at {base} refused: {why}")
+                passes = exc.code in (429, 502, 503, 504, 529)
+                if exc.code < 500 and not passes:
+                    tries = 3               # the same request, the same answer
+            except urllib.error.URLError as exc:
+                why, passes = str(exc.reason), True
+            except TimeoutError:
+                why, tries = TOO_SLOW, 3        # it would take as long again
+            except Exception as exc:
+                why = f"{type(exc).__name__}: {exc}"
+            if passes:
+                now = time.monotonic()
+                if since is None:
+                    since = now
+                    print(f"no answer from {base} ({why}); waiting up to "
+                          f"{patience} s for it", flush=True)
+                elif now - since >= patience:
+                    end(f"{model} at {base} did not answer for "
+                        f"{now - since:.0f} s ({why})")
+                time.sleep(pause)
+                pause = min(2 * pause, 30)
+                continue
+            tries += 1
+            if tries >= 3:
+                break
+            time.sleep(tries)
+        lost.append(why)
+        if len(lost) >= ROWS_LOST or lost[-3:] == [TOO_SLOW] * 3:
+            end(f"{len(lost)} rows in a row failed, the last one with: {why}")
+        raise RuntimeError(why)
+    # -- end of asking a model -------------------------------------------------
 
     # Preflight 1: the input must exist. Fail with a path, not a traceback.
     in_path = "/data/" + inp
@@ -166,7 +252,8 @@ env:
         deadline = time.time() + READY_TIMEOUT
         while True:
             try:
-                discovered = api("/models", timeout=10)["data"][0]["id"]
+                discovered = api(base, api_key, "/models",
+                                 timeout=10)["data"][0]["id"]
                 break
             except Exception as exc:
                 if time.time() >= deadline:
@@ -196,23 +283,7 @@ env:
                         yield i, None, f"line {i}: {exc}"
 
     def synthesize(record):
-        # Retry transient model errors so a single blip never drops a record.
-        last = None
-        for attempt in range(3):
-            try:
-                reply = api("/chat/completions", {
-                    "model": model,
-                    "temperature": 0.1,
-                    "messages": [
-                        {"role": "system", "content": instruction},
-                        {"role": "user", "content": json.dumps(record)},
-                    ],
-                })
-                return reply["choices"][0]["message"]["content"]
-            except Exception as exc:
-                last = exc
-                time.sleep(1 + attempt)
-        raise last
+        return ask(base, api_key, model, instruction, json.dumps(record), 0.1)
 
     def as_points(content):
         # Turn the model's reply into usable structured points when it is

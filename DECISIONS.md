@@ -21358,3 +21358,31 @@ once. If it does not work out, the job's error says that Docker did not get the 
   `job_state_command` knows it by that.
 - The seven minutes are paid for. A new machine costs its start again, which takes
   longer than that.
+
+## 2026-12-27 - Phase 279: a dataset job ends when its model is gone
+
+`llm-synthesize`, `llm-judge` and `llm-eval` tried each row three times within a few
+seconds and then went on to the next one. When the teacher had ended after row 100 of
+10,000, the job spent hours failing the rest, on a machine that costs money, and was
+green in the end with 100 rows. The training that waited behind it then started. A
+minute of "too many requests" lost rows in the same way.
+
+Now the three tell apart what a failure means:
+
+- *It can pass* (429, 502, 503, 504, 529, no connection): wait up to ten minutes in all
+  for that row, then end the job.
+- *No row can get past it* (401, 404): end the job at once.
+- *This row alone* (any other 4xx): count it as failed, without asking again, with what
+  the server said. 20 such rows in a row end the job, and so do three that got no
+  answer within ten minutes each.
+
+The server's own words are now in the log, without the key: before, there was only
+"HTTP Error 400: Bad Request". A model that refuses a temperature is asked without one,
+as the newest ones of OpenAI and Anthropic do.
+
+- *Fail when more than some percent failed*: the hours are spent by then, and nobody
+  can say which percentage is right for somebody else's data.
+- *One shared file for the three*: a template is one file that people copy and change.
+  The text stands in each of them, and a test compares them.
+- *Go on where it stopped, when started again*: useful, but a change of its own. The
+  rows that are done stay in the file until then.

@@ -82,9 +82,13 @@ When the model returns JSON (including ```json fenced blocks), it is parsed
 into `synthesis_json`, your ready-to-use points. A non-JSON reply is kept
 verbatim in `synthesis` and flagged with `"parse_error": true` instead.
 
-Robustness built in: a transient model error is retried before a record is
-counted as failed; a malformed input line is skipped and logged, never
-fatal; a missing input file fails at once, a machine where no model is served
+Robustness built in: a model that is busy or cannot be reached is waited for,
+up to 10 minutes, and no record is lost meanwhile. Then the job fails, because
+every further record would fail as well; it also fails at once when the server
+does not accept the key or does not know the model, and after 20 records in a
+row that failed. A record that the server refuses by itself (too long, for
+example) is counted as failed with the server's reason. A malformed input line
+is skipped and logged, never fatal; a missing input file fails at once, a machine where no model is served
 after 5 minutes, and a run that produced nothing at its end, each with a
 message that says what to do. Progress prints every 25
 records; failures are counted and logged, never silently dropped.

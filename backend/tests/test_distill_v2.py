@@ -146,7 +146,8 @@ def run_container(template, var, data, argv, *, tmp_path,
 @contextlib.contextmanager
 def stub_openai(reply, *, model_id="stub/teacher", models_ready_after=0):
     """An OpenAI-compatible endpoint on 127.0.0.1 with a kernel-assigned
-    port. `reply(payload)` returns the assistant content for one request.
+    port. `reply(payload)` returns the assistant content for one request,
+    or (status, body) for one that the server refuses.
 
     Threading, not the plain HTTPServer the older stub uses: a serial
     script is fine either way, but a script that ever overlaps two calls
@@ -176,8 +177,11 @@ def stub_openai(reply, *, model_id="stub/teacher", models_ready_after=0):
                 self.rfile.read(int(self.headers["Content-Length"])))
             state["chats"].append(payload)
             state["auth"].append(self.headers.get("Authorization"))
-            self._send(200, {"choices": [{"message": {
-                "content": reply(payload)}}]})
+            answer = reply(payload)
+            if isinstance(answer, tuple):
+                self._send(*answer)
+            else:
+                self._send(200, {"choices": [{"message": {"content": answer}}]})
 
         def log_message(self, *a):
             pass
@@ -1740,10 +1744,8 @@ def test_synthesize_fails_when_every_record_failed(tmp_path):
     training file. This is the default path (holdout_pct=0): the old gate
     lived inside the holdout branch, so the common case had none."""
     rows = "".join(json.dumps({"i": i}) + "\n" for i in range(4))
-    result, data, _ = _synthesize(tmp_path, rows, {
-        "teacher_base_url": f"http://127.0.0.1:{dead_port()}/v1",
-        "teacher_model": "ghost",
-    })
+    result, data, _ = _synthesize(
+        tmp_path, rows, {}, reply=lambda p: (500, {"error": "boom"}))
     assert result.returncode != 0, result.stdout
     assert "no rows were synthesized" in result.stderr
     out = data / "synthesized" / "synthesized.jsonl"
@@ -1861,7 +1863,7 @@ def test_eval_confirms_a_named_judge_before_loading_the_student(tmp_path):
     result, card, _, gen_log = _eval(tmp_path, held(4), {
         "judge_base_url": f"http://127.0.0.1:{dead_port()}/v1",
         "judge_model": "ghost",
-    })
+    }, env_extra={"MANIFOLD_MODEL_PATIENCE": "1"})
     assert result.returncode != 0
     assert "did not answer" in result.stderr
     assert "loading student" not in result.stdout
