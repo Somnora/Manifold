@@ -250,7 +250,7 @@ async def test_a_job_that_was_stopped_on_the_machine_says_so(rig, machine):   # 
     assert row["error"] == f"container exited 137: {disp.STOPPED_THERE}"
 
 
-@pytest.mark.parametrize("age,restarted", [("1", True), ("86400", False), ("", False)])
+@pytest.mark.parametrize("age,restarted", [("0", True), ("86400", False), ("", False)])
 async def test_a_job_that_ended_with_docker_says_so(rig, machine, age, restarted):  # noqa: F811
     """A restarted Docker knows nothing of the job any more, and `docker run`
     ends with 137 or 125. "": a machine that does not say how old it is."""
