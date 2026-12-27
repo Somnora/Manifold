@@ -21207,3 +21207,17 @@ fails now and then; nothing is ended during that silence. A launch whose cloud s
 - *Connect to them anyway*: an unhealthy machine may answer, but an address may be
   missing, and a second meaning of "active" would run through the whole launch.
 - *A loop of its own for them*: a second place that ends machines.
+
+## 2026-12-27 - Phase 272: what runs on includes a machine whose launch failed
+
+The message at a quit ("keeps running", Phase 260) and the one after a night
+(Phase 258) counted launches that are booting or active. A launch that failed can
+leave its machine running, and that one was in neither message. The other way
+round, an active machine that its cloud calls unhealthy after a restart of
+Manifold has no connection, and the message about the night waits until every
+machine has one: it was never said, not for the others either.
+
+Both now ask `without_a_connection` (Phase 271) as well.
+
+- *Take every machine from the cloud's last list*: at a quit that list can be from
+  before a launch, and the price stands in the launch row.

@@ -4144,10 +4144,14 @@ class Dispatcher:
         """The machines that cost money, as far as we know (those from before
         `before`): instance id, name, and cents an hour if it has a price."""
         found, known = [], set()
+        # A launch can fail and leave its machine running (Phase 272).
+        left = {self.db.find_launch_by_instance(i)["id"]
+                for i in self.orchestrator.without_a_connection()}
         for launch in self.db.list_launches():
             known.add(launch["lambda_instance_id"])
             since = launch["launched_at"]
-            if launch["status"] not in ("booting", "active") or not since:
+            if (launch["status"] not in ("booting", "active")
+                    and launch["id"] not in left) or not since:
                 continue
             since = datetime.fromisoformat(since)
             if since.tzinfo is None:
@@ -4197,7 +4201,9 @@ class Dispatcher:
             return
         machines = self._what_runs(
             datetime.now(timezone.utc) - timedelta(seconds=up + gone))
-        if any(i not in self.orchestrator.connections for i, _, _ in machines):
+        seen = {**self.orchestrator.connections,
+                **self.orchestrator.without_a_connection()}
+        if any(i not in seen for i, _, _ in machines):
             return      # its cloud has not said yet whether it is still there
         self.awake.untold = 0.0
         if not machines:

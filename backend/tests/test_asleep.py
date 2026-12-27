@@ -14,7 +14,7 @@ import pytest
 from app import awake
 from app.awake import Awake
 from app.config import LaunchPolicy
-from app.connections import ConnectionState
+from app.connections import ConnectionState, NoConnection
 from app.dispatcher import NOT_LISTED_SECONDS
 from app.lambda_api import MockLambdaClient
 from app.orchestrator import Orchestrator
@@ -278,6 +278,24 @@ def test_closing_says_which_machines_run_on(box, caplog):
     assert "cost" not in caplog.records[-1].getMessage()     # one price is not known
     box.d.db = None                              # whatever happens, the stop goes on
     box.d.say_what_runs_on(ping=True)
+
+
+@pytest.mark.parametrize("status", ["failed", "active"])
+def test_a_machine_without_a_connection_costs_as_much(box, status):
+    """Its cloud calls it unhealthy, so Manifold never connected to it, or not
+    again after a restart (Phase 272). The first was left out of both messages.
+    The second kept the one about the night from being said at all."""
+    launched(box, 10)
+    orch = box.harness.orch
+    del orch.connections["i-1"]
+    box.db.update_launch(box.launch_id, status=status)
+    orch._unlinked["i-1"] = NoConnection("its cloud calls it unhealthy")
+    box.d.say_what_runs_on(ping=True)
+    assert box.told.pop()[1] == "gpu_1x_a10 keeps running"
+    box.passes(NIGHT, asleep=True)
+    box.passes(100)
+    [(_, title, body)] = box.told
+    assert title == "Manifold saw nothing for 8 h 0 min" and "$10.32" in body
 
 
 def test_what_it_cost_is_told_at_the_next_start(box):
