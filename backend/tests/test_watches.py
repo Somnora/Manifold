@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app.config import IdleSettings, TaskSettings, WatchSettings
 from app.lambda_api import MockLambdaClient
 from app.main import create_app
-from tests.conftest import make_settings, mock_connect_fn
+from tests.conftest import launch_calls, make_settings, mock_connect_fn
 
 
 def wait_until(predicate, timeout=8.0, interval=0.02, message="condition"):
@@ -157,7 +157,7 @@ def test_auto_launch_launches_within_budget(
             )["status"] == "launched",
             message="auto-launch",
         )
-        assert len(mock_client.launch_calls) == 1
+        assert len(launch_calls(mock_client)) == 1
         assert mock_client.launch_calls[0]["instance_type"] == "gpu_1x_a10"
 
 

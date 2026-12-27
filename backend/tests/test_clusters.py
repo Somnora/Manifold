@@ -20,6 +20,7 @@ from app.mcp_server import (
     terminate_cluster as mcp_terminate_cluster,
 )
 from tests.conftest import make_settings, mock_connect_fn
+from tests.test_uploads import until
 
 
 @pytest.fixture
@@ -376,12 +377,8 @@ async def test_terminate_closes_a_node_waiting_between_create_attempts(
         instance_type="gpu_1x_a10", region="us-east-1",
         filesystem="manifold-data", node_count=1)
     launch_id = cluster["nodes"][0]["instance_id"]
-    for _ in range(20):
-        await asyncio.sleep(0)
-        if db.get_launch(launch_id)["status"] == "retrying":
-            break
+    await until(lambda: db.get_launch(launch_id)["status"] == "retrying")
     launch = db.get_launch(launch_id)
-    assert launch["status"] == "retrying"
     assert not launch["create_unconfirmed_at"]       # nothing in flight
 
     res = await orch.terminate_cluster(cluster["id"])

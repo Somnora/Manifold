@@ -16,9 +16,10 @@ from app.agent import parse_action
 from app.config import Guardrails
 from app.model_client import ModelClient
 from app.main import create_app
-from tests.conftest import make_settings, mock_connect_fn
+from tests.conftest import launch_calls, make_settings, mock_connect_fn
 from tests.test_chat import make_serving_task
 from tests.test_safety_hook import launch_and_wait, wait_connected
+from tests.test_uploads import until
 
 
 class ScriptedBrain(ModelClient):
@@ -116,7 +117,17 @@ def test_parse_action_skips_non_action_json():
 def test_golden_run_brain_manages_second_gpu(tmp_path, mock_client,
                                              mock_storage, mock_sidecar):
     """GPU A (brain) launches GPU B, verifies it, and finishes."""
-    brain = ScriptedBrain([
+    class PatientBrain(ScriptedBrain):
+        """Looks at the list once GPU B is there. The 0.2 s that it waits are
+        not always enough on a busy computer."""
+
+        async def chat_stream(self, port, payload):
+            if len(self.calls) == 3:
+                await until(lambda: len(mock_client.instances) == 2)
+            async for event in super().chat_stream(port, payload):
+                yield event
+
+    brain = PatientBrain([
         '{"thought": "see what is available", "action": "list_instance_types", "args": {}}',
         '{"thought": "a10 is cheapest with capacity", "action": "launch_gpu",'
         ' "args": {"instance_type": "gpu_1x_a10", "region": "us-east-1",'
@@ -151,7 +162,7 @@ def test_golden_run_brain_manages_second_gpu(tmp_path, mock_client,
         assert run["brain_model"] == "Qwen/Qwen2.5-7B-Instruct"
 
         # The second GPU really launched through the guarded pipeline.
-        assert len(mock_client.launch_calls) == 2
+        assert len(launch_calls(mock_client, 2)) == 2
 
         # Steps persisted in order with observations.
         actions = [s["action"] for s in run["steps"]]

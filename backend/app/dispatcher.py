@@ -2859,6 +2859,8 @@ class Dispatcher:
           that model is loading. One that names no machine also waits for a
           server that is queued. Where nothing is served it starts, and says
           so itself after a few minutes;
+        - a job that names no machine goes to none whose setup is known not to
+          have finished, unless that one serves the model it asks;
         - per instance: one batch task at a time; servers coexist when
           their ports differ; server+batch coexist (see _busy_map);
         - and never an instance whose launch is still 'booting' (see
@@ -2937,6 +2939,7 @@ class Dispatcher:
 
         cluster_of, cluster_nodes = self._cluster_members()
         multi_node = self._multi_node(cluster_of, cluster_nodes)
+        unfinished = self.db.unfinished_instance_ids()
         groups: dict[str, list[dict]] = {}
         for task in queued:
             if task.get("group_id"):
@@ -3021,6 +3024,12 @@ class Dispatcher:
                             f"the model it asks has not started yet: {to_come}")
                         continue
                 for iid in serving_it or open_to_it:
+                    if iid in unfinished and not target and not serving_it:
+                        # Docker may be missing there: the job would fail, and
+                        # with it the jobs that wait for it (Phase 269).
+                        busy.append(f"the setup of {iid} did not finish, so only "
+                                    f"jobs that name it run there")
+                        continue
                     why = held(iid, task, server)
                     if why is None:
                         take(task, iid, server)

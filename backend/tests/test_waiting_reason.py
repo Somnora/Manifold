@@ -56,6 +56,28 @@ def test_no_instance(rig):
     assert why(rig, job) is None            # picked
 
 
+def test_a_machine_whose_setup_stopped_gets_only_jobs_that_name_it(rig):
+    """The job went there, Docker was missing, and it failed with every job
+    that waited for it, although a good machine was free (Phase 269)."""
+    launch = rig.launch("i-1", filesystem="fs")
+    rig.connect("i-1")
+    rig.db.update_launch(launch, error="Manifold's setup of this machine did not complete")
+    job = queued(rig)
+    assert why(rig, job) == ("no instance is free for it: the setup of i-1 did not finish, "
+                             "so only jobs that name it run there")
+    named = queued(rig, target_instance_id="i-1")
+    assert [(task["id"], iid) for task, iid, _ in rig.dispatcher._pick_dispatchable()] == [
+        (named, "i-1")]
+    rig.launch("i-2", filesystem="fs")
+    rig.connect("i-2")
+    assert (job, "i-2") in [(task["id"], iid)
+                            for task, iid, _ in rig.dispatcher._pick_dispatchable()]
+    rig.orch.connections.pop("i-2")
+    rig.db.update_launch(launch, error=None)        # the setup has reached its end
+    rig.queue.mark_finished(named, exit_code=0, output_paths=[])
+    assert why(rig, job) is None
+
+
 def test_every_instance_is_busy(rig):
     for name in ("i-1", "i-2"):
         rig.launch(name, filesystem="fs")
@@ -149,6 +171,9 @@ def test_it_goes_where_the_model_is(rig):
     asks = queued(rig, "llm-synthesize", parameters=RECORDS)
     assert f"loading on i-2: job {server}" in why(rig, asks)
     rig.dispatcher._readiness[server] = {"ready": True}
+    # A model that answers there counts for more than a setup that stopped.
+    rig.db._execute("UPDATE launches SET error = 'its setup did not complete' "
+                    "WHERE lambda_instance_id = 'i-2'")
     assert [(task["id"], iid) for task, iid, _ in rig.dispatcher._pick_dispatchable()] == [
         (asks, "i-2")]
 

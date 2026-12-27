@@ -19,7 +19,7 @@ import app.mcp_server as mcp_server
 from app.config import Guardrails
 from app.providers.base import ProviderError, ProviderUnavailable
 from app.providers.gcp_provider import MockGCPProvider
-from tests.conftest import wait_for_launch_status
+from tests.conftest import launch_calls, wait_for_launch_status
 from tests.test_uploads import until
 
 # A target the mock GCP catalog can actually satisfy. Nothing about it is
@@ -176,7 +176,7 @@ def test_auto_managed_job_stays_on_lambda_after_a_flip(tmp_path):
         assert task["launch_id"], task
         assert launch_row(client, task["launch_id"])["provider"] == "lambda"
         assert gcp.instances == {}
-        assert len(mock.launch_calls) == 1
+        assert len(launch_calls(mock)) == 1
 
 
 def test_an_explicit_lambda_job_under_a_gcp_default_stays_on_lambda(tmp_path):
@@ -280,7 +280,7 @@ def test_capacity_watch_auto_launch_stays_on_lambda_after_a_flip(
                          if w["id"] == watch["id"])["status"] == "launched",
             message="watch auto-launch",
         )
-        assert len(mock_client.launch_calls) == 1
+        assert len(launch_calls(mock_client)) == 1
         assert gcp.instances == {}
 
 
@@ -352,7 +352,7 @@ def test_autopilot_launch_names_its_cloud_and_a_flip_cannot_move_it(
         run = wait_run(client, run_id)
 
         assert run["status"] == "succeeded", run
-        assert len(mock_client.launch_calls) == 2   # brain box + the new one
+        assert len(launch_calls(mock_client, 2)) == 2   # brain box + the new one
         assert gcp.instances == {}
 
 

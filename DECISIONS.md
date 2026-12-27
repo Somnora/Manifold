@@ -21136,3 +21136,21 @@ moment later.
   machine for itself says by that that nobody else needs it.
 - *Auto-wake keeps its machine as well*: it names the machine and starts no second
   one (Phase 117). Whether it should end it is a separate question.
+
+## 2026-12-27 - Phase 269: a machine whose setup stopped gets only the jobs that name it
+
+A job that names no machine takes the first free one. Since Phase 267 Manifold
+knows when a machine's setup did not finish, and still sent such jobs there. With
+Docker missing they failed, and every job that waited for them was skipped, also
+while a good machine stood free.
+
+Such a job now goes to another machine, or waits and says why. A job that names
+the machine still runs there: somebody may know that it is good enough. The same
+for one that asks a model which is served there, because then Docker works.
+
+The first run of the related tests on a very busy computer failed in a test that
+has nothing to do with this: it counted the launches right after the answer, and
+a launch goes on by itself after that. Trying every such test with a launch that
+takes 0.4 s found seven that could fail that way. They now wait for what they
+count (`launch_calls` in `tests/conftest.py`), because one of them would turn a
+release red by chance.

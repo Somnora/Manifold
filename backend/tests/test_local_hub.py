@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from app.brains import BrainRegistry
 from app.config import AutopilotSettings
 from app.sidecar_client import MockSidecarClient
-from tests.conftest import local_terminal, make_settings
+from tests.conftest import launch_calls, local_terminal, make_settings
 from tests.test_auto_manage import _app, _fast
 from tests.test_chat import make_serving_task
 
@@ -236,7 +236,7 @@ def test_approved_action_executes_for_real(tmp_path):
                     json={"approve": True})
         done = wait_run(client, run["id"])
         assert done["status"] == "succeeded"
-        assert len(mock.launch_calls) == 1        # the launch really happened
+        assert len(launch_calls(mock)) == 1        # the launch really happened
         # Decision is race-safe: a second decide is refused.
         again = client.post(f"/autopilot/approvals/{pending['id']}",
                             json={"approve": False})
@@ -266,7 +266,7 @@ def test_ungated_run_needs_no_approval(tmp_path):
         }).json()["run"]
         done = wait_run(client, run["id"])
         assert done["status"] == "succeeded"
-        assert len(mock.launch_calls) == 1
+        assert len(launch_calls(mock)) == 1
         assert client.get("/autopilot/approvals").json()["approvals"] == []
 
 
@@ -292,7 +292,7 @@ def test_default_policy_gates_the_launch(tmp_path):
         client.post(f"/autopilot/approvals/{pending['id']}",
                     json={"approve": True})
         assert wait_run(client, run["id"])["status"] == "succeeded"
-        assert len(mock.launch_calls) == 1
+        assert len(launch_calls(mock)) == 1
 
 
 def test_default_policy_does_not_gate_termination(tmp_path):
@@ -339,7 +339,7 @@ def test_gating_termination_is_possible_but_opt_in(tmp_path):
         # launch_gpu is NOT gated in this run, so it runs unattended.
         done = wait_run(client, run["id"])
         assert done["status"] == "succeeded"
-        assert len(mock.launch_calls) == 1
+        assert len(launch_calls(mock)) == 1
         assert client.get("/autopilot/approvals").json()["approvals"] == []
 
 

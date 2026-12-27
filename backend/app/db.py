@@ -2735,6 +2735,14 @@ class Database:
         """Is this an auto-managed job whose machine is not ended yet?"""
         return bool(task["auto_manage"]) and task["lifecycle"] in self._OWNING_LIFECYCLE
 
+    def unfinished_instance_ids(self) -> set[str]:
+        """Running instances whose setup is known not to have finished
+        (Orchestrator._look_at_setup_again takes that back)."""
+        rows = self._execute(
+            "SELECT lambda_instance_id AS iid FROM launches WHERE status = 'active' "
+            "AND error IS NOT NULL AND error != '' AND lambda_instance_id IS NOT NULL")
+        return {row["iid"] for row in rows.fetchall()}
+
     def auto_managed_instance_ids(self) -> set[str]:
         """Instance ids owned by an in-flight auto-managed job. The idle loop
         skips these (their lifecycle owns teardown) and manual jobs never

@@ -44,7 +44,7 @@ from app.model_client import MockModelClient
 from app.orchestrator import Orchestrator
 from app.sidecar_client import MockSidecarClient
 from app.storage import MockStorage
-from tests.conftest import make_settings, mock_connect_fn
+from tests.conftest import launch_calls, make_settings, mock_connect_fn
 from tests.test_auto_manage import _fast
 from tests.test_launch import capacity_error
 from tests.test_model_deploy import write_policy
@@ -1046,6 +1046,7 @@ def test_a_restart_mid_wake_neither_relaunches_nor_forgets(tmp_path):
         before = alias_row(client)
         assert before["state"] == "waking" and before["launch_id"]
         assert counts(client) == (1, 1)
+        assert len(launch_calls(mock)) == 1
     # The backend stops here, mid-wake. A new one starts on the same
     # database and the same cloud.
     assert len(mock.launch_calls) == 1

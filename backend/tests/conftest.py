@@ -163,6 +163,17 @@ def cannot_rescue(client: TestClient) -> None:
     set_data_safety(client, to_filesystem=False, to_local=False)
 
 
+def launch_calls(mock, count: int = 1) -> list:
+    """What the cloud was asked for, once that is `count` calls or 5 s are
+    over. Whoever asks for a launch does not wait for it: it goes on by itself,
+    so on a busy computer the call comes a moment after the answer."""
+    for _ in range(500):
+        if len(mock.launch_calls) >= count:
+            break
+        time.sleep(0.01)
+    return mock.launch_calls
+
+
 def wait_for_launch_status(client: TestClient, launch_id: str,
                            statuses=("active", "failed"), timeout=5.0) -> dict:
     """Poll the launch endpoint until the background pipeline settles."""
