@@ -1182,6 +1182,9 @@ async def test_the_real_dial_passes_user_and_port_to_asyncssh(monkeypatch):
         def get_server_host_key(self):
             return None
 
+        def connection_lost(self, exc=None):
+            pass
+
     async def fake_connect(host, **kwargs):
         seen.append((host, kwargs))
         return FakeConn()

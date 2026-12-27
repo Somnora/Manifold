@@ -28,6 +28,9 @@ def test_connect_passes_keepalive(monkeypatch):
         class _Conn:
             def get_server_host_key(self):
                 return None
+
+            def connection_lost(self, exc=None):
+                pass
         return _Conn()
 
     monkeypatch.setattr(asyncssh, "connect", fake_connect)
