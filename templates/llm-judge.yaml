@@ -148,10 +148,11 @@ env:
     # job was green with a part of the rows (Phase 279).
     PATIENCE = int(os.environ.get("MANIFOLD_MODEL_PATIENCE", "600"))
     # So many failures in a row are not the fault of the rows. Three are
-    # enough when each took all of ANSWER_TIME.
+    # enough when each took all of ANSWER_TIME. Counted for each question by
+    # itself: the teacher's answers say nothing about the judge.
     ROWS_LOST = 20
     TOO_SLOW = f"no answer within {ANSWER_TIME} s"
-    lost = []
+    lost = {}
     own_temperature = set()     # models that refuse to be given one
 
     def ask(base, key, model, system, user, temperature, patience=PATIENCE):
@@ -168,6 +169,7 @@ env:
         if model not in own_temperature:
             payload["temperature"] = temperature
         tries, pause, since = 0, 1, None
+        failed = lost.setdefault((base, model, system), [])
         while True:
             passes = False
             try:
@@ -175,7 +177,7 @@ env:
                 content = reply["choices"][0]["message"]["content"]
                 if content is None:
                     raise ValueError("the reply has no text")
-                lost.clear()
+                failed.clear()
                 if "temperature" not in payload:
                     own_temperature.add(model)
                 return content
@@ -217,9 +219,9 @@ env:
             if tries >= 3:
                 break
             time.sleep(tries)
-        lost.append(why)
-        if len(lost) >= ROWS_LOST or lost[-3:] == [TOO_SLOW] * 3:
-            end(f"{len(lost)} rows in a row failed, the last one with: {why}")
+        failed.append(why)
+        if len(failed) >= ROWS_LOST or failed[-3:] == [TOO_SLOW] * 3:
+            end(f"{len(failed)} rows in a row failed, the last one with: {why}")
         raise RuntimeError(why)
     # -- end of asking a model -------------------------------------------------
 

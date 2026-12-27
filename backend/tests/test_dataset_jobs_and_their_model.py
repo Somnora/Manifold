@@ -142,6 +142,34 @@ def test_a_server_that_fails_every_row_is_not_asked_two_thousand_times(tmp_path)
     assert len(state["chats"]) == 20
 
 
+@pytest.mark.parametrize("models", [
+    {}, {"judge_model": "vendor/big", "teacher_model": "vendor/big"}])
+@pytest.mark.parametrize("judge, times, said", [
+    ("hangs", 3, "no answer within 1 s"),
+    ((400, {"error": "maximum context length is 4096"}), 20, "maximum context length")])
+def test_the_teachers_answers_do_not_hide_a_broken_judge(tmp_path, models, judge, times, said):
+    """Phase 302. Where the held-out rows have no answer of the teacher, each
+    row asks both. Every answer of the teacher began the count of the judge
+    again, and a judge that hangs costs ten minutes for each row."""
+    asked = []
+
+    def reply(payload):
+        if not payload["messages"][0]["content"].startswith("You compare"):
+            return "ok"
+        asked.append(1)
+        if judge == "hangs":
+            time.sleep(1.5)
+            return "TIE"
+        return judge
+    unanswered = "".join(json.dumps({"instruction": "Tag it.", "input": str(i),
+                                     "output": ""}) + "\n" for i in range(40))
+    result, card, _, _ = _eval(tmp_path, unanswered, models, reply=reply,
+                               env_extra={"MANIFOLD_ANSWER_TIME": "1"})
+    assert result.returncode != 0 and card is None
+    assert f"{times} rows in a row failed" in result.stderr and said in result.stderr
+    assert len(asked) == times
+
+
 def test_a_model_that_wants_its_own_temperature_gets_it(tmp_path):
     """The newest models of OpenAI and Anthropic refuse to be given one."""
     def own(payload):

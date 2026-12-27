@@ -21886,3 +21886,14 @@ no more than before, because the new file always arrived beside the old one.
 
 **Alternatives.** *Refusing the pull*: an agent would then choose names by itself, or delete the earlier
 model. *Asking*: there is nobody to ask when an agent pulls.
+
+## 2026-12-27 - Phase 302: the teacher's answers do not hide a broken judge
+
+Since Phase 279 a dataset job ends after 20 failed rows in a row, or after three that each took all of the
+ten minutes for an answer. `llm-eval` asks two models for a row when the held-out file has no answer of
+the teacher. Each answer of the teacher began the count again. With a judge that hangs, 40 rows took
+almost seven hours of a GPU, and the scorecard had no number in it.
+
+**What.** The failures are counted for each question by itself: the server, the model and what it is told
+to do. The last one matters when one model is teacher and judge. The text is the same in all three
+templates, as before.
