@@ -512,6 +512,17 @@ def decide(row: Mapping, *, launch: Mapping | None, task: Mapping | None,
             # The machine holding the alias has been named since it went
             # to sleep: an unconfirmed create the reconcile sweep found.
             return Decision("update", {"instance_id": instance_id})
+        if row.get("last_refusal_code") == "launch_outcome_unknown" \
+                and launch_live and instance_id:
+            # The same, and its launch goes on (Phase 298), with the model
+            # server that was queued for it. route() finds that one.
+            reason = (f"its machine {instance_id} was found after all and is "
+                      f"starting. Requests are answered as soon as the model "
+                      f"runs there")
+            return Decision("update", {
+                "instance_id": instance_id, "last_refusal": reason,
+                "last_refusal_code": "launch_found_late"},
+                ("autowake_found_late", f"{name}: {reason}"))
         return Decision()
 
     if state == "awake":

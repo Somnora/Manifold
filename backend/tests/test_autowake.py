@@ -856,7 +856,11 @@ def test_a_create_with_a_lost_reply_does_not_stack_a_second_machine(
         resp = client.post("/v1/chat/completions", json=CHAT)
         assert resp.status_code == 503
         assert status_of(resp)["instance_id"] == instance_id
+        assert status_of(resp)["refusal_code"] == "launch_found_late"
         assert len(lam.launch_calls) == 1
+        # Its model server was not given up with the launch (Phase 298).
+        [task] = client.get("/tasks").json()["tasks"]
+        assert task["status"] in ("queued", "running"), task
 
 
 def test_a_pinned_type_never_falls_back_to_another(tmp_path):

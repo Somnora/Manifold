@@ -31,6 +31,7 @@ import re
 import secrets as secrets_module
 import shlex
 import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 
@@ -544,6 +545,8 @@ MOUNT_WAIT_SECONDS = 600.0
 WATCH_PAUSE_SECONDS = 600.0
 # How long a job's cloud gives no answer before the bell says so (Phase 275).
 CLOUD_SILENT_SECONDS = 600.0
+# A job whose launches got no answer that often is given up (Phase 298).
+LOST_ANSWERS = 3
 # How the detail of a job begins that no job behind it can pass (Phase 276).
 NO_FREE_SLOT = "waiting for a free instance slot"
 # How often a machine is asked how full its disks are (Phase 173).
@@ -1228,6 +1231,7 @@ class Dispatcher:
         self._budget_announced: tuple[str, float] | None = None
         self._clock = clock
         self._cloud_silent_since: dict[str, float] = {}     # by job id
+        self._lost_answers: Counter = Counter()             # by job id
         self._loops: list[asyncio.Task] = []
         # In-flight dispatched jobs: task id -> the asyncio task running it.
         # Guards the queued->running gap against double-dispatch and lets
@@ -3398,6 +3402,13 @@ class Dispatcher:
         return (f"its instance {instance_id} has not been in its cloud's list for "
                 f"{NOT_LISTED_SECONDS / 60:.0f} minutes")
 
+    def _may_go_on(self, launch: dict | None) -> bool:
+        """A launch whose cloud never said whether it started a machine. For
+        some minutes Manifold looks for one, and goes on with it (Phase 298).
+        Its jobs failed at once, and that machine then ran for nobody."""
+        return (create_unconfirmed(launch)
+                and self.orchestrator.why_unsettled(launch["id"]) is None)
+
     def _launch_bound_target(self, task: dict) -> str | None:
         """The instance a launch-bound task runs on, or None while its
         launch is still coming up. A launch that ENDED without an instance
@@ -3409,6 +3420,8 @@ class Dispatcher:
         if launch is not None and status in LIVE_LAUNCH_STATUSES:
             return (launch.get("lambda_instance_id")
                     if status == "active" else None)
+        if self._may_go_on(launch):
+            return None
         reason = (f"its launch {launch_id} no longer exists" if launch is None
                   else f"its launch {launch_id} ended as '{status}' before "
                        f"the job could run"
@@ -5780,6 +5793,11 @@ class Dispatcher:
         if launch is None:
             self._fail(job, "launch record missing")
             return
+        if self._may_go_on(launch):
+            self._transition(job, "launching", detail=(
+                "the cloud did not say whether it started a machine; Manifold "
+                "looks for it"))
+            return
         if launch["status"] == "failed":
             error = launch["error"] or "launch failed"
             if "No capacity" in error:
@@ -5791,7 +5809,13 @@ class Dispatcher:
                     (self._job_provider(job), job["gpu_type"], job["region"]))
                 self._park_for_capacity(job, quiet=True)
                 return
-            if why := nothing_came_of(launch):
+            why = nothing_came_of(launch)
+            if why and launch["create_unconfirmed_at"]:
+                # A request that its cloud can never answer ends somewhere.
+                self._lost_answers[job["id"]] += 1
+                if self._lost_answers[job["id"]] >= LOST_ANSWERS:
+                    why = None
+            if why:
                 self._transition(job, "waiting", audit_action="auto_manage_waiting",
                                  detail=f"{why}; a GPU is asked for again")
                 return

@@ -161,6 +161,7 @@ UNCONFIRMED_CREATE_GRACE_SECONDS = 300.0
 # Written with a create's known outcome: the call answered (an instance id,
 # or a refusal that means nothing was started), so the stamp made before
 # the call (see _launch_with_retry) no longer stands for anything.
+_NOT_KNOWN = ". Whether a machine was started"
 _NO_CREATE_PENDING = {"create_unconfirmed_at": None,
                       "create_unconfirmed_name": None}
 
@@ -775,9 +776,11 @@ def nothing_came_of(launch: dict) -> str | None:
     """Why a failed launch got no machine though nothing is wrong with it, for
     who may ask again without a person: a queued job, a capacity watch (Phase
     275). None: there may be a machine, or asking again would end the same."""
-    if (launch.get("status") != "failed" or launch.get("lambda_instance_id")
-            or launch.get("create_unconfirmed_at")):
+    if launch.get("status") != "failed" or launch.get("lambda_instance_id"):
         return None
+    if launch.get("create_unconfirmed_at"):
+        return ("the cloud did not say whether it started one, and has none"
+                if launch.get("resolved_at") else None)
     error = launch.get("error") or ""
     if error.startswith("No capacity"):
         return "somebody else was faster"
@@ -5719,6 +5722,9 @@ class Orchestrator:
           and repaired to active by the orphan rule below once it is up.
           Left alone it would have been adopted as a box "launched outside
           Manifold", with keep-alive on and no cost.
+          The launch then goes on where it stopped: it waits for the boot and
+          the setup, and what was queued for it runs there (Phase 298). A node
+          of a cluster does not: its cluster was given up when it failed.
         - None running and exactly one already stopped (someone terminated
           it in the cloud's console, as the launch's error invites, before
           any sweep saw it run): bound the same way, with resolved_at, so
@@ -5800,6 +5806,8 @@ class Orchestrator:
         found = matches or stopped
         if len(found) == 1:
             inst = found[0]
+            goes_on = (not stopped
+                       and self.db.cluster_node_for_launch(launch["id"]) is None)
             fields: dict = {
                 "lambda_instance_id": inst.id,
                 "launched_type": getattr(inst, "instance_type", None)
@@ -5811,6 +5819,8 @@ class Orchestrator:
                           f"launch"
                           + (", already stopped." if stopped else ".")),
             }
+            if goes_on:
+                fields.update(status="booting", error=None)
             if getattr(inst, "hourly_rate_cents", 0):
                 fields["hourly_rate_cents"] = inst.hourly_rate_cents
             if stopped:
@@ -5825,7 +5835,10 @@ class Orchestrator:
                 f"on {provider} came from its unconfirmed create; "
                 + ("it was already stopped when first seen, so its cost is "
                    "bounded as a range" if stopped else
-                   "bound to the launch so it is counted and idle-stopped"))
+                   "bound to the launch so it is counted and idle-stopped"
+                   + (", and the launch goes on" if goes_on else "")))
+            if goes_on:
+                self._resume(self.db.get_launch(launch["id"]))
             return
         if found:
             ambiguous(f"{len(found)} machines named {name!r} on {provider} "
@@ -5835,7 +5848,11 @@ class Orchestrator:
         waited = _interval_seconds(sent_at, utcnow())
         if waited is None or waited < UNCONFIRMED_CREATE_GRACE_SECONDS:
             return
-        self.db.update_launch(launch["id"], resolved_at=utcnow())
+        self.db.update_launch(
+            launch["id"], resolved_at=utcnow(),
+            error=(launch.get("error") or "").split(_NOT_KNOWN)[0].rstrip(".")
+            + f". {provider} has listed no machine for this launch since, so as "
+              f"far as that shows none was started.")
         # The audit row states what THIS listing showed (review, round
         # four). It used to say no machine of that name was listed even
         # when one was and belonged to another launch (deploy names
@@ -6190,7 +6207,7 @@ class Orchestrator:
         self.db.update_launch(
             launch_id, status="failed",
             create_unconfirmed_at=sent_at, create_unconfirmed_name=name,
-            error=(f"{detail.rstrip('.')}. Whether a machine was started "
+            error=(f"{detail.rstrip('.')}{_NOT_KNOWN} "
                    f"is unknown. Manifold looks for one named '{name}' on "
                    f"{provider} and takes it on as this launch's if it "
                    f"appears, so it is counted and idle-stopped like any "
@@ -7278,30 +7295,37 @@ class Orchestrator:
                           "recorded; nothing to resume",
                 )
                 continue
-            if instance_id in self.connections:
-                # adopt_running_instances already reconnected this one, so the
-                # boot finished during the downtime. It does NOT follow that
-                # the machine is provisioned: on GCE sshd answers minutes
-                # before cloud-init is done, so closing the record here used
-                # to be the one path that bypassed the gate entirely. Hand it
-                # to the gate instead - which, finding a box that IS ready,
-                # closes the record on its first pass anyway.
-                self._launch_tasks[launch["id"]] = asyncio.create_task(
-                    self._await_provisioning(launch["id"], instance_id))
-                resumed += 1
-                continue
-            plan = self._plan_from_launch(launch)
-            if plan is None:
-                continue
-            self._launch_tasks[launch["id"]] = asyncio.create_task(
-                self._resume_launch(plan, instance_id))
-            resumed += 1
+            resumed += self._resume(launch)
         if resumed:
             self.db.note(
                 "backend", "resume_pending_launches",
                 f"resumed {resumed} launch(es) left mid-boot by a restart",
             )
         return resumed
+
+    def _resume(self, launch: dict) -> bool:
+        """Go on with a launch in 'booting' that nothing waits for."""
+        instance_id = launch["lambda_instance_id"]
+        if instance_id in self.connections:
+            # adopt_running_instances already reconnected this one, so the
+            # boot finished during the downtime. It does NOT follow that
+            # the machine is provisioned: on GCE sshd answers minutes
+            # before cloud-init is done, so closing the record here used
+            # to be the one path that bypassed the gate entirely. Hand it
+            # to the gate instead - which, finding a box that IS ready,
+            # closes the record on its first pass anyway.
+            waits = self._await_provisioning(launch["id"], instance_id)
+        elif plan := self._plan_from_launch(launch):
+            waits = self._resume_launch(plan, instance_id)
+        else:
+            return False
+        self._launch_tasks[launch["id"]] = asyncio.create_task(waits)
+        return True
+
+    def why_unsettled(self, launch_id: str) -> str | None:
+        """Why Manifold will never know which machine came of this launch.
+        None: it knows, or still looks."""
+        return self._ambiguous_creates.get(launch_id)
 
     def _plan_from_launch(self, launch: dict) -> LaunchPlan | None:
         """Reconstruct the minimal LaunchPlan needed to resume a boot wait.
@@ -7330,7 +7354,8 @@ class Orchestrator:
 
     async def _resume_launch(self, plan: LaunchPlan, instance_id: str) -> None:
         """The tail of _run_launch (wait for active, then connect), run on its
-        own after a restart to finish an interrupted boot."""
+        own to finish a boot that a restart interrupted, or that of a machine
+        found after its create call got no answer."""
         try:
             instance = await self._wait_until_active(plan, instance_id)
             if instance is None:

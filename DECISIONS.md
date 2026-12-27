@@ -21813,3 +21813,25 @@ finished, and a second `git push` or training is not harmless. *Waiting before t
 the machine can go silent while the model thinks, and a session that only answers a question needs none.
 
 **Not changed.** A machine that was ended is not waited for: nothing brings it back.
+
+## 2026-12-27 - Phase 298: a launch goes on when its machine is found late
+
+A cloud can start a machine and its answer gets lost: the network breaks at that moment, or Manifold is
+closed. The launch is then "failed", with the note that nobody knows whether there is a machine, and the
+next looks at the cloud's list find it. Until now that was only bookkeeping: the cost was counted. The jobs
+that had waited for the launch were failed at once, the machine's setup was never looked at, and it ran
+for nobody until the idle timeout.
+
+**What.** A machine that is found this way brings its launch back to "booting", and the launch goes on as
+after a restart of Manifold: it waits for the boot and the setup. Its own job, or the model that was
+deployed with it, stays queued meanwhile. When the list shows for five minutes that nothing was started, the
+job asks for a GPU again, at most twice, and a capacity watch goes on watching.
+
+**Alternatives.** *Sending the request again at once*: that is a second bill when the first one had worked.
+*Letting only the job wait and leaving the launch "failed" until the machine runs*: then nobody looks at its
+setup, and the job starts before Docker is there.
+
+**Not changed.** A node of a cluster: the cluster was given up when one node failed, and the found machine
+is only counted, as before. When several machines have the launch's name, nothing is chosen and the job
+fails. A job that is cancelled during those minutes does not stop the machine if one is found: the
+idle timeout does.

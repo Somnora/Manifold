@@ -470,11 +470,9 @@ async def test_a_create_whose_reply_was_lost_is_not_nothing_started(
     assert any(a["action"] == "unconfirmed_create_found"
                for a in orchestrator.db.list_audit(limit=50))
 
-    # Once it is up, the orphan rule makes the row count it as running.
-    box = mock_client.instances[instance_id]
-    box.status, box.ip = "active", "203.0.113.50"
-    await orchestrator.instances_with_state()
-    assert orchestrator.db.get_launch(launch["id"])["status"] == "active"
+    # The launch goes on, and is active once the machine is ready.
+    assert bound["status"] == "booting"
+    assert (await orchestrator.wait_for_launch(launch["id"]))["status"] == "active"
 
 
 async def test_a_machine_of_the_same_name_that_another_launch_holds_is_not_taken(
@@ -925,7 +923,7 @@ async def test_an_ended_launch_of_a_reused_gcp_name_does_not_hide_a_lost_creates
     while its machine ran, attributed to the old launch, whose final cost
     was rewritten when the machine was later terminated."""
     import app.orchestrator as orchestrator_module
-    from app import autowake, spend
+    from app import spend
     from app.orchestrator import utcnow
     orch, gcp, registry = _gcp_orchestrator(tmp_path)
     gcp_launch = dict(instance_type="g2-standard-4", region="us-central1-a",
@@ -952,11 +950,12 @@ async def test_an_ended_launch_of_a_reused_gcp_name_does_not_hide_a_lost_creates
     assert row["lambda_instance_id"] == "trainbox"
     assert row["launched_at"] == row["create_unconfirmed_at"]
     assert row["resolved_at"] is None
-    assert autowake.machine_may_be_up(row)
+    assert row["status"] == "booting"           # and it goes on (Phase 298)
     assert restarted.db.find_launch_by_instance("trainbox")["id"] == new_id
+    await restarted.wait_for_launch(new_id)
 
-    # Past the grace nothing is concluded away, and the orphan rule counts
-    # the running machine under the launch that made it.
+    # Past the grace nothing is concluded away, and the running machine is
+    # counted under the launch that made it.
     monkeypatch.setattr(orchestrator_module,
                         "UNCONFIRMED_CREATE_GRACE_SECONDS", 0.0)
     view = await restarted.instances_with_state()
@@ -1004,6 +1003,7 @@ async def test_an_older_failed_gcp_launch_neither_hides_the_machine_nor_comes_ba
         region="us-central1-a", filesystem="", provider="gcp",
         name="trainbox")
     await restarted.instances_with_state()
+    await restarted.wait_for_launch(new_id)
     await restarted.instances_with_state()
     new = restarted.db.get_launch(new_id)
     assert new["lambda_instance_id"] == "trainbox"
@@ -1015,7 +1015,7 @@ async def test_an_older_failed_gcp_launch_neither_hides_the_machine_nor_comes_ba
             and r["status"] == "active"] == [new_id]
     repaired = [a["detail"] for a in restarted.db.list_audit(limit=50)
                 if a["action"] == "orphan_repaired"]
-    assert len(repaired) == 1 and new_id in repaired[0]
+    assert repaired == []
     await restarted.shutdown()
 
 
