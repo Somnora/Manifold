@@ -462,7 +462,9 @@ gateway:
   # Capped at 45.
   autowake_wait_seconds: 0
   # After a refused wake, how long the alias keeps answering with that
-  # refusal before a request may try again (at least 30).
+  # refusal before a request may try again (at least 30). After two wakes in a
+  # row that paid for a machine without a working model, requests wake the
+  # alias no more until a person saves it again.
   autowake_refusal_cooldown_seconds: 300
   # How often each alias is compared with its launch and its model server.
   autowake_poll_seconds: 5

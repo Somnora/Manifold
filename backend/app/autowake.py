@@ -44,6 +44,12 @@ A refused wake is remembered on the row and answered from there for a
 cooldown, so a client that retries every second asks the launch guards one
 question per cooldown, not one per request.
 
+A wake that paid for a machine on which the model did not work is counted
+(Phase 273). After GIVE_UP_AFTER of them in a row requests wake the alias no
+more until a person saves it again. Every other guard looks at one launch,
+and each of these is a proper one: a model that crashes at every start would
+have had a machine around the clock for as long as some client kept asking.
+
 Layout: the pure decisions come first (validate_alias, wake_stage, decide,
 the error builders), then Autowake, the small service that does the I/O
 through the database and the callables it is given. It imports nothing
@@ -84,6 +90,10 @@ DECISION_WAIT_SECONDS = 15.0
 # While a request is held open (gateway.autowake_wait_seconds), how often
 # the model server is asked whether it is ready.
 HOLD_POLL_SECONDS = 1.0
+
+# One more try, because a single machine can be a bad one. Twice the same is
+# no accident.
+GIVE_UP_AFTER = 2
 
 REQUIRED_FIELDS = ("name", "model_id", "provider", "instance_type", "region",
                    "max_active_seconds", "idle_timeout_seconds")
@@ -322,6 +332,20 @@ def cooldown_left(row: Mapping, now: datetime, cooldown: float) -> float:
     return max(0.0, cooldown - age)
 
 
+def failed_wakes_now(row: Mapping, now: datetime) -> int:
+    """How many wakes in a row paid for a machine in vain, with the one that
+    just failed. One whose model answered for as long as the machine may stand
+    idle was worth its money, and the count starts again."""
+    served = seconds_since(row.get("awake_at"), now)
+    if served is not None and served >= row["idle_timeout_seconds"]:
+        return 0
+    return (row.get("failed_wakes") or 0) + 1
+
+
+def gave_up(row: Mapping) -> bool:
+    return (row.get("failed_wakes") or 0) >= GIVE_UP_AFTER
+
+
 def create_unconfirmed(launch: Mapping | None) -> bool:
     """Did this launch fail on a create call whose outcome is unknown,
     with nobody having settled it since?
@@ -413,6 +437,25 @@ def decide(row: Mapping, *, launch: Mapping | None, task: Mapping | None,
         return (f"its launch {launch['id']} ended as '{launch['status']}'"
                 + (f": {launch['error']}" if launch.get("error") else ""))
 
+    def in_vain(what: str, reason: str, code: str, action: str,
+                *, keep_launch: bool) -> Decision:
+        # A machine was paid for and the model did not work on it.
+        count = failed_wakes_now(row, now)
+        if count >= GIVE_UP_AFTER:
+            code = "gave_up"
+            reason = (f"the last {count} wakes each started a machine on which "
+                      f"the model did not work, so requests no longer wake "
+                      f"this alias. The last time {what.rstrip('.')}. When the "
+                      f"cause is mended, save the alias again (Settings, "
+                      f"Gateway Aliases & Auto-Wake).")
+        fields = _asleep(now_iso, refusal=(reason, code),
+                         keep_launch=keep_launch)
+        fields["failed_wakes"] = count
+        if keep_launch:
+            # Named outright: the row may not have learned the id yet.
+            fields["instance_id"] = instance_id
+        return Decision("update", fields, (action, f"{name}: {reason}"))
+
     def stranded() -> Decision:
         # The machine is up but nothing on it is (or will become) the
         # model server. The alias sleeps, and KEEPS its launch id: while
@@ -426,9 +469,8 @@ def decide(row: Mapping, *, launch: Mapping | None, task: Mapping | None,
                   f"{what}. Nothing new is launched while that machine is "
                   f"up: it stops when its idle timeout passes, or "
                   f"terminate it yourself.")
-        return Decision("update", _asleep(
-            now_iso, refusal=(reason, "server_failed"), keep_launch=True),
-            ("autowake_stranded", f"{name}: {reason}"))
+        return in_vain(what, reason, "server_failed", "autowake_stranded",
+                       keep_launch=True)
 
     def failed_but_up() -> Decision:
         # The launch failed, but its machine may still be running and
@@ -442,19 +484,19 @@ def decide(row: Mapping, *, launch: Mapping | None, task: Mapping | None,
                       f"launched until Manifold has found that machine or "
                       f"seen that none was started, which it learns from "
                       f"the cloud's own listing within minutes.")
-            code = "launch_outcome_unknown"
-        else:
-            reason = (f"{launch_ended().rstrip('.')}. Its instance "
-                      f"{instance_id} may still be running and billing, so "
-                      f"nothing new is launched until Manifold sees that "
-                      f"machine gone. Terminate it yourself if you do not "
-                      f"want it.")
-            code = "launch_failed_instance_up"
-        fields = _asleep(now_iso, refusal=(reason, code), keep_launch=True)
-        # Named outright: the row may not have learned the id yet.
-        fields["instance_id"] = instance_id
-        return Decision("update", fields,
-                        ("autowake_refused", f"{name}: {reason}"))
+            # Not counted: nobody knows whether there was a machine.
+            fields = _asleep(now_iso, keep_launch=True,
+                             refusal=(reason, "launch_outcome_unknown"))
+            fields["instance_id"] = instance_id
+            return Decision("update", fields,
+                            ("autowake_refused", f"{name}: {reason}"))
+        reason = (f"{launch_ended().rstrip('.')}. Its instance "
+                  f"{instance_id} may still be running and billing, so "
+                  f"nothing new is launched until Manifold sees that "
+                  f"machine gone. Terminate it yourself if you do not "
+                  f"want it.")
+        return in_vain(launch_ended(), reason, "launch_failed_instance_up",
+                       "autowake_refused", keep_launch=True)
 
     if state == "sleeping":
         if row.get("launch_id") and not launch_live \
@@ -462,8 +504,9 @@ def decide(row: Mapping, *, launch: Mapping | None, task: Mapping | None,
             return Decision("update",
                             {"launch_id": None, "instance_id": None},
                             ("autowake_sleep",
-                             f"{name}: {launch_ended()}; the alias can "
-                             f"wake again"))
+                             f"{name}: {launch_ended()}"
+                             + ("" if gave_up(row)
+                                else "; the alias can wake again")))
         if row.get("launch_id") and machine_may_be_up(launch) \
                 and instance_id and instance_id != row.get("instance_id"):
             # The machine holding the alias has been named since it went
@@ -475,7 +518,7 @@ def decide(row: Mapping, *, launch: Mapping | None, task: Mapping | None,
         if machine_may_be_up(launch):
             return failed_but_up()
         if not launch_live:
-            return Decision("update", _asleep(now_iso), (
+            return Decision("update", {**_asleep(now_iso), "failed_wakes": 0}, (
                 "autowake_sleep", f"{name}: {launch_ended()}; sleeping"))
         if not task_live:
             return stranded()
@@ -523,6 +566,9 @@ def decide(row: Mapping, *, launch: Mapping | None, task: Mapping | None,
         return failed_but_up()
     if not launch_live:
         reason = launch_ended()
+        if instance_id:         # there was a machine, and it is gone
+            return in_vain(reason, reason, "launch_failed",
+                           "autowake_refused", keep_launch=False)
         return Decision("update", _asleep(
             now_iso, refusal=(reason, "launch_failed")),
             ("autowake_refused", f"{name}: {reason}"))
@@ -622,6 +668,7 @@ def describe(row: Mapping, launch: Mapping | None) -> dict:
         out["last_refusal"] = {"reason": row["last_refusal"],
                                "code": row.get("last_refusal_code"),
                                "at": row.get("last_refusal_at")}
+    out["gave_up"] = gave_up(row)
     return out
 
 
@@ -783,10 +830,24 @@ class Autowake:
         if decision.action == "expire":
             self._db.decide_approval(row["approval_id"], "expired")
         if self._db.update_autowake_alias(name, row["wake_id"],
-                                          **decision.fields) \
-                and decision.audit is not None:
-            self._db.record_audit("backend", *decision.audit)
+                                          **decision.fields):
+            if decision.audit is not None:
+                self._db.record_audit("backend", *decision.audit)
+            if decision.fields.get("last_refusal_code") == "gave_up":
+                self._say_gave_up(name)
         return self._db.get_autowake_alias(name)
+
+    def _say_gave_up(self, name: str) -> None:
+        """Nobody may be looking at the client that gets the refusals."""
+        row = self._db.get_autowake_alias(name)
+        reason = row["last_refusal"]
+        self._notify(
+            "setup_incomplete", f"Model alias {name} no longer wakes",
+            reason[:1].upper() + reason[1:]
+            + (f" Its last machine {row['instance_id']} may still run: its "
+               f"idle timeout ends it, or terminate it yourself."
+               if row.get("launch_id") else ""),
+            ref=name)
 
     def _recover(self, row: dict) -> dict | None:
         """A waking row with no launch on record and nobody working on it.
@@ -1079,6 +1140,8 @@ class Autowake:
                 raise disabled_error(row)
             if not allow_wake:
                 raise sleeping_error(row)
+            if gave_up(row):
+                raise refused_error(row, retry_in=0)
             left = cooldown_left(row, self._now(), self._cooldown)
             if row.get("launch_id") or left > 0:
                 # A machine from the last wake is still up, or the last

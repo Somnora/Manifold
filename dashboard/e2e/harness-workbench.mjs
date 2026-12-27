@@ -349,6 +349,44 @@ await page.getByRole("heading", { name: /Gateway Aliases/i }).waitFor({ timeout:
 await page.getByRole("button", { name: "All settings" }).click();
 ok(true, "/settings renders Shadeform, Gateway Aliases & Auto-Wake, External MCP Servers, and category filter");
 
+// 5b. An alias that gave up says why, and a person can let it wake again
+// (Phase 273). The save goes to the real route, which checks every field.
+const ALIASES = `${BASE}/gateway/autowake-aliases`;
+await fetch(ALIASES, { method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ name: "e2e/coder", model_id: "Qwen/Qwen3-8B", provider: "lambda",
+    instance_type: "gpu_1x_a10", region: "us-east-1", max_active_seconds: 14400,
+    idle_timeout_seconds: 900 }) });
+const why = "the last 2 wakes each started a machine on which the model did not work";
+let gaveUp = true;
+await page.route(ALIASES, async (route) => {
+  if (route.request().method() !== "GET") {
+    const response = await route.fetch();
+    if (response.ok()) gaveUp = false;
+    return route.fulfill({ response });
+  }
+  const response = await route.fetch();
+  const body = await response.json();
+  for (const alias of body.aliases) if (gaveUp) {
+    alias.gave_up = true;
+    alias.last_refusal = { reason: why, code: "gave_up", at: null };
+  }
+  return route.fulfill({ response, json: body });
+});
+await page.goto(`${BASE}/settings`, { waitUntil: "domcontentloaded" });
+await page.getByText(`Not woken: ${why}`).waitFor({ timeout: 10000 });
+ok(true, "an alias that gave up says why on the settings page");
+if (process.env.SHOTS) {
+  await page.getByText(`Not woken: ${why}`).scrollIntoViewIfNeeded();
+  await page.waitForTimeout(500);        // the page is painted in tiles
+  await page.screenshot({ path: `${process.env.SHOTS}/alias-gave-up.png` });
+}
+await page.getByRole("button", { name: "Let it wake again" }).click();
+await page.getByText('The next request for "e2e/coder" wakes it.').waitFor({ timeout: 10000 });
+await page.getByText(`Not woken: ${why}`).waitFor({ state: "detached", timeout: 10000 });
+ok(!gaveUp, "and one click saves it again, so that it can wake");
+await page.unroute(ALIASES);
+await fetch(`${ALIASES}/e2e/coder`, { method: "DELETE" });
+
 ok(
   pageErrors.length === 0,
   `Zero uncaught page/hydration errors across all 6 routes (saw ${pageErrors.length})`,

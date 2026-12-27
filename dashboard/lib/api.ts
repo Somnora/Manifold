@@ -2441,9 +2441,17 @@ export type AutowakeAlias = {
   provider: string;
   instance_type: string;
   region: string;
+  filesystem: string;
+  max_active_seconds: number;
+  idle_timeout_seconds: number;
+  max_lifetime_seconds: number | null;
+  require_approval: boolean;
+  options: Record<string, unknown>;
   state: string;
-  last_error?: string | null;
-  idle_timeout_seconds?: number | null;
+  // Two wakes in a row paid for a machine on which the model did not work.
+  // Requests wake it no more until a person saves it again.
+  gave_up: boolean;
+  last_refusal?: { reason: string; code: string | null; at: string | null };
 };
 
 export type ExternalClientName =

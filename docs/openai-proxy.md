@@ -256,6 +256,14 @@ Good to know:
   /gateway/autowake-aliases/<name>` removes one. A machine it already
   woke is not terminated by the delete. It stays an ordinary instance
   with the same idle timeout.
+- After two wakes in a row that started a machine on which the model did not
+  work (the server crashed, or the machine never got ready), requests wake the
+  alias no more. It answers `refusal_code: gave_up` with the last reason, and
+  the bell says so. Without this, a model that crashes at every start would
+  keep paying for one machine after another as long as a client asks. When the
+  cause is mended, press **Let it wake again** under Settings, or save the
+  alias again. A wake whose model answered for at least its idle timeout
+  starts the count again.
 - If a wake's launch fails but its machine may still be running (a boot
   that timed out, for example), the alias does not launch another one.
   It answers `refusal_code: launch_failed_instance_up`, names the

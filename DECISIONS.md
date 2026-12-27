@@ -21221,3 +21221,27 @@ Both now ask `without_a_connection` (Phase 271) as well.
 
 - *Take every machine from the cloud's last list*: at a quit that list can be from
   before a launch, and the price stands in the launch row.
+
+## 2026-12-27 - Phase 273: an alias gives up after two wakes in vain
+
+An auto-wake alias whose model crashes at every start had a machine around the
+clock: the wake launched one, the server failed, the idle timeout ended it, and
+the client's next request launched the next one. Every guard looks at one launch,
+and each of these was a proper one. The refusal and its cooldown did not help,
+because a machine takes longer than the cooldown to go. Phase 270 made it worse
+for a machine that never answers: that one used to block the alias.
+
+`failed_wakes` counts wakes in a row that paid for a machine on which the model did
+not work. At two the alias answers `gave_up` until a person saves it again (a
+button on the settings page). The bell says it once. A refusal without a machine
+(no capacity, a spend limit) costs nothing and is not counted.
+
+- *Only a longer pause each time*: still a bill without end, only a smaller one.
+- *A number in config.yaml*: one more thing to understand for something that a
+  click undoes. Two, because one machine can be a bad one.
+- *Any answer of the model starts the count again*: a server that comes up and
+  crashes at the first real request would then go on for ever. So it has to have
+  answered for as long as the machine may stand idle.
+
+The settings page never showed why an alias was not woken, although the backend
+sent the reason (the page waited for a field with another name). It does now.

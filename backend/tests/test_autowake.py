@@ -1282,6 +1282,65 @@ async def test_a_dead_server_on_a_live_box_is_not_woken_around(harness):
     assert len(harness.deploys) == 2
 
 
+async def test_a_model_that_never_works_does_not_pay_for_ever(harness):
+    """The server crashes at every start, the idle timeout ends the machine,
+    and the client keeps asking: that was a machine around the clock
+    (Phase 273)."""
+    told = []
+    harness.service._notify = lambda kind, title, body="", ref=None: told.append(
+        (kind, title, body))
+    for hour in range(0, 48):
+        harness.clock = T0 + timedelta(hours=hour)
+        err = await harness.ask()
+        row = harness.row()
+        if row["state"] == "waking":
+            harness.serve(ready=False)
+            harness.db.update_task(row["task_id"], status="failed",
+                                   error="CUDA out of memory")
+            harness.served = []
+            await harness.ask()
+            harness.db.update_launch(row["launch_id"], status="terminated")
+    assert len(harness.deploys) == 2
+    assert err.code == "autowake_refused" and err.retry_after is None
+    assert err.extra["autowake"]["refusal_code"] == "gave_up"
+    assert "CUDA out of memory" in err.message and "save the alias again" in err.message
+    [(kind, title, body)] = told                    # once, not at every request
+    assert (kind, title) == ("setup_incomplete", f"Model alias {NAME} no longer wakes")
+    assert body.startswith("The last 2 wakes each") and "i-1 may still run" in body
+    [shown] = harness.service.list()
+    assert shown["gave_up"] and shown["last_refusal"]["code"] == "gave_up"
+    assert harness.row()["launch_id"] is None       # its machine is gone
+    details = [e["detail"] for e in harness.db.list_audit()
+               if e["action"] == "autowake_sleep"]
+    assert ["can wake again" in d for d in details] == [False, True]    # newest first
+    # A person saves it again: it wakes, and has both tries again.
+    harness.save()
+    assert not harness.service.list()[0]["gave_up"]
+    assert (await harness.ask()).code == "model_waking"
+    assert len(harness.deploys) == 3 and harness.row()["failed_wakes"] == 0
+
+
+GONE_FAILED = {**FAILED_UP, "terminated_at": "2026-08-20T12:00:00+00:00"}
+
+
+@pytest.mark.parametrize("launch, task, state, minutes, count", [
+    (FAILED_UP, RUNNING, "waking", None, 2),        # it never got ready
+    (GONE_FAILED, RUNNING, "waking", None, 2),      # nor this one, and it is gone
+    (GONE, RUNNING, "waking", None, 2),             # its limit ended it while it loaded
+    (ACTIVE, CRASHED, "waking", None, 2),
+    (ACTIVE, CRASHED, "awake", 3, 2),               # it crashed at the first request
+    (ACTIVE, CRASHED, "awake", 600, 0),             # it worked for hours before
+    (GONE, RUNNING, "awake", 3, 0),                 # it worked, and was not used
+    (FAILED, RUNNING, "waking", None, None)])       # no machine, no money
+def test_which_wakes_were_in_vain(launch, task, state, minutes, count):
+    at = minutes and (T0 - timedelta(minutes=minutes)).isoformat()
+    fields = judge(row(state=state, awake_at=at, failed_wakes=1,
+                       idle_timeout_seconds=900.0), launch=launch, task=task).fields
+    assert fields["state"] == "sleeping"
+    assert fields.get("failed_wakes") == count
+    assert (fields.get("last_refusal_code") == "gave_up") == (count == 2)
+
+
 async def test_disabled_at_the_last_step_launches_nothing(harness):
     """The switch is checked again right before the launch, so an
     approval granted to a backend that now runs with autowake off does

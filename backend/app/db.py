@@ -642,7 +642,9 @@ CREATE TABLE IF NOT EXISTS autowake_aliases (
     last_refusal         TEXT,
     last_refusal_code    TEXT,
     last_refusal_at      TEXT,
-    last_slept_at        TEXT
+    last_slept_at        TEXT,
+    -- wakes in a row that paid for a machine on which the model did not work
+    failed_wakes         INTEGER NOT NULL DEFAULT 0
 );
 
 -- The agent harness (Phase 119, app/harness/). A session is one agent
@@ -1182,6 +1184,9 @@ class Database:
         # ran nothing (safe to take down unreachable) from one that may
         # hold files (wait for it).
         self._ensure_column("launches", "ssh_unanswered_at", "TEXT")
+        # Phase 273: what makes an alias stop waking after wakes in vain.
+        self._ensure_column("autowake_aliases", "failed_wakes",
+                            "INTEGER NOT NULL DEFAULT 0")
         # Phase 80: a principal's role. Pre-80 rows default to operator -
         # exactly what a minted token could do before roles existed (act,
         # but not manage credentials or policy).
@@ -3301,6 +3306,7 @@ class Database:
         "state", "wake_id", "wake_started_at", "woken_by", "approval_id",
         "launch_id", "task_id", "instance_id", "awake_at", "last_refusal",
         "last_refusal_code", "last_refusal_at", "last_slept_at",
+        "failed_wakes",
     )
 
     @staticmethod
@@ -3330,7 +3336,8 @@ class Database:
         alias exists and is NOT at rest (waking, awake, or still pointing
         at a launch): the configuration a running wake was admitted under
         is never rewritten underneath it. A saved alias starts with a
-        clean slate (no remembered refusal)."""
+        clean slate (no remembered refusal, no failed wakes): saving it
+        again is how a person lets it wake after it gave up."""
         now = utcnow()
         values = dict(alias)
         values["require_approval"] = 1 if alias.get("require_approval") else 0
@@ -3345,7 +3352,7 @@ class Database:
                                for c in columns if c != 'name')},
                     updated_at = excluded.updated_at,
                     last_refusal = NULL, last_refusal_code = NULL,
-                    last_refusal_at = NULL
+                    last_refusal_at = NULL, failed_wakes = 0
                 WHERE autowake_aliases.state = 'sleeping'
                   AND autowake_aliases.launch_id IS NULL""",
             (*(values.get(c) for c in columns), now, now))

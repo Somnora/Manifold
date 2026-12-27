@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useSyncExternalStore } from "react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, type AutowakeAlias } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { Badge } from "@/components/Badge";
 import { ConnectAgentPanel } from "@/components/ConnectAgentPanel";
@@ -540,6 +540,34 @@ function GatewayAliasesCard() {
     }
   }
 
+  /** Saving an alias again is what lets it wake after it gave up. */
+  async function wakeAgain(a: AutowakeAlias) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await api.createAutowakeAlias({
+        name: a.name,
+        model_id: a.model_id,
+        provider: a.provider,
+        instance_type: a.instance_type,
+        region: a.region,
+        filesystem: a.filesystem,
+        max_active_seconds: a.max_active_seconds,
+        idle_timeout_seconds: a.idle_timeout_seconds,
+        max_lifetime_seconds: a.max_lifetime_seconds,
+        require_approval: a.require_approval,
+        options: a.options,
+      });
+      setNotice(`The next request for "${a.name}" wakes it.`);
+      refreshAwake();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function removeAutowake(name: string) {
     setBusy(true);
     setError("");
@@ -711,6 +739,16 @@ function GatewayAliasesCard() {
                             : "zinc"
                       }
                     />
+                    {a.gave_up && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void wakeAgain(a)}
+                        className="rounded border border-zinc-300 px-2 py-0.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
+                      >
+                        Let it wake again
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={busy}
@@ -720,6 +758,11 @@ function GatewayAliasesCard() {
                       Delete
                     </button>
                   </div>
+                  {a.last_refusal && a.state === "sleeping" && (
+                    <p className="w-full break-words text-xs text-amber-700">
+                      Not woken: {a.last_refusal.reason}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
