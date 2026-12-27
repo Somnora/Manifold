@@ -87,7 +87,12 @@ up to 10 minutes, and no record is lost meanwhile. Then the job fails, because
 every further record would fail as well; it also fails at once when the server
 does not accept the key or does not know the model, and after 20 records in a
 row that failed. A record that the server refuses by itself (too long, for
-example) is counted as failed with the server's reason. A malformed input line
+example) is counted as failed with the server's reason. A job that stopped
+goes on where it was when you start the same job again: until all records are
+done, `<output_name>.jsonl.unfinished` lies beside the file and says how far it
+came. Delete that file, or choose another `output_name`, to begin with the first
+record. With another instruction, model or limit it begins there anyway, and so
+does a job whose last run was complete. A malformed input line
 is skipped and logged, never fatal; a missing input file fails at once, a machine where no model is served
 after 5 minutes, and a run that produced nothing at its end, each with a
 message that says what to do. Progress prints every 25

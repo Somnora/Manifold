@@ -163,6 +163,8 @@ env:
     # Overridable so tests can fail fast; ops rarely needs to touch it.
     READY_TIMEOUT = int(os.environ.get("MANIFOLD_EVAL_READY_TIMEOUT", "300"))
 
+    AGAIN = "No scorecard was written."
+
     # -- asking a model -------------------------------------------------------
     # The same text stands in llm-synthesize, llm-judge and llm-eval, because
     # each template is a file of its own. A test compares them.
@@ -197,9 +199,8 @@ env:
         # row alone raises. What no row can get past ends the job.
         def end(why):
             sys.exit(f"{why}. The job ends here, because the other rows would "
-                     f"fail as well. A file it has begun is not complete. Check "
-                     f"that {base} can be reached from this machine, the model "
-                     f"name, and the key in env_file.")
+                     f"fail as well. Check that {base} can be reached from this "
+                     f"machine, the model name, and the key in env_file. {AGAIN}")
 
         payload = {"model": model, "messages": [
             {"role": "system", "content": system},
@@ -212,6 +213,8 @@ env:
             try:
                 reply = api(base, key, "/chat/completions", payload)
                 content = reply["choices"][0]["message"]["content"]
+                if content is None:
+                    raise ValueError("the reply has no text")
                 lost.clear()
                 if "temperature" not in payload:
                     own_temperature.add(model)
@@ -458,7 +461,7 @@ env:
             winner, reason = parse_winner(
                 ask(judge_base, judge_key, judge, JUDGE_SYSTEM, user, 0.0))
         except Exception as exc:
-            winner, reason = None, f"judge call failed after retries: {exc}"
+            winner, reason = None, f"judge call failed: {exc}"
         if winner is None:
             verdict = "unscored"
             unscored += 1

@@ -122,6 +122,8 @@ env:
     # Overridable so tests can fail fast; ops rarely needs to touch it.
     READY_TIMEOUT = int(os.environ.get("MANIFOLD_JUDGE_READY_TIMEOUT", "300"))
 
+    AGAIN = "Start the same job again to go on from here."
+
     # -- asking a model -------------------------------------------------------
     # The same text stands in llm-synthesize, llm-judge and llm-eval, because
     # each template is a file of its own. A test compares them.
@@ -156,9 +158,8 @@ env:
         # row alone raises. What no row can get past ends the job.
         def end(why):
             sys.exit(f"{why}. The job ends here, because the other rows would "
-                     f"fail as well. A file it has begun is not complete. Check "
-                     f"that {base} can be reached from this machine, the model "
-                     f"name, and the key in env_file.")
+                     f"fail as well. Check that {base} can be reached from this "
+                     f"machine, the model name, and the key in env_file. {AGAIN}")
 
         payload = {"model": model, "messages": [
             {"role": "system", "content": system},
@@ -171,6 +172,8 @@ env:
             try:
                 reply = api(base, key, "/chat/completions", payload)
                 content = reply["choices"][0]["message"]["content"]
+                if content is None:
+                    raise ValueError("the reply has no text")
                 lost.clear()
                 if "temperature" not in payload:
                     own_temperature.add(model)
@@ -218,6 +221,60 @@ env:
             end(f"{len(lost)} rows in a row failed, the last one with: {why}")
         raise RuntimeError(why)
     # -- end of asking a model -------------------------------------------------
+
+    # -- going on where a run stopped -----------------------------------------
+    # The same text stands in llm-synthesize and llm-judge. A test compares it.
+    class Run:
+        # The files that this job writes, and how far it came. Until all rows
+        # are done, <first file>.unfinished lies beside them. It says what the
+        # job was asked for, the last input row that worked, and how long each
+        # file was then. The same job, started again, goes on from there.
+        def __init__(self, asked, paths):
+            self.asked, self.paths, self.files = asked, paths, None
+            self.note = paths[0] + ".unfinished"
+            self.row, self.counts, self.sizes = 0, None, None
+            try:
+                with open(self.note) as f:
+                    said = json.load(f)
+                if said["asked"] == asked and all(
+                        os.path.getsize(p) >= size
+                        for p, size in zip(paths, said["sizes"])):
+                    self.row, self.counts, self.sizes = (
+                        said["row"], said["counts"], said["sizes"])
+                    print(f"going on after input row {self.row}, where this "
+                          f"job stopped before (delete {self.note} to start "
+                          f"from the first row)", flush=True)
+            except (OSError, ValueError, KeyError, TypeError):
+                pass                    # nothing to go on from
+
+        def write(self, which, row):
+            # Opened with the first row to write: a job whose model does not
+            # answer leaves the files of an earlier one as they are.
+            if self.files is None:
+                if self.sizes is None:
+                    if os.path.exists(self.note):
+                        os.remove(self.note)
+                    self.files = [open(p, "wb") for p in self.paths]
+                else:
+                    for p, size in zip(self.paths, self.sizes):
+                        os.truncate(p, size)
+                    self.files = [open(p, "ab") for p in self.paths]
+            self.files[which].write((json.dumps(row) + "\n").encode())
+            self.files[which].flush()
+
+        def worked(self, row, counts):
+            # Replaced in one step, so that a kill never leaves half a note.
+            with open(self.note + ".new", "w") as f:
+                json.dump({"asked": self.asked, "row": row, "counts": counts,
+                           "sizes": [out.tell() for out in self.files]}, f)
+            os.replace(self.note + ".new", self.note)
+
+        def finished(self):
+            for f in self.files or []:
+                f.close()
+            if (self.files or self.sizes) and os.path.exists(self.note):
+                os.remove(self.note)
+    # -- end of going on where a run stopped ----------------------------------
 
     # Preflight: the input must exist. Fail with a path, not a traceback.
     stem = input_name[:-6] if input_name.endswith(".jsonl") else input_name
@@ -352,41 +409,49 @@ env:
             return int(bare), "judge answered with a bare number"
         return None, content.strip()[:200]
 
-    histogram = {}
-    kept = dropped = unscored = 0
-    with open(scored_path, "w") as scored_out, open(kept_path, "w") as kept_out:
-        for i, (row, task, answer) in enumerate(rows, 1):
-            if not answer.strip():
-                # Nothing to judge. Unscored rather than sent to the judge,
-                # which would score the empty string on its merits.
-                score, reason = None, "the row has no answer to judge"
+    if os.path.exists(in_path + ".unfinished"):
+        print(f"NOTE: {in_path} is not complete. The job that writes it "
+              f"stopped; start it again, and it goes on.", flush=True)
+    run = Run([input_name, os.path.getsize(in_path), criteria, threshold, limit,
+               model], [kept_path, scored_path])
+    kept, dropped, unscored, counted = run.counts or (0, 0, 0, [])
+    histogram = dict(counted)
+    for i, (row, task, answer) in enumerate(rows, 1):
+        if i <= run.row:
+            continue                    # done before this job stopped
+        failed = None
+        if not answer.strip():
+            # Nothing to judge. Unscored rather than sent to the judge,
+            # which would score the empty string on its merits.
+            score, reason = None, "the row has no answer to judge"
+        else:
+            try:
+                score, reason = parse_score(judge(task, answer))
+            except Exception as exc:
+                failed = exc
+                score, reason = None, f"judge call failed: {exc}"
+        scored_row = dict(row)
+        scored_row["judge_score"] = score
+        scored_row["judge_reason"] = reason
+        run.write(1, scored_row)
+        if score is None:
+            unscored += 1
+            print(f"row {i}: judge reply was not a score ({reason})",
+                  flush=True)
+        else:
+            histogram[score] = histogram.get(score, 0) + 1
+            if score >= threshold:
+                # Verbatim input row: the kept file keeps the shape the
+                # trainer already knows how to read.
+                run.write(0, row)
+                kept += 1
             else:
-                try:
-                    score, reason = parse_score(judge(task, answer))
-                except Exception as exc:
-                    score, reason = None, (f"judge call failed after retries: "
-                                           f"{exc}")
-            scored_row = dict(row)
-            scored_row["judge_score"] = score
-            scored_row["judge_reason"] = reason
-            scored_out.write(json.dumps(scored_row) + "\n")
-            scored_out.flush()
-            if score is None:
-                unscored += 1
-                print(f"row {i}: judge reply was not a score ({reason})",
-                      flush=True)
-            else:
-                histogram[score] = histogram.get(score, 0) + 1
-                if score >= threshold:
-                    # Verbatim input row: the kept file keeps the shape the
-                    # trainer already knows how to read.
-                    kept_out.write(json.dumps(row) + "\n")
-                    kept_out.flush()
-                    kept += 1
-                else:
-                    dropped += 1
-            if i % 25 == 0:
-                print(f"progress: {i}/{len(rows)} judged", flush=True)
+                dropped += 1
+        if failed is None:
+            run.worked(i, [kept, dropped, unscored, list(histogram.items())])
+        if i % 25 == 0:
+            print(f"progress: {i}/{len(rows)} judged", flush=True)
+    run.finished()
 
     print(f"score histogram (n={len(rows)}):", flush=True)
     for score in range(10, 0, -1):

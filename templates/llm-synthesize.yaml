@@ -23,7 +23,9 @@
 #
 # Output: one JSON line per record under <filesystem>/synthesized/. With
 # holdout_pct > 0 a slice is held back into eval-<output_name>.jsonl beside
-# it, so a later scorecard (llm-eval) never grades on training data.
+# it, so a later scorecard (llm-eval) never grades on training data. Until all
+# records are done, <output_name>.jsonl.unfinished lies there too: the same job,
+# started again, goes on from there.
 # Stdlib-only (urllib), so the container starts in seconds.
 name: llm-synthesize
 description: Map an instruction over a JSONL/CSV dataset using any reachable teacher (the model served on this instance, or an OpenAI-compatible API). Open-weights teachers are the clean path for training; frontier-API terms usually forbid it.
@@ -139,6 +141,8 @@ env:
     # Overridable so tests can fail fast; ops rarely needs to touch it.
     READY_TIMEOUT = int(os.environ.get("MANIFOLD_SYNTH_READY_TIMEOUT", "300"))
 
+    AGAIN = "Start the same job again to go on from here."
+
     # -- asking a model -------------------------------------------------------
     # The same text stands in llm-synthesize, llm-judge and llm-eval, because
     # each template is a file of its own. A test compares them.
@@ -173,9 +177,8 @@ env:
         # row alone raises. What no row can get past ends the job.
         def end(why):
             sys.exit(f"{why}. The job ends here, because the other rows would "
-                     f"fail as well. A file it has begun is not complete. Check "
-                     f"that {base} can be reached from this machine, the model "
-                     f"name, and the key in env_file.")
+                     f"fail as well. Check that {base} can be reached from this "
+                     f"machine, the model name, and the key in env_file. {AGAIN}")
 
         payload = {"model": model, "messages": [
             {"role": "system", "content": system},
@@ -188,6 +191,8 @@ env:
             try:
                 reply = api(base, key, "/chat/completions", payload)
                 content = reply["choices"][0]["message"]["content"]
+                if content is None:
+                    raise ValueError("the reply has no text")
                 lost.clear()
                 if "temperature" not in payload:
                     own_temperature.add(model)
@@ -235,6 +240,60 @@ env:
             end(f"{len(lost)} rows in a row failed, the last one with: {why}")
         raise RuntimeError(why)
     # -- end of asking a model -------------------------------------------------
+
+    # -- going on where a run stopped -----------------------------------------
+    # The same text stands in llm-synthesize and llm-judge. A test compares it.
+    class Run:
+        # The files that this job writes, and how far it came. Until all rows
+        # are done, <first file>.unfinished lies beside them. It says what the
+        # job was asked for, the last input row that worked, and how long each
+        # file was then. The same job, started again, goes on from there.
+        def __init__(self, asked, paths):
+            self.asked, self.paths, self.files = asked, paths, None
+            self.note = paths[0] + ".unfinished"
+            self.row, self.counts, self.sizes = 0, None, None
+            try:
+                with open(self.note) as f:
+                    said = json.load(f)
+                if said["asked"] == asked and all(
+                        os.path.getsize(p) >= size
+                        for p, size in zip(paths, said["sizes"])):
+                    self.row, self.counts, self.sizes = (
+                        said["row"], said["counts"], said["sizes"])
+                    print(f"going on after input row {self.row}, where this "
+                          f"job stopped before (delete {self.note} to start "
+                          f"from the first row)", flush=True)
+            except (OSError, ValueError, KeyError, TypeError):
+                pass                    # nothing to go on from
+
+        def write(self, which, row):
+            # Opened with the first row to write: a job whose model does not
+            # answer leaves the files of an earlier one as they are.
+            if self.files is None:
+                if self.sizes is None:
+                    if os.path.exists(self.note):
+                        os.remove(self.note)
+                    self.files = [open(p, "wb") for p in self.paths]
+                else:
+                    for p, size in zip(self.paths, self.sizes):
+                        os.truncate(p, size)
+                    self.files = [open(p, "ab") for p in self.paths]
+            self.files[which].write((json.dumps(row) + "\n").encode())
+            self.files[which].flush()
+
+        def worked(self, row, counts):
+            # Replaced in one step, so that a kill never leaves half a note.
+            with open(self.note + ".new", "w") as f:
+                json.dump({"asked": self.asked, "row": row, "counts": counts,
+                           "sizes": [out.tell() for out in self.files]}, f)
+            os.replace(self.note + ".new", self.note)
+
+        def finished(self):
+            for f in self.files or []:
+                f.close()
+            if (self.files or self.sizes) and os.path.exists(self.note):
+                os.remove(self.note)
+    # -- end of going on where a run stopped ----------------------------------
 
     # Preflight 1: the input must exist. Fail with a path, not a traceback.
     in_path = "/data/" + inp
@@ -309,58 +368,56 @@ env:
     # held rows keep the teacher's answer, so llm-eval has something to grade
     # against without paying to generate them a second time.
     hold_every = max(2, int(round(100.0 / holdout_pct))) if holdout_pct else 0
-    done = failed = held = 0
-    out = open(out_path, "w")
-    evals = open(eval_path, "w") if hold_every else None
-    try:
-        for i, record, parse_error in records():
-            if limit and done + held + failed >= limit:
-                break
-            if parse_error:
-                failed += 1
-                print(f"skipped malformed input {parse_error}", flush=True)
-                continue
-            try:
-                content = synthesize(record)
-                if out_format == "alpaca":
-                    # Distillation rows: exactly what axolotl's `type: alpaca`
-                    # trains on. instruction = the task, input = the raw
-                    # record, output = the teacher's reply.
-                    row = {"instruction": instruction,
-                           "input": json.dumps(record, ensure_ascii=False),
-                           "output": content}
+    run = Run([inp, os.path.getsize(in_path), instruction, limit, out_format,
+               model, holdout_pct],
+              [out_path] + ([eval_path] if hold_every else []))
+    done, held, failed = run.counts or (0, 0, 0)
+    for i, record, parse_error in records():
+        if i <= run.row:
+            continue                    # done before this job stopped
+        if limit and done + held + failed >= limit:
+            break
+        if parse_error:
+            failed += 1
+            print(f"skipped malformed input {parse_error}", flush=True)
+            continue
+        try:
+            content = synthesize(record)
+        except Exception as exc:
+            failed += 1
+            print(f"record {i} failed: {exc}", flush=True)
+        else:
+            if out_format == "alpaca":
+                # Distillation rows: exactly what axolotl's `type: alpaca`
+                # trains on. instruction = the task, input = the raw
+                # record, output = the teacher's reply.
+                row = {"instruction": instruction,
+                       "input": json.dumps(record, ensure_ascii=False),
+                       "output": content}
+            else:
+                row = {"record": record, "synthesis": content}
+                points = as_points(content)
+                if points is not None:
+                    row["synthesis_json"] = points   # ready-to-use points
                 else:
-                    row = {"record": record, "synthesis": content}
-                    points = as_points(content)
-                    if points is not None:
-                        row["synthesis_json"] = points   # ready-to-use points
-                    else:
-                        row["parse_error"] = True         # model did not emit JSON
-                if hold_every and (done + held + 1) % hold_every == 0:
-                    evals.write(json.dumps(row) + "\n")
-                    evals.flush()
-                    held += 1
-                else:
-                    out.write(json.dumps(row) + "\n")
-                    out.flush()
-                    done += 1
-            except Exception as exc:
-                failed += 1
-                print(f"record {i} failed after retries: {exc}", flush=True)
-            if (done + held + failed) % 25 == 0:
-                print(f"progress: {done} ok, {held} held out, {failed} failed",
-                      flush=True)
-    finally:
-        out.close()
-        if evals:
-            evals.close()
+                    row["parse_error"] = True         # model did not emit JSON
+            if hold_every and (done + held + 1) % hold_every == 0:
+                run.write(1, row)
+                held += 1
+            else:
+                run.write(0, row)
+                done += 1
+            run.worked(i, [done, held, failed])
+        if (done + held + failed) % 25 == 0:
+            print(f"progress: {done} ok, {held} held out, {failed} failed",
+                  flush=True)
+    run.finished()
     print(f"finished: {done} synthesized, {failed} failed -> {out_path}",
           flush=True)
     # A green job holding an EMPTY training file is the worst thing this
     # template can produce: every record dies in the per-record except above,
     # the loop keeps going, the job exits 0, and nothing fails until axolotl
-    # chokes on the empty file an hour and a GPU later. An unreachable
-    # teacher, an expired key and a wrong model id all land here.
+    # chokes on the empty file an hour and a GPU later.
     #
     # This gate sits OUTSIDE the holdout branch on purpose. It used to live
     # inside it, so the DEFAULT path (holdout_pct=0) - the one most runs take
@@ -368,14 +425,14 @@ env:
     # pointing the teacher at a refused port and watching a zero-byte dataset
     # exit 0.
     if not done:
-        sys.exit(f"no rows were synthesized ({failed} failed), so {out_path} "
-                 f"is empty and there is nothing to train on. The first "
+        sys.exit(f"no rows were synthesized ({failed} failed), so nothing was "
+                 f"written to {out_path}. The first "
                  f"error is in the log above: check that the teacher is "
                  f"reachable FROM THE INSTANCE and that teacher_model names "
                  f"a model it actually serves.")
     if failed:
-        print(f"WARNING: {failed} of {done + held + failed} records failed "
-              f"after retries; the dataset is smaller than the input.",
+        print(f"WARNING: {failed} of {done + held + failed} records failed; "
+              f"the dataset is smaller than the input.",
               flush=True)
     if hold_every:
         print(f"holdout: {held} rows held back (1 row in every {hold_every}, "

@@ -42,6 +42,15 @@ def test_the_three_ask_in_the_same_way():
     assert len(parts) == 3 and len(set(parts)) == 1
 
 
+def test_the_two_go_on_in_the_same_way():
+    parts = []
+    for name in ("llm-synthesize", "llm-judge"):
+        text = (BUNDLED / f"{name}.yaml").read_text(encoding="utf-8")
+        parts += re.findall(r"# -- going on where a run stopped -.*?# -- end of going",
+                            text, re.DOTALL)
+    assert len(parts) == 2 and len(set(parts)) == 1
+
+
 def test_a_teacher_that_is_gone_ends_the_job(tmp_path):
     began = time.monotonic()
     result, data, state = _synthesize(
@@ -52,7 +61,7 @@ def test_a_teacher_that_is_gone_ends_the_job(tmp_path):
     assert "the engine is dead" in result.stderr        # in the server's own words
     # What is done stays, and nobody takes it for all of it.
     assert len(_lines(data / "synthesized" / "synthesized.jsonl")) == 3
-    assert "A file it has begun is not complete" in result.stderr
+    assert "Start the same job again to go on from here" in result.stderr
     assert time.monotonic() - began < 30
 
 
@@ -158,3 +167,118 @@ def test_an_eval_whose_judge_is_gone_publishes_no_score(tmp_path):
         reply=after(2, (503, {"error": "dead"}), '{"winner": "TIE", "reason": "x"}'))
     assert result.returncode != 0 and "did not answer for" in result.stderr
     assert card is None
+
+
+# -- started again (Phase 280) -------------------------------------------------
+
+
+def names(data):
+    return sorted(p.name for p in (data / "synthesized").iterdir())
+
+
+def asked(state):
+    return [json.loads(c["messages"][1]["content"])["i"] for c in state["chats"]]
+
+
+def test_a_dataset_goes_on_where_it_stopped(tmp_path):
+    gone = after(4, (503, {"error": "dead"}))
+    first, data, _ = _synthesize(tmp_path, rows(9), {"holdout_pct": 50}, reply=gone,
+                                 env_extra=SOON)
+    assert first.returncode != 0
+    assert names(data) == ["eval-synthesized.jsonl", "synthesized.jsonl",
+                           "synthesized.jsonl.unfinished"]
+    # What a kill can leave: a row whose place was not noted any more, cut in half.
+    with open(data / "synthesized" / "synthesized.jsonl", "a") as f:
+        f.write('{"record": {"i": 4}, "synth')
+
+    again, data, state = _synthesize(tmp_path, rows(9), {"holdout_pct": 50})
+    assert again.returncode == 0, again.stderr
+    assert "going on after input row 4" in again.stdout
+    assert asked(state) == [4, 5, 6, 7, 8]              # nothing is paid for twice
+    assert "5 synthesized, 0 failed" in again.stdout
+    assert [r["record"]["i"] for r in _lines(data / "synthesized" / "synthesized.jsonl")
+            ] == [0, 2, 4, 6, 8]
+    assert [r["record"]["i"] for r in _lines(
+        data / "synthesized" / "eval-synthesized.jsonl")] == [1, 3, 5, 7]
+    assert names(data) == ["eval-synthesized.jsonl", "synthesized.jsonl"]
+
+
+def test_rows_that_failed_because_the_server_did_are_asked_for_again(tmp_path):
+    first, _, _ = _synthesize(tmp_path, rows(30), {},
+                              reply=after(2, (400, {"error": "out of memory"})))
+    assert "20 rows in a row failed" in first.stderr
+    again, data, state = _synthesize(tmp_path, rows(30), {})
+    assert again.returncode == 0, again.stderr
+    assert asked(state) == list(range(2, 30))
+    assert "30 synthesized, 0 failed" in again.stdout
+
+
+@pytest.mark.parametrize("change", [{"instruction": "Tag it well."}, {"limit": 5},
+                                    {"output_format": "alpaca"}])
+def test_another_job_begins_with_the_first_row(tmp_path, change):
+    _synthesize(tmp_path, rows(9), {}, env_extra=SOON,
+                reply=after(4, (503, {"error": "dead"}), "old"))
+    again, data, state = _synthesize(tmp_path, rows(9), change,
+                                     reply=lambda p: "new")
+    assert again.returncode == 0, again.stderr
+    assert asked(state)[0] == 0 and "going on" not in again.stdout
+    assert '"old"' not in (data / "synthesized" / "synthesized.jsonl").read_text()
+
+
+def test_a_finished_dataset_is_made_anew(tmp_path):
+    for _ in range(2):
+        result, data, state = _synthesize(tmp_path, rows(3), {})
+        assert result.returncode == 0, result.stderr
+        assert asked(state) == [0, 1, 2]
+    assert len(_lines(data / "synthesized" / "synthesized.jsonl")) == 3
+
+
+def test_a_teacher_that_never_answers_leaves_the_older_dataset(tmp_path):
+    _synthesize(tmp_path, rows(3), {})
+    result, data, _ = _synthesize(tmp_path, rows(3), {}, env_extra=SOON,
+                                  reply=lambda p: (503, {"error": "dead"}))
+    assert result.returncode != 0
+    assert len(_lines(data / "synthesized" / "synthesized.jsonl")) == 3
+
+
+def test_a_reply_without_text_is_not_a_row_to_train_on(tmp_path):
+    def silent(payload):
+        return None if '"i": 1}' in payload["messages"][1]["content"] else "ok"
+    result, data, _ = _synthesize(tmp_path, rows(3), {"output_format": "alpaca"},
+                                  reply=silent)
+    assert "2 synthesized, 1 failed" in result.stdout
+    assert "the reply has no text" in result.stdout
+    assert [r["output"] for r in _lines(data / "synthesized" / "synthesized.jsonl")
+            ] == ["ok", "ok"]
+
+
+def test_a_judge_goes_on_where_it_stopped(tmp_path):
+    low = '{"score": 2, "reason": "bad"}'
+    seen = []
+
+    def first_half(_payload):
+        seen.append(1)
+        return {1: SCORE, 2: low, 3: SCORE}.get(len(seen), (503, {"error": "dead"}))
+    first, data, _ = _judge(tmp_path, alpaca_rows(8), CRITERIA, env_extra=SOON,
+                            reply=first_half)
+    assert first.returncode != 0
+    assert (data / "synthesized" / "kept-train.jsonl.unfinished").exists()
+
+    again, data, state = _judge(tmp_path, alpaca_rows(8), CRITERIA,
+                                reply=lambda p: SCORE)
+    assert again.returncode == 0, again.stderr
+    assert len(state["chats"]) == 5
+    assert "kept 7 of 8 rows scoring >= 7, dropped 1, unscored 0" in again.stdout
+    assert re.search(r"^ +9 \| #{7} 7$", again.stdout, re.MULTILINE)
+    assert re.search(r"^ +2 \| # 1$", again.stdout, re.MULTILINE)
+    assert len(_lines(data / "synthesized" / "kept-train.jsonl")) == 7
+    assert len(_lines(data / "synthesized" / "scored-train.jsonl")) == 8
+    assert not (data / "synthesized" / "kept-train.jsonl.unfinished").exists()
+
+
+def test_a_judge_says_that_its_dataset_is_not_complete(tmp_path):
+    (tmp_path / "data" / "synthesized").mkdir(parents=True)
+    (tmp_path / "data" / "synthesized" / "train.jsonl.unfinished").write_text("{}")
+    result, _, _ = _judge(tmp_path, alpaca_rows(2), CRITERIA, reply=lambda p: SCORE)
+    assert result.returncode == 0, result.stderr
+    assert "train.jsonl is not complete" in result.stdout

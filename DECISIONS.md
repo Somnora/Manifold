@@ -21384,5 +21384,26 @@ as the newest ones of OpenAI and Anthropic do.
   can say which percentage is right for somebody else's data.
 - *One shared file for the three*: a template is one file that people copy and change.
   The text stands in each of them, and a test compares them.
-- *Go on where it stopped, when started again*: useful, but a change of its own. The
-  rows that are done stay in the file until then.
+- *Go on where it stopped, when started again*: Phase 280.
+
+## 2026-12-27 - Phase 280: a dataset job goes on where it stopped
+
+`llm-synthesize` and `llm-judge` emptied their file and began with the first row
+whenever they were started. After a teacher that ended, a cancelled job or a lost
+machine, hours of answers that were paid for were gone with the second start. A teacher
+that never answered emptied even a complete file of an earlier run.
+
+Until all rows are done, `<file>.unfinished` lies beside the file. It holds what the job
+was asked for, the last input row that worked, the counts, and how long each file was at
+that moment. The same job goes on after that row, and cuts off what a kill left behind
+it. Any difference in what is asked (input, instruction, model, format, limit, holdout)
+begins anew, and so does a job whose last run was complete. The files are opened when
+the first row is there to be written.
+
+- *Recognise the rows that are there by their content*: a records row does not say with
+  which instruction it was made, so a better instruction would have kept the old rows.
+- *Write to another name and rename at the end*: then nobody finds the rows of a job
+  that was cancelled on purpose.
+- Rows that failed after the last one that worked are asked for again: they are usually
+  the server's fault. Rows that failed before it stay failed.
+- `llm-eval` still starts from the first item: it has a few dozen, not thousands.
