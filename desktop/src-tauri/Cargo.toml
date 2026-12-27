@@ -1,6 +1,6 @@
 [package]
 name = "manifold-desktop"
-version = "0.3.4"
+version = "0.3.5"
 description = "Manifold - Lambda Cloud GPU orchestrator"
 edition = "2021"
 
