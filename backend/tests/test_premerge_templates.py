@@ -1000,7 +1000,7 @@ def test_nanogpt_passes_its_parameters_as_arguments(templates, tmp_path):
     assert python_calls == [
         ["data/shakespeare_char/prepare.py"],
         ["train.py", "config/train_shakespeare_char.py", "--max_iters=200",
-         "--eval_interval=500", f"--out_dir=/data/output/{run_name}",
+         "--eval_interval=200", f"--out_dir=/data/output/{run_name}",
          "--compile=False"],
         ["sample.py", f"--out_dir=/data/output/{run_name}",
          "--num_samples=2", "--max_new_tokens=300"],

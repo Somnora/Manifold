@@ -100,7 +100,7 @@ def test_floating_tags_are_flagged():
 def test_pinned_tags_and_digests_are_clean():
     for image in (
         "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime",
-        "nvcr.io/nvidia/tao/tao-toolkit:5.5.0-tf2",
+        "nvcr.io/nvidia/tao/tao-toolkit:7.3.0-pyt",
         "nvidia/cuda:12.4.1-base-ubuntu22.04",
         "repo@sha256:abc123",
         "localhost:5000/img:2.0",                       # port not mistaken

@@ -123,7 +123,7 @@ def test_nanogpt_render_trains_and_then_speaks(foundry):
     assert "--compile=False" in cmd
     # The last act samples from the model just trained: generated text
     # lands in the job log as the proof of life.
-    assert 'python sample.py --out_dir="/data/output/$1"' in cmd
+    assert 'python sample.py --out_dir="$out"' in cmd
     # Pinned base image: the one Foundry template with no drift warning.
     assert "pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime" in cmd
     assert t.warnings == []

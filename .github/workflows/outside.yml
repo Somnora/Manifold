@@ -99,12 +99,10 @@ jobs:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - name: Look each one up, without downloading it
-        # NVIDIA's own registry wants a login, so tao-train is left out.
         run: |
           failed=0
           for template in templates/*.yaml; do
             image=$(sed -n 's/^image: *//p' "$template")
-            case "$image" in nvcr.io/*) echo "left out  $image"; continue;; esac
             said=ARM; if grep -q '^x86_only: true' "$template"; then said=x86; fi
             if ! made=$(docker manifest inspect "$image"); then
               echo "FAIL      $template: there is no $image"; failed=1; continue

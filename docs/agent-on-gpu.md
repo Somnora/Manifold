@@ -91,8 +91,11 @@ For repeatable work, prefer job templates over typing in the terminal: the
 Jobs page renders a form for any template in `templates/`, runs it in a
 container with the GPU attached, streams logs, and records outputs.
 
-- **tao-train**: NVIDIA TAO Toolkit training driven by a spec file you put
-  on the persistent filesystem under `specs/`
+- **tao-train**: a vision model with NVIDIA TAO Toolkit (detection,
+  segmentation, classification), described by a spec file that you put on the
+  persistent filesystem under `specs/`. A training that was broken off goes on
+  when you start the same job again. TAO tells NVIDIA the task, the GPU and how
+  long it took
 - **axolotl-finetune**: LoRA fine-tune from an axolotl config
 - **whisper-batch / vllm-serve**: transcription and model serving
 - Adding your own is one YAML file; the dashboard needs zero changes.

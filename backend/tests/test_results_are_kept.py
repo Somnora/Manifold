@@ -1,4 +1,4 @@
-"""A second run does not write over the first one's result (Phases 281 and 282).
+"""A second run does not write over the first one's result (Phases 281, 282 and 289).
 
 The names have defaults (`merged`, `lora-out`, `sdxl`), so the second run of a template
 often wrote to the same place. These run the templates' own programs, with stand-ins
@@ -6,6 +6,7 @@ for torch and the other libraries of the container."""
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -353,3 +354,105 @@ def test_what_a_mac_leaves_beside_a_recording_is_no_recording(whisper):
     assert result.returncode == 0
     assert "WARNING: without a transcript: bad.wav" in result.stdout
     assert "._a" not in result.stdout and texts == {"a.json": "one"}
+
+
+# -- tao-train and nanogpt-pretrain (Phase 289) ---------------------------------
+
+
+def in_container(template, values, data, **programs):
+    """The container's own command, run here: `data` stands for /data and the
+    programs are shell texts. Gives the result and what the programs were called
+    with."""
+    bindir, log = data.parent / "bin", data.parent / "calls"
+    bindir.mkdir(exist_ok=True)
+    log.write_text("")
+    for name, text in programs.items():
+        (bindir / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n{text}\n')
+        (bindir / name).chmod(0o755)
+    t = TEMPLATES[template]
+    command = render_docker_command(t, coerce_parameters(t, values),
+                                    filesystem="fs", task_id="t")
+    argv = shlex.split(command)
+    argv = argv[argv.index(t.image) + 1:]
+    argv[2] = argv[2].replace('"/data/', f'"{data}/').replace("cd /tmp/nanoGPT", "true")
+    result = subprocess.run(argv, capture_output=True, text=True, timeout=30,
+                            env={**os.environ, "PATH": f"{bindir}:/usr/bin:/bin"})
+    return result, log.read_text().replace(str(data), "/data").splitlines()
+
+
+@pytest.fixture
+def tao(tmp_path):
+    data = tmp_path / "data"
+    for folder in ("specs", "output"):
+        (data / folder).mkdir(parents=True)
+
+    def run(end="finished", spec="train:\n  num_epochs: 12\n", spec_file="a.yaml", task="dino"):
+        """end: how this training ends. TAO writes its state to status.json and
+        keeps `<name>_latest.pth` beside it, which it goes on from."""
+        (data / "specs" / "a.yaml").write_text(spec)
+        said = {"finished": "Train finished successfully.", "killed": "Train loop running."}
+        result, calls = in_container(
+            "tao-train", {"task": task, "spec_file": spec_file}, data, dino=(
+                f'cd "{data}/output/tao-results" && mkdir -p train && '
+                f'echo "{end}" >> train/dino_latest.pth && '
+                f"""echo '{{"message": "{said[end]}"}}' >> train/status.json"""))
+        return result, calls, sorted(p.name for p in (data / "output").iterdir())
+    return run
+
+
+def test_tao_is_called_as_it_wants_to_be(tao):
+    """`-r` was not one of its options, so no training ever began."""
+    result, calls, _ = tao()
+    assert result.returncode == 0, result.stderr
+    assert calls == ["dino train -e /data/specs/a.yaml results_dir=/data/output/tao-results"]
+    # A folder that the spec names would be inside the container, and gone with it.
+    _, calls, _ = tao(spec="train:\n  results_dir: /results\n")
+    assert calls[0].endswith(" train.results_dir=/data/output/tao-results/train")
+
+
+def test_a_complete_tao_training_is_kept(tao):
+    tao()
+    result, _, there = tao()
+    assert there[0] == "tao-results" and there[1].startswith("tao-results-before-")
+    assert there[1] in result.stdout
+
+
+def test_a_tao_training_that_was_broken_off_goes_on(tao):
+    tao("killed")
+    result, _, there = tao()
+    assert there == ["tao-results"] and "goes on" in result.stdout
+    # With another spec it is another training.
+    result, _, there = tao("killed", spec="train:\n  num_epochs: 1\n")
+    assert len(there) == 2 and "is now in" in result.stdout
+
+
+@pytest.mark.parametrize("wrong, said", [
+    ({"spec_file": "b.yaml"}, "there is no file"), ({"task": "detectnet_v2"}, "has no task"),
+    ({"spec_file": "my spec.yaml"}, "blanks")])
+def test_a_tao_job_that_cannot_begin_touches_nothing(tao, wrong, said):
+    tao()
+    result, calls, there = tao(**wrong)
+    assert result.returncode == 2 and said in result.stdout
+    assert (calls, there) == ([], ["tao-results"])
+
+
+def test_a_second_gpt_leaves_the_first(tmp_path):
+    """nanoGPT writes the model when it evaluates. A trial shorter than that wrote
+    none, and the sample came from the model that an earlier run had left."""
+    data = tmp_path / "data"
+    (data / "output").mkdir(parents=True)
+    here = data / "output" / "nanogpt-run"
+
+    def run(iterations):
+        nothing = dict.fromkeys(("apt-get", "git", "pip"), "")
+        return in_container("nanogpt-pretrain", {"max_iters": iterations}, data, **nothing, python=(
+            f'case "$1" in train.py) mkdir -p "{here}"; echo {iterations} > "{here}/ckpt.pt";; '
+            f'sample.py) cat "{here}/ckpt.pt";; esac'))
+
+    result, calls = run(2000)
+    assert result.returncode == 0 and "--eval_interval=500 " in calls[-2]
+    result, calls = run(200)
+    assert "--max_iters=200 --eval_interval=200 " in calls[-2]
+    assert result.stdout.splitlines()[-1] == "200"
+    kept, = [p for p in (data / "output").iterdir() if p != here]
+    assert (kept / "ckpt.pt").read_text() == "2000\n" and kept.name in result.stdout

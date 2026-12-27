@@ -1,31 +1,51 @@
-# Train a model with NVIDIA TAO Toolkit. TAO is spec-file driven: put your
-# experiment spec on the persistent filesystem under specs/, name the TAO
-# task entrypoint (e.g. classification_tf2, detectnet_v2, yolo_v4), and
-# results land in persistent outputs/. Datasets belong under datasets/ on
-# the persistent filesystem, referenced by the spec as /data/datasets/...
+# Train a vision model with NVIDIA TAO Toolkit (detection, segmentation,
+# classification and more; the PyTorch part of TAO). A training is described by
+# a spec file: put yours on the persistent filesystem under specs/. In it,
+# datasets and pretrained weights that lie under <filesystem>/datasets are
+# /data/datasets/... The results land under <filesystem>/outputs.
+#
+# TAO goes on from the last checkpoint that it finds in its results folder. That
+# is right for a training that was broken off, and wrong for a complete one or
+# another spec, so those are renamed first.
+#
+# TAO tells NVIDIA the task, the GPU and how long it took. Your data stays here.
 name: tao-train
-description: Train with NVIDIA TAO Toolkit from a spec file on persistent storage
-# Tag verified against nvcr's live tag list (2026-07-12): the TF2 image for
-# 5.5.0 is "5.5.0-tf2" — the previously referenced "5.5.0-tf2.11.0" does not
-# exist (that naming stopped at 5.0.0).
-image: nvcr.io/nvidia/tao/tao-toolkit:5.5.0-tf2
+description: Train a vision model with NVIDIA TAO Toolkit from a spec file on persistent storage
+# Can be pulled without a login (looked up 2026-12-27). NVIDIA made no newer
+# TensorFlow image than 6.0.0, and that one has two tasks only.
+image: nvcr.io/nvidia/tao/tao-toolkit:7.3.0-pyt
 
 command: >
-  {{task}} train
-  -e /data/specs/{{spec_file}}
-  -r /data/output/{{results_dir}}
+  bash -c 'task="$1"; spec="/data/specs/$2"; out="/data/output/$3"; set --;
+  stop() { echo "manifold: $1"; exit 2; };
+  case "$spec$out" in *[!A-Za-z0-9._/-]*)
+  stop "TAO cannot read a path with blanks or special characters: $spec, $out";; esac;
+  [ -f "$spec" ] || stop "there is no file $spec (<filesystem>/specs)";
+  command -v "$task" > /dev/null || stop "this version of TAO has no task $task";
+  if [ -n "$(ls -A "$out" 2>/dev/null)" ]; then
+  if ls "$out"/train/*_latest.pth > /dev/null 2>&1 && cmp -s "$spec" "$out/spec.yaml" &&
+  ! grep -qs "finished successfully" "$out/train/status.json"; then
+  echo "manifold: the training in $out was broken off and goes on from its last checkpoint";
+  else before="$out-before-$(date +%Y%m%d-%H%M%S)";
+  mv "$out" "$before" || stop "the earlier result in $out could not be renamed";
+  echo "manifold: the result that was in $out is now in $before
+  (delete it when you no longer need it)"; fi; fi;
+  mkdir -p "$out" && cp "$spec" "$out/spec.yaml" || stop "$out cannot be written";
+  if grep -qE "^ +results_dir:" "$spec"; then set -- "train.results_dir=$out/train"; fi;
+  exec "$task" train -e "$spec" "results_dir=$out" "$@"'
+  manifold {{task}} {{spec_file}} {{results_dir}}
 
 parameters:
   - name: task
     type: string
-    description: TAO task entrypoint (classification_tf2, detectnet_v2, yolo_v4, ...)
+    description: TAO task, such as dino, rtdetr, grounding_dino, segformer, mask2former or classification_pyt
   - name: spec_file
     type: string
     description: Experiment spec path, relative to <filesystem>/specs
   - name: results_dir
     type: string
     default: tao-results
-    description: Results directory name, created under <filesystem>/output
+    description: Results directory name, created under <filesystem>/outputs. A training that was broken off there goes on; a complete one is kept under another name.
 
 volumes:
   - host: "{persistent}/specs"
@@ -34,7 +54,7 @@ volumes:
   - host: "{persistent}/datasets"
     container: /data/datasets
     read_only: true
-  - host: "{persistent}/output"
+  - host: "{persistent}/outputs"
     container: /data/output
   - host: /workspace/ephemeral/tao-tmp
     container: /tmp/tao

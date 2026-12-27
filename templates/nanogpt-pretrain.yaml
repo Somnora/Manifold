@@ -21,22 +21,30 @@ x86_only: true
 # are never pasted into its text. A placeholder inside quotes cannot be
 # shell-quoted: with the script in double quotes, a run_name of $(...) was
 # run by the instance's own shell, outside the container.
+#
+# nanoGPT writes the model only when it evaluates, so a short trial evaluates at
+# its end at the latest.
 command: >
   bash -c 'apt-get update -qq && apt-get install -y -qq git > /dev/null
   && git clone --depth 1 https://github.com/karpathy/nanoGPT /tmp/nanoGPT
   && cd /tmp/nanoGPT && pip install -q requests tiktoken
-  && python data/shakespeare_char/prepare.py
-  && python train.py config/train_shakespeare_char.py
-  --max_iters="$2" --eval_interval="$3"
-  --out_dir="/data/output/$1" --compile=False
-  && python sample.py --out_dir="/data/output/$1"
+  && python data/shakespeare_char/prepare.py || exit 1;
+  out="/data/output/$1"; every="$3"; [ "$3" -le "$2" ] || every="$2";
+  if [ -e "$out/ckpt.pt" ]; then before="$out-before-$(date +%Y%m%d-%H%M%S)";
+  mv "$out" "$before" || exit 1;
+  echo "manifold: the model that was in $out is now in $before
+  (delete it when you no longer need it)"; fi;
+  python train.py config/train_shakespeare_char.py
+  --max_iters="$2" --eval_interval="$every"
+  --out_dir="$out" --compile=False
+  && python sample.py --out_dir="$out"
   --num_samples=2 --max_new_tokens=300' manifold {{run_name}} {{max_iters}} {{eval_interval}}
 
 parameters:
   - name: run_name
     type: string
     default: nanogpt-run
-    description: Output directory name, created under <filesystem>/outputs
+    description: Output directory name, created under <filesystem>/outputs. An earlier model there is kept under another name.
   - name: max_iters
     type: integer
     default: 2000
@@ -44,7 +52,7 @@ parameters:
   - name: eval_interval
     type: integer
     default: 500
-    description: Evaluate and checkpoint every N iterations
+    description: Evaluate and checkpoint every N iterations (at least once, at the end)
 
 volumes:
   - host: "{persistent}/outputs"

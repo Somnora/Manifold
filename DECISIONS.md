@@ -21604,3 +21604,40 @@ model. Whoever retold the session told them twice: the export, the figures of a 
 tokens, tool calls), the record of what a run did, and the Workbench, where one's own message seemed
 to be sent again. All of them leave the copies out now. A sealed capsule keeps its figures, because
 its checksum covers them. The Workbench also shows the summary when its line is opened.
+
+## 2026-12-27 - Phase 289: a TAO training can begin
+
+Phase 281 left two jobs that wrote over an earlier result. One of them, `tao-train`, never got
+that far. Read in the source of TAO 5.5:
+
+- The command passed the results folder as `-r <folder>`. TAO's command has no such option and
+  hands what it does not know to Hydra, for which `-r` means "run" and the folder is a setting
+  without a name. No training could begin. Tried with TAO's own settings reader: the old command
+  ends with an error, the new one begins.
+- The image is TAO's TensorFlow part, which has two tasks. The template named `detectnet_v2` and
+  `yolo_v4`, which belong to another image.
+- The results would have gone to `<filesystem>/output`; every other job uses `outputs`.
+
+The job now uses TAO 7.3.0 with PyTorch, which has about 30 tasks and also runs on ARM machines.
+It passes `results_dir=<folder>`, and the folder for the training too when the spec names one:
+that would be inside the container and gone with it.
+
+- *Keep the TensorFlow image*: NVIDIA made none after 6.0.0.
+- TAO goes on by itself from the `<name>_latest.pth` that it finds in its results folder. After a
+  complete training it would load that and stop, or go on with another spec's model. So the job goes on
+  only when the spec is the same one (a copy lies beside the results), a last checkpoint is there
+  and TAO has not written that it finished. Everything else is renamed, as in Phase 281.
+- A missing spec, a task that the image does not have and a path with blanks (TAO splits its
+  own command at them) are named before anything is moved.
+- TAO tells NVIDIA the task, the GPU and the duration. The template and the guide say so.
+  *Switching it off*: no switch is documented in the parts of the source that are public.
+
+`nanogpt-pretrain` renames an earlier model too. nanoGPT writes the model only when it evaluates,
+every 500 steps by default. A trial of 200 steps wrote none, and its sample came from the model of
+an earlier run. It now evaluates at the end at the latest.
+
+The weekly look at the images includes this one: NVIDIA's registry answers without a login.
+
+Not tried: a real training with TAO. Read: its command, its status file and its checkpoints, for
+the tasks of 7.3.0. `pointpillars` and `bevfusion` do not go on from that file as far as the source
+shows; without it the job begins anew.
