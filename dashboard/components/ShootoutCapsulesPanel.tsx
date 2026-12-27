@@ -832,7 +832,7 @@ function ExportDatasetModal({
 }) {
   const [fmt, setFmt] = useState<
     "sharegpt_tools" | "openai_messages" | "dpo_pairs"
-  >("sharegpt_tools");
+  >("openai_messages");
   const [datasetName, setDatasetName] = useState("agent-trajectories.jsonl");
   const [onlyVerified, setOnlyVerified] = useState(true);
   const [includeReasoning, setIncludeReasoning] = useState(true);
@@ -889,8 +889,8 @@ function ExportDatasetModal({
 
         <p className="mt-1 text-xs text-zinc-500">
           Secrets (Bearer tokens, API keys, .env values) are automatically
-          redacted before a single row is written. Advisory recipe only — never
-          auto-trains.
+          redacted before a single row is written. You get a recipe to review;
+          nothing is trained by itself.
         </p>
 
         {err && (
@@ -916,10 +916,12 @@ function ExportDatasetModal({
                   }
                   className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
                 >
-                  <option value="sharegpt_tools">ShareGPT Tools (SFT)</option>
                   <option value="openai_messages">OpenAI Messages (SFT)</option>
                   <option value="dpo_pairs">
                     DPO Pairs (chosen vs rejected)
+                  </option>
+                  <option value="sharegpt_tools">
+                    ShareGPT Tools (for trainers elsewhere)
                   </option>
                 </select>
               </label>
@@ -1025,15 +1027,18 @@ function ExportDatasetModal({
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-900">
               <p className="font-semibold">
                 Exported {result.stats.exported_rows} row(s) ({result.bytes}{" "}
-                bytes) — {result.redactions} secret redaction(s) applied
+                bytes), {result.redactions} secret redaction(s) applied
               </p>
               <p className="mt-1 font-mono text-[11px]">{result.path}</p>
             </div>
             <div>
-              <p className="font-semibold text-zinc-700">
-                Advisory Distillation Pipeline ({result.recipe.stages.length}{" "}
-                stages — review before enqueuing)
-              </p>
+              {result.recipe.stages.length > 0 && (
+                <p className="font-semibold text-zinc-700">
+                  Advisory Distillation Pipeline ({result.recipe.stages.length}{" "}
+                  stages, review before enqueuing)
+                </p>
+              )}
+              <p className="mt-1 text-zinc-600">{result.recipe.note}</p>
               {result.recipe.stages[0]?.axolotl_config_yaml && (
                 <pre className="mt-1.5 max-h-52 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-800">
                   {result.recipe.stages[0].axolotl_config_yaml}

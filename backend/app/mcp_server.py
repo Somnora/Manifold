@@ -3956,7 +3956,7 @@ async def get_model_shootout(eval_id: str, note: str = "") -> dict:
 async def export_capsules_to_dataset(
     capsule_ids: list[str],
     dataset_name: str,
-    format: str = "sharegpt_tools",
+    format: str = "openai_messages",
     only_verified_passing: bool = True,
     include_reasoning: bool = True,
     destination: str = "local",
@@ -3965,8 +3965,8 @@ async def export_capsules_to_dataset(
     note: str = "",
 ) -> dict:
     """Export sealed Agent Run Capsules into a secret-redacted training dataset
-    (sharegpt_tools, openai_messages, or dpo_pairs) with a reviewable
-    axolotl-finetune -> lora-merge -> gguf-quantize / multi-LoRA recipe."""
+    (openai_messages, dpo_pairs, or sharegpt_tools for trainers elsewhere) with a
+    reviewable axolotl-finetune -> lora-merge -> gguf-quantize / multi-LoRA recipe."""
     body: dict = {
         "capsule_ids": capsule_ids,
         "dataset_name": dataset_name,

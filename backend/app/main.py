@@ -1028,7 +1028,7 @@ class ExportDatasetRequest(RequestModel):
     """POST /agent-capsules/export-dataset (Phase 123)."""
 
     capsule_ids: list[str] = Field(min_length=1, max_length=500)
-    format: Literal["sharegpt_tools", "openai_messages", "dpo_pairs"] = "sharegpt_tools"
+    format: Literal["openai_messages", "sharegpt_tools", "dpo_pairs"] = "openai_messages"
     only_verified_passing: bool = True
     include_reasoning: bool = True
     destination: Literal["local", "remote"] = "local"
@@ -6835,7 +6835,7 @@ def create_app(
     @app.post("/agent-capsules/export-dataset")
     async def export_agent_capsules_dataset_route(req: ExportDatasetRequest):
         """Convert sealed Agent Run Capsules into a secret-redacted training
-        dataset (sharegpt_tools | openai_messages | dpo_pairs) written to
+        dataset (openai_messages | sharegpt_tools | dpo_pairs) written to
         DATA_ROOT/datasets/ or to an instance's persistent filesystem, plus a
         reviewable distillation recipe."""
         from .harness import distill_export

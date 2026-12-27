@@ -39,6 +39,10 @@ volumes:
   - host: "{persistent}/synthesized"
     container: /data/synthesized
     read_only: true
+  # Exported agent runs, and datasets that you upload yourself.
+  - host: "{persistent}/datasets"
+    container: /data/datasets
+    read_only: true
   - host: "{persistent}/outputs"
     container: /data/output
   - host: "{persistent}/cache/huggingface"

@@ -1,7 +1,7 @@
 """Verified Trajectory -> Distillation Dataset Bridge (Phase 123).
 
 Converts immutable Agent Run Capsules into clean, secret-redacted training
-datasets (`sharegpt_tools`, `openai_messages`, or `dpo_pairs`) for Manifold's
+datasets (`openai_messages`, `dpo_pairs`, or `sharegpt_tools`) for Manifold's
 distillation pipeline (`axolotl-finetune -> lora-merge -> gguf-quantize /
 multi-LoRA vllm-serve`).
 
@@ -168,85 +168,78 @@ def redact_value(
 # -- trajectory formatters -----------------------------------------------------
 
 
-def _capsule_to_openai_messages(
-    capsule: dict[str, Any], *, include_reasoning: bool
-) -> list[dict[str, Any]]:
-    messages: list[dict[str, Any]] = []
-    for t in capsule.get("trajectory") or []:
-        role = t.get("role")
-        if role == "user":
-            messages.append({"role": "user", "content": t.get("content") or ""})
-        elif role == "assistant":
-            msg: dict[str, Any] = {"role": "assistant"}
-            content = t.get("content") or ""
-            reasoning = t.get("reasoning_content")
-            if include_reasoning and reasoning:
-                msg["reasoning_content"] = reasoning
-                if content:
-                    msg["content"] = f"<think>\n{reasoning}\n</think>\n{content}"
-                else:
-                    msg["content"] = f"<think>\n{reasoning}\n</think>"
-            else:
-                msg["content"] = content
-            if t.get("tool_calls"):
-                msg["tool_calls"] = [
-                    {
-                        "id": tc.get("id"),
-                        "type": "function",
-                        "function": {
-                            "name": tc.get("name"),
-                            "arguments": (
-                                tc["arguments"]
-                                if isinstance(tc.get("arguments"), str)
-                                else json.dumps(tc.get("arguments") or {}, sort_keys=True)
-                            ),
-                        },
-                    }
-                    for tc in t["tool_calls"]
-                ]
-            messages.append(msg)
-        elif role == "tool":
-            messages.append({
-                "role": "tool",
-                "tool_call_id": t.get("tool_call_id") or "",
-                "name": t.get("tool_name") or "",
-                "content": t.get("content") or "",
-            })
-    return messages
+def _turns_to_train_on(
+    capsule: dict[str, Any], *, include_reasoning: bool, extra_secrets: Sequence[str]
+) -> tuple[list[dict[str, Any]], int]:
+    """A run's turns as the rows need them, redacted, and how often.
 
+    Redacted while a call's arguments are still values. In their JSON text a
+    pattern took the backslash before a quote with it, and Axolotl stops at the
+    first call that it cannot read. A call that the model itself wrote broken is
+    left out together with its answer; it is nothing to learn from.
 
-def _capsule_to_sharegpt(
-    capsule: dict[str, Any], *, include_reasoning: bool
-) -> list[dict[str, str]]:
-    conv: list[dict[str, str]] = []
+    A thought goes into the text, where every chat template keeps it. Beside it,
+    as `reasoning_content`, some templates wrote it twice and others left it out.
+    """
+    turns: list[dict[str, Any]] = []
+    broken = set()
     for t in capsule.get("trajectory") or []:
-        role = t.get("role")
+        role, content = t.get("role"), t.get("content") or ""
         if role == "user":
-            conv.append({"from": "human", "value": t.get("content") or ""})
+            turns.append({"role": role, "content": content})
+        elif role == "tool" and t.get("tool_call_id") not in broken:
+            turns.append({"role": role, "content": content,
+                          "id": t.get("tool_call_id") or "",
+                          "name": t.get("tool_name") or ""})
         elif role == "assistant":
-            text = t.get("content") or ""
-            reasoning = t.get("reasoning_content")
-            if include_reasoning and reasoning:
-                text = f"<think>\n{reasoning}\n</think>\n{text}".strip()
-            if text:
-                conv.append({"from": "gpt", "value": text})
+            thought = t.get("reasoning_content")
+            if include_reasoning and thought:
+                content = f"<think>\n{thought}\n</think>\n{content}".strip()
+            calls = []
             for tc in t.get("tool_calls") or []:
-                args = tc.get("arguments")
+                args = tc.get("arguments") or {}
                 if isinstance(args, str):
                     try:
                         args = json.loads(args)
                     except ValueError:
                         pass
-                conv.append({
-                    "from": "function_call",
-                    "value": json.dumps(
-                        {"name": tc.get("name"), "arguments": args},
-                        sort_keys=True,
-                        ensure_ascii=False,
-                    ),
-                })
-        elif role == "tool":
-            conv.append({"from": "observation", "value": t.get("content") or ""})
+                if isinstance(args, dict):
+                    calls.append({"id": tc.get("id"), "name": tc.get("name"),
+                                  "arguments": args})
+                else:
+                    broken.add(tc.get("id"))
+            if content or calls:
+                turns.append({"role": role, "content": content, "calls": calls})
+    return redact_value(turns, extra_secrets=extra_secrets)
+
+
+def _to_openai_messages(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = []
+    for t in turns:
+        msg = {"role": t["role"], "content": t["content"]}
+        if t["role"] == "tool":
+            msg |= {"tool_call_id": t["id"], "name": t["name"]}
+        elif t.get("calls"):
+            msg["tool_calls"] = [
+                {"id": c["id"], "type": "function", "function": {
+                    "name": c["name"],
+                    "arguments": json.dumps(c["arguments"], sort_keys=True,
+                                            ensure_ascii=False)}}
+                for c in t["calls"]]
+        messages.append(msg)
+    return messages
+
+
+def _to_sharegpt(turns: list[dict[str, Any]]) -> list[dict[str, str]]:
+    names = {"user": "human", "assistant": "gpt", "tool": "observation"}
+    conv: list[dict[str, str]] = []
+    for t in turns:
+        if t["content"] or t["role"] != "assistant":
+            conv.append({"from": names[t["role"]], "value": t["content"]})
+        for c in t.get("calls") or []:
+            conv.append({"from": "function_call", "value": json.dumps(
+                {"name": c["name"], "arguments": c["arguments"]},
+                sort_keys=True, ensure_ascii=False)})
     return conv
 
 
@@ -280,9 +273,22 @@ def build_dataset_rows(
     skipped = 0
     total_redactions = 0
 
+    def clean(value: Any) -> Any:
+        nonlocal total_redactions
+        out, n = redact_value(value, extra_secrets=all_secrets)
+        total_redactions += n
+        return out
+
+    def turns_of(cap: dict[str, Any]) -> list[dict[str, Any]]:
+        nonlocal total_redactions
+        out, n = _turns_to_train_on(
+            cap, include_reasoning=include_reasoning, extra_secrets=all_secrets)
+        total_redactions += n
+        return out
+
     if fmt == "dpo_pairs":
         # Group by task identity: (eval_id or parent_capsule_id or "", goal_prompt)
-        groups: dict[tuple[str, str], dict[str, list[dict]]] = {}
+        groups: dict[tuple[str, str], dict[str, list[tuple[dict, list]]]] = {}
         for cap in capsules:
             key = (
                 str(cap.get("eval_id") or cap.get("parent_capsule_id") or ""),
@@ -290,63 +296,52 @@ def build_dataset_rows(
             )
             bucket = groups.setdefault(key, {"chosen": [], "rejected": []})
             if counts_as_verified(cap):
-                bucket["chosen"].append(cap)
+                side = "chosen"
             elif cap.get("verification_passed") is False:
-                bucket["rejected"].append(cap)
+                side = "rejected"
             else:
                 skipped += 1
+                continue
+            turns = turns_of(cap)
+            # What a pair compares is how the two runs ended. One that ran out
+            # of steps has no answer: its last turn is a tool's.
+            if not turns or turns[-1]["role"] != "assistant" or turns[-1]["calls"]:
+                skipped += 1
+                continue
+            bucket[side].append((cap, _to_openai_messages(turns)))
 
         for (_grp_id, goal), bucket in groups.items():
-            for chosen_cap in bucket["chosen"]:
-                for rej_cap in bucket["rejected"]:
-                    raw_row = {
-                        "prompt": goal,
-                        "chosen": _capsule_to_openai_messages(
-                            chosen_cap, include_reasoning=include_reasoning
-                        ),
-                        "rejected": _capsule_to_openai_messages(
-                            rej_cap, include_reasoning=include_reasoning
-                        ),
-                        "metadata": {
+            for chosen_cap, chosen in bucket["chosen"]:
+                for rej_cap, rejected in bucket["rejected"]:
+                    rows.append({
+                        "prompt": clean(goal),
+                        "chosen": chosen,
+                        "rejected": rejected,
+                        "metadata": clean({
                             "chosen_capsule_id": chosen_cap["id"],
                             "rejected_capsule_id": rej_cap["id"],
                             "chosen_model": chosen_cap.get("model_ref"),
                             "rejected_model": rej_cap.get("model_ref"),
                             "eval_id": chosen_cap.get("eval_id") or rej_cap.get("eval_id"),
-                        },
-                    }
-                    clean, n = redact_value(raw_row, extra_secrets=all_secrets)
-                    rows.append(clean)
-                    total_redactions += n
+                        }),
+                    })
     else:
         for cap in capsules:
             if only_verified_passing and not counts_as_verified(cap):
                 skipped += 1
                 continue
-            meta = {
+            turns = turns_of(cap)
+            row = ({"messages": _to_openai_messages(turns)}
+                   if fmt == "openai_messages"
+                   else {"conversations": _to_sharegpt(turns)})
+            row["metadata"] = clean({
                 "capsule_id": cap["id"],
                 "session_id": cap["session_id"],
                 "model_ref": cap.get("model_ref"),
                 "verification_passed": cap.get("verification_passed"),
                 "eval_id": cap.get("eval_id"),
-            }
-            if fmt == "openai_messages":
-                raw_row = {
-                    "messages": _capsule_to_openai_messages(
-                        cap, include_reasoning=include_reasoning
-                    ),
-                    "metadata": meta,
-                }
-            else:  # sharegpt_tools
-                raw_row = {
-                    "conversations": _capsule_to_sharegpt(
-                        cap, include_reasoning=include_reasoning
-                    ),
-                    "metadata": meta,
-                }
-            clean, n = redact_value(raw_row, extra_secrets=all_secrets)
-            rows.append(clean)
-            total_redactions += n
+            })
+            rows.append(row)
 
     stats = {
         "input_capsules": len(capsules),
@@ -363,18 +358,44 @@ def build_distillation_recipe(
     fmt: str,
     student_base_model: str = "Qwen/Qwen2.5-7B-Instruct",
 ) -> dict[str, Any]:
-    """Advisory, human-reviewable distillation pipeline recipe (never auto-runs)."""
+    """Advisory, human-reviewable distillation pipeline recipe (never auto-runs).
+
+    The config and every parameter are what the bundled templates take; a test
+    holds them against the templates (Phase 286: none of it had fitted)."""
+    if fmt == "sharegpt_tools":
+        return {
+            "auto_enqueued": False,
+            "note": (
+                "There is no training config for this format: Axolotl no longer "
+                "reads it. It is for other trainers, such as LLaMA-Factory. To "
+                "train here, export as openai_messages."
+            ),
+            "student_base_model": student_base_model,
+            "stages": [],
+        }
     stem = dataset_name[:-len(".jsonl")] if dataset_name.endswith(".jsonl") else dataset_name
     slug = re.sub(r"[^a-z0-9-]+", "-", stem.lower()).strip("-") or "agent-specialist"
     is_dpo = fmt == "dpo_pairs"
-    ds_type = "chatml.argilla" if is_dpo else ("sharegpt" if fmt == "sharegpt_tools" else "chat_template")
+    ds_type = "chat_template.argilla_chat" if is_dpo else "chat_template"
+    note = (
+        "Advisory recipe only: review it before you enqueue any GPU job. Save the "
+        "config of stage 1 on the instance's filesystem, under the path given with "
+        f"it. The job reads the dataset from <filesystem>/datasets/{dataset_name}; "
+        "a file that was exported to this computer has to be uploaded there first."
+    )
+    if is_dpo:
+        note += (
+            " Axolotl compares only the last answer of each pair, after the steps of "
+            "the run that passed. To train on how the work was done, export as "
+            "openai_messages."
+        )
     axolotl_yaml = (
         f"base_model: {student_base_model}\n"
         f"adapter: qlora\n"
         f"load_in_4bit: true\n"
         + ("rl: dpo\n" if is_dpo else "")
         + f"datasets:\n"
-        f"  - path: /data/synthesized/{dataset_name}\n"
+        f"  - path: /data/datasets/{dataset_name}\n"
         f"    type: {ds_type}\n"
         f"sequence_len: 16384\n"
         f"lora_r: 32\n"
@@ -383,17 +404,14 @@ def build_distillation_recipe(
         f"micro_batch_size: 1\n"
         f"gradient_accumulation_steps: 8\n"
         f"num_epochs: 2\n"
-        f"learning_rate: {'5e-5' if is_dpo else '2e-4'}\n"
+        f"learning_rate: {'0.00005' if is_dpo else '0.0002'}\n"
         f"bf16: true\n"
         f"gradient_checkpointing: true\n"
         f"output_dir: /data/output/{slug}-lora\n"
     )
     return {
         "auto_enqueued": False,
-        "note": (
-            "Advisory recipe only — review before enqueuing any GPU job "
-            "(matching distill.py's human-in-the-loop safety rule)."
-        ),
+        "note": note,
         "student_base_model": student_base_model,
         "stages": [
             {
@@ -402,7 +420,8 @@ def build_distillation_recipe(
                 "suggested_config_path": f"configs/distill-{slug}.yaml",
                 "axolotl_config_yaml": axolotl_yaml,
                 "parameters": {
-                    "config_file": f"distill-{slug}.yaml",
+                    "config_path": f"distill-{slug}.yaml",
+                    "output_dir": f"{slug}-lora",
                 },
             },
             {
@@ -410,7 +429,7 @@ def build_distillation_recipe(
                 "template": "lora-merge",
                 "parameters": {
                     "base_model": student_base_model,
-                    "adapter_path": f"outputs/{slug}-lora",
+                    "adapter_dir": f"{slug}-lora",
                     "output_name": f"{slug}-merged",
                 },
             },
@@ -418,9 +437,9 @@ def build_distillation_recipe(
                 "stage": 3,
                 "template": "gguf-quantize",
                 "parameters": {
-                    "model_path": f"models/{slug}-merged",
+                    "model_dir": f"{slug}-merged",
                     "output_name": f"{slug}-q4km",
-                    "quant_type": "Q4_K_M",
+                    "quant": "Q4_K_M",
                 },
             },
             {

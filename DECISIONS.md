@@ -21530,3 +21530,32 @@ therefore tested, and used, in another format than the one it had learned.
   would have a third kind of row to read.
 - *Writing the student's own markers with a custom `format`*: that text differs per model.
 - Not tried: a real training. How much better the students get is not measured.
+
+## 2026-12-27 - Phase 286: an export of agent runs can be trained on
+
+The export of agent runs comes with a recipe of four jobs. None of them would have run. Read in
+Axolotl 0.22.0's source: `type: sharegpt`, which belonged to the default format, is refused, and so
+is `chatml.argilla` of the preference pairs. The dataset lies in `<filesystem>/datasets/`, which `axolotl-finetune` did not mount, and the config
+named `/data/synthesized/`. Five parameter names (`config_file`, `adapter_path`, `model_path`,
+`quant_type`, a missing `output_dir`) belong to no template.
+
+- The default format is `openai_messages`, trained with `type: chat_template`. Put through
+  Axolotl's own message code and the real templates of Qwen2.5 and Qwen3, a tool call comes out as
+  the `<tool_call>` that our servers read.
+- `sharegpt_tools` stays, for trainers elsewhere, and says that there is no config for it here.
+  *Mapping its roles for Axolotl* would run, but a tool call would be plain text without
+  `<tool_call>`, and the student would learn to write calls that nobody runs.
+- `dpo_pairs` uses `chat_template.argilla_chat`. The old `chatml.argilla` stands
+  in Axolotl's guide, but no longer in its code, and the job ends at it. Axolotl compares only
+  the last answers, and the recipe says so. A run without a last
+  answer (out of steps) is left out: its last turn is a tool's output.
+- Secrets are hidden while a call's arguments are still values. In their JSON text the pattern took
+  the backslash before a quote with it, the call became unreadable, and one such call ends the
+  training. Tried: `"API_KEY=..."` inside a written file did it. A call that the model itself wrote
+  broken is left out with its answer.
+- A thought stands in the text only. Beside it, as `reasoning_content`, Qwen3's template would have
+  written it twice.
+- `axolotl-finetune` mounts `<filesystem>/datasets` read-only, so your own uploads can be trained
+  on where they are.
+- Not in the rows: the session's system prompt and its list of tools, which a capsule does not
+  keep. Not tried: a real training.
