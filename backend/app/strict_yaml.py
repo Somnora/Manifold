@@ -23,6 +23,12 @@ def read_yaml(text: str) -> tuple[object, list[str]]:
         loader.dispose()
 
 
+def as_written(text: str):
+    """What the text holds, with every value as the text that stands there:
+    `012` is "012" and not 10, `yes` is "yes" and not true."""
+    return yaml.load(text, Loader=yaml.BaseLoader)      # makes nothing but texts
+
+
 class _Loader(yaml.SafeLoader):
     def __init__(self, text: str):
         super().__init__(text)

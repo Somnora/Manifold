@@ -107,6 +107,10 @@ enforces, at save time:
 - **Unknown keys** are refused, with the list of known ones: a template that
   says `mounts:` instead of `volumes:` would run without them. In a file that
   you put into the folder yourself they are a warning on the Jobs page.
+- **Values that would count as something else** are refused in the same way,
+  with what to write instead: `KEY: true` in `env` would arrive as `True` and
+  `012` as `10` (put both in quotes), `command` is one text and not a list, and
+  a parameter's default has to fit its type.
   Docker Compose's short forms (`"./data:/data"`, `"8000:8000"`) are not
   understood; the refusal shows how the entry is written here.
 

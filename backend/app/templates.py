@@ -58,13 +58,14 @@ multi-node cluster:
 from __future__ import annotations
 
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
-from .strict_yaml import read_yaml
+from .strict_yaml import as_written, read_yaml, shown, yes_or_no
 
 logger = logging.getLogger("manifold.templates")
 
@@ -449,6 +450,83 @@ def _unknown_keys(raw: dict) -> str:
     return "; ".join(said)
 
 
+def _not_as_written(raw: dict, written: dict) -> list[str]:
+    """Values that would count as something else than what stands there, or as
+    nothing (Phase 261). YAML and Python turn each of them into something
+    without a word, and a job then runs with it on a machine that costs money:
+    Compose's `command: [python, train.py]` was run as "['python', 'train.py']",
+    and `read_only: "false"` was a folder that nothing can be written to."""
+    wrong = []
+    for key in ("image", "command"):
+        if isinstance(raw[key], (list, dict)):
+            wrong.append(f"{key} must be one text, as you would type it "
+                         f"(python train.py --epochs 3), and not a list")
+    for number, volume in enumerate(raw.get("volumes") or [], 1):
+        for key in ("read_only", "fallback_ephemeral", "optional_persistent"):
+            if key in volume and yes_or_no(volume[key]) is not bool(volume[key]):
+                wrong.append(f"{key} of volume {number} must be true or false, "
+                             f"got {shown(volume[key])}")
+    texts = written.get("env") or {}
+    for key, value in (raw.get("env") or {}).items():
+        if not isinstance(key, str):
+            wrong.append(f"env has a name that YAML reads as {key!r}: put the name in quotes")
+        elif isinstance(value, (list, dict)):
+            wrong.append(f"env {key} must be one text, got {shown(value)}")
+        elif value is None:
+            wrong.append(f'env {key} has no value and would arrive as "None": '
+                         f'write "" for an empty one')
+        elif str(value) != texts.get(key, str(value)):
+            wrong.append(f"env {key} would arrive as {str(value)!r}: put "
+                         f"{texts[key]} in quotes")
+    gpu = raw.get("gpu") or {}
+    if "min_vram_gib" in gpu:
+        needed = gpu["min_vram_gib"]
+        if (isinstance(needed, bool) or not isinstance(needed, (int, float))
+                or not 0 <= needed < math.inf):
+            wrong.append(f"gpu.min_vram_gib must be a number of GB like 24, got "
+                         f"{shown(needed)}: no machine would be too small")
+    if not isinstance(gpu.get("recommended_types") or [], list):
+        wrong.append("gpu.recommended_types must be a list: [gpu_1x_a10]")
+    for p, texts in zip(raw.get("parameters") or [], written.get("parameters") or []):
+        name, default = p.get("name"), p.get("default")
+        if not isinstance(p.get("arg_allowlist") or [], list):
+            wrong.append(f"arg_allowlist of parameter '{name}' must be a list: [--max-len]")
+        if default is None:
+            continue
+        kind = p.get("type", "string")
+        try:
+            read_value(kind, default)
+        except (TypeError, ValueError, OverflowError):
+            wrong.append(f"the default of parameter '{name}' must be {kind}, "
+                         f"got {shown(default)}")
+            continue
+        if kind == "string" and str(default) != texts.get("default", str(default)):
+            wrong.append(f"the default of parameter '{name}' would arrive as "
+                         f"{str(default)!r}: put {texts['default']} in quotes")
+    return wrong
+
+
+def read_value(kind: str, raw):
+    """A parameter's value as its type, wherever it comes from. Raises
+    TypeError, ValueError or OverflowError when it is not one."""
+    if isinstance(raw, (list, dict)):
+        raise ValueError(raw)
+    if kind == "boolean":
+        meant = yes_or_no(raw)
+        if meant is None:
+            raise ValueError(raw)
+        return meant
+    if kind not in ("integer", "number"):
+        return str(raw)
+    if isinstance(raw, bool):
+        raise ValueError(raw)
+    value = int(raw) if kind == "integer" else float(raw)
+    # int() cuts 1.5 to 1, and float() reads the texts "nan" and "inf".
+    if not math.isfinite(value) or (isinstance(raw, float) and value != raw):
+        raise ValueError(raw)
+    return value
+
+
 def parse_template(text: str, source: str = "<inline>", *,
                    author_role: str | None = None) -> JobTemplate:
     """Validate one template's YAML and build its JobTemplate.
@@ -457,14 +535,15 @@ def parse_template(text: str, source: str = "<inline>", *,
     request's role for the Jobs page and the MCP tool, AUTOPILOT_AUTHOR for
     a template an Autopilot brain wrote. Only SECRET_ENV_AUTHOR_ROLE may save
     a template that declares secret_env, and nobody may save one with keys that
-    do nothing (KNOWN_KEYS).
+    do nothing (KNOWN_KEYS) or values that count as something else than what
+    stands there (_not_as_written).
 
     None means nobody is saving: the text is a file read from disk or a
     spec frozen in a run capsule. Those are not re-judged. A file in the
     custom-templates directory got there through a save that passed this
     check, or was put there by someone who can already read .env beside
     it; a capsule freezes a template that was already loaded. An unknown key
-    in one is a warning.
+    or such a value in one is a warning.
     """
     raw, lost = read_yaml(text)
     if not isinstance(raw, dict):
@@ -485,6 +564,10 @@ def parse_template(text: str, source: str = "<inline>", *,
         raise TemplateError(
             f"template '{name}': a key stands in it twice, and only the last "
             f"one would count: {', '.join(lost)}. It was not saved.")
+
+    wrong = _not_as_written(raw, as_written(text))
+    if wrong and author_role is not None:
+        raise TemplateError(f"template '{name}': {'; '.join(wrong)}. It was not saved.")
 
     parameters = []
     for p in raw.get("parameters") or []:
@@ -667,6 +750,8 @@ def parse_template(text: str, source: str = "<inline>", *,
     if lost:
         warnings.append(f"a key stands in it twice, and only the last one "
                         f"counts: {', '.join(lost)}")
+    if wrong:
+        warnings.append(f"not what it says: {'; '.join(wrong)}")
 
     return JobTemplate(
         name=name, description=str(raw["description"]), image=image,

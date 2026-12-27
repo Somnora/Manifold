@@ -57,7 +57,7 @@ from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
 from . import volumes
 from .templates import (PLAIN_VALUE_HINT, is_plain_value, mount_escape,
                         parameter_value_problems, quoted_placeholders,
-                        substitute_parameters)
+                        read_value, substitute_parameters)
 
 logger = logging.getLogger("manifold.dispatcher")
 
@@ -358,8 +358,8 @@ def coerce_parameters(template: JobTemplate, values: dict) -> dict:
 
     result: dict = {}
     for p in template.parameters:
-        if p.name in values:
-            raw = values[p.name]
+        if p.name in values or not p.required:
+            raw = values.get(p.name, p.default)
             # Whatever the declared type: callers store the RAW values (the
             # task row, the run capsule), so a NaN given for a string
             # parameter would be stored as the float it is. JSON cannot
@@ -369,39 +369,21 @@ def coerce_parameters(template: JobTemplate, values: dict) -> dict:
                 problems.append(f"parameter '{p.name}' holds {NOT_FINITE}")
                 continue
             try:
-                if p.type == "integer":
-                    result[p.name] = int(raw)
-                elif p.type == "number":
-                    result[p.name] = float(raw)
-                    # float() also reads the strings "nan" and "inf".
-                    if not math.isfinite(result[p.name]):
-                        raise ValueError(raw)
-                elif p.type == "boolean":
-                    if isinstance(raw, bool):
-                        result[p.name] = raw
-                    elif str(raw).lower() in ("true", "1", "yes"):
-                        result[p.name] = True
-                    elif str(raw).lower() in ("false", "0", "no"):
-                        result[p.name] = False
-                    else:
-                        raise ValueError(raw)
-                else:
-                    result[p.name] = str(raw)
-                    if p.arg_allowlist and result[p.name].strip():
-                        problem = _validate_arg_string(
-                            p.name, result[p.name], p.arg_allowlist)
-                        if problem:
-                            problems.append(problem)
+                result[p.name] = read_value(p.type, raw)
+                # The template's own default is its author's to choose.
+                if p.name in values and p.arg_allowlist and result[p.name].strip():
+                    problem = _validate_arg_string(
+                        p.name, result[p.name], p.arg_allowlist)
+                    if problem:
+                        problems.append(problem)
             except (TypeError, ValueError, OverflowError):
                 # OverflowError: int(float("inf")), or float() of an
                 # integer too large to be one.
                 problems.append(
                     f"parameter '{p.name}' must be {p.type}, got {raw!r}"
                 )
-        elif p.required:
-            problems.append(f"missing required parameter '{p.name}'")
         else:
-            result[p.name] = p.default
+            problems.append(f"missing required parameter '{p.name}'")
     if not problems:
         # Rules on the VALUES that a type check cannot see (templates.py):
         # no flag riding in through a plain value, no ".." in a value used

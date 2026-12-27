@@ -20948,3 +20948,25 @@ machine still; somebody may have ended it on the cloud's own page.
 
 **Not built:** a question that holds up the quit. It would need the shell to
 know about machines, and a quit at shutdown has nobody to answer it.
+
+## 2026-12-26 - Phase 261: a template's values count as what stands there
+
+Unknown keys were refused since Phase 192, wrong values were not. Saved without
+a word, and found out on a machine that costs money: Compose's `command:
+[python, train.py]` ran as the text `['python', 'train.py']`; `read_only:
+"false"` made the folder for the results read-only; `KEY:` in `env` arrived as
+`None`, `true` as `True`, `012` as `10`; `min_vram_gib: 24GB` was compared with
+nothing, so no machine was too small. A save refuses them now and says what to
+write. Where the text matters, what arrives is compared with what was written
+(`as_written` reads the file again without giving anything a type), so no list
+of YAML's surprises has to be kept.
+
+A file that is there already loads as before, with a warning: a program may
+have got used to `True`.
+
+A parameter's default went into the command unread; only values that somebody
+gave were checked. `read_value` reads both now. It also refuses 1.5 for a whole
+number, which was cut to 1, and a list for a text.
+
+**Not done:** taking `true` in `env` as the text "true". It would change what
+templates that work today are given.
