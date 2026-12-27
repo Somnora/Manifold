@@ -202,6 +202,7 @@ export function PolicySettings() {
               ["instance_ceiling", "An instance is near, or past, its max lifetime", "The heads-up before Manifold terminates on a lifetime ceiling, and the cases where it hit the ceiling and deliberately did not destroy the box."],
               ["budget_threshold", "Month-to-date spend crosses a share of the budget", "Advisory only: the monthly budget never blocks a launch, so this notification is the whole feature."],
               ["terminal_reaped", "A terminal shell is closed after being left detached", "Its grace period ran out and Manifold ended it, stopping anything running inside - an agent session included."],
+              ["setup_incomplete", "A new instance does not finish its setup", "It costs money, and jobs may fail there. Manifold does not end it by itself."],
               ["bootstrap_failed", "A launch's bootstrap script fails", "The instance is left running either way: nothing is destroyed because a setup script exited nonzero, so this notification is how you find out."],
               ["update_available", "There is a newer version of Manifold", "Asks GitHub for the newest version once a day. The request says nothing about you. Off means that nothing is asked."],
               ["setting_ignored", "A line in config.yaml or .env has no effect", "A misspelled setting, or a value that makes no sense, leaves the default in force. A spend limit can be one."],

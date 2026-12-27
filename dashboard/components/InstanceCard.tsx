@@ -875,6 +875,11 @@ export function InstanceCard({
           {formatBytes(disk.total_bytes)} free ({disk.path})
         </p>
       ))}
+      {instance.setup_problem && (
+        <p className="mt-2 break-words text-xs text-amber-700">
+          {instance.setup_problem}
+        </p>
+      )}
       {instance.connection_error && (
         <p className="mt-2 text-xs text-amber-700">
           Connection: {instance.connection_error}

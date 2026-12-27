@@ -12,12 +12,12 @@ import subprocess
 
 import pytest
 
-from app.cloud_init import build_user_data
+from app.cloud_init import SETUP_STEP_PROBE, build_user_data, describe_step
 
 # What the script may use of this computer. Nothing else is on its PATH, so a
 # Docker that is installed here is not found.
 OURS = ("bash", "sh", "cat", "cut", "date", "chmod", "grep", "head", "install",
-        "mkdir", "sed", "sort", "touch", "uname")
+        "mkdir", "sed", "sort", "tail", "touch", "uname")
 
 STAND_IN = """#!/bin/sh
 echo "$NAME $*" >> "$THERE/calls"
@@ -76,9 +76,17 @@ class Machine:
             here = "/bin/" if path == "/usr/sbin/" else path
             for before in (" ", '"', "=", "'", ">", "\n"):
                 script = script.replace(before + path, f"{before}{self.there}{here}")
+        return self.bash(script).returncode
+
+    def bash(self, script: str) -> subprocess.CompletedProcess:
         return subprocess.run(["bash", "-c", script], env={"PATH": str(self.there / "bin")},
-                              stdin=subprocess.DEVNULL, cwd=self.there,
-                              timeout=60).returncode
+                              stdin=subprocess.DEVNULL, cwd=self.there, timeout=60,
+                              capture_output=True, text=True)
+
+    def step(self) -> str:
+        """What Manifold hears when it asks where the setup is."""
+        return describe_step(self.bash(SETUP_STEP_PROBE.replace(
+            " /var/", f" {self.there}/var/")).stdout)
 
     def calls(self, *of: str) -> list[str]:
         made = (self.there / "calls").read_text(encoding="utf-8").splitlines()
@@ -131,6 +139,12 @@ def test_a_step_that_never_works_ends_the_setup(machine):
     assert machine.calls("sleep") == [f"sleep {s}" for s in (5, 10, 20, 40, 60, 60)]
     assert len([c for c in machine.calls("curl") if "docker.com" in c]) == 7
     assert machine.calls("systemctl restart docker") == []
+    assert machine.step() == ("docker (manifold: that failed, trying it again in 60 s: "
+                              "get_docker)")
+    (machine.there / "var/lib/manifold/init-times").unlink()
+    assert machine.step().startswith("its first step (")
+    (machine.there / "var/log/manifold-init.log").unlink()
+    assert machine.step() == ""             # it does not say
 
 
 @pytest.mark.parametrize("times,comes_up", [(0, True), (2, True), (99, False)])

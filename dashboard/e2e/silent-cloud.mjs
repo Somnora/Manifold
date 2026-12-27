@@ -228,6 +228,14 @@ await page.getByText("Its cloud was asked to restart it at").waitFor({ timeout: 
 ok(restarts.join() === ",night-agent", "a yes restarts it, and the card says so");
 await shot("restarted");
 
+// 8b. A machine that runs and whose setup did not finish (Phase 267).
+const problem = "Manifold's setup of this machine did not complete. It stopped at: docker (E: Could not get lock).";
+answer = { ...answer, instances: [{ ...box, setup_problem: problem }] };
+await open();
+await page.getByText(problem, { exact: true }).waitFor({ timeout: 10000 });
+ok(true, "a machine whose setup did not finish says so on its card, and where it stopped");
+await shot("setup-stopped");
+
 // 9. A job on such a machine (Phase 265). It only said "running".
 const { task } = await (await fetch(`${BASE}/tasks`, { method: "POST",
   headers: { "content-type": "application/json" },

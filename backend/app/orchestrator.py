@@ -56,8 +56,8 @@ from .awake import Awake
 from .cloud_listing import ANSWER_SECONDS, CloudListing
 from . import mesh_stage
 from . import templates as templates_mod
-from .cloud_init import (BOOT_TIMES_PROBE, DEFAULT_LOGIN_USER, build_user_data,
-                         describe_boot)
+from .cloud_init import (BOOT_TIMES_PROBE, DEFAULT_LOGIN_USER, SETUP_STEP_PROBE,
+                         build_user_data, describe_boot, describe_step)
 from .config import CLUSTER_MESH_MODES, Settings
 from .data_safety import (
     FRESH_SECONDS,
@@ -522,6 +522,10 @@ def launch_progress(launch: dict, boot_timeout_seconds: float,
             detail = (f"{inst} booting; waited {round(elapsed)}s of "
                       f"{round(boot_timeout_seconds)}s "
                       f"(~{round(remaining)}s left before timeout)")
+    elif status == "active" and launch.get("error"):
+        # It runs, and "ready to use" is what nobody knows (Phase 267).
+        enriched["phase"] = "setup_incomplete"
+        detail = f"It runs, but its setup did not finish: {launch['error']}"
     elif status == "terminated" and not (launch.get("lambda_instance_id")
                                          or launch.get("create_unconfirmed_at")):
         detail = "Cancelled before a machine was started"
@@ -5335,6 +5339,9 @@ class Orchestrator:
             "connection_state": conn.state.value if conn else "disconnected",
             "connection_error": conn.last_error if conn else "",
             "restart_asked_at": conn.restart_asked_at if conn else None,
+            # Why jobs may fail there although it runs (Phase 267).
+            "setup_problem": (launch["error"] or None) if launch
+                              and launch["status"] == "active" else None,
             # A rescue runs, by itself or before the instance is ended. It
             # can take longer than whoever asked for it waits.
             "saving_files": inst.id in self._rescues,
@@ -6289,6 +6296,7 @@ class Orchestrator:
                               f"be running and billing; check the "
                               f"dashboard and terminate it if unwanted.",
                     )
+                    self._ring_unfinished(plan.launch_id)
                     return None
                 await asyncio.sleep(policy.boot_poll_seconds)
                 continue
@@ -6346,6 +6354,7 @@ class Orchestrator:
                           f"it if unwanted.",
                     ssh_unanswered_at=utcnow(),   # no connection was opened
                 )
+                self._ring_unfinished(plan.launch_id)
                 return None
             await asyncio.sleep(policy.boot_poll_seconds)
 
@@ -6486,8 +6495,12 @@ class Orchestrator:
         auto-delete boot disk believing them safe.
         """
         launch = self.db.find_launch_by_instance(instance_id)
-        if launch is None or launch.get("status") != "booting":
+        if launch is None:
             return              # adopted boxes have no row and stop here
+        if launch["status"] == "active" and launch["error"]:
+            await self._look_at_setup_again(launch, conn)
+        if launch["status"] != "booting":
+            return
         launch_id = launch["id"]
         connected_at = launch.get("connected_at")
         budget = self.settings.launch.provisioning_timeout_seconds
@@ -6525,6 +6538,7 @@ class Orchestrator:
                     f"{budget:.0f}s (the driver and Docker are "
                     f"installed by Manifold's boot script after first "
                     f"boot; see /var/log/manifold-init.log on the box)"
+                    + await self._setup_step(conn, ". It got as far as: ")
                     if signal == "pending" else
                     f"answered SSH, but Manifold could not ask it whether "
                     f"provisioning had finished within {budget:.0f}s - the "
@@ -6572,18 +6586,62 @@ class Orchestrator:
         fields: dict = {"status": "active", "active_at": utcnow()}
         if signal == "incomplete":
             fields["error"] = (
-                "cloud-init finished but Manifold's setup did not complete: "
-                "the driver, Docker or the NVIDIA runtime may "
-                "be missing. Jobs may fail; /var/log/manifold-init.log on "
-                "the instance says which step it was.")
+                "Manifold's setup of this machine did not complete"
+                + await self._setup_step(conn, ". It stopped at: ")
+                + ". The driver, Docker or the NVIDIA runtime may be missing, "
+                  "so jobs may fail. Launch another one, or see "
+                  "/var/log/manifold-init.log on the instance.")
             self.db.record_audit(
                 "backend", "provisioning_incomplete",
                 f"launch {launch_id}: instance {instance_id} promoted to "
                 f"active with cloud-init finished and Manifold's init marker "
                 f"absent - the box is up, its setup is not proven")
         self.db.update_launch(launch_id, **fields)
+        if signal == "incomplete":
+            self._ring_unfinished(launch_id)
         await self._record_boot_times(launch, instance_id, connected_at, conn)
         await self._record_silent_sidecar(instance_id, conn)
+
+    async def _setup_step(self, conn, before: str) -> str:
+        """`before` and the step where the machine's setup is or stopped, or
+        nothing when the machine does not say."""
+        try:
+            _code, out, _err = await conn.run(SETUP_STEP_PROBE, timeout=10.0)
+        except (ConnectionError, OSError):
+            return ""
+        step = describe_step(out)
+        return before + step if step else ""
+
+    async def _look_at_setup_again(self, launch: dict, conn) -> None:
+        """A machine that went active without a finished setup, or was given
+        up as too slow and still runs: once its setup has reached the end,
+        somebody finished it or it was only slow, and what `error` says is
+        over. One with a data volume keeps it: the end of the setup says
+        nothing about that volume."""
+        if (conn.state != ConnectionState.CONNECTED
+                or self._volume_name_of(launch) is not None
+                or await self.provisioning_signal(
+                    conn, cloud_init_fallback=False) != "ready"):
+            return
+        self.db.update_launch(launch["id"], error=None)
+        self.db.record_audit(
+            "backend", "setup_finished_late",
+            f"launch {launch['id']}: the setup of {launch['lambda_instance_id']} "
+            f"has reached its end")
+
+    def _ring_unfinished(self, launch_id: str) -> None:
+        """A new machine costs money and cannot be used, or not fully. Nobody
+        watches a launch for half an hour."""
+        launch = self.db.get_launch(launch_id)
+        if self.notifier is None or launch is None:
+            return
+        name = (self.db.instance_names().get(launch["lambda_instance_id"])
+                or launch["launched_type"] or launch["requested_type"])
+        text = (launch["error"] or "").rstrip(".")
+        self.notifier.notify(
+            "setup_incomplete", f"{name} is not ready to use",
+            f"{text[:1].upper()}{text[1:]}. It costs money until it is ended.",
+            ref=launch_id)
 
     async def _record_silent_sidecar(self, instance_id: str, conn) -> None:
         """If a machine that is ready does not answer, write down why (Phase
@@ -6645,6 +6703,7 @@ class Orchestrator:
         self.db.record_audit(
             "backend", "provisioning_timeout",
             f"launch {launch_id}: {detail}; the instance was NOT terminated")
+        self._ring_unfinished(launch_id)
 
     def boot_script_via_cloud_init(self, launch: dict | None) -> bool:
         """Is this launch's boot script run by cloud-init? Only then does

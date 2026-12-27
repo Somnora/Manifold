@@ -47,6 +47,7 @@ NOTIFICATION_KINDS = (
     "instance_ceiling",     # an instance is near, or past, its max lifetime
     "budget_threshold",     # month-to-date spend crossed a share of the budget
     "terminal_reaped",      # a detached shell was killed after its grace period
+    "setup_incomplete",     # a new machine bills, and its setup did not finish
     "bootstrap_failed",     # a launch's bootstrap script exited nonzero
     "update_available",     # there is a newer Manifold
     "setting_ignored",      # config.yaml or .env says something that nothing reads
@@ -124,6 +125,9 @@ class NotificationPrefs:
     # On by default: a silent kill is how "my chat history disappeared"
     # becomes a mystery instead of a fact with a timestamp.
     terminal_reaped: bool = True
+    # Manifold's own setup of a new machine stopped, or took too long. It
+    # bills, and Manifold does not end it (Phase 267).
+    setup_incomplete: bool = True
     # A launch's bootstrap script exited nonzero. On by default because the
     # box does NOT get terminated for it (a typo in an apt line must not
     # destroy work already on the disk), so this ping is the only thing

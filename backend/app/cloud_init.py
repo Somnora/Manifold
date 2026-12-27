@@ -210,6 +210,22 @@ BOOT_TIMES_PROBE = ("cat /var/lib/manifold/init-times 2>/dev/null; "
                     'echo "$(date +%s) now $(cut -d. -f1 /proc/uptime)"')
 
 
+# Where the script is, or stopped: the part it began last, and the last line
+# that is not `set -x` naming a command.
+SETUP_STEP_PROBE = r"""
+echo "at=$(tail -n 1 /var/lib/manifold/init-times 2>/dev/null | cut -d' ' -f2-)"
+echo "said=$(grep -Ev '^(\+|$)' /var/log/manifold-init.log 2>/dev/null | tail -n 1 | cut -c1-200)"
+"""
+
+
+def describe_step(answer: str) -> str:
+    """The answer to SETUP_STEP_PROBE, as "docker (E: Could not get lock)".
+    Empty when the machine does not say."""
+    said = dict(line.split("=", 1) for line in answer.splitlines() if "=" in line)
+    at, last = said.get("at", "").strip(), said.get("said", "").strip()
+    return f"{at or 'its first step'} ({last})" if last else at
+
+
 def describe_boot(answer: str, *, until_answer: float,
                   until_connected: float) -> str | None:
     """Where the time from the launch to a ready machine went, from the answer

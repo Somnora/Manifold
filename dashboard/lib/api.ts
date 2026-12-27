@@ -380,6 +380,8 @@ export type Instance = {
   connection_error: string;
   // When its cloud was asked to restart it; null once it answers again.
   restart_asked_at: string | null;
+  // It runs, but its setup did not finish: jobs may fail there.
+  setup_problem: string | null;
   saving_files: boolean;
   launch_id: string | null;
   idle: {
@@ -1056,6 +1058,7 @@ export type NotificationKind =
   | "instance_ceiling"
   | "budget_threshold"
   | "terminal_reaped"
+  | "setup_incomplete"
   | "bootstrap_failed"
   | "update_available"
   | "setting_ignored"

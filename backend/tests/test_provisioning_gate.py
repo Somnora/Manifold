@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app import bootstrap as boot
-from app.cloud_init import BOOT_TIMES_PROBE, describe_boot
+from app.cloud_init import BOOT_TIMES_PROBE, SETUP_STEP_PROBE, describe_boot
 from app.config import LaunchPolicy
 from app.connections import ConnectionState, MockSSHConnection
 from app.db import utcnow
@@ -40,6 +40,7 @@ from app.orchestrator import (
     DOCKER_ACCESS_PROBE,
     INIT_MARKER_PROBE,
     Orchestrator,
+    launch_progress,
 )
 from app.task_queue import SQLiteTaskQueue
 from tests.conftest import make_settings, wait_for_launch_status
@@ -57,8 +58,9 @@ class Box:
     box finishes provisioning while we are watching."""
 
     def __init__(self, *, init_done=False, cloud_init_done=False,
-                 docker_ok=True, boot_times="", python=True):
+                 docker_ok=True, boot_times="", python=True, step=""):
         self.python = python                    # it can run our program
+        self.step = step                        # the answer to SETUP_STEP_PROBE
         self.boot_times = boot_times            # the answer to BOOT_TIMES_PROBE
         self.init_done = init_done              # /var/lib/manifold/init-done
         self.cloud_init_done = cloud_init_done  # cloud-init's own marker
@@ -91,6 +93,8 @@ class ScriptedSSH(MockSSHConnection):
             if self.box.boot_times is None:
                 raise ConnectionError("the link broke")
             code, said = 0, self.box.boot_times
+        if command == SETUP_STEP_PROBE:
+            code, said = 0, self.box.step
         if command.startswith("python3 -c"):
             code, said = (0, '{"answer": {"gpus": []}}') if self.box.python else (127, "")
         if code is None:
@@ -377,6 +381,73 @@ async def test_cloud_init_finished_without_our_marker_promotes_with_a_warning(
     assert launch["status"] == "active"
     assert "did not complete" in launch["error"]
     assert len(gate.audits("provisioning_incomplete")) == 1
+
+
+class Bell:
+    def __init__(self):
+        self.rung = []
+
+    def notify(self, kind, title, body="", **_more):
+        self.rung.append((kind, title, body))
+
+
+STOPPED = "at=docker\nsaid=E: Could not get lock /var/lib/apt/lists/lock\n"
+
+
+async def test_a_setup_that_stopped_is_said_wherever_somebody_looks(tmp_path, db):
+    """The machine was announced as "Set up and ready to use", and neither its
+    card nor the bell knew better (Phase 267)."""
+    box = Box(cloud_init_done=True, step=STOPPED)
+    gate = await open_gate(tmp_path, db, box)
+    gate.orch.notifier = bell = Bell()
+    await gate.sweep()
+    problem = gate.launch()["error"]
+    assert problem.startswith(
+        "Manifold's setup of this machine did not complete. It stopped at: docker "
+        "(E: Could not get lock /var/lib/apt/lists/lock). The driver, Docker or ")
+    said = launch_progress(gate.launch(), 5.0, utcnow())
+    assert (said["phase"], said["settled"]) == ("setup_incomplete", True)
+    assert "stopped at: docker" in said["phase_detail"]
+    assert gate.orch._fleet_row(gate.instance, {})["setup_problem"] == problem
+    [(kind, title, body)] = bell.rung
+    assert (kind, title) == ("setup_incomplete", "gpu_1x_a10 is not ready to use")
+    assert problem.rstrip(".") in body and "costs money until it is ended" in body
+    await gate.sweep()
+    assert len(bell.rung) == 1 and gate.launch()["error"] == problem
+
+    box.init_done = True                    # somebody finished it by hand
+    await gate.sweep()
+    assert gate.launch()["error"] is None and gate.audits("setup_finished_late")
+    assert gate.orch._fleet_row(gate.instance, {})["setup_problem"] is None
+    assert launch_progress(gate.launch(), 5.0, utcnow())["phase"] == "ready"
+
+
+async def test_a_machine_that_says_nothing_about_its_setup(tmp_path, db):
+    gate = await open_gate(tmp_path, db, Box(cloud_init_done=True))
+    await gate.sweep()
+    assert gate.launch()["error"].startswith(
+        "Manifold's setup of this machine did not complete. The driver, ")
+
+
+async def test_a_volume_that_was_not_mounted_is_not_forgotten(tmp_path, db):
+    """The setup reached its end, which says nothing about the volume."""
+    gate = await open_gate(tmp_path, db, Box(init_done=True))
+    db._execute("UPDATE launches SET provider = 'gcp' WHERE id = ?", (gate.launch_id,))
+    db.update_launch(gate.launch_id, status="active", error="its volume is not mounted")
+    await gate.sweep()
+    assert gate.launch()["error"] == "its volume is not mounted"
+
+
+async def test_a_setup_that_takes_too_long_says_where_it_is_and_rings(tmp_path, db):
+    gate = await open_gate(tmp_path, db, Box(step="at=driver\nsaid=\n"),
+                           provisioning_timeout=0.0)
+    gate.orch.notifier = bell = Bell()
+    await gate.sweep()
+    launch = gate.launch()
+    assert launch["status"] == "failed"
+    assert ". It got as far as: driver; it may still be running" in launch["error"]
+    [(kind, _title, body)] = bell.rung
+    assert kind == "setup_incomplete" and body.startswith("Instance i-gce answered SSH")
 
 
 def _on_shadeform(gate: "Gate") -> None:

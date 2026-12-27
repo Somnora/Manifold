@@ -906,7 +906,7 @@ async def get_launch_status(launch_id: str, note: str = "") -> dict:
     """Progress of an asynchronous launch: launching -> retrying (capacity)
     -> booting -> active | failed. Returns a stable `phase`
     (requesting_capacity | retrying_capacity | waiting_for_active | ready |
-    failed | terminated), a human `phase_detail`, and `settled` (true once
+    setup_incomplete | failed | terminated), a human `phase_detail`, and `settled` (true once
     nothing more will change). While it waits for the instance to boot it
     also returns boot_elapsed_seconds / boot_timeout_seconds /
     boot_remaining_seconds; once SSH is up those stop (that deadline is

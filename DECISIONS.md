@@ -21087,3 +21087,28 @@ machine and with stand-ins for every program that would change one.
 - *A stand-in for `apt-get` on the machine, so that people's scripts wait too*:
   replacing a system program behind their back is worse than an error that names
   its reason.
+
+## 2026-12-27 - Phase 267: a machine whose setup stopped says so
+
+When cloud-init has finished and Manifold's own setup has not, the launch goes
+active with a warning, because waiting longer only costs money (Phase 110). The
+warning stood in the launch's `error` and nowhere else: the launch itself said
+"Set up and ready to use", the machine's card said nothing, and the bell was
+silent. The first sign was a job that failed.
+
+Now the launch is in the phase `setup_incomplete`, the card shows the reason
+(`setup_problem`), and the bell rings. The reason names the step where the setup
+stopped and its last line of output, which until now took a terminal on the
+machine. The bell also rings when a new machine does not get ready in time: it
+bills too, and nobody watches a launch for half an hour.
+
+**It goes away by itself.** A machine with such a warning is asked again, and once
+its setup has reached the end the warning is taken back. One with a data volume
+keeps it, because the end of the setup does not say that the volume is mounted.
+
+- *Ending such a machine automatically*: it may be fine for what it is wanted for,
+  and it may be the last one that was free.
+- *A bell for every launch that fails*: a watch that tries again would ring each
+  time. It rings only where a machine costs money.
+- *A button that runs the setup again*: since Phase 266 the setup tries again by
+  itself, and what still stops it will most likely stop it again.
