@@ -1035,6 +1035,7 @@ export type NotificationKind =
   | "capacity_available"
   | "instance_idle"
   | "disk_nearly_full"
+  | "computer_slept"
   | "instance_ceiling"
   | "budget_threshold"
   | "terminal_reaped"

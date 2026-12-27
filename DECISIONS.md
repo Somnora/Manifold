@@ -20886,3 +20886,27 @@ a model could take a complete file for a part. It is said only when it is so.
 SQLite takes a negative LIMIT for none. A `tail` of -1 from a model was the
 whole log of a job, in the chat and in Autopilot; it is at least one line and at
 most 200 now. The API refuses a negative number of rows.
+
+## 2026-12-26 - Phase 258: what a sleeping computer did not see
+
+The idle sweep asks "did any reading in the last 30 minutes show work". Right
+after this computer woke up there is none, and no reading counted as no work.
+On Windows the clock behind the countdown goes on in a sleep, so every sleep
+longer than the window ran it out; on a Mac it stands still, so only a machine
+near its end was hit. A machine that trained since the evening, started by hand
+in a terminal, could be ended as idle in the first seconds of the morning.
+
+After a sleep a machine is watched for five minutes now before it can count as
+idle (or for its own window, when that is shorter). Not for a whole new window:
+a laptop that wakes for some seconds many times a night would never end an idle
+machine. A sleep is a step of the wall clock by more than a minute between two
+looks five seconds apart, which is the same on every system.
+
+The other half is money. Nothing is ended while this computer sleeps, neither
+by the idle timeout nor by a ceiling, and nothing said so. The bell says it
+after ten minutes or more: how long, which machines ran on, and about what that
+cost. The README and Settings say it too.
+
+**Not built:** keeping the computer awake while a machine runs. It changes how
+somebody's laptop uses its battery, so it is the owner's decision. Ending a
+machine from the machine itself would need the cloud's key on it.
