@@ -5,9 +5,20 @@ name: axolotl-finetune
 description: LoRA fine-tune from an axolotl config on persistent storage
 image: axolotlai/axolotl:main-latest
 
+# A finished adapter (or model) in the same output_dir is moved aside first: axolotl would
+# write over it (Phase 281). Not when the config goes on from it, and not when
+# only checkpoints are there, which is a training that was broken off. The
+# values arrive as positional arguments, as in the other templates.
 command: >
-  accelerate launch -m axolotl.cli.train /data/config/{{config_path}}
-  --output_dir /data/output/{{output_dir}}
+  bash -c 'cfg="/data/config/$1"; out="/data/output/$2";
+  if [ -n "$(find "$out" -maxdepth 1 -name "adapter_model.*" -o -name "model*.safetensors" 2>/dev/null)" ] &&
+  ! sed -e "s/#.*//" -e "/^output_dir:/d" "$cfg" |
+  grep -qF -e resume_from_checkpoint -e "$out"; then
+  before="$out-before-$(date +%Y%m%d-%H%M%S)"; mv "$out" "$before" &&
+  echo "manifold: the result that was in $out is now in $before
+  (delete it when you no longer need it)"; fi;
+  exec accelerate launch -m axolotl.cli.train "$cfg" --output_dir "$out"'
+  manifold {{config_path}} {{output_dir}}
 
 parameters:
   - name: config_path

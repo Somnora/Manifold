@@ -51,8 +51,11 @@ env:
   # Manifold-owned transcriber. argv[1]=model_size, argv[2]=language.
   # Inputs at /data/input (ro), outputs at /data/output. Writes <name>.srt
   # and <name>.json per file; per-file failures never kill the whole run.
+  # The .json says of which recording it is (sha256), so a job that is started
+  # again leaves out what is done, and two recordings of one name both keep
+  # their transcript: the second one is <name>-2 (Phase 281).
   PYCODE: |
-    import json, os, pathlib, sys
+    import hashlib, json, os, pathlib, sys
     from faster_whisper import WhisperModel
 
     model_size, language = sys.argv[1], sys.argv[2]
@@ -73,7 +76,10 @@ env:
         return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
     files = sorted(p for p in pathlib.Path(in_dir).rglob("*")
-                   if p.is_file() and p.suffix.lower() in AUDIO_VIDEO)
+                   if p.is_file() and p.suffix.lower() in AUDIO_VIDEO
+                   # "._name.mp3" is what a Mac leaves beside a file
+                   and not any(part.startswith(".")
+                               for part in p.relative_to(in_dir).parts))
     if not files:
         sys.exit(f"no audio/video files under {in_dir} "
                  f"(looked for {', '.join(sorted(AUDIO_VIDEO))})")
@@ -82,41 +88,81 @@ env:
           flush=True)
     model = WhisperModel(model_size, device="cuda", compute_type="float16")
 
-    ok = failed = 0
+    def sha256(path):
+        h = hashlib.sha256()
+        with open(path, "rb") as r:
+            while chunk := r.read(1 << 20):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def place(f, digest):
+        # (stem, done): the first name that is free or belongs to this very
+        # recording, and whether it was transcribed in the same way already.
+        n = 1
+        while True:
+            stem = f.stem if n == 1 else f"{f.stem}-{n}"
+            said = pathlib.Path(out_dir) / f"{stem}.json"
+            if not said.exists() and not said.with_suffix(".srt").exists():
+                return stem, False
+            try:
+                there = json.loads(said.read_text(encoding="utf-8"))
+                if there.get("sha256") == digest:
+                    return stem, (there.get("model"), there.get("asked_language")
+                                  ) == (model_size, language)
+            except (OSError, ValueError, AttributeError):
+                pass
+            n += 1
+
+    def write(path, text):
+        part = path.with_name(path.name + ".part")
+        part.write_text(text, encoding="utf-8")
+        os.replace(part, path)
+
+    ok = there = 0
+    failed = []
     for f in files:
         try:
+            digest = sha256(f)
+            stem, done = place(f, digest)
+            if done:
+                print(f"{f.name} is already transcribed: {stem}.srt", flush=True)
+                there += 1
+                continue
             print(f"transcribing {f.name} ...", flush=True)
             segments, info = model.transcribe(str(f), language=lang,
                                               vad_filter=True)
             segs = list(segments)   # the API returns a generator
-            stem = f.stem
             srt_path = pathlib.Path(out_dir) / f"{stem}.srt"
-            with open(srt_path, "w", encoding="utf-8") as w:
-                for i, seg in enumerate(segs, 1):
-                    w.write(f"{i}\n{srt_time(seg.start)} --> "
-                            f"{srt_time(seg.end)}\n{seg.text.strip()}\n\n")
+            write(srt_path, "".join(
+                f"{i}\n{srt_time(seg.start)} --> {srt_time(seg.end)}\n"
+                f"{seg.text.strip()}\n\n" for i, seg in enumerate(segs, 1)))
             json_path = pathlib.Path(out_dir) / f"{stem}.json"
-            with open(json_path, "w", encoding="utf-8") as w:
-                json.dump({
-                    "file": f.name,
-                    "language": info.language,
-                    "duration": info.duration,
-                    "text": " ".join(s.text.strip() for s in segs),
-                    "segments": [
-                        {"start": s.start, "end": s.end, "text": s.text}
-                        for s in segs
-                    ],
-                }, w, ensure_ascii=False, indent=2)
+            write(json_path, json.dumps({
+                "file": f.name,
+                "sha256": digest,
+                "model": model_size,
+                "asked_language": language,
+                "language": info.language,
+                "duration": info.duration,
+                "text": " ".join(s.text.strip() for s in segs),
+                "segments": [
+                    {"start": s.start, "end": s.end, "text": s.text}
+                    for s in segs
+                ],
+            }, ensure_ascii=False, indent=2))
             print(f"  wrote {srt_path.name} + {json_path.name} "
                   f"({len(segs)} segments, detected {info.language})",
                   flush=True)
             ok += 1
         except Exception as exc:
             print(f"  FAILED {f.name}: {exc}", flush=True)
-            failed += 1
+            failed.append(str(f.relative_to(in_dir)))
 
-    print(f"done: {ok} transcribed, {failed} failed -> {out_dir}", flush=True)
-    if ok == 0:
+    print(f"done: {ok} transcribed, {there} already there, {len(failed)} failed "
+          f"-> {out_dir}", flush=True)
+    if failed:
+        print("WARNING: without a transcript: " + ", ".join(failed), flush=True)
+    if not ok and not there:
         sys.exit("no files transcribed successfully")
 
 gpu:

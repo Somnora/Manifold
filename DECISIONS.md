@@ -21407,3 +21407,35 @@ the first row is there to be written.
 - Rows that failed after the last one that worked are asked for again: they are usually
   the server's fault. Rows that failed before it stay failed.
 - `llm-eval` still starts from the first item: it has a few dozen, not thousands.
+
+## 2026-12-27 - Phase 281: a second run leaves the first one's result
+
+Output names have defaults (`merged`, `lora-out`, `sdxl`, `scorecard`), so the second run
+of a template often wrote to the place of the first:
+
+- `lora-merge` wrote into the folder of the earlier model. A file that the new model did
+  not have stayed there, and vLLM reads every `.safetensors` in a folder: two models
+  mixed. A merge that broke off left a good model half overwritten.
+- `axolotl-finetune` replaced the adapter of the earlier training.
+- `sdxl-generate` began with number 0 again and replaced the pictures.
+- `whisper-batch` puts all transcripts into one folder. Two recordings of one name, from
+  two folders, left one transcript, and the job said that both were done.
+- `llm-eval` replaced the scorecard that the new one is compared with.
+
+What is there is now renamed to `<name>-before-<time>`, and the log says so. A merged model is
+written beside its place and renamed when it is complete. Pictures take the next free
+number. A transcript says of which recording it is (SHA-256), with which model and
+language: the same one is not made twice, so a job that stopped goes on, and another
+recording of the same name gets `<name>-2`.
+
+- *Refuse the second run*: safe too, but a chain that trains, merges and measures over
+  night would end at the merge, on a machine that costs money.
+- *Give every run a name of its own*: the next job of the chain finds the result by the
+  name it was told.
+- The old results take up storage, which is paid for. Nothing deletes them: only a
+  person knows whether they are still needed.
+- `axolotl-finetune` leaves the folder in place when the config mentions it or resumes
+  from a checkpoint, and when only checkpoints are there: moving them would break the
+  training that goes on from them.
+- `lerobot-act` and `smolvla-finetune` need nothing: LeRobot itself refuses a folder that
+  exists. `tao-train` and `nanogpt-pretrain` still write into the folder they are given.

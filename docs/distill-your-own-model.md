@@ -230,6 +230,14 @@ reviewed says, which surfaces as a confusing not-found at the merge step
 after you have paid for the whole training run. The review panel prints the
 exact value to use.
 
+A second run with the same `output_dir` does not write over the first one's
+adapter: that folder is renamed to `lora-out-before-<date and time>` first, and
+the log says so. It stays where it is when the config goes on from it
+(`resume_from_checkpoint`, `auto_resume_from_checkpoints`, or its path), and
+after a training that was broken off. `lora-merge` keeps an earlier model of the
+same `output_name` in the same way, and `llm-eval` an earlier scorecard. Delete
+the old ones when you no longer need them: they take up paid storage.
+
 You can also just write the config yourself. A working starting point:
 
 ```yaml

@@ -1,0 +1,267 @@
+"""A second run does not write over the first one's result (Phase 281).
+
+The names have defaults (`merged`, `lora-out`, `sdxl`), so the second run of a template
+often wrote to the same place. These run the templates' own programs, with stand-ins
+for torch and the other libraries of the container."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from app.dispatcher import coerce_parameters
+from app.templates import load_templates
+from tests.test_distill_v2 import _eval, held
+
+TEMPLATES = load_templates(Path(__file__).resolve().parents[2] / "templates")[0]
+
+
+def run_python(template, var, data, *argv, libs, **env):
+    script = TEMPLATES[template].env[var]
+    for quote in ('"', "f\"", "'"):
+        script = script.replace(f"{quote}/data", f"{quote}{data}")
+    return subprocess.run([sys.executable, "-c", script, *map(str, argv)],
+                          capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PYTHONPATH": str(libs), **env})
+
+
+def lib(tmp_path, **modules):
+    root = tmp_path / "libs"
+    root.mkdir(exist_ok=True)
+    for name, text in modules.items():
+        (root / f"{name}.py").write_text(text)
+    return root
+
+
+# -- lora-merge -----------------------------------------------------------------
+
+TORCH = """
+bfloat16 = float16 = None
+class cuda:
+    is_bf16_supported = staticmethod(lambda: False)
+"""
+TRANSFORMERS = """
+import os
+class Model:
+    def save_pretrained(self, out, **_):
+        for name in os.environ["SHARDS"].split():
+            if name == "BREAK":
+                raise SystemExit("the disk is full")
+            open(os.path.join(out, name), "w").write(os.environ["WEIGHTS"])
+    def merge_and_unload(self):
+        return self
+class AutoModelForCausalLM:
+    from_pretrained = staticmethod(lambda *a, **k: Model())
+class AutoTokenizer:
+    from_pretrained = staticmethod(lambda *a, **k: AutoTokenizer())
+    def save_pretrained(self, out):
+        open(os.path.join(out, "tokenizer.json"), "w").write("{}")
+"""
+PEFT = """
+class PeftModel:
+    from_pretrained = staticmethod(lambda model, adapter: model)
+"""
+
+
+@pytest.fixture
+def merge(tmp_path):
+    data = tmp_path / "data"
+    (data / "output" / "lora-out").mkdir(parents=True)
+    (data / "output" / "lora-out" / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": "some/base"}))
+    (data / "models").mkdir()
+    libs = lib(tmp_path, torch=TORCH, transformers=TRANSFORMERS, peft=PEFT)
+
+    def run(weights, shards):
+        return run_python("lora-merge", "MERGE_PY", data, "lora-out", "merged",
+                          libs=libs, WEIGHTS=weights, SHARDS=shards), data / "models"
+    return run
+
+
+def test_a_merge_does_not_mix_with_the_model_that_was_there(merge):
+    merge("old", "model-1.safetensors model-2.safetensors")
+    result, models = merge("new", "model.safetensors")
+    assert result.returncode == 0, result.stderr
+    assert sorted(p.name for p in (models / "merged").iterdir()) == [
+        "model.safetensors", "tokenizer.json"]
+    kept, = [p for p in models.iterdir() if p.name != "merged"]
+    assert kept.name.startswith("merged-before-")
+    assert (kept / "model-2.safetensors").read_text() == "old"
+    assert str(kept) in result.stdout                   # and says where it is
+
+
+def test_a_merge_that_breaks_off_leaves_the_model_that_was_there(merge):
+    merge("old", "model.safetensors")
+    result, models = merge("new", "model.safetensors BREAK")
+    assert result.returncode != 0
+    assert (models / "merged" / "model.safetensors").read_text() == "old"
+    result, models = merge("newer", "model.safetensors")
+    assert (models / "merged" / "model.safetensors").read_text() == "newer"
+    assert not (models / "merged.part").exists()
+
+
+# -- axolotl-finetune -----------------------------------------------------------
+
+
+@pytest.fixture
+def train(tmp_path):
+    data, bindir = tmp_path / "data", tmp_path / "bin"
+    for folder in (data / "config", data / "output" / "lora-out" / "checkpoint-5", bindir):
+        folder.mkdir(parents=True)
+    fake = bindir / "accelerate"
+    fake.write_text('#!/bin/sh\necho "TRAIN $*"\n')
+    fake.chmod(0o755)
+    t = TEMPLATES["axolotl-finetune"]
+    # As the machine's shell reads it: the quotes and the values are the command's own.
+    from app.dispatcher import render_docker_command
+
+    def run(config, finished=True, name="my config.yaml"):
+        (data / "config" / name).write_text(config)
+        if finished:
+            (data / "output" / "lora-out" / "adapter_model.safetensors").write_text("old")
+        docker = bindir / "docker"
+        docker.write_text('#!/bin/sh\nwhile [ "$1" != "%s" ]; do shift; done\nshift\n'
+                          'exec "$@"\n' % t.image)
+        docker.chmod(0o755)
+        command = render_docker_command(
+            t, coerce_parameters(t, {"config_path": name}),
+            filesystem="fs", task_id="t1")
+        for folder in ("config", "output"):
+            command = command.replace(f'="/data/{folder}/', f'="{data}/{folder}/')
+        result = subprocess.run(["/bin/bash", "-c", command], capture_output=True,
+                                text=True, timeout=30,
+                                env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"})
+        assert result.returncode == 0, result.stderr
+        assert (f"TRAIN launch -m axolotl.cli.train {data}/config/{name} "
+                f"--output_dir {data}/output/lora-out") in result.stdout
+        return result, sorted(p.name for p in (data / "output").iterdir())
+    return run
+
+
+def test_a_training_leaves_the_adapter_of_an_earlier_one(train):
+    result, there = train("base_model: x\noutput_dir: /data/output/lora-out\n"
+                          "# resume_from_checkpoint: no\n")
+    assert len(there) == 1 and there[0].startswith("lora-out-before-")
+    assert "is now in" in result.stdout and there[0] in result.stdout
+
+
+@pytest.mark.parametrize("line", ["resume_from_checkpoint: checkpoint-5",
+                                  "auto_resume_from_checkpoints: true"])
+def test_a_training_that_goes_on_finds_its_files(train, line):
+    # The second one has "resume_from_checkpoint" in its name too.
+    result, there = train(f"base_model: x\n{line}\n")
+    assert there == ["lora-out"]
+
+
+def test_a_training_that_was_broken_off_is_not_moved(train):
+    _, there = train("base_model: x\n", finished=False)
+    assert there == ["lora-out"]
+
+
+# -- sdxl-generate --------------------------------------------------------------
+
+DIFFUSERS = """
+class Image:
+    def __init__(self, text): self.text = text
+    def save(self, path): open(path, "w").write(self.text)
+class StableDiffusionXLPipeline:
+    from_pretrained = classmethod(lambda cls, *a, **k: cls())
+    def to(self, _): return self
+    def __call__(self, prompt, **_):
+        return type("R", (), {"images": [Image(prompt)]})
+"""
+
+
+def test_new_pictures_leave_the_older_ones(tmp_path):
+    out = tmp_path / "data" / "output"
+    out.mkdir(parents=True)
+    libs = lib(tmp_path, torch="float16 = None", diffusers=DIFFUSERS)
+    for prompt in ("a cat", "a dog"):
+        result = run_python("sdxl-generate", "PYCODE", tmp_path / "data", prompt, 2, 30,
+                            "sdxl", libs=libs)
+        assert result.returncode == 0, result.stderr
+    assert [(out / f"sdxl-{i}.png").read_text() for i in range(4)] == [
+        "a cat", "a cat", "a dog", "a dog"]
+
+
+# -- llm-eval -------------------------------------------------------------------
+
+
+def test_the_scorecard_of_an_earlier_student_stays(tmp_path):
+    _eval(tmp_path, held(2), {}, pick=lambda a, b: "TIE")
+    result, card, _, _ = _eval(tmp_path, held(4), {}, pick=lambda a, b: "TIE")
+    assert result.returncode == 0, result.stderr
+    assert card["n_items"] == 4
+    before, = (tmp_path / "data" / "outputs").glob("scorecard-before-*.json")
+    assert json.loads(before.read_text())["n_items"] == 2
+
+
+# -- whisper-batch --------------------------------------------------------------
+
+WHISPER = """
+import collections, pathlib
+Segment = collections.namedtuple("Segment", "start end text")
+Info = collections.namedtuple("Info", "language duration")
+class WhisperModel:
+    def __init__(self, *a, **k): pass
+    def transcribe(self, path, **_):
+        text = pathlib.Path(path).read_text()
+        if text == "broken":
+            raise RuntimeError("not a recording")
+        return iter([Segment(0.0, 1.5, text)]), Info("en", 1.5)
+"""
+
+
+@pytest.fixture
+def whisper(tmp_path):
+    data = tmp_path / "data"
+    libs = lib(tmp_path, faster_whisper=WHISPER)
+
+    def run(files, model="large-v3"):
+        for name, text in files.items():
+            path = data / "input" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        result = run_python("whisper-batch", "PYCODE", data, model, "en", libs=libs)
+        texts = {p.name: json.loads(p.read_text())["text"]
+                 for p in sorted((data / "output").glob("*.json"))}
+        return result, texts, data / "output"
+    return run
+
+
+def test_two_recordings_of_one_name_both_keep_their_transcript(whisper):
+    result, texts, out = whisper({"monday/rec.wav": "one", "tuesday/rec.wav": "two",
+                                  "tuesday/rec.mp4": "three"})
+    assert result.returncode == 0, result.stderr
+    assert sorted(texts.values()) == ["one", "three", "two"]
+    assert sorted(p.name for p in out.glob("*.srt")) == ["rec-2.srt", "rec-3.srt", "rec.srt"]
+
+
+def test_a_transcription_goes_on_where_it_stopped(whisper):
+    whisper({"a.wav": "one"})
+    result, texts, _ = whisper({"b.wav": "two"})
+    assert "a.wav is already transcribed" in result.stdout
+    assert "1 transcribed, 1 already there, 0 failed" in result.stdout
+    assert texts == {"a.json": "one", "b.json": "two"}
+    # All of them there is not a failure, and another model does them again.
+    assert whisper({})[0].returncode == 0
+    result, texts, _ = whisper({}, model="small")
+    assert "2 transcribed, 0 already there" in result.stdout and len(texts) == 2
+
+
+def test_a_transcript_from_before_is_not_written_over(whisper, tmp_path):
+    out = tmp_path / "data" / "output"
+    out.mkdir(parents=True)
+    (out / "a.json").write_text('{"file": "a.wav", "text": "older"}')
+    _, texts, _ = whisper({"a.wav": "one"})
+    assert texts == {"a.json": "older", "a-2.json": "one"}
+
+
+def test_what_a_mac_leaves_beside_a_recording_is_no_recording(whisper):
+    result, texts, _ = whisper({"a.wav": "one", "._a.wav": "broken", "bad.wav": "broken"})
+    assert result.returncode == 0
+    assert "WARNING: without a transcript: bad.wav" in result.stdout
+    assert "._a" not in result.stdout and texts == {"a.json": "one"}

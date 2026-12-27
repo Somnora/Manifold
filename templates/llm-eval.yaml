@@ -511,6 +511,11 @@ env:
         "ab_rule": "student is A on even item indexes (0-based), B on odd",
         "results": results,
     }
+    if os.path.exists(card_path):
+        # The scorecard of an earlier student is what this one is compared with.
+        before = card_path[:-5] + time.strftime("-before-%Y%m%d-%H%M%S.json")
+        os.rename(card_path, before)
+        print(f"the scorecard that was there is now {before}", flush=True)
     with open(card_path, "w") as f:
         json.dump(card, f, indent=2)
 

@@ -52,7 +52,7 @@ env:
   HF_HOME: /root/.cache/huggingface
   TMPDIR: /tmp/merge
   MERGE_PY: |
-    import json, os, sys
+    import json, os, shutil, sys, time
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from peft import PeftModel
@@ -79,14 +79,25 @@ env:
     print("manifold: merging adapter into base weights...", flush=True)
     model = model.merge_and_unload()
 
-    os.makedirs(out, exist_ok=True)
-    model.save_pretrained(out, safe_serialization=True)
+    # Written beside it and renamed at the end. Written into the folder of an
+    # earlier model, the two were mixed: whatever file the new one does not
+    # have stayed, and vLLM reads every .safetensors it finds (Phase 281).
+    part = out + ".part"
+    shutil.rmtree(part, ignore_errors=True)
+    os.makedirs(part)
+    model.save_pretrained(part, safe_serialization=True)
     # Prefer a tokenizer saved next to the adapter (the finetune may have added
     # special tokens); fall back to the base model's tokenizer otherwise.
     tok_src = adapter if os.path.isfile(
         os.path.join(adapter, "tokenizer_config.json")) else base
     AutoTokenizer.from_pretrained(
-        tok_src, trust_remote_code=True).save_pretrained(out)
+        tok_src, trust_remote_code=True).save_pretrained(part)
+    if os.path.exists(out):
+        before = out + time.strftime("-before-%Y%m%d-%H%M%S")
+        os.rename(out, before)
+        print("manifold: the model that was in " + out + " is now in " + before +
+              " (delete it when you no longer need it)", flush=True)
+    os.rename(part, out)
     print("manifold: merged model written to " + out +
           " (serve with vllm-serve, model_id=/data/models/" + sys.argv[2] + ")",
           flush=True)
