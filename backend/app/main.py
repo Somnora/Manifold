@@ -6042,6 +6042,7 @@ def create_app(
                 "bytes": res["bytes_done"],
                 "sha256": res["sha256"],
                 "resumed_from_bytes": res["resumed_from_bytes"],
+                "earlier_kept_as": res["earlier_kept_as"],
                 "pull_id": res["pull_id"],
                 "suggested_ollama_name": localmodels.default_ollama_name(name),
             }
@@ -6103,6 +6104,7 @@ def create_app(
             "bytes": res["bytes_done"],
             "sha256": res["sha256"],
             "resumed_from_bytes": res["resumed_from_bytes"],
+            "earlier_kept_as": res["earlier_kept_as"],
             "pull_id": res["pull_id"],
             "suggested_ollama_name": localmodels.default_ollama_name(name),
         }

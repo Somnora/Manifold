@@ -21869,3 +21869,20 @@ leaves it out and names it. The machine keeps running there, and a rename on it 
 
 **Alternatives.** *Renaming the file on the machine*: a job may still use it. *Guessing the encoding*: a
 wrong guess gives a wrong name without a word.
+
+## 2026-12-27 - Phase 301: a pulled model does not take the place of an earlier one
+
+Whoever trains a model again usually gives it the same name. Since Phase 281 the jobs on the machine move
+the earlier result aside. The copy on this computer was still replaced without a word, and when its
+machine and filesystem are gone it is the only one.
+
+**What.** A model that is about to be replaced by another one gets the name `<name>-before-<time>.gguf`,
+as on the machine. That happens at the very end, when the new file is complete and its checksum is right.
+The answer, the page and `GET /models/pulls` say the name. The same file pulled again leaves no second
+copy.
+
+**Costs.** Disk space, until somebody deletes the earlier one on the Models page. At its peak a pull needs
+no more than before, because the new file always arrived beside the old one.
+
+**Alternatives.** *Refusing the pull*: an agent would then choose names by itself, or delete the earlier
+model. *Asking*: there is nobody to ask when an agent pulls.

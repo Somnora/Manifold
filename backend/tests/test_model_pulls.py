@@ -6,6 +6,7 @@ go to it. It answers as huggingface.co did on 2026-12-24.
 
 import asyncio
 import hashlib
+import re
 from types import SimpleNamespace
 
 import httpx
@@ -94,6 +95,42 @@ async def test_a_second_pull_of_a_model_is_refused(here, again):
     assert (await first)["status"] == "succeeded"
     assert here.final.read_bytes() == MODEL
     assert (await here.pull(machine))["status"] == "succeeded"      # it is free again
+
+
+@pytest.mark.parametrize("name", ["m.gguf", "M.gguf"])
+async def test_a_model_trained_again_does_not_take_the_place_of_the_earlier(here, name):
+    """Phase 301. Its machine is long gone, so this was the only copy."""
+    one_name = (here.folder / "A").mkdir() or (here.folder / "a").exists()
+    (here.folder / "A").rmdir()
+    here.final.write_bytes(OTHER)
+    machine = Machine(MODEL)
+    machine.let()
+    done = await here.pull(machine, name=name)
+    kept = done["earlier_kept_as"]
+    assert (here.folder / name).read_bytes() == MODEL
+    if name == "m.gguf" or one_name:
+        assert re.fullmatch(name[0] + r"-before-\d{8}-\d{6}\.gguf", kept)
+        assert lm.validate_gguf_name(kept) == kept
+        assert (here.folder / kept).read_bytes() == OTHER
+    else:                                       # Linux: two names, two files
+        assert kept is None and here.final.read_bytes() == OTHER
+
+
+async def test_the_same_model_again_leaves_no_second_copy(here):
+    here.final.write_bytes(MODEL)
+    machine = Machine(MODEL)
+    machine.let()
+    assert (await here.pull(machine))["earlier_kept_as"] is None
+    assert [p.name for p in here.folder.iterdir()] == ["m.gguf"]
+
+
+async def test_a_pull_that_fails_leaves_the_model_alone(here):
+    here.final.write_bytes(OTHER)
+    machine = Machine(MODEL)
+    machine.let()
+    with pytest.raises(lm.LocalModelError, match="SHA-256 mismatch"):
+        await here.pull(machine, expected_sha256=sha(b"another"))
+    assert [(p.name, p.read_bytes()) for p in here.folder.iterdir()] == [("m.gguf", OTHER)]
 
 
 async def test_a_cancelled_pull_writes_nothing_more(here):

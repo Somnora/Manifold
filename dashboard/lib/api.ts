@@ -1584,6 +1584,7 @@ export const api = {
       name: string;
       path: string;
       bytes: number;
+      earlier_kept_as: string | null;
       suggested_ollama_name: string;
     }>("/models/pull", {
       method: "POST",
@@ -2636,6 +2637,8 @@ export type ModelPullJob = {
   speed_mbps: number | null;
   sha256: string | null;
   path: string | null;
+  // The new name of another model that had this one until now.
+  earlier_kept_as: string | null;
   suggested_ollama_name: string;
   error: string | null;
   started_at: string;

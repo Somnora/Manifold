@@ -238,6 +238,11 @@ export function HubDownload() {
                   Cancel
                 </button>
               )}
+              {p.earlier_kept_as && (
+                <p className="w-full break-words font-sans text-zinc-600">
+                  The earlier model of that name is now {p.earlier_kept_as}.
+                </p>
+              )}
               {p.status === "failed" && p.error && (
                 <p className="w-full break-words font-sans text-red-700">
                   {p.error}

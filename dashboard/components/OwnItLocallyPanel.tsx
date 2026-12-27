@@ -101,7 +101,12 @@ function Library({
     act("pull", async () => {
       const r = await api.pullModel(source.id, pullName.trim());
       setPullName("");
-      return `Pulled ${r.name} (${formatBytes(r.bytes)}) to your library.`;
+      return (
+        `Pulled ${r.name} (${formatBytes(r.bytes)}) to your library.` +
+        (r.earlier_kept_as
+          ? ` The earlier model of that name is now ${r.earlier_kept_as}.`
+          : "")
+      );
     });
 
   const install = (name: string) =>

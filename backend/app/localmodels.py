@@ -225,6 +225,22 @@ def partial_path(final: Path) -> Path:
     return final.with_name(final.name + ".partial")
 
 
+def keep_earlier(final: Path, new: Path, digest: str) -> str | None:
+    """Give a model that is here a name of its own when `new` is about to take
+    its place, and return that name. None when nothing is there, or the same
+    file. Whoever trains a model again gives it the same name, and the earlier
+    one may be on no other disk any more (Phase 301)."""
+    if not final.exists():
+        return None
+    if (final.stat().st_size == new.stat().st_size
+            and hash_file(final)[0].hexdigest() == digest):
+        return None
+    kept = final.with_name(
+        f"{final.stem}-before-{datetime.now():%Y%m%d-%H%M%S}{final.suffix}")
+    final.rename(kept)
+    return kept.name
+
+
 def modelfile_text(
     gguf_path: Path,
     *,
@@ -301,6 +317,7 @@ class PullJob:
     speed_mbps: float | None = None
     sha256: str | None = None
     path: str | None = None
+    earlier_kept_as: str | None = None    # the model that had this name until now
     error: str | None = None
     started_at: str = field(default_factory=_utcnow)
     finished_at: str | None = None
@@ -330,6 +347,7 @@ class PullJob:
             "speed_mbps": self.speed_mbps,
             "sha256": self.sha256,
             "path": self.path,
+            "earlier_kept_as": self.earlier_kept_as,
             "suggested_ollama_name": default_ollama_name(self.name),
             "error": self.error,
             "started_at": self.started_at,
@@ -433,6 +451,8 @@ class PullManager:
                     raise LocalModelError(
                         f"SHA-256 mismatch for {job.name}: expected {right}, "
                         f"got {digest} (.partial discarded)")
+            job.earlier_kept_as = await asyncio.to_thread(
+                keep_earlier, final, partial, digest)
             partial.replace(final)
             job.sha256 = digest
             job.path = str(final)

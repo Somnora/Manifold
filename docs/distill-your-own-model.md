@@ -405,7 +405,8 @@ It comes down the managed SSH connection into your library at
 byte lands, so an interrupted transfer never leaves a half file that looks
 like a model. Start the same pull again and it goes on where it stopped, after
 making sure that the file on the instance is still the same one. Manifold says
-so before it starts when the model does not fit on this computer.
+so before it starts when the model does not fit on this computer. An earlier
+model of the same name stays, as `<name>-before-<time>.gguf`.
 
 > **Pull before you terminate.** The persistent filesystem is only reachable
 > through a running instance. Once the box is gone the file is still on the
