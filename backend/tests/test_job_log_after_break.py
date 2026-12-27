@@ -413,6 +413,24 @@ def test_a_job_that_ends_between_the_questions_has_its_code(tmp_path):
     assert said.stdout == "7\n"
 
 
+@pytest.mark.parametrize("mounted, began_before_the_log, said", [
+    (True, True, "gone"), (True, False, "restarted"), (False, False, "unmounted")])
+def test_why_a_job_is_nowhere(tmp_path, mounted, began_before_the_log, said):
+    """Phase 296: `awk` reads when the machine began, `mountpoint` is Linux's."""
+    log = tmp_path / "job.log"
+    log.write_text("one\n")
+    began = log.stat().st_mtime + (-60 if began_before_the_log else 60)
+    for name, does in {"docker": "exit 1", "mountpoint": f"exit {int(not mounted)}",
+                       "awk": f"echo {began:.0f}", "pgrep": "exit 1",
+                       "sleep": "exit 0"}.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{does}\n")
+        (tmp_path / name).chmod(0o755)
+    command = disp.job_state_command("abc", str(tmp_path / "job.exit"), str(log), "crops")
+    got = subprocess.run(["bash", "-c", command], capture_output=True, text=True,
+                         env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    assert (got.stdout, got.stderr) == (said + "\n", "")
+
+
 def test_a_second_attempt_is_counted_from_its_own_start(rig):
     q, t = rig.queue, rig.task_id
     assert rig.db.last_box_line(t) is None

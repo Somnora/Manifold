@@ -535,6 +535,10 @@ NOT_TAKEN_SECONDS = 30.0
 # How long a job is kept whose machine its cloud no longer lists (Phase 172).
 # A list can lack a machine that runs on, and the next one has it again.
 NOT_LISTED_SECONDS = 300.0
+# How long a job waits for the filesystem of its machine to be mounted (Phase
+# 296). After a restart that comes after the connection, and Manifold itself
+# mounts a Google volume, at its next look at the machine.
+MOUNT_WAIT_SECONDS = 600.0
 # How long a watch whose launch got no machine waits before it launches again,
 # if the catalog says "free" all the while (Phase 274).
 WATCH_PAUSE_SECONDS = 600.0
@@ -946,10 +950,15 @@ def wrap_remote_command(docker_cmd: str, remote_log: str, *,
     )
 
 
-def job_state_command(task_id: str, exit_file: str) -> str:
+def job_state_command(task_id: str, exit_file: str, remote_log: str = "",
+                      filesystem: str | None = None) -> str:
     """The remote command that says how a job is: its exit code once there is
-    one, else docker's word for the state of its container, else `starting`
-    or `gone`.
+    one, else docker's word for the state of its container, else `starting`,
+    `unmounted`, `restarted` or `gone`.
+
+    `unmounted`: the filesystem that has the exit code is not there, so nobody
+    can say yet. `restarted`: the machine began anew after the last line of the
+    log (Phase 296).
 
     `starting`: `docker run` is at work and has not made the container yet.
     It downloads the image first, which takes minutes, and a job was recorded
@@ -967,13 +976,18 @@ def job_state_command(task_id: str, exit_file: str) -> str:
     Docker's own record of the end has the code."""
     name = f"manifold-task-{task_id}"
     code = f"[ -s {shlex.quote(exit_file)} ] && cat {shlex.quote(exit_file)}"
+    there = volumes.mounted_probe(filesystem) if filesystem else "true"
     return (f"{{ {code}; }} || "
             f"docker inspect -f '{{{{.State.Status}}}}' {name} 2>/dev/null || "
             f"{{ pgrep -f '^(docker run --rm --name {name} |bash -c (trap .*)?: {name};)' "
             f">/dev/null && echo starting; }} || "
             f"{{ for i in 1 2 3 4; do sleep 1; {code} && break; done; }} || "
             f"{{ {docker_events(name, '1', 'die')} | sed -n 's/^die //p' | "
-            f"tail -n 1 | grep .; }} || echo gone")
+            f"tail -n 1 | grep .; }} || "
+            f"if ! {there}; then echo unmounted; "
+            f"elif [ \"$(date -r {shlex.quote(remote_log)} +%s)\" -lt "
+            "\"$(awk '/^btime/ {print $2}' /proc/stat)\" ] 2>/dev/null; "
+            "then echo restarted; else echo gone; fi")
 
 
 def read_log_command(remote_log: str, after: int, *, follow: bool) -> str:
@@ -1229,6 +1243,8 @@ class Dispatcher:
         self._dispatching_on: dict[str, str] = {}
         # Jobs that were put back (_put_back): until when, and why.
         self._not_taken: dict[str, tuple[float, str]] = {}
+        # Jobs whose filesystem was not mounted: since when.
+        self._unmounted_since: dict[str, float] = {}
         # Terminal activity is reported by the terminal WS handler (Phase 5);
         # jobs update it too, so "idle" means neither jobs nor shells.
         self.last_activity: dict[str, float] = {}
@@ -3528,7 +3544,8 @@ class Dispatcher:
         log = LogCopy(self.queue, self.db, task_id, remote_log)
         try:
             await self._settle_from_box(task, reason, launch, template,
-                                        outputs, exit_file, log)
+                                        outputs, exit_file, log,
+                                        None if scratch else filesystem)
         finally:
             await log.stop()
 
@@ -3552,13 +3569,13 @@ class Dispatcher:
                                launch: dict | None,
                                template: JobTemplate | None,
                                outputs: list[str], exit_file: str,
-                               log: LogCopy) -> None:
+                               log: LogCopy, filesystem: str | None) -> None:
         """Wait for the job's end by asking the box, and copy its log
         meanwhile. The rest of _readopt_one."""
         task_id = task["id"]
         instance_id = task.get("instance_id") or ""
         resynced = False
-        not_listed_since = None
+        not_listed_since = unmounted_since = None
         while True:
             conn = self.orchestrator.connections.get(instance_id)
             if conn is None or conn.state != ConnectionState.CONNECTED:
@@ -3616,12 +3633,24 @@ class Dispatcher:
                                                  instance_id)
             try:
                 code, out, _ = await conn.run(
-                    job_state_command(task_id, exit_file))
+                    job_state_command(task_id, exit_file, log.remote_log,
+                                      filesystem))
             except Exception:
                 await asyncio.sleep(LOOK_AGAIN_SECONDS)
                 continue
             state = out.strip().splitlines()[-1] if out.strip() else "gone"
-            ended = state in ("gone", "exited") or state.lstrip("-").isdigit()
+            if state == "unmounted":
+                if unmounted_since is None:
+                    unmounted_since = self._clock()
+                    self.queue.append_log(task_id, (
+                        f"[manifold] how the job ended is written in "
+                        f"{volumes.mount_path(filesystem)}, which is not "
+                        f"mounted on {instance_id} yet; waiting for it"))
+                if not self._waited_for_the_mount(unmounted_since):
+                    await asyncio.sleep(LOOK_AGAIN_SECONDS)
+                    continue
+            ended = (state in ("gone", "restarted", "unmounted", "exited")
+                     or state.lstrip("-").isdigit())
             if ended and not await log.finish(conn):
                 await asyncio.sleep(LOOK_AGAIN_SECONDS)
                 continue
@@ -3635,13 +3664,20 @@ class Dispatcher:
                     task_id, exit_code=exit_code, output_paths=outputs,
                     error=self._how_it_ended(task_id, exit_code))
                 return
-            if state == "gone":
+            if state in ("gone", "restarted", "unmounted"):
                 # No exit file, no container and no `docker run`: the box was
                 # started again, or somebody ended all of it.
-                self._finish_task(
-                    task_id, exit_code=-1, output_paths=outputs,
-                    error=f"{reason} mid-task and the container is "
-                          f"gone; result unknown, output log at {log.remote_log}")
+                error = (f"{reason} mid-task and the container is "
+                         f"gone; result unknown, output log at {log.remote_log}")
+                if state == "restarted":
+                    error = ("the machine was restarted while the job ran, "
+                             "which ended it; what it had printed is in "
+                             f"{log.remote_log}")
+                if state == "unmounted":
+                    error += (f" ({volumes.mount_path(filesystem)} is not "
+                              f"mounted on {instance_id})")
+                self._finish_task(task_id, exit_code=-1, output_paths=outputs,
+                                  error=error)
                 return
             if state == "exited":
                 # Container exists but stopped, and no exit file (old wrap):
@@ -3659,6 +3695,10 @@ class Dispatcher:
                 return
             log.follow(conn)
             await asyncio.sleep(LOOK_AGAIN_SECONDS)   # still running; keep waiting
+
+    def _waited_for_the_mount(self, since: float) -> bool:
+        return (self._clock() - since >= MOUNT_WAIT_SECONDS
+                and self.awake.long_enough(MOUNT_WAIT_SECONDS))
 
     def _put_back(self, task_id: str, instance_id: str,
                   conn: ManagedConnection, why: Exception) -> None:
@@ -4120,7 +4160,15 @@ class Dispatcher:
             # words rather than as "container exited 78", because the
             # difference between "your job crashed" and "Manifold would not
             # let it write to a disk that dies with the box" is the whole
-            # reason the guard exists.
+            # reason the guard exists. After a restart the mount comes later
+            # than the connection, so it is tried again for a while.
+            since = self._unmounted_since.setdefault(task_id, self._clock())
+            waited = self._waited_for_the_mount(since)
+            if not waited and not task.get("group_id"):
+                self._put_back(task_id, instance_id, conn, ConnectionError(
+                    f"{volumes.mount_path(filesystem)} is not mounted there yet"))
+                return
+            self._unmounted_since.pop(task_id, None)
             self.queue.append_log(
                 task_id,
                 f"[manifold] refused: {volumes.mount_path(filesystem)} is not "
@@ -4131,10 +4179,14 @@ class Dispatcher:
                     f"{volumes.mount_path(filesystem)} is not mounted on "
                     f"{instance_id}, so this job would have written its "
                     f"outputs to the instance's boot disk, which is deleted "
-                    f"with the instance. Nothing ran. If the box is still "
-                    f"coming up, requeue in a minute; otherwise check the "
-                    f"volume on the Volumes page."))
+                    f"with the instance. Nothing ran. "
+                    + (f"Manifold tried it for {MOUNT_WAIT_SECONDS / 60:.0f} "
+                       f"minutes. Check" if waited else
+                       "If the machine has just started, start it again in a "
+                       "minute; otherwise check")
+                    + " the filesystem on the Storage page."))
             return
+        self._unmounted_since.pop(task_id, None)
         self.queue.append_log(
             task_id,
             f"[manifold] exited {exit_code}; log archived at {remote_log}",

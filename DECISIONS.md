@@ -21768,3 +21768,26 @@ where one phase meets another. Three small ones:
   scored, the job named the judge, whoever had failed; it now repeats what was said last.
 - The two forms that take a limit in dollars, for a session and for a comparison, refused $0.25: the
   browser allowed steps of ten cents only.
+
+## 2026-12-27 - Phase 296: after a restart the disk comes later than the connection
+
+**Found** on a real Ubuntu that was switched off and on. Such a machine answers before its persistent
+filesystem is mounted. On Google it is Manifold that mounts the volume, at its next look, up to half a
+minute later; and Google restarts a GPU machine by itself when it repairs the hardware below it. In that
+time
+
+- a queued job was sent, refused by the check of the mount, and failed within a second, although nothing
+  had run. The jobs behind it were skipped;
+- a job that had ended while nobody could look was recorded as failed: its exit code is on that disk.
+
+**What.** Both wait for the mount now, at most ten minutes. The job goes back into the queue and says why.
+After ten minutes both fail as before, and say that the filesystem is not mounted.
+
+A job that the restart itself ended says "the machine was restarted while the job ran". It said that its
+container was gone and that the result was unknown. The machine knows: it began after the last line of the log.
+
+**Alternatives.** *Mounting at once when the job is refused*: that saves some seconds, and gives the
+mount a second place in the code from which it starts. *Not sending anything before the mount is seen*:
+one more question to every machine at every connection, for something that is rare.
+
+**Not changed.** The members of a cluster group fail at once: only a whole group is ever started.

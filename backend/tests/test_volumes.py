@@ -408,13 +408,14 @@ def test_an_unmounted_destination_fails_the_rescue_instead_of_faking_it(
 
 
 def test_a_job_dispatched_to_an_unmounted_box_refuses_instead_of_writing(
-        client):
+        client, monkeypatch):
     """Dispatch keys on the CONNECTION being connected, not on the launch
     being active, so a job can reach a box whose volume is not mounted yet -
     on GCE that window is minutes long. Before the guard the job would have
     run, written its outputs to the boot disk, and reported success."""
     from tests.test_dispatch_flow import wait_until
 
+    monkeypatch.setattr("app.dispatcher.MOUNT_WAIT_SECONDS", 0)
     instance_id = launch_connected(client)
     unmount(client, instance_id)
 
@@ -432,6 +433,34 @@ def test_a_job_dispatched_to_an_unmounted_box_refuses_instead_of_writing(
     assert "Nothing ran" in task["error"]
     # Nothing was claimed as an output: there is nowhere it could have gone.
     assert task["output_paths"] == []
+
+
+def test_a_job_waits_for_a_volume_that_is_mounted_a_moment_later(
+        client, monkeypatch):
+    """Phase 296: after a restart the machine answers before its volume is
+    there. The job failed within a second, and those after it were skipped."""
+    from tests.test_dispatch_flow import wait_until
+
+    monkeypatch.setattr("app.dispatcher.NOT_TAKEN_SECONDS", 0)
+    instance_id = launch_connected(client)
+    conn = client.app.state.orchestrator.connections[instance_id]
+    mounted = conn._conn
+    unmount(client, instance_id)
+    task_id = client.post("/tasks", json={
+        "template": "gpu-smoke", "parameters": {"note": "x"}}).json()["task"]["id"]
+
+    def task():
+        return client.get(f"/tasks/{task_id}").json()
+
+    def log():
+        return client.get(f"/tasks/{task_id}/logs").text
+    wait_until(lambda: "is not mounted there yet), so nothing ran; it is queued "
+                       "again" in log(), timeout=10)
+    assert task()["error"] is None
+    conn._conn = mounted
+    wait_until(lambda: task()["status"] in ("succeeded", "failed"), timeout=10)
+    assert task()["status"] == "succeeded", task()["error"]
+    assert not client.app.state.dispatcher._unmounted_since
 
 
 def test_an_upload_to_an_unmounted_path_refuses_instead_of_writing(client):

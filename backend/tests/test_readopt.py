@@ -84,6 +84,48 @@ async def test_readopt_gone_container_fails_honestly(rig):
     assert "result unknown" in task["error"]
 
 
+async def test_a_job_whose_machine_was_restarted_says_so(rig):
+    """Phase 296. It said that its container was gone and nothing more."""
+    d, orch, queue, db = rig
+    task_id = plant_running_task(queue, db)
+    orch.connections["i-test"] = ScriptedConn([(0, "restarted\n", "")])
+    await d._readopt_running_tasks()
+    task = queue.get(task_id)
+    assert (task["status"], task["exit_code"]) == ("failed", -1)
+    assert task["error"].startswith("the machine was restarted while the job ran")
+    assert f"/lambda/nfs/manifold-data/task-logs/{task_id}.log" in task["error"]
+
+
+async def test_a_job_that_ended_is_asked_again_when_its_filesystem_is_back(rig):
+    """Phase 296: its exit code is on a volume that is mounted after the
+    connection. The job had succeeded and was recorded as failed."""
+    d, orch, queue, db = rig
+    task_id = plant_running_task(queue, db)
+    orch.connections["i-test"] = ScriptedConn([(0, "unmounted\n", "")] * 3 + [(0, "0\n", "")])
+    await d._readopt_running_tasks()
+    assert (queue.get(task_id)["status"], queue.get(task_id)["error"]) == ("succeeded", None)
+    log = [r["line"] for r in queue.get_logs(task_id)]
+    assert sum("is not mounted on i-test yet; waiting for it" in x for x in log) == 1
+
+
+async def test_a_filesystem_that_never_comes_back_is_not_waited_for_for_ever(rig):
+    d, orch, queue, db = rig
+    now = [1000.0]
+    d._clock = lambda: now[0]
+    d.awake = type("Awake", (), {"long_enough": lambda self, limit: True})()
+    task_id = plant_running_task(queue, db)
+
+    class Conn(ScriptedConn):
+        async def run(self, command, **kwargs):
+            now[0] += 60
+            return await super().run(command, **kwargs)
+    orch.connections["i-test"] = Conn([(0, "unmounted\n", "")])
+    await d._readopt_running_tasks()
+    assert queue.get(task_id)["status"] == "failed"
+    assert "result unknown" in queue.get(task_id)["error"]
+    assert "/lambda/nfs/manifold-data is not mounted on i-test" in queue.get(task_id)["error"]
+
+
 async def test_readopt_nonzero_exit_is_a_failure(rig):
     d, orch, queue, db = rig
     task_id = plant_running_task(queue, db)
