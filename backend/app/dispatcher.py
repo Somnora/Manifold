@@ -48,7 +48,7 @@ from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
                            Orchestrator, TerminationBlocked, TerminationRefused, launch_gone,
                            nodes_are_separate_machines)
 from . import detached as det
-from . import instance_disks, serving
+from . import awake, instance_disks, serving
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
 from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
@@ -528,14 +528,10 @@ LOOK_AGAIN_SECONDS = 5.0
 NOT_LISTED_SECONDS = 300.0
 # How often a machine is asked how full its disks are (Phase 173).
 DISK_LOOK_SECONDS = 120.0
-# A computer that sleeps sees nothing and ends no machine (Phase 258). The
-# clock on the wall is looked at this often; a step longer than STOOD_STILL is
-# a sleep. After one, a machine is watched for WATCH_FIRST before it is called
-# idle, and a sleep of TELL_SLEPT or more is told once we were up for a minute.
-AWAKE_LOOK_SECONDS = 5.0
-STOOD_STILL_SECONDS = 60.0
-WATCH_FIRST_SECONDS = 300.0
+# A sleep of this computer (awake.py) is told when it was this long, once we
+# have been up again for this long.
 TELL_SLEPT_SECONDS = 600.0
+UP_AGAIN_SECONDS = 60.0
 
 # Shared memory for a mesh container (Phase 118). NCCL and PyTorch move
 # tensors between the GPU processes of one node through /dev/shm, and
@@ -1203,12 +1199,7 @@ class Dispatcher:
         # When each machine was last asked about its disks, and which were
         # nearly full then.
         self._low_disks: dict[str, tuple[float, list[dict]]] = {}
-        # The wall clock at the last look and at the last waking, and how long
-        # we stood still since that was last told (see _awake_for).
-        self._wall = time.time
-        self._seen_awake_at = self._wall()
-        self._woke_at = float("-inf")
-        self._slept = 0.0
+        self.awake = orchestrator.awake
         # Last telemetry prune (Phase 98), monotonic. Hourly cadence riding
         # the telemetry loop - retention needs no loop of its own.
         self._last_prune = 0.0
@@ -3278,7 +3269,8 @@ class Dispatcher:
             return (f"its instance {instance_id} was terminated before it started"
                     if launch_gone(launch) else None)
         since = self._unlisted[instance_id] = unlisted.get(instance_id, self._clock())
-        if self._clock() - since < NOT_LISTED_SECONDS:
+        if (self._clock() - since < NOT_LISTED_SECONDS
+                or not self.awake.long_enough(NOT_LISTED_SECONDS)):
             return None
         return (f"its instance {instance_id} has not been in its cloud's list for "
                 f"{NOT_LISTED_SECONDS / 60:.0f} minutes")
@@ -3485,7 +3477,8 @@ class Dispatcher:
                         f"instance {instance_id} any more; waiting "
                         f"{NOT_LISTED_SECONDS / 60:.0f} minutes in case it is "
                         f"listed again"))
-                elif self._clock() - not_listed_since >= NOT_LISTED_SECONDS:
+                elif (self._clock() - not_listed_since >= NOT_LISTED_SECONDS
+                      and self.awake.long_enough(NOT_LISTED_SECONDS)):
                     self._finish_task(
                         task_id, exit_code=-1, output_paths=[],
                         error=f"{reason}, and instance {instance_id} is no "
@@ -4121,24 +4114,9 @@ class Dispatcher:
 
     # -- idle loop -----------------------------------------------------------------
 
-    def _awake_for(self) -> float:
-        """Seconds since this computer woke up, endless if it did not sleep
-        since we started. Asked on the wall clock: a Mac's own clock stands
-        still in a sleep, and one on Windows does not."""
-        now = self._wall()
-        step, self._seen_awake_at = now - self._seen_awake_at, now
-        if step > STOOD_STILL_SECONDS:
-            self._woke_at = now
-            self._slept += step
-            logger.warning("stood still for %.0fs: this computer was asleep, or "
-                           "gave Manifold no time", step)
-        elif step < 0:                      # somebody set the clock back
-            self._woke_at += step
-        return now - self._woke_at
-
     async def _awake_loop(self) -> None:
         while True:
-            await asyncio.sleep(AWAKE_LOOK_SECONDS)
+            await asyncio.sleep(awake.LOOK_SECONDS)
             try:
                 self._tell_what_a_sleep_cost()
             except Exception:
@@ -4148,9 +4126,10 @@ class Dispatcher:
         """Nobody ends an idle machine while this computer sleeps, and it
         costs money all the same. Told when we are really up again: a closed
         laptop wakes for some seconds many times a night."""
-        if self._awake_for() < STOOD_STILL_SECONDS or self._slept < TELL_SLEPT_SECONDS:
+        if (self.awake.seconds() < UP_AGAIN_SECONDS
+                or self.awake.untold < TELL_SLEPT_SECONDS):
             return
-        slept, self._slept = self._slept, 0.0
+        slept, self.awake.untold = self.awake.untold, 0.0
         began = datetime.now(timezone.utc) - timedelta(seconds=slept)
         names, cents = [], 0.0
         for launch in self.db.list_launches():
@@ -4482,14 +4461,14 @@ class Dispatcher:
                 # There are no readings from a sleep. Without this, the
                 # window above was empty right after one, and a machine at
                 # 100% since the evening was ended as idle (Phase 258).
-                awake = self._awake_for()
-                if awake < min(timeout, WATCH_FIRST_SECONDS):
+                if not self.awake.long_enough(timeout):
                     self._note_activity(
                         instance_id, "unknown", None,
-                        f"this computer woke up {awake:.0f}s ago, and what the "
-                        f"machine did meanwhile is not known; it is watched for "
-                        f"{min(timeout, WATCH_FIRST_SECONDS):.0f}s before it can "
-                        f"count as idle")
+                        f"Manifold watches again since {self.awake.seconds():.0f}s "
+                        f"(this computer was asleep), and what the machine did "
+                        f"meanwhile is not known; it is watched for "
+                        f"{min(timeout, awake.WATCH_FIRST_SECONDS):.0f}s before "
+                        f"it can count as idle")
                     continue
                 # Asked again with no await before the terminate call: the
                 # endpoint probe above awaits, and a harness session may

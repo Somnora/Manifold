@@ -20910,3 +20910,23 @@ cost. The README and Settings say it too.
 **Not built:** keeping the computer awake while a machine runs. It changes how
 somebody's laptop uses its battery, so it is the owner's decision. Ending a
 machine from the machine itself would need the cloud's key on it.
+
+## 2026-12-26 - Phase 259: a night is not a time limit
+
+The same question at every other limit. "Finish setting up within 20 minutes"
+counts from the first SSH answer, which stands in the database. Somebody starts
+a launch and closes the lid, or quits Manifold, while the machine installs
+Docker. In the morning the first look came before the connection was up again,
+found the 20 minutes long over, and wrote "failed" on a healthy launch. An
+auto-managed job was given up with it, and its machine ran on. On Windows the
+wait for the boot, and "its cloud has not listed it for five minutes", went the
+same way after a sleep.
+
+`awake.py` holds the answer once: how long we have been watching without a
+break, since a sleep or a start of the app. A limit counts as over when it is
+over **and** we watched for five minutes (or for the limit, when that is
+shorter). A machine that is really gone is called failed five minutes later
+than before, and only on such a morning.
+
+Not changed: max lifetime and max active time. They promise an end by the
+clock, whoever watched.

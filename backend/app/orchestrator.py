@@ -52,6 +52,7 @@ import httpx
 
 from . import cluster_firewall
 from . import cluster_mesh
+from .awake import Awake
 from .cloud_listing import ANSWER_SECONDS, CloudListing
 from . import mesh_stage
 from . import templates as templates_mod
@@ -1201,6 +1202,7 @@ class Orchestrator:
         # find the session cannot reach docker, and the second redial drops
         # the session the first one just rebuilt.
         self._provisioning_sweeps: set[str] = set()
+        self.awake = Awake()        # when this computer slept, for every limit
         # Clusters a reconcile sweep is working on right now (Phase 118),
         # same skip-not-queue rule as _provisioning_sweeps.
         self._cluster_sweeps: set[str] = set()
@@ -5386,6 +5388,13 @@ class Orchestrator:
                     f"range rather than guessed",
                 )
 
+    def _took_too_long(self, seconds: float, limit: float) -> bool:
+        """Is a time limit over, and did we watch long enough to say so? The
+        first look after a sleep of this computer, or after a start of the
+        app, found every limit over and called a healthy launch failed: its
+        machine ran on, and the job it was for was given up (Phase 259)."""
+        return seconds >= limit and self.awake.long_enough(limit)
+
     def _missing_for_long(self, instance_id: str) -> bool:
         """Has a booting machine been missing from its cloud's answers for so
         long that it is gone (Phase 174)? Asked each time one lacks it.
@@ -5395,7 +5404,7 @@ class Orchestrator:
         minutes before anybody knew."""
         now = time.monotonic()
         since = self._not_listed_since.setdefault(instance_id, now)
-        if now - since < BOOTING_NOT_LISTED_SECONDS:
+        if not self._took_too_long(now - since, BOOTING_NOT_LISTED_SECONDS):
             return False
         del self._not_listed_since[instance_id]
         return True
@@ -6079,7 +6088,7 @@ class Orchestrator:
                             "time: %s", plan.launch_id, instance_id, why)
                 if instance_id in self._ending or settled():
                     continue
-                if waited() >= policy.boot_timeout_seconds:
+                if self._took_too_long(waited(), policy.boot_timeout_seconds):
                     self.db.update_launch(
                         plan.launch_id, status="failed",
                         error=f"instance {instance_id} could not be seen "
@@ -6137,7 +6146,7 @@ class Orchestrator:
                     fields["terminated_at"] = fields["resolved_at"] = utcnow()
                 self.db.update_launch(plan.launch_id, **fields)
                 return None
-            if waited() >= policy.boot_timeout_seconds:
+            if self._took_too_long(waited(), policy.boot_timeout_seconds):
                 self.db.update_launch(
                     plan.launch_id, status="failed",
                     error=f"instance {instance_id} did not become active within "
@@ -6202,7 +6211,8 @@ class Orchestrator:
             if conn is None:
                 return          # terminated: its connection was popped
             await self.sweep_provisioning(instance_id, conn)
-            if loop.time() - started >= policy.provisioning_timeout_seconds:
+            if self._took_too_long(loop.time() - started,
+                                   policy.provisioning_timeout_seconds):
                 if not (self.db.get_launch(launch_id) or {}).get("connected_at"):
                     self._fail_provisioning(
                         launch_id,
@@ -6221,10 +6231,11 @@ class Orchestrator:
         Measured from connected_at, which lives in the ROW: every branch of
         the gate that can decide to keep waiting asks this one question, and
         a backend restart resumes the same deadline instead of granting a
-        fresh one.
+        fresh one (but see _took_too_long).
         """
         waited = _interval_seconds(connected_at, utcnow()) or 0.0
-        return waited >= self.settings.launch.provisioning_timeout_seconds
+        return self._took_too_long(
+            waited, self.settings.launch.provisioning_timeout_seconds)
 
     async def sweep_provisioning(self, instance_id: str, conn) -> None:
         """One asker at a time per instance; the work is in _sweep_provisioning.

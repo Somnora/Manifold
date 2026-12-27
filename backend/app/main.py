@@ -1632,6 +1632,7 @@ def create_app(
         # Re-attach to instances still running on Lambda (e.g. after a
         # backend restart) before starting the loops, so the dispatcher and
         # idle watcher see them immediately. Best-effort; never blocks boot.
+        orchestrator.awake.begin()
         adopted = await orchestrator.adopt_running_instances()
         if adopted:
             logger.info("reconnect-on-startup: adopted %d instance(s)", adopted)

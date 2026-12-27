@@ -1459,6 +1459,7 @@ def test_idle_returns_the_alias_to_sleeping_through_the_standard_reaper(
         # Nobody asks for it for longer than its idle timeout. Nothing in
         # autowake terminates anything: the dispatcher's idle loop does.
         dispatcher = client.app.state.dispatcher
+        dispatcher.awake._since -= 601       # and the app was up all the time
         dispatcher.last_activity[instance_id] = dispatcher._clock() - 601
         asleep = wait_state(client, "sleeping")
         assert asleep["launch_id"] is None and asleep["instance_id"] is None

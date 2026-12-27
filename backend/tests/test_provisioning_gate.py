@@ -354,6 +354,7 @@ def test_the_telemetry_tick_gates_a_disconnected_box_too(client, db):
     db.update_launch(launch["id"], status="booting", active_at=None,
                      connected_at="2020-01-01T00:00:00+00:00")
     orch.connections[instance_id].state = ConnectionState.RECONNECTING
+    orch.awake._since -= 3600                    # the app was up all the time
 
     client.portal.call(client.app.state.dispatcher._sample_telemetry_once)
 
