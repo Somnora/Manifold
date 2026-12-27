@@ -21941,3 +21941,16 @@ setup-uv.
 - *setup-uv has its full number*, `v10.4.2`: since version 8 it no longer publishes `v8`
   and the like, and a published number can no longer be moved to other code.
 - *Not part of 0.3.5.* Only GitHub can try these files, and a release is no place for that.
+
+## 2026-12-27 - Phase 306: a machine that is found after its job was cancelled is ended
+
+After Phase 298 one case was left to the idle timeout. A cloud starts a machine, its
+answer gets lost, and the job is cancelled while Manifold still looks. The machine was
+found a little later, set up, and ran for nobody.
+
+The loop that drives these jobs now ends such a machine, in the way every machine is
+ended: its files are looked at first, and one with files that cannot be saved stays. When
+the cloud cannot be reached, it is tried again at the next look.
+
+*Only for a job that started its own machine.* When a deployed model is cancelled,
+Manifold asks whether its launch is to be stopped too, and that answer stands.

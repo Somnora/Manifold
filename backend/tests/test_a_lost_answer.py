@@ -111,3 +111,42 @@ async def test_it_goes_on_after_a_restart_as_well(rig):
     await until(lambda: rig.db.get_launch(launch)["status"] == "active", "its boot")
     await asyncio.sleep(0)
     await rig.orch.shutdown()
+
+
+@pytest.mark.parametrize("refuses", [0, 2])
+async def test_a_machine_that_is_found_after_its_job_was_cancelled_is_ended(
+        rig, refuses, monkeypatch):
+    launch = await lost(rig, create=True)
+    job = job_of(rig, launch)
+    await look(rig, job)
+    await rig.dispatcher.cancel_task(job)
+    await rig.orch.instances_with_state()
+    assert rig.db.get_launch(launch)["status"] == "booting"
+
+    asked, real = [], rig.client.terminate_instance
+
+    async def terminate(instance_id):
+        asked.append(instance_id)
+        if len(asked) <= refuses:
+            raise httpx.ConnectError("no network")
+        return await real(instance_id)
+    monkeypatch.setattr(rig.client, "terminate_instance", terminate)
+    for _ in range(refuses + 2):
+        await look(rig, job)
+    assert rig.db.get_launch(launch)["status"] == "terminated"
+    assert len(asked) == refuses + 1 and len(set(asked)) == 1
+    assert rig.queue.get(job)["lifecycle"] == "cancelled"
+    await rig.orch.shutdown()
+
+
+async def test_the_machine_of_a_job_that_was_not_cancelled_is_left_alone(rig):
+    launch = await lost(rig, create=True)
+    job = job_of(rig, launch)
+    await look(rig, job)
+    await rig.orch.instances_with_state()
+    assert rig.db.found_for_cancelled_jobs() == []
+    # Nor one that was cancelled in the usual way, whose machine is over.
+    await rig.dispatcher.cancel_task(job)
+    assert rig.db.get_launch(launch)["status"] == "terminated"
+    assert rig.db.found_for_cancelled_jobs() == []
+    await rig.orch.shutdown()

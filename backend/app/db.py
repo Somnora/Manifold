@@ -2737,6 +2737,18 @@ class Database:
         ).fetchone()
         return self._task_row(row) if row else None
 
+    def found_for_cancelled_jobs(self) -> list[dict]:
+        """Launches whose machine was found only after their create got no
+        answer, and whose job had been cancelled by then."""
+        rows = self._execute(
+            """SELECT launches.* FROM launches
+                 JOIN tasks ON tasks.launch_id = launches.id
+                WHERE tasks.auto_manage = 1 AND tasks.lifecycle = 'cancelled'
+                  AND launches.status IN ('booting', 'active')
+                  AND launches.create_unconfirmed_at IS NOT NULL"""
+        ).fetchall()
+        return [self._launch_dict(r) for r in rows]
+
     def owns_a_machine(self, task: dict) -> bool:
         """Is this an auto-managed job whose machine is not ended yet?"""
         return bool(task["auto_manage"]) and task["lifecycle"] in self._OWNING_LIFECYCLE

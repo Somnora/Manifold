@@ -1235,6 +1235,7 @@ class Dispatcher:
         self._clock = clock
         self._cloud_silent_since: dict[str, float] = {}     # by job id
         self._lost_answers: Counter = Counter()             # by job id
+        self._ended_unwanted: set[str] = set()              # launch ids
         self._loops: list[asyncio.Task] = []
         # In-flight dispatched jobs: task id -> the asyncio task running it.
         # Guards the queued->running gap against double-dispatch and lets
@@ -5529,7 +5530,31 @@ class Dispatcher:
             except Exception:
                 logger.exception("auto-manage loop iteration failed")
 
+    async def _end_unwanted_machines(self) -> None:
+        """A job was cancelled while nobody knew whether its cloud had started a
+        machine. It had, so the machine is ended: it was for that job alone
+        (Phase 306). It ran until the idle timeout."""
+        for launch in self.db.found_for_cancelled_jobs():
+            if launch["id"] in self._ended_unwanted:
+                continue
+            iid = launch["lambda_instance_id"]
+            self._ended_unwanted.add(launch["id"])
+            try:
+                await self.orchestrator.terminate(iid, force=False)
+            except (TerminationBlocked, TurnedOff):
+                continue        # somebody used it, or it does not run
+            except Exception as exc:    # noqa: BLE001 - at the next look again
+                self._ended_unwanted.discard(launch["id"])
+                logger.warning("could not end %s, whose job was cancelled: %s",
+                               iid, exc)
+                continue
+            self.db.record_audit(
+                "backend", "auto_manage_cancelled",
+                f"instance {iid} was found after its job had been cancelled, "
+                f"and was ended")
+
     async def _auto_manage_once(self) -> None:
+        await self._end_unwanted_machines()
         # One in-flight job at a time; only promote the next pending job when
         # the slot is free (the current one reached a terminal state).
         job = self.db.active_auto_managed_task()
