@@ -20997,3 +20997,21 @@ limits and not the cloud: closed or asleep, it ends nothing.
 **Not built:** letting Google keep max lifetime (`maxRunDuration`). It can be
 changed only while the machine is stopped, so a limit could not be raised in
 Manifold any more, and Google would end the machine without saving its files.
+
+## 2026-12-26 - Phase 263: a machine that does not answer is not kept quiet
+
+A running machine that cannot be reached over SSH is ended by nothing: not by
+the idle timeout, not by max lifetime. That stays, because its files could not
+be saved. But only a machine with a max lifetime rang the bell, and only at its
+end. One that hung, out of memory for example, billed until somebody looked.
+
+After ten minutes the bell says so, with the price and the reason. Only while
+its cloud lists it as running: when the clouds do not answer either, it is this
+computer that has no network. At most every six hours for one that comes and
+goes. Not for a machine that was started outside Manifold and never answered:
+it may have another SSH key for good.
+
+Its card offered "Save files & terminate" and then said "Saving your files...",
+although nothing can be saved without a connection. It says now that nothing
+will be, before the click. The backend still ends such a machine when a person
+or an agent asks for it (Phase 149): refusing would let it bill for ever.

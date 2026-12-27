@@ -43,6 +43,7 @@ NOTIFICATION_KINDS = (
     "disk_nearly_full",     # a job on that machine will soon fail to write
     "ran_unwatched",        # machines ran on with Manifold closed, or asleep
     "instance_gone",        # a machine ended, or was turned off, without us
+    "instance_unreachable", # a machine bills, and does not answer over SSH
     "instance_ceiling",     # an instance is near, or past, its max lifetime
     "budget_threshold",     # month-to-date spend crossed a share of the budget
     "terminal_reaped",      # a detached shell was killed after its grace period
@@ -103,6 +104,9 @@ class NotificationPrefs:
     # A machine ended without Manifold: on the cloud's own page, by the cloud,
     # or turned off from the inside (Phase 262).
     instance_gone: bool = True
+    # A machine runs and does not answer. The idle timeout does not end it then
+    # (nothing can be saved), so it bills until somebody looks (Phase 263).
+    instance_unreachable: bool = True
     # The max-lifetime ceiling: a heads-up before it fires, and the two cases
     # where it fired and Manifold deliberately did NOT destroy the box (it
     # was unreachable, or a job's own teardown is stuck). Separate from

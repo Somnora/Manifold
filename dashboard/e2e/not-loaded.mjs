@@ -19,7 +19,9 @@ const ok = (cond, msg) => {
   if (!cond) fail.push(msg);
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const until = async (test, ms = 5000) => {
+// Long, because ten pages share one browser: beside other work it stood still for
+// more than three seconds once, and three of them failed. Only a fault waits so long.
+const until = async (test, ms = 15000) => {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(50))
     if (await test()) return true;
   return false;
@@ -89,7 +91,7 @@ async function approvals() {
 
   settings.open();
   await page.clock.fastForward(11000);
-  ok(await until(() => boxes.first().isEnabled(), 3000), "Settings are asked for again without a reload");
+  ok(await until(() => boxes.first().isEnabled()), "Settings are asked for again without a reload");
   const saved = await page.evaluate(() => fetch("/preferences").then((r) => r.json()));
   const gated = saved.gateable_actions.filter((a) => saved.preferences.approvals[a]);
   const known = await start();
@@ -126,7 +128,7 @@ async function brief() {
   ok(saves.length === 0, `a brief that is not loaded is not saved over (${JSON.stringify(saves)})`);
   answers = true;
   await page.clock.fastForward(11000);
-  ok(await until(async () => (await field.inputValue()) === "Written last week.", 3000),
+  ok(await until(async () => (await field.inputValue()) === "Written last week."),
      "it is asked for again");
   await field.focus();
   await page.locator("form textarea").first().focus();
@@ -159,7 +161,7 @@ async function cluster() {
 
   storage.open();
   await page.clock.fastForward(11000);
-  ok(await until(() => launch.isEnabled(), 3000), "Lambda is asked again without a reload");
+  ok(await until(() => launch.isEnabled()), "Lambda is asked again without a reload");
   const [gpu, region, disk] = [0, 1, 3].map((i) => form.locator("select").nth(i));
   const types = await (await fetch(`${BASE}/instance-types?provider=lambda`)).json();
   const free = Object.values(types).filter((t) => t.regions_with_capacity.length > 0);
@@ -205,7 +207,7 @@ async function estimate() {
   ok(await says(page, "No estimate: No prices."), "an estimate that failed is not \"estimating\" for ever");
   answer.open();
   await page.clock.fastForward(11000);
-  ok(await until(async () => !(await page.getByText(/No estimate|estimating/).count()), 3000), "it is asked for again");
+  ok(await until(async () => !(await page.getByText(/No estimate|estimating/).count())), "it is asked for again");
   await page.close();
 }
 
@@ -231,7 +233,7 @@ async function deployment() {
      "a model is not deployed to the scratch disk without a word");
   storage.open();
   await page.clock.fastForward(11000);
-  ok(await until(async () => (await disk.inputValue()) !== "", 3000),
+  ok(await until(async () => (await disk.inputValue()) !== ""),
      `then one of the region is proposed (${await disk.inputValue()})`);
   await page.close();
 }
@@ -298,7 +300,7 @@ async function trainingConfig() {
   brains.open();
   await page.clock.fastForward(11000);
   const brain = page.locator('select:has(option[value="api:test"])');
-  ok(await until(async () => await brain.count() === 1 && await brain.inputValue() === "api:test", 3000),
+  ok(await until(async () => await brain.count() === 1 && await brain.inputValue() === "api:test"),
      "they are asked for again, and the first is chosen");
   await page.close();
 }
@@ -314,7 +316,7 @@ async function storage() {
      "without Lambda's regions no filesystem is created, and the page says why");
   regions.open();
   await page.clock.fastForward(11000);
-  ok(await until(() => create.isEnabled(), 3000), "they are asked for again");
+  ok(await until(() => create.isEnabled()), "they are asked for again");
 
   await says(page, "The storage did not answer.");
   const again = page.getByRole("button", { name: "Try again" });
@@ -323,7 +325,7 @@ async function storage() {
   if (there) {
     files.open();
     await again.click();
-    ok(await until(async () => !(await page.getByText("The storage did not answer.").count()), 3000)
+    ok(await until(async () => !(await page.getByText("The storage did not answer.").count()))
        && await says(page, /\d+ files?, .* total/), "and are shown");
   }
   await page.close();

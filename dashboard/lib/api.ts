@@ -1050,6 +1050,7 @@ export type NotificationKind =
   | "disk_nearly_full"
   | "ran_unwatched"
   | "instance_gone"
+  | "instance_unreachable"
   | "instance_ceiling"
   | "budget_threshold"
   | "terminal_reaped"

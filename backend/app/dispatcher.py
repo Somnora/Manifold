@@ -514,6 +514,10 @@ DISK_LOOK_SECONDS = 120.0
 # have been up again for this long.
 TELL_SLEPT_SECONDS = 600.0
 UP_AGAIN_SECONDS = 60.0
+# How long a running machine does not answer before the bell says so, and how
+# long it then keeps quiet about one that comes and goes.
+OUT_OF_REACH_SECONDS = 600.0
+OUT_OF_REACH_AGAIN_SECONDS = 6 * 3600.0
 
 # Shared memory for a mesh container (Phase 118). NCCL and PyTorch move
 # tensors between the GPU processes of one node through /dev/shm, and
@@ -1181,6 +1185,10 @@ class Dispatcher:
         # When each machine was last asked about its disks, and which were
         # nearly full then.
         self._low_disks: dict[str, tuple[float, list[dict]]] = {}
+        # Since when a machine does not answer over SSH (None: it does), and
+        # when the bell said so last (_say_if_out_of_reach).
+        self._out_of_reach: dict[str, float | None] = {}
+        self._told_out_of_reach: dict[str, float] = {}
         self.awake = orchestrator.awake
         # Last telemetry prune (Phase 98), monotonic. Hourly cadence riding
         # the telemetry loop - retention needs no loop of its own.
@@ -4278,6 +4286,9 @@ class Dispatcher:
         cluster_of, cluster_nodes = self._cluster_members()
         self._idle_cluster_of = cluster_of
         cluster_verdicts: dict[str, dict[str, tuple[str, str]]] = {}
+        for known in (self._out_of_reach, self._told_out_of_reach):
+            for ended in known.keys() - self.orchestrator.connections.keys():
+                del known[ended]
         for instance_id, conn in list(self.orchestrator.connections.items()):
             # One poison instance must not disable termination for every box
             # behind it in this iteration. Only TerminationBlocked used to be
@@ -4287,6 +4298,7 @@ class Dispatcher:
             try:
                 connected = conn.state == ConnectionState.CONNECTED
                 launch = self.db.find_launch_by_instance(instance_id)
+                self._say_if_out_of_reach(instance_id, conn, launch)
                 over = self._ceiling_breach(launch)
                 over_kind = "max_lifetime"
                 if over is None:
@@ -4363,7 +4375,8 @@ class Dispatcher:
                     self._note_activity(
                         instance_id, "unreachable", None,
                         "not reachable over SSH, so nothing can be "
-                        "concluded about what is running on it")
+                        "concluded about what is running on it, and the idle "
+                        "timeout does not end it")
                     self.last_activity.pop(instance_id, None)
                     continue
                 # The agent harness (review round 19, conf6): a session
@@ -4992,6 +5005,53 @@ class Dispatcher:
             "backend", "ceiling_deferred",
             f"{instance_id} is past its max lifetime but {why}; "
             f"not terminating")
+
+    def _say_if_out_of_reach(self, instance_id: str, conn,
+                             launch: dict | None) -> None:
+        """Ring for a machine that runs and does not answer (Phase 263).
+
+        Nothing ends it then, because its files could not be saved, and nobody
+        was told: it billed until somebody happened to look. Said only while
+        its cloud lists it as running. When the cloud does not answer either,
+        it is this computer that has no network."""
+        if conn.state == ConnectionState.CONNECTED:
+            self._out_of_reach[instance_id] = None
+            return
+        if (launch or {}).get("status") == "booting":
+            return                  # a boot has time limits of its own
+        if launch is None and instance_id not in self._out_of_reach:
+            return                  # not ours, and maybe with another SSH key
+        now = self._clock()
+        since = self._out_of_reach.get(instance_id)
+        if since is None:
+            since = self._out_of_reach[instance_id] = now
+        told = self._told_out_of_reach.get(instance_id)
+        running, _ = self.orchestrator.last_cloud_snapshot()
+        if (now - since < OUT_OF_REACH_SECONDS
+                or not self.awake.long_enough(OUT_OF_REACH_SECONDS)
+                or instance_id not in (running or ())
+                or (told is not None and now - told < OUT_OF_REACH_AGAIN_SECONDS)):
+            return
+        self._told_out_of_reach[instance_id] = now
+        why = conn.last_error[:200] or "no answer"
+        minutes = int((now - since) // 60)
+        self.db.note("backend", "instance_unreachable",
+                     f"{instance_id}: no SSH connection for {minutes} min ({why})")
+        if self.notifier is None:
+            return
+        launch = launch or {}
+        name = (self.db.instance_names().get(instance_id)
+                or launch.get("launched_type") or launch.get("requested_type")
+                or instance_id[:12])
+        cents = launch.get("hourly_rate_cents")
+        cost = f" and costs ${cents / 100:.2f} an hour" if cents else ""
+        self.notifier.notify(
+            "instance_unreachable", f"{name} cannot be reached",
+            f"It runs{cost}, but Manifold has had no SSH connection to it for "
+            f"{minutes} minutes ({why}). The idle timeout does not end it "
+            f"meanwhile, because its files could not be saved. If it hangs, try "
+            f"a restart in the cloud's own console first: ending it deletes "
+            f"its files. Manifold connects again by itself.", ref=instance_id)
 
     def _note_ceiling_unreachable(self, instance_id: str) -> None:
         """Past its ceiling and off SSH: state the limit, do not hide it."""

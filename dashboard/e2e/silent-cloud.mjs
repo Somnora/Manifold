@@ -186,6 +186,25 @@ await page.getByRole("button", { name: "Delete it", exact: true }).click();
 await card.waitFor({ state: "detached", timeout: 30000 });
 ok(deleted === "true", "Delete it deletes it, and its card goes");
 
+// 7. A running machine cannot be reached (Phase 263). The page said "Save
+// files & terminate" there, and nothing was saved.
+answer = {
+  instances: [{ ...box, connection_state: "reconnecting", connection_error: "no answer",
+    activity: { state: "unreachable", busy: null, reason: "", age_seconds: 1 } }],
+  clouds_not_answering: [],
+  turned_off: [],
+};
+await open();
+await page.getByText("Connection: no answer. It costs money meanwhile, and the idle " +
+  "timeout does not end it.").waitFor({ timeout: 30000 });
+ok(true, "the card says that it costs money and that nothing ends it");
+await page.getByRole("button", { name: "Terminate", exact: true }).click();
+await page.getByText("No connection, so no files can be saved first.").waitFor({ timeout: 10000 });
+ok((await page.getByRole("button", { name: "Terminate without saving" }).count()) === 1 &&
+   (await page.getByRole("button", { name: "Save files & terminate" }).count()) === 0,
+   "and does not promise to save its files");
+await shot("cannot-be-reached");
+
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");
 process.exit(fail.length ? 1 : 0);

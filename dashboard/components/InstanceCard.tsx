@@ -320,16 +320,28 @@ export function InstanceCard({
             })()}
           {confirming ? (
             <div className="flex items-center gap-2">
-              <span className="text-xs text-zinc-500">Terminate?</span>
+              <span className="text-xs text-zinc-500">
+                {connected
+                  ? "Terminate?"
+                  : "No connection, so no files can be saved first. Terminate?"}
+              </span>
               <button
                 onClick={() => terminate(false)}
                 disabled={busy !== ""}
-                title="Saves the instance's scratch files first (Settings decides where), then stops the billing"
+                title={
+                  connected
+                    ? "Saves the instance's scratch files first (Settings decides where), then stops the billing"
+                    : "Everything on its own disk is lost. A filesystem or data volume is kept."
+                }
                 className="rounded bg-red-600 px-3 py-1 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
               >
-                {busy === "terminating"
-                  ? "Saving your files..."
-                  : "Save files & terminate"}
+                {connected
+                  ? busy === "terminating"
+                    ? "Saving your files..."
+                    : "Save files & terminate"
+                  : busy === "terminating"
+                    ? "Terminating..."
+                    : "Terminate without saving"}
               </button>
               <button
                 onClick={() => setConfirming(false)}
@@ -826,6 +838,10 @@ export function InstanceCard({
       {instance.connection_error && (
         <p className="mt-2 text-xs text-amber-700">
           Connection: {instance.connection_error}
+          {instance.activity?.state === "unreachable" &&
+            ". It costs money meanwhile, and the idle timeout does not end it. " +
+              "If it hangs, try a restart in the cloud's own console first: " +
+              "ending it deletes its files."}
         </p>
       )}
       {error && <p className="mt-2 text-xs text-red-700">{error}</p>}

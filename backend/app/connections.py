@@ -550,11 +550,14 @@ class ManagedConnection:
             except Exception as exc:
                 if self._closing:
                     break
-                self.last_error = str(exc)
+                # A timeout has no text of its own, so the card said nothing.
+                self.last_error = str(exc) or (
+                    "no answer" if isinstance(exc, TimeoutError)
+                    else type(exc).__name__)
                 if self.last_error != logged:
                     logged = self.last_error
                     logger.info("%s: no connection, trying again: %s",
-                                self.host, logged or type(exc).__name__)
+                                self.host, logged)
                 self.state = ConnectionState.RECONNECTING
                 delay = backoff_delay(
                     attempt,
