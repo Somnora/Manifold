@@ -9,7 +9,8 @@ import pytest
 from app.config import LaunchPolicy
 from app.connections import ConnectionState
 from app.lambda_api import LambdaAPIError, MockLambdaClient, capacity_error
-from app.orchestrator import LAUNCH_TURNS, Orchestrator
+from app.orchestrator import LAUNCH_TURNS, UNREACHED_TURNS, Orchestrator
+from app.providers.base import ProviderUnreachable
 from tests.conftest import make_settings, mock_connect_fn
 
 
@@ -142,6 +143,53 @@ async def test_a_launch_that_lambda_turned_away_waits_for_its_turn(
     assert final["attempts"] == 2                 # being turned away is none
     assert len(mock.launch_calls) == 10
     assert final["create_unconfirmed_at"] is None
+
+
+@pytest.mark.parametrize("error", [
+    httpx.ConnectError("offline"), httpx.ConnectTimeout("offline"),
+    ProviderUnreachable("Shadeform did not answer within 30s (GET /instances/types).")])
+async def test_a_launch_outlives_a_moment_without_a_network(
+        settings, db, monkeypatch, error):
+    """Phase 294. A laptop that is opened again has none for some seconds, and
+    the launch that waited for its next attempt was over."""
+    monkeypatch.setattr("app.orchestrator.LAUNCH_TURN_SECONDS", 0)
+    mock = MockLambdaClient(
+        scripted_launch_errors=[capacity_error()] + [error] * UNREACHED_TURNS)
+    orch = Orchestrator(settings, mock, db, connect_fn=mock_connect_fn)
+    launch = await orch.request_launch(
+        instance_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data",
+    )
+    final = await orch.wait_for_launch(launch["id"])
+    assert (final["status"], final["error"]) == ("active", None)
+    assert final["attempts"] == 2 and final["create_unconfirmed_at"] is None
+    assert len(mock.launch_calls) == UNREACHED_TURNS + 2
+
+
+async def test_a_cloud_that_stays_away_ends_the_launch(settings, db, monkeypatch):
+    monkeypatch.setattr("app.orchestrator.LAUNCH_TURN_SECONDS", 0)
+    mock = MockLambdaClient(
+        scripted_launch_errors=[httpx.ConnectError("Bearer secret")] * 99)
+    orch = Orchestrator(settings, mock, db, connect_fn=mock_connect_fn)
+    launch = await orch.request_launch(
+        instance_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data",
+    )
+    final = await orch.wait_for_launch(launch["id"])
+    assert final["status"] == "failed"
+    assert final["error"] == ("could not reach lambda to create the instance "
+                              "(ConnectError); nothing was sent.")
+    assert len(mock.launch_calls) == UNREACHED_TURNS + 1
+
+
+async def test_an_answer_that_was_lost_is_not_asked_for_again(settings, db):
+    """The machine may be there: a second launch could be a second bill."""
+    mock = MockLambdaClient(scripted_launch_errors=[httpx.ReadTimeout("slow")])
+    orch = Orchestrator(settings, mock, db, connect_fn=mock_connect_fn)
+    launch = await orch.request_launch(
+        instance_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data",
+    )
+    final = await orch.wait_for_launch(launch["id"])
+    assert final["status"] == "failed" and final["create_unconfirmed_at"]
+    assert len(mock.launch_calls) == 1
 
 
 async def test_it_does_not_wait_for_ever(settings, db, monkeypatch):
@@ -487,7 +535,8 @@ async def test_an_unconfirmed_create_that_made_nothing_is_settled_after_a_grace(
     (capacity_error(), False),
 ])
 async def test_only_a_create_that_may_have_reached_the_cloud_is_unknown(
-        orchestrator, mock_client, error, unknown):
+        orchestrator, mock_client, monkeypatch, error, unknown):
+    monkeypatch.setattr("app.orchestrator.LAUNCH_TURN_SECONDS", 0)
     _lose_the_reply(mock_client, error, create=False)
     launch = await orchestrator.request_launch(
         instance_type="gpu_1x_a10", region="us-east-1",

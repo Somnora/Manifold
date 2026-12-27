@@ -167,6 +167,7 @@ async def test_a_create_that_was_never_sent_is_known_as_that(rig, monkeypatch, e
     async def offline(**_):
         raise error
     monkeypatch.setattr(rig.client, "launch_instance", offline)
+    monkeypatch.setattr("app.orchestrator.LAUNCH_TURN_SECONDS", 0)
     task_id = job(rig)
     await look(rig, task_id)
     launch = await ended(rig, rig.queue.get(task_id)["launch_id"])

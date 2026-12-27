@@ -169,6 +169,9 @@ _NO_CREATE_PENDING = {"create_unconfirmed_at": None,
 # this long, or up to twice as long, and so many times.
 LAUNCH_TURN_SECONDS = 12.0
 LAUNCH_TURNS = 30
+# So often is a cloud asked again that could not be reached: about three minutes.
+# After a sleep this computer has no network for the first seconds.
+UNREACHED_TURNS = 10
 
 # Launch statuses in which a create call may be in flight right now.
 CREATE_IN_FLIGHT_STATUSES = ("launching", "retrying")
@@ -5934,7 +5937,7 @@ class Orchestrator:
         (Phase 201). Trying again is for a list that says there is a machine,
         and for a cloud that does not say."""
         policy = self.settings.launch
-        attempts = turned_away = 0
+        attempts = turned_away = unreached = 0
         types: dict | None = None        # what the cloud listed last
         for round_no in range(policy.max_attempts):
             waiting = list(plan.types_to_try)
@@ -6036,6 +6039,27 @@ class Orchestrator:
                         error=f"attempt {attempts}: {err}",
                         **_NO_CREATE_PENDING)
                     continue
+                except (httpx.ConnectError, httpx.ConnectTimeout,
+                        ProviderUnreachable) as err:
+                    # It never got there, so nothing was started (Phase 294).
+                    # The name of an httpx error only: its text can quote
+                    # the request.
+                    said = (str(err).rstrip(".") if isinstance(err, ProviderError)
+                            else type(err).__name__)
+                    if unreached < UNREACHED_TURNS:
+                        unreached += 1
+                        attempts -= 1
+                        waiting.insert(0, candidate)
+                        await self._ask_later(
+                            plan, attempts, f"{p_name} cannot be reached ({said}); "
+                                            f"it is asked again")
+                        continue
+                    self.db.update_launch(
+                        plan.launch_id, status="failed",
+                        error=f"could not reach {p_name} to create the "
+                              f"instance ({said}); nothing was sent.",
+                        **_NO_CREATE_PENDING)
+                    return None
                 except ProviderError as err:
                     # Not transient (quota, bad config): the message already
                     # carries the fix, so retrying would only obscure it.
@@ -6062,13 +6086,10 @@ class Orchestrator:
                         turned_away += 1
                         attempts -= 1
                         waiting.insert(0, candidate)
-                        self.db.update_launch(
-                            plan.launch_id, status="launching", attempts=attempts,
-                            error="Lambda takes only a few launches a minute; "
-                                  "this one waits for its turn",
-                            **_NO_CREATE_PENDING)
-                        await asyncio.sleep(
-                            LAUNCH_TURN_SECONDS * random.uniform(1, 2))
+                        await self._ask_later(
+                            plan, attempts,
+                            "Lambda takes only a few launches a minute; "
+                            "this one waits for its turn")
                         continue
                     if err.status >= 500:
                         # Lambda failed while handling the create. It may
@@ -6097,16 +6118,6 @@ class Orchestrator:
                     # error" with no instance id, which every reader took
                     # for "nothing was started": an autowake alias then
                     # launched a second box on top of the first.
-                    if isinstance(err, (httpx.ConnectError,
-                                        httpx.ConnectTimeout)):
-                        # Never connected, so nothing was sent.
-                        self.db.update_launch(
-                            plan.launch_id, status="failed",
-                            error=f"could not reach {p_name} to create the "
-                                  f"instance ({type(err).__name__}); "
-                                  f"nothing was sent.",
-                            **_NO_CREATE_PENDING)
-                        return None
                     logger.warning(
                         "launch %s: create call on %s ended in %s; its "
                         "outcome is unknown", plan.launch_id, p_name,
@@ -6155,6 +6166,12 @@ class Orchestrator:
                              "add fallback types in config.yaml."),
         )
         return None
+
+    async def _ask_later(self, plan: LaunchPlan, attempts: int, why: str) -> None:
+        """Wait before the same type is asked for again, with nothing started."""
+        self.db.update_launch(plan.launch_id, status="launching", attempts=attempts,
+                              error=why, **_NO_CREATE_PENDING)
+        await asyncio.sleep(LAUNCH_TURN_SECONDS * random.uniform(1, 2))
 
     def _record_unconfirmed_create(self, launch_id: str, provider: str,
                                    name: str, detail: str, *,

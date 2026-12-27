@@ -21739,3 +21739,21 @@ Two answers about how something ended, both from the trial of that day on a real
 
 *Starting the job again after a restart of Docker*: whoever restarts it had a reason, and most jobs do
 not go on where they stopped. It stays the person's or the agent's decision, who now knows why.
+
+## 2026-12-27 - Phase 294: a launch outlives a moment without a network
+
+A launch tries up to five times, with pauses of 5 to 40 seconds, when the cloud has no machine free.
+One failed connection in that time ended it: "could not reach lambda; nothing was sent". A laptop that is
+opened again has no network for its first seconds, so this happened to the launch that somebody had
+started before closing it, and with one node a whole cluster was given up.
+
+When the connection was never made, nothing was started, and the same type is asked for again, up to ten
+times in about three minutes. It does not count as an attempt. The launch says meanwhile that its cloud
+cannot be reached. Then it fails with the words it had before, which let a queued job wait for its cloud
+(Phase 275); that now holds for a launch through Shadeform too.
+
+A request whose *answer* was lost is still never sent again. That machine may exist, and a second one
+would be a second bill.
+
+*Wait as long as a queued job does (ten minutes)*: a person or an agent waits for this launch, and can
+start it again with one click. The three minutes are for a network that comes back.
