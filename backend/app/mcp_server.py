@@ -844,13 +844,14 @@ async def launch_gpu(
     `purpose` is REQUIRED. You are probably not the only agent on this
     account, and purpose is what everyone else sees in list_instances. A box
     with none reads as unexplained, and an unexplained box gets terminated by
-    someone trying to be helpful: that has already happened here and cost a
-    multi-hour run.
+    someone trying to be helpful: that happened here and cost a multi-hour
+    run.
 
     Give a run you will not watch a ceiling: max_active_seconds,
     max_lifetime_seconds, or both. At the ceiling Manifold saves the box's
-    files first and then terminates it, if it can reach it. Filesystems attach
-    only at launch: one you leave out cannot be added later."""
+    files first and then terminates it, if it can reach it. It cannot while
+    it is closed or its computer sleeps. Filesystems attach only at launch:
+    one you leave out cannot be added later."""
     if not purpose.strip():
         # Refused HERE, with the reason, rather than launching an
         # unattributed box. Not a guard around the backend - the backend
@@ -979,7 +980,9 @@ async def list_instances(note: str = "") -> dict:
     Its instances are the ones it listed last (`as_of` says when), and
     `on_record` are launches there that may be running too. While it is not
     empty, an instance missing here has not stopped, and an empty list does
-    not mean that nothing bills."""
+    not mean that nothing bills.
+
+    `turned_off`: shut down, not deleted: the disk still costs money."""
     return await _call("list_instances", "GET", "/instances", note=note)
 
 

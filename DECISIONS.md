@@ -20970,3 +20970,30 @@ number, which was cut to 1, and a list for a text.
 
 **Not done:** taking `true` in `env` as the text "true". It would change what
 templates that work today are given.
+
+## 2026-12-26 - Phase 262: a machine that was turned off is not gone
+
+Google keeps a machine that was shut down (`sudo shutdown` on it, Stop in the
+console) and calls it TERMINATED. We read that as gone: the launch was closed
+and the machine left every page, while its 200 GB system disk went on costing
+about $20 a month with the files on it. It stays on the Instances page now,
+with that price, until it is deleted.
+
+- For everything that counts what runs it still does not run: `status` stays
+  "terminated", and `turned_off` is a field of its own.
+- Deleting it takes `force=true`. Its files cannot be saved while it is off,
+  and Manifold connects to it again by itself when somebody starts it. A
+  termination that could not look at a machine asks the cloud once more before
+  it goes on: it may have been turned off a moment ago.
+- What it cost ends when it was turned off, not when it is deleted. The disk is
+  shown beside it and not added to the spend, which counts GPUs.
+- The bell rings for every machine of ours that ended without us, turned off or
+  gone. That was only in the audit log. A minute later, because one answer of a
+  cloud can lack a machine that runs.
+
+The launch form and the agents' texts say now that Manifold keeps the time
+limits and not the cloud: closed or asleep, it ends nothing.
+
+**Not built:** letting Google keep max lifetime (`maxRunDuration`). It can be
+changed only while the machine is stopped, so a limit could not be raised in
+Manifold any more, and Google would end the machine without saving its files.

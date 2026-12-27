@@ -8,6 +8,7 @@ import { usePolling } from "@/lib/usePolling";
 import { LaunchForm } from "@/components/LaunchForm";
 import { InstanceCard } from "@/components/InstanceCard";
 import { SilentClouds } from "@/components/SilentClouds";
+import { TurnedOff } from "@/components/TurnedOff";
 import { StatusBadge } from "@/components/Badge";
 import { WatchPanel } from "@/components/WatchPanel";
 import { ClusterPanel } from "@/components/ClusterPanel";
@@ -198,6 +199,7 @@ export default function InstancesPage() {
           Running instances
         </h2>
         {data && <SilentClouds fleet={data} />}
+        {data && <TurnedOff fleet={data} onChanged={refresh} />}
         {instances.length === 0 ? (
           <p className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-sm text-zinc-500">
             {/* "Nothing is billing" only when every cloud has said so. */}
@@ -207,7 +209,9 @@ export default function InstancesPage() {
                 : "Asking the clouds what is running..."
               : silentClouds.length > 0
                 ? "Nothing else is known to be running."
-                : "No instances running. Nothing is billing."}
+                : data.turned_off.length > 0
+                  ? "No instances running."
+                  : "No instances running. Nothing is billing."}
           </p>
         ) : (
           // Stale = the backend stopped answering: grey the cards and block

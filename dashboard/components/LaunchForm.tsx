@@ -1008,11 +1008,14 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
         <p className="mt-2 text-xs text-zinc-500">
           Maximum total lifetime, from launch acceptance - includes boot (5-40
           min). Unlike the idle timeout, nothing on the instance can push this
-          out: it applies while a model is being served and it survives a
-          backend restart. Manifold terminates the instance at that point if it
-          can reach it and save its files first.
+          out, not even a model that it serves. Manifold terminates the
+          instance at that point if it can reach it and save its files first.
         </p>
       ) : null}
+      <p className="mt-2 text-xs text-zinc-500">
+        Manifold keeps the idle timeout and both maximum times, not the cloud.
+        While it is closed or its computer sleeps, the instance runs on.
+      </p>
 
       <div className="mt-3 flex items-center justify-between gap-4">
         <p className="text-xs text-zinc-500">

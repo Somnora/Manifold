@@ -165,6 +165,13 @@ class CloudInstanceInfo(BaseModel):
     # a creation failed). None when it gave none. For people to read; no
     # code may parse it.
     status_detail: Optional[str] = None
+    # Turned off and not deleted, which Google does with a machine that was
+    # shut down. `status` is "terminated", because nothing runs there, but its
+    # disks are kept with the files on them, and they cost money. None: it is
+    # going down now, and the cloud does not say whether to be off or deleted.
+    turned_off: Optional[bool] = False
+    # GB of the disks that go when the machine is deleted. None: not known.
+    disk_gb: Optional[int] = None
 
     @property
     def filesystem_names(self) -> List[str]:

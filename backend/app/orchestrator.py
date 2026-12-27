@@ -225,6 +225,10 @@ BOOTING_NOT_LISTED_SECONDS = 300.0
 RSYNC_FILES_GONE = 24
 RSYNC_NOT_EVERYTHING = 23       # some files could not be read or written
 
+# How long a machine is gone before the bell says that it ended without us. One
+# answer of a cloud can lack a machine that runs, and a restart takes a moment.
+SAY_IT_ENDED_SECONDS = 60.0
+
 # To add up what the saved copies take. A GPU bills meanwhile, so not for long.
 MEASURE_COPIES_SECONDS = 20.0
 
@@ -292,6 +296,22 @@ class HomeFilesAtRisk(TerminationBlocked):
         self.report: dict = {}
         self.home = home
         self.kind = kind
+
+
+class TurnedOff(TerminationBlocked):
+    """Termination refused: the machine is turned off, so nobody can look at
+    its files or save them (Phase 262). They are all still on its disk."""
+
+    def __init__(self, instance_id: str, state: str = "turned off"):
+        Exception.__init__(
+            self,
+            f"nothing was deleted: {instance_id} is {state}, so its files "
+            f"cannot be saved first, and they would go with it. Start it in the "
+            f"cloud's own console and Manifold connects to it again, or pass "
+            f"force=true to delete it with its files")
+        self.instance_id = instance_id
+        self.files: list[dict] = []
+        self.report: dict = {}
 
 
 class TerminationRefused(Exception):
@@ -1242,6 +1262,11 @@ class Orchestrator:
         self._blocked_notified: dict[str, frozenset[str]] = {}
         # The files the last look at an instance could not save (Phase 149).
         self._not_saved: dict[str, list[dict]] = {}
+        # What the clouds list as turned off and not deleted, by id, and our
+        # own machines that ended without us and since when (Phase 262).
+        self._turned_off: dict = {}
+        self._going_down: set[str] = set()
+        self._ended_elsewhere: dict[str, tuple[dict, float, dict | None]] = {}
         # TOFU host-key pins live next to the database (both are local state).
         self.host_keys = HostKeyStore(
             str(Path(settings.db_path).with_name("host_keys.json"))
@@ -4264,6 +4289,7 @@ class Orchestrator:
         report = home = None
         ended_before = self._ended.get(instance_id)
         if not force:
+            self._refuse_when_off(instance_id)
             home = await self._look_in_home(instance_id)
             if home["count"] and lose_home_files is False:
                 self.db.note(
@@ -4271,6 +4297,10 @@ class Orchestrator:
                     f"{instance_id}: not terminated, {describe_home(home)}")
                 raise HomeFilesAtRisk(instance_id, home)
             report = await self.rescue(instance_id)
+            if report["files_found"] is None:
+                # Nobody could look. Is it only turned off, since a moment ago?
+                self._note_turned_off(await self.clouds.ask())
+                self._refuse_when_off(instance_id)
             # With force=true somebody can have ended it meanwhile. What is
             # unsaved then is no reason to say that it is still running.
             if instance_id in self._ends:
@@ -4333,8 +4363,11 @@ class Orchestrator:
             # No resolved_at: that marks an end the sweep concluded from a
             # list, which it takes back if the machine is listed again. The
             # cloud can list a machine for a while after it was ended here.
+            # One that was turned off ended then, and is in the worklog.
+            off_since = (launch["terminated_at"]
+                         if instance_id in self._turned_off else None)
             self._unwritten[launch["id"]] = {
-                "status": "terminated", "terminated_at": utcnow(),
+                "status": "terminated", "terminated_at": off_since or utcnow(),
                 "resolved_at": None}
             self.write_what_is_left()
             # Phase 97: an instance LIFETIME is work worth a worklog entry.
@@ -4343,9 +4376,10 @@ class Orchestrator:
             # launches, notes, durations, costs, terminations - left no
             # trace, and "what are these A100s?" became a whodunit. The
             # data was already held; it just never reached the log.
-            self._worklog_instance(launch, instance_id,
-                                   reason or (f"requested by {caller}"
-                                              if caller else "requested"))
+            if off_since is None:
+                self._worklog_instance(launch, instance_id,
+                                       reason or (f"requested by {caller}"
+                                                  if caller else "requested"))
         # A terminated box's registered endpoints die with it: a route to a
         # gone instance that still looks like a served model is exactly the
         # kind of stale fact this codebase exists to not have.
@@ -4363,6 +4397,7 @@ class Orchestrator:
         # instance id collision (or a re-adopted box) can ping again.
         self._blocked_notified.pop(instance_id, None)
         self._not_saved.pop(instance_id, None)
+        self._turned_off.pop(instance_id, None)
         self._ended[instance_id] = {
             "instance_id": instance_id, "terminated": True,
             "rescue": report, "home_files": home}
@@ -4994,7 +5029,10 @@ class Orchestrator:
     async def fleet(self) -> dict:
         """Live cloud instances joined with connection state + launch info,
         and the clouds that did not say what they are running:
-        {"instances": [...], "clouds_not_answering": [...]}.
+        {"instances": [...], "clouds_not_answering": [...], "turned_off": [...]}.
+
+        `turned_off` are machines that do not run and are not deleted: their
+        disks still cost money, and their files are still there.
 
         A silent cloud's instances are the ones it listed last, each with
         the time of that in `as_of`. What Manifold started there and has
@@ -5011,7 +5049,8 @@ class Orchestrator:
         listed_providers: set[str] = set()
         unavailable_providers: set[str] = set()
         silent = []
-        for cloud in await self.clouds.ask():
+        clouds = await self.clouds.ask()
+        for cloud in clouds:
             if cloud.answered:
                 listed.extend(cloud.instances)
                 listed_providers.add(cloud.provider)
@@ -5040,6 +5079,7 @@ class Orchestrator:
         live_ids = set(live)
         self._live_ids, self._listed_providers = live_ids, listed_providers
         self._unavailable_providers = unavailable_providers
+        self._note_turned_off(clouds)
 
         # What the clouds run is shown whether or not it can be written down.
         self.write_what_is_left()
@@ -5092,6 +5132,8 @@ class Orchestrator:
                     f"close)",
                 )
 
+        self._say_what_ended_elsewhere()
+
         # User display names overlay Lambda's launch-time names (which
         # cannot be changed after launch).
         aliases = self.db.instance_names()
@@ -5120,7 +5162,81 @@ class Orchestrator:
                 "launch_id": launch["id"],
             } for launch in self.db.tracked_live_launches(cloud.provider)
                 if launch["lambda_instance_id"] not in shown],
-        } for cloud in silent]}
+        } for cloud in silent],
+            "turned_off": [self._turned_off_row(box, aliases)
+                           for box in self._turned_off.values()]}
+
+    def _note_turned_off(self, clouds) -> None:
+        boxes = [box for cloud in clouds for box in cloud.instances
+                 if box.id not in self._ending]
+        self._turned_off = {box.id: box for box in boxes
+                            if getattr(box, "turned_off", False)}
+        self._going_down = {box.id for box in boxes
+                            if getattr(box, "turned_off", False) is None}
+
+    def _refuse_when_off(self, instance_id: str) -> None:
+        if instance_id in self._turned_off:
+            raise TurnedOff(instance_id)
+        if instance_id in self._going_down:
+            raise TurnedOff(instance_id, "shutting down")
+
+    @staticmethod
+    def _disk_cost(box) -> float | None:
+        """Dollars a month for the disks of a machine that is turned off, at
+        the list price that the Storage page shows too."""
+        return box.disk_gb and round(box.disk_gb * vol.PRICE_USD_PER_GB_MONTH, 2)
+
+    def _turned_off_row(self, box, aliases: dict) -> dict:
+        launch = self.db.find_launch_by_instance(box.id)
+        return {
+            "id": box.id, "provider": box.provider,
+            "name": aliases.get(box.id) or box.name,
+            "instance_type": box.instance_type, "region": box.region,
+            "disk_gb": box.disk_gb,
+            "disk_usd_per_month": self._disk_cost(box),
+            "created_by": launch.get("created_by") if launch else None,
+            "purpose": launch.get("purpose") if launch else None,
+        }
+
+    def _say_what_ended_elsewhere(self) -> None:
+        """Ring for a machine of ours that ended without us (Phase 262). It
+        was only in the audit log, so a GPU in use was gone without a word, and
+        one that was turned off went on costing its disk."""
+        for launch_id, (launch, since, ended) in list(
+                self._ended_elsewhere.items()):
+            instance_id = launch["lambda_instance_id"]
+            back = instance_id in (self._live_ids or ())
+            # Ended here after all, when one answer lacked it for a moment.
+            by_us = self._ended.get(instance_id) is not ended
+            if not back and not by_us:
+                if (time.monotonic() - since < SAY_IT_ENDED_SECONDS
+                        or instance_id in self._going_down
+                        or not self._may_conclude(launch, self._listed_providers)):
+                    continue
+                self._ring_for(launch, self._turned_off.get(instance_id))
+            del self._ended_elsewhere[launch_id]
+
+    def _ring_for(self, launch: dict, off) -> None:
+        if self.notifier is None:
+            return
+        name = (self.db.instance_names().get(launch["lambda_instance_id"])
+                or launch["launched_type"] or launch["requested_type"])
+        if off is None:
+            self.notifier.notify(
+                "instance_gone", f"{name} is gone",
+                f"Manifold did not end it. Somebody did on the cloud's own "
+                f"page or with its key, or the cloud did. What was only on the "
+                f"machine's own disk is gone with it.", ref=launch["id"])
+            return
+        disk = f"its {off.disk_gb} GB disk" if off.disk_gb else "its disk"
+        cost = self._disk_cost(off)
+        self.notifier.notify(
+            "instance_gone", f"{name} was turned off, not deleted",
+            f"Manifold did not do that; `sudo shutdown` on the machine does, "
+            f"for example. The GPU costs nothing now, but {disk} still does"
+            f"{f', about ${cost:.0f} a month' if cost else ''}. Its files are "
+            f"on it. The Instances page says how to get them, or deletes it.",
+            ref=launch["id"])
 
     def _fleet_row(self, inst, aliases: dict) -> dict:
         conn = self.connections.get(inst.id)
@@ -5284,6 +5400,8 @@ class Orchestrator:
                     launch["id"], status="terminated",
                     terminated_at=utcnow(), resolved_at=utcnow(),
                 )
+                self._ended_elsewhere[launch["id"]] = (
+                    launch, time.monotonic(), self._ended.get(instance_id))
                 self._worklog_instance(
                     launch, instance_id,
                     "terminated outside Manifold (vanished from the "
@@ -6852,7 +6970,9 @@ class Orchestrator:
         # (CloudListing logs it) and never disables adoption for the others.
         # What a silent one listed last is not used: only a box that is seen
         # running now is connected to.
-        instances = [inst for cloud in await self.clouds.ask()
+        clouds = await self.clouds.ask()
+        self._note_turned_off(clouds)
+        instances = [inst for cloud in clouds
                      if cloud.answered for inst in cloud.instances]
 
         adopted = 0

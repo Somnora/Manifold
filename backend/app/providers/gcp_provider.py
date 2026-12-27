@@ -117,7 +117,8 @@ class MockGCPProvider(GCPProvider):
 
     async def list_instances(self, *, fresh: bool = False) -> List[CloudInstanceInfo]:
         # No cache here; the mock's dict is always current, so fresh is moot.
-        return [i for i in self.instances.values() if i.status != "terminated"]
+        return [i for i in self.instances.values()
+                if i.status != "terminated" or i.turned_off is not False]
 
     async def get_instance(self, instance_id: str) -> Optional[CloudInstanceInfo]:
         return self.instances.get(instance_id)
@@ -152,6 +153,7 @@ class MockGCPProvider(GCPProvider):
     async def terminate_instance(self, instance_id: str) -> bool:
         if instance_id in self.instances:
             self.instances[instance_id].status = "terminated"
+            self.instances[instance_id].turned_off = False
             # auto_delete=False means GCE PRESERVES and detaches the data
             # disk when the instance goes; only the holder entry clears.
             for disk in self.volumes.values():
@@ -419,8 +421,9 @@ class RealGCPProvider(GCPProvider):
         status = {
             "PROVISIONING": "booting", "STAGING": "booting",
             "RUNNING": "active", "REPAIRING": "booting",
-            "STOPPING": "terminated", "SUSPENDED": "terminated",
-            "TERMINATED": "terminated",
+            "STOPPING": "terminated", "SUSPENDING": "terminated",
+            "SUSPENDED": "terminated", "TERMINATED": "terminated",
+            "STOPPED": "terminated", "DEPROVISIONING": "terminated",
         }.get(inst.status, "booting")
         machine = inst.machine_type.rsplit("/", 1)[-1]
         shelf = next((e for e in gcp_catalog.SHELF
@@ -446,6 +449,13 @@ class RealGCPProvider(GCPProvider):
             # not active until its volume is verifiably mounted.
             file_system_names=[d.device_name for d in inst.disks
                                if not d.boot and d.device_name],
+            # Google's TERMINATED is a machine that was shut down. A deleted
+            # one is not in the answer at all, but it is STOPPING before that.
+            turned_off={"TERMINATED": True, "STOPPED": True, "SUSPENDED": True,
+                        "STOPPING": None, "SUSPENDING": None,
+                        "DEPROVISIONING": None}.get(inst.status, False),
+            disk_gb=sum(int(d.disk_size_gb) for d in inst.disks
+                        if d.auto_delete) or None,
         )
 
     async def _find(self, instance_id: str):
@@ -483,8 +493,7 @@ class RealGCPProvider(GCPProvider):
             return found
 
         pairs = await self._read(fetch)
-        return [self._to_info(i, z) for i, z in pairs
-                if i.status != "TERMINATED"]
+        return [self._to_info(i, z) for i, z in pairs]
 
     async def get_instance(self, instance_id: str) -> Optional[CloudInstanceInfo]:
         if not self.project_id:

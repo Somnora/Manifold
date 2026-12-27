@@ -1119,6 +1119,10 @@ class AgentCLI:
                 f"({cloud.get('problem')})."
                 + (f" {on_record} launch(es) there may be running and billing."
                    if on_record else ""))
+        for box in fleet.get("turned_off") or []:
+            self.ui.warn(
+                f"{box.get('name') or box.get('id')} is turned off, not deleted: "
+                f"its disk still costs money, and its files are on it.")
 
     async def handle_slash_command(self, raw: str) -> str:
         """Execute one REPL slash command. Returns 'exit' to leave the REPL,

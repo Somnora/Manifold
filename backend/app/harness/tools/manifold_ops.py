@@ -56,7 +56,7 @@ from app.harness.tools import (
 )
 from app.lambda_api import LambdaAPIError
 from app.orchestrator import (HomeFilesAtRisk, LaunchRejected, TerminationBlocked,
-                              TerminationRefused)
+                              TerminationRefused, TurnedOff)
 from app.providers.base import (
     ProviderAuthRefused,
     ProviderCreateUnconfirmed,
@@ -682,7 +682,7 @@ def _guard_message(exc: Exception) -> str:
         return exc.for_a_model
     if isinstance(exc, HomeFilesAtRisk):
         return f"{exc}. The biggest: " + ", ".join(f["path"] for f in exc.files)
-    if isinstance(exc, TerminationBlocked):
+    if isinstance(exc, TerminationBlocked) and not isinstance(exc, TurnedOff):
         files = [str(f.get("path", f)) if isinstance(f, dict) else str(f)
                  for f in exc.files]
         shown = ", ".join(files[:20]) + (f", ... ({len(files)} files)" if len(files) > 20 else "")

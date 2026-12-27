@@ -75,6 +75,7 @@ ok((await chip.count()) === 0, "no cost in the header before there is an answer"
 const seen = "2026-12-21T14:41:07+00:00";
 answer = {
   instances: [{ ...box, as_of: seen }],
+  turned_off: [],
   clouds_not_answering: [{
     provider: box.provider,
     problem: "no answer after 8 seconds",
@@ -103,6 +104,7 @@ await shot("silent-with-box");
 // 3. Another cloud is silent, and nothing is known to run there.
 answer = {
   instances: [],
+  turned_off: [],
   clouds_not_answering: [{
     provider: "gcp",
     problem: "Your Google login has expired. Run `gcloud auth application-default login`.",
@@ -121,14 +123,14 @@ ok((await chip.innerText()).trim() === "$0.00/hr + ?", "the header does not clai
 await shot("silent-nothing-known");
 
 // 4. Everybody answered: now it may be said.
-answer = { instances: [], clouds_not_answering: [] };
+answer = { instances: [], clouds_not_answering: [], turned_off: [] };
 await open();
 await page.getByText(`No instances running. ${NOTHING}.`).waitFor({ timeout: 30000 });
 await chip.waitFor({ timeout: 30000 });
 ok((await chip.innerText()).trim() === "$0.00/hr", "and the header says $0.00/hr");
 ok((await notes.count()) === 0, "no cloud is named");
 
-answer = { instances: [box], clouds_not_answering: [] };
+answer = { instances: [box], clouds_not_answering: [], turned_off: [] };
 await open();
 await page.getByText(`Current burn: ${rate}`).waitFor({ timeout: 30000 });
 ok(!/as of /.test(await body.innerText()), "a box that was just listed carries no date");
@@ -140,12 +142,49 @@ answer = {
   instances: [{ ...box, low_disks: [{ path: "/workspace/ephemeral",
     free_bytes: 8.1 * 2 ** 30, total_bytes: 194 * 2 ** 30 }] }],
   clouds_not_answering: [],
+  turned_off: [],
 };
 await open();
 await page.getByText("Disk nearly full: 8.1 GB of 194 GB free (/workspace/ephemeral)")
   .waitFor({ timeout: 30000 });
 ok(true, "a disk that is nearly full is on the card");
 await shot("disk-nearly-full");
+
+// 6. A machine was turned off and not deleted (Phase 262). Its disk still
+// costs money, so the page may not say that nothing does.
+const off = { id: "trainbox", provider: "gcp", name: "trainbox",
+  instance_type: "g2-standard-4", region: "us-central1-a", disk_gb: 200,
+  disk_usd_per_month: 20, created_by: "local", purpose: "a fine-tune" };
+answer = { instances: [], clouds_not_answering: [], turned_off: [off] };
+await open();
+const card = page.locator("[data-testid=turned-off]");
+await card.waitFor({ timeout: 30000 });
+const says = await card.innerText();
+ok(says.includes("trainbox is turned off, not deleted."), "the machine is named");
+ok(says.includes("its 200 GB disk still does, about $20.00 a month"), "with the cost of its disk");
+ok(says.includes("start it in the Google Cloud console"), "and how to get its files");
+ok(!(await body.innerText()).includes(NOTHING), `"${NOTHING}" is not said`);
+ok((await chip.innerText()).trim() === "$0.00/hr", "no GPU is counted");
+await shot("turned-off");
+
+// Deleting it asks first, because nothing can be saved, and says so.
+let deleted = null;
+await page.route((url) => url.pathname === "/instances/trainbox", (route) => {
+  deleted = new URL(route.request().url()).searchParams.get("force");
+  answer = { instances: [], clouds_not_answering: [], turned_off: [] };
+  return route.fulfill({ json: { terminated: true } });
+});
+const button = card.getByRole("button", { name: "Delete it with its files" });
+await button.click();
+await page.getByText("Everything on its own disk is lost.").waitFor({ timeout: 10000 });
+await shot("turned-off-question");
+await page.getByRole("button", { name: "Keep it" }).click();
+await sleep(300);
+ok(deleted === null, "Keep it deletes nothing");
+await button.click();
+await page.getByRole("button", { name: "Delete it", exact: true }).click();
+await card.waitFor({ state: "detached", timeout: 30000 });
+ok(deleted === "true", "Delete it deletes it, and its card goes");
 
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");

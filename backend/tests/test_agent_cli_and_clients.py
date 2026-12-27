@@ -677,6 +677,10 @@ def test_agent_cli_names_a_cloud_that_did_not_answer():
         assert "Your Google login has expired" in text
         assert "1 launch(es) there may be running and billing" in text
 
+    # Phase 262: nor about one that is off and still costs its disk.
+    fleet.update(clouds_not_answering=[], turned_off=[{"id": "x", "name": "trainbox"}])
+    assert "trainbox is turned off, not deleted" in asyncio.run(said("/gpu"))
+
 
 def test_agent_cli_gives_a_new_session_mcp_servers(monkeypatch, capsys):
     sent = []

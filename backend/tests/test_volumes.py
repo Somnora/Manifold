@@ -1197,8 +1197,10 @@ def test_an_instance_card_names_the_volume_attached_to_it():
     inst = _Msg(
         name="manifold-x", status="RUNNING", network_interfaces=[],
         machine_type="zones/us-central1-a/machineTypes/g2-standard-4",
-        disks=[_Msg(boot=True, device_name="manifold-x"),
-               _Msg(boot=False, device_name="crops")],
+        disks=[_Msg(boot=True, device_name="manifold-x", auto_delete=True,
+                    disk_size_gb=200),
+               _Msg(boot=False, device_name="crops", auto_delete=False,
+                    disk_size_gb=500)],
     )
 
     info = p._to_info(inst, "us-central1-a")

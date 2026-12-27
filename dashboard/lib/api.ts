@@ -347,6 +347,19 @@ export type SilentCloud = {
 export type Fleet = {
   instances: Instance[];
   clouds_not_answering: SilentCloud[];
+  // Not running and not deleted: the disk still costs money, and the files
+  // are on it. null: the cloud did not say how large it is.
+  turned_off: {
+    id: string;
+    provider: string;
+    name: string;
+    instance_type: string;
+    region: string;
+    disk_gb: number | null;
+    disk_usd_per_month: number | null;
+    created_by: string | null;
+    purpose: string | null;
+  }[];
 };
 
 export type Instance = {
@@ -1036,6 +1049,7 @@ export type NotificationKind =
   | "instance_idle"
   | "disk_nearly_full"
   | "ran_unwatched"
+  | "instance_gone"
   | "instance_ceiling"
   | "budget_threshold"
   | "terminal_reaped"

@@ -224,7 +224,8 @@ def lambda_down(client, monkeypatch, error=None):
 
 def test_an_answered_list_says_that_every_cloud_answered(client):
     assert client.get("/instances").json() == {
-        "instances": [], "clouds_not_answering": [], "mock": False}
+        "instances": [], "clouds_not_answering": [], "turned_off": [],
+        "mock": False}
 
 
 def test_a_running_box_stays_on_the_list_when_its_cloud_is_silent(client, monkeypatch):

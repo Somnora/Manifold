@@ -92,8 +92,8 @@ that safe, each learned from a real incident:
    Filesystems attach only at launch, so one you leave out here means
    relaunching. If the run also needs data from a second one, name it in
    `extra_filesystems`.
-3. Give a run that nobody watches a ceiling: `max_active_seconds` (boot does
-   not spend it), `max_lifetime_seconds` (boot included), or both.
+3. Give a run that nobody watches one of the two ceilings, or both. Only
+   Manifold keeps them: while it is closed, the box runs on.
 4. If the box needs setup (a clone, a pip install), hand it over in the same
    call as `bootstrap`: a bash script it runs ONCE when it comes up, detached.
    `list_instances` says how it ended (`bootstrap`), and `detached_status`

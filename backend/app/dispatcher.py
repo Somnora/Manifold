@@ -45,8 +45,8 @@ from .image_checker import ImageChecker
 from .lambda_api import LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
-                           Orchestrator, TerminationBlocked, TerminationRefused, launch_gone,
-                           nodes_are_separate_machines)
+                           Orchestrator, TerminationBlocked, TerminationRefused,
+                           TurnedOff, launch_gone, nodes_are_separate_machines)
 from . import detached as det
 from . import awake, instance_disks, serving
 from .subagent_engine import engine as subagent_engine
@@ -5101,6 +5101,10 @@ class Dispatcher:
             await self.orchestrator.terminate(
                 instance_id, force=False, reason=f"{kind}: {detail}")
             self._blocked_retry.pop(instance_id, None)
+        except TurnedOff as exc:
+            # Nothing runs there any more, which is what was wanted. Its files
+            # are on its disk, and the Instances page names it.
+            self.db.note("backend", f"{kind}_termination_blocked", str(exc))
         except TerminationBlocked as exc:
             # The rescue could not save everything. Leave the box up with the
             # data intact rather than destroying it; the orchestrator has
@@ -5441,6 +5445,10 @@ class Dispatcher:
             await self.orchestrator.terminate(iid, force=False)
             self._transition(job, "done", instance_id=iid,
                              detail="synced and terminated")
+        except TurnedOff:
+            self._transition(job, "done", instance_id=iid,
+                             detail="the instance was turned off; its disk "
+                                    "is kept until it is deleted")
         except TerminationBlocked as exc:
             # The rescue could not save every file, and the data-safety policy
             # says data beats billing. Do NOT force. Surface it exactly like
@@ -5599,6 +5607,8 @@ class Dispatcher:
             if iid:
                 try:
                     await self.orchestrator.terminate(iid, force=False)
+                except TurnedOff:
+                    pass            # it does not run, and its disk is kept
                 except TerminationBlocked as exc:
                     raise LaunchRejected(
                         409, f"instance {iid} has {len(exc.files)} unpersisted "

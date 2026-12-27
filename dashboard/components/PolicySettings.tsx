@@ -197,6 +197,7 @@ export function PolicySettings() {
               ["instance_idle", "An instance is billing while idle", "Once per instance, with what the idle time has cost so far. It never terminates anything."],
               ["disk_nearly_full", "A disk of an instance is nearly full", "A job that cannot write fails, for example when it saves a checkpoint. At most once a day for each disk."],
               ["ran_unwatched", "Instances run on while nobody watches", "Manifold ends idle instances only while it is open and this computer is awake. Says so when you quit it, and afterwards how long it was and about what it cost."],
+              ["instance_gone", "An instance ended without Manifold", "It was ended on the cloud's own page, by the cloud, or turned off from the inside. Nothing could be saved first."],
               ["instance_ceiling", "An instance is near, or past, its max lifetime", "The heads-up before Manifold terminates on a lifetime ceiling, and the cases where it hit the ceiling and deliberately did not destroy the box."],
               ["budget_threshold", "Month-to-date spend crosses a share of the budget", "Advisory only: the monthly budget never blocks a launch, so this notification is the whole feature."],
               ["terminal_reaped", "A terminal shell is closed after being left detached", "Its grace period ran out and Manifold ended it, stopping anything running inside - an agent session included."],
