@@ -1765,6 +1765,19 @@ class Database:
             "gpu_count": row["gpus"],
         }
 
+    def last_watched_at(self) -> str | None:
+        """When a backend on this database was last there and looking: its last
+        reading of a machine, or its recorded stop, whichever is later. None
+        when there is neither."""
+        return self._execute(
+            """SELECT MAX(at) FROM (
+                 SELECT * FROM (SELECT at FROM telemetry_samples
+                                ORDER BY id DESC LIMIT 1)
+                 UNION ALL
+                 SELECT * FROM (SELECT at FROM audit_log
+                                WHERE action = 'backend_stopped'
+                                ORDER BY id DESC LIMIT 1))""").fetchone()[0]
+
     def telemetry_samples_between(self, instance_id: str, start_iso: str,
                                   end_iso: str) -> list[dict]:
         """Every sample for one instance inside one window, oldest first.

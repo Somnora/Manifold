@@ -12,6 +12,7 @@ clock stands still in one, and the one on Windows does not.
 
 import logging
 import time
+from datetime import datetime, timezone
 
 logger = logging.getLogger("manifold.awake")
 
@@ -28,11 +29,17 @@ class Awake:
         self.wall = wall
         self._looked_at = wall()
         self._since = float("-inf")         # no sleep, and no start, known of
-        self.untold = 0.0                   # seconds stood still, until told
+        self.untold = 0.0                   # seconds nobody watched, until told
 
-    def begin(self) -> None:
-        """The app starts: what was before, nobody saw."""
+    def begin(self, before: str | None = None) -> None:
+        """The app starts. What was between `before`, when the last run of it
+        still watched, and now, nobody saw. None: not known, or the first run."""
         self._since = self._looked_at = self.wall()
+        if before is not None:
+            then = datetime.fromisoformat(before)
+            if then.tzinfo is None:
+                then = then.replace(tzinfo=timezone.utc)
+            self.untold = max(0.0, self._since - then.timestamp())
 
     def seconds(self) -> float:
         """How long we have been watching without a break."""

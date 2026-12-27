@@ -1632,7 +1632,7 @@ def create_app(
         # Re-attach to instances still running on Lambda (e.g. after a
         # backend restart) before starting the loops, so the dispatcher and
         # idle watcher see them immediately. Best-effort; never blocks boot.
-        orchestrator.awake.begin()
+        orchestrator.awake.begin(db.last_watched_at())
         adopted = await orchestrator.adopt_running_instances()
         if adopted:
             logger.info("reconnect-on-startup: adopted %d instance(s)", adopted)
@@ -1723,6 +1723,8 @@ def create_app(
         app.state.stop_begun = True
         db.note("backend", "backend_stopped",
                 getattr(app.state, "stop_reason", "lifespan shutdown"))
+        # Only when a person closed it: `uvicorn --reload` stops at every save.
+        dispatcher.say_what_runs_on(ping=hasattr(app.state, "stop_reason"))
         if closing is not None:
             closing.cancel()
         # Phase 119: harness sessions stop FIRST. Each running session is

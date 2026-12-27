@@ -4118,46 +4118,86 @@ class Dispatcher:
         while True:
             await asyncio.sleep(awake.LOOK_SECONDS)
             try:
-                self._tell_what_a_sleep_cost()
+                self._tell_what_nobody_watched()
             except Exception:
                 logger.exception("could not say what a sleep cost")
 
-    def _tell_what_a_sleep_cost(self) -> None:
-        """Nobody ends an idle machine while this computer sleeps, and it
-        costs money all the same. Told when we are really up again: a closed
-        laptop wakes for some seconds many times a night."""
-        if (self.awake.seconds() < UP_AGAIN_SECONDS
-                or self.awake.untold < TELL_SLEPT_SECONDS):
-            return
-        slept, self.awake.untold = self.awake.untold, 0.0
-        began = datetime.now(timezone.utc) - timedelta(seconds=slept)
-        names, cents = [], 0.0
+    def _what_runs(self, before: datetime | None = None
+                   ) -> list[tuple[str | None, str, int | None]]:
+        """The machines that cost money, as far as we know (those from before
+        `before`): instance id, name, and cents an hour if it has a price."""
+        found, known = [], set()
         for launch in self.db.list_launches():
+            known.add(launch["lambda_instance_id"])
             since = launch["launched_at"]
             if launch["status"] not in ("booting", "active") or not since:
                 continue
             since = datetime.fromisoformat(since)
             if since.tzinfo is None:
                 since = since.replace(tzinfo=timezone.utc)
-            if since > began:
-                continue                    # launched after it, or in between
-            names.append(launch.get("name") or launch.get("launched_type")
-                         or launch["requested_type"])
-            cents = None if cents is None or launch["hourly_rate_cents"] is None \
-                else cents + launch["hourly_rate_cents"] * slept / 3600
-        if not names:
+            if before is not None and since > before:
+                continue
+            found.append((launch["lambda_instance_id"],
+                          launch.get("launched_type") or launch["requested_type"],
+                          launch["hourly_rate_cents"]))
+        # Started outside Manifold: no launch row, and no price.
+        return found + [(i, f"instance {i[:12]}", None)
+                        for i in self.orchestrator.connections if i not in known]
+
+    @staticmethod
+    def _in_dollars(machines, hours: float) -> str | None:
+        """What they cost together, None when one has no price that we know."""
+        rates = [rate for _, _, rate in machines]
+        return None if None in rates else f"${sum(rates) * hours / 100:.2f}"
+
+    def say_what_runs_on(self, *, ping: bool) -> None:
+        """Manifold stops. Its machines do not, and until it is opened again
+        nothing ends them, idle or past their limit (Phase 260)."""
+        try:
+            machines = self._what_runs()
+            if not machines:
+                return
+            many = len(machines) > 1
+            title = (f"{len(machines)} machines keep running" if many
+                     else f"{machines[0][1]} keeps running")
+            dollars = self._in_dollars(machines, 1)
+            cost = f" {'They cost' if many else 'It costs'} {dollars} an hour." if dollars else ""
+            said = (f"Manifold is closed now.{cost} Until you open it again, nothing "
+                    f"ends {'them when they are' if many else 'it when it is'} idle or "
+                    f"past {'their' if many else 'its'} limit.")
+            logger.warning("%s. %s", title, said)
+            if ping and self.notifier is not None:
+                self.notifier.notify("ran_unwatched", title, said)
+        except Exception:   # noqa: BLE001 - never in the way of a stop
+            logger.exception("could not say which machines run on")
+
+    def _tell_what_nobody_watched(self) -> None:
+        """Nobody ends an idle machine while this computer sleeps or Manifold
+        is closed, and it costs money all the same. Told when we are really up
+        again: a closed laptop wakes for some seconds many times a night."""
+        up, gone = self.awake.seconds(), self.awake.untold
+        if up < UP_AGAIN_SECONDS or gone < TELL_SLEPT_SECONDS:
             return
-        minutes = int(slept // 60)
+        machines = self._what_runs(
+            datetime.now(timezone.utc) - timedelta(seconds=up + gone))
+        if any(i not in self.orchestrator.connections for i, _, _ in machines):
+            return      # its cloud has not said yet whether it is still there
+        self.awake.untold = 0.0
+        if not machines:
+            return
+        minutes = int(gone // 60)
         span = f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
-        cost = "" if cents is None else f", about ${cents / 100:.2f}"
-        self.db.note("backend", "stood_still",
-                     f"{slept:.0f}s with {len(names)} machine(s) running{cost}")
+        dollars = self._in_dollars(machines, gone / 3600)
+        cost = f", about {dollars}" if dollars else ""
+        names = ", ".join(name for _, name, _ in machines)
+        self.db.note("backend", "nobody_watched",
+                     f"{gone:.0f}s with {len(machines)} machine(s) running{cost}")
         if self.notifier is not None:
             self.notifier.notify(
-                "computer_slept", f"Manifold saw nothing for {span}",
-                f"This computer was asleep, or gave Manifold no time. Meanwhile "
-                f"{', '.join(names)} kept running{cost}. Idle machines are ended "
-                f"only while this computer is awake and Manifold is open.")
+                "ran_unwatched", f"Manifold saw nothing for {span}",
+                f"It was closed, or this computer was asleep. Meanwhile {names} "
+                f"kept running{cost}. Idle machines are ended only while this "
+                f"computer is awake and Manifold is open.")
 
     async def _idle_loop(self) -> None:
         while True:

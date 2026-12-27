@@ -20930,3 +20930,21 @@ than before, and only on such a morning.
 
 Not changed: max lifetime and max active time. They promise an end by the
 clock, whoever watched.
+
+## 2026-12-26 - Phase 260: quitting says which machines run on
+
+Quitting Manifold leaves its machines running, which is right: a job may take
+until tomorrow. But the idle timeout, max lifetime and max active time are kept
+by Manifold and not by the cloud, so nothing ends a machine until it is opened
+again, and nothing said so. It does now, as a system notification at the quit
+and in the bell: which machines, and what they cost an hour. A stop by
+`uvicorn --reload` only writes it into the log.
+
+The next start says what it came to, with the notice of Phase 258: closed or
+asleep is the same thing for a machine. When Manifold last watched is the later
+one of its recorded stop and its last reading of a machine, so it is right
+after a crash as well. "Kept running" is said only when the cloud has the
+machine still; somebody may have ended it on the cloud's own page.
+
+**Not built:** a question that holds up the quit. It would need the shell to
+know about machines, and a quit at shutdown has nobody to answer it.

@@ -20,7 +20,7 @@ from app.lambda_api import MockLambdaClient
 from app.orchestrator import Orchestrator
 from tests.conftest import make_settings, mock_connect_fn
 from tests.test_idle_gpu_busy import sample
-from tests.test_idle_matrix import TIMEOUT, Harness
+from tests.test_idle_matrix import Harness
 from tests.test_provisioning_gate import Box, open_gate
 
 NIGHT = 8 * 3600.0
@@ -45,7 +45,7 @@ def box(tmp_path, db):
             return
         for _ in range(int(seconds // 5)):
             wall.now += 5
-            d._tell_what_a_sleep_cost()
+            d._tell_what_nobody_watched()
 
     return SimpleNamespace(harness=harness, d=d, told=told, passes=passes,
                            launch_id=launch_id, db=db)
@@ -119,9 +119,9 @@ def test_what_the_night_cost_is_told_once(box):
     assert box.told == []
     box.passes(600)
     [(kind, title, body)] = box.told
-    assert (kind, title) == ("computer_slept", "Manifold saw nothing for 8 h 0 min")
-    assert "gpu_1x_a10 kept running, about $10.32." in body       # 8 h at $1.29
-    assert [e["action"] for e in box.db.list_audit(limit=5)].count("stood_still") == 1
+    assert (kind, title) == ("ran_unwatched", "Manifold saw nothing for 8 h 0 min")
+    assert "gpu_1x_a10 kept running, about $10.32." in body, body       # 8 h at $1.29
+    assert [e["action"] for e in box.db.list_audit(limit=5)].count("nobody_watched") == 1
 
 
 @pytest.mark.parametrize("why", ["no machine", "a short sleep", "launched since"])
@@ -144,7 +144,7 @@ async def test_the_look_runs_with_the_others(box, monkeypatch):
     monkeypatch.setattr(awake, "LOOK_SECONDS", 0.01)
     import asyncio
     seen = asyncio.Event()
-    monkeypatch.setattr(box.d, "_tell_what_a_sleep_cost", seen.set)
+    monkeypatch.setattr(box.d, "_tell_what_nobody_watched", seen.set)
     box.d.start()
     try:
         await asyncio.wait_for(seen.wait(), 5)
@@ -258,3 +258,74 @@ async def test_a_machine_is_not_gone_after_one_look(box, woke):
 
 def test_the_app_begins_to_watch_when_it_starts(client):
     assert client.app.state.orchestrator.awake.seconds() < 60
+
+
+# -- Manifold is closed while a machine runs (Phase 260) ----------------------------
+
+
+def test_closing_says_which_machines_run_on(box, caplog):
+    box.d.say_what_runs_on(ping=True)
+    assert box.told == []                        # no launch, nothing runs
+    launched(box, 2)
+    box.d.say_what_runs_on(ping=True)
+    [(kind, title, body)] = box.told
+    assert (kind, title) == ("ran_unwatched", "gpu_1x_a10 keeps running")
+    assert "It costs $1.29 an hour. Until you open it again, nothing ends it" in body
+    box.told.clear()
+    box.harness.add_instance("i-outside", launch=False)
+    box.d.say_what_runs_on(ping=False)           # uvicorn --reload: only the log
+    assert box.told == [] and "2 machines keep running" in caplog.text
+    assert "cost" not in caplog.records[-1].getMessage()     # one price is not known
+    box.d.db = None                              # whatever happens, the stop goes on
+    box.d.say_what_runs_on(ping=True)
+
+
+def test_what_it_cost_is_told_at_the_next_start(box):
+    launched(box, 10)
+    stopped = datetime.fromtimestamp(box.d.awake.wall(), timezone.utc) - timedelta(hours=8)
+    box.d.awake.begin(stopped.isoformat())
+    box.passes(50)
+    assert box.told == []
+    box.passes(20)
+    [(_, title, body)] = box.told
+    assert title == "Manifold saw nothing for 8 h 0 min"
+    assert body.startswith("It was closed, or this computer was asleep.") and "$10.32" in body
+
+
+def test_nothing_is_said_of_a_machine_that_may_be_gone(box):
+    """Ended on its cloud's own page meanwhile: the row does not know yet."""
+    launched(box, 10)
+    there = box.harness.orch.connections.pop("i-1")
+    box.passes(NIGHT, asleep=True)
+    box.passes(900)
+    assert box.told == [] and box.d.awake.untold == NIGHT + 5
+    box.harness.orch.connections["i-1"] = there              # it is there after all
+    box.db.create_launch(requested_type="gpu_1x_h100", region="us-east-1", filesystem="f",
+                         connection_mode="direct-ssh", hourly_rate_cents=249)
+    box.passes(5)
+    assert "gpu_1x_a10 kept running, about $10.32." in box.told[0][2]
+    box.told.clear()
+    box.harness.orch.connections.clear()
+    launched(box, 10, status="terminated")                   # and this time not
+    box.passes(NIGHT, asleep=True)
+    box.passes(900)
+    assert box.told == [] and box.d.awake.untold == 0
+
+
+def test_when_somebody_last_watched(db):
+    assert db.last_watched_at() is None
+    def reading(at):
+        db.record_telemetry_sample("i-1", gpu_name="A10", vram_used_mib=1, vram_total_mib=2,
+                                   util_pct=0, util_pct_mean=0.0, gpu_count=1, at=at)
+    reading("2026-12-26T10:00:00+00:00")         # it was killed: no recorded stop
+    assert db.last_watched_at() == "2026-12-26T10:00:00+00:00"
+    db._execute("INSERT INTO audit_log (at, actor, action) VALUES "
+                "('2026-12-26T11:00:00+00:00', 'backend', 'backend_stopped')")
+    assert db.last_watched_at() == "2026-12-26T11:00:00+00:00"
+    reading("2026-12-26T12:00:00+00:00")
+    assert db.last_watched_at() == "2026-12-26T12:00:00+00:00"
+    seen = Awake(lambda: datetime(2026, 12, 26, 13, tzinfo=timezone.utc).timestamp())
+    seen.begin(db.last_watched_at())
+    assert seen.untold == 3600
+    seen.begin(None)                             # the first run ever
+    assert Awake().untold == 0

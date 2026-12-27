@@ -61,8 +61,8 @@ client:
   to Manifold. Two ceilings bound every launch: max lifetime (absolute, boot
   included) and max active time (counted from health-check pass, so a slow
   boot never spends your run budget). All of this needs Manifold open on a
-  computer that is awake: while it sleeps, nothing is ended, and it tells you
-  afterwards what that cost. Capacity watches can auto-launch the moment a
+  computer that is awake. Otherwise nothing is ended: Manifold says so when you
+  quit it with a machine running, and tells you afterwards what that cost. Capacity watches can auto-launch the moment a
   region frees up. Even filesystem storage, which the provider's
   API does not price, appears as a labeled estimate at a rate you configure.
 - **Termination saves before it destroys.** Shutting down first rescues
