@@ -306,6 +306,24 @@ await page.getByText(unseen, { exact: true }).first().waitFor({ timeout: 10000 }
 ok(true, "a job whose machine does not answer says that nobody can see it");
 await shot("job-out-of-reach");
 
+// 9b. A job that brings its own GPU, and what it waits for (Phases 275 and 276).
+const waiting = [
+  ["its cloud cannot be asked for a GPU right now: Lambda could not be reached.", "Waiting for the cloud"],
+  ["waiting for a free instance slot (one runs already)", "Waiting for a slot"],
+  ["no gpu_1x_gh200 capacity in us-east-1; will launch the moment it appears", "Waiting for capacity"]];
+await page.unroute(`${BASE}/tasks`);
+await page.route(`${BASE}/tasks`, (route) =>
+  route.request().resourceType() === "document" ? route.continue() : route.fulfill({ json: { tasks:
+    waiting.map(([detail], i) => ({ ...task, id: `job-w${i}`, deps: [], status: "queued", auto_manage: true,
+      gpu_type: "gpu_1x_a10", region: "us-east-1", lifecycle: "waiting", lifecycle_detail: detail,
+      lifecycle_events: {}, waiting_reason: detail })) } }));
+await page.reload({ waitUntil: "domcontentloaded" });
+for (const [detail, label] of waiting) {
+  await page.getByText(detail, { exact: true }).first().waitFor({ timeout: 10000 });
+  ok(await page.getByText(label, { exact: true }).count() === 1, `a job that waits says: ${label}`);
+}
+await shot("job-waits");
+
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");
 process.exit(fail.length ? 1 : 0);

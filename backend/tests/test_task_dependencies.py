@@ -202,11 +202,11 @@ def test_auto_child_is_not_promoted_while_parent_unfinished(rig):
     queue.enqueue(template="gpu-smoke", parameters={}, auto_manage=True,
                   gpu_type="gpu_1x_a10", region="us-east-1",
                   filesystem="manifold-data", depends_on=[parent])
-    assert d._next_ready_auto_job() is None
+    assert next(d._ready_auto_jobs(), None) is None
 
     # The moment the parent succeeds, the child is offered the slot.
     queue.mark_finished(parent, exit_code=0, output_paths=[])
-    promoted = d._next_ready_auto_job()
+    promoted = next(d._ready_auto_jobs(), None)
     assert promoted is not None and promoted["depends_on"] == [parent]
 
 
@@ -222,7 +222,7 @@ def test_younger_independent_auto_job_takes_the_slot(rig):
     free = queue.enqueue(template="gpu-smoke", parameters={},
                          auto_manage=True, gpu_type="gpu_1x_a10",
                          region="us-east-1", filesystem="manifold-data")
-    assert d._next_ready_auto_job()["id"] == free
+    assert next(d._ready_auto_jobs())["id"] == free
 
 
 def test_doomed_auto_child_skips_with_terminal_lifecycle(rig):
@@ -240,7 +240,7 @@ def test_doomed_auto_child_skips_with_terminal_lifecycle(rig):
     task = queue.get(child)
     assert task["status"] == "skipped"
     assert task["lifecycle"] == "skipped"
-    assert d._next_ready_auto_job() is None
+    assert next(d._ready_auto_jobs(), None) is None
     assert d.db.active_auto_managed_task() is None
 
 

@@ -2388,8 +2388,6 @@ class Database:
     # Auto-manage lifecycle states that still hold the single-instance slot
     # (the job is mid-flight). 'queued' is not-yet-started; the terminal
     # states (done/failed/cancelled) release the slot.
-    ACTIVE_LIFECYCLE = ("waiting", "launching", "ready", "running",
-                        "syncing", "terminating")
     # In-flight states that actually have an instance attached (excludes
     # 'waiting', which is pre-launch). Used to find instances an auto-managed
     # job owns.
@@ -2714,14 +2712,13 @@ class Database:
     # -- auto-manage lifecycle queries -----------------------------------------
 
     def pending_auto_managed_tasks(self) -> list[dict]:
-        """ALL not-yet-started auto-managed jobs, oldest first. The lifecycle
-        loop scans these for the first one whose dependencies are met, so a
-        job waiting on a parent does not block a younger independent job
-        from taking the launch slot (the waiter waits on a TASK, not the
-        slot - nothing starves)."""
+        """ALL auto-managed jobs without a machine, oldest first. The lifecycle
+        loop scans these for the first one that can have one, so a job that
+        waits for a parent, for a GPU or for its cloud does not keep a younger
+        one from the launch slot, which it does not hold itself."""
         rows = self._execute(
             """SELECT * FROM tasks
-                WHERE auto_manage = 1 AND lifecycle = 'queued'
+                WHERE auto_manage = 1 AND lifecycle IN ('queued', 'waiting')
                 ORDER BY created_at, id"""
         ).fetchall()
         return [self._task_row(r) for r in rows]
@@ -2731,12 +2728,12 @@ class Database:
 
         v1 is sequential (one in flight at a time); if more than one ever
         exists, the oldest is returned so it drains first."""
-        placeholders = ", ".join("?" for _ in self.ACTIVE_LIFECYCLE)
+        placeholders = ", ".join("?" for _ in self._OWNING_LIFECYCLE)
         row = self._execute(
             f"""SELECT * FROM tasks
                  WHERE auto_manage = 1 AND lifecycle IN ({placeholders})
                  ORDER BY created_at, id LIMIT 1""",
-            self.ACTIVE_LIFECYCLE,
+            self._OWNING_LIFECYCLE,
         ).fetchone()
         return self._task_row(row) if row else None
 

@@ -523,6 +523,8 @@ NOT_LISTED_SECONDS = 300.0
 WATCH_PAUSE_SECONDS = 600.0
 # How long a job's cloud gives no answer before the bell says so (Phase 275).
 CLOUD_SILENT_SECONDS = 600.0
+# How the detail of a job begins that no job behind it can pass (Phase 276).
+NO_FREE_SLOT = "waiting for a free instance slot"
 # How often a machine is asked how full its disks are (Phase 173).
 DISK_LOOK_SECONDS = 120.0
 # A sleep of this computer (awake.py) is told when it was this long, once we
@@ -2855,11 +2857,15 @@ class Dispatcher:
 
     def _auto_managed_wait(self, task: dict) -> str | None:
         """Why an auto-managed job has no machine yet."""
-        if task["lifecycle"] != "queued":
-            return task.get("lifecycle_detail") or None
         first = self.db.active_auto_managed_task()
-        return (f"auto-managed jobs run one at a time, and {_job(first)} is "
-                f"{first['lifecycle']}" if first else None)
+        if first is None and task["lifecycle"] == "queued":
+            first = next((job for job in self.db.pending_auto_managed_tasks()
+                          if (job["lifecycle_detail"] or "").startswith(NO_FREE_SLOT)),
+                         None)
+        if first and first["id"] != task["id"]:
+            return (f"auto-managed jobs run one at a time, and {_job(first)} is "
+                    f"{first['lifecycle']}")
+        return task.get("lifecycle_detail") or None
 
     def _pick_dispatchable(self) -> list[tuple[dict, str, ManagedConnection]]:
         """Every queued task that has an eligible connected instance RIGHT
@@ -5321,7 +5327,8 @@ class Dispatcher:
             waiting -> launching -> ready -> running -> syncing -> terminating -> done
 
         Sequential (v1): at most one auto-managed job holds the single-instance
-        slot at a time; the next waits its turn. Every guarded step routes
+        slot at a time; the next waits its turn. One that only waits, for a GPU
+        or for its cloud, holds none, and is passed (Phase 276). Every guarded step routes
         through the SAME orchestrator functions the dashboard uses
         (request_launch, sync_ephemeral, terminate) — no guard is duplicated
         or bypassed. The loop is stateless across ticks (it reads the job's
@@ -5342,19 +5349,12 @@ class Dispatcher:
         # the slot is free (the current one reached a terminal state).
         job = self.db.active_auto_managed_task()
         if job is None:
-            job = self._next_ready_auto_job()
-            if job is None:
-                return
+            await self._launch_for_the_next()
+            return
         if job["id"] in self._cancelling:
             return
         lc = job["lifecycle"]
-        if lc in ("queued", "waiting"):
-            self._launching_for = job["id"]
-            try:
-                await self._auto_launch(job)
-            finally:
-                self._launching_for = None
-        elif lc == "launching":
+        if lc == "launching":
             self._auto_check_boot(job)
         elif lc in ("ready", "running"):
             # 'ready' normally just waits for the task loop to dispatch, but a
@@ -5368,23 +5368,46 @@ class Dispatcher:
         elif lc == "terminating":
             await self._auto_terminate(job)
 
-    def _next_ready_auto_job(self) -> dict | None:
-        """Oldest pending auto-managed job whose dependencies are met.
+    def _ready_auto_jobs(self):
+        """The auto-managed jobs that a machine may be launched for, oldest first.
 
         Promotion LAUNCHES a GPU, so a child whose parent is still running
         must not be promoted - a box booted early bills for the whole wait.
         The child waits on its parent, not on the slot, so a younger
         independent job may take the slot meanwhile and nothing starves.
         Doomed jobs (a parent that can never succeed) settle as skipped here
-        rather than clogging the pending scan."""
-        for job in self.db.pending_auto_managed_tasks():
+        rather than clogging the pending scan. Each is read when its turn
+        comes: a person may have cancelled it while a cloud was asked for the
+        one before."""
+        for listed in self.db.pending_auto_managed_tasks():
+            job = self.db.get_task(listed["id"])
+            if (job is None or job["lifecycle"] not in ("queued", "waiting")
+                    or job["id"] in self._cancelling):
+                continue
             met, blocked = self._dep_state(job)
             if blocked:
                 self._skip_task(job, blocked)
+            elif met:
+                yield job
+
+    async def _launch_for_the_next(self) -> None:
+        """A launch for the first of them that can have one (Phase 276). A job
+        that waited for a rare GPU used to keep every other one waiting."""
+        silent: dict[str, str] = {}     # what clouds said that cannot be asked
+        for job in self._ready_auto_jobs():
+            cloud = self._job_provider(job)
+            if cloud in silent:         # it can take half a minute to say nothing
+                self._transition(job, "waiting", detail=silent[cloud],
+                                 audit_action="auto_manage_waiting_cloud")
                 continue
-            if met:
-                return job
-        return None
+            self._launching_for = job["id"]
+            try:
+                if await self._auto_launch(job):
+                    return
+            finally:
+                self._launching_for = None
+            if job["id"] in self._cloud_silent_since:
+                silent[cloud] = self.db.get_task(job["id"])["lifecycle_detail"]
 
     def _job_instance_id(self, job: dict,
                          launch_id: str | None = None) -> str | None:
@@ -5522,8 +5545,9 @@ class Dispatcher:
                 f"{_job(job)} wants a {job['gpu_type']}. {said} The job starts by "
                 f"itself once that works again.", ref=f"{job['id']}:cloud")
 
-    async def _auto_launch(self, job: dict) -> None:
-        """queued/waiting -> launching, through the guarded launch path."""
+    async def _auto_launch(self, job: dict) -> bool:
+        """queued/waiting -> launching, through the guarded launch path. False:
+        nothing came of it, and that says nothing about the job behind it."""
         silent_since = self._cloud_silent_since.pop(job["id"], None)
         # Image preflight FIRST: never boot (and bill) a GPU to discover at
         # docker-pull time that the template's image does not exist.
@@ -5532,7 +5556,7 @@ class Dispatcher:
             image_error = await self._image_preflight(template)
             if image_error is not None:
                 self._fail(job, image_error)
-                return
+                return False
         # Capacity pre-check: a full region parks the job instead of burning
         # launch attempts into a wall (the old behavior failed the job after
         # the retries ran out). Unknown fails open.
@@ -5540,7 +5564,7 @@ class Dispatcher:
         if await self._capacity_status(job["gpu_type"], job["region"],
                                        provider) is False:
             self._park_for_capacity(job)
-            return
+            return False
         try:
             launch = await self.orchestrator.request_launch(
                 instance_type=job["gpu_type"], region=job["region"],
@@ -5559,26 +5583,27 @@ class Dispatcher:
         except LaunchRejected as exc:
             if exc.status_code == 503:
                 self._wait_for_cloud(job, exc.detail, silent_since)
-                return
+                return False
             if exc.reason_code == "concurrency":
                 # The single slot is busy (a manual/external instance is up).
                 # Wait and retry next tick; do NOT fail the job.
                 self._transition(
                     job, "waiting",
-                    detail=f"waiting for a free instance slot ({exc.detail})",
+                    detail=f"{NO_FREE_SLOT} ({exc.detail})",
                     audit_action="auto_manage_waiting")
-                return
+                return True         # and none is free for the next one either
             # budget / validation / mode: can never admit -> fail with reason.
             self._fail(job, exc.detail)
-            return
+            return False
         except Exception as exc:    # noqa: BLE001 - nothing was admitted
             if silent_since is None:
                 logger.warning("job %s: its launch could not be asked for",
                                job["id"], exc_info=True)
             self._wait_for_cloud(job, _what_it_said(exc), silent_since)
-            return
+            return False
         self._transition(job, "launching", launch_id=launch["id"],
                          detail=f"launching {job['gpu_type']} in {job['region']}")
+        return True
 
     def _auto_check_boot(self, job: dict) -> None:
         """launching -> ready once the launch is active and connected."""

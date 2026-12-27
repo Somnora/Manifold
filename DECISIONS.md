@@ -21287,3 +21287,21 @@ machine was started, nobody asks again: that could pay for two.
 
 - *Fail after some hours of silence*: the job costs nothing while it waits, and
   whoever queued it can cancel it.
+
+## 2026-12-27 - Phase 276: a job that waits lets the others pass
+
+Jobs that bring their own GPU run one at a time, because each holds the one machine
+that the limits allow ("Queue-then-launch", 2026-07-12). A job that waited for
+capacity counted as the one that runs, although it holds no machine: whoever queued
+a job for a rare GPU and then some for a common one saw none of them start, for days
+perhaps. After Phase 275 a cloud that does not answer would have done the same.
+
+Now the oldest job that can have a machine gets one. In each pass the jobs without a
+machine are asked for from the oldest on, and the first launch ends the pass. No free
+slot ends it too, since that holds for all of them. A cloud that cannot be asked is
+asked once in a pass.
+
+- *What it costs*: a rare GPU that turns up while a younger job runs is not taken,
+  because only one machine may run. The older job has the first turn after that.
+- *Several at once when the limits allow it*: the limits, the teardown and the idle
+  check all count on one such job at a time, so that is a change of its own.
