@@ -29,6 +29,8 @@ const CHECK = "sh check.sh";
 
 // -- the scripted model ------------------------------------------------------------
 
+let finish;               // ends the reply to "Say it slowly"
+
 // What the model does, by a word in the person's newest message. Each entry
 // is one reply: [tool, arguments], or text, which ends the run.
 const SCRIPTS = {
@@ -43,6 +45,7 @@ const SCRIPTS = {
     { path: "calc.py", old_text: "TEXT THAT IS NOT THERE", new_text: "x" },
   ]),
   "Leave it": ["Leaving calc.py as it is."],
+  "Say it slowly": [{ text: "This much is there already.", until: new Promise((r) => (finish = r)) }],
   "Look it up": [["mcp__notes__search", { text: "add" }], "The notes say it all."],
   // The first reply only writes its call as text. Nothing has run by the next
   // request, so the model sends the same text again.
@@ -72,6 +75,27 @@ const files = {
 
 await check({ files, models: [MODEL], answer, docker }, async (place) => {
   const { home, repo, bin, base, token, page, requests, call, shot } = place;
+
+  // The page's live stream, to break it in part 5 as a sleeping computer does.
+  // The first one is ended by the backend, after 3 seconds and not an hour.
+  const streams = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/events?stream=true")) streams.push(new URL(r.url()));
+  });
+  await page.addInitScript(() => {
+    const real = window.fetch;
+    window.breakStream = () => {};
+    let limit = sessionStorage.getItem("ended") ? "" : "&max_seconds=3";
+    window.fetch = (url, options) => {
+      if (!String(url).includes("/events?stream=true")) return real(url, options);
+      const cut = new AbortController();
+      window.breakStream = () => cut.abort();
+      const asked = url + limit;
+      limit = "";
+      sessionStorage.setItem("ended", "yes");
+      return real(asked, { ...options, signal: AbortSignal.any([options.signal, cut.signal]) });
+    };
+  });
 
   // 1. A folder nobody allowed: refused, and the form says how to allow it.
   await visit(page, `${base}/workbench/?token=${token}`, "/harness/sessions");
@@ -180,6 +204,28 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   ok(undone.includes("Wrote no file. The last edit of calc.py failed."),
      "and what it did not do", undone);
   await until("the newest turn after sending a message", atTheEnd, 5000);
+
+  // The live stream breaks. It broke for good, and with it all live text; an
+  // hour was enough, because the backend ends each stream then (Phase 256).
+  const cursor = (url) => Number(url.searchParams.get("after"));
+  ok(streams[0].searchParams.has("max_seconds") &&
+     await until("the next stream", () => streams.length > 1, 5000).catch(() => false) &&
+     cursor(streams[1]) > 0, "a stream that the backend ends is opened again");
+  const before = streams.length;
+  await page.evaluate(() => window.breakStream());
+  const back = await until("the stream", () => streams.length > before, 5000).catch(() => false);
+  ok(back && cursor(streams.at(-1)) >= cursor(streams.at(-2)) && cursor(streams.at(-1)) > 0,
+     "a broken live stream is opened again, where it stopped");
+  await composer.fill("Say it slowly");
+  await composer.press("Enter");
+  ok(await until("live text", async () => squash(await stream.innerText())
+       .includes("This much is there already."), 8000).catch(() => false) &&
+     (await view()).status === "running", "text is shown while the model still writes it");
+  finish();
+  await until("the reply to end", async () => (await view()).status === "completed");
+  await until("one copy of it", async () => squash(await stream.innerText())
+    .split("This much is there already.").length === 2, 8000);
+  ok(true, "and stands there once when it is done");
 
   // 6. A call written as text: the model is told that nothing ran, the call
   // it sends again runs, and the page says whose words that note is.

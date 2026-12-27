@@ -12,7 +12,7 @@ import {
   type HarnessTurn,
   type Instance,
 } from "@/lib/api";
-import { authHeaders } from "@/lib/token";
+import { followSession, type SessionEvent } from "@/lib/sessionEvents";
 import { usePolling } from "@/lib/usePolling";
 import { useFollow } from "@/lib/useFollow";
 import { CopyButton } from "@/components/CopyButton";
@@ -240,92 +240,55 @@ export default function WorkbenchPage() {
     setActionMsg("");
   }
 
-  // Live SSE reader with strict AbortController cleanup (zero raw setInterval).
+  // Live text and output, between the polls above.
   useEffect(() => {
     const ctrl = new AbortController();
-    let active = true;
 
-    async function connectSse() {
-      setLiveThinking("");
-      setLiveText("");
-      setLiveToolOutput("");
-      if (!activeId) return;
-      try {
-        const resp = await fetch(api.harnessEventsUrl(activeId, 0), {
-          headers: authHeaders(),
-          signal: ctrl.signal,
-        });
-        if (!resp.ok || !resp.body) {
-          if (active) setSseConnected(false);
-          return;
-        }
-        if (active) setSseConnected(true);
-        const reader = resp.body.getReader();
-        const dec = new TextDecoder();
-        let buffer = "";
-        while (active) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += dec.decode(value, { stream: true });
-          const blocks = buffer.split("\n\n");
-          buffer = blocks.pop() ?? "";
-          for (const block of blocks) {
-            const dataLine = block
-              .split("\n")
-              .find((l) => l.startsWith("data:"));
-            if (!dataLine) continue;
-            try {
-              const ev = JSON.parse(dataLine.slice(5).trim());
-              const kind = ev?.kind as string;
-              const d = ev?.data ?? {};
-              if (kind === "reasoning_delta" && d.text) {
-                setLiveThinking((prev) => prev + String(d.text));
-              } else if (kind === "text_delta" && d.text) {
-                setLiveText((prev) => prev + String(d.text));
-              } else if (kind === "tool_output_delta" && d.text) {
-                setLiveToolOutput((prev) => (prev + String(d.text)).slice(-4000));
-              } else if (kind === "assistant_turn") {
-                setLiveThinking("");
-                setLiveText("");
-                refreshSession();
-              } else if (
-                kind === "tool_result" ||
-                kind === "session_status" ||
-                kind === "checkpoint_created" ||
-                kind === "tier_escalated" ||
-                kind === "subagent_spawned" ||
-                kind === "subagent_integrated" ||
-                kind === "subagent_cancelled"
-              ) {
-                setLiveToolOutput("");
-                refreshSession();
-                refreshSessions();
-                refreshSwarm();
-              } else if (
-                kind === "command_allow_granted" ||
-                kind === "command_allow_revoked"
-              ) {
-                // Not with the kinds above: a command may be running, and
-                // its live output must stay on screen.
-                refreshSession();
-              }
-            } catch {
-              /* ignore keep-alive or partial chunk */
-            }
-          }
-        }
-      } catch {
-        /* aborted on unmount/session change */
-      } finally {
-        if (active) setSseConnected(false);
+    function onEvent({ kind, data }: SessionEvent) {
+      const text = data?.text ? String(data.text) : "";
+      if (kind === "reasoning_delta") {
+        setLiveThinking((prev) => prev + text);
+      } else if (kind === "text_delta") {
+        setLiveText((prev) => prev + text);
+      } else if (kind === "tool_output_delta") {
+        setLiveToolOutput((prev) => (prev + text).slice(-4000));
+      } else if (kind === "assistant_turn") {
+        setLiveThinking("");
+        setLiveText("");
+        refreshSession();
+      } else if (
+        kind === "tool_result" ||
+        kind === "session_status" ||
+        kind === "checkpoint_created" ||
+        kind === "tier_escalated" ||
+        kind === "subagent_spawned" ||
+        kind === "subagent_integrated" ||
+        kind === "subagent_cancelled"
+      ) {
+        setLiveToolOutput("");
+        refreshSession();
+        refreshSessions();
+        refreshSwarm();
+      } else if (
+        kind === "command_allow_granted" ||
+        kind === "command_allow_revoked"
+      ) {
+        // Not with the kinds above: a command may be running, and
+        // its live output must stay on screen.
+        refreshSession();
       }
     }
 
-    connectSse();
-    return () => {
-      active = false;
-      ctrl.abort();
-    };
+    async function follow() {
+      setLiveThinking("");
+      setLiveText("");
+      setLiveToolOutput("");
+      setSseConnected(false);
+      if (activeId) await followSession(activeId, ctrl.signal, onEvent, setSseConnected);
+    }
+
+    follow();
+    return () => ctrl.abort();
   }, [activeId, refreshSession, refreshSessions, refreshSwarm]);
 
   function resizeComposer(el: HTMLTextAreaElement | null) {
@@ -696,7 +659,11 @@ export default function WorkbenchPage() {
                           className={`h-2 w-2 rounded-full ${
                             sseConnected ? "bg-teal-500" : "bg-zinc-300"
                           }`}
-                          title={sseConnected ? "SSE live" : "Polling"}
+                          title={
+                            sseConnected
+                              ? "Live: text and output appear as they come"
+                              : "Not live now: this page asks every few seconds, and goes back for the live text by itself"
+                          }
                         />
                       </div>
                       <p className="truncate font-mono text-[10px] text-zinc-500">

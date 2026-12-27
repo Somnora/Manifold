@@ -51,7 +51,8 @@ const freePort = () =>
   });
 
 // An OpenAI-style model server. `answer(body)` gives the reply to one chat
-// request: text, [tool, arguments], a list of such calls, or
+// request: text, [tool, arguments], a list of such calls, { text, until } for
+// text whose end comes only when the promise `until` is kept, or
 // { status, error } for a request the server refuses.
 function startModel(port, models, answer) {
   const requests = [];
@@ -68,7 +69,8 @@ function startModel(port, models, answer) {
     req.on("end", () => {
       const body = JSON.parse(raw);
       requests.push(body);
-      const step = answer(body);
+      const reply = answer(body);
+      const step = reply.until ? reply.text : reply;
       if (step.error) {
         res.writeHead(step.status, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: { message: step.error } }));
@@ -96,11 +98,13 @@ function startModel(port, models, answer) {
         })}\n\n`;
       res.setHeader("content-type", "text/event-stream");
       res.write(chunk({ delta, finish_reason: null }));
-      res.write(chunk(
-        { delta: {}, finish_reason: isText ? "stop" : "tool_calls" },
-        { prompt_tokens: prompt, completion_tokens: 20, total_tokens: prompt + 20 },
-      ));
-      res.end("data: [DONE]\n\n");
+      Promise.resolve(reply.until).then(() => {
+        res.write(chunk(
+          { delta: {}, finish_reason: isText ? "stop" : "tool_calls" },
+          { prompt_tokens: prompt, completion_tokens: 20, total_tokens: prompt + 20 },
+        ));
+        res.end("data: [DONE]\n\n");
+      });
     });
   });
   return new Promise((resolve) =>

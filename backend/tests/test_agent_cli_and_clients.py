@@ -596,6 +596,58 @@ def test_agent_cli_slash_commands_undo_clients_and_guarded_teardown(tmp_path, mo
     asyncio.run(_run())
 
 
+class _Breaks(httpx.AsyncByteStream):
+    """A stream that ends as one does when the other program is gone."""
+
+    async def __aiter__(self):
+        yield b'id: 7\ndata: {"id": 7, "kind": "text_delta", "data": {"text": "Half"}}\n\n'
+        raise httpx.ReadError("connection reset")
+
+
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_agent_cli_outlives_a_broken_connection(monkeypatch, comes_back):
+    """Phase 256: it ended with a traceback, and the session went on alone."""
+    monkeypatch.setattr(agent_cli, "WAITS_AFTER_A_BREAK", (0, 0, 0))
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        asked.append(path)
+        if path.endswith("/events"):
+            if request.url.params["after"] == "0":
+                return httpx.Response(200, stream=_Breaks())
+            return httpx.Response(200, text='id: 9\ndata: {"id": 9, "kind": '
+                                  '"session_status", "data": {"status": "completed"}}\n\n')
+        gone = [p for p in asked if p == "/health"]
+        if "/harness/sessions/hs_1/events" in asked and (len(gone) < 2 or not comes_back):
+            raise httpx.ConnectError("nobody there")
+        if path == "/health":
+            return httpx.Response(200, json={"status": "ok", "mock": False})
+        after_the_break = asked.count("/harness/sessions/hs_1/events") < 2
+        return httpx.Response(200, json={
+            "id": "hs_1", "status": "running" if after_the_break else "completed"})
+
+    async def follow():
+        out: list[str] = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                                     base_url="http://test") as http:
+            cli = agent_cli.AgentCLI(api_url="http://test", client=http,
+                                     output_fn=out.append, use_color=False)
+            cli.session_id = "hs_1"
+            return await cli.follow_until_settled(interactive=False), "".join(out)
+
+    if comes_back:
+        view, text = asyncio.run(follow())
+        assert view["status"] == "completed"
+        assert "The connection to Manifold broke. Trying again." in text
+        # Before anything else, whether it is Manifold that answers there.
+        assert asked[1] == "/health"
+    else:
+        with pytest.raises(agent_cli.CliHttpError) as end:
+            asyncio.run(follow())
+        assert "--resume hs_1" in end.value.detail
+
+
 def test_agent_cli_names_a_cloud_that_did_not_answer():
     """"none running" said nothing about the cloud that had not been read."""
     fleet = {"instances": [], "clouds_not_answering": []}

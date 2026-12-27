@@ -20852,3 +20852,22 @@ do not answer. `list_persistent_files` said "available: (none)" when the list
 of filesystems could not be read. It passes the reason on, as `_pick_instance`
 beside it already did. The doctor counted "0 known" instances while a cloud did
 not answer, and names that cloud now.
+
+## 2026-12-26 - Phase 256: a stream that ends is opened again
+
+The backend ends every session stream after an hour and says "reconnect with
+after=N". The Workbench opened one when a session was chosen and never again:
+after an hour, a sleeping computer or a restart of Manifold, no live text came
+until somebody chose another session. The page still asked every few seconds, so
+finished steps appeared and only a small dot turned grey.
+
+`dashboard/lib/sessionEvents.ts` follows a session now: it goes back with the
+number of the last event, waits longer each time (up to ten seconds, and from
+the start again only when something arrived, see Phase 254), and gives a stream
+up that was silent for 45 seconds, because the backend sends a sign of life
+every 15. It stops at a refusal (4xx), which asking again does not change.
+
+`manifold-agent` did go back after an end, but a connection that broke in the
+middle ended the program with a traceback. It asks for half a minute now,
+checks first that it is Manifold that answers there, and names `--resume` when
+nobody does.

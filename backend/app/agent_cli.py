@@ -33,6 +33,9 @@ from dotenv import dotenv_values
 
 DEFAULT_BREADCRUMB_PATH = Path.home() / ".config" / "manifold" / "manifold.json"
 REST_STATUSES = frozenset({"idle", "completed", "failed", "paused", "cancelled"})
+# How long to go on asking when the connection broke: half a minute in all,
+# which is enough for a backend that is started again.
+WAITS_AFTER_A_BREAK = (0.5, 1, 2, 4, 8, 15)
 
 
 def discover_api_url(
@@ -989,13 +992,18 @@ class AgentCLI:
         sid = self.session_id
         try:
             while True:
-                if self.use_sse:
-                    await self._consume_sse_pass(sid, interactive=interactive)
-                else:
-                    settled = await self._consume_poll_pass(sid, interactive=interactive)
-                    if settled:
-                        break
-                view = await self._req("GET", f"/harness/sessions/{sid}")
+                try:
+                    if self.use_sse:
+                        await self._consume_sse_pass(sid, interactive=interactive)
+                    else:
+                        settled = await self._consume_poll_pass(sid, interactive=interactive)
+                        if settled:
+                            break
+                    view = await self._req("GET", f"/harness/sessions/{sid}")
+                except (httpx.HTTPError, CliHttpError) as exc:
+                    if isinstance(exc, CliHttpError) and exc.status:
+                        raise               # an answer, and it was no
+                    view = await self._after_a_break(sid)
                 status = view.get("status")
                 if status == "waiting_approval":
                     decided = await self.handle_pending_approvals(interactive=interactive)
@@ -1010,6 +1018,25 @@ class AgentCLI:
             await self.interrupt_session(cancel=False)
             return await self._req("GET", f"/harness/sessions/{sid}")
         return await self._req("GET", f"/harness/sessions/{sid}")
+
+    async def _after_a_break(self, sid: str) -> dict:
+        """The connection broke while a session ran: Manifold was started
+        again, or this computer slept. The session is kept there, so ask how
+        it is (a broken stream used to end this program with a traceback)."""
+        self.ui.warn("The connection to Manifold broke. Trying again.")
+        # Another program may have its port by now, and must not get the token.
+        self._is_manifold = False
+        problem = ""
+        for seconds in WAITS_AFTER_A_BREAK:
+            await asyncio.sleep(seconds)
+            try:
+                return await self._req("GET", f"/harness/sessions/{sid}")
+            except CliHttpError as exc:
+                if exc.status:
+                    raise
+                problem = exc.detail
+        raise CliHttpError(0, f"{problem} The session is kept: go on later with "
+                              f"`manifold-agent --resume {sid}`.")
 
     async def _consume_poll_pass(self, sid: str, *, interactive: bool) -> bool:
         page = await self._req(
