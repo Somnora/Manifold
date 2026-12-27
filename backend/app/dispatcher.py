@@ -549,6 +549,9 @@ CLOUD_SILENT_SECONDS = 600.0
 LOST_ANSWERS = 3
 # How the detail of a job begins that no job behind it can pass (Phase 276).
 NO_FREE_SLOT = "waiting for a free instance slot"
+# And of one that a smaller job can pass: what it needs is held by other
+# machines, the spend limit or its volume (Phase 304).
+NO_ROOM = "waiting until another machine is ended"
 # How often a machine is asked how full its disks are (Phase 173).
 DISK_LOOK_SECONDS = 120.0
 # A sleep of this computer (awake.py) is told when it was this long, once we
@@ -5576,11 +5579,18 @@ class Dispatcher:
         """A launch for the first of them that can have one (Phase 276). A job
         that waited for a rare GPU used to keep every other one waiting."""
         silent: dict[str, str] = {}     # what clouds said that cannot be asked
+        no_room: dict[tuple, str] = {}  # for which machines there is none now
         for job in self._ready_auto_jobs():
             cloud = self._job_provider(job)
             if cloud in silent:         # it can take half a minute to say nothing
                 self._transition(job, "waiting", detail=silent[cloud],
                                  audit_action="auto_manage_waiting_cloud")
+                continue
+            alike = (cloud, job["gpu_type"], job["region"], job["filesystem"],
+                     job.get("created_by"))
+            if alike in no_room:
+                self._transition(job, "waiting", detail=no_room[alike],
+                                 audit_action="auto_manage_waiting")
                 continue
             self._launching_for = job["id"]
             try:
@@ -5588,8 +5598,11 @@ class Dispatcher:
                     return
             finally:
                 self._launching_for = None
+            said = (self.db.get_task(job["id"]) or {}).get("lifecycle_detail") or ""
             if job["id"] in self._cloud_silent_since:
-                silent[cloud] = self.db.get_task(job["id"])["lifecycle_detail"]
+                silent[cloud] = said
+            elif said.startswith(NO_ROOM):
+                no_room[alike] = said
 
     def _job_instance_id(self, job: dict,
                          launch_id: str | None = None) -> str | None:
@@ -5774,6 +5787,10 @@ class Dispatcher:
                     detail=f"{NO_FREE_SLOT} ({exc.detail})",
                     audit_action="auto_manage_waiting")
                 return True         # and none is free for the next one either
+            if exc.room_later:
+                self._transition(job, "waiting", detail=f"{NO_ROOM} ({exc.detail})",
+                                 audit_action="auto_manage_waiting")
+                return False
             # budget / validation / mode: can never admit -> fail with reason.
             self._fail(job, exc.detail)
             return False

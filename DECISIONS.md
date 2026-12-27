@@ -21908,3 +21908,23 @@ asked before the copy now. Tried on such a disk.
 **Known and left.** On such a disk a second try of a refused termination copies a file with such a letter
 once more, under a marked name. Nobody can tell there whether the file in its place has the same name or
 the other spelling of it, and two copies are better than one too few.
+
+## 2026-12-27 - Phase 304: a job waits until there is room for its machine
+
+A job that brings its own GPU waits when no further machine is allowed. A refusal by the
+spend limit counted as final ("Queue-then-launch", 2026-07-12). That was right while one
+machine was the limit: then the launch is over the limit by itself. With two or more
+allowed, a machine that somebody works on can use up what the job needs, and the job
+failed for good although it only had to wait. The same went for the spend limit of the
+person who queued it, and for a Google data volume that another machine holds.
+
+**What.** The guard that refuses says whether the launch would pass once the others are
+ended (`room_later` of `LaunchRejected`). The job waits then, and its card has the
+guard's sentence. One that is over the limit by itself still fails at once. A launch that
+lost the volume to another one at the last moment is asked for again (`nothing_came_of`).
+
+- *Smaller jobs may pass it*, as with one that waits for a rare GPU (Phase 276). It has
+  the first turn once the job that passed is over, because these jobs run one at a time.
+- *Jobs that ask for the same machine* are asked about once in a pass, so a long queue
+  does not send the cloud a question for each of them every five seconds.
+- *The bell does not ring.* Nothing is wrong, and nothing costs money that did not before.

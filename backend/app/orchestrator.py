@@ -248,22 +248,24 @@ MEASURE_COPIES_SECONDS = 20.0
 class LaunchRejected(Exception):
     """A launch request refused before any Lambda API launch call.
 
-    reason_code labels WHICH check refused, so callers can classify the
-    rejection without re-deriving the guard's math. The auto-manage lifecycle
-    uses it to tell a transient refusal (concurrency: the single slot is busy,
-    wait and retry) from a permanent one (budget/validation/mode/provider:
-    fail the job). Values: "validation" | "mode" | "concurrency" | "budget"
-    | "provider". "provider" covers a cloud that is unknown, not set up, or
-    could not be read at all - none of which a retry loop can fix, and all
-    of which carry the sentence that does.
+    reason_code labels WHICH check refused. Values: "validation" | "mode" |
+    "concurrency" | "budget" | "provider". "provider" covers a cloud that is
+    unknown, not set up, or could not be read at all - none of which a retry
+    loop can fix, and all of which carry the sentence that does.
+
+    room_later: other machines are in the way, and the same launch passes
+    this check once they are ended. A queued job waits then, and fails
+    otherwise. The guard that refuses says it, so nobody has to do its
+    arithmetic again (Phase 304).
     """
 
     def __init__(self, status_code: int, detail: str,
-                 reason_code: str = "validation"):
+                 reason_code: str = "validation", *, room_later: bool = False):
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
         self.reason_code = reason_code
+        self.room_later = room_later
 
 
 class TerminationBlocked(Exception):
@@ -793,6 +795,8 @@ def nothing_came_of(launch: dict) -> str | None:
         return "Manifold was restarted during the launch"
     if "nothing was sent" in error:
         return "the cloud could not be reached"
+    if "is already attached to another instance" in error:      # gcp_provider.py
+        return "another machine took its volume first"
     return None
 
 
@@ -1998,7 +2002,8 @@ class Orchestrator:
                     f"exceed the limit of {limit}. Terminate instances first "
                     f"or raise the limit under Settings -> Spending guardrails."
                 )
-            raise LaunchRejected(409, detail, reason_code="concurrency")
+            raise LaunchRejected(409, detail, reason_code="concurrency",
+                                 room_later=True)
 
         # Cloud-visible spend PLUS the spend already committed by pending
         # launches — the budget parallel of the pending count above.
@@ -2026,7 +2031,8 @@ class Orchestrator:
                     f"over the ${budget_cents / 100:.2f} limit "
                     f"(Settings -> Spending guardrails)."
                 )
-            raise LaunchRejected(409, detail, reason_code="budget")
+            raise LaunchRejected(409, detail, reason_code="budget",
+                                 room_later=added_cents <= budget_cents)
 
         # Phase 81: the per-principal ceiling, judged against the same live
         # baseline as the global guards (and the same pending-launch
@@ -2058,7 +2064,8 @@ class Orchestrator:
                         f"(${added_cents / 100:.2f}/hr) would exceed it. "
                         f"Terminate one of its instances, or have an admin "
                         f"raise the ceiling (Settings -> API access).",
-                        reason_code="principal_budget")
+                        reason_code="principal_budget",
+                        room_later=added_cents <= ceiling_cents)
         return current_spend, budget_cents, warnings
 
     def hourly_budget_cents(self) -> int:
@@ -2316,7 +2323,8 @@ class Orchestrator:
         if users:
             raise LaunchRejected(
                 409, await self._volume_holder_detail(name, users[0],
-                                                      cloud_provider))
+                                                      cloud_provider),
+                room_later=True)
 
     async def _volume_holder_detail(self, name: str, holder: str,
                                     cloud_provider) -> str:
