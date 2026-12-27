@@ -201,7 +201,7 @@ from app.harness.workspace import (
 )
 from app.harness.workspace import same_or_inside as same_or_inside_local
 from app.model_client import ModelClientError
-from app.patience import Patience
+from app.patience import MACHINE_LOOK_SECONDS, PATIENCE_SECONDS, Patience
 
 log = logging.getLogger("manifold.harness.runtime")
 
@@ -926,6 +926,8 @@ class _Run:
     approval_ids: dict[str, str] = field(default_factory=dict)
     repairs_in_row: int = 0
     force_compact: bool = False
+    # Its machine did not answer for all of PATIENCE_SECONDS.
+    machine_given_up: bool = False
     compact_cause: str | None = None
     # The current model call already compacted once after the server said
     # the request was too long; a second overflow pauses (DESIGN 11.3).
@@ -3641,26 +3643,30 @@ class HarnessRuntime:
             self.events.publish(sid, "session_status",
                                 {"status": "paused", "reason": ACCESS_REVOKED_REASON})
 
+    @staticmethod
+    async def _checkpoint_support(session: dict, adapter) -> tuple[bool, str | None, tuple]:
+        """Whether changes can be undone, why not, and the folders of git."""
+        if session["workspace_kind"] == "none":
+            return False, "this session has no workspace", ()
+        try:
+            ok, reason = await checkpoint_support(adapter)
+            return ok, reason, tuple(await adapter.git_dirs())
+        except WorkspaceError as exc:
+            return False, str(exc), ()
+
     async def _prepare_run(self, session: dict, run_seq: int, *,
                            role: str = "admin") -> _Run:
         """The adapter, registry, tool context and approval gate of a run."""
         sid = session["id"]
         adapter = self._adapter(session)
-        if session["workspace_kind"] == "none":
-            ok, reason, git_dirs = False, "this session has no workspace", ()
-        else:
-            try:
-                ok, reason = await checkpoint_support(adapter)
-                git_dirs = await adapter.git_dirs()
-            except WorkspaceError as exc:
-                ok, reason, git_dirs = False, str(exc), ()
+        ok, reason, git_dirs = await self._checkpoint_support(session, adapter)
         specs = await self._session_mcp_specs(session)
         registry = self._registry_for(session, specs)
         audit = audit_writer(self.db, by=session.get("created_by"))
         ctx = ToolContext(
             session=session, adapter=adapter, settings=self.hs,
             scratch_root=self.scratch_root, session_chain=self._session_chain(session),
-            checkpoints_available=ok, checkpoints_reason=reason, git_dirs=tuple(git_dirs),
+            checkpoints_available=ok, checkpoints_reason=reason, git_dirs=git_dirs,
             emit_output=lambda _text: None, on_start=lambda _info: None, audit=audit,
             store=self.store, services=self._services(), mcp=self._mcp, mcp_specs=specs,
             rollback_blocked=lambda: self._busy_sharer(self._session_or_404(sid),
@@ -5068,6 +5074,56 @@ class HarnessRuntime:
             checkpoints_available=run.checkpoints_available,
             checkpoints_reason=run.checkpoints_reason)
 
+    async def _wait_for_its_machine(self, run: _Run) -> bool:
+        """Before a tool runs: wait until the machine that the session works
+        on answers again (Phase 297). After a change of network that takes a
+        minute or two, and meanwhile every tool said "not connected": the
+        model gave up, or the session paused because the same call failed
+        again and again.
+
+        True when it was away and is back. Once PATIENCE_SECONDS are over the
+        tools say so themselves, and the model can tell how far it came."""
+        session = run.ctx.session
+        if session["workspace_kind"] != "remote_gpu":
+            return False
+        iid = session["instance_id"]
+
+        def silent():
+            """Its connection, while that is being made again. A machine that
+            has none was ended, and never comes back."""
+            conn = self._connection_for(iid)
+            return conn if conn and conn.ssh_connection() is None else None
+        conn = silent()
+        if conn is None:
+            run.machine_given_up = False
+        if conn is None or run.machine_given_up:
+            return False
+        self.events.publish(run.sid, "machine_waiting", {
+            "instance_id": iid,
+            "message": getattr(conn, "last_error", "") or "no answer"})
+        for _ in range(round(PATIENCE_SECONDS / MACHINE_LOOK_SECONDS)):
+            await self._sleep(MACHINE_LOOK_SECONDS)
+            self._stop_if_asked(run.sid)
+            if silent() is None:
+                break
+        else:
+            run.machine_given_up = True
+            return False
+        # What the run knows of git, if it asked while nobody answered: without
+        # checkpoints every further change needs a person's approval.
+        run.checkpoints_available, run.checkpoints_reason, git_dirs = (
+            await self._checkpoint_support(session, run.adapter))
+        run.ctx = dataclasses.replace(run.ctx, git_dirs=git_dirs)
+        return True
+
+    async def _its_machine_was_away(self, run: _Run) -> bool:
+        """After something went wrong before a tool ran: was it the link, and
+        is that back? A silent network shows only when a command is sent."""
+        if run.ctx.session["workspace_kind"] != "remote_gpu":
+            return False
+        await asyncio.sleep(0.1)        # until its connection has noticed too
+        return await self._wait_for_its_machine(run)
+
     async def _execute_batch(self, run: _Run, assistant_turn: dict) -> None:
         """Run the reply's calls: consecutive parallel-safe calls together,
         everything else one at a time, in order. Results are persisted in
@@ -5098,9 +5154,14 @@ class HarnessRuntime:
         try:
             index = 0
             while index < allowed:
+                await self._wait_for_its_machine(run)
                 item = items[index]
                 if item.prepared is None:
                     item.prepared = await self._prepare(run, item.call)
+                    if ((item.prepared.error or item.prepared.approval_class)
+                            and await self._its_machine_was_away(run)):
+                        item.prepared = None    # what it saw was no machine
+                        continue
                 if item.prepared.error is None and not item.prepared.parallel_safe:
                     await self._run_sequential(run, item)
                     await self._settle_output(run, item)
@@ -5388,6 +5449,9 @@ class HarnessRuntime:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if await self._its_machine_was_away(run):
+                run.checkpointed_steps.discard(step)
+                return await self._checkpoint_before(run, item)
             reason = f"the checkpoint failed: {describe_exception(exc)}"
             run.checkpoints_available, run.checkpoints_reason = False, reason
             self._note_checkpoint_unavailable(run, reason, force=True)

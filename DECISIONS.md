@@ -21791,3 +21791,25 @@ mount a second place in the code from which it starts. *Not sending anything bef
 one more question to every machine at every connection, for something that is rare.
 
 **Not changed.** The members of a cluster group fail at once: only a whole group is ever started.
+
+## 2026-12-27 - Phase 297: an agent session waits for its machine
+
+**Found** on the same Ubuntu: the network was silent for 40 seconds while a session worked there. The
+command that ran was reported as it should be (whether it finished is unknown). Then every tool failed at
+once with "not connected". A model tries a few times within seconds and gives up, or the session pauses,
+because one call failed again and again. The machine would have answered a minute later.
+
+**What.** Before a tool runs, the session waits until the connection is back, at most ten minutes, as it
+does for its model (Phase 277). The page and `manifold-agent` say so. After that the tools fail as before,
+and it does not wait again until the machine has answered once: the model can tell how far it came.
+
+A silent network shows only when something is sent. So when the preparation of a call or its checkpoint
+went wrong, the session looks at the connection, waits, and does that part again; nothing had been changed
+yet. Before, a checkpoint that failed this way ended all checkpoints of the run, and every further change
+of a file waited for a person's approval.
+
+**Alternatives.** *Sending a command again that was running when the connection broke*: it may have
+finished, and a second `git push` or training is not harmless. *Waiting before the request to the model*:
+the machine can go silent while the model thinks, and a session that only answers a question needs none.
+
+**Not changed.** A machine that was ended is not waited for: nothing brings it back.

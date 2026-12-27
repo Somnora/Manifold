@@ -152,7 +152,7 @@ export default function WorkbenchPage() {
   // Live SSE streaming deltas (reset whenever turn completes or session changes).
   const [liveThinking, setLiveThinking] = useState("");
   const [liveText, setLiveText] = useState("");
-  // What the model's server said, while it is asked again and again.
+  // What a running session waits for: its model's server, or its machine.
   const [noAnswer, setNoAnswer] = useState("");
   const [liveToolOutput, setLiveToolOutput] = useState("");
   const [sseConnected, setSseConnected] = useState(false);
@@ -252,8 +252,12 @@ export default function WorkbenchPage() {
         // The reply starts again from the beginning.
         setLiveThinking("");
         setLiveText("");
-        setNoAnswer(String(data?.message ?? ""));
+        setNoAnswer(`The model gives no answer, so it is asked again: ${data?.message ?? ""}`);
+      } else if (kind === "machine_waiting") {
+        setNoAnswer(`The machine does not answer, so the session waits for it: ${data?.message ?? ""}`);
       } else if (
+        kind === "turn_started" ||
+        kind === "tool_started" ||
         kind === "reasoning_delta" ||
         kind === "text_delta" ||
         kind === "assistant_turn" ||
@@ -967,7 +971,6 @@ export default function WorkbenchPage() {
                           role="status"
                           className="break-words rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
                         >
-                          The model gives no answer, so it is asked again:{" "}
                           {noAnswer}
                         </p>
                       )}

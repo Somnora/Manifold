@@ -985,6 +985,9 @@ class AgentCLI:
             self.ui.warn(f"The model gives no answer, and is asked again in "
                          f"{float(data.get('wait_seconds') or 0):.0f}s: "
                          f"{data.get('message') or ''}")
+        elif kind == "machine_waiting":
+            self.ui.warn(f"The machine does not answer ({data.get('message')}). "
+                         f"The session goes on when it does.")
         elif kind == "compaction":
             self.ui.warn("Context compacted to preserve prompt window.")
         elif kind == "error":

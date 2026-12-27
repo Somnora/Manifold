@@ -1098,6 +1098,10 @@ the repository, so that the commit its results name can still be looked at.
   broke off or the server had an error, it asks three more times. Each time there is a
   `model_retry` event with the reason. Only then is the session `failed`. A refusal,
   such as a wrong key, ends it at once.
+- When the GPU instance of a session does not answer, the session waits for it before
+  its next tool call, up to ten minutes, with a `machine_waiting` event. After that the
+  tools say that it is not connected. A command that ran when the connection broke is
+  reported as unknown, and is not sent again.
 - `manifold_ops` `launch_gpu` launches exactly the instance type the model
   asked for, the one its approval card names. `launch.fallback_instance_types`
   in `config.yaml` is never used for a session's launch: when the type has

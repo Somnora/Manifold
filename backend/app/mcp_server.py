@@ -3540,7 +3540,7 @@ async def harness_wait_events(session_id: str, after: int = 0,
     asking), command_allow_granted, command_allow_revoked,
     checkpoint_created, compaction, rollback, error, steer_queued (a message
     was queued; deferred=true: its run waits for a rollback), steer_consumed
-    (the model read it), access_revoked, model_retry, tool_mode_switched,
+    (the model read it), access_revoked, model_retry, machine_waiting, tool_mode_switched,
     checkpoint_unavailable, context_truncation_suspected. Long texts other
     than the model's answers are cut, and say so: harness_get_session
     returns a turn whole.

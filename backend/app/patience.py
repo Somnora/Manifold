@@ -12,6 +12,8 @@ FIRST_WAIT_SECONDS = 5.0
 LONGEST_WAIT_SECONDS = 30.0
 # For requests that cost nothing: they never left, or the server said "not now".
 PATIENCE_SECONDS = 600.0
+# How often a session looks whether the machine it works on answers again.
+MACHINE_LOOK_SECONDS = 3.0
 # How often a request is sent again that a server had, and may have worked on: each
 # one is paid for, and it may be the request itself that breaks the server.
 LOST_ANSWERS = 3
