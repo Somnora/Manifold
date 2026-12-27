@@ -296,13 +296,18 @@ async def test_non_cuda_failures_are_not_retried(tmp_path, db):
 
 
 async def test_gate_fails_open_on_probe_error(dispatcher):
+    """On a machine that is connected. Without a connection the job is not
+    sent either, and the GPU is looked at next time (test_job_never_sent.py)."""
+    from app.connections import CommandTimeout, ConnectionState
     task_id = dispatcher.queue.enqueue(template="gpu-smoke", parameters={})
 
-    class BrokenConn:
-        async def run(self, command, **kwargs):
-            raise ConnectionError("no SSH connection")
+    class StuckConn:
+        state = ConnectionState.CONNECTED
 
-    await dispatcher._ensure_gpu_ready(BrokenConn(), "i-down", task_id)
+        async def run(self, command, **kwargs):
+            raise CommandTimeout("command timed out after 30s")
+
+    await dispatcher._ensure_gpu_ready(StuckConn(), "i-stuck", task_id)
     log = task_log(dispatcher, task_id)
     assert any("preflight skipped" in ln for ln in log)
-    assert "i-down" in dispatcher._gpu_ready
+    assert "i-stuck" in dispatcher._gpu_ready
