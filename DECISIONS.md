@@ -21460,3 +21460,29 @@ training begins.
   it, and the auto-managed job had already paid for its machine when LeRobot refused.
 - Read in LeRobot's source (`configs/train.py`, `common/train_utils.py`); not tried with a
   real training yet.
+
+## 2026-12-27 - Phase 283: every job gets shared memory, and its output at once
+
+Docker gives a container 64 MB of `/dev/shm`. Only the jobs of a multi-node cluster asked
+for more (32g, Phase 118). On one machine:
+
+- vLLM on two or more GPUs needs 240 MB for the messages between its processes, looks how
+  much is there, and does not start (`Insufficient space in /dev/shm`). Every deployment
+  that the plan puts on a machine with 2, 4 or 8 GPUs would end that way.
+- PyTorch's data loaders hand pictures over through it. LeRobot's own instructions say
+  `--shm-size 16gb`; with camera pictures of the usual size, a training ends with "bus
+  error". The trial of August ran, because its pictures have 96 x 96 pixels.
+
+Every job container now gets `--shm-size 32g`. It is a limit and takes nothing by itself, so
+a small machine has no less memory for the rest.
+
+Python also holds back what it prints until 8 KB are together, unless somebody sits at a
+terminal. The progress of a `script-run` job came into the log late, and what it had printed
+before it was killed never did. Every container gets `PYTHONUNBUFFERED=1`; a template can
+set it to nothing.
+
+- *A template key for the size*: nobody would know that they need it before the first job
+  has failed on a machine that costs money.
+- *`--ipc host`*, which vLLM's page shows: the container would share the machine's own
+  shared memory, with every other job there.
+- Read in the sources of vLLM and LeRobot. Not tried on a machine with several GPUs.

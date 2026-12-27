@@ -68,7 +68,8 @@ def test_lerobot_act_render_is_golden(foundry):
     # the NFS bind mounts (checkpoints died at the real gate). The knob
     # restores docker's root default; only "root" is accepted at load.
     assert cmd.startswith(
-        "docker run --rm --name manifold-task-t1 --gpus all --user 0:0")
+        "docker run --rm --name manifold-task-t1 --gpus all --shm-size 32g "
+        "--user 0:0")
     # The mounts, exactly: datasets ro, outputs rw, shared HF cache.
     assert "-v /lambda/nfs/manifold-data/datasets:/data/datasets:ro" in cmd
     assert "-v /lambda/nfs/manifold-data/outputs:/data/output" in cmd

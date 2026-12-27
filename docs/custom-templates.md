@@ -94,6 +94,9 @@ enforces, at save time:
 
 - **Mounts** only under `{persistent}` or `/workspace/ephemeral`. A
   template asking for `/etc` or `/home` is rejected, whoever wrote it.
+- **Every container** gets the machine's GPUs, up to 32 GB of shared memory
+  (`/dev/shm`, for data loaders and models on several GPUs), and
+  `PYTHONUNBUFFERED=1`, so that what a script prints is in the log at once.
 - **Ports**, if declared, are always published on the instance's loopback.
   Nothing a template says can open a public listener. The one exception to
   publishing is `network: mesh` (below): there the container shares a

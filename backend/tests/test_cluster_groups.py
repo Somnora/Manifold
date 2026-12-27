@@ -47,7 +47,7 @@ from app.config import (ClusterSettings, Guardrails, IdleSettings,
                         TaskSettings, TelemetrySettings)
 from app.connections import ConnectionState
 from app.db import Database, utcnow
-from app.dispatcher import (GPU_PROBE_COMMAND, Dispatcher, MESH_SHM_SIZE,
+from app.dispatcher import (GPU_PROBE_COMMAND, Dispatcher, SHM_SIZE,
                             ParameterError, coerce_parameters,
                             render_docker_command, secret_env_payload)
 from app.hf_lookup import FixtureInspector
@@ -305,7 +305,7 @@ def flag(args, name):
 
 def assert_mesh_container(tokens, mesh_ip):
     assert "--network" in tokens and flag(tokens, "--network") == "host"
-    assert flag(tokens, "--shm-size") == MESH_SHM_SIZE
+    assert flag(tokens, "--shm-size") == SHM_SIZE
     assert flag(tokens, "--ulimit") == "memlock=-1"
     assert "-p" not in tokens, "nothing is published under host networking"
     env = docker_env(tokens)

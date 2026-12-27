@@ -1,5 +1,7 @@
 """Task queue, parameter validation, and docker-command rendering."""
 
+import shlex
+
 import pytest
 
 from app.dispatcher import (
@@ -8,7 +10,7 @@ from app.dispatcher import (
     output_paths_for,
     render_docker_command,
 )
-from app.templates import load_templates
+from app.templates import load_templates, parse_template
 from pathlib import Path
 
 REPO_TEMPLATES = Path(__file__).resolve().parent.parent.parent / "templates"
@@ -66,6 +68,31 @@ def test_render_docker_command_quotes_and_substitutes():
     assert "--gpus all" in cmd
     assert "--name manifold-task-t1" in cmd
     assert "hermes" in cmd
+
+
+def test_every_job_has_shared_memory_and_prints_at_once():
+    """Docker gives a container 64 MB of shared memory. vLLM on two GPUs asks for
+    240 and does not start, and a data loader with pictures is killed. Only the
+    jobs of a cluster had more (Phase 283)."""
+    for template in TEMPLATES.values():
+        given = {p.name: p.default if p.default is not None else
+                 {"integer": 1, "boolean": False}.get(p.type, "x")
+                 for p in template.parameters}
+        argv = shlex.split(render_docker_command(
+            template, given, filesystem="fs", task_id="t1"))
+        docker = argv[:argv.index(template.image)]
+        assert docker[docker.index("--shm-size") + 1] == "32g", template.name
+        assert docker.count("--shm-size") == 1
+        assert "PYTHONUNBUFFERED=1" in docker, template.name
+
+
+def test_a_template_may_hold_its_output_back():
+    template = parse_template(
+        "name: held\ndescription: d\nimage: i:1\ncommand: c\n"
+        "env:\n  PYTHONUNBUFFERED: ''\n")
+    command = render_docker_command(template, {}, filesystem="fs", task_id="t1")
+    # Docker keeps the last one.
+    assert command.index("PYTHONUNBUFFERED=1") < command.rindex("PYTHONUNBUFFERED=")
 
 
 def test_render_substitutes_parameters_in_mounts():

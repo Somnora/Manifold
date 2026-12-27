@@ -536,13 +536,15 @@ UP_AGAIN_SECONDS = 60.0
 OUT_OF_REACH_SECONDS = 600.0
 OUT_OF_REACH_AGAIN_SECONDS = 6 * 3600.0
 
-# Shared memory for a mesh container (Phase 118). NCCL and PyTorch move
-# tensors between the GPU processes of one node through /dev/shm, and
-# docker's default of 64 MB stalls or crashes them. vLLM's own multi-node
-# script uses --shm-size 10.24g and SGLang's docs 32g; 32g is a ceiling on
-# a tmpfs, not memory taken up front. --shm-size rather than --ipc host,
-# which would share the HOST's IPC namespace with the container.
-MESH_SHM_SIZE = "32g"
+# Shared memory for every job container. NCCL and PyTorch move tensors between
+# the processes of one machine through /dev/shm, and docker's default is 64 MB.
+# vLLM on more than one GPU asks for 240 MB and does not start with less; a
+# data loader with pictures is killed with "bus error". Only mesh containers had
+# it until Phase 283. vLLM's own multi-node script uses 10.24g, LeRobot's docs
+# 16g and SGLang's 32g; it is a ceiling on a tmpfs, not memory taken up front.
+# --shm-size rather than --ipc host, which would share the HOST's IPC namespace
+# with the container.
+SHM_SIZE = "32g"
 
 
 def mesh_environment(mesh: dict, *, role: str) -> list[tuple[str, str]]:
@@ -603,8 +605,7 @@ def render_docker_command(
     network: mesh template, dispatched onto a node of a mesh-ready cluster
     ({mesh_ip, interface, allow_rdma}). The container then shares the
     node's network namespace (the node's host firewall confines it to the
-    mesh), gets MESH_SHM_SIZE of shared memory and unlimited locked
-    memory for NCCL, and the mesh_environment variables; its ports are NOT
+    mesh), gets unlimited locked memory for NCCL, and the mesh_environment variables; its ports are NOT
     published, because there is nothing to publish under host networking:
     the server binds 127.0.0.1 itself. A network: mesh template rendered
     WITHOUT mesh runs exactly as before, bridged, ports published on
@@ -630,6 +631,7 @@ def render_docker_command(
         "docker run --rm",
         f"--name manifold-task-{task_id}",
         "--gpus all",
+        f"--shm-size {SHM_SIZE}",
     ]
     if template.user:
         # Restores docker's root default for images that drop privileges
@@ -646,7 +648,6 @@ def render_docker_command(
         parts.append("--network host")
     if mesh is not None:
         parts.append("--network host")
-        parts.append(f"--shm-size {MESH_SHM_SIZE}")
         parts.append("--ulimit memlock=-1")
     for volume in template.volumes:
         if volume.host.startswith(PERSISTENT_TOKEN) and persistent_root is None:
@@ -683,6 +684,10 @@ def render_docker_command(
     if mesh is None:
         for host_port, container_port in resolve_ports(template, parameters):
             parts.append(f"-p 127.0.0.1:{host_port}:{container_port}")
+    # Python keeps what it prints until it has 8 KB when nobody sits at a
+    # terminal, so a script's progress came in the log late, and after a kill
+    # not at all. Before the template's own env, which may say otherwise.
+    parts.append("-e PYTHONUNBUFFERED=1")
     for key, value in template.env.items():
         parts.append(f"-e {shlex.quote(f'{key}={value}')}")
     # After the template's own env, so the mesh's values are the ones that
