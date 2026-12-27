@@ -62,14 +62,15 @@ const statusOf = async () => (
   await p.locator("text=/^(open|closed|connecting|reconnecting)$/")
     .first().innerText().catch(() => "")
 ).trim();
-const waitForStatus = async (want, ms) => {
+const until = async (look, ms = 15000) => {
   const end = Date.now() + ms;
   while (Date.now() < end) {
-    if (await statusOf() === want) return true;
-    await sleep(150);
+    if (await look()) return true;
+    await sleep(100);
   }
   return false;
 };
+const waitForStatus = (want, ms) => until(async () => await statusOf() === want, ms);
 const screen = async () => (
   await p.locator(".xterm-rows").first().innerText().catch(() => "")
 ).replace(/\s+/g, " ");
@@ -101,8 +102,12 @@ ok(
 // A marker only this run could have produced, so its survival below cannot be
 // a coincidence, a cached frame, or another run's shell.
 const marker = `mfld-${process.pid}-${process.hrtime.bigint() % 100000n}`;
+// What is typed before a slow shell shows its prompt is shown twice. It has
+// answered once when the sum is there, and what comes then is shown once.
+await type("echo up-$((40+2))\n");
+ok(await until(async () => (await screen()).includes("up-42"), 30000), "its shell is up");
 await type(`echo ${marker}\n`);
-await sleep(2500);
+await until(async () => count(await screen(), marker) === 2, 15000);
 const before = await screen();
 ok(before.includes(marker), `the shell ran a command (${marker})`);
 const echoes = count(before, marker);      // the typed line + its output
@@ -115,8 +120,8 @@ await p.evaluate(() => window.__sockets[window.__sockets.length - 1].close());
 // that flashed - and a panel that declares the shell dead has already told
 // the user to kill the tab, however quickly it changes its mind after.
 const seen = new Set();
-const until = Date.now() + 4000;
-while (Date.now() < until) {
+const watched = Date.now() + 4000;
+while (Date.now() < watched) {
   seen.add(await statusOf());
   await sleep(100);
 }
@@ -190,14 +195,6 @@ const statusQ = async () => (
   await q.locator("text=/^(open|closed|connecting|reconnecting)$/")
     .first().innerText().catch(() => "")
 ).trim();
-const untilQ = async (look, ms = 15000) => {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (await look()) return true;
-    await sleep(100);
-  }
-  return false;
-};
 const screenQ = async () => (
   await q.locator(".xterm-rows").first().innerText().catch(() => "")
 ).replace(/\s+/g, " ");
@@ -205,12 +202,14 @@ const screenQ = async () => (
 await q.goto(`${SITE}/?renderer=dom`, { waitUntil: "domcontentloaded" });
 await sleep(1500);
 await q.getByRole("button", { name: /open local terminal/i }).click();
-ok(await untilQ(async () => await statusQ() === "open"), "a second shell connects");
+ok(await until(async () => await statusQ() === "open"), "a second shell connects");
 const word = `keep-${process.pid}`;
-await untilQ(async () => (await screenQ()).length > 1);
+await until(async () => (await screenQ()).length > 1);
 await q.locator("textarea.xterm-helper-textarea").first().focus();
+await q.keyboard.type("echo up-$((40+2))\n");
+ok(await until(async () => (await screenQ()).includes("up-42"), 30000), "its shell is up too");
 await q.keyboard.type(`echo ${word}\n`);
-ok(await untilQ(async () => count(await screenQ(), word) === 2), "and answers");
+ok(await until(async () => count(await screenQ(), word) === 2), "and answers");
 
 // Somebody writes in another box meanwhile, and keeps the keyboard.
 await q.evaluate(() => {
@@ -232,14 +231,14 @@ ok(asked >= 2 && asked <= 5, `it waits longer each time (${asked} times in 5 s)`
 ok(await q.getByText("No SSH connection to this machine now.").isVisible(), "and says why");
 
 answer = null;
-ok(await untilQ(async () => await statusQ() === "open"), "it is back when the machine is");
-ok(await untilQ(async () => count(await screenQ(), word) === 2), "with the same shell, once");
+ok(await until(async () => await statusQ() === "open"), "it is back when the machine is");
+ok(await until(async () => count(await screenQ(), word) === 2), "with the same shell, once");
 ok(!await q.getByText("No SSH connection to this machine now.").isVisible(), "the reason is gone");
 
 // -- 7. the token is not accepted any more -----------------------------------
 answer = { code: 4401 };
 await drop();
-ok(await untilQ(() => q.getByText("API token required").isVisible(), 6000),
+ok(await until(() => q.getByText("API token required").isVisible(), 6000),
   "a refused token is asked for");
 await sleep(3000);
 ok(await statusQ() === "closed" && asked === 1, `and not tried again (${asked} times)`);
@@ -249,7 +248,7 @@ if (await q.getByText("API token required").isVisible()) {
   await q.getByPlaceholder("paste the API token").fill("a-new-one");
   await q.getByRole("button", { name: "Unlock" }).click();
 }
-ok(await untilQ(async () => await statusQ() === "open"
+ok(await until(async () => await statusQ() === "open"
   && count(await screenQ(), word) === 2), "with a new token the same shell is back");
 
 // -- 8. the backend's own words about a machine it has no connection to ------
@@ -258,7 +257,7 @@ await q.evaluate(() => sessionStorage.setItem("manifold-dock", JSON.stringify({
   active: "t-none", open: true })));
 asked = 0;
 await q.reload({ waitUntil: "domcontentloaded" });
-ok(await untilQ(() => q.getByText(/no connection to this machine/i).isVisible()),
+ok(await until(() => q.getByText(/no connection to this machine/i).isVisible()),
   "a tab of a machine that is not there says so");
 await sleep(3000);
 ok(await statusQ() !== "open" && asked <= 5, `calmly (${asked} times)`);
