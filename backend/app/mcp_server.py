@@ -2671,11 +2671,16 @@ class _FolderDownload:
         """The files there by what is here under their names: the "same" file,
         a "newer" one (somebody worked on it here), some "other" or none. What
         would land "outside" of the folder is not taken: the names come from
-        another machine."""
-        found: dict[str, list] = {"same": [], "newer": [], "other": [], "outside": []}
+        another machine. Nor is a "twin", whose place another one has."""
+        found: dict[str, list] = {"same": [], "newer": [], "other": [], "outside": [],
+                                  "twin": []}
         inside: dict[str, bool] = {}
+        twins = self._twins([name for name, *_ in tree["files"]])
         for file in tree["files"]:
             name, size, modified = file
+            if name in twins:
+                found["twin"].append(file)
+                continue
             folder = os.path.dirname(name)
             if folder not in inside:
                 inside[folder] = self._is_inside(os.path.join(folder, "x"))
@@ -2692,6 +2697,21 @@ class _FolderDownload:
             else:
                 found["newer" if int(here.st_mtime) > modified else "other"].append(file)
         return found
+
+    def _twins(self, names: list[str]) -> set[str]:
+        """A Mac and Windows take "Model.pt" and "model.pt" for one file, and
+        the second was written over the first (Phase 299). The names that have
+        no place of their own here."""
+        first: dict[str, str] = {}
+        twins = {name for name in sorted(names)
+                 if first.setdefault(name.casefold(), name) != name}
+        if not twins:
+            return twins
+        probe = os.path.join(self.local_path, FOLDER_ONE_FILE)
+        open(probe, "wb").close()
+        same = os.path.lexists(os.path.join(self.local_path, FOLDER_ONE_FILE.upper()))
+        os.remove(probe)
+        return twins if same else set()
 
     @staticmethod
     def _is_name(name: str) -> bool:
@@ -2798,11 +2818,17 @@ class _FolderDownload:
                                        if name not in self.refused]),
                 ("kept_newer_here", [name for name, *_ in found["newer"]]),
                 ("left_out", tree["left_out"] + sorted(self.refused)
-                 + [name for name, *_ in found["outside"]])):
+                 + [name for name, *_ in found["outside"]]),
+                ("same_name_here", [name for name, *_ in found["twin"]])):
             if names:
                 result[key] = names[:20]
             if len(names) > 20:
                 result[f"{key}_count"] = len(names)
+        if found["twin"]:
+            result["detail"] = (
+                "This computer takes names that differ only in upper and lower case "
+                "for one file. Those in same_name_here did not come: download each "
+                "with a local_path of its own.")
         return result
 
     def progress(self) -> dict:

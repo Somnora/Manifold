@@ -19,6 +19,7 @@ tested without an instance, an SSH server, or a byte of network.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import posixpath
@@ -26,7 +27,7 @@ import re
 import shlex
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 # Where the relative paths are rooted on the instance. The same folder as in
 # sidecar/manifold_sidecar.py; both would have to change together.
@@ -476,6 +477,11 @@ def local_path(local_dir: str, instance_id: str, rel_path: str) -> Path:
     instances rescuing the same filename never collide and the layout still
     reads like the box it came from. Same confinement rule as above: a path
     from the instance can never write outside the rescue directory.
+
+    A Mac and Windows take "Model.pt" and "model.pt" for one file, Linux does
+    not: the second was written over the first, and both counted as saved
+    (Phase 299). What finds another name in its place gets one of its own,
+    the same at every try: "model~1a2b3c.pt".
     """
     # Windows cannot have every name that Linux has: "10:30.log" there is a
     # part of the file "10".
@@ -486,7 +492,21 @@ def local_path(local_dir: str, instance_id: str, rel_path: str) -> Path:
     target = (root / rel_path.lstrip("/")).resolve()
     if not target.is_relative_to(root):
         raise ValueError(f"path escapes the rescue directory: {rel_path!r}")
-    return target
+    place = root
+    for name in target.relative_to(root).parts:
+        if os.path.lexists(place / name) and name not in os.listdir(place):
+            stem, dot, ending = name.partition(".")
+            mark = hashlib.sha256(name.encode()).hexdigest()[:6]
+            name = f"{stem}~{mark}{dot}{ending}"
+        place /= name
+    return place
+
+
+def saved_as(local_dir: str, instance_id: str, rel_path: str) -> str | None:
+    """The path of a saved file that did not get its own name (see local_path)."""
+    place = local_path(local_dir, instance_id, rel_path)
+    names = PurePosixPath(posixpath.normpath(rel_path.lstrip("/"))).parts
+    return None if place.parts[-len(names):] == names else str(place)
 
 
 # Where the rescue rsyncs scratch on the persistent filesystem. Under the
@@ -565,6 +585,11 @@ def summarize(report: dict) -> str:
     if saved:
         got = report.get("downloaded_bytes", 0)
         parts.append(f"downloaded {saved} file(s), {got / GIB:.2f} GiB")
+        renamed = [f["saved_as"] for f in report["downloaded"] if f.get("saved_as")]
+        if renamed:
+            parts.append(f"{len(renamed)} of them under another name, because this "
+                         f"computer takes names that differ only in upper and lower "
+                         f"case for one: {', '.join(renamed[:5])}")
     if left:
         parts.append(f"{describe_unsaved(report['unsaved'])} could NOT be saved")
     late = report.get("too_late", [])

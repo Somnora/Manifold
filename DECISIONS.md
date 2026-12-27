@@ -21835,3 +21835,19 @@ setup, and the job starts before Docker is there.
 is only counted, as before. When several machines have the launch's name, nothing is chosen and the job
 fails. A job that is cancelled during those minutes does not stop the machine if one is found: the
 idle timeout does.
+
+## 2026-12-27 - Phase 299: two names on the machine are two files here
+
+Linux keeps `Model.pt` and `model.pt` apart. A Mac and Windows take them for one file, and "é" has two
+spellings that Linux keeps apart too. When a machine's files were saved to this computer before it was
+ended, the second of two such files was written over the first. Both counted as saved, so the machine was
+ended, and one of them was gone.
+
+**What.** A file whose place is taken by another name is saved under one of its own, with a mark that
+depends only on its name: `model~1a2b3c.pt`. So a second try finds it again. The report, the bell and the
+audit log say which files these are. The same holds for folders. An agent's download of a folder leaves
+the second file out and names it: there the names matter to the program that reads the folder, and the
+machine still has the file.
+
+**Alternatives.** *Counting the second file as not saved*: then the machine can never be ended without
+giving up a file. *Marking every name*: nobody finds a file again.

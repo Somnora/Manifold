@@ -137,6 +137,22 @@ async def test_two_names_of_one_file(box, here):
     assert await fetch(here) == whole(here, both) and files(here) == both
 
 
+async def test_names_that_are_one_name_here(box, here, monkeypatch):
+    """Phase 299. "Model.pt" and "model.pt" on a Mac: one was written over the
+    other, and both counted as here."""
+    entries = [("Model.pt", b"one"), ("model.pt", b"other")]
+    says(box, [[name, len(data), int(THEN)] for name, data in entries],
+         archive_of(*((name, tarfile.REGTYPE, data) for name, data in entries)))
+    one_name = (here.parent.parent / "HERE").exists()       # the folder is "here"
+    result = await fetch(here)
+    if one_name:
+        assert files(here) == {"Model.pt": b"one"}
+        assert (result["files"], result["same_name_here"]) == (1, ["model.pt"])
+        assert "a local_path of its own" in result["detail"]
+    else:
+        assert files(here) == dict(entries) and "same_name_here" not in result
+
+
 async def test_links(box, here, tmp_path):
     """As the Hub's cache has them. One that leads out would show another
     file of this computer."""

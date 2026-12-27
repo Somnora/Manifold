@@ -78,6 +78,7 @@ from .data_safety import (
     plan_local_transfer,
     read_copies_size,
     remote_path,
+    saved_as,
     split_declared_cache,
     summarize,
     version,
@@ -4947,6 +4948,8 @@ class Orchestrator:
                 plan.skipped.append({**f, "reason": reason})
                 continue
             here[f["path"]] = {**f, "bytes_written": written}
+            if name := saved_as(prefs.local_dir, instance_id, f["path"]):
+                here[f["path"]]["saved_as"] = name
             safe[f["path"]] = version(f)
         report["downloaded"] = list(here.values())
         report["downloaded_bytes"] = sum(f["bytes_written"] for f in here.values())

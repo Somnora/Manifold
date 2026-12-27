@@ -7,7 +7,9 @@ Refusing was the right answer with a human watching and the wrong one at 3am,
 when an unattended run would just leave the GPU billing against a 409.
 """
 
+import os
 import re
+from pathlib import Path
 
 import pytest
 
@@ -187,6 +189,62 @@ def test_rescue_downloads_to_this_machine(client, tmp_path, mock_client):
     assert landed.read_bytes() == b"weights"
     # A rescue is not a termination: the box is still up.
     assert mock_client.instances[instance_id].status == "active"
+
+
+def test_two_names_that_differ_only_in_case_are_two_files_here(client, tmp_path):
+    """Phase 299. A Mac and Windows take them for one: the second was written
+    over the first, both counted as saved, and the machine was ended."""
+    instance_id = launch_and_wait(client)
+    wait_connected(client, instance_id)
+    orch = client.app.state.orchestrator
+    ssh = orch.connections[instance_id].ssh_connection()
+    there = {"outputs/Model.pt": b"the larger one", "outputs/model.pt": b"small",
+             "Outputs/model.pt": b"in another folder"}
+    for name, content in there.items():
+        ssh.sftp_files[f"/workspace/ephemeral/{name}"] = content
+    found = [{"path": name, "size_bytes": len(content), "modified": "x"}
+             for name, content in there.items()]
+
+    async def look(_instance_id):
+        return [dict(f) for f in found], None, ""
+    orch._look_for_files = look
+    set_data_safety(client, to_filesystem=False, to_local=True, local_dir=str(tmp_path))
+    one_name = (tmp_path / "A").mkdir() or (tmp_path / "a").exists()
+    for _ in range(2):              # and a second try finds what the first one saved
+        rescue = client.post(f"/instances/{instance_id}/rescue").json()["rescue"]
+        assert rescue["unsaved"] == [] and len(rescue["downloaded"]) == 3
+        root = tmp_path / instance_id
+        assert sorted(p.read_bytes() for p in root.rglob("*") if p.is_file()) == sorted(
+            there.values())
+        for f in rescue["downloaded"]:
+            place = Path(f.get("saved_as") or root / f["path"])
+            assert place.read_bytes() == there[f["path"]]
+        assert sum("saved_as" in f for f in rescue["downloaded"]) == (2 if one_name else 0)
+    said = [e["detail"] for e in client.get("/audit").json()["entries"]
+            if e["action"] == "data_rescue"]
+    assert ("2 of them under another name" in said[0]) is one_name
+
+
+def test_a_name_that_is_taken_gets_a_mark_and_keeps_its_ending(tmp_path, monkeypatch):
+    """The same on Linux, where GitHub runs this: its disk is told to be a Mac's."""
+    from app.data_safety import local_path, saved_as
+    (tmp_path / "i-1" / "Run").mkdir(parents=True)
+    (tmp_path / "i-1" / "Run" / "Best.tar.gz").touch()
+
+    def there(path) -> bool:
+        path = Path(path)
+        return path.parent.is_dir() and path.name.casefold() in {
+            name.casefold() for name in os.listdir(path.parent)}
+    monkeypatch.setattr(os.path, "lexists", there)
+
+    def place(name) -> str:
+        return local_path(str(tmp_path), "i-1", name).relative_to(tmp_path / "i-1").as_posix()
+    assert place("Run/Best.tar.gz") == "Run/Best.tar.gz"
+    assert saved_as(str(tmp_path), "i-1", "Run/Best.tar.gz") is None
+    assert place("Run/other.pt") == "Run/other.pt"
+    assert re.fullmatch(r"Run/best~[0-9a-f]{6}\.tar\.gz", place("Run/best.tar.gz"))
+    assert re.fullmatch(r"run~[0-9a-f]{6}/Best\.tar\.gz", place("run/Best.tar.gz"))
+    assert saved_as(str(tmp_path), "i-1", "Run/best.tar.gz").endswith(".tar.gz")
 
 
 def test_outputs_scope_leaves_the_checkpoint_behind(client, tmp_path):

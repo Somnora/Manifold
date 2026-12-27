@@ -1156,7 +1156,13 @@ export type RescueReport = {
   sync_error: string;
   // All saved copies on that filesystem, this one included. null: not known.
   saved_copies: { filesystem: string; size_bytes: number } | null;
-  downloaded: { path: string; size_bytes: number; bytes_written: number }[];
+  downloaded: {
+    path: string;
+    size_bytes: number;
+    bytes_written: number;
+    // Where it is, when this computer already had a file of "the same" name.
+    saved_as?: string;
+  }[];
   downloaded_bytes: number;
   skipped: { path: string; size_bytes: number; reason: string }[];
   unsaved: UnpersistedFile[];
