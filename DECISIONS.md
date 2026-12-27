@@ -21723,3 +21723,19 @@ a new job started.
 
 How far apart the two versions have to be was not tried. The Docker that the boot script installs itself comes from Docker's own address, which Ubuntu's updates do
 not touch; this is about images that bring Ubuntu's.
+
+## 2026-12-27 - Phase 293: Docker was restarted, and whose memory was full
+
+Two answers about how something ended, both from the trial of that day on a real Ubuntu.
+
+- After `systemctl restart docker` a job said only "container exited 125", or 137 when its program did
+  not stop by itself. Docker has then forgotten everything it saw, so its events, which explain the
+  other endings (Phase 230), are empty. What is left is the age of its program: when `dockerd` is younger
+  than the job and knows nothing of it, the error is now "Docker was restarted on the machine, which
+  ends the jobs there". Seen the same with Docker 20.10 and 29.1.
+- A command that failed within the same second as one that had filled the memory got that one's reason:
+  a plain `kill -9` was "the main memory of the machine was full". The kernel's log was asked from the
+  second in which the command began. It is asked from the exact moment now.
+
+*Starting the job again after a restart of Docker*: whoever restarts it had a reason, and most jobs do
+not go on where they stopped. It stays the person's or the agent's decision, who now knows why.

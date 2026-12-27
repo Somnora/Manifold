@@ -122,14 +122,15 @@ MEMORY_WAS_FULL = ("[manifold] While this ran, the main memory of the machine "
 
 def ended_for_memory(since: str) -> str:
     """Shell that prints the names of the programs that Linux ended for lack
-    of memory since that second, in one line. Without single quotes."""
+    of memory since then, in one line. Without single quotes."""
     return (f'journalctl -k -q -o cat --since "@{since}" 2>/dev/null | '
             r'sed -n "s/.*ut of memory: Killed process [0-9]* (\([^)]*\)).*/\1/p" '
             '| sort -u | head -n 5 | paste -sd " " -')
 
 
 def note_full_memory(to: str = "") -> str:
-    """Shell for right after work that began at second $began: when it failed
+    """Shell for right after work that began at $began (parts of a second too, or
+    the command before this one had its reason here, Phase 293): when it failed
     and memory was full meanwhile, that goes to its output, or `to` a file.
     It stands inside single quotes, so there are none in it. The pause: the
     log is written a moment after the program has ended."""
@@ -161,7 +162,7 @@ def launch_line(handle: str) -> str:
     the first was lost, the line starts nothing and prints the same pid.
     """
     at = f"{REMOTE_DIR}/{handle}"
-    work = (f"began=$(date +%s); bash {at}.sh; {note_full_memory()}; "
+    work = (f"began=$(date +%s.%N); bash {at}.sh; {note_full_memory()}; "
             f"{keep_code(f'{at}.code', f'{at}.exit')}")
     return (
         f'if mkdir {at}.started; then mv {at}.new {at}.sh; '
@@ -224,7 +225,7 @@ at=$1
   mkfifo "$at.end" && command -v setsid) >/dev/null 2>&1 ||
   { rm -f "$at".* 2>/dev/null; exec bash -c "$2"; }
 exec 3<>"$at.end"
-setsid bash -c 'began=$(date +%s); bash -c "$2" >>"$1.log" 2>>"$1.err"; NOTE; KEEP
+setsid bash -c 'began=$(date +%s.%N); bash -c "$2" >>"$1.log" 2>>"$1.err"; NOTE; KEEP
   [ -p "$1.end" ] && echo 1<>"$1.end"' _ "$at" "$2" </dev/null >/dev/null 2>&1 3>&- &
 echo $! >"$at.pid"
 read -t "$3" -u 3

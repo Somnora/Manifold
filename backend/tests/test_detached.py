@@ -417,7 +417,7 @@ async def test_the_first_settle_wins(harness):
 JOURNALCTL = """#!/bin/bash
 [ "$*" = "-k -q -o cat --since $6" ] || exit 1
 while read -r at line; do
-  [ "$at" -ge "${6#@}" ] && echo "$line"
+  since=${6#@}; [ "${at/./}" -ge "${since/./}" ] && echo "$line"
 done <"$HOME/kernel.log"
 """
 KILLED = ("Out of memory: Killed process 14433 ({}) total-vm:1965364kB, anon-rss:1951692kB, "
@@ -429,12 +429,13 @@ def ubuntu(tmp_path):
     conn = LocalBashConnection(tmp_path)
     install_executable(conn.bin / "journalctl", JOURNALCTL)
     (conn.home / "kernel.log").write_text(
-        f"1000 {KILLED.format('of-yesterday')}\n1000 usb 1-1: new device\n")
+        f"1000.000000000 {KILLED.format('of-yesterday')}\n"
+        "1000.000000000 usb 1-1: new device\n")
     return conn
 
 
 def takes_all_memory(program: str, code: int) -> str:
-    return (f'echo hello; echo "$(date +%s) {KILLED.format(program)}" >>"$HOME/kernel.log"; '
+    return (f'echo hello; echo "$(date +%s.%N) {KILLED.format(program)}" >>"$HOME/kernel.log"; '
             f"exit {code}")
 
 
@@ -465,6 +466,16 @@ async def test_a_command_that_filled_the_memory_says_so(ubuntu, code):
 async def test_no_reason_is_given_without_one(ubuntu, command, code):
     """Killed by somebody, or not failed at all."""
     assert await both_ways(ubuntu, command) == [(code, "hello\n")] * 2
+
+
+async def test_the_command_before_this_one_keeps_its_reason(ubuntu):
+    """A `kill -9` half a second later was said to be for lack of memory."""
+    while time.time() % 1 > 0.2:            # all of it within one second
+        time.sleep(0.01)
+    handle = det.new_handle()
+    await ubuntu.run(takes_all_memory("python3", 0))
+    run = det.parse_run(handle, *await ubuntu.run(det.run_line(handle, "exit 1", 20)))
+    assert (run.exit_code, run.stderr) == (1, "")
 
 
 async def test_a_machine_without_that_log_gives_the_code_alone(ubuntu):

@@ -98,6 +98,8 @@ elif args[0] == "inspect":
 elif args[0] == "logs":
     follow(args[-1], int(args[args.index("--since") + 1]))
 elif args[0] == "events":
+    if (STATE / "forgotten").exists():
+        sys.exit()
     name = [a for a in args if a.startswith("container=")][0].split("=")[1]
     wanted = [a.split("=")[1] for a in args if a.startswith("event=")]
     time.sleep(max(0, int(args[args.index("--until") + 1]) - time.time()))
@@ -246,6 +248,23 @@ async def test_a_job_that_was_stopped_on_the_machine_says_so(rig, machine):   # 
         machine.on(f"docker rm -f manifold-task-{task_id}")
     row, _ = await run_job(rig, machine, f"{COUNT}0", remove)
     assert row["error"] == f"container exited 137: {disp.STOPPED_THERE}"
+
+
+@pytest.mark.parametrize("age,restarted", [("1", True), ("86400", False), ("", False)])
+async def test_a_job_that_ended_with_docker_says_so(rig, machine, age, restarted):  # noqa: F811
+    """A restarted Docker knows nothing of the job any more, and `docker run`
+    ends with 137 or 125. "": a machine that does not say how old it is."""
+    ps = machine.state.parent / "bin/ps"
+    ps.write_text(f"#!/bin/sh\n[ \"$*\" = '-o etimes= -C dockerd' ] && echo '  {age}'\n")
+    ps.chmod(0o755)
+
+    def restart(task_id):
+        machine.says(task_id, "line 4")
+        (machine.state / "forgotten").touch()
+        machine.on(f"docker rm -f manifold-task-{task_id}")
+    row, _ = await run_job(rig, machine, f"{COUNT}0", restart)
+    assert row["error"] == "container exited 137" + (
+        f": {disp.DOCKER_RESTARTED}" if restarted else "")
 
 
 async def test_a_job_that_failed_by_itself_gets_no_reason(rig, machine):   # noqa: F811

@@ -734,6 +734,7 @@ MEMORY_FULL = ("the main memory of the machine was full (not the GPU's), and "
                "Linux ended a program of this job")
 STOPPED_THERE = ("something on the machine stopped it, such as docker stop, "
                  "docker rm or pkill")
+DOCKER_RESTARTED = "Docker was restarted on the machine, which ends the jobs there"
 
 
 def docker_events(name: str, since: str, *events: str) -> str:
@@ -756,11 +757,15 @@ def after_docker_run(name: str, log_q: str) -> str:
     "failed", its machine counted as idle, and the GPU was still in use. So
     as long as the container runs, its output is followed another way.
 
+    A Docker that was restarted has forgotten what it saw, and the code is 125
+    or 137. Then its program is younger than the job (Phase 293).
+
     The trap: a stop (stop_task_command) sends TERM to this shell as well,
     and the code of a job that had just ended by itself would be lost."""
     said = docker_events(name, "$began", "oom", "kill", "die")
     return (
-        "code=$?; if [ $code != 0 ]; then trap : TERM; at=${at:-$(date +%s)}; "
+        "code=$?; if [ $code != 0 ]; then trap : TERM; "
+        "ran=${at:-$began}; at=${at:-$(date +%s)}; "
         "while [ \"$(docker inspect -f '{{.State.Running}}' "
         f"{name} 2>/dev/null)\" = true ]; do "
         f"docker logs -f --since $at {name} >> {log_q} 2>&1; "
@@ -770,6 +775,9 @@ def after_docker_run(name: str, log_q: str) -> str:
         "code=${died:-$code}; case \"$said\" in "
         f"*oom*) echo {shlex.quote(f'[manifold] {MEMORY_FULL}')};; "
         f"*kill*) echo {shlex.quote(f'[manifold] {STOPPED_THERE}')};; "
+        '"") [ "$(ps -o etimes= -C dockerd 2>/dev/null | head -n 1)" -lt '
+        '$(($(date +%s) - ran)) ] 2>/dev/null && '
+        f"echo {shlex.quote(f'[manifold] {DOCKER_RESTARTED}')};; "
         f"esac >> {log_q}; fi; (exit $code)")
 
 
@@ -4144,7 +4152,8 @@ class Dispatcher:
         if exit_code == 0:
             return ""
         end = {row["line"] for row in self.queue.get_logs(task_id, tail=20)}
-        why = [f": {reason}" for reason in (MEMORY_FULL, STOPPED_THERE, NO_IMAGE)
+        why = [f": {reason}" for reason in (
+            MEMORY_FULL, STOPPED_THERE, DOCKER_RESTARTED, NO_IMAGE)
                if f"[manifold] {reason}" in end]
         return f"container exited {exit_code}" + "".join(why)
 
