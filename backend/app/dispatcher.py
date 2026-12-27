@@ -35,6 +35,7 @@ from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 
 import asyncssh
+from asyncssh.constants import OPEN_REQUEST_SESSION_FAILED
 
 from .auth import current_principal
 from .autowake import create_unconfirmed
@@ -71,6 +72,18 @@ class JobShellEnded(ConnectionError):
 
     def __init__(self):
         super().__init__("a signal ended the job's shell")
+
+
+class NothingSent(ConnectionError):
+    """The connection was gone, or the machine took no more, before a job's
+    command was sent: nothing of it runs (Phase 290)."""
+
+
+def link_is_gone(exc: Exception) -> bool:
+    """Whether this is the connection's fault and not the machine's answer."""
+    return isinstance(exc, (ConnectionError, asyncssh.DisconnectError,
+                            asyncssh.ChannelOpenError, asyncssh.SFTPNoConnection,
+                            asyncssh.SFTPConnectionLost))
 
 
 def _what_it_said(exc: Exception) -> str:
@@ -515,6 +528,10 @@ def storage_plan(template: JobTemplate, filesystem: str | None) -> tuple[str, st
 GROUP_HOLD_SECONDS = 30.0
 # How often a job without its log stream is asked about on its box.
 LOOK_AGAIN_SECONDS = 5.0
+
+# How long a job stays in the queue whose machine took no command although it
+# is connected: it has too many open, or its connection broke this moment.
+NOT_TAKEN_SECONDS = 30.0
 # How long a job is kept whose machine its cloud no longer lists (Phase 172).
 # A list can lack a machine that runs on, and the next one has it again.
 NOT_LISTED_SECONDS = 300.0
@@ -1202,6 +1219,8 @@ class Dispatcher:
         # (the image preflight is awaited first), and for that stretch this
         # is the only record of the slot it already owns on its box.
         self._dispatching_on: dict[str, str] = {}
+        # Jobs that were put back (_put_back): until when, and why.
+        self._not_taken: dict[str, tuple[float, str]] = {}
         # Terminal activity is reported by the terminal WS handler (Phase 5);
         # jobs update it too, so "idle" means neither jobs nor shells.
         self.last_activity: dict[str, float] = {}
@@ -3013,6 +3032,11 @@ class Dispatcher:
                 continue   # picked on a previous tick, not yet marked running
             if task["id"] in self._cancelling:
                 continue   # its machine is being ended
+            until, why = self._not_taken.get(task["id"], (0.0, ""))
+            if self._clock() < until:
+                waiting[task["id"]] = why
+                continue
+            self._not_taken.pop(task["id"], None)
             group_id = task.get("group_id")
             if group_id:
                 if group_id not in considered:
@@ -3628,6 +3652,31 @@ class Dispatcher:
             log.follow(conn)
             await asyncio.sleep(LOOK_AGAIN_SECONDS)   # still running; keep waiting
 
+    def _put_back(self, task_id: str, instance_id: str,
+                  conn: ManagedConnection, why: Exception) -> None:
+        """A job that was marked running and never sent goes back into the
+        queue, where it can be cancelled, and is started when its machine
+        answers again. It used to fail, and the jobs behind it were skipped."""
+        if self._settle_if_stopped(task_id, instance_id):
+            return
+        said = f"{instance_id} did not take the job ({why}), so nothing ran"
+        task = self.queue.get(task_id)
+        if task.get("group_id"):
+            # The others of its group have started or are about to, and only
+            # a whole group is ever started.
+            self._finish_task(task_id, exit_code=-1, output_paths=[], error=said)
+            return
+        self.queue.mark_queued_again(task_id)
+        if task["auto_manage"]:
+            self.db.set_task_lifecycle(task_id, "ready", detail=said)
+        self.queue.append_log(task_id, f"[manifold] {said}; it is queued again")
+        self.db.record_task_event(task_id, "queued", instance_id=instance_id,
+                                  detail=said)
+        self.db.record_audit("backend", "task_put_back", f"{task_id}: {said}")
+        self.sync_subagent_endpoints()      # it is no server yet
+        if conn.state == ConnectionState.CONNECTED:
+            self._not_taken[task_id] = (self._clock() + NOT_TAKEN_SECONDS, said)
+
     async def _run_task_guarded(self, task: dict, instance_id: str,
                                 conn: ManagedConnection) -> None:
         """_run_task with a crash net: a spawned task's exception would
@@ -3900,6 +3949,8 @@ class Dispatcher:
                 try:
                     await conn.sftp_write_private(secret_file, secret_payload)
                 except Exception as exc:   # noqa: BLE001 - never echo the payload
+                    if link_is_gone(exc):
+                        raise NothingSent(str(exc)) from None
                     self._finish_task(
                         task_id, exit_code=-1, output_paths=[],
                         error=(f"could not deliver "
@@ -3918,6 +3969,8 @@ class Dispatcher:
             await self._run_attempts(task, task_id, instance_id, conn, wrapped,
                                      filesystem, remote_log, outputs,
                                      redeliver=redeliver)
+        except NothingSent as exc:
+            self._put_back(task_id, instance_id, conn, exc)
         finally:
             if secret_file:
                 await self._remove_secret_file(conn, secret_file)
@@ -3966,6 +4019,8 @@ class Dispatcher:
                 exit_code, stdout, stderr = await self._stream_run(
                     conn, wrapped, task_id
                 )
+            except NothingSent:
+                raise                   # nothing of it to look for there
             except (ConnectionError, asyncssh.DisconnectError) as exc:
                 # The streaming session died, but the container survives it
                 # by design (nohup + log file + exit file, see
@@ -4025,6 +4080,8 @@ class Dispatcher:
                 try:
                     await redeliver()
                 except Exception as exc:   # noqa: BLE001 - no payload echo
+                    if link_is_gone(exc):
+                        raise NothingSent(str(exc)) from None
                     self.queue.append_log(
                         task_id,
                         "[manifold] could not re-deliver the job's secret "
@@ -4110,7 +4167,8 @@ class Dispatcher:
                 self.queue.append_log(
                     task_id,
                     f"[manifold] GPU preflight skipped (probe error: {exc})")
-                self._gpu_ready.add(instance_id)
+                if conn.state == ConnectionState.CONNECTED:
+                    self._gpu_ready.add(instance_id)
                 return
             ready, reason = gpu_readiness(exit_code, stdout)
             if ready:
@@ -4154,7 +4212,7 @@ class Dispatcher:
         """
         ssh = conn.ssh_connection()
         if ssh is None:
-            raise ConnectionError(f"no SSH connection (state: {conn.state.value})")
+            raise NothingSent(f"no SSH connection (state: {conn.state.value})")
         create_process = getattr(ssh, "create_process", None)
         if create_process is None:
             exit_code, stdout, stderr = await conn.run(command)
@@ -4162,7 +4220,13 @@ class Dispatcher:
                 self.queue.append_log(task_id, line)
             return exit_code, stdout, stderr
 
-        process = await create_process(command)
+        try:
+            process = await create_process(command)
+        except asyncssh.ChannelOpenError as exc:
+            if exc.code == OPEN_REQUEST_SESSION_FAILED:
+                # It was sent, and the link broke before the answer.
+                raise ConnectionError(str(exc)) from None
+            raise NothingSent(str(exc)) from None
         copying = asyncio.create_task(
             copy_lines(process, self.queue, task_id, 0))
         try:

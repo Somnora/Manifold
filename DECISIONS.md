@@ -21641,3 +21641,29 @@ The weekly look at the images includes this one: NVIDIA's registry answers witho
 Not tried: a real training with TAO. Read: its command, its status file and its checkpoints, for
 the tasks of 7.3.0. `pointpillars` and `bevfusion` do not go on from that file as far as the source
 shows; without it the job begins anew.
+
+## 2026-12-27 - Phase 290: a job that was never sent is queued again
+
+A job is marked running first and sent to its machine after that. Between the two are the first look
+at the GPU, which can take minutes, and the delivery of its token. When the connection broke there,
+the job failed in one of three ways, and every job behind it was skipped:
+
+- "could not deliver HF_TOKEN", for a job with a token;
+- "internal dispatch error: SSH connection closed", when nobody had noticed the break yet;
+- "connection lost mid-task and the container is gone; result unknown", although there never was one.
+
+Now it goes back into the queue, its log says why, and it starts when its machine answers again.
+
+- *Wait in place, still "running"*: such a job cannot be cancelled while its machine is out of reach,
+  no other machine can take it, and the checks before a start (the port, the policy) would be old
+  by then. The queue has all of that already.
+- Only when nothing can have been sent. If the link broke between the command and its answer, the
+  machine is asked how the job is, as before: started twice would be worse than failed.
+- A machine that is connected and takes no more commands (sshd allows ten at a time per connection)
+  used to fail the job as well. It is asked again after 30 seconds.
+- A member of a cluster group still fails, and its group with it: the others have started, and only
+  whole groups are started.
+- A GPU that could not be looked at because the link was gone counted as looked at. It no longer does.
+
+Not covered: Manifold itself is closed in those minutes. The job is then "running" at the next start,
+and its machine knows nothing of it, so it fails as before.

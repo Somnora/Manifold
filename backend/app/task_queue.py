@@ -91,6 +91,10 @@ class TaskQueue(abc.ABC):
     def mark_running(self, task_id: str, instance_id: str) -> None: ...
 
     @abc.abstractmethod
+    def mark_queued_again(self, task_id: str) -> None:
+        """Back into the queue: it was marked running and never started."""
+
+    @abc.abstractmethod
     def mark_finished(self, task_id: str, *, exit_code: int,
                       output_paths: list[str], error: str = "") -> None: ...
 
@@ -170,6 +174,10 @@ class SQLiteTaskQueue(TaskQueue):
             task_id, status="running", instance_id=instance_id,
             started_at=utcnow(),
         )
+
+    def mark_queued_again(self, task_id: str) -> None:
+        self._db.update_task(task_id, status="queued", instance_id=None,
+                             started_at=None)
 
     def mark_finished(self, task_id: str, *, exit_code: int,
                       output_paths: list[str], error: str = "") -> None:
