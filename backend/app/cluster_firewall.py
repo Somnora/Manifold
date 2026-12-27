@@ -307,7 +307,7 @@ def boot_block(*, mesh_mode: str, mesh_port: int) -> str:
 # Tailscale's rules are left alone. Distributed-compute processes on this
 # node may listen on every interface; this table is what keeps them off
 # the public network (see DECISIONS.md, Phase 118).
-command -v {NFT} >/dev/null || {{ apt-get update -qq && apt-get install -y -qq nftables; }}
+command -v {NFT} >/dev/null || {{ again apt-get update -qq; apt-get install -y -qq nftables; }}
 install -d -m 755 {FIREWALL_DIR}
 cat > {FIREWALL_FILE} <<'MANIFOLD_FW_EOF'
 {ruleset}MANIFOLD_FW_EOF
@@ -329,7 +329,7 @@ echo "manifold: cluster host firewall loaded"
 # --- WireGuard tools (this cluster's mesh is WireGuard) ---------------------
 # No key here: the backend makes the keys and delivers each node's config
 # over the managed SSH connection once every node is up.
-command -v wg-quick >/dev/null || {{ apt-get update -qq && apt-get install -y -qq wireguard-tools; }}
+command -v wg-quick >/dev/null || {{ again apt-get update -qq; apt-get install -y -qq wireguard-tools; }}
 modprobe wireguard || echo "manifold: WARNING the wireguard kernel module did not load (the mesh check will say so)"
 """
     return block

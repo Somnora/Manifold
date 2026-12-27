@@ -1,0 +1,151 @@
+"""The whole boot script, run by a real bash on a made-up machine whose
+downloads and package lists fail for a while (Phase 266).
+
+One failed `apt-get update` or download ended the setup, and the machine came
+up without Docker. Every program the script calls is a stand-in that writes
+down its call and can be told to fail a number of times.
+"""
+
+import os
+import shutil
+import subprocess
+
+import pytest
+
+from app.cloud_init import build_user_data
+
+# What the script may use of this computer. Nothing else is on its PATH, so a
+# Docker that is installed here is not found.
+OURS = ("bash", "sh", "cat", "cut", "date", "chmod", "grep", "head", "install",
+        "mkdir", "sed", "sort", "touch", "uname")
+
+STAND_IN = """#!/bin/sh
+echo "$NAME $*" >> "$THERE/calls"
+for told in "$THERE"/fail/*; do
+  [ -e "$told" ] || continue
+  read -r left what < "$told"
+  case "$NAME $*" in *"$what"*)
+    if [ "$left" -gt 0 ]; then echo "$((left - 1)) $what" > "$told"; exit 100; fi;;
+  esac
+done
+"""
+INSTALLS = {"get.docker.com": "docker", "tailscale.com": "tailscale",
+            "nvidia-container-toolkit": "nvidia-ctk", "wireguard-tools": "wg-quick",
+            "nftables": "nft"}
+
+
+class Machine:
+    def __init__(self, folder):
+        self.there = folder
+        for name in ("bin", "fail", "var/log", "etc/apt/apt.conf.d",
+                     "etc/apt/sources.list.d", "etc/profile.d", "etc/systemd/system",
+                     "usr/share/keyrings", "home/ubuntu"):
+            (folder / name).mkdir(parents=True)
+        for name in OURS:
+            (folder / "bin" / name).symlink_to(shutil.which(name))
+        gives = "".join(f'  *{what}*) ln="$THERE/bin/{gets}";;\n'
+                        for what, gets in INSTALLS.items())
+        # What is fetched or installed is there afterwards.
+        self.stand_in("apt-get", f'case "$*" in install*) case "$*" in\n{gives}'
+                                 '  *) exit 0;; esac\n'
+                                 'cat "$THERE/bin/true" > "$ln"; chmod +x "$ln";; esac\n')
+        self.stand_in("curl", f'ln=; case "$*" in\n{gives}  *) ;; esac\n'
+                              '[ -z "$ln" ] || echo "cat $THERE/bin/true > $ln; '
+                              'chmod +x $ln"\n')
+        self.stand_in("gpg", "cat > /dev/null\n")
+        self.stand_in("runuser", "cat > /dev/null\n")
+        for name in ("true", "apt-cache", "chown", "modprobe", "nvidia-smi", "setfacl",
+                     "sleep", "systemctl", "usermod"):
+            self.stand_in(name)
+
+    def stand_in(self, name: str, then: str = "") -> None:
+        path = self.there / "bin" / name
+        path.write_text(STAND_IN.replace("$NAME", name if name != "true" else "tool")
+                        .replace("$THERE", str(self.there))
+                        + then.replace("$THERE", str(self.there)), encoding="utf-8")
+        path.chmod(0o755)
+
+    def fail(self, times: int, what: str) -> None:
+        told = self.there / "fail"
+        (told / str(len(list(told.iterdir())))).write_text(f"{times} {what}\n",
+                                                           encoding="utf-8")
+
+    def boot(self, **how) -> int:
+        script = build_user_data(**how)
+        for path in ("/var/", "/etc/", "/usr/share/", "/usr/sbin/", "/workspace", "/home/"):
+            here = "/bin/" if path == "/usr/sbin/" else path
+            for before in (" ", '"', "=", "'", ">", "\n"):
+                script = script.replace(before + path, f"{before}{self.there}{here}")
+        return subprocess.run(["bash", "-c", script], env={"PATH": str(self.there / "bin")},
+                              stdin=subprocess.DEVNULL, cwd=self.there,
+                              timeout=60).returncode
+
+    def calls(self, *of: str) -> list[str]:
+        made = (self.there / "calls").read_text(encoding="utf-8").splitlines()
+        return [call for call in made if call.startswith(of or "")]
+
+    @property
+    def done(self) -> bool:
+        return (self.there / "var/lib/manifold/init-done").exists()
+
+    def log(self) -> str:
+        return (self.there / "var/log/manifold-init.log").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def machine(tmp_path):
+    if os.name == "nt":
+        pytest.skip("a boot script for Ubuntu, run by bash")
+    return Machine(tmp_path / "machine")
+
+
+CLUSTER = {"cluster_mesh_mode": "wireguard", "cluster_mesh_port": 51820}
+
+
+def test_nothing_is_tried_twice_when_all_goes_well(machine):
+    assert machine.boot(tailscale_authkey="tskey-auth-x") == 0, machine.log()
+    assert machine.done and machine.calls("sleep") == []
+    assert [c for c in machine.calls("curl") if "docker.com" in c] == [
+        "curl -fsSL https://get.docker.com"]
+    assert (machine.there / "bin/nvidia-ctk").exists()
+
+
+@pytest.mark.parametrize("what", [
+    "apt-get update", "https://get.docker.com", "libnvidia-container/gpgkey",
+    "nvidia-container-toolkit.list", "install -y -qq nvidia-container-toolkit",
+    "https://tailscale.com/install.sh"])
+def test_a_step_that_fails_for_a_while_is_tried_again(machine, what):
+    machine.fail(3, what)
+    assert machine.boot(tailscale_authkey="tskey-auth-x") == 0, machine.log()
+    assert machine.done
+    assert machine.calls("sleep") == ["sleep 5", "sleep 10", "sleep 20"]
+    assert "manifold: that failed, trying it again in 5 s: " in machine.log()
+    for tool in ("docker", "nvidia-ctk", "tailscale"):
+        assert (machine.there / "bin" / tool).exists(), tool
+
+
+def test_a_step_that_never_works_ends_the_setup(machine):
+    machine.fail(99, "https://get.docker.com")
+    assert machine.boot() != 0
+    assert not machine.done
+    assert machine.calls("sleep") == [f"sleep {s}" for s in (5, 10, 20, 40, 60, 60)]
+    assert len([c for c in machine.calls("curl") if "docker.com" in c]) == 7
+    assert machine.calls("systemctl restart docker") == []
+
+
+@pytest.mark.parametrize("times,comes_up", [(0, True), (2, True), (99, False)])
+def test_a_cluster_node_without_its_tools_does_not_come_up(machine, times, comes_up):
+    """`a && b` in braces after || does not end a script under `set -e` when
+    `a` fails: the node went on without wg-quick, and its mesh failed later."""
+    for there_already in ("nft", "nvidia-ctk", "docker"):       # as on Lambda
+        (machine.there / "bin" / there_already).symlink_to("true")
+    machine.fail(times, "apt-get update")
+    assert (machine.boot(**CLUSTER) == 0) is comes_up, machine.log()
+    assert machine.done is comes_up
+    assert (machine.there / "bin/wg-quick").exists() is comes_up
+
+
+def test_a_tailscale_key_is_not_in_the_log(machine):
+    machine.fail(3, "https://tailscale.com/install.sh")
+    assert machine.boot(tailscale_authkey="tskey-auth-secret") == 0
+    assert "tailscale up" not in machine.log() and "tskey" not in machine.log()

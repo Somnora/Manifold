@@ -35,6 +35,20 @@ export DEBIAN_FRONTEND=noninteractive
 # updates run soon after a boot, and people's scripts and agents install
 # their packages here too (Phase 233).
 echo 'DPkg::Lock::Timeout "600";' > /etc/apt/apt.conf.d/90manifold-wait
+# A step that fails is tried again, seven times within about three minutes
+# (Phase 266): a download can break off, and `apt-get update` fails at once
+# while another program runs one, for which apt has no setting. Without this
+# one such moment ended the setup here, and the machine had no Docker.
+# What it calls must fail as a whole: `set -e` does not count in there, so
+# commands are joined with &&.
+again() {{
+  for pause in 5 10 20 40 60 60; do
+    if "$@"; then return 0; fi
+    echo "manifold: that failed, trying it again in $pause s: $*"
+    sleep "$pause"
+  done
+  "$@"
+}}
 {cluster_block}
 # When each part below began, by this machine's clock. Manifold reads it once
 # the machine is ready and says where the boot time went (Phase 147).
@@ -50,7 +64,7 @@ began driver
 # anything else. Takes several minutes: the dispatcher's GPU probe holds
 # jobs until a container can actually see the card, so slow is safe.
 if ! command -v nvidia-smi >/dev/null; then
-  apt-get update -qq
+  again apt-get update -qq
   # Discover, never guess: prebuilt module packages exist per (driver
   # series x exact kernel build), and the series line moves. The 2026-08-15
   # gate booted a kernel with 535/565/580/595 builds available and 570 -
@@ -74,19 +88,24 @@ fi
 
 # --- Docker + NVIDIA Container Toolkit (Lambda images ship the driver) ----
 began docker
+get_docker() {{ curl -fsSL https://get.docker.com | sh; }}
 if ! command -v docker >/dev/null; then
-  curl -fsSL https://get.docker.com | sh
+  again get_docker
 fi
 # The SSH user runs docker; ensure it can reach the daemon socket.
 usermod -aG docker {login_user} || true
-if ! command -v nvidia-ctk >/dev/null; then
+get_toolkit() {{
+  # --yes: the second time the file is there already, and gpg would ask.
   curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \\
-    | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-  curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \\
+    | gpg --batch --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg \\
+  && curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \\
     | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \\
-    > /etc/apt/sources.list.d/nvidia-container-toolkit.list
-  apt-get update -qq
-  apt-get install -y -qq nvidia-container-toolkit
+    > /etc/apt/sources.list.d/nvidia-container-toolkit.list \\
+  && apt-get update -qq \\
+  && apt-get install -y -qq nvidia-container-toolkit
+}}
+if ! command -v nvidia-ctk >/dev/null; then
+  again get_toolkit
 fi
 # Register the NVIDIA runtime with docker on EVERY boot, NOT only when the
 # toolkit was just installed. Lambda images ship the toolkit, so the guard
@@ -132,7 +151,7 @@ apt-get install -y -qq python3-pip || true
 began claude
 # As the login user, not as root: it makes ~/.cache too, and what root makes
 # there, pip, torch and others may not write into later (Phase 233).
-curl -fsSL https://claude.ai/install.sh \\
+curl -fsSL --retry 3 https://claude.ai/install.sh \\
   | runuser -u {login_user} -- env HOME=/home/{login_user} bash || true
 # The installer drops the binary in ~/.local/bin but does not put it on PATH,
 # so a fresh Open Terminal shell can't find `claude`. Add it for every login
@@ -167,7 +186,8 @@ began tailscale
 # can SSH in. Not outbound-only: tailscaled binds UDP 41641 on every
 # interface (IPv4 and IPv6) for direct paths between peers, --ssh claims TCP
 # 22 on the tailnet address, and it serves a peer API on that address.
-curl -fsSL https://tailscale.com/install.sh | sh
+get_tailscale() {{ curl -fsSL https://tailscale.com/install.sh | sh; }}
+again get_tailscale
 # The auth key must never reach the init log: `set -x` traces every
 # command with its arguments into /var/log/manifold-init.log.
 set +x

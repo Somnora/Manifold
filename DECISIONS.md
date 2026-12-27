@@ -21058,3 +21058,32 @@ answer that agents wait with (`/tasks/{id}/logs`).
 **Not a new status.** The job very likely runs on, and everything that depends
 on it (the jobs after it, the machine of an auto-managed one) must go on
 treating it as running.
+
+## 2026-12-26 - Phase 266: one failed download does not end a machine's setup
+
+The boot script stops at the first command that fails. That is right for a step
+that cannot work, and wrong for a moment: a download that breaks off, or
+`apt-get update` while Ubuntu's own updater runs one. Phase 233 named the second
+as not covered, because apt has no setting to wait for that lock. After either
+the machine came up, billed, and had no Docker.
+
+`again` in the script tries such a step seven times within about three minutes:
+the package lists, and the installers of Docker, NVIDIA's toolkit and Tailscale.
+A step that never works still ends the setup, so a machine without Docker is
+still not called ready.
+
+**Found on the way.** On a cluster node, `command -v wg-quick || { update &&
+install; }` went on when `update` failed, because `set -e` does not count there.
+The node came up without WireGuard's tools and its mesh failed later, with
+another reason. The two commands are now separate, and the node stops.
+
+**The test** runs the whole script with a real bash, on a folder that plays the
+machine and with stand-ins for every program that would change one.
+
+- *Installing drivers again and again*: apt already repeats its own downloads, and a
+  driver that does not build would only cost more paid minutes.
+- *Making apt fail when any list could not be fetched*: a machine image with one
+  outdated extra source would then never finish.
+- *A stand-in for `apt-get` on the machine, so that people's scripts wait too*:
+  replacing a system program behind their back is worse than an error that names
+  its reason.
