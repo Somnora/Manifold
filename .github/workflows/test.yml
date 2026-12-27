@@ -179,8 +179,8 @@ jobs:
           done
           BASE=http://127.0.0.1:3111 node e2e/modal-portal.mjs
 
-      # Ten checks against one demo backend. The list is in the script, so that
-      # they run here and on a developer's computer in the same order.
+      # The checks that share one demo backend. The list is in the script, so
+      # that they run here and on a developer's computer in the same order.
       - name: Check the pages against a demo backend
         if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         run: |

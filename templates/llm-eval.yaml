@@ -454,21 +454,24 @@ env:
     student_wins = teacher_wins = ties = unscored = 0
     for index, (task, stored) in enumerate(items):
         answer_student = student_answer(task)
-        answer_teacher = stored
-        if not answer_teacher:
-            answer_teacher = ask(teacher_base, teacher_key, teacher,
-                                 instruction or "Answer the task.", task, 0.0)
+        answer_teacher = stored or None
         # Deterministic by index, so the assignment is reproducible and
         # position bias cancels across the run instead of favouring one side.
         student_is_a = index % 2 == 0
-        first = answer_student if student_is_a else answer_teacher
-        second = answer_teacher if student_is_a else answer_student
-        user = (f"TASK\n{task}\n\nANSWER A\n{first}\n\nANSWER B\n{second}")
+        asked = "teacher"
         try:
+            if answer_teacher is None:
+                answer_teacher = ask(
+                    teacher_base, teacher_key, teacher,
+                    instruction or "Answer the task.", task, 0.0)
+            asked = "judge"
+            first = answer_student if student_is_a else answer_teacher
+            second = answer_teacher if student_is_a else answer_student
+            user = (f"TASK\n{task}\n\nANSWER A\n{first}\n\nANSWER B\n{second}")
             winner, reason = parse_winner(
                 ask(judge_base, judge_key, judge, JUDGE_SYSTEM, user, 0.0))
         except Exception as exc:
-            winner, reason = None, f"judge call failed: {exc}"
+            winner, reason = None, f"{asked} call failed: {exc}"
         if winner is None:
             verdict = "unscored"
             unscored += 1
@@ -531,9 +534,9 @@ env:
           f"unscored {unscored}", flush=True)
     if rate is None:
         sys.exit(f"no item could be scored ({unscored} unscored of "
-                 f"{len(items)}): the judge at {judge_base} never returned a "
-                 f"readable verdict, so there is no score to report. Its "
-                 f"actual replies are in {card_path} under results[].reason.")
+                 f"{len(items)}), so there is no score to report. The last one: "
+                 f"{results[-1]['reason'] or 'the judge said nothing'}. All of "
+                 f"them are in {card_path} under results[].reason.")
     if judge_is_teacher:
         print(f"WARNING: judge == teacher ({judge}); the number below is the "
               f"teacher grading itself", flush=True)

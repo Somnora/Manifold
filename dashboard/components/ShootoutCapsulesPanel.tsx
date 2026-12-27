@@ -697,7 +697,7 @@ function NewShootoutModal({
             </span>
             <input
               type="number"
-              step="0.1"
+              step="any"
               min="0"
               value={budgetCap}
               onChange={(e) => setBudgetCap(e.target.value)}

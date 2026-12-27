@@ -169,6 +169,40 @@ def test_an_eval_whose_judge_is_gone_publishes_no_score(tmp_path):
     assert card is None
 
 
+def without_teacher(n):
+    """Held-out rows whose teacher has to be asked."""
+    return "".join(json.dumps({"instruction": "Tag the shot.", "input": f"shot {i}",
+                               "output": None}) + "\n" for i in range(n))
+
+
+def test_a_row_that_the_teacher_refuses_is_only_that_row(tmp_path):
+    """The whole comparison ended with a traceback, after the student had
+    answered every row before it (Phase 295)."""
+    def reply(payload):
+        text = payload["messages"][1]["content"]
+        if "ANSWER A" in text:
+            return '{"winner": "TIE", "reason": "x"}'
+        return (400, {"error": "too long"}) if "shot 1" in text else "a wide shot"
+    result, card, _, _ = _eval(tmp_path, without_teacher(3), {}, reply=reply)
+    assert result.returncode == 0, result.stderr
+    assert (card["ties"], card["unscored"]) == (2, 1)
+    lost = card["results"][1]
+    assert lost["winner"] == "unscored" and lost["teacher_answer"] is None
+    assert lost["reason"] == 'teacher call failed: HTTP 400 {"error": "too long"}'
+
+
+def test_an_eval_without_any_score_says_what_was_said(tmp_path):
+    """It named the judge, which nobody had asked."""
+    def reply(payload):
+        if "Tag the shot." in payload["messages"][1]["content"]:
+            return 400, {"error": "too long"}
+        return "ok"
+    result, card, _, _ = _eval(tmp_path, without_teacher(2), {}, reply=reply)
+    assert result.returncode != 0 and card["match_rate_pct"] is None
+    assert "teacher call failed: HTTP 400" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
 # -- started again (Phase 280) -------------------------------------------------
 
 

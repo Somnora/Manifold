@@ -1634,7 +1634,7 @@ function NewSessionModal({
             </span>
             <input
               type="number"
-              step="0.1"
+              step="any"
               min="0"
               value={spendCap}
               onChange={(e) => setSpendCap(e.target.value)}

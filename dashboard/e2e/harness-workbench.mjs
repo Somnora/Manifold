@@ -309,6 +309,12 @@ ok(String(await page.locator("#shootout-models option").evaluateAll((o) => o.map
 await model("A").fill("coder");
 ok(await model("A").inputValue() === "coder" && await page.getByLabel("Folder on this machine").count() === 1,
    "another can be typed, and the folder is picked as for a session");
+// The browser itself refused $0.25: it took steps of ten cents only.
+const takes = (field, amount) => field.fill(amount).then(() =>
+  field.evaluate((input) => input.checkValidity()));
+ok(await takes(page.getByLabel(/Stop at this cost/), "0.25") &&
+   !await takes(page.getByLabel(/Stop at this cost/), "-1"),
+   "a comparison can be stopped at any amount");
 await page.keyboard.press("Escape");
 await page.locator("#new-shootout-title").waitFor({ state: "detached", timeout: 5000 });
 await page.unroute(`${BASE}/brains`, onlyThese);
@@ -326,6 +332,9 @@ await page.getByRole("button", { name: /\+ New Session/i }).click();
 const newSessionHeading = page.locator("#new-session-title");
 await newSessionHeading.waitFor({ state: "visible", timeout: 10000 });
 ok(true, "+ New Session modal opens portalled on /workbench");
+ok(await takes(page.getByLabel(/Spend Cap USD/), "1.25") &&
+   !await takes(page.getByLabel(/Spend Cap USD/), "-1"),
+   "a session's spend cap can be any amount");
 await page.keyboard.press("Escape");
 await newSessionHeading.waitFor({ state: "detached", timeout: 5000 });
 

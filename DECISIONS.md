@@ -21757,3 +21757,14 @@ would be a second bill.
 
 *Wait as long as a queued job does (ten minutes)*: a person or an agent waits for this launch, and can
 start it again with one click. The three minutes are for a network that comes back.
+
+## 2026-12-27 - Phase 295: what reading everything since 0.3.3 once more has found
+
+Every change that waits for the next release, read once more from the first line to the last, for faults
+where one phase meets another. Three small ones:
+
+- `llm-eval` ended with a traceback when the teacher refused one row, after the student had answered all
+  rows before it. That row is unscored now, with the reason, as when the judge fails. When no row could be
+  scored, the job named the judge, whoever had failed; it now repeats what was said last.
+- The two forms that take a limit in dollars, for a session and for a comparison, refused $0.25: the
+  browser allowed steps of ten cents only.
