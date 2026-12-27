@@ -63,7 +63,7 @@ command: >
       "--context-length", max_context,
       "--port", port,
       "--host", "0.0.0.0",
-      "--tp", tensor_parallel,
+      "--tp-size", tensor_parallel,
       "--enable-metrics",
       "--enable-cache-report",
   ]
@@ -97,7 +97,7 @@ command: >
       cmd.append("--enable-lora")
       cmd.extend(["--admin-api-key", "manifold-loopback"])
       if count(max_loras) > 0:
-          cmd.extend(["--max-loras-per-batch", str(count(max_loras))])
+          cmd.extend(["--max-device-loras", str(count(max_loras))])
       if count(max_lora_rank) > 0:
           cmd.extend(["--max-lora-rank", str(count(max_lora_rank))])
       if not loras:
@@ -197,11 +197,12 @@ parameters:
       - --quantization
       - --kv-cache-dtype
       - --disable-radix-cache
-      - --disable-cuda-graph
-      - --cuda-graph-max-bs
+      - --disable-decode-cuda-graph
+      - --disable-prefill-cuda-graph
+      - --cuda-graph-max-bs-decode
       - --attention-backend
       - --dp-size
-      - --enable-dp-attention
+      - --attn-dp-size
       - --enable-mixed-chunk
       - --enable-torch-compile
       - --random-seed

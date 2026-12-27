@@ -21486,3 +21486,25 @@ set it to nothing.
 - *`--ipc host`*, which vLLM's page shows: the container would share the machine's own
   shared memory, with every other job there.
 - Read in the sources of vLLM and LeRobot. Not tried on a machine with several GPUs.
+
+## 2026-12-27 - Phase 284: the options of the servers are compared with the engines too
+
+`check-engine-names.py` asked the newest vLLM and SGLang about the names of their parsers
+(Phase 221), not about their options. Six that a job may add in `extra_args` are gone:
+`--swap-space`, `--disable-log-requests` and `--max-seq-len-to-capture` in vLLM 0.36,
+`--disable-cuda-graph`, `--cuda-graph-max-bs` and `--enable-dp-attention` in SGLang 1.0. We
+accepted them, and the server would have ended on a paid machine with "unrecognized arguments".
+
+- They are off the lists, with what took their place on them (`--enable-log-requests`, because
+  vLLM no longer writes every request into the log by itself; `--disable-decode-cuda-graph`,
+  `--disable-prefill-cuda-graph`, `--cuda-graph-max-bs-decode`, `--attn-dp-size`). A saved job
+  with an old one is refused before a machine is launched, and told what is allowed.
+- The start script of `sglang-serve` said `--tp`. SGLang has `--tp-size`; the short form works
+  as long as no second option begins like that. `--max-loras-per-batch` is now called
+  `--max-device-loras`, and the old name will go.
+- The weekly check reads every option in our server templates and looks for it in the files where
+  vLLM, SGLang and llama.cpp name theirs. For SGLang that is a page of its documentation, which
+  its own tests keep equal to the program.
+- *Translating the old options in the start script*, as for two parser names: those were our own
+  choice for every Qwen model. These were typed by somebody who can type the new one.
+- Not looked at: which values an option takes.

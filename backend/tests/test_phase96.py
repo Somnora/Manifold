@@ -88,6 +88,23 @@ def test_the_incident_flag_is_now_expressible():
     assert "--max-num-seqs 8" in rendered
 
 
+@pytest.mark.parametrize("name,gone", [
+    ("vllm-serve", "--swap-space 4"),
+    ("vllm-serve", "--disable-log-requests"),
+    ("vllm-serve", "--max-seq-len-to-capture 8192"),
+    ("sglang-serve", "--disable-cuda-graph"),
+    ("sglang-serve", "--cuda-graph-max-bs 16"),
+    ("sglang-serve", "--enable-dp-attention"),
+])
+def test_an_option_that_the_engine_no_longer_has_is_refused_here(name, gone):
+    """vLLM and SGLang stop at an option they do not know. We offered these six
+    (Phase 284), so the job was accepted and its server ended on a paid machine.
+    scripts/check-engine-names.py asks the newest engines about the others."""
+    template = load_templates(TEMPLATES_DIR)[0][name]
+    with pytest.raises(ParameterError, match="allowlist"):
+        coerce_parameters(template, {"model_id": "m", "extra_args": gone})
+
+
 def test_supply_chain_flags_are_refused_at_enqueue():
     with pytest.raises(ParameterError) as err:
         coerce_parameters(vllm(), {

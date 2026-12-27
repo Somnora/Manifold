@@ -32,7 +32,7 @@ permissions:
 
 jobs:
   engines:
-    name: vLLM, SGLang and LeRobot take what our templates give them
+    name: The engines and LeRobot take what our templates give them
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -625,7 +625,7 @@ def kv_copies_under_tp(model: dict, tensor_parallel: int, engine: str
       - fewer heads than ranks: each rank keeps one, so tp / kv_heads
         copies (Qwen3-235B: 4 KV heads on 8 GPUs = 2 copies);
       - MLA: the latent is one "head" that every rank holds whole, so tp
-        copies. (SGLang's --enable-dp-attention exists to avoid exactly
+        copies. (SGLang's --attn-dp-size exists to avoid exactly
         this; the plan does not pass it, so the plan pays for the copies.)
     llama.cpp splits LAYERS across GPUs, which copies nothing.
 

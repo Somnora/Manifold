@@ -193,13 +193,11 @@ parameters:
       - --max-num-seqs
       - --gpu-memory-utilization
       - --max-num-batched-tokens
-      - --swap-space
       - --dtype
       - --quantization
       - --enforce-eager
       - --seed
-      - --disable-log-requests
-      - --max-seq-len-to-capture
+      - --enable-log-requests
       - --cpu-offload-gb
       - --data-parallel-size
       - --enable-expert-parallel
