@@ -391,6 +391,9 @@ FiniteFloat = Annotated[float, Query(allow_inf_nan=False)]
 DbInt = Annotated[int, Query(ge=SQLITE_MIN_INTEGER, le=SQLITE_MAX_INTEGER)]
 ByteCount = Annotated[int, Query(ge=0, le=SQLITE_MAX_INTEGER)]
 OptionalDbInt = Annotated[int | None, Query(ge=SQLITE_MIN_INTEGER, le=SQLITE_MAX_INTEGER)]
+# How many rows: SQLite takes a negative number for "all of them" (Phase 257).
+RowCount = Annotated[int, Query(ge=0, le=SQLITE_MAX_INTEGER)]
+OptionalRowCount = Annotated[int | None, Query(ge=0, le=SQLITE_MAX_INTEGER)]
 LogPosition = Annotated[int, Query(ge=0, le=SQLITE_MAX_INTEGER)]
 DbIntInPath = Annotated[int, PathParam(ge=SQLITE_MIN_INTEGER, le=SQLITE_MAX_INTEGER)]
 
@@ -2412,7 +2415,7 @@ def create_app(
     # -- notifications --------------------------------------------------------------
 
     @app.get("/notifications")
-    async def list_notifications(unread_only: bool = False, limit: DbInt = 50):
+    async def list_notifications(unread_only: bool = False, limit: RowCount = 50):
         return {
             "notifications": notifier.list(unread_only=unread_only, limit=limit),
             "unread": notifier.unread_count(),
@@ -3997,7 +4000,8 @@ def create_app(
         )
 
         executor = ChatToolExecutor(orchestrator, queue, templates, db,
-                                    instance_id, dispatcher.waiting_reason)
+                                    instance_id, dispatcher.waiting_reason,
+                                    dispatcher.cancel_task, task["id"])
         history = [{"role": "system", "content": TOOLS_PROMPT}] + req.messages
 
         def delta(text: str) -> str:
@@ -4128,7 +4132,7 @@ def create_app(
         return HTTPException(err.status, err.message, headers=headers)
 
     @app.get("/gateway/metrics")
-    async def gateway_metrics(limit: DbInt = 100, protocol: str | None = None,
+    async def gateway_metrics(limit: RowCount = 100, protocol: str | None = None,
                               since: str | None = None):
         """What the /v1 gateway has served: the newest requests, totals
         per protocol and model, and each replica's last-read load. A null
@@ -4866,7 +4870,7 @@ def create_app(
 
     @app.get("/instances/{instance_id}/files/recent")
     async def instance_recent_files(instance_id: str, hours: FiniteFloat = 24,
-                                    limit: DbInt = 50):
+                                    limit: RowCount = 50):
         """Recently changed files on the instance (ephemeral + persistent),
         read on the machine — the 'what is my job producing?' view."""
         try:
@@ -5151,7 +5155,7 @@ def create_app(
         return {"task": queue.get(task_id)}
 
     @app.get("/run-capsules")
-    async def list_run_capsules(limit: DbInt = 100, group_id: str | None = None):
+    async def list_run_capsules(limit: RowCount = 100, group_id: str | None = None):
         # group_id (Phase 118): only the members of one cluster group, each
         # naming its siblings in its own frozen group block.
         return {"capsules": db.list_run_capsules(limit, group_id=group_id)}
@@ -5502,7 +5506,7 @@ def create_app(
         return task
 
     @app.get("/tasks/{task_id}/logs")
-    async def get_task_logs(task_id: str, tail: OptionalDbInt = None,
+    async def get_task_logs(task_id: str, tail: OptionalRowCount = None,
                             after: DbInt = -1,
                             wait_seconds: FiniteFloat = 0.0):
         """The job's log lines after line number `after`, the newest `tail` of
@@ -6789,7 +6793,7 @@ def create_app(
     async def list_agent_capsules_route(
         session_id: str | None = None,
         eval_id: str | None = None,
-        limit: DbInt = 100,
+        limit: RowCount = 100,
     ):
         """List immutable Agent Run Capsules with SHA-256 integrity verified on
         read. Each is a summary: GET /agent-capsules/{id} adds the
@@ -6935,7 +6939,7 @@ def create_app(
         return verified
 
     @app.get("/harness/evals")
-    async def list_harness_evals_route(limit: DbInt = 50):
+    async def list_harness_evals_route(limit: RowCount = 50):
         """List model shootout evaluations and their comparative scorecards."""
         return {
             "evals": eval_runner.list_evals(
@@ -7324,7 +7328,7 @@ def create_app(
         return {"recorded": True}
 
     @app.get("/audit")
-    async def list_audit(actor: str | None = None, limit: DbInt = 200):
+    async def list_audit(actor: str | None = None, limit: RowCount = 200):
         return {"entries": db.list_audit(actor=actor, limit=limit)}
 
     @app.get("/project-brief")
@@ -7345,7 +7349,7 @@ def create_app(
         return db.get_project_brief()
 
     @app.get("/worklog")
-    async def get_worklog(limit: DbInt = 20):
+    async def get_worklog(limit: RowCount = 20):
         """Recent worklog entries (markdown, oldest first): what jobs and
         autopilot runs accomplished. The same record any agent can read
         from the worklog file (or its mirror); this serves it over HTTP so

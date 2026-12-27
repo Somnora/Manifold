@@ -2,15 +2,22 @@
 jobs through the guarded paths, driven by a backend tool loop."""
 
 import json
+import re
+from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app.agent import Autopilot
+from app.chat_tools import READ_CAP_BYTES, ChatToolExecutor
 from app.image_checker import MockImageChecker
 from app.lambda_api import MockLambdaClient
 from app.main import create_app
 from app.model_client import MockModelClient
+from app.orchestrator import TerminationRefused
 from app.sidecar_client import MockSidecarClient
 from app.storage import MockStorage
+from app.task_queue import SQLiteTaskQueue
 from tests.conftest import make_settings, mock_connect_fn
 from tests.test_chat import make_serving_task
 
@@ -132,6 +139,87 @@ def test_tool_errors_are_data_not_crashes(tmp_path):
     # The error went back to the model as an observation.
     obs = json.loads(model.requests[-1]["payload"]["messages"][-1]["content"])
     assert "error" in obs
+
+
+@pytest.fixture
+def box(db, orchestrator):
+    """The chat's tools on machine i-chat, and what a cancel was asked for."""
+    queue, asked = SQLiteTaskQueue(db), []
+
+    async def cancel_task(task_id, *, caller):
+        asked.append((task_id, caller))
+        if queue.get(task_id)["created_by"] == "mira":
+            raise TerminationRefused(task_id, "mira", "gpu-smoke", caller, kind="Job")
+        return {"cancelled": task_id}
+
+    def job(**where):
+        return queue.enqueue(template="gpu-smoke", parameters={}, **where)
+
+    server = job(target_instance_id="i-chat")
+    tools = ChatToolExecutor(orchestrator, queue, {}, db, "i-chat",
+                             cancel_task=cancel_task, own_task_id=server)
+    return SimpleNamespace(tools=tools, queue=queue, job=job, asked=asked, server=server)
+
+
+async def test_the_chat_can_cancel_a_job_on_its_machine(box):
+    """Phase 257: it could start one and not take it back."""
+    mine = box.job(target_instance_id="i-chat", created_by="api")
+    assert await box.tools.execute("cancel_job", {"task_id": mine}) == {"cancelled": mine}
+    assert box.asked == [(mine, "api")]
+    # Somebody else's is refused, in words for a model.
+    hers = box.job(target_instance_id="i-chat", created_by="mira")
+    said = await box.tools.execute("cancel_job", {"task_id": hers})
+    assert "mira" in said["error"] and "confirm_owner" not in said["error"]
+
+
+async def test_the_chat_cancels_nothing_it_should_not(box):
+    elsewhere = box.job(target_instance_id="i-other")
+    alone = box.job(target_instance_id="i-chat", auto_manage=True)
+    for task_id, why in [(box.server, "the server you run in"), (elsewhere, "not on this instance"),
+                         (alone, "would end with it"), ("nope", "not found")]:
+        assert why in (await box.tools.execute("cancel_job", {"task_id": task_id}))["error"]
+    assert box.asked == []
+
+
+async def test_a_file_is_called_cut_only_when_it_is(box, monkeypatch):
+    """Phase 257: a file of a few bytes was "truncated at 16384" too."""
+    file = {"text": "short"}
+
+    async def run(command):
+        cap = int(re.search(r"head -c (\d+)", command)[1])
+        return 0, file["text"].encode()[:cap].decode("utf-8", "ignore"), ""
+
+    monkeypatch.setitem(box.tools.orchestrator.connections, "i-chat", SimpleNamespace(run=run))
+    read = lambda: box.tools.execute("read_file", {"path": "/workspace/ephemeral/a.txt"})  # noqa: E731
+    assert await read() == {"path": "/workspace/ephemeral/a.txt", "content": "short"}
+    file["text"] = "x" * READ_CAP_BYTES
+    assert "truncated_at_bytes" not in await read()
+    file["text"] = "\u00e9" * READ_CAP_BYTES           # two bytes each
+    got = await read()
+    assert got["truncated_at_bytes"] == READ_CAP_BYTES
+    assert got["content"] == "\u00e9" * (READ_CAP_BYTES // 2)
+
+
+@pytest.mark.parametrize("tail", [-1, 0, 1])
+async def test_a_tail_below_one_is_not_the_whole_log(box, tail):
+    """SQLite takes a negative limit for none."""
+    task_id = box.job()
+    for n in range(300):
+        box.queue.append_log(task_id, f"line {n}")
+    got = await box.tools.execute("get_job_logs", {"task_id": task_id, "tail": tail})
+    assert got == {"lines": ["line 299"]}
+    pilot = SimpleNamespace(queue=box.queue)
+    assert await Autopilot._act_get_job_logs(
+        pilot, {"task_id": task_id, "tail": tail}) == {"lines": ["line 299"]}
+
+
+def test_a_count_of_rows_is_not_negative(client):
+    """The same through the API, where -1 was "all of them" as well."""
+    task_id = client.post("/tasks", json={"template": "gpu-smoke", "parameters": {}}).json()["task"]["id"]
+    for path in (f"/tasks/{task_id}/logs?tail=", "/audit?limit=", "/notifications?limit=",
+                 "/worklog?limit=", "/run-capsules?limit="):
+        assert client.get(path + "-1").status_code == 422, path
+        assert client.get(path + "1").status_code == 200, path
 
 
 def test_plain_chat_unchanged_without_tools_flag(client):

@@ -20871,3 +20871,18 @@ every 15. It stops at a refusal (4xx), which asking again does not change.
 middle ended the program with a traceback. It asks for half a minute now,
 checks first that it is Manifold that answers there, and names `--resume` when
 nobody does.
+
+## 2026-12-26 - Phase 257: the chat's tools say what is so, and take back what they start
+
+The model behind the dashboard's chat could queue a job on its machine and not
+cancel it, as agents, sessions and Autopilot can since Phases 252 and 253. It
+has `cancel_job` now, for jobs on its own machine only: not the server it runs
+in, not a job that has the machine for itself (the machine would end with it),
+and not one that somebody else started.
+
+`read_file` said "truncated at 16384 bytes" for every file, a short one too, so
+a model could take a complete file for a part. It is said only when it is so.
+
+SQLite takes a negative LIMIT for none. A `tail` of -1 from a model was the
+whole log of a job, in the chat and in Autopilot; it is at least one line and at
+most 200 now. The API refuses a negative number of rows.

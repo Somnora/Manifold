@@ -756,7 +756,7 @@ class Autopilot:
         task_id = str(args["task_id"])
         if self.queue.get(task_id) is None:
             return {"error": f"task {task_id} not found"}
-        tail = min(int(args.get("tail", 30)), 200)
+        tail = max(1, min(int(args.get("tail", 30)), 200))
         lines = self.queue.get_logs(task_id, tail=tail)
         return {"lines": [l["line"] for l in lines]}
 

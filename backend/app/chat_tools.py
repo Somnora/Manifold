@@ -25,7 +25,7 @@ from .agent import refuse_args
 from .auth import current_principal
 from .db import Database
 from .dispatcher import ParameterError, coerce_parameters
-from .orchestrator import LaunchRejected, Orchestrator
+from .orchestrator import LaunchRejected, Orchestrator, TerminationRefused
 from .run_capsules import manual_job_snapshot
 from .sidecar_client import SidecarError
 from .task_queue import TaskQueue
@@ -50,6 +50,7 @@ Tools:
 - run_job {"template": str, "parameters": {...}} -> queue a job on this instance (scrapes, transcodes, synthesis...)
 - get_job_status {"task_id": str} -> queued|running|succeeded|failed|skipped + output paths
 - get_job_logs {"task_id": str, "tail": int} -> recent log lines
+- cancel_job {"task_id": str} -> stop a job on this instance, or take it out of the queue
 
 The tool result arrives as JSON in the next user message; an "error" key
 means the call was refused — read it and adapt. Chain tools as needed.
@@ -65,6 +66,7 @@ TOOL_ARGS = {
     "run_job": ("template", "parameters"),
     "get_job_status": ("task_id",),
     "get_job_logs": ("task_id", "tail"),
+    "cancel_job": ("task_id",),
 }
 
 # Exit status the confined read uses for "the real path left the roots".
@@ -97,13 +99,16 @@ class ChatToolExecutor:
 
     def __init__(self, orchestrator: Orchestrator, queue: TaskQueue,
                  templates: dict[str, JobTemplate], db: Database,
-                 instance_id: str, waiting_reason=lambda task: None):
+                 instance_id: str, waiting_reason=lambda task: None,
+                 cancel_task=None, own_task_id: str = ""):
         self.orchestrator = orchestrator
         self.queue = queue
         self.templates = templates
         self.db = db
         self.instance_id = instance_id
         self._waiting_reason = waiting_reason     # Dispatcher.waiting_reason
+        self._cancel_task = cancel_task           # Dispatcher.cancel_task
+        self.own_task_id = own_task_id            # the server of this very model
 
     async def execute(self, action: str, args: dict) -> dict:
         refused = refuse_args(action, args, TOOL_ARGS)
@@ -163,14 +168,20 @@ class ChatToolExecutor:
                              + " or ".join(ALLOWED_FILE_ROOTS)
                              + " (relative paths = the persistent filesystem)"}
         exit_status, stdout, stderr = await conn.run(
-            confined_read_command(resolved, ALLOWED_FILE_ROOTS, READ_CAP_BYTES))
+            # More than it gets, to know whether there is more: four bytes,
+            # because the last ones may be a part of a character and not come.
+            confined_read_command(resolved, ALLOWED_FILE_ROOTS, READ_CAP_BYTES + 4))
         if exit_status == ESCAPE_EXIT:
             return {"error": f"{resolved} resolves outside "
                              + " and ".join(ALLOWED_FILE_ROOTS)
                              + " (a symlink); refused"}
         if exit_status != 0:
             return {"error": f"cannot read {resolved}: {stderr.strip()[:200]}"}
-        return {"path": resolved, "content": stdout,
+        content = stdout.encode("utf-8", "replace")
+        if len(content) <= READ_CAP_BYTES:
+            return {"path": resolved, "content": stdout}
+        return {"path": resolved,
+                "content": content[:READ_CAP_BYTES].decode("utf-8", "ignore"),
                 "truncated_at_bytes": READ_CAP_BYTES}
 
     # -- jobs ------------------------------------------------------------------------
@@ -245,6 +256,29 @@ class ChatToolExecutor:
         task_id = str(args["task_id"])
         if self.queue.get(task_id) is None:
             return {"error": f"task {task_id} not found"}
-        tail = min(int(args.get("tail", 30)), 200)
+        tail = max(1, min(int(args.get("tail", 30)), 200))
         lines = self.queue.get_logs(task_id, tail=tail)
         return {"lines": [l["line"] for l in lines]}
+
+    async def _act_cancel_job(self, args: dict) -> dict:
+        task_id = str(args["task_id"])
+        task = self.queue.get(task_id)
+        if task is None:
+            return {"error": f"task {task_id} not found"}
+        if task_id == self.own_task_id:
+            return {"error": "that job is the server you run in; only the user stops it"}
+        if self.instance_id not in (task.get("instance_id"),
+                                    task.get("target_instance_id")):
+            return {"error": f"job {task_id} is not on this instance; only the "
+                             f"user cancels it, on the Jobs page"}
+        if task.get("auto_manage"):
+            return {"error": f"job {task_id} has this machine for itself, which "
+                             f"would end with it; only the user cancels it"}
+        if self._cancel_task is None:
+            return {"error": "cancelling a job is not available here"}
+        try:
+            return await self._cancel_task(task_id, caller=current_principal())
+        except TerminationRefused as exc:
+            return {"error": exc.for_a_model}
+        except LaunchRejected as exc:
+            return {"error": exc.detail}
