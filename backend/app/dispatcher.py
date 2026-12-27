@@ -751,6 +751,34 @@ def after_docker_run(name: str, log_q: str) -> str:
         f"esac >> {log_q}; fi; (exit $code)")
 
 
+# How long a job waits before its container image is asked for again, in seconds.
+# The machine costs money meanwhile, so this is about seven minutes in all.
+IMAGE_PAUSES = (15, 30, 60, 120, 180)
+# What Docker says when asking again does not help.
+IMAGE_REFUSED = ("manifest unknown|not found|does not exist|no matching manifest|"
+                 "no space left|denied|unauthorized")
+NO_IMAGE = ("Docker did not get the image, and says why just before the end "
+            "of the log")
+
+
+def docker_run_again(docker_cmd: str, image: str, log_q: str) -> str:
+    """Shell that starts a job's container, and tries it again when Docker does
+    not get the image (Phase 278): the registry is busy, or the connection broke
+    off. That was the end of the job, and of the machine that it had started.
+
+    125 is the code of `docker run` itself, but a container can end with it too.
+    When the image is there, it was not the download."""
+    there = f"docker image inspect {shlex.quote(image)} >/dev/null 2>&1"
+    refused = f"tail -n 5 {log_q} | grep -qiE {shlex.quote(IMAGE_REFUSED)}"
+    pauses = " ".join(str(seconds) for seconds in IMAGE_PAUSES)
+    return (f"for pause in {pauses} 0; do ({docker_cmd}) >> {log_q} 2>&1; code=$?; "
+            f"if [ $code != 125 ] || {there}; then break; fi; "
+            f"if [ $pause = 0 ] || {refused}; then "
+            f"echo {shlex.quote(f'[manifold] {NO_IMAGE}')} >> {log_q}; break; fi; "
+            f'echo "[manifold] Docker did not get the image, trying it again '
+            f'in $pause s" >> {log_q}; sleep $pause; done; (exit $code)')
+
+
 def follow_again_command(name: str, remote_log: str) -> str:
     """The remote command that puts a new shell beside a container that runs
     on although its own was killed, when no docker program follows it any
@@ -771,7 +799,8 @@ def wrap_remote_command(docker_cmd: str, remote_log: str, *,
                         ensure_dirs: list[str],
                         require_mount: str | None,
                         secret_file: str | None = None,
-                        container_name: str | None = None) -> str:
+                        container_name: str | None = None,
+                        image: str | None = None) -> str:
     """Wrap a docker command for remote dispatch: prove the persistent home
     is really mounted, create the dirs it needs, tee all output to a
     persistent log, and — critically — propagate the CONTAINER's exit code
@@ -812,15 +841,16 @@ def wrap_remote_command(docker_cmd: str, remote_log: str, *,
     log_q = shlex.quote(remote_log)
     exit_q = shlex.quote(remote_log.rsplit(".", 1)[0] + ".exit")
     code_q = shlex.quote(remote_log.rsplit(".", 1)[0] + ".code")
-    runner = f"({docker_cmd}) > {log_q} 2>&1; "
+    runner = (f"{docker_run_again(docker_cmd, image, log_q)}; " if image else
+              f"({docker_cmd}) > {log_q} 2>&1; ")
     if container_name:
-        runner = (f"began=$(date +%s); at=; {runner}"
+        # The name at the beginning is for job_state_command.
+        runner = (f": {container_name}; began=$(date +%s); at=; {runner}"
                   f"{after_docker_run(shlex.quote(container_name), log_q)}; ")
     runner += f"{det.keep_code(code_q, exit_q)}; exit $code"
     if secret_file:
-        # The env-file must outlive `docker run` reading it and nothing
-        # more. docker reads --env-file while parsing flags, before any
-        # pull, so it is gone within seconds of the container existing:
+        # The env-file must outlive the last `docker run` reading it and
+        # nothing more. It is gone within seconds of the container existing:
         # a watcher removes it as soon as `docker inspect` sees the
         # container, and an EXIT trap removes it if docker never got that
         # far (pull failure, bad flag). The backend's own finally is a
@@ -829,9 +859,9 @@ def wrap_remote_command(docker_cmd: str, remote_log: str, *,
         name_q = shlex.quote(container_name or "")
         # It also stops once the exit file exists: a docker run that dies
         # before creating the container (bad flag, pull failure) would
-        # otherwise leave this loop polling for 30 minutes after the trap
+        # otherwise leave this loop polling for an hour after the trap
         # has already removed the file.
-        watcher = (f"( i=0; while [ $i -lt 1800 ]; do "
+        watcher = (f"( i=0; while [ $i -lt 3600 ]; do "
                    f"docker inspect {name_q} >/dev/null 2>&1 && break; "
                    f"[ -f {exit_q} ] && break; "
                    f"i=$((i+1)); sleep 1; done; rm -f {sq} ) &")
@@ -894,8 +924,9 @@ def job_state_command(task_id: str, exit_file: str) -> str:
     `starting`: `docker run` is at work and has not made the container yet.
     It downloads the image first, which takes minutes, and a job was recorded
     as failed when the link broke in that time. The pattern is the beginning
-    of docker's own command line, so none of the shells that have the same
-    words in theirs match, this one included.
+    of docker's own command line, or of the job's shell, which waits before it
+    tries the download again. So no other shell that has the same words in its
+    command line matches, this one included.
 
     -s: the exit file must exist AND be non-empty. The wrapper's
     `echo $? > file` creates-then-writes, so a bare `cat` racing that write
@@ -908,8 +939,8 @@ def job_state_command(task_id: str, exit_file: str) -> str:
     code = f"[ -s {shlex.quote(exit_file)} ] && cat {shlex.quote(exit_file)}"
     return (f"{{ {code}; }} || "
             f"docker inspect -f '{{{{.State.Status}}}}' {name} 2>/dev/null || "
-            f"{{ pgrep -f '^docker run --rm --name {name} ' >/dev/null && "
-            f"echo starting; }} || "
+            f"{{ pgrep -f '^(docker run --rm --name {name} |bash -c (trap .*)?: {name};)' "
+            f">/dev/null && echo starting; }} || "
             f"{{ for i in 1 2 3 4; do sleep 1; {code} && break; done; }} || "
             f"{{ {docker_events(name, '1', 'die')} | sed -n 's/^die //p' | "
             f"tail -n 1 | grep .; }} || echo gone")
@@ -3847,6 +3878,7 @@ class Dispatcher:
             require_mount=filesystem,
             secret_file=secret_file,
             container_name=f"manifold-task-{task_id}",
+            image=template.image,
         )
 
         redeliver = None
@@ -4043,7 +4075,7 @@ class Dispatcher:
         if exit_code == 0:
             return ""
         end = {row["line"] for row in self.queue.get_logs(task_id, tail=20)}
-        why = [f": {reason}" for reason in (MEMORY_FULL, STOPPED_THERE)
+        why = [f": {reason}" for reason in (MEMORY_FULL, STOPPED_THERE, NO_IMAGE)
                if f"[manifold] {reason}" in end]
         return f"container exited {exit_code}" + "".join(why)
 

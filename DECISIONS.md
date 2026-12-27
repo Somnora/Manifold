@@ -21334,3 +21334,27 @@ their own rules. An unreachable model server now gets a `Retry-After` there.
 - *Pause the session instead*: then somebody has to be there to resume it, which is
   what was missing at night.
 - *Wait for hours*: a machine that this session keeps busy costs money meanwhile.
+
+## 2026-12-27 - Phase 278: a job asks for its image again
+
+`docker run` downloads the image first. When the registry was busy (Docker Hub limits
+the downloads per address, and others may have had a cloud machine's address before)
+or the connection broke off, the job ended with "container exited 125". For a job that
+brings its own GPU that was also the end of the machine it had just waited and paid
+for.
+
+The job's shell on the machine now tries `docker run` again, five times within about
+seven minutes, and says so in the job's log. It does so only when the code is 125 and
+the image is not there: a container can end with 125 too. What asking again does not
+change (no such image, no access, wrong processor, disk full) still ends the job at
+once. If it does not work out, the job's error says that Docker did not get the image.
+
+- *`docker pull` before `docker run`*: then two commands have to be found by the stop
+  and by the question how a job is, and the file with the job's secrets lies there
+  during the whole download. The same command again changes neither.
+- *Try again from the backend*: the job would depend on this computer being awake.
+- While it waits, no `docker run` is at work, so a job whose link broke at that moment
+  would have counted as gone. Its shell now begins with the name of the container, and
+  `job_state_command` knows it by that.
+- The seven minutes are paid for. A new machine costs its start again, which takes
+  longer than that.

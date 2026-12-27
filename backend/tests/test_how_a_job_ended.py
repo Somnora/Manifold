@@ -53,8 +53,19 @@ def follow(name, since):
             return
         time.sleep(0.05)
 
+trouble = STATE / "trouble"      # what goes wrong with the download, one line per try
 if args[0] == "run":
     name = args[args.index("--name") + 1]
+    with open(STATE / "runs", "a") as f:
+        f.write(name + "\\n")
+    left = trouble.read_text().splitlines() if trouble.exists() else []
+    if left:
+        trouble.write_text("".join(line + "\\n" for line in left[1:]))
+        print("Unable to find image 'img' locally", file=sys.stderr)
+        print("docker: Error response from daemon: " + left[0], file=sys.stderr)
+        print("\\nRun 'docker run --help' for more information", file=sys.stderr)
+        sys.exit(125)
+    trouble.unlink(missing_ok=True)
     at(name, "out").touch()
     at(name, "up").touch()
     # As with the real one, nothing in its command line has the job's name.
@@ -78,6 +89,8 @@ if args[0] == "container":
                 sys.exit()
             out.write(str(int(time.time())) + " " + line)
     ended(name, work.wait())
+elif args[0] == "image":
+    sys.exit(1 if trouble.exists() else 0)
 elif args[0] == "inspect":
     if not at(args[-1], "up").exists():
         sys.exit(1)
@@ -138,7 +151,8 @@ class Machine:
         name = f"manifold-task-{task_id}"
         return disp.wrap_remote_command(
             f"docker run --rm --name {name} img '{work}'", self.log(task_id),
-            ensure_dirs=[str(self.logs)], require_mount=None, container_name=name)
+            ensure_dirs=[str(self.logs)], require_mount=None, container_name=name,
+            image="img")
 
     def log(self, task_id: str) -> str:
         return str(self.logs / f"{task_id}.log")
