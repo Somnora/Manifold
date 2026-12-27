@@ -22,6 +22,12 @@ const TERMINAL_BAD: Record<string, { label: string; klass: string }> = {
   },
 };
 
+function waitsFor(detail: string | null): string {
+  if (detail?.startsWith("its cloud")) return "Waiting for the cloud";
+  if (detail?.startsWith("waiting for a free")) return "Waiting for a slot";
+  return "Waiting for capacity";
+}
+
 export function LifecyclePipeline({ task }: { task: Task }) {
   const lc = task.lifecycle;
   if (!lc) return null;
@@ -37,13 +43,7 @@ export function LifecyclePipeline({ task }: { task: Task }) {
         {(lc === "queued" || lc === "waiting") && (
           <StagePill
             state="current"
-            label={
-              lc !== "waiting"
-                ? "Queued"
-                : (task.lifecycle_detail || "").includes("capacity")
-                  ? "Waiting for capacity"
-                  : "Waiting for a slot"
-            }
+            label={lc === "waiting" ? waitsFor(task.lifecycle_detail) : "Queued"}
           />
         )}
         {STAGES.map((stage, i) => {

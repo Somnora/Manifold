@@ -21268,3 +21268,22 @@ another reason, the bell and the watch itself say why (`detail`).
   every wait, so that it neither launches then nor comes back.
 - *Go on after a refusal too*: a slot may be free later, but a watch that launches
   hours after somebody was told that it did not is a surprise that costs money.
+
+## 2026-12-27 - Phase 275: a job waits for its cloud
+
+A job that brings its own GPU waits for a free slot and for capacity. When its cloud
+gave no answer at the moment of the launch it failed for good, and five seconds later
+the next one in the queue did. A computer that wakes up has no network for a moment,
+so one night could empty the queue.
+
+Such a job now waits and says what its cloud said. The bell rings once when that has
+lasted ten minutes, not counting a sleep of this computer. The same goes for a key
+that is refused: a person can put that right, and then the queue goes on.
+
+A launch that was admitted can also end without having asked for a machine: Manifold
+was closed, or the network went. `nothing_came_of` knows these ends, and the job and
+the capacity watch (Phase 274) ask again after them. When it is not known whether a
+machine was started, nobody asks again: that could pay for two.
+
+- *Fail after some hours of silence*: the job costs nothing while it waits, and
+  whoever queued it can cancel it.

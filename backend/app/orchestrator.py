@@ -768,6 +768,23 @@ def going_on(what: str):
         logger.warning("could not %s: %s", what, exc)
 
 
+def nothing_came_of(launch: dict) -> str | None:
+    """Why a failed launch got no machine though nothing is wrong with it, for
+    who may ask again without a person: a queued job, a capacity watch (Phase
+    275). None: there may be a machine, or asking again would end the same."""
+    if (launch.get("status") != "failed" or launch.get("lambda_instance_id")
+            or launch.get("create_unconfirmed_at")):
+        return None
+    error = launch.get("error") or ""
+    if error.startswith("No capacity"):
+        return "somebody else was faster"
+    if "interrupted by a backend restart" in error:
+        return "Manifold was restarted during the launch"
+    if "nothing was sent" in error:
+        return "the cloud could not be reached"
+    return None
+
+
 def launch_gone(launch: dict | None) -> bool:
     """Is the machine behind this launch row known not to be running?
 

@@ -47,7 +47,8 @@ from .lambda_api import LambdaAPIError, LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
                            Orchestrator, TerminationBlocked, TerminationRefused,
-                           TurnedOff, launch_gone, nodes_are_separate_machines)
+                           TurnedOff, launch_gone, nodes_are_separate_machines,
+                           nothing_came_of)
 from .providers.base import ProviderError
 from . import detached as det
 from . import awake, instance_disks, serving
@@ -70,6 +71,13 @@ class JobShellEnded(ConnectionError):
 
     def __init__(self):
         super().__init__("a signal ended the job's shell")
+
+
+def _what_it_said(exc: Exception) -> str:
+    """A cloud's own words. Any other error's text may quote a request."""
+    if isinstance(exc, LambdaAPIError):
+        return exc.message
+    return str(exc) if isinstance(exc, ProviderError) else type(exc).__name__
 
 
 class ParameterError(Exception):
@@ -513,6 +521,8 @@ NOT_LISTED_SECONDS = 300.0
 # How long a watch whose launch got no machine waits before it launches again,
 # if the catalog says "free" all the while (Phase 274).
 WATCH_PAUSE_SECONDS = 600.0
+# How long a job's cloud gives no answer before the bell says so (Phase 275).
+CLOUD_SILENT_SECONDS = 600.0
 # How often a machine is asked how full its disks are (Phase 173).
 DISK_LOOK_SECONDS = 120.0
 # A sleep of this computer (awake.py) is told when it was this long, once we
@@ -1140,6 +1150,7 @@ class Dispatcher:
         # "YYYY-MM" so a new month starts quiet without any reset job.
         self._budget_announced: tuple[str, float] | None = None
         self._clock = clock
+        self._cloud_silent_since: dict[str, float] = {}     # by job id
         self._loops: list[asyncio.Task] = []
         # In-flight dispatched jobs: task id -> the asyncio task running it.
         # Guards the queued->running gap against double-dispatch and lets
@@ -5493,8 +5504,27 @@ class Dispatcher:
                 ref=job["id"],
             )
 
+    def _wait_for_cloud(self, job: dict, said: str, since: float | None) -> None:
+        """Its cloud gives no answer, or refuses the key, which says nothing
+        about the job (Phase 275). It used to fail for good, and five seconds
+        later the job behind it did: a computer that wakes up has no network for
+        a moment."""
+        said = said.rstrip(".") + "."
+        self._transition(
+            job, "waiting", audit_action="auto_manage_waiting_cloud",
+            detail=f"its cloud cannot be asked for a GPU right now: {said}")
+        now = self._clock()
+        since = self._cloud_silent_since[job["id"]] = now if since is None else since
+        if (now - since >= CLOUD_SILENT_SECONDS and self.notifier is not None
+                and self.awake.long_enough(CLOUD_SILENT_SECONDS)):
+            self.notifier.notify_once(
+                "capacity_available", "A job waits: its cloud cannot be asked",
+                f"{_job(job)} wants a {job['gpu_type']}. {said} The job starts by "
+                f"itself once that works again.", ref=f"{job['id']}:cloud")
+
     async def _auto_launch(self, job: dict) -> None:
         """queued/waiting -> launching, through the guarded launch path."""
+        silent_since = self._cloud_silent_since.pop(job["id"], None)
         # Image preflight FIRST: never boot (and bill) a GPU to discover at
         # docker-pull time that the template's image does not exist.
         template = self._template_for_task(job)
@@ -5527,6 +5557,9 @@ class Dispatcher:
                 # PERSON is whoever enqueued the job.
                 created_by=job.get("created_by"))
         except LaunchRejected as exc:
+            if exc.status_code == 503:
+                self._wait_for_cloud(job, exc.detail, silent_since)
+                return
             if exc.reason_code == "concurrency":
                 # The single slot is busy (a manual/external instance is up).
                 # Wait and retry next tick; do NOT fail the job.
@@ -5537,6 +5570,12 @@ class Dispatcher:
                 return
             # budget / validation / mode: can never admit -> fail with reason.
             self._fail(job, exc.detail)
+            return
+        except Exception as exc:    # noqa: BLE001 - nothing was admitted
+            if silent_since is None:
+                logger.warning("job %s: its launch could not be asked for",
+                               job["id"], exc_info=True)
+            self._wait_for_cloud(job, _what_it_said(exc), silent_since)
             return
         self._transition(job, "launching", launch_id=launch["id"],
                          detail=f"launching {job['gpu_type']} in {job['region']}")
@@ -5557,6 +5596,10 @@ class Dispatcher:
                 self._capacity_denied.add(
                     (self._job_provider(job), job["gpu_type"], job["region"]))
                 self._park_for_capacity(job, quiet=True)
+                return
+            if why := nothing_came_of(launch):
+                self._transition(job, "waiting", audit_action="auto_manage_waiting",
+                                 detail=f"{why}; a GPU is asked for again")
                 return
             if launch["lambda_instance_id"] and not launch["terminated_at"]:
                 self._fail_and_end_its_machine(job, launch, error)
@@ -6259,7 +6302,7 @@ class Dispatcher:
         is faster."""
         for watch in self.db.active_watches("launching"):
             launch = self.db.get_launch(watch["launch_id"] or "") or {}
-            status, error = launch.get("status"), launch.get("error") or ""
+            status = launch.get("status")
             what = f"{watch['instance_type']} in {watch['region']}"
             if launch.get("lambda_instance_id"):
                 self.db.update_watch(watch["id"], status="launched", detail=None)
@@ -6275,12 +6318,10 @@ class Dispatcher:
                 self.db.update_watch(watch["id"], status="cancelled")   # by a person
             elif status == "failed" and create_unconfirmed(launch):
                 continue        # there may be a machine; it is being looked for
-            elif status == "failed" and error.startswith("No capacity"):
-                self._watch_on(watch, "somebody else was faster")
-            elif status == "failed" and "interrupted by a backend restart" in error:
-                self._watch_on(watch, "Manifold was restarted during the launch")
+            elif why := nothing_came_of(launch):
+                self._watch_on(watch, why)
             elif status == "failed" or not launch:
-                why = error or "its launch is no longer on record"
+                why = launch.get("error") or "its launch is no longer on record"
                 self.db.update_watch(watch["id"], status="failed", detail=why)
                 self._ring_watch(watch, f"{what} was free, and its launch failed",
                                  f"{why} The watch is over.")
@@ -6325,9 +6366,8 @@ class Dispatcher:
         except Exception as exc:    # noqa: BLE001 - nothing was admitted
             logger.warning("watch %s: its launch could not be asked for",
                            watch["id"], exc_info=True)
-            why = str(exc) if isinstance(exc, (ProviderError, LambdaAPIError)) else ""
             self._watch_on(watch, f"the launch could not be asked for "
-                                  f"({why or type(exc).__name__})")
+                                  f"({_what_it_said(exc)})")
             return
         if self._watch_cancelled(watch):
             self._ring_watch(
