@@ -34,8 +34,8 @@ jobs:
     # fire on a wedge - and then within minutes, not 6h.
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Install
         working-directory: backend
         run: uv sync --dev
@@ -67,8 +67,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Install
         working-directory: backend
         run: uv sync --dev
@@ -83,8 +83,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         # Pinned to the same major the desktop workflow uses, because the
         # lockfile has to satisfy the STRICTEST npm that touches it - npm 10
         # builds the full optional-dependency tree and npm 11 does not.
@@ -120,8 +120,8 @@ jobs:
     # that wedges (see the note on `backend`).
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
       # The pipeline check drives the UI against a real backend, so this
       # job needs uv too. Without it the backend never started, the seeding
@@ -133,7 +133,7 @@ jobs:
       # every real step green, the job red on cleanup. The backend is also
       # killed at the end of its step now, but a cleanup that CAN fail the
       # job buys nothing here worth that risk.
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v10.4.2
         with: { enable-cache: false }
       - name: Build the static export
         working-directory: dashboard

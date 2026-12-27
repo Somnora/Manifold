@@ -21928,3 +21928,16 @@ lost the volume to another one at the last moment is asked for again (`nothing_c
 - *Jobs that ask for the same machine* are asked about once in a pass, so a long queue
   does not send the cloud a question for each of them every five seconds.
 - *The bell does not ring.* Nothing is wrong, and nothing costs money that did not before.
+
+## 2026-12-27 - Phase 305: the build steps run on Node 24
+
+The ready-made steps in the three workflows (checkout, setup-node, setup-uv, and the two
+that pass the installers on) were versions that run on Node 20, which GitHub is
+retiring. They are the newest ones now. Their release notes name nothing that we use and
+that works another way: we give no artifact ids, no `packageManager`, no environment of
+setup-uv.
+
+- *A download whose checksum is wrong* stops the release now. It was a warning before.
+- *setup-uv has its full number*, `v10.4.2`: since version 8 it no longer publishes `v8`
+  and the like, and a published number can no longer be moved to other code.
+- *Not part of 0.3.5.* Only GitHub can try these files, and a release is no place for that.
