@@ -21666,7 +21666,7 @@ Now it goes back into the queue, its log says why, and it starts when its machin
 - A GPU that could not be looked at because the link was gone counted as looked at. It no longer does.
 
 Not covered: Manifold itself is closed in those minutes. The job is then "running" at the next start,
-and its machine knows nothing of it, so it fails as before.
+and its machine knows nothing of it, so it fails as before. (Covered since Phase 307.)
 
 ## 2026-12-27 - Phase 291: a silent network is a lost connection
 
@@ -21954,3 +21954,22 @@ the cloud cannot be reached, it is tried again at the next look.
 
 *Only for a job that started its own machine.* When a deployed model is cancelled,
 Manifold asks whether its launch is to be stopped too, and that answer stands.
+
+## 2026-12-27 - Phase 307: a job that was not sent yet when Manifold was closed is queued again
+
+The case that Phase 290 left open. A job is marked running, and before its command is sent come the look
+at the GPU, up to some minutes on a new machine, and the token. When Manifold was closed in that time,
+the next start asked the machine, which knew nothing of the job, and the job failed with "result
+unknown". The jobs behind it were skipped, and an auto-managed job's machine was ended.
+
+**What.** The job's events tell the two cases apart: "started" is written right before the command is
+sent. When the last word is "launched", and the machine has no container, no exit code and no `docker
+run` for the job, it goes back into the queue as in Phase 290.
+
+**Alternatives.** *Trusting the record alone* would be quicker, and the job could be cancelled while its
+machine is out of reach. But a power cut can lose the last line of the record, and started twice is worse
+than waiting. *Doing it whenever the machine knows nothing of a job*: then a job that ran, and whose
+machine lost all trace of it, is run and paid for twice.
+
+Only at the start of Manifold, and once for each: a job that fails before it is sent for a reason of our
+own must not be sent for ever.

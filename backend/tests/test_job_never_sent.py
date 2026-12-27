@@ -166,6 +166,79 @@ async def test_an_auto_managed_job_keeps_its_machine(rig):      # noqa: F811
     assert (task["status"], task["lifecycle"], task["launch_id"]) == ("queued", "ready", launch)
 
 
+async def closed(rig, d) -> None:   # noqa: F811
+    """Manifold is quit, and the job stays "running" in the database."""
+    for run in d._dispatching.values():
+        run.cancel()
+    await asyncio.gather(*d._dispatching.values(), return_exceptions=True)
+    await rig.conn.close()
+    assert rig.task()["status"] == "running"
+
+
+async def picked_up(rig):   # noqa: F811
+    """The next start, up to the end of the first look at the job."""
+    d = await rig.backend()
+    async with asyncio.timeout(PATIENCE_SECONDS):
+        await d._readopt_running_tasks()
+    return d
+
+
+async def test_a_job_that_was_not_sent_when_manifold_was_closed(rig, monkeypatch):    # noqa: F811
+    """Phase 307. It failed at the next start, "result unknown"."""
+    monkeypatch.setattr(disp, "NOT_TAKEN_SECONDS", 0.0)
+    rig.box.pull()
+    rig.box.end(0)
+    d = await rig.backend()
+    looking = asyncio.Event()
+
+    async def for_ever():
+        looking.set()
+        await asyncio.Event().wait()
+    once_before_the_job(d, for_ever)
+    d._dispatch_once()
+    async with asyncio.timeout(PATIENCE_SECONDS):
+        await looking.wait()
+    await closed(rig, d)
+
+    d = await picked_up(rig)
+    task = rig.task()
+    assert (task["status"], task["instance_id"], started(rig.box)) == ("queued", None, 0)
+    assert any("Manifold was closed before it was sent" in x for x in rig.log())
+    d._dispatch_once()
+    task = await ended(rig)
+    assert (task["status"], task["error"]) == ("succeeded", None), rig.log()
+    assert started(rig.box) == 1
+
+
+async def test_a_job_that_was_sent_when_manifold_was_closed_is_not_sent_again(rig):   # noqa: F811
+    """Its machine knows nothing of it any more, and nobody knows what it did."""
+    d = await rig.backend()
+    rig.queue.mark_running(rig.task_id, "i-1")
+    for kind in ("launched", "started"):
+        rig.db.record_task_event(rig.task_id, kind)
+    await closed(rig, d)
+    await picked_up(rig)
+    task = rig.task()
+    assert task["status"] == "failed" and "result unknown" in task["error"]
+
+
+async def test_a_job_that_runs_there_is_left_alone_whatever_the_record_says(rig):     # noqa: F811
+    """A power cut can lose the last line of the record."""
+    d = await rig.backend()
+    rig.box.pull()
+    run = await rig.start(d)
+    rig.db._execute("DELETE FROM task_events WHERE kind = 'started'")
+    run.cancel()
+    await asyncio.gather(run, return_exceptions=True)
+    rig.queue.mark_running(rig.task_id, "i-1")
+    rig.box.end(0)
+    await closed(rig, d)
+    d = await picked_up(rig)
+    assert rig.task_id in d._not_sent
+    assert rig.task()["status"] == "succeeded", rig.log()
+    assert started(rig.box) == 1
+
+
 async def test_a_cluster_group_ends_as_a_whole(tmp_path):
     """Its other members have started, and only a whole group is started."""
     h = Harness(tmp_path)

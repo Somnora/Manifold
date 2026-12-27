@@ -1251,6 +1251,8 @@ class Dispatcher:
         self._dispatching_on: dict[str, str] = {}
         # Jobs that were put back (_put_back): until when, and why.
         self._not_taken: dict[str, tuple[float, str]] = {}
+        # Jobs that were not sent yet when Manifold was closed (Phase 307).
+        self._not_sent: set[str] = set()
         # Jobs whose filesystem was not mounted: since when.
         self._unmounted_since: dict[str, float] = {}
         # Terminal activity is reported by the terminal WS handler (Phase 5);
@@ -3508,7 +3510,15 @@ class Dispatcher:
         self.sync_subagent_endpoints()
         if not running:
             return
+        self._not_sent = {t["id"] for t in running if self._was_not_sent(t["id"])}
         await asyncio.gather(*(self._readopt(t) for t in running))
+
+    def _was_not_sent(self, task_id: str) -> bool:
+        """The record says that the job had a machine and its command was not
+        on its way yet: "started" is written right before it is sent."""
+        kinds = [event["kind"] for event in self.db.get_task_events(task_id)
+                 if event["kind"] in ("queued", "launched", "started")]
+        return kinds[-1:] == ["launched"]
 
     async def _readopt(self, task: dict, *,
                        reason: str = "backend restarted") -> None:
@@ -3680,6 +3690,13 @@ class Dispatcher:
                 self._finish_task(
                     task_id, exit_code=exit_code, output_paths=outputs,
                     error=self._how_it_ended(task_id, exit_code))
+                return
+            if state == "gone" and task_id in self._not_sent:
+                # Both say so, our record and the machine. Once only: a job
+                # that fails there again is not sent for ever.
+                self._not_sent.discard(task_id)
+                self._put_back(task_id, instance_id, conn, NothingSent(
+                    "Manifold was closed before it was sent"))
                 return
             if state in ("gone", "restarted", "unmounted"):
                 # No exit file, no container and no `docker run`: the box was
