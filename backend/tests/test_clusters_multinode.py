@@ -1426,6 +1426,7 @@ class ListedConn(FakeConn):
     last_error = ""
     tunnel_port = None
     target = ""
+    restart_asked_at = None
 
 
 async def test_a_worker_whose_ssh_never_answered_does_not_hold_the_ceiling(
@@ -1795,6 +1796,7 @@ async def test_a_one_node_workspace_bound_after_connect_that_drops_late(idle):
         orch.connections[fid].last_error = ""
         orch.connections[fid].tunnel_port = None
         orch.connections[fid].target = ""
+        orch.connections[fid].restart_asked_at = None
     ws = await held_cluster(orch, 1)
     node = ws["nodes"][0]
     lid = node["instance_id"]
