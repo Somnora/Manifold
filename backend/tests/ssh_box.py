@@ -192,8 +192,8 @@ class GpuBox(Box):
 
     def for_root_alone(self, remote: str) -> None:
         """As a file or folder that a container made: root's, and private."""
-        with self.closed.open("a") as names:
-            names.write(f"{self.path(remote)}\n")
+        with self.closed.open("ab") as names:
+            names.write(os.fsencode(self.path(remote)) + b"\n")
         self.path(remote).chmod(0)
 
     def sudo(self, works: bool) -> None:

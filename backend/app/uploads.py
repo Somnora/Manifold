@@ -23,7 +23,7 @@ from typing import AsyncIterator, Callable
 
 import asyncssh
 
-from .data_safety import EPHEMERAL_ROOT
+from .data_safety import EPHEMERAL_ROOT, shell_word
 
 PART = ".part"
 
@@ -360,7 +360,7 @@ def _refuse_folder(path: str, there) -> None:
 
 def checksum_line(path: str, size: int) -> str:
     """Shell that prints the SHA-256 of the first `size` bytes of a file."""
-    return f"head -c {size} -- {shlex.quote(path)} | sha256sum"
+    return f"head -c {size} -- {shell_word(path)} | sha256sum"
 
 
 async def sha256_there(conn, path: str, size: int) -> str:

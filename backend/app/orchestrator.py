@@ -76,6 +76,8 @@ from .data_safety import (
     measure_copies_command,
     not_read,
     plan_local_transfer,
+    readable,
+    real_name,
     read_copies_size,
     remote_path,
     saved_as,
@@ -4938,11 +4940,11 @@ class Orchestrator:
                 continue
             try:
                 written = await self._download_to_local(
-                    instance_id, f["path"], prefs.local_dir)
+                    instance_id, real_name(f), prefs.local_dir)
             except Exception as exc:   # noqa: BLE001 - report, never raise
                 logger.warning("rescue: could not download %s from %s: %s",
                                f["path"], instance_id, exc)
-                reason = f"download failed: {exc}"
+                reason = f"download failed: {readable(str(exc))}"
                 if disk_is_full(exc):
                     reason = full = f"no room for it: {exc.strerror}"
                 plan.skipped.append({**f, "reason": reason})
@@ -5038,7 +5040,8 @@ class Orchestrator:
         try:
             same = await sha256_there(conn, remote, there) == hasher.hexdigest()
         except (UploadRefused, CommandTimeout) as exc:
-            logger.warning("copying %s from its start: %s", remote, exc)
+            logger.warning("copying %s from its start: %s", readable(remote),
+                           readable(str(exc)))
             return 0
         return there if same else 0
 

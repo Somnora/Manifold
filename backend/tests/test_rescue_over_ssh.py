@@ -7,15 +7,19 @@ folder. Only `mountpoint` is a stand-in, because nothing can be mounted here.
 """
 
 import asyncio
+import json
 import os
 import random
 import re
 import shutil
+import subprocess
 import sys
 
+import asyncssh
 import pytest
 
 from app import orchestrator
+from app.data_safety import shell_word
 from app.lambda_api import MockLambdaClient
 from app.main import create_app
 from app.orchestrator import HomeFilesAtRisk, TerminationBlocked
@@ -443,6 +447,96 @@ async def test_a_file_for_root_alone_is_copied_to_this_computer(box, tmp_path):
     here = tmp_path / "here" / iid
     assert rescue["unsaved"] == [] and (here / "closed/a.pt").read_bytes() == b""
     assert (here / "train/run1/model.safetensors").read_bytes() == model
+
+
+def odd_names(box, monkeypatch) -> None:
+    """Lets the box have names that are not UTF-8. Linux takes any byte, and a
+    Mac's disk does not: there, a sign from Unicode's private part stands in for
+    each such byte, on the box's disk and nowhere else."""
+    if sys.platform != "darwin":
+        return
+    real_map, real_run, real_pass = (
+        asyncssh.SFTPServer.map_path, asyncio.create_subprocess_shell, box._pass_on)
+
+    def on_disk(name: bytes) -> bytes:
+        return "".join(chr(0xE000 + ord(c) - 0xDC00) if "\udc80" <= c <= "\udcff" else c
+                       for c in name.decode("utf-8", "surrogateescape")).encode()
+
+    def run(command, **options):
+        return real_run(re.sub(
+            r"\\([2-3]\d\d)", lambda byte: "".join(
+                f"\\{b:03o}" for b in chr(0xE000 + int(byte[1], 8)).encode()), command), **options)
+
+    async def pass_on(source, to):
+        class Answer:
+            write = staticmethod(lambda block: to.write(block.replace(b"\\ue0", b"\\udc")))
+            drain = staticmethod(to.drain)
+        await real_pass(source, Answer)
+
+    monkeypatch.setattr(asyncssh.SFTPServer, "map_path",
+                        lambda self, path: real_map(self, on_disk(path)))
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", run)
+    monkeypatch.setattr(box, "_pass_on", pass_on)
+
+
+def odd(name: bytes) -> str:
+    if sys.platform != "darwin":
+        return os.fsdecode(name)
+    return "".join(chr(0xE000 + byte) if byte > 127 else chr(byte) for byte in name)
+
+
+@pytest.mark.parametrize("for_root", [False, True])
+async def test_a_name_that_is_not_utf_8_is_saved_here(box, tmp_path, monkeypatch, for_root):
+    """Phase 300. Such names come out of archives from Windows. The file could
+    not be asked for by its name, so its machine was never ended by itself."""
+    odd_names(box, monkeypatch)
+    here = tmp_path / "here"
+    box.orch.prefs.update({"data_safety": {
+        "to_filesystem": False, "to_local": True, "local_dir": str(here)}})
+    iid = await box.launch()
+    there = {b"gr\xf6sse 100%.pt": b"o", b"gr\xe4sse 100%.pt": b"a", b"it's \xb5/x.pt": b"m"}
+    for name, content in there.items():
+        box.put(f"{OUT}/{odd(name)}", content)
+        os.utime(box.path(f"{OUT}/{odd(name)}"), (1, 1))
+        if for_root:
+            box.for_root_alone(f"{OUT}/{odd(name)}")
+    box.sudo(for_root)
+    # A part of the first is here already, so it is compared with the original.
+    arrived = here / iid / "outputs" / ("gr%F6sse 100%.pt" + orchestrator.ARRIVING)
+    arrived.parent.mkdir(parents=True)
+    arrived.write_bytes(b"o")
+    answer = await box.orch.terminate(iid)
+    json.dumps(answer, ensure_ascii=False).encode()         # as the route sends it
+    assert answer["rescue"]["unsaved"] == []
+    assert {f["path"] for f in answer["rescue"]["downloaded"]} == {
+        "outputs/gr%F6sse 100%.pt", "outputs/gr%E4sse 100%.pt", "outputs/it's %B5/x.pt"}
+    assert {str(p.relative_to(here / iid / "outputs")): p.read_bytes()
+            for p in here.rglob("*") if p.is_file()} == {
+        "gr%F6sse 100%.pt": b"o", "gr%E4sse 100%.pt": b"a", "it's %B5/x.pt": b"m"}
+    assert any("head -c 1 " in command for command in box.asked)
+
+
+async def test_a_file_with_such_a_name_that_cannot_be_read_is_named(box, tmp_path, monkeypatch):
+    odd_names(box, monkeypatch)
+    box.orch.prefs.update({"data_safety": {
+        "to_filesystem": False, "to_local": True, "local_dir": str(tmp_path / "here")}})
+    iid = await box.launch()
+    name = f"{OUT}/{odd(b'gr' + bytes([0xf6]) + b'sse.pt')}"
+    box.put(name)
+    box.for_root_alone(name)
+    with pytest.raises(TerminationBlocked) as refused:
+        await box.orch.terminate(iid)
+    assert [f["path"] for f in refused.value.files] == ["outputs/gr%F6sse.pt"]
+    json.dumps(refused.value.report, ensure_ascii=False).encode()
+
+
+@pytest.mark.parametrize("name", [
+    b"/data/plain.pt", b"/data/it's $HOME `x` \"y\" \\ %s\xf6 1.pt", b"/data/\xff7\xc3\xbc"])
+def test_a_shell_gets_the_name_as_it_is(name):
+    word = shell_word(name.decode("utf-8", "surrogateescape"))
+    for shell in ("sh", "bash"):
+        said = subprocess.run([shell, "-c", f"printf %s {word}"], capture_output=True)
+        assert said.stdout == name
 
 
 async def test_a_copy_that_stopped_goes_on_as_root(box, tmp_path):

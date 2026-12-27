@@ -37,7 +37,13 @@ import asyncssh
 import httpx
 
 from .config import SSHSettings
-from .data_safety import HOME_FILES_NAMED, HOME_PATTERNS, look_in_home_command
+from .data_safety import (
+    HOME_FILES_NAMED,
+    HOME_PATTERNS,
+    look_in_home_command,
+    readable,
+    shell_word,
+)
 from .disk import replace_file
 from .lambda_api import InstanceInfo
 
@@ -46,6 +52,11 @@ CONNECTION_MODES = ("direct-ssh", "tailscale")
 # Sentinel for ManagedConnection.run(timeout=...): "use the configured
 # default". Distinct from None, which means "no timeout, wait forever".
 _USE_DEFAULT_TIMEOUT = object()
+
+
+def _as_sent(path: str) -> str | bytes:
+    """asyncssh sends a name as UTF-8, or the bytes that it is given."""
+    return path if readable(path) == path else path.encode("utf-8", "surrogateescape")
 
 
 # Reads a part of a file (to its end when the length is -1), run by sudo for a
@@ -773,7 +784,7 @@ class ManagedConnection:
         sftp = await self._conn.start_sftp_client()
         try:
             try:
-                f = await sftp.open(remote_path, "rb")
+                f = await sftp.open(_as_sent(remote_path), "rb")
             except asyncssh.SFTPPermissionDenied:
                 if not or_root:
                     raise
@@ -803,7 +814,7 @@ class ManagedConnection:
     async def _read_as_root(self, remote_path: str, chunk_size: int,
                             offset: int, max_bytes: int | None):
         process = await self._conn.create_process(
-            f"sudo -n python3 -c {shlex.quote(_READ)} {shlex.quote(remote_path)} "
+            f"sudo -n python3 -c {shlex.quote(_READ)} {shell_word(remote_path)} "
             f"{offset} {-1 if max_bytes is None else max_bytes}", encoding=None)
         try:
             while chunk := await process.stdout.read(chunk_size):
@@ -832,15 +843,15 @@ class ManagedConnection:
         sftp = await self._conn.start_sftp_client()
         try:
             try:
-                attrs = await sftp.stat(remote_path)
+                attrs = await sftp.stat(_as_sent(remote_path))
             except asyncssh.SFTPNoSuchFile:
                 raise FileNotFoundError(remote_path)
             except asyncssh.SFTPPermissionDenied:
                 if not or_root:
                     raise
-                _code, out, _err = await self.run(shlex.join([
-                    "sudo", "-n", "python3", "-c",
-                    "import os, sys; print(os.stat(sys.argv[1]).st_size)", remote_path]))
+                _code, out, _err = await self.run(
+                    "sudo -n python3 -c 'import os, sys; print(os.stat(sys.argv[1]).st_size)' "
+                    + shell_word(remote_path))
                 if not out.strip().isdecimal():
                     raise
                 return int(out)

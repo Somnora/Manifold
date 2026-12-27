@@ -21851,3 +21851,21 @@ machine still has the file.
 
 **Alternatives.** *Counting the second file as not saved*: then the machine can never be ended without
 giving up a file. *Marking every name*: nobody finds a file again.
+
+## 2026-12-27 - Phase 300: a file whose name is not UTF-8 is saved to this computer too
+
+Archives from Windows often hold names that are not UTF-8. The look at the scratch disk reported such a
+name with a replacement character, and no file has that name. The network disk got the file, because rsync
+copies bytes. A copy to this computer failed at every try, so a machine without a network disk was never
+ended by itself and went on costing money.
+
+**What.** Each such byte is shown as `%F6`, and the file is saved as `gr%F6sse.pt`, because a Mac's disk
+refuses the byte itself. The report carries the exact name beside it (`exact`), so that two files whose
+names differ only in such a byte stay two. SFTP gets the bytes. A command gets them through `printf`, so
+the command itself stays plain text.
+
+**Not done.** The file browser shows such a file and cannot download it, and an agent's folder download
+leaves it out and names it. The machine keeps running there, and a rename on it helps.
+
+**Alternatives.** *Renaming the file on the machine*: a job may still use it. *Guessing the encoding*: a
+wrong guess gives a wrong name without a word.

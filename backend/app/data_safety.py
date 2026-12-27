@@ -28,6 +28,7 @@ import shlex
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote, unquote
 
 # Where the relative paths are rooted on the instance. The same folder as in
 # sidecar/manifold_sidecar.py; both would have to change together.
@@ -160,18 +161,21 @@ def walk(root, home, patterns, unread):
 # What is there. `files` are those that match a pattern, `others` counts the
 # rest of what somebody put there and names the newest five, without the job
 # logs, which Manifold has itself. A file that changed in the last seconds is
-# `fresh`: somebody may be writing it. A name that is not UTF-8 is reported with
-# a replacement character: it cannot be downloaded under that name, so it counts
-# as not saved unless the volume gets it.
+# `fresh`: somebody may be writing it. A byte of a name that is not UTF-8 comes as
+# one half of a surrogate pair, which JSON can carry (see what_was_found).
 _LOOK = _WALK + """
 place, named, patterns = sys.argv[1], int(sys.argv[2]), sys.argv[4:]
 fresh_since = time.time() - float(sys.argv[3])
 home, root = place == "~", os.path.expanduser(place)
+
+def name_of(inside):
+    return os.fsencode(inside).decode("utf-8", "surrogateescape")
+
 files, others, unread, newest = [], [0, 0], [], []
 for inside, info, wanted, link in walk(root, home, patterns, unread):
     if wanted:
         files.append({
-            "path": "~/" * home + os.fsencode(inside).decode("utf-8", "replace"),
+            "path": "~/" * home + name_of(inside),
             "size_bytes": info.st_size,
             "modified": datetime.datetime.fromtimestamp(
                 info.st_mtime, tz=datetime.timezone.utc).isoformat(timespec="milliseconds"),
@@ -180,14 +184,13 @@ for inside, info, wanted, link in walk(root, home, patterns, unread):
         others[0] += 1
         others[1] += info.st_size
         if not inside.startswith("task-logs/"):
-            newest.append((info.st_mtime, "~/" * home + os.fsencode(inside).decode("utf-8", "replace")))
+            newest.append((info.st_mtime, "~/" * home + name_of(inside)))
             if len(newest) > 1000:
                 newest = sorted(newest)[-5:]
 files.sort(key=lambda f: f["size_bytes"], reverse=True)
 print(json.dumps({"count": len(files), "size_bytes": sum(f["size_bytes"] for f in files),
                   "files": files[:named] if named else files,
-                  "unread": ["~/" * home + os.fsencode(name).decode("utf-8", "replace")
-                             for name in sorted(set(unread))],
+                  "unread": ["~/" * home + name_of(name) for name in sorted(set(unread))],
                   "others": {"count": others[0], "size_bytes": others[1],
                              "newest": [name for _, name in sorted(newest)[:-6:-1]]}}))
 """
@@ -266,6 +269,33 @@ def look_in_home_command() -> str:
                        str(FRESH_SECONDS), *HOME_PATTERNS])
 
 
+# Names from Windows archives are often not UTF-8. Python keeps such a byte as a
+# lone half of a surrogate pair, which neither an answer nor a log can carry, and
+# a Mac's disk does not take the byte itself. So "gr\xf6sse.pt" is "gr%F6sse.pt"
+# wherever Manifold shows or saves it, and `real_name` is what the machine calls
+# it (Phase 300).
+
+
+def readable(name: str) -> str:
+    return re.sub("[\udc80-\udcff]", lambda byte: f"%{ord(byte[0]) - 0xDC00:02X}", name)
+
+
+def real_name(file: dict) -> str:
+    """The path of a file that the look reported, as the machine knows it."""
+    if "exact" in file:
+        return unquote(file["exact"], errors="surrogateescape")
+    return file["path"]
+
+
+def shell_word(path: str) -> str:
+    """shlex.quote for a path of a machine, whatever its bytes are."""
+    if readable(path) == path:
+        return shlex.quote(path)
+    octal = re.sub(rb"[^A-Za-z0-9/._-]", lambda byte: b"\\%03o" % byte[0][0],
+                   path.encode("utf-8", "surrogateescape"))
+    return f"\"$(printf '{octal.decode()}')\""
+
+
 def version(file: dict) -> tuple:
     """Two looks that say the same here saw the same content."""
     return file.get("size_bytes"), file.get("modified")
@@ -278,10 +308,14 @@ def what_was_found(said: str) -> tuple[dict, list[str]]:
     try:
         answer = json.loads(said)
         others = {**{k: int(answer["others"][k]) for k in ("count", "size_bytes")},
-                  "newest": [str(name) for name in answer["others"].get("newest", ())]}
+                  "newest": [readable(name) for name in answer["others"].get("newest", ())]}
+        files = [file if readable(file["path"]) == file["path"] else
+                 {**file, "path": readable(file["path"]),
+                  "exact": quote(file["path"], errors="surrogateescape")}
+                 for file in answer["files"]]
         return ({"count": int(answer["count"]), "size_bytes": int(answer["size_bytes"]),
-                 "files": list(answer["files"]), "others": others},
-                [str(name) for name in answer["unread"]])
+                 "files": files, "others": others},
+                [readable(name) for name in answer["unread"]])
     except (KeyError, TypeError) as exc:
         raise ValueError(f"not an answer: {exc}") from exc
 
@@ -493,7 +527,7 @@ def local_path(local_dir: str, instance_id: str, rel_path: str) -> Path:
     if not target.is_relative_to(root):
         raise ValueError(f"path escapes the rescue directory: {rel_path!r}")
     place = root
-    for name in target.relative_to(root).parts:
+    for name in map(readable, target.relative_to(root).parts):
         if os.path.lexists(place / name) and name not in os.listdir(place):
             stem, dot, ending = name.partition(".")
             mark = hashlib.sha256(name.encode()).hexdigest()[:6]
