@@ -35,6 +35,13 @@ export DEBIAN_FRONTEND=noninteractive
 # updates run soon after a boot, and people's scripts and agents install
 # their packages here too (Phase 233).
 echo 'DPkg::Lock::Timeout "600";' > /etc/apt/apt.conf.d/90manifold-wait
+# Ubuntu installs its security updates by itself every morning. After one of
+# Docker the new `docker` may refuse the Docker that still runs, and no job can
+# start; after one of the driver none gets the GPU; a new kernel has no driver
+# after a restart. These wait for a person, the rest is still updated
+# (Phase 292).
+echo 'Unattended-Upgrade::Package-Blacklist {{ "docker"; "containerd"; "runc"; "nvidia-"; "libnvidia-"; "linux-"; }};' \\
+  > /etc/apt/apt.conf.d/90manifold-updates
 # A step that fails is tried again, seven times within about three minutes
 # (Phase 266): a download can break off, and `apt-get update` fails at once
 # while another program runs one, for which apt has no setting. Without this

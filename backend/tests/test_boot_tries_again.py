@@ -7,6 +7,7 @@ down its call and can be told to fail a number of times.
 """
 
 import os
+import re
 import shutil
 import subprocess
 
@@ -157,6 +158,24 @@ def test_a_cluster_node_without_its_tools_does_not_come_up(machine, times, comes
     assert (machine.boot(**CLUSTER) == 0) is comes_up, machine.log()
     assert machine.done is comes_up
     assert (machine.there / "bin/wg-quick").exists() is comes_up
+
+
+def test_ubuntus_own_updates_leave_the_jobs_alone(machine):
+    """They come every morning. After one of Docker no job could start on a
+    real machine: "client version 1.52 is too new" (Phase 292). Ubuntu compares
+    each entry with the beginning of a package's name."""
+    assert machine.boot() == 0, machine.log()
+    says = (machine.there / "etc/apt/apt.conf.d/90manifold-updates").read_text(
+        encoding="utf-8")
+    assert re.fullmatch(r'Unattended-Upgrade::Package-Blacklist \{( "[a-z-]+";)+ \};\n', says)
+    waits = re.compile("|".join(re.findall(r'"([^"]+)"', says)))
+    for name in ("docker.io", "docker-ce", "containerd", "containerd.io", "runc",
+                 "nvidia-driver-580-server", "nvidia-container-toolkit",
+                 "libnvidia-compute-580-server", "linux-image-6.8.0-1045-gcp",
+                 "linux-modules-nvidia-580-server-6.8.0-1045-gcp"):
+        assert waits.match(name), name
+    for name in ("openssh-server", "openssl", "libc6", "sudo", "python3.10"):
+        assert not waits.match(name), name
 
 
 def test_a_tailscale_key_is_not_in_the_log(machine):

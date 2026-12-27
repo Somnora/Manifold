@@ -21696,3 +21696,30 @@ started once (Phase 290).
 The other trials there, all as they should be: the boot script with the package lock held for 75
 seconds, eleven ways to end a server, killed job shells, a full memory, and a registry that cannot be
 reached for 25 seconds (Phase 278).
+
+## 2026-12-27 - Phase 292: Ubuntu's own updates leave Docker and the driver alone
+
+Ubuntu installs its security updates by itself, between six and seven every morning. Tried on a real
+Ubuntu 22.04 with Ubuntu's own Docker (20.10.12, updated to 29.1.3) and a job running:
+
+- The job ran on, and its output and exit code arrived. Ubuntu does not restart Docker by itself.
+- The new `docker` program then refused the Docker that was still running: "client version 1.52 is too
+  new. Maximum supported API version is 1.41". Every job after that failed with code 125, and a running
+  one could not be asked for or stopped. It lasts until somebody restarts Docker, which ends the jobs.
+
+Two more follow from how the machine is set up, and were not tried, for want of a GPU: after an update of
+the NVIDIA driver, the new files do not fit the driver that is loaded, and no new container gets the GPU;
+and a machine on Google Cloud has the driver only for the kernel it started with, so after an update of
+the kernel, `restart_instance` brings it back without one.
+
+The boot script therefore names `docker`, `containerd`, `runc`, `nvidia-`, `libnvidia-` and `linux-` as
+packages that wait for a person. With it, the same update left Docker as it was, installed the rest, and
+a new job started.
+
+- *Turn the updates off*: sshd is open to the internet, and its fixes should arrive.
+- *`live-restore` in Docker's settings*: keeps containers through a restart of Docker, but nothing
+  restarts it here, and the two versions would still not fit.
+- *`apt-mark hold`*: would also stop the person who wants the update.
+
+How far apart the two versions have to be was not tried. The Docker that the boot script installs itself comes from Docker's own address, which Ubuntu's updates do
+not touch; this is about images that bring Ubuntu's.
