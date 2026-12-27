@@ -3688,12 +3688,19 @@ class Dispatcher:
         except Exception as exc:
             logger.exception("dispatched task %s crashed", task["id"])
             current = self.queue.get(task["id"])
-            if disk_is_full(exc):
-                # One that is still queued is picked again by itself.
-                if current and current["status"] == "running":
-                    await self._readopt(
-                        current, reason="this computer's disk was full")
-                return
+            if current and current["status"] == "running":
+                # What went wrong here says nothing about the job: it may
+                # well run on, and its machine would be ended under it.
+                try:
+                    return await self._readopt(current, reason=(
+                        "this computer's disk was full" if disk_is_full(exc)
+                        else f"internal dispatch error: {exc}"))
+                except Exception as again:
+                    logger.exception("%s cannot be asked for either", task["id"])
+                    exc = again
+            elif disk_is_full(exc):
+                return          # it is queued, and picked again by itself
+            current = self.queue.get(task["id"])
             if current and current["status"] in ("queued", "running"):
                 self._finish_task(
                     task["id"], exit_code=-1, output_paths=[],

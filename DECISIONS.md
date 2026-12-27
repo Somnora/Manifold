@@ -21667,3 +21667,32 @@ Now it goes back into the queue, its log says why, and it starts when its machin
 
 Not covered: Manifold itself is closed in those minutes. The job is then "running" at the next start,
 and its machine knows nothing of it, so it fails as before.
+
+## 2026-12-27 - Phase 291: a silent network is a lost connection
+
+Found on a real Ubuntu machine whose packets were dropped for a minute, which is what a change of
+Wi-Fi or a closed laptop looks like. After 35 seconds the Mac gave up. The running job was recorded as
+failed, "internal dispatch error: [Errno 60] Operation timed out", the jobs behind it were skipped,
+and its container ran on. The machine of an auto-managed job would have been terminated under it.
+
+asyncssh hands on what the system said. After a reset that is `ConnectionResetError`, and every place
+here waits for a `ConnectionError`. After a silence it is `TimeoutError`, and without a network plain
+`OSError` (unreachable, down). Both look like a fault of our own. Linux hardly shows it: it gives up
+after a quarter of an hour, and our own keepalive notices the silence before.
+
+- The error is translated once, where the connection is made (`say_that_the_link_is_gone`), so that
+  jobs, commands, uploads, terminals and agent sessions all see the same.
+- *Name the other errors wherever `ConnectionError` is caught*: more than twenty places, and the
+  next one would be forgotten.
+- *A class of our own in place of asyncssh's connection*: `asyncssh.connect` has no way to name one.
+  So the method is replaced on the object, before anything uses it.
+- A fault of our own while a job runs no longer ends the job either. It says nothing about the job,
+  so the machine is asked, as after a restart. Only when that fails too is the job given up.
+
+Tried again on the machine: 80 seconds of job, 60 of them without a network. All 80 lines are in the log
+once, the container was started once, and the job succeeded. The same before the start: queued again,
+started once (Phase 290).
+
+The other trials there, all as they should be: the boot script with the package lock held for 75
+seconds, eleven ways to end a server, killed job shells, a full memory, and a registry that cannot be
+reached for 25 seconds (Phase 278).

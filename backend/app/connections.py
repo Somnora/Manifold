@@ -400,6 +400,20 @@ _LINK_LOST = (asyncssh.SFTPConnectionLost, asyncssh.SFTPNoConnection,
               asyncssh.DisconnectError, ConnectionResetError, BrokenPipeError)
 
 
+def say_that_the_link_is_gone(conn) -> None:
+    """Every read on a session raises what the system said when its network
+    went: `ConnectionResetError`, but after a silence `TimeoutError`, and
+    without a network plain `OSError`. The last two are no ConnectionError, so
+    whoever waits for one took them for a fault of their own (Phase 291)."""
+    tell = conn.connection_lost
+
+    def connection_lost(exc: Exception | None = None) -> None:
+        if isinstance(exc, OSError) and not isinstance(exc, ConnectionError):
+            exc = ConnectionAbortedError(exc.errno, exc.strerror or str(exc))
+        tell(exc)
+    conn.connection_lost = connection_lost
+
+
 class ManagedConnection:
     """One long-lived SSH connection to one instance, with auto-reconnect.
 
@@ -519,6 +533,7 @@ class ManagedConnection:
                 # connection and everything else that runs over it.
                 errors="replace",
             )
+            say_that_the_link_is_gone(conn)
         except asyncssh.HostKeyNotVerifiable as exc:
             raise ConnectionError(
                 f"host key for {self.host} does not match the key pinned on "

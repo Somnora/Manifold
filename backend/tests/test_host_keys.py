@@ -50,6 +50,9 @@ class FakeSSHConn:
     def get_server_host_key(self):
         return self._host_key
 
+    def connection_lost(self, exc=None):
+        pass
+
 
 def make_managed(tmp_path, monkeypatch, server_key):
     """A ManagedConnection whose asyncssh.connect is captured, presenting
