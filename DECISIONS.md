@@ -21992,3 +21992,10 @@ were read in vLLM 0.36.0 and SGLang 1.0.1. The job is refused with what the opti
   another meaning.
 - *Stating the kinds in the YAML of the templates*, beside the names: it needs a new key in the loader,
   the capsules and the editor, for something that only these two files would use.
+
+## 2026-12-27 - Phase 309: a found machine that was kept is not ended later
+
+Phase 306 kept in memory which machines it had dealt with. One that stayed, because of files that
+could not be saved, was therefore tried again after a restart of Manifold, when somebody might be using
+it. How it went is now written on the cancelled job, where one can read it, and that settles it. A
+machine that another job was given to in the meantime is left alone from the start.

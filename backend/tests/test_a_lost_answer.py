@@ -8,6 +8,8 @@ import asyncio
 import httpx
 import pytest
 
+from app.dispatcher import CANCELLED_BY_USER
+from app.orchestrator import TerminationBlocked
 from tests.test_auto_managed_ends import job_of, until
 from tests.test_launch import _lose_the_reply
 from tests.test_premerge_dispatcher import Rig, templates   # noqa: F401 - a fixture
@@ -135,7 +137,9 @@ async def test_a_machine_that_is_found_after_its_job_was_cancelled_is_ended(
         await look(rig, job)
     assert rig.db.get_launch(launch)["status"] == "terminated"
     assert len(asked) == refuses + 1 and len(set(asked)) == 1
-    assert rig.queue.get(job)["lifecycle"] == "cancelled"
+    task = rig.queue.get(job)
+    assert task["lifecycle"] == "cancelled"
+    assert task["lifecycle_detail"].endswith("was found after that and was ended")
     await rig.orch.shutdown()
 
 
@@ -144,9 +148,36 @@ async def test_the_machine_of_a_job_that_was_not_cancelled_is_left_alone(rig):
     job = job_of(rig, launch)
     await look(rig, job)
     await rig.orch.instances_with_state()
-    assert rig.db.found_for_cancelled_jobs() == []
+    assert rig.db.found_for_cancelled_jobs(CANCELLED_BY_USER) == []
     # Nor one that was cancelled in the usual way, whose machine is over.
     await rig.dispatcher.cancel_task(job)
     assert rig.db.get_launch(launch)["status"] == "terminated"
-    assert rig.db.found_for_cancelled_jobs() == []
+    assert rig.db.found_for_cancelled_jobs(CANCELLED_BY_USER) == []
+    await rig.orch.shutdown()
+
+
+@pytest.mark.parametrize("why", ["blocked", "used"])
+async def test_a_found_machine_that_is_kept_is_not_ended_later(rig, monkeypatch, why):
+    """Phase 309. After a restart it was tried again, whoever used it by then."""
+    launch = await lost(rig, create=True)
+    job = job_of(rig, launch)
+    await look(rig, job)
+    await rig.dispatcher.cancel_task(job)
+    await rig.orch.instances_with_state()
+    [box] = rig.client.instances.values()
+    asked = []
+
+    async def terminate(instance_id, **_):
+        asked.append(instance_id)
+        raise TerminationBlocked(instance_id, [{"path": "/home/ubuntu/a", "size_bytes": 1}])
+    monkeypatch.setattr(rig.orch, "terminate", terminate)
+    if why == "used":
+        rig.queue.enqueue(template="gpu-smoke", parameters={}, target_instance_id=box.id)
+    for _ in range(3):          # nothing is remembered from one to the next
+        await look(rig, job)
+    detail = rig.queue.get(job)["lifecycle_detail"]
+    if why == "used":
+        assert asked == [] and detail == CANCELLED_BY_USER
+    else:
+        assert asked == [box.id] and f"{box.id} was found after that and was kept: " in detail
     await rig.orch.shutdown()

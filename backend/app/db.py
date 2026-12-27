@@ -2737,17 +2737,24 @@ class Database:
         ).fetchone()
         return self._task_row(row) if row else None
 
-    def found_for_cancelled_jobs(self) -> list[dict]:
-        """Launches whose machine was found only after their create got no
-        answer, and whose job had been cancelled by then."""
+    def found_for_cancelled_jobs(self, detail: str) -> list[tuple[str, str]]:
+        """(job, instance) for each machine that was found only after its
+        create got no answer, and whose job had been cancelled by then.
+        `detail` is what a job says that nobody has settled this for yet. A
+        machine that another job was given to is somebody's by now."""
         rows = self._execute(
-            """SELECT launches.* FROM launches
+            """SELECT tasks.id, launches.lambda_instance_id FROM launches
                  JOIN tasks ON tasks.launch_id = launches.id
                 WHERE tasks.auto_manage = 1 AND tasks.lifecycle = 'cancelled'
+                  AND tasks.lifecycle_detail = ?
                   AND launches.status IN ('booting', 'active')
-                  AND launches.create_unconfirmed_at IS NOT NULL"""
-        ).fetchall()
-        return [self._launch_dict(r) for r in rows]
+                  AND launches.create_unconfirmed_at IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM tasks AS other
+                       WHERE launches.lambda_instance_id IN (
+                             other.instance_id, other.target_instance_id))""",
+            (detail,)).fetchall()
+        return [(row[0], row[1]) for row in rows]
 
     def owns_a_machine(self, task: dict) -> bool:
         """Is this an auto-managed job whose machine is not ended yet?"""

@@ -75,6 +75,10 @@ class JobShellEnded(ConnectionError):
         super().__init__("a signal ended the job's shell")
 
 
+# What a cancelled job says of itself.
+CANCELLED_BY_USER = "cancelled by user"
+
+
 class NothingSent(ConnectionError):
     """The connection was gone, or the machine took no more, before a job's
     command was sent: nothing of it runs (Phase 290)."""
@@ -1236,7 +1240,6 @@ class Dispatcher:
         self._clock = clock
         self._cloud_silent_since: dict[str, float] = {}     # by job id
         self._lost_answers: Counter = Counter()             # by job id
-        self._ended_unwanted: set[str] = set()              # launch ids
         self._loops: list[asyncio.Task] = []
         # In-flight dispatched jobs: task id -> the asyncio task running it.
         # Guards the queued->running gap against double-dispatch and lets
@@ -5551,25 +5554,25 @@ class Dispatcher:
     async def _end_unwanted_machines(self) -> None:
         """A job was cancelled while nobody knew whether its cloud had started a
         machine. It had, so the machine is ended: it was for that job alone
-        (Phase 306). It ran until the idle timeout."""
-        for launch in self.db.found_for_cancelled_jobs():
-            if launch["id"] in self._ended_unwanted:
-                continue
-            iid = launch["lambda_instance_id"]
-            self._ended_unwanted.add(launch["id"])
+        (Phase 306). It ran until the idle timeout.
+
+        How it went is written on the job, and that settles it, also after a
+        restart: a machine that was kept once may be in use by then."""
+        for task_id, iid in self.db.found_for_cancelled_jobs(CANCELLED_BY_USER):
             try:
                 await self.orchestrator.terminate(iid, force=False)
-            except (TerminationBlocked, TurnedOff):
-                continue        # somebody used it, or it does not run
+                went = "was ended"
+            except (TerminationBlocked, TurnedOff) as exc:
+                went = f"was kept: {exc}"
             except Exception as exc:    # noqa: BLE001 - at the next look again
-                self._ended_unwanted.discard(launch["id"])
                 logger.warning("could not end %s, whose job was cancelled: %s",
                                iid, exc)
                 continue
-            self.db.record_audit(
-                "backend", "auto_manage_cancelled",
-                f"instance {iid} was found after its job had been cancelled, "
-                f"and was ended")
+            said = f"its machine {iid} was found after that and {went}"
+            self.db.set_task_lifecycle(task_id, "cancelled",
+                                       detail=f"{CANCELLED_BY_USER}; {said}")
+            self.db.record_audit("backend", "auto_manage_cancelled",
+                                 f"job {task_id}: {said}")
 
     async def _auto_manage_once(self) -> None:
         await self._end_unwanted_machines()
@@ -6129,7 +6132,7 @@ class Dispatcher:
                         409, f"instance {iid} has {len(exc.files)} unpersisted "
                         f"file(s); resolve them before cancelling")
             self.db.set_task_lifecycle(task_id, "cancelled",
-                                       detail="cancelled by user")
+                                       detail=CANCELLED_BY_USER)
             # Asked again: a job that was just starting settled meanwhile.
             if (self.queue.get(task_id) or {}).get("status") == "queued":
                 # notify=False: the user is standing right there having just
