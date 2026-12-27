@@ -347,6 +347,8 @@ watches:
   # Capacity watches: poll the instance-types catalog on this interval.
   poll_seconds: 60
   # If false, a watch marked auto_launch only notifies; it never launches.
+  # A watch whose launch got no machine, because somebody else was faster,
+  # goes on watching.
   auto_launch_enabled: false
 
 diagnostics:

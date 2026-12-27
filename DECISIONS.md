@@ -21245,3 +21245,26 @@ button on the settings page). The bell says it once. A refusal without a machine
 
 The settings page never showed why an alias was not woken, although the backend
 sent the reason (the page waited for a field with another name). It does now.
+
+## 2026-12-27 - Phase 274: a watch ends when it has a machine
+
+A capacity watch with auto-launch is for somebody who is not there. It rang
+"Auto-launching" when the catalog showed a free GPU, and was over when the launch
+was admitted. Three ends were never said: the launch was refused (one instance
+runs already), the cloud did not answer, or somebody else was faster, which is the
+usual one for the GPUs that people watch for. The watch then read "launched" and
+there was no machine.
+
+The watch now keeps its launch (`launch_id`) and is `launching` until that has a
+machine. Only then the bell rings, with the price. When the launch got no machine,
+or could not be asked for, the watch goes on. When it was refused or failed for
+another reason, the bell and the watch itself say why (`detail`).
+
+- *Launch again at once*: a catalog can say "free" for minutes after the last one is
+  gone, and each try leaves a failed launch in the list. So it waits ten minutes,
+  or until the catalog has shown the type as gone in between: then a free one is
+  news.
+- A watch can be cancelled while a cloud is being asked. It is looked up again after
+  every wait, so that it neither launches then nor comes back.
+- *Go on after a refusal too*: a slot may be free later, but a watch that launches
+  hours after somebody was told that it did not is a surprise that costs money.

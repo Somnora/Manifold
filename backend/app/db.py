@@ -518,9 +518,11 @@ CREATE TABLE IF NOT EXISTS watches (
     region          TEXT NOT NULL,
     filesystem      TEXT,               -- needed only for auto-launch
     auto_launch     INTEGER NOT NULL DEFAULT 0,
-    status          TEXT NOT NULL,      -- watching|available|launched|cancelled|unanswerable
+    status          TEXT NOT NULL,      -- watching|available|launching|launched|failed|cancelled|unanswerable
     last_checked    TEXT,
-    triggered_at    TEXT                -- when capacity was first seen
+    triggered_at    TEXT,               -- when capacity was first seen; on a watch that goes on after a lost launch, when that was
+    launch_id       TEXT,               -- its launch, while and after it runs
+    detail          TEXT                -- why it was not launched, or goes on
 );
 
 -- Periodic GPU telemetry, sampled by the dispatcher while an instance is
@@ -1134,6 +1136,8 @@ class Database:
         self._ensure_column("tasks", "group_role", "TEXT")
         self._ensure_column("watches", "provider", "TEXT")
         self._ensure_column("watches", "created_by", "TEXT")
+        self._ensure_column("watches", "launch_id", "TEXT")     # Phase 274
+        self._ensure_column("watches", "detail", "TEXT")
         self._ensure_column("agent_runs", "created_by", "TEXT")
         # Phase 94: what this box is FOR, in the launcher's own words. Free
         # text, carried into the instances payload so a reader who did not
@@ -3529,7 +3533,7 @@ class Database:
         return watch_id
 
     def update_watch(self, watch_id: str, **fields: Any) -> None:
-        allowed = {"status", "last_checked", "triggered_at"}
+        allowed = {"status", "last_checked", "triggered_at", "launch_id", "detail"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"unknown watch fields: {unknown}")
@@ -3550,9 +3554,9 @@ class Database:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def active_watches(self) -> list[dict]:
+    def active_watches(self, status: str = "watching") -> list[dict]:
         rows = self._execute(
-            "SELECT * FROM watches WHERE status = 'watching'"
+            "SELECT * FROM watches WHERE status = ?", (status,)
         ).fetchall()
         return [dict(r) for r in rows]
 

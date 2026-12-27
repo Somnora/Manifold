@@ -194,7 +194,10 @@ export function WatchPanel() {
       {watches.length > 0 && (
         <ul className="mt-4 divide-y divide-zinc-100">
           {watches.map((w) => (
-            <li key={w.id} className="flex items-center justify-between py-2">
+            <li
+              key={w.id}
+              className="flex flex-wrap items-center justify-between gap-x-3 py-2"
+            >
               <div className="flex items-center gap-2 text-sm">
                 <StatusBadge status={w.status} />
                 <span>
@@ -214,18 +217,25 @@ export function WatchPanel() {
               <div className="flex items-center gap-3 text-xs text-zinc-500">
                 {w.status === "available" && w.triggered_at && (
                   <span className="font-medium text-emerald-700">
-                    capacity since {formatDate(w.triggered_at)}
+                    free on {formatDate(w.triggered_at)}
                   </span>
                 )}
-                {w.status === "watching" && (
+                {w.status !== "launching" && (
                   <button
                     onClick={() => cancel(w.id)}
                     className="rounded border border-zinc-300 px-2 py-0.5 hover:bg-zinc-50"
                   >
-                    Cancel
+                    {w.status === "watching" ? "Cancel" : "Remove"}
                   </button>
                 )}
               </div>
+              {w.detail && (
+                <p className="w-full break-words text-xs text-amber-700">
+                  {w.status === "watching"
+                    ? `Still watching: ${w.detail}`
+                    : `Not launched: ${w.detail}`}
+                </p>
+              )}
             </li>
           ))}
         </ul>

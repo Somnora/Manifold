@@ -267,6 +267,31 @@ await page.getByText(problem, { exact: true }).waitFor({ timeout: 10000 });
 ok(true, "a machine whose setup did not finish says so on its card, and where it stopped");
 await shot("setup-stopped");
 
+// 8c. A capacity watch says what came of its launch (Phase 274).
+const watch = { id: "w-1", created_at: "2026-12-27T01:00:00+00:00", instance_type: "gpu_1x_a10",
+  region: "us-east-1", filesystem: "manifold-data", provider: "lambda", auto_launch: 1,
+  last_checked: "2026-12-27T02:00:00+00:00", triggered_at: "2026-12-27T02:00:00+00:00" };
+let removed = "";
+await page.route(`${BASE}/watches**`, (route) => {
+  if (route.request().method() === "DELETE") {
+    removed = route.request().url().split("/").pop();
+    return route.fulfill({ json: { watch } });
+  }
+  return route.fulfill({ json: { auto_launch_enabled: true, watches: [
+    { ...watch, status: "watching", detail: "somebody else was faster" },
+    { ...watch, id: "w-2", status: "available", detail: "One instance runs already." }] } });
+});
+await open();
+await page.getByText("Still watching: somebody else was faster", { exact: true }).waitFor({ timeout: 10000 });
+ok(true, "a watch whose launch got no machine says that it goes on");
+await page.getByText("Not launched: One instance runs already.", { exact: true }).waitFor();
+ok(true, "one whose launch was refused says why");
+await shot("watches");
+await page.getByRole("button", { name: "Remove", exact: true }).click();
+await page.waitForTimeout(200);
+ok(removed === "w-2", "and can be removed from the list");
+await page.unroute(`${BASE}/watches**`);
+
 // 9. A job on such a machine (Phase 265). It only said "running".
 const { task } = await (await fetch(`${BASE}/tasks`, { method: "POST",
   headers: { "content-type": "application/json" },

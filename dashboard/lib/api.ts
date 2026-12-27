@@ -800,9 +800,19 @@ export type Watch = {
   // null on a watch created before the column existed.
   provider?: string | null;
   auto_launch: number;
-  status: "watching" | "available" | "launched" | "cancelled";
+  status:
+    | "watching"
+    | "available"
+    | "launching"
+    | "launched"
+    | "failed"
+    | "cancelled"
+    | "unanswerable";
   last_checked: string | null;
+  // When it was free. On a watch that goes on: when its last launch lost.
   triggered_at: string | null;
+  // Why it was not launched, or why the watch goes on.
+  detail: string | null;
 };
 
 export type Estimate = {

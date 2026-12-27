@@ -37,16 +37,18 @@ from typing import NamedTuple
 import asyncssh
 
 from .auth import current_principal
+from .autowake import create_unconfirmed
 from .config import Settings
 from .connections import ConnectionState, ManagedConnection
 from .db import LIVE_LAUNCH_STATUSES, NOT_FINITE, Database, not_finite, utcnow
 from .disk import disk_is_full
 from .image_checker import ImageChecker
-from .lambda_api import LambdaClient
+from .lambda_api import LambdaAPIError, LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
                            Orchestrator, TerminationBlocked, TerminationRefused,
                            TurnedOff, launch_gone, nodes_are_separate_machines)
+from .providers.base import ProviderError
 from . import detached as det
 from . import awake, instance_disks, serving
 from .subagent_engine import engine as subagent_engine
@@ -508,6 +510,9 @@ LOOK_AGAIN_SECONDS = 5.0
 # How long a job is kept whose machine its cloud no longer lists (Phase 172).
 # A list can lack a machine that runs on, and the next one has it again.
 NOT_LISTED_SECONDS = 300.0
+# How long a watch whose launch got no machine waits before it launches again,
+# if the catalog says "free" all the while (Phase 274).
+WATCH_PAUSE_SECONDS = 600.0
 # How often a machine is asked how full its disks are (Phase 173).
 DISK_LOOK_SECONDS = 120.0
 # A sleep of this computer (awake.py) is told when it was this long, once we
@@ -6227,7 +6232,118 @@ class Dispatcher:
                   "capacity refusal on its own.",
                 ref=f"watch-unanswerable:{watch['id']}")
 
+    def _ring_watch(self, watch: dict, title: str, body: str) -> None:
+        if self.notifier is not None:
+            self.notifier.notify("capacity_available", title, body,
+                                 ref=f"watch:{watch['id']}")
+
+    def _watch_cancelled(self, watch: dict) -> bool:
+        """Asked again after every wait: a person can cancel it meanwhile."""
+        row = self.db.get_watch(watch["id"])
+        return row is None or row["status"] == "cancelled"
+
+    def _watch_on(self, watch: dict, why: str) -> None:
+        """Its launch got no machine, so the watch goes on (Phase 274). Not at
+        once: a catalog that says "free" for minutes after the last one is gone
+        would fail a launch every other minute."""
+        if self._watch_cancelled(watch):
+            return
+        self.db.update_watch(watch["id"], status="watching", triggered_at=utcnow(),
+                             launch_id=None, detail=why)
+        self.db.record_audit("backend", "watch_goes_on",
+                             f"watch {watch['id']}: {why}")
+
+    def _settle_watch_launches(self) -> None:
+        """What came of the launches that watches asked for. It used to end the
+        watch that a launch was admitted, and most of the time somebody else
+        is faster."""
+        for watch in self.db.active_watches("launching"):
+            launch = self.db.get_launch(watch["launch_id"] or "") or {}
+            status, error = launch.get("status"), launch.get("error") or ""
+            what = f"{watch['instance_type']} in {watch['region']}"
+            if launch.get("lambda_instance_id"):
+                self.db.update_watch(watch["id"], status="launched", detail=None)
+                if status not in ("booting", "active"):
+                    continue        # and it is over already, which others say
+                got = launch.get("launched_type") or watch["instance_type"]
+                self._ring_watch(
+                    watch, f"Your watch got a {got} in {watch['region']}",
+                    f"It is starting, and costs "
+                    f"${launch['hourly_rate_cents'] / 100:.2f} an hour until it "
+                    f"is ended.")
+            elif status == "terminated":
+                self.db.update_watch(watch["id"], status="cancelled")   # by a person
+            elif status == "failed" and create_unconfirmed(launch):
+                continue        # there may be a machine; it is being looked for
+            elif status == "failed" and error.startswith("No capacity"):
+                self._watch_on(watch, "somebody else was faster")
+            elif status == "failed" and "interrupted by a backend restart" in error:
+                self._watch_on(watch, "Manifold was restarted during the launch")
+            elif status == "failed" or not launch:
+                why = error or "its launch is no longer on record"
+                self.db.update_watch(watch["id"], status="failed", detail=why)
+                self._ring_watch(watch, f"{what} was free, and its launch failed",
+                                 f"{why} The watch is over.")
+
+    async def _launch_for_watch(self, watch: dict, provider: str) -> None:
+        try:
+            # Straight through the guarded pipeline: budget,
+            # concurrency, and region-match all still apply.
+            launch = await self.orchestrator.request_launch(
+                instance_type=watch["instance_type"],
+                region=watch["region"],
+                filesystem=watch["filesystem"],
+                # The cloud whose catalog fired this watch, never
+                # the account default (Phase 102): launching
+                # anywhere else would answer evidence about one
+                # cloud by spending on another. Recorded on the
+                # watch at creation since Phase 114.
+                provider=provider,
+                # Phase 79: the watch fires, but the launch belongs
+                # to whoever set the watch.
+                created_by=watch.get("created_by"),
+            )
+        except LaunchRejected as exc:
+            if exc.status_code == 503:      # its cloud did not answer just now
+                self._watch_on(watch, exc.detail)
+                return
+            if self._watch_cancelled(watch):
+                return
+            # Guards said no. The watch stays "available" so the
+            # user sees capacity exists and why we did not launch.
+            self.db.update_watch(watch["id"], detail=exc.detail)
+            self.db.record_audit(
+                "backend", "watch_auto_launch_rejected",
+                f"watch {watch['id']}: {exc.detail}",
+            )
+            self._ring_watch(
+                watch, f"{watch['instance_type']} is free in {watch['region']}, "
+                       f"and was not launched",
+                f"{exc.detail} The watch is over: launch it yourself, or set the "
+                f"watch again.")
+            return
+        except Exception as exc:    # noqa: BLE001 - nothing was admitted
+            logger.warning("watch %s: its launch could not be asked for",
+                           watch["id"], exc_info=True)
+            why = str(exc) if isinstance(exc, (ProviderError, LambdaAPIError)) else ""
+            self._watch_on(watch, f"the launch could not be asked for "
+                                  f"({why or type(exc).__name__})")
+            return
+        if self._watch_cancelled(watch):
+            self._ring_watch(
+                watch, f"A {watch['instance_type']} is being launched all the same",
+                "The watch was cancelled when its launch had already begun. Cancel "
+                "the launch on the Instances page if you do not want it.")
+        else:
+            self.db.update_watch(watch["id"], status="launching",
+                                 launch_id=launch["id"], detail=None)
+        self.db.record_audit(
+            "backend", "watch_auto_launch",
+            f"watch {watch['id']}: launch {launch['id']} of {watch['instance_type']}",
+        )
+
     async def _check_watches(self) -> None:
+        self._settle_watch_launches()
         watches = self.db.active_watches()
         if not watches:
             return
@@ -6262,7 +6378,15 @@ class Dispatcher:
                 self._mark_watch_unanswerable(watch, provider)
                 continue
             self.db.update_watch(watch["id"], last_checked=now)
+            lost = watch["triggered_at"]        # its last launch got no machine
             if not has_capacity:
+                if lost:        # the catalog knows it now: the next one is new
+                    self.db.update_watch(watch["id"], triggered_at=None)
+                continue
+            if lost and (datetime.now(timezone.utc) - datetime.fromisoformat(lost)
+                         ).total_seconds() < WATCH_PAUSE_SECONDS:
+                continue
+            if self._watch_cancelled(watch):
                 continue
             # Capacity found.
             self.db.update_watch(watch["id"], status="available", triggered_at=now)
@@ -6270,56 +6394,21 @@ class Dispatcher:
                 "backend", "capacity_available",
                 f"{watch['instance_type']} in {watch['region']} (watch {watch['id']})",
             )
+            launches = (watch["auto_launch"] and watch["filesystem"]
+                        and self.settings.watches.auto_launch_enabled)
             # A watch WITHOUT auto-launch is only this notification; it was
             # silent before (found in field QA: the hook was never wired).
-            if self.notifier:
-                self.notifier.notify(
-                    "capacity_available",
+            # One with it says what came of the launch.
+            if not launches:
+                self._ring_watch(
+                    watch,
                     f"{watch['instance_type']} available in {watch['region']}",
-                    "Capacity watch matched. "
-                    + ("Auto-launching through the guarded pipeline."
-                       if watch["auto_launch"]
-                       and self.settings.watches.auto_launch_enabled
-                       and watch["filesystem"]
-                       else "Launch it from the dashboard while it lasts."),
-                    ref=f"watch:{watch['id']}",
-                )
+                    "Capacity watch matched. Launch it from the dashboard "
+                    "while it lasts.")
             if self.on_capacity_available:
                 try:
                     self.on_capacity_available(watch)
                 except Exception:
                     logger.exception("capacity notification hook failed")
-            if (
-                watch["auto_launch"]
-                and self.settings.watches.auto_launch_enabled
-                and watch["filesystem"]
-            ):
-                try:
-                    # Straight through the guarded pipeline: budget,
-                    # concurrency, and region-match all still apply.
-                    await self.orchestrator.request_launch(
-                        instance_type=watch["instance_type"],
-                        region=watch["region"],
-                        filesystem=watch["filesystem"],
-                        # The cloud whose catalog fired this watch, never
-                        # the account default (Phase 102): launching
-                        # anywhere else would answer evidence about one
-                        # cloud by spending on another. Recorded on the
-                        # watch at creation since Phase 114.
-                        provider=provider,
-                        # Phase 79: the watch fires, but the launch belongs
-                        # to whoever set the watch.
-                        created_by=watch.get("created_by"),
-                    )
-                    self.db.update_watch(watch["id"], status="launched")
-                    self.db.record_audit(
-                        "backend", "watch_auto_launch",
-                        f"watch {watch['id']}: launched {watch['instance_type']}",
-                    )
-                except LaunchRejected as exc:
-                    # Guards said no. The watch stays "available" so the
-                    # user sees capacity exists and why we did not launch.
-                    self.db.record_audit(
-                        "backend", "watch_auto_launch_rejected",
-                        f"watch {watch['id']}: {exc.detail}",
-                    )
+            if launches:
+                await self._launch_for_watch(watch, provider)
