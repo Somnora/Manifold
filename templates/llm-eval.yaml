@@ -397,11 +397,18 @@ env:
 
     def student_answer(task):
         text = task
-        if getattr(tokenizer, "chat_template", None):
+        chat = bool(getattr(tokenizer, "chat_template", None))
+        if chat:
+            # Thinking off: a Qwen3 is trained with an empty thought before
+            # each answer. Asked with it on, it thinks first and has often
+            # used up max_new_tokens before it answers.
             text = tokenizer.apply_chat_template(
-                [{"role": "user", "content": task}],
-                tokenize=False, add_generation_prompt=True)
-        encoded = tokenizer(text, return_tensors="pt").to(device)
+                [{"role": "user", "content": task}], tokenize=False,
+                add_generation_prompt=True, enable_thinking=False)
+        # The chat template writes the token that begins a text itself. Llama,
+        # Gemma and Mistral would get it twice, which no server sends them.
+        encoded = tokenizer(text, return_tensors="pt",
+                            add_special_tokens=not chat).to(device)
         with torch.no_grad():
             # Greedy: a scorecard that changes run to run is not a scorecard.
             generated = student.generate(**encoded,

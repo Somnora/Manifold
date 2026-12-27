@@ -130,9 +130,9 @@ teacher:
   new employee. Example: "Tag this film shot. Reply with JSON only, keys:
   shot_size, camera_move, subject, mood."
 - `output_format`: **`alpaca`**. This is the distillation switch. Rows come
-  out as `{"instruction", "input", "output"}`, which axolotl trains on
-  directly. The default `records` shape is for data-extraction jobs and
-  cannot be trained on.
+  out as `{"instruction", "input", "output"}`, and the same once more as a
+  chat in `messages`, which axolotl trains on directly. The default `records`
+  shape is for data-extraction jobs and cannot be trained on.
 - `output_name`: `distill` (files land at `synthesized/distill.jsonl`)
 - `holdout_pct`: **10**. One row in ten is held back into
   `synthesized/eval-distill.jsonl` instead of the training file, keeping the
@@ -246,7 +246,7 @@ strict: false
 
 datasets:
   - path: /data/synthesized/kept-distill.jsonl   # the CURATED file, not the raw one
-    type: alpaca
+    type: chat_template      # the student learns the format it is asked in later
 dataset_prepared_path: /tmp/axolotl/prepared
 val_set_size: 0.05
 output_dir: /data/output/distill-v1
@@ -268,6 +268,12 @@ bf16: true
 logging_steps: 5
 save_strategy: epoch
 ```
+
+**Why `chat_template` and not `alpaca`.** Both read these files. `alpaca` writes
+"### Instruction:" and "### Response:" around each pair, and the student learns
+to answer after those words. A server, `llm-eval` and Ollama ask it as a chat, so
+it would never be asked the way it was trained. Rows from before Manifold 0.3.5
+have no `messages`; `llm-judge` adds them to the rows it keeps.
 
 **Never point `datasets[0].path` at a glob.** `/data/synthesized/*.jsonl`
 would sweep in `eval-distill.jsonl`, train the student on its own exam, and
@@ -305,6 +311,10 @@ HuggingFace model to `models/distill-v1-merged/`. The base repo is read from
 the adapter's own config, so you usually pass nothing else. From here you
 can serve it (`vllm-serve` with `model_id: /data/models/distill-v1-merged`)
 or download the folder and run it anywhere.
+
+Ask it the way it was trained: one user message with the instruction from step
+3, word for word, an empty line, and then the record as JSON. (Qwen3 0.6B and 1.7B
+also want their thinking switched off, see step 9.)
 
 ## 8. The scorecard
 
@@ -414,13 +424,13 @@ installed into Ollama is simply a brain. The model you distilled can now
 drive Autopilot, answer in the chat, or write the config for the next
 distillation, running on your own hardware for nothing.
 
-**If your student is a reasoning model, give it room.** Three of the six
-shelf presets are Qwen3, which emit a `<think>` block before answering. A
-short-answer student still thinks for ~90 words first, so a small token
-budget stops generation mid-thought and returns an EMPTY answer - which
-reads as "the distillation failed" when the model is fine. Ask for at
-least ~400 tokens, or pick a non-reasoning base (Qwen2.5, SmolLM2) when
-the task is short labels.
+**If your student is a reasoning model, switch its thinking off.** Two of the six
+shelf presets, Qwen3 0.6B and Qwen3 1.7B, write a `<think>` block before they
+answer. They are trained without one, as `llm-eval` asks them. A server lets them
+think unless you say otherwise: send `"chat_template_kwargs": {"enable_thinking":
+false}` with each request (`"think": false` in Ollama). With thinking on, a small
+token budget stops the model in the middle of a thought and the answer is EMPTY,
+which reads as "the distillation failed" when the model is fine.
 
 No Ollama? The file is still yours. Manifold tells you where it is and the
 exact `ollama create` command; LM Studio can also open the .gguf directly

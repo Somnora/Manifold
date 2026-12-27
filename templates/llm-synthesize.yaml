@@ -79,7 +79,7 @@ parameters:
   - name: output_format
     type: string
     default: records
-    description: records = {record, synthesis} rows; alpaca = {instruction, input, output} rows that axolotl-finetune trains on directly (distillation)
+    description: records = {record, synthesis} rows; alpaca = {instruction, input, output} rows, with the same as a chat in messages, that axolotl-finetune trains on directly (distillation)
   - name: teacher_base_url
     type: string
     default: ""
@@ -388,12 +388,18 @@ env:
             print(f"record {i} failed: {exc}", flush=True)
         else:
             if out_format == "alpaca":
-                # Distillation rows: exactly what axolotl's `type: alpaca`
-                # trains on. instruction = the task, input = the raw
-                # record, output = the teacher's reply.
-                row = {"instruction": instruction,
-                       "input": json.dumps(record, ensure_ascii=False),
-                       "output": content}
+                # Distillation rows. instruction = the task, input = the raw
+                # record, output = the teacher's reply. `messages` says the
+                # same as a chat, for axolotl's `type: chat_template`: the
+                # student is trained in the words that a server and llm-eval
+                # ask it in. `type: alpaca` puts "### Instruction:" around
+                # them, which nobody writes later (Phase 285).
+                given = json.dumps(record, ensure_ascii=False)
+                row = {"instruction": instruction, "input": given,
+                       "output": content, "messages": [
+                           {"role": "user",
+                            "content": instruction + "\n\n" + given},
+                           {"role": "assistant", "content": content}]}
             else:
                 row = {"record": record, "synthesis": content}
                 points = as_points(content)

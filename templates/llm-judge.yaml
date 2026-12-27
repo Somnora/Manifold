@@ -8,10 +8,11 @@
 #   scored-<name>.jsonl  every input row plus judge_score and judge_reason
 #   kept-<name>.jsonl    the rows scoring >= threshold, in the SAME SHAPE the
 #                        input had, so axolotl-finetune can train on it as-is
+#                        (an older alpaca row gets the `messages` it lacks)
 #
 # TRAINABILITY. "Same shape" only means trainable when the upstream
 # llm-synthesize ran with output_format=alpaca. A records-shaped file carries
-# {record, synthesis} keys and axolotl's `type: alpaca` will not train on it.
+# {record, synthesis} keys and axolotl will not train on it.
 # This template says so in its final log lines rather than letting you find
 # out inside a GPU job.
 #
@@ -441,8 +442,13 @@ env:
         else:
             histogram[score] = histogram.get(score, 0) + 1
             if score >= threshold:
-                # Verbatim input row: the kept file keeps the shape the
-                # trainer already knows how to read.
+                # The input row as it is: the kept file keeps the shape the
+                # trainer already knows how to read. A file from before Phase
+                # 285 has no `messages`, which `type: chat_template` reads.
+                if alpaca:
+                    row.setdefault("messages", [
+                        {"role": "user", "content": task},
+                        {"role": "assistant", "content": answer}])
                 run.write(0, row)
                 kept += 1
             else:
@@ -464,11 +470,11 @@ env:
     print(f"kept rows -> {kept_path}", flush=True)
     print(f"scored rows -> {scored_path}", flush=True)
     if alpaca:
-        print(f"kept rows are alpaca-shaped: point an axolotl-finetune config "
-              f"at {kept_path} with type: alpaca", flush=True)
+        print(f"kept rows can train a student: point an axolotl-finetune "
+              f"config at {kept_path} with type: chat_template", flush=True)
     else:
-        print("kept rows are records-shaped {record, synthesis}: axolotl's "
-              "type: alpaca will NOT train on them. Re-run llm-synthesize "
+        print("kept rows are records-shaped {record, synthesis}: axolotl "
+              "will NOT train on them. Re-run llm-synthesize "
               "with output_format=alpaca if you meant to distill.", flush=True)
     if not kept:
         sys.exit(f"no row scored >= {threshold}: nothing to train on. Lower "

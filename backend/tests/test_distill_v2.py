@@ -613,7 +613,7 @@ def test_judge_writes_scored_and_kept_files(tmp_path):
     # Threshold defaults to 7 and the comparison is >=: a 7 is KEPT, a 6 is
     # dropped. That boundary is the whole meaning of the parameter.
     assert [json.loads(r["input"])["i"] for r in kept] == [1, 2, 3, 6]
-    assert set(kept[0]) == {"instruction", "input", "output"}
+    assert set(kept[0]) == {"instruction", "input", "output", "messages"}
     assert "judge_score" not in kept[0]
 
 
@@ -628,9 +628,55 @@ def test_judge_prints_a_histogram_and_the_counts(tmp_path):
     assert "   5 |  0" in result.stdout
     assert ("kept 4 of 6 rows scoring >= 7, dropped 2, unscored 0"
             in result.stdout)
-    # The kept file is alpaca-shaped, so it says so: that is the one thing
-    # that decides whether axolotl can train on it at all.
-    assert "kept rows are alpaca-shaped" in result.stdout
+    # That is the one thing that decides whether axolotl can train on it.
+    assert "kept rows can train a student" in result.stdout
+    assert "type: chat_template" in result.stdout
+
+
+def test_the_student_is_trained_in_the_words_it_is_asked_in(tmp_path):
+    """Phase 285. `type: alpaca` trained it to answer after "### Instruction:",
+    and every server, Ollama and the scorecard ask it as a chat. The chat in the
+    training rows has to be, word for word, what llm-eval sends a student."""
+    rows = "".join(json.dumps({"shot": f"crane \u00e9 {i}"}) + "\n" for i in range(4))
+    result, data, _ = _synthesize(tmp_path, rows, {
+        "output_name": "d", "output_format": "alpaca", "holdout_pct": 25})
+    assert result.returncode == 0, result.stderr
+    held_row, = _lines(data / "synthesized" / "eval-d.jsonl")
+    for row in [held_row, *_lines(data / "synthesized" / "d.jsonl")]:
+        user, assistant = row["messages"]
+        assert (user["role"], assistant["role"]) == ("user", "assistant")
+        assert user["content"] == f"Tag it.\n\n{row['input']}"
+        assert assistant["content"] == row["output"]
+
+    result, _, _, asked = _eval(tmp_path / "eval", json.dumps(held_row) + "\n", {},
+                                env_extra={"STUB_CHAT_TEMPLATE": "a template"})
+    assert result.returncode == 0, result.stderr
+    # And without a second token for the beginning, which no server sends.
+    assert _lines(asked)[0]["prompt"] == (
+        f"<user>{held_row['messages'][0]['content']}<assistant>")
+
+
+def test_a_student_without_a_chat_template_is_asked_in_plain_text(tmp_path):
+    result, _, _, asked = _eval(tmp_path, held(1), {})
+    assert result.returncode == 0, result.stderr
+    assert _lines(asked)[0]["prompt"] == '<begin>Tag the shot.\n\n{"i": 1}'
+
+
+def test_the_judge_keeps_a_chat_and_adds_a_missing_one(tmp_path):
+    """Files from before Phase 285 have none, and `type: chat_template` stops at
+    a row without."""
+    own = [{"role": "user", "content": "as it was"},
+           {"role": "assistant", "content": "x"}]
+    new = json.dumps({"instruction": "Tag the shot.", "input": '{"i": 2}',
+                      "output": "x", "messages": own}) + "\n"
+    result, data, _ = _judge(tmp_path, alpaca_rows(1) + new, {"criteria": "c"},
+                             reply=lambda p: '{"score": 9, "reason": "r"}')
+    assert result.returncode == 0, result.stderr
+    first, second = _lines(data / "synthesized" / "kept-train.jsonl")
+    assert first["messages"] == [
+        {"role": "user", "content": 'Tag the shot.\n\n{"i": 1}'},
+        {"role": "assistant", "content": "teacher answer 1"}]
+    assert second["messages"] == own
 
 
 def test_judge_threshold_is_honoured_at_the_boundary(tmp_path):
@@ -790,13 +836,20 @@ class _Encoded(dict):
 
 
 class AutoTokenizer:
-    chat_template = None
+    chat_template = os.environ.get("STUB_CHAT_TEMPLATE")
+
+    def apply_chat_template(self, messages, tokenize, add_generation_prompt,
+                            enable_thinking=True):
+        assert add_generation_prompt and not tokenize and not enable_thinking
+        return "".join(f"<{m['role']}>{m['content']}" for m in messages) + "<assistant>"
 
     @classmethod
     def from_pretrained(cls, path, **kwargs):
         return cls()
 
-    def __call__(self, text, return_tensors=None):
+    def __call__(self, text, return_tensors=None, add_special_tokens=True):
+        if add_special_tokens:
+            text = "<begin>" + text
         return _Encoded(input_ids=_Ids([[ord(c) for c in text]]))
 
     def decode(self, ids, skip_special_tokens=False):
@@ -823,6 +876,7 @@ class AutoModelForCausalLM:
                 "max_new_tokens": kwargs.get("max_new_tokens"),
                 "do_sample": kwargs.get("do_sample"),
                 "device": getattr(self, "device", None),
+                "prompt": "".join(chr(i) for i in input_ids[0]),
             }) + "\\n")
         answer = os.environ.get("STUB_STUDENT_ANSWER", "STUDENT_ANSWER")
         return [list(input_ids[0]) + [ord(c) for c in answer]]
@@ -1126,7 +1180,7 @@ base_model: Qwen/Qwen2.5-1.5B-Instruct
 adapter: lora
 datasets:
   - path: /data/synthesized/kept-tags.jsonl
-    type: alpaca
+    type: chat_template
 dataset_prepared_path: /tmp/axolotl/prepared
 output_dir: /data/output/tags-lora
 val_set_size: 0.05
@@ -1144,6 +1198,17 @@ DATASET = "kept-tags.jsonl"
 def validate(text, dataset=DATASET):
     return distill.validate_config(text, dataset=dataset,
                                    students=STUDENT_PRESETS)
+
+
+def test_a_config_names_how_the_rows_are_read():
+    """Axolotl imports any other name as a module: `sharegpt`, which it had until
+    2025, ends the job after the machine is paid for (Phase 285)."""
+    assert not any("alpaca" in a for a in validate(GOOD_CONFIG)["advisories"])
+    older = validate(GOOD_CONFIG.replace("chat_template", "alpaca"))
+    assert any("### Instruction:" in a for a in older["advisories"])
+    for other in ("sharegpt", "completion", "os.path", "{format: x}"):
+        rejects(GOOD_CONFIG.replace("chat_template", other), "datasets[0].type")
+    rejects(GOOD_CONFIG.replace("    type: chat_template\n", ""), "datasets[0].type")
 
 
 def rejects(text, fragment, dataset=DATASET):
@@ -1239,8 +1304,8 @@ def test_remote_code_is_refused_by_name():
 def test_only_vetted_keys_survive():
     rejects(GOOD_CONFIG + "hub_model_id: someone/leak\n", "hub_model_id")
     rejects(GOOD_CONFIG + "wandb_project: p\n", "wandb_project")
-    rejects(GOOD_CONFIG.replace("    type: alpaca",
-                                "    type: alpaca\n    data_files: other.jsonl"),
+    rejects(GOOD_CONFIG.replace("    type: chat_template",
+                                "    type: chat_template\n    data_files: other.jsonl"),
             "data_files")
 
 
@@ -1274,9 +1339,9 @@ def test_the_dataset_path_must_be_exactly_the_named_file():
                                 "https://example.com/train.jsonl"),
             "no other path exists")
     two = GOOD_CONFIG.replace(
-        "    type: alpaca",
-        "    type: alpaca\n  - path: /data/synthesized/other.jsonl\n"
-        "    type: alpaca")
+        "    type: chat_template",
+        "    type: chat_template\n  - path: /data/synthesized/other.jsonl\n"
+        "    type: chat_template")
     rejects(two, "lists 2 datasets")
 
 

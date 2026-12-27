@@ -83,8 +83,14 @@ ALLOWED_KEYS = {
 # HuggingFace repo) than the one the user asked to train on.
 ALLOWED_DATASET_KEYS = {
     "path", "type", "ds_type", "split",
-    "field_instruction", "field_input", "field_output",
+    "field_instruction", "field_input", "field_output", "field_messages",
 }
+
+# What a row is made into. chat_template: the words a server asks the student in,
+# from the `messages` that llm-synthesize writes. alpaca: "### Instruction:"
+# around the same, for files from before Phase 285. Axolotl would import any
+# other name as a module and stop, on the machine, when there is none.
+DATASET_TYPES = ("chat_template", "alpaca")
 
 # Without these the job either cannot start or trains the wrong thing.
 REQUIRED_KEYS = ("base_model", "datasets", "output_dir", "adapter")
@@ -218,7 +224,7 @@ lora_dropout: 0.05
 lora_target_linear: true
 datasets:
   - path: {dataset.group(1)}
-    type: alpaca
+    type: chat_template
 dataset_prepared_path: /tmp/axolotl/prepared
 val_set_size: 0.05
 sequence_len: 2048
@@ -272,8 +278,8 @@ are rejected.
 - Use only these top-level keys: {', '.join(sorted(ALLOWED_KEYS))}
 - Inside each datasets entry, use only: \
 {', '.join(sorted(ALLOWED_DATASET_KEYS))}
-- The training rows are alpaca-shaped (instruction / input / output), so \
-type: alpaca.
+- Every training row has a chat in `messages`, so type: chat_template. The \
+student is then trained in the format it is asked in later.
 - No YAML anchors or aliases.
 - Size the batch, sequence length and epochs so the run fits the card the \
 user described.
@@ -372,7 +378,7 @@ def validate_config(text: str, *, dataset: str,
 
     advisories: list[str] = []
     base_model = _check_base_model(parsed["base_model"], students, advisories)
-    dataset_path = _check_datasets(parsed["datasets"], dataset)
+    dataset_path = _check_datasets(parsed["datasets"], dataset, advisories)
     output_dir = _check_output_dir(parsed["output_dir"])
     _check_prepared_path(parsed.get("dataset_prepared_path"))
 
@@ -440,7 +446,7 @@ def _check_base_model(value, students: list[dict],
     )
 
 
-def _check_datasets(value, dataset: str) -> str:
+def _check_datasets(value, dataset: str, advisories: list[str]) -> str:
     """Exactly the file the user named, and nothing else.
 
     An exact match, not a prefix: a glob like /data/synthesized/*.jsonl
@@ -473,6 +479,18 @@ def _check_datasets(value, dataset: str) -> str:
             f"read-only at {DATASET_DIR}; no other path exists in the "
             f"container."
         )
+    if entry.get("type") not in DATASET_TYPES:
+        raise ConfigRejected(
+            f"datasets[0].type is {entry.get('type')!r}; the rows that "
+            f"llm-synthesize and llm-judge write can be read as "
+            f"{' or '.join(DATASET_TYPES)}."
+        )
+    if entry["type"] == "alpaca":
+        advisories.append(
+            "type: alpaca trains the student to answer after '### "
+            "Instruction:', but servers and llm-eval ask it as a chat. Use "
+            "type: chat_template, unless the rows have no `messages` "
+            "(written before Manifold 0.3.5; llm-judge adds them).")
     return path
 
 

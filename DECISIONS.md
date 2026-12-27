@@ -21508,3 +21508,25 @@ accepted them, and the server would have ended on a paid machine with "unrecogni
 - *Translating the old options in the start script*, as for two parser names: those were our own
   choice for every Qwen model. These were typed by somebody who can type the new one.
 - Not looked at: which values an option takes.
+
+## 2026-12-27 - Phase 285: a student is trained in the format it is asked in
+
+The guide, the config generator and `llm-judge` all said `type: alpaca`. Axolotl then
+writes "Below is an instruction that describes a task ... ### Instruction: ... ### Response:"
+around every pair, and the student learns to answer after that. Nobody asks it so: `vllm-serve`,
+Ollama and `llm-eval` all put the question into the chat template of the model. Every student was
+therefore tested, and used, in another format than the one it had learned.
+
+- `llm-synthesize` writes each pair once more as a chat, in `messages`: instruction, empty line,
+  record, and the answer. That is word for word what `llm-eval` sends. The other three keys stay.
+- Configs say `type: chat_template`, which takes the model's own template. `type: alpaca` is still
+  accepted, with a note, for files from before; `llm-judge` adds `messages` to rows without. Any
+  other type is refused: Axolotl would import it as a module, and stop on the paid machine.
+- `llm-eval` asks with `enable_thinking=False` and without a second token for the beginning of the
+  text. Rendered with the real templates of all six students on the shelf, the training text is then
+  exactly the question as asked plus the answer. With thinking on this holds for four: Qwen3
+  0.6B and 1.7B are trained with an empty thought, and would write one first.
+- *A new `output_format: messages`*: a second setting to get wrong, and `llm-judge` and `llm-eval`
+  would have a third kind of row to read.
+- *Writing the student's own markers with a custom `format`*: that text differs per model.
+- Not tried: a real training. How much better the students get is not measured.
