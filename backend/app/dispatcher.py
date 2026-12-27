@@ -330,8 +330,9 @@ def _validate_arg_string(param_name: str, raw: str,
     hitting it twice.
 
     What this CANNOT know is which flags take no value: `--enforce-eager
-    some/repo` passes, because the allowlist is a list of names. The
-    bundled serve bootstraps therefore glue every bare value to the flag
+    some/repo` passes here, because the allowlist is a list of names.
+    engine_options.py knows it for the two bundled servers, and their
+    bootstraps glue every bare value to the flag
     before it (`--max-num-seqs 8` reaches the engine as `--max-num-seqs=8`),
     so an accepted bare value can only ever be that flag's value and never
     a positional argument (vLLM's positional is the MODEL). A custom

@@ -164,15 +164,16 @@ def test_vllm_model_id_cannot_be_a_flag(templates):
 
 
 def test_vllm_extra_args_values_are_never_bare_words(templates):
-    """Half two: the validator accepts one bare value after ANY allowlisted
-    flag (it cannot know which flags take none), so the script glues each
+    """Half two: the backend refuses a bare value after a flag that takes
+    none (engine_options.py), and the script holds on its own: it glues each
     value to its flag. Nothing from extra_args can then land in the
     positional slot; a flag that takes no value rejects the glued one."""
     t = templates["vllm-serve"]
-    got = run_rendered(t, {
-        "model_id": "real/model",
-        "extra_args": "--enforce-eager attacker/repo --max-num-seqs 8 "
-                      "--gpu-memory-utilization=0.9"})
+    extra = ("--enforce-eager attacker/repo --max-num-seqs 8 "
+             "--gpu-memory-utilization=0.9")
+    with pytest.raises(ParameterError, match="takes no value"):
+        coerce_parameters(t, {"model_id": "real/model", "extra_args": extra})
+    got = bootstrap_with(t, {"model_id": "real/model"}, extra_args=extra)
     a = got["args"]
     assert a[:3] == ["vllm", "serve", "real/model"]
     assert "attacker/repo" not in a
@@ -183,9 +184,12 @@ def test_vllm_extra_args_values_are_never_bare_words(templates):
 
 
 def test_sglang_extra_args_values_are_never_bare_words(templates):
-    got = run_rendered(templates["sglang-serve"], {
-        "model_id": "real/model", "lora_paths": "a=/data/outputs/x",
-        "extra_args": "--disable-radix-cache other/model --dp-size 2"})
+    t = templates["sglang-serve"]
+    good = {"model_id": "real/model", "lora_paths": "a=/data/outputs/x"}
+    extra = "--disable-radix-cache other/model --dp-size 2"
+    with pytest.raises(ParameterError, match="takes no value"):
+        coerce_parameters(t, {**good, "extra_args": extra})
+    got = bootstrap_with(t, good, extra_args=extra)
     a = got["args"]
     assert "other/model" not in a
     assert a[-2:] == ["--disable-radix-cache=other/model", "--dp-size=2"]

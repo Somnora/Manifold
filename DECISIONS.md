@@ -21507,7 +21507,7 @@ accepted them, and the server would have ended on a paid machine with "unrecogni
   its own tests keep equal to the program.
 - *Translating the old options in the start script*, as for two parser names: those were our own
   choice for every Qwen model. These were typed by somebody who can type the new one.
-- Not looked at: which values an option takes.
+- Not looked at: which values an option takes. (Done in Phase 308.)
 
 ## 2026-12-27 - Phase 285: a student is trained in the format it is asked in
 
@@ -21973,3 +21973,22 @@ machine lost all trace of it, is run and paid for twice.
 
 Only at the start of Manifold, and once for each: a job that fails before it is sent for a reason of our
 own must not be sent for ever.
+
+## 2026-12-27 - Phase 308: a wrong value for a server's option is refused before a machine is launched
+
+`extra_args` was checked for the names of the options and not for their values. With
+`--gpu-memory-utilization 90` for 0.9, `--dtype fp16` for `float16` or `--enforce-eager true` for an
+option that takes no value, vLLM ends as soon as it starts, on a machine that is paid for by then.
+SGLang's `mem_fraction_static`, a parameter of ours, had the same gap.
+
+**What.** `engine_options.py` says for every option that the two bundled servers allow whether it
+stands alone or takes a whole number, a number, a share up to 1, a data type or any text. The kinds
+were read in vLLM 0.36.0 and SGLang 1.0.1. The job is refused with what the option takes.
+
+- *Names that change with every release are left to the engine*: the types of a KV cache, the ways to
+  quantize, the attention backends, the parsers. vLLM has 25 KV cache types today. A list of ours would
+  soon refuse a new one that works, and there would be no way around it.
+- *Only the two bundled servers.* A template of one's own may run a program that gives the same name
+  another meaning.
+- *Stating the kinds in the YAML of the templates*, beside the names: it needs a new key in the loader,
+  the capsules and the editor, for something that only these two files would use.

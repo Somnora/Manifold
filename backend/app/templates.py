@@ -65,6 +65,7 @@ from pathlib import Path
 
 import yaml
 
+from . import engine_options
 from .strict_yaml import as_written, read_yaml, shown, yes_or_no
 
 logger = logging.getLogger("manifold.templates")
@@ -1069,8 +1070,9 @@ def parameter_value_problems(template: JobTemplate,
        outside the container. Only plain values are accepted in those
        positions; a template that wants free text passes it as its own
        argument instead (gpu-smoke shows the shape).
+    5. A value that vLLM or SGLang would end with (engine_options.py).
     """
-    problems = []
+    problems = engine_options.problems(template.name, values)
     flag_params = [p.name for p in template.parameters if p.arg_allowlist]
     for p in template.parameters:
         if p.type != "string":
