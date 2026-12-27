@@ -21535,9 +21535,9 @@ therefore tested, and used, in another format than the one it had learned.
 
 The export of agent runs comes with a recipe of four jobs. None of them would have run. Read in
 Axolotl 0.22.0's source: `type: sharegpt`, which belonged to the default format, is refused, and so
-is `chatml.argilla` of the preference pairs. The dataset lies in `<filesystem>/datasets/`, which `axolotl-finetune` did not mount, and the config
-named `/data/synthesized/`. Five parameter names (`config_file`, `adapter_path`, `model_path`,
-`quant_type`, a missing `output_dir`) belong to no template.
+is `chatml.argilla` of the preference pairs. The dataset lies in `<filesystem>/datasets/`, which
+`axolotl-finetune` did not mount, and the config named `/data/synthesized/`. Four parameter names
+(`config_file`, `adapter_path`, `model_path`, `quant_type`) belong to no template.
 
 - The default format is `openai_messages`, trained with `type: chat_template`. Put through
   Axolotl's own message code and the real templates of Qwen2.5 and Qwen3, a tool call comes out as
@@ -21546,7 +21546,7 @@ named `/data/synthesized/`. Five parameter names (`config_file`, `adapter_path`,
   *Mapping its roles for Axolotl* would run, but a tool call would be plain text without
   `<tool_call>`, and the student would learn to write calls that nobody runs.
 - `dpo_pairs` uses `chat_template.argilla_chat`. The old `chatml.argilla` stands
-  in Axolotl's guide, but no longer in its code, and the job ends at it. Axolotl compares only
+  in Axolotl's guide, but not in its code, and the job ends at it. Axolotl compares only
   the last answers, and the recipe says so. A run without a last
   answer (out of steps) is left out: its last turn is a tool's output.
 - Secrets are hidden while a call's arguments are still values. In their JSON text the pattern took
@@ -21559,3 +21559,17 @@ named `/data/synthesized/`. Five parameter names (`config_file`, `adapter_path`,
   on where they are.
 - Not in the rows: the session's system prompt and its list of tools, which a capsule does not
   keep. Not tried: a real training.
+
+## 2026-12-27 - Phase 287: the weekly check asks Axolotl too
+
+`scripts/check-engine-names.py` compared our options with vLLM, SGLang, llama.cpp and LeRobot. The
+two faults of Phase 286 were in what we give to Axolotl, which nobody asked. It now reads Axolotl's
+settings and dataset types and compares all 58 names of ours: what a generated config may contain
+(`distill.py`) and what comes with an export of agent runs. On the export as it was before Phase 286
+it names `sharegpt` and `chatml.argilla`.
+
+- The newest release and `main`, because the job's image (`main-latest`) is built from `main`.
+- The names are read from the source with Python's `ast`. *Installing Axolotl and loading a config*
+  would check the values too, but it needs several GB and a GPU build of PyTorch.
+- `lora-merge` and `llm-eval` pass `dtype` instead of `torch_dtype`, which transformers 5 only still
+  accepts. `sdxl-generate` keeps it: its libraries are fixed versions, so nothing changes there.

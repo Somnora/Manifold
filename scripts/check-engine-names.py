@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Do the newest vLLM, SGLang and LeRobot still take what our templates give them?
+"""Do the newest vLLM, SGLang, LeRobot and Axolotl still take what we give them?
 
 Our serve templates use the `latest` images. When an engine drops a name, a
 server with it does not start: SGLang 1.0 dropped `qwen25` and `glm45`, and
@@ -7,12 +7,15 @@ every Qwen model on it failed for three weeks before anybody asked (Phase 221).
 LeRobot 0.7 dropped `--wandb.enable` in the same way (Phase 222), and six of the
 options that a server job may add were gone as well (Phase 284). Looks at the
 parser names of the two engines, at every option that our start scripts pass or
-allow, llama.cpp's too, and at the options of the two robot trainings. Reads a
-few files of the newest releases. Costs nothing.
+allow, llama.cpp's too, at the options of the two robot trainings, and at the
+settings and dataset types of a training with Axolotl: it had dropped `sharegpt`,
+which the export of agent runs still named (Phase 286). Reads a few files of the
+newest releases. Costs nothing.
 
     cd backend && uv run python ../scripts/check-engine-names.py
 """
 
+import ast
 import itertools
 import re
 import sys
@@ -23,6 +26,8 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
+from app import distill  # noqa: E402
+from app.harness import distill_export  # noqa: E402
 from app.model_compiler import FALLBACK_RECIPE, RECIPES  # noqa: E402
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
@@ -142,8 +147,71 @@ def check_lerobot() -> int:
     return failed
 
 
+def names_in(python: str) -> set[str]:
+    """The fields of every class in a file, the other names that they go by, and
+    what the file itself defines."""
+    tree = ast.parse(python)
+    fields = [field for one in ast.walk(tree) if isinstance(one, ast.ClassDef)
+              for field in one.body if isinstance(field, ast.AnnAssign)]
+    found = {field.target.id for field in fields if isinstance(field.target, ast.Name)}
+    found |= {given.value.value for field in fields for given in ast.walk(field)
+              if isinstance(given, ast.keyword) and given.arg == "alias"
+              and isinstance(given.value, ast.Constant)}
+    found |= {one.name for one in tree.body if isinstance(one, ast.FunctionDef)}
+    return found | {target.id for one in tree.body if isinstance(one, ast.Assign)
+                    for target in one.targets if isinstance(target, ast.Name)}
+
+
+def check_axolotl() -> int:
+    """The settings that a generated training config may have, those that come
+    with an export of agent runs, and the types of dataset that both name. A
+    setting that Axolotl does not know is dropped in silence, a type that it does
+    not know ends the job."""
+    repo = "axolotl-ai-cloud/axolotl"
+    settings = set(distill.ALLOWED_KEYS)
+    of_dataset = set(distill.ALLOWED_DATASET_KEYS)
+    types = set(distill.DATASET_TYPES)
+    for fmt in distill_export.SUPPORTED_FORMATS:
+        for stage in distill_export.build_distillation_recipe(
+                dataset_name="d.jsonl", fmt=fmt)["stages"][:1]:
+            config = yaml.safe_load(stage["axolotl_config_yaml"])
+            dataset = config["datasets"][0]
+            settings |= set(config)
+            of_dataset |= set(dataset)
+            types.add(("dpo/" if config.get("rl") == "dpo" else "") + dataset["type"])
+    # The job's image is built from `main`, not from a release.
+    failed = 0
+    for tag in (newest(repo), "main"):
+        source = f"https://raw.githubusercontent.com/{repo}/{tag}/src/axolotl"
+        theirs = {name: names_in(get(f"{source}/utils/schemas/{name}.py")) for name in (
+            "config", "model", "peft", "training", "deprecated", "datasets")}
+        data = theirs.pop("datasets")
+        gone = [f"setting {name}" for name in sorted(settings - set().union(*theirs.values()))]
+        gone += [f"dataset setting {name}" for name in sorted(of_dataset - data)]
+        # A few old types stand in this file ("alpaca": ...), every other one is a
+        # file of its own.
+        old = set(re.findall(r'"(\w+)": ', get(f"{source}/utils/data/wrappers.py")))
+        for name in sorted(types - old):
+            path, _, function = name.partition(".")
+            try:
+                there = names_in(get(f"{source}/prompt_strategies/{path}.py"))
+            except urllib.error.HTTPError as answer:
+                if answer.code != 404:
+                    raise
+                there = set()
+            if (function or "load") not in there:
+                gone.append(f"dataset type {name.rpartition('/')[2]}")
+        for name in gone:
+            print(f"FAIL  axolotl {tag} has no {name}")
+        failed += len(gone)
+        total = len(settings) + len(of_dataset) + len(types)
+        print(f"      axolotl {tag}: {total - len(gone)} of our {total} settings and "
+              "dataset types are there")
+    return failed
+
+
 def main() -> int:
-    failed = check_lerobot() + check_options()
+    failed = check_lerobot() + check_axolotl() + check_options()
     for engine, (repo, files) in ENGINES.items():
         for tag, (kind, path) in itertools.product(
                 versions(engine, repo), files.items()):

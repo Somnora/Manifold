@@ -26,13 +26,15 @@ on:
       - scripts/check-frontier-models.py
       - backend/app/lambda_api.py
       - backend/app/frontier.py
+      - backend/app/distill.py
+      - backend/app/harness/distill_export.py
 
 permissions:
   contents: read
 
 jobs:
   engines:
-    name: The engines and LeRobot take what our templates give them
+    name: The engines, LeRobot and Axolotl take what we give them
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

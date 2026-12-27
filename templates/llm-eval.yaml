@@ -392,7 +392,7 @@ env:
     tokenizer = AutoTokenizer.from_pretrained(student_dir,
                                               trust_remote_code=True)
     student = AutoModelForCausalLM.from_pretrained(
-        student_dir, torch_dtype=dtype, trust_remote_code=True).to(device)
+        student_dir, dtype=dtype, trust_remote_code=True).to(device)
     student.eval()
 
     def student_answer(task):

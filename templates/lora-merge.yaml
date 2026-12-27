@@ -74,7 +74,7 @@ env:
     # uses the GPU when present and offloads to CPU otherwise.
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     model = AutoModelForCausalLM.from_pretrained(
-        base, torch_dtype=dtype, device_map="auto", trust_remote_code=True)
+        base, dtype=dtype, device_map="auto", trust_remote_code=True)
     model = PeftModel.from_pretrained(model, adapter)
     print("manifold: merging adapter into base weights...", flush=True)
     model = model.merge_and_unload()
