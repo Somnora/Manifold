@@ -151,6 +151,9 @@ class LambdaClient(abc.ABC):
     @abc.abstractmethod
     async def terminate_instance(self, instance_id: str) -> None: ...
 
+    @abc.abstractmethod
+    async def restart_instance(self, instance_id: str) -> None: ...
+
     async def close(self) -> None:  # noqa: B027 (optional hook)
         pass
 
@@ -196,6 +199,9 @@ class UnconfiguredLambdaClient(LambdaClient):
         raise self._err()
 
     async def terminate_instance(self, instance_id: str):
+        raise self._err()
+
+    async def restart_instance(self, instance_id: str):
         raise self._err()
 
 
@@ -276,6 +282,10 @@ class SwappableLambdaClient(LambdaClient):
         result = await self._inner.terminate_instance(instance_id)
         self._invalidate()   # it's gone; don't serve it from cache
         return result
+
+    async def restart_instance(self, instance_id: str):
+        await self._inner.restart_instance(instance_id)
+        self._invalidate()
 
     async def close(self):
         await self._inner.close()
@@ -511,6 +521,14 @@ class RealLambdaClient(LambdaClient):
                   "minute, and end it again if it is still there.",
         )
 
+    async def restart_instance(self, instance_id: str) -> None:
+        await self._change(
+            "POST", "/instance-operations/restart",
+            json={"instance_ids": [instance_id]},
+            doubt="Whether the machine restarts is not known. Wait a few "
+                  "minutes before you try again.",
+        )
+
 
 # -- Mock client -----------------------------------------------------------------
 
@@ -644,6 +662,7 @@ class MockLambdaClient(LambdaClient):
         self.polls_until_active = polls_until_active
         self.instances: dict[str, InstanceInfo] = {}
         self.launch_calls: list[dict] = []   # every attempted launch, for assertions
+        self.restarted: list[str] = []
         self._poll_counts: dict[str, int] = {}
 
     async def list_instance_types(self) -> dict[str, InstanceTypeInfo]:
@@ -739,3 +758,12 @@ class MockLambdaClient(LambdaClient):
                 message=f"Instance {instance_id} not found", status=404,
             )
         inst.status = "terminated"
+
+    async def restart_instance(self, instance_id: str) -> None:
+        inst = self.instances.get(instance_id)
+        if inst is None or not inst.is_running:
+            raise LambdaAPIError(
+                code="global/object-does-not-exist",
+                message=f"Instance {instance_id} not found", status=404,
+            )
+        self.restarted.append(instance_id)

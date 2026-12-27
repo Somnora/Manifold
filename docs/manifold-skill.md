@@ -110,9 +110,8 @@ that safe, each learned from a real incident:
 6. Know that a box can legitimately GO AWAY AND COME BACK mid-setup: a
    driver upgrade reboots the instance, SSH drops, and both return on
    their own. A sequence that does not expect this will read a normal
-   reboot as a dead box - the second most expensive misread on this
-   platform after "idle". Wait for SSH to return before concluding
-   anything.
+   reboot as a dead box. Wait for SSH to return. If it stays away for ten
+   minutes, try `restart_instance`; terminating it deletes its files.
 
 ## Commands and files
 

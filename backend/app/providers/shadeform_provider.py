@@ -20,6 +20,7 @@ ENDPOINTS USED (base https://api.shadeform.ai/v1, header X-API-KEY)
   GET  /instances/{id}/info         one instance; 404 = not on this account
   POST /instances/create            asynchronous; answers {id, status}
   POST /instances/{id}/delete       POST, not DELETE; 200 with an EMPTY body
+  POST /instances/{id}/restart      200 = issued; the status stays 'active'
   GET  /sshkeys                     the account's keys
   POST /sshkeys/add                 {name, public_key} -> {id}
 
@@ -697,6 +698,7 @@ class MockShadeformProvider(ShadeformProvider):
         # The script itself is not kept, only its encoded length.
         self.launch_requests: List[dict] = []
         self.deleted_ids: List[str] = []
+        self.restarted: List[str] = []
         # Test switches. unavailable: every read raises this message as
         # ProviderUnavailable. launch_error: the NEXT launch raises this
         # exception, once.
@@ -770,6 +772,11 @@ class MockShadeformProvider(ShadeformProvider):
         if self.instances.pop(instance_id, None) is not None:
             self.deleted_ids.append(instance_id)
         return True
+
+    async def restart_instance(self, instance_id: str) -> None:
+        if instance_id not in self.instances:
+            raise ProviderError(f"Shadeform has no machine {instance_id}.")
+        self.restarted.append(instance_id)
 
     async def ensure_ssh_key(self, public_key: str, name: str) -> str:
         return name
@@ -1238,6 +1245,18 @@ class RealShadeformProvider(ShadeformProvider):
             f"{resp.status_code}: {reason}); it is in status "
             f"'{after.get('status')}' and is NOT terminated. Try again in a "
             f"minute.")
+
+    async def restart_instance(self, instance_id: str) -> None:
+        row = await self._info_row(instance_id)
+        if row is None:
+            raise ProviderError(f"Shadeform has no machine {instance_id}.")
+        if not self._is_ours(row):
+            raise ProviderError(
+                f"Instance {instance_id} is not tagged '{MANIFOLD_TAG}', so "
+                f"Manifold did not launch it and will not restart it.")
+        resp = await self._send("POST", f"/instances/{instance_id}/restart")
+        if resp.status_code != 200:
+            self._raise_for(resp, f"restarting instance {instance_id}")
 
     async def ensure_ssh_key(self, public_key: str, name: str) -> str:
         """The Shadeform id of this public key, registering it if needed.

@@ -228,6 +228,8 @@ RSYNC_NOT_EVERYTHING = 23       # some files could not be read or written
 # How long a machine is gone before the bell says that it ended without us. One
 # answer of a cloud can lack a machine that runs, and a restart takes a moment.
 SAY_IT_ENDED_SECONDS = 60.0
+# How long a machine does not answer before it can be restarted from here.
+RESTART_AFTER_SECONDS = 120.0
 
 # To add up what the saved copies take. A GPU bills meanwhile, so not for long.
 MEASURE_COPIES_SECONDS = 20.0
@@ -335,11 +337,15 @@ class TerminationRefused(Exception):
         # kind="Cluster" (Phase 118): terminate_cluster checks the owner of
         # the whole cluster once, and says that is what it checked.
         # kind="Job" (Phase 252): the dispatcher's cancel_task.
-        did, end, why = (("started", "cancelled", "") if kind == "Job" else (
-            "launched", "terminated",
-            ": a box that looks idle may be loading a model"))
+        # kind="Restart" (Phase 264): restart().
+        did, end, why = {
+            "Job": ("started", "cancelled", ""),
+            "Restart": ("launched", "restarted", ": it stops what runs there"),
+        }.get(kind, ("launched", "terminated",
+                     ": a box that looks idle may be loading a model"))
+        noun = "Instance" if kind == "Restart" else kind
         detail = f" It is described as: {purpose}." if purpose else ""
-        whose = (f"{kind} {instance_id} was {did} by {owner!r}, not by "
+        whose = (f"{noun} {instance_id} was {did} by {owner!r}, not by "
                  f"{caller!r}.{detail}")
         super().__init__(
             f"{whose} If you are certain it should be "
@@ -354,6 +360,10 @@ class TerminationRefused(Exception):
         self.owner = owner
         self.purpose = purpose
         self.caller = caller
+
+
+class RestartRefused(Exception):
+    """Why a machine is not restarted (Phase 264), said for a person."""
 
 
 @dataclass
@@ -1223,6 +1233,7 @@ class Orchestrator:
         # the session the first one just rebuilt.
         self._provisioning_sweeps: set[str] = set()
         self.awake = Awake()        # when this computer slept, for every limit
+        self.restarted: set[str] = set()    # for the bell (dispatcher.py)
         # Clusters a reconcile sweep is working on right now (Phase 118),
         # same skip-not-queue rule as _provisioning_sweeps.
         self._cluster_sweeps: set[str] = set()
@@ -4321,6 +4332,67 @@ class Orchestrator:
             instance_id, report, home, caller=caller, reason=reason,
             asked=lose_home_files is not None))
 
+    async def restart(self, instance_id: str, *, caller: str,
+                      confirm_owner: str = "") -> dict:
+        """Have the cloud switch a machine that does not answer off and on
+        (Phase 264). It is the one thing that can bring a hung machine back
+        with its files; ending it deletes them.
+
+        Only a machine that does not answer. One that does can be restarted
+        from its terminal, and a slip here would stop somebody's training. For
+        the same reason not in the first two minutes: a link that broke for a
+        moment comes back by itself."""
+        launch = self.db.find_launch_by_instance(instance_id) or {}
+        owner = launch.get("created_by") or ""
+        if owner and owner != caller and confirm_owner != owner:
+            raise TerminationRefused(instance_id, owner, launch.get("purpose"),
+                                     caller, kind="Restart")
+        conn = self.connections.get(instance_id)
+        if launch.get("status") == "booting":
+            raise RestartRefused(
+                "It is still starting. A restart would break off its setup, "
+                "which does not run a second time.")
+        if conn is None:
+            raise RestartRefused(f"Manifold knows no running machine {instance_id}.")
+        if conn.state == ConnectionState.CONNECTED:
+            raise RestartRefused(
+                "It answers, so Manifold does not restart it. If you want that "
+                "anyway, run 'sudo reboot' on it: whatever runs there stops.")
+        if not launch and not conn.was_up:
+            raise RestartRefused(
+                "It was started outside Manifold and never let Manifold in, so "
+                "nobody can tell whether it hangs. Restart it in its cloud's "
+                "own console if you are sure.")
+        since = conn.no_answer_since or time.monotonic()
+        quiet = time.monotonic() - since
+        if (quiet < RESTART_AFTER_SECONDS
+                or not self.awake.long_enough(RESTART_AFTER_SECONDS)):
+            raise RestartRefused(
+                "It has not answered for less than two minutes. Manifold "
+                "connects again by itself. Try again in two minutes: a restart "
+                "stops whatever runs there.")
+        provider = (launch.get("provider") or self.clouds.cloud_of(instance_id)
+                    or "lambda")
+        # Before the call: until it has had its two minutes to come back, a
+        # second click must not restart it again in the middle of its start.
+        conn.no_answer_since = time.monotonic()
+        try:
+            await self.providers.get_provider(provider).restart_instance(instance_id)
+        except ProviderUnreachable:
+            raise                               # it may have been taken
+        except Exception:
+            conn.no_answer_since = since
+            raise
+        self.clouds.changed(provider)
+        if conn.state != ConnectionState.CONNECTED:
+            conn.restart_asked_at = utcnow()
+        self.restarted.add(instance_id)
+        self.db.note(caller, "restart_instance",
+                     f"{instance_id}: no answer for {int(quiet // 60)} min "
+                     f"({conn.last_error or 'no answer'}), so its cloud was "
+                     f"asked to restart it")
+        return {"instance_id": instance_id, "restarting": True}
+
     async def _once(self, running: dict[str, asyncio.Task], instance_id: str,
                     start: Callable[[], Awaitable[dict]]) -> dict:
         """`start` for this instance, or the answer of the one that runs
@@ -5262,6 +5334,7 @@ class Orchestrator:
             "connection_mode": launch["connection_mode"] if launch else None,
             "connection_state": conn.state.value if conn else "disconnected",
             "connection_error": conn.last_error if conn else "",
+            "restart_asked_at": conn.restart_asked_at if conn else None,
             # A rescue runs, by itself or before the instance is ended. It
             # can take longer than whoever asked for it waits.
             "saving_files": inst.id in self._rescues,

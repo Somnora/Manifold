@@ -5022,6 +5022,11 @@ class Dispatcher:
         if launch is None and instance_id not in self._out_of_reach:
             return                  # not ours, and maybe with another SSH key
         now = self._clock()
+        if instance_id in self.orchestrator.restarted:
+            # It has ten minutes to come back, and then it is said again.
+            self.orchestrator.restarted.discard(instance_id)
+            self._told_out_of_reach.pop(instance_id, None)
+            self._out_of_reach[instance_id] = now
         since = self._out_of_reach.get(instance_id)
         if since is None:
             since = self._out_of_reach[instance_id] = now
@@ -5050,8 +5055,8 @@ class Dispatcher:
             f"It runs{cost}, but Manifold has had no SSH connection to it for "
             f"{minutes} minutes ({why}). The idle timeout does not end it "
             f"meanwhile, because its files could not be saved. If it hangs, try "
-            f"a restart in the cloud's own console first: ending it deletes "
-            f"its files. Manifold connects again by itself.", ref=instance_id)
+            f"Restart on its card first: ending it deletes its files. Manifold "
+            f"connects again by itself.", ref=instance_id)
 
     def _note_ceiling_unreachable(self, instance_id: str) -> None:
         """Past its ceiling and off SSH: state the limit, do not hide it."""
@@ -5068,8 +5073,8 @@ class Dispatcher:
             f"Instance {instance_id[:12]} is past its max lifetime and "
             f"unreachable",
             "Manifold only terminates a box it can reach and save the files "
-            "off first, so this one is still billing. Check your cloud "
-            "console.")
+            "off first, so this one is still billing. If it hangs, try "
+            "Restart on its card: once it answers, it is saved and ended.")
 
     def _maybe_warn_ceiling(self, instance_id: str,
                             launch: dict | None) -> None:

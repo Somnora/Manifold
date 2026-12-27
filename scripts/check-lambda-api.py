@@ -32,6 +32,7 @@ CALLS = {
         instance_type="gpu_1x_a10", region="us-east-1", ssh_key_names=["k"],
         filesystem_names=["a"], name="n", user_data="#cloud-config"),
     "ending a machine": lambda c: c.terminate_instance("abc"),
+    "restarting a machine": lambda c: c.restart_instance("abc"),
 }
 
 

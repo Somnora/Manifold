@@ -288,5 +288,10 @@ class CloudProvider(ABC):
         pass
 
     @abstractmethod
+    async def restart_instance(self, instance_id: str) -> None:
+        """Switch a running machine off and on, with its disk. Returns when
+        the cloud has taken it, not when the machine is back."""
+
+    @abstractmethod
     async def ensure_ssh_key(self, public_key: str, name: str) -> str:
         pass

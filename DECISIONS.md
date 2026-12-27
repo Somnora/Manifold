@@ -21015,3 +21015,30 @@ Its card offered "Save files & terminate" and then said "Saving your files...",
 although nothing can be saved without a connection. It says now that nothing
 will be, before the click. The backend still ends such a machine when a person
 or an agent asks for it (Phase 149): refusing would let it bill for ever.
+
+## 2026-12-26 - Phase 264: a machine that hangs can be restarted
+
+The bell of Phase 263 sent people to the cloud's own console. All three clouds
+restart a machine through their API: Lambda (`instance-operations/restart`),
+Google (`instances.reset`) and Shadeform (`/instances/{id}/restart`). So the
+card has a Restart button now, and agents have `restart_instance`.
+
+**Only a machine that does not answer.** One that answers can be restarted from
+its terminal, and a slip here would stop somebody's training. Also refused:
+- in the first two minutes, and right after a sleep of this computer: a link
+  that broke for a moment comes back by itself. A restart starts these two
+  minutes again, so a second click cannot break off the first;
+- while it still boots: its setup would be broken off, and cloud-init does not
+  run it a second time;
+- one that was started outside Manifold and never let it in: it may work well,
+  with an SSH key that Manifold does not have;
+- somebody else's, without `confirm_owner`, as for a termination. On the page a
+  yes to restarting it is no yes to ending it.
+
+**Not done by itself.** Manifold cannot tell a hung machine from one whose
+network is broken while it trains, and a restart ends the training.
+
+**Not in Autopilot and the agent sessions**, whose lists of actions are kept
+short. **Not said:** that the files survive. Google's documentation says that
+the disks stay, and that a file system can be damaged. Lambda's and Shadeform's
+say nothing about it. That ending the machine deletes them is certain.

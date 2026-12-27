@@ -119,6 +119,7 @@ from .orchestrator import (
     Orchestrator,
     HomeFilesAtRisk,
     TerminationBlocked,
+    RestartRefused,
     TerminationRefused,
     launch_options,
     launch_progress,
@@ -3182,6 +3183,16 @@ def create_app(
             orchestrator.terminate(
                 instance_id, force=force, caller=current_principal(),
                 confirm_owner=confirm_owner, lose_home_files=lose_home_files))
+
+    @app.post("/instances/{instance_id}/restart", status_code=202)
+    async def restart_instance(instance_id: str, confirm_owner: str = ""):
+        """Have the cloud restart a machine that does not answer over SSH."""
+        try:
+            return await orchestrator.restart(
+                instance_id, caller=current_principal(),
+                confirm_owner=confirm_owner)
+        except RestartRefused as exc:
+            raise HTTPException(409, str(exc)) from None
 
     @app.post("/instances/{instance_id}/sync")
     async def sync_instance(instance_id: str):

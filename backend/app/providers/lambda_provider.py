@@ -95,6 +95,9 @@ class LambdaProvider(CloudProvider):
         await self.client.terminate_instance(instance_id)
         return True
 
+    async def restart_instance(self, instance_id: str) -> None:
+        await self.client.restart_instance(instance_id)
+
     async def ensure_ssh_key(self, public_key: str, name: str) -> str:
         # Lambda API does not currently support creating SSH keys
         # For Lambda we just require the user to configure an existing one

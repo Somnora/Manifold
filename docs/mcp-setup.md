@@ -212,8 +212,8 @@ A healthy machine answers in a couple of seconds:
 ```
 manifold doctor: MCP handshake self-test (deadline 15s per spawn)
   --    probing the command a client spawns: /Applications/Manifold.app/Contents/MacOS/manifold-backend --mcp
-  OK    mcp handshake: initialize 1180ms, tools/list 240ms (87 tools)
-  OK    mcp handshake, 2 clients at once: initialize 1240ms and 1310ms (87 tools each)
+  OK    mcp handshake: initialize 1180ms, tools/list 240ms (88 tools)
+  OK    mcp handshake, 2 clients at once: initialize 1240ms and 1310ms (88 tools each)
   clean: a client that spawns this command gets the tools.
 ```
 
@@ -272,7 +272,7 @@ its logs are the next place to look.
 ## Showing an agent only some of the tools
 
 An agent reads the definition of every tool it is given, in every session.
-All 87 are about 70,000 characters. To show an agent fewer, set
+All 88 are about 70,000 characters. To show an agent fewer, set
 `MANIFOLD_MCP_TOOLS` where its other settings for Manifold are:
 
 ```json
@@ -284,8 +284,8 @@ commas in between (`everyday,harness` or `everyday,launch_cluster`):
 
 | Group | Tools | For |
 | --- | --- | --- |
-| `everyday` | 31 | launching a GPU, running commands, moving files, jobs, serving a model, cleaning up. About 30,000 characters |
-| `instances` | 14 | launching, watching and terminating GPUs, commands on them, what they cost |
+| `everyday` | 32 | launching a GPU, running commands, moving files, jobs, serving a model, cleaning up. About 30,000 characters |
+| `instances` | 15 | launching, watching and terminating GPUs, commands on them, what they cost |
 | `files` | 6 | uploads, downloads, filesystems and volumes |
 | `jobs` | 14 | templates, jobs and their logs, run capsules |
 | `models` | 8 | planning and serving a model, LoRA adapters, the gateway |
@@ -317,6 +317,7 @@ Some clients can also hide single tools themselves: `enabled_tools` and
 | `cancel_launch(launch_id, confirm_owner?)` | Give up a launch that still waits for a GPU. Once it has its machine this is refused, and `terminate_instance` ends that. Another principal's launch is refused unless `confirm_owner` names them |
 | `list_instances()` | Live instances: SSH state, `created_by`, `purpose`, the idle sweep's `activity` verdict, and the last GPU telemetry sample. `clouds_not_answering` names a cloud that could not be read, with what may be running there; `turned_off` names machines that were shut down and not deleted, whose disk still costs money |
 | `get_spend()` | What the launches have cost (today / week / month to date / all time) + the current $/hour burn. Call it before an expensive launch so the agent can limit itself |
+| `restart_instance(instance_id, confirm_owner?)` | The cloud switches a machine that does not answer over SSH off and on again, which can bring one that hangs back with its files. What runs on it stops. Refused while it answers, still boots, or was reachable two minutes ago. |
 | `terminate_instance(instance_id, force=false, confirm_owner?, lose_home_files=false)` | force=false saves the files in ephemeral scratch first, and returns their list instead of terminating when some could not be saved. Results in the home folder are never saved: while there are any it lists them and does nothing, until they are moved or `lose_home_files=true` says that they may go. Logs and scripts there stop nothing; the answer counts them and names the newest (`home_files.others`). Another principal's box is refused unless `confirm_owner` names them |
 | `sync_outputs(instance_id)` | rsync ephemeral scratch → persistent filesystem, into the instance's own folder (`synced_to` names it) |
 | `get_skill(recipe?)` | How to drive Manifold: the part every session needs and the names of the recipes; with `recipe`, one of them |

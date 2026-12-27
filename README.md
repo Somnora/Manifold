@@ -156,7 +156,7 @@ whole guide, and ends with what is not done.
 
 ## Your own agents, over MCP
 
-Any MCP client (Claude Code, Claude Desktop, Codex, Gemini CLI) gets 87
+Any MCP client (Claude Code, Claude Desktop, Codex, Gemini CLI) gets 88
 tools that flow through the same guarded backend, so an agent hits the same
 budget walls you do. Several agents can share one account safely: every
 launch carries a required `purpose` and a `created_by`, every instance

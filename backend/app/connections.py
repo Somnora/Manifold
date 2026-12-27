@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import shlex
+import time
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -421,6 +422,11 @@ class ManagedConnection:
         self._sleep = sleep
         self.state = ConnectionState.CONNECTING
         self.last_error: str = ""
+        # Since when nobody answers (time.monotonic), None while connected.
+        self.no_answer_since: float | None = None
+        self.was_up = False             # it answered at least once
+        # When its cloud was asked to restart it. None again once it answers.
+        self.restart_asked_at: str | None = None
         self._conn = None
         self._supervisor: asyncio.Task | None = None
         self._closing = False
@@ -515,21 +521,22 @@ class ManagedConnection:
         return conn
 
     def start(self) -> None:
+        self.no_answer_since = time.monotonic()
         self._supervisor = asyncio.create_task(self._supervise())
 
     async def _supervise(self) -> None:
         attempt = 0
-        connected_before = False
         logged = None           # why there is no connection, said once
         while not self._closing:
             try:
                 self.state = (
-                    ConnectionState.RECONNECTING if connected_before
+                    ConnectionState.RECONNECTING if self.was_up
                     else ConnectionState.CONNECTING
                 )
                 self._conn = await self._connect_fn()
                 attempt = 0
-                connected_before = True
+                self.was_up = True
+                self.no_answer_since = self.restart_asked_at = None
                 logged = None
                 self.last_error = ""
                 self.state = ConnectionState.CONNECTED
@@ -538,6 +545,7 @@ class ManagedConnection:
                 try:
                     await self._conn.wait_closed()
                 finally:
+                    self.no_answer_since = time.monotonic()
                     # However the session ended (drop, redial, or close()
                     # cancelling this task), what lived on it is gone.
                     self._session_ended()

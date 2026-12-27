@@ -17,6 +17,7 @@ import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { TelemetryChart } from "@/components/TelemetryChart";
 import { useTerminalDock } from "@/components/TerminalDock";
+import { ask } from "@/components/Ask";
 import { endAnyway } from "@/lib/endAnyway";
 import { cloudName, formatBytes, formatDate, formatMoney, whatIsLeft } from "@/lib/format";
 import { usePolling } from "@/lib/usePolling";
@@ -66,7 +67,7 @@ export function InstanceCard({
   const [newTimeout, setNewTimeout] = useState("");
   const [editingCeiling, setEditingCeiling] = useState(false);
   const [newCeiling, setNewCeiling] = useState("");
-  const [busy, setBusy] = useState<"" | "terminating" | "rescuing">("");
+  const [busy, setBusy] = useState<"" | "terminating" | "rescuing" | "restarting">("");
   // Set when termination was REFUSED: the rescue ran and some file still
   // could not be saved. `blockedRescue` says what it did manage to save.
   const [blockedFiles, setBlockedFiles] = useState<UnpersistedFile[] | null>(
@@ -96,6 +97,11 @@ export function InstanceCard({
   // own connection status. The card leaves entirely when the instance is
   // terminated (it drops out of the list), so nothing lingers.
   const connected = instance.connection_state === "connected";
+  // It runs and nobody can reach it: the idle check or the max lifetime says so.
+  const outOfReach =
+    !connected &&
+    (instance.activity?.state === "unreachable" ||
+      instance.ceiling_deferred_by === "instance unreachable");
   const [everConnected, setEverConnected] = useState(false);
   if (connected && !everConnected) setEverConnected(true);
 
@@ -126,6 +132,29 @@ export function InstanceCard({
         setError(err instanceof ApiError ? err.message : String(err));
         setConfirming(false);
       }
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function restart() {
+    const yes = await ask({
+      title: `Restart ${instance.name || instance.id}?`,
+      text:
+        "Its cloud switches it off and on again. Whatever still runs on it " +
+        "stops, and a file that is being written can be damaged. It can take " +
+        "some minutes until it answers; Manifold connects again by itself.",
+      action: "Restart",
+    });
+    if (!yes) return;
+    setBusy("restarting");
+    setError("");
+    try {
+      await endAnyway(
+        instance.id, (owner) => api.restart(instance.id, owner), "Restart");
+      onChanged();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
     } finally {
       setBusy("");
     }
@@ -352,12 +381,23 @@ export function InstanceCard({
               </button>
             </div>
           ) : (
-            <button
-              onClick={() => setConfirming(true)}
-              className="rounded border border-red-200 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
-            >
-              Terminate
-            </button>
+            <>
+              {outOfReach && (
+                <button
+                  onClick={restart}
+                  disabled={busy !== ""}
+                  className="rounded border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+                >
+                  {busy === "restarting" ? "Restarting..." : "Restart"}
+                </button>
+              )}
+              <button
+                onClick={() => setConfirming(true)}
+                className="rounded border border-red-200 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+              >
+                Terminate
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -838,10 +878,13 @@ export function InstanceCard({
       {instance.connection_error && (
         <p className="mt-2 text-xs text-amber-700">
           Connection: {instance.connection_error}
-          {instance.activity?.state === "unreachable" &&
+          {outOfReach &&
             ". It costs money meanwhile, and the idle timeout does not end it. " +
-              "If it hangs, try a restart in the cloud's own console first: " +
-              "ending it deletes its files."}
+              (instance.restart_asked_at
+                ? `Its cloud was asked to restart it at ${new Date(
+                    instance.restart_asked_at,
+                  ).toLocaleTimeString()}, which can take some minutes.`
+                : "If it hangs, try Restart first: ending it deletes its files.")}
         </p>
       )}
       {error && <p className="mt-2 text-xs text-red-700">{error}</p>}

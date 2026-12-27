@@ -80,6 +80,7 @@ def shelf_spec(entry, zones: List[str]) -> CloudInstanceTypeSpec:
 class MockGCPProvider(GCPProvider):
     def __init__(self):
         self.instances: Dict[str, CloudInstanceInfo] = {}
+        self.restarted: List[str] = []
         # Volume fixtures (Phase 112), keyed by name. One pre-seeded so the
         # zero-credential demo has something to pick in the launch form; the
         # rest arrive through create_volume like they would at Google. `users`
@@ -161,6 +162,12 @@ class MockGCPProvider(GCPProvider):
                     disk["users"].remove(instance_id)
             return True
         return False
+
+    async def restart_instance(self, instance_id: str) -> None:
+        inst = self.instances.get(instance_id)
+        if inst is None or not inst.is_running:
+            raise ProviderError(f"Google has no running machine {instance_id}.")
+        self.restarted.append(instance_id)
 
     # -- volumes (Phase 112) ---------------------------------------------------
 
@@ -652,6 +659,22 @@ class RealGCPProvider(GCPProvider):
             return True
 
         return await self._run(delete)
+
+    async def restart_instance(self, instance_id: str) -> None:
+        if not self.project_id:
+            raise ProviderError("No GCP project configured.")
+        pair = await self._find(instance_id)
+        if pair is None:
+            raise ProviderError(f"Google has no machine {instance_id}.")
+        _inst, zone = pair
+        compute = await asyncio.to_thread(self._compute)
+
+        def reset():
+            compute.InstancesClient().reset(
+                project=self.project_id, zone=zone, instance=instance_id
+            ).result(timeout=180)
+
+        await self._run(reset)
 
     async def ensure_ssh_key(self, public_key: str, name: str) -> str:
         # GCE has no key registry to ensure anything in: material rides

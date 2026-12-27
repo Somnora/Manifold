@@ -77,7 +77,8 @@ TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     "everyday": (
         "get_skill", "get_work_log", "list_launch_options", "launch_gpu",
         "wait_for_launch", "cancel_launch", "list_instances",
-        "terminate_instance", "set_keep_alive", "sync_outputs", "get_spend", "run_command",
+        "terminate_instance", "restart_instance", "set_keep_alive", "sync_outputs",
+        "get_spend", "run_command",
         "run_detached", "detached_status", "upload_file", "download_file",
         "list_persistent_files", "list_filesystems", "list_templates",
         "run_job", "get_job_status", "get_job_logs", "stream_job_logs", "cancel_job",
@@ -87,7 +88,8 @@ TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     "instances": (
         "list_launch_options", "launch_gpu", "get_launch_status",
         "wait_for_launch", "cancel_launch", "list_instances", "terminate_instance",
-        "set_keep_alive", "sync_outputs", "get_spend", "get_spend_breakdown",
+        "restart_instance", "set_keep_alive", "sync_outputs", "get_spend",
+        "get_spend_breakdown",
         "run_command", "run_detached", "detached_status"),
     "files": (
         "upload_file", "download_file", "list_persistent_files",
@@ -801,7 +803,7 @@ async def launch_gpu(
         "filesystem from list_filesystems. On Google Cloud, a data volume from "
         "list_volumes (list_launch_options does not know them and says null): pass "
         "the volume's own `zone` as `region`, and attach only that one. Such a "
-        "launch takes a little longer, and FAILS if the volume cannot be mounted."))],
+        "launch FAILS if the volume cannot be mounted."))],
     purpose: Annotated[str, Field(description=(
         'What this box is for, e.g. "Tally extraction and evaluation run".'))],
     name: Annotated[str, Field(description="The label people see.")] = "",
@@ -815,12 +817,11 @@ async def launch_gpu(
     max_active_seconds: Annotated[float | None, Field(description=(
         "Ceiling on ACTIVE time, counted from the moment the box passes its health "
         "checks: boot, driver reboots and model-load retries do not use it up, so "
-        "size it for the run itself. With both set, whichever comes first ends the "
-        "box."))] = None,
+        "size it for the run itself."))] = None,
     provider: Annotated[str, Field(description=(
-        "Normally empty: the account has a default cloud, which the user can change. "
-        'Name one (e.g. "gcp") only to override it for this launch, and take type '
-        "and region from list_launch_options for that same cloud."))] = "",
+        "Normally empty: the user's default cloud. "
+        'Name one (e.g. "gcp") only to override it, with type and region from '
+        "list_launch_options for that same cloud."))] = "",
     extra_filesystems: Annotated[list[str] | None, Field(description=(
         "Up to 4 more, in the same region, for your own commands and file access at "
         "/lambda/nfs/<name>; template jobs use only `filesystem`."))] = None,
@@ -833,25 +834,22 @@ async def launch_gpu(
     note: str = "",
 ) -> dict:
     """Launch a GPU instance, through ALL backend guards (budget,
-    concurrency, region-filesystem match); a refusal comes back as `error`,
-    in the guard's own words. Returns a launch record: give its `id` to
-    wait_for_launch until the status is 'active' (SSH up) or 'failed'.
+    concurrency, region-filesystem match); a refusal comes back as `error`.
+    Returns a launch record: give its `id` to wait_for_launch until the status
+    is 'active' (SSH up) or 'failed'.
 
     Call list_launch_options FIRST and pass one of its targets: those have
     capacity right now and sit next to your data. A guessed region usually
     fails.
 
     `purpose` is REQUIRED. You are probably not the only agent on this
-    account, and purpose is what everyone else sees in list_instances. A box
-    with none reads as unexplained, and an unexplained box gets terminated by
-    someone trying to be helpful: that happened here and cost a multi-hour
-    run.
+    account, and everyone else sees it in list_instances. A box with none gets
+    terminated by someone trying to be helpful: that cost a multi-hour run.
 
     Give a run you will not watch a ceiling: max_active_seconds,
     max_lifetime_seconds, or both. At the ceiling Manifold saves the box's
     files first and then terminates it, if it can reach it. It cannot while
-    it is closed or its computer sleeps. Filesystems attach only at launch:
-    one you leave out cannot be added later."""
+    it is closed or its computer sleeps. Filesystems attach only at launch."""
     if not purpose.strip():
         # Refused HERE, with the reason, rather than launching an
         # unattributed box. Not a guard around the backend - the backend
@@ -1008,15 +1006,12 @@ async def terminate_instance(
     look (check_error says why), and it was terminated.
 
     ONLY TERMINATE BOXES YOU LAUNCHED. Check `created_by` and `purpose` in
-    list_instances first. An instance launched by another principal is
-    refused with refused=true, the owner's name, and what they said it is
-    for; confirm_owner=<that name> overrides, and is for when you are sure,
-    not for when you are unsure.
+    list_instances first. Another principal's is refused (refused=true, with
+    its owner); confirm_owner=<that name> overrides, for when you are sure. If
+    you think someone else's instance should die, ask the human.
 
-    A box that looks idle is the case to be most careful about, not least.
-    Read `activity` in list_instances first: by every other signal, a model
-    server loading its weights looks abandoned for 10+ minutes. If you think
-    someone else's instance should die, ask the human."""
+    Be most careful when a box looks idle. Read `activity` in list_instances: a
+    model server loading its weights looks abandoned for 10+ minutes."""
     params: dict = {"force": str(force).lower()}
     if confirm_owner:
         params["confirm_owner"] = confirm_owner
@@ -1029,6 +1024,17 @@ async def terminate_instance(
               "confirm_owner": confirm_owner, "lose_home_files": lose_home_files},
         params=params,
     )
+
+
+@mcp.tool()
+async def restart_instance(instance_id: str, confirm_owner: str = "", note: str = "") -> dict:
+    """Have the cloud restart an instance that does not answer over SSH: try it
+    before you terminate one, which then deletes its files. What runs there
+    stops. Refused while it answers or boots, or did two minutes ago."""
+    return await _call(
+        "restart_instance", "POST", f"/instances/{instance_id}/restart",
+        note=note, args={"instance_id": instance_id, "confirm_owner": confirm_owner},
+        params={"confirm_owner": confirm_owner} if confirm_owner else None)
 
 
 @mcp.tool()

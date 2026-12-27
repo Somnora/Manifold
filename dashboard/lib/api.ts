@@ -378,6 +378,8 @@ export type Instance = {
   connection_mode: string | null;
   connection_state: string;
   connection_error: string;
+  // When its cloud was asked to restart it; null once it answers again.
+  restart_asked_at: string | null;
   saving_files: boolean;
   launch_id: string | null;
   idle: {
@@ -1256,6 +1258,12 @@ export const api = {
       `/instances/${instanceId}?force=${force}&lose_home_files=${loseHomeFiles}` +
         `&confirm_owner=${encodeURIComponent(confirmOwner)}`,
       { method: "DELETE", timeoutMs: force ? 30_000 : 15 * 60_000 },
+    ),
+
+  restart: (instanceId: string, confirmOwner = "") =>
+    request<{ restarting: boolean }>(
+      `/instances/${instanceId}/restart?confirm_owner=${encodeURIComponent(confirmOwner)}`,
+      { method: "POST", timeoutMs: 4 * 60_000 },
     ),
 
   rescue: (instanceId: string) =>

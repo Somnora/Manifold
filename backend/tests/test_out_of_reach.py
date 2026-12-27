@@ -82,6 +82,18 @@ async def test_one_that_comes_and_goes_rings_four_times_a_day(rig):
     assert len(rig.told) == 4
 
 
+async def test_after_a_restart_it_has_ten_minutes_and_is_said_again(rig):
+    rig.add()
+    rig.link(False)
+    await rig.minutes(15)
+    assert len(rig.told) == 1 and "try Restart on its card" in rig.told[0][2]
+    rig.orch.restarted.add("i-1")
+    await rig.minutes(10)
+    assert len(rig.told) == 1
+    await rig.minutes(1)
+    assert len(rig.told) == 2
+
+
 async def test_not_when_this_computer_has_no_network(rig):
     """The clouds do not answer either, so nobody says that it runs."""
     rig.add()

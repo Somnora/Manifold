@@ -204,6 +204,29 @@ ok((await page.getByRole("button", { name: "Terminate without saving" }).count()
    (await page.getByRole("button", { name: "Save files & terminate" }).count()) === 0,
    "and does not promise to save its files");
 await shot("cannot-be-reached");
+await page.getByRole("button", { name: "Cancel", exact: true }).click();
+
+// 8. Restart (Phase 264), which somebody else's agent started.
+const restarts = [];
+await page.route(`${BASE}/instances/${box.id}/restart*`, (route) => {
+  const owner = new URL(route.request().url()).searchParams.get("confirm_owner");
+  restarts.push(owner);
+  if (owner !== "night-agent")
+    return route.fulfill({ status: 409, json: { detail: "no", refused: true, owner: "night-agent" } });
+  answer.instances[0].restart_asked_at = new Date().toISOString();
+  return route.fulfill({ status: 202, json: { restarting: true } });
+});
+await page.getByRole("button", { name: "Restart", exact: true }).click();
+const sure = page.getByRole("dialog").filter({ hasText: "Whatever still runs on it stops" });
+await sure.waitFor();
+ok(restarts.length === 0, "nothing is restarted before the question is answered");
+await shot("restart");
+await sure.getByRole("button", { name: "Restart", exact: true }).click();
+await page.getByRole("dialog").filter({ hasText: "Restart what night-agent started?" })
+  .getByRole("button", { name: "Restart it anyway" }).click();
+await page.getByText("Its cloud was asked to restart it at").waitFor({ timeout: 10000 });
+ok(restarts.join() === ",night-agent", "a yes restarts it, and the card says so");
+await shot("restarted");
 
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");
