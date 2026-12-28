@@ -15,7 +15,13 @@ type ContentPart =
   | { type: "image_url"; image_url: { url: string } };
 
 type Message =
-  | { kind: "chat"; role: "user" | "assistant"; content: string; images?: string[] }
+  | {
+      kind: "chat"; role: "user" | "assistant"; content: string; images?: string[];
+      // Set while the model thinks, which the chat does not show.
+      thinking?: boolean;
+      // The answer ended at the token limit.
+      cut?: boolean;
+    }
   | { kind: "tool"; action: string; ok: boolean; error?: string };
 
 // Chat with a model served on THIS instance (a running server job, or a
@@ -159,8 +165,13 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
               ]);
               continue;
             }
-            const delta: string = chunk.choices?.[0]?.delta?.content ?? "";
-            if (delta) {
+            const choice = chunk.choices?.[0];
+            const delta: string = choice?.delta?.content ?? "";
+            const thinking = Boolean(
+              choice?.delta?.reasoning_content || choice?.delta?.reasoning,
+            );
+            const cut = choice?.finish_reason === "length";
+            if (delta || thinking || cut) {
               setMessages((m) => {
                 const out = [...m];
                 const last = out[out.length - 1];
@@ -168,6 +179,8 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
                   out[out.length - 1] = {
                     ...last,
                     content: last.content + delta,
+                    thinking: thinking || last.thinking,
+                    cut: cut || last.cut,
                   };
                 }
                 return out;
@@ -345,7 +358,16 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
                     />
                   ))}
                   {m.content ||
-                    (streaming && i === messages.length - 1 ? "…" : "")}
+                    (streaming && i === messages.length - 1
+                      ? m.thinking ? "Thinking…" : "…"
+                      : "")}
+                  {m.cut && (
+                    <span className="mt-1 block text-xs text-amber-700">
+                      {m.content
+                        ? "Cut off here: the answer reached its token limit. Ask the model to go on, or for a shorter answer."
+                        : "No answer: the model reached its token limit first, usually while it was still thinking. Ask for less at once."}
+                    </span>
+                  )}
                 </div>
               </div>
             ),

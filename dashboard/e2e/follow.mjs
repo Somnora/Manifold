@@ -135,6 +135,9 @@ const newPage = async () => {
             out.enqueue(text.encode(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`));
             await new Promise((r) => setTimeout(r, 30));
           }
+          // Then the token limit ends it.
+          out.enqueue(text.encode(`data: ${JSON.stringify({
+            choices: [{ delta: {}, finish_reason: "length" }] })}\n\n`));
           out.close();
         },
       })));
@@ -166,6 +169,9 @@ const newPage = async () => {
   await sleep(300);
   ok(await until(() => atEnd(box), 1000), "back at the end, it follows again");
   await page.evaluate(() => { window.enough = true; });
+  const cut = page.getByText(/reached its token limit/);
+  ok(await until(async () => (await cut.count()) === 1, 3000)
+     && await until(() => atEnd(box), 1000), "an answer that was cut off says so");
 }
 
 await browser.close();

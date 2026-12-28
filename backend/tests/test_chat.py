@@ -99,10 +99,12 @@ def test_chat_streams_sse_and_audits(tmp_path, mock_client, mock_storage,
         chunks = [json.loads(l[len("data: "):]) for l in body.splitlines()
                   if l.startswith("data: ") and "[DONE]" not in l]
         text = "".join(c["choices"][0]["delta"].get("content", "")
-                       for c in chunks)
+                       for c in chunks if c["choices"])
         assert text == "Mock reply to: ping"
-        # Like a real server, the stream ends with a finish chunk.
-        assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+        # Like a real server, the stream ends with a finish chunk, and then
+        # with what it used.
+        assert chunks[-2]["choices"][0]["finish_reason"] == "stop"
+        assert chunks[-1]["usage"]["completion_tokens"] > 0
         assert "data: [DONE]" in body
 
         # The relay passed model + knobs through to the endpoint.
@@ -115,6 +117,71 @@ def test_chat_streams_sse_and_audits(tmp_path, mock_client, mock_storage,
         audit = client.get("/audit").json()["entries"]
         assert any(e["action"] == "chat" for e in audit)
         assert instance_id in client.app.state.dispatcher.last_activity
+
+
+@pytest.fixture
+def chatting(tmp_path, mock_client, mock_storage, mock_sidecar):
+    """(the scripted model, ask): `ask(**fields)` sends one message and gives
+    the events of the answer."""
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    from tests.conftest import make_settings, mock_connect_fn
+    from tests.test_safety_hook import launch_and_wait, wait_connected
+
+    model = MockModelClient()
+    app = create_app(
+        make_settings(tmp_path), lambda_client=mock_client,
+        storage_factory=lambda fs: mock_storage, connect_fn=mock_connect_fn,
+        sidecar_factory=lambda conn: mock_sidecar,
+        model_client_factory=lambda conn: model)
+    with TestClient(app) as client:
+        instance_id = launch_and_wait(client)
+        wait_connected(client, instance_id)
+        make_serving_task(client, instance_id)
+
+        def ask(**fields):
+            resp = client.post(f"/instances/{instance_id}/chat", json={
+                "messages": [{"role": "user", "content": "ping"}], **fields})
+            assert resp.status_code == 200
+            return [json.loads(line[6:]) for line in resp.text.splitlines()
+                    if line.startswith("data: ") and line != "data: [DONE]"]
+        yield model, ask
+
+
+# What vLLM says when the messages and `max_tokens` do not fit together.
+TOO_MANY = ("This model's maximum context length is 4096 tokens. However, you "
+            "requested 8292 tokens (100 in the messages, 8192 in the completion).")
+
+
+@pytest.mark.parametrize("tools", [True, False])
+def test_an_answer_that_ended_at_the_token_limit_says_so(chatting, tools):
+    """The panel ended an answer of more than 1,024 tokens there and said
+    nothing, and a model that thought for that long left an empty bubble
+    (Phase 335). The panel reads it from `finish_reason`."""
+    model, ask = chatting
+    model.queue_reply(content="Once upon a", finish_reason="length")
+    chunks = ask(tools=tools)
+    ends = [c["choices"][0]["finish_reason"] for c in chunks if c["choices"]]
+    assert [e for e in ends if e] == ["length"]
+    assert model.requests[0]["payload"]["max_tokens"] == 8192
+
+
+@pytest.mark.parametrize("tools", [True, False])
+def test_a_model_with_a_small_window_is_asked_for_what_fits(chatting, tools):
+    model, ask = chatting
+    model.queue_error(TOO_MANY, status=400,
+                      body=json.dumps({"error": {"message": TOO_MANY}}))
+    chunks = ask(tools=tools)
+    assert not any("error" in c for c in chunks)
+    assert [r["payload"]["max_tokens"] for r in model.requests] == [8192, 3980]
+
+
+@pytest.mark.parametrize("tools", [True, False])
+def test_what_the_server_says_reaches_the_panel(chatting, tools):
+    model, ask = chatting
+    model.queue_error("model returned 500: out of memory", status=500)
+    (chunk,) = ask(tools=tools)
+    assert "out of memory" in chunk["error"]
 
 
 def test_chat_no_connection_409(client):

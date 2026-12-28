@@ -111,7 +111,9 @@ from .harness.tools import manifold_ops as harness_manifold_ops
 from .gateway_router import (
     PROTOCOLS as GATEWAY_PROTOCOLS,
     AliasConfigError,
+    Attempt,
     Gateway,
+    Plan,
     RouteError,
 )
 from .model_client import MockModelClient, ModelClientError
@@ -857,7 +859,8 @@ class ChatRequest(RequestModel):
     # content may be a string, or OpenAI content-parts (text + image_url)
     # for vision models — the payload is relayed verbatim either way.
     messages: list[dict] = Field(min_length=1)   # [{role, content}, ...]
-    max_tokens: int = Field(default=1024, ge=1, le=32768)
+    # Thoughts count too. It is cut to what fits beside the messages.
+    max_tokens: int = Field(default=8192, ge=1, le=32768)
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     # Tools mode: the backend runs a guarded action loop (browse/read the
     # instance's filesystems, queue jobs) between the user and the model.
@@ -3984,9 +3987,17 @@ def create_app(
         import json
         from fastapi.responses import StreamingResponse
 
+        # This one server. The gateway asks again for fewer tokens when a
+        # model's window has no room for that many (Phase 335).
+        plan = Plan(requested=task["model_id"], attempts=[Attempt(
+            client=model_client, port=task["port"],
+            upstream_model=task["model_id"], kind="instance",
+            label=task["model_id"], instance_id=instance_id,
+            task_id=task["id"])])
+
         if req.tools:
             return StreamingResponse(
-                _chat_with_tools(instance_id, task, model_client, req),
+                _chat_with_tools(instance_id, task, plan, req),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache",
                          "X-Accel-Buffering": "no"},
@@ -4001,10 +4012,9 @@ def create_app(
 
         async def relay():
             try:
-                async for line in model_client.chat_stream(task["port"], payload):
+                async for line in gateway.chat_stream(plan, payload):
                     yield line
-                    dispatcher.touch_activity(instance_id)
-            except ModelClientError as exc:
+            except RouteError as exc:
                 # Mid-stream failure: surface it as an SSE event the panel
                 # can render instead of silently truncating the reply.
                 yield f'data: {{"error": {json.dumps(str(exc))}}}\n\n'
@@ -4016,7 +4026,7 @@ def create_app(
         )
 
     async def _chat_with_tools(instance_id: str, task: dict,
-                               model_client, req: ChatRequest):
+                               plan: Plan, req: ChatRequest):
         """Tool loop between the user and the served model.
 
         Each turn the model may reply with one JSON tool call; the backend
@@ -4039,23 +4049,25 @@ def create_app(
                                     dispatcher.cancel_task, task["id"])
         history = [{"role": "system", "content": TOOLS_PROMPT}] + req.messages
 
-        def delta(text: str) -> str:
-            chunk = {"choices": [{"delta": {"content": text}}]}
+        def delta(text: str, finish: str | None) -> str:
+            chunk = {"choices": [{"delta": {"content": text},
+                                  "finish_reason": finish}]}
             return f"data: {_json.dumps(chunk)}\n\n"
 
         try:
             for turn in range(MAX_TOOL_TURNS + 1):
-                reply = await model_client.chat_completion(task["port"], {
+                reply = await gateway.chat_completion(plan, {
                     "model": task["model_id"],
                     "messages": history,
                     "max_tokens": req.max_tokens,
                     "temperature": req.temperature,
                 })
-                text = reply["choices"][0]["message"]["content"] or ""
+                choice = reply["choices"][0]
+                text = choice["message"]["content"] or ""
                 parsed, _err = parse_action(text)
                 if parsed is None or turn == MAX_TOOL_TURNS:
                     # Plain text (or out of turns): the final answer.
-                    yield delta(text)
+                    yield delta(text, choice.get("finish_reason"))
                     break
                 action, args = parsed["action"], parsed["args"]
                 observation = await executor.execute(action, args)
@@ -4069,7 +4081,7 @@ def create_app(
                                 "content": _json.dumps(observation)})
                 dispatcher.touch_activity(instance_id)
             yield "data: [DONE]\n\n"
-        except ModelClientError as exc:
+        except RouteError as exc:
             yield f'data: {{"error": {_json.dumps(str(exc))}}}\n\n'
 
     # -- the /v1 gateway (Phase 116) -----------------------------------------------

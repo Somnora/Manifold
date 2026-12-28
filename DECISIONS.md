@@ -22435,3 +22435,16 @@ again and shorter, at most twice in a row. Then the run pauses with `no_answer` 
   reply, and would get the second half.
 - An export for training leaves out every reply that was sent back, and the note that did so: cut off, empty, or with its
   calls written as text. A reply that somebody interrupted is left out too. The student learns all of the model's replies, and learned these as well.
+
+## 2026-12-28 - Phase 335: the chat on a machine says when an answer was cut off
+
+The chat panel asked for at most 1,024 tokens, about 750 words, and said nothing when an answer ended there. A thought
+counts as well, and the panel does not show thoughts: a model that thinks first could leave an empty bubble.
+
+- The limit is 8,192 tokens now. A model whose window has no room for that many refuses the request, so it is asked again
+  for what fits. The gateway does that already, so the chat goes through it, to its one server (`Plan` with one `Attempt`).
+- *No limit at all*: the engines differ in what they take then, and a small model that repeats itself would go on until its
+  window is full.
+- The panel reads `finish_reason` and says under the answer that it was cut off, or that the model came to its limit before
+  it answered. While the model thinks, the bubble says so.
+- The stream now ends with what the answer used (`usage`), as every stream that goes through the gateway.
