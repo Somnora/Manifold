@@ -27,6 +27,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -34,7 +35,8 @@ from typing import AsyncIterator
 
 import httpx
 
-from .config import DATA_ROOT, WELL_KNOWN_BIN_DIRS, Settings, for_programs
+from .breadcrumb import BREADCRUMB_DIR
+from .config import WELL_KNOWN_BIN_DIRS, Settings, for_programs
 from .frontier import fit_request
 from .gateway_middleware import estimate_tokens
 from .model_client import (ModelClientError, answer_events, never_reached,
@@ -346,6 +348,23 @@ def _flatten_messages(messages: list[dict]) -> str:
     return "\n\n".join(parts)
 
 
+# An empty folder for claude, codex and gemini. Not below the data folder: Gemini
+# takes the first .env above it, and there that would be ours, with every key
+# (Phase 357).
+WORK_FOLDER = BREADCRUMB_DIR / "scratch"
+_COLORS = re.compile(r"\x1b\[[0-9;]*m")
+_LOGIN = re.compile(r"log(ged)?[ -]?in\b|\bauth|credential|api[ _]key|\b401\b", re.I)
+
+
+def _claude_said(stdout: str) -> dict | None:
+    """The JSON that `claude -p --output-format json` prints, also when it fails."""
+    try:
+        said = json.loads(stdout)
+    except ValueError:
+        return None
+    return said if isinstance(said, dict) else None
+
+
 class CliBrainClient:
     """A frontier CLI (claude / codex / gemini) as a chat brain.
 
@@ -361,13 +380,13 @@ class CliBrainClient:
         self.name = name
         self.executable = executable
         self._timeout = timeout
-        self._workdir = DATA_ROOT / "hub-scratch"
+        self._workdir = WORK_FOLDER
 
     async def _run(self, argv: list[str], prompt: str) -> str:
         self._workdir.mkdir(parents=True, exist_ok=True)
         try:
             proc = await asyncio.create_subprocess_exec(
-                *argv, cwd=str(self._workdir), env=for_programs(),
+                *argv, cwd=str(self._workdir), env=self._env(),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -387,12 +406,31 @@ class CliBrainClient:
         except asyncio.CancelledError:      # the run was cancelled meanwhile
             await self._end(proc)
             raise
+        said = stdout.decode(errors="replace")
         if proc.returncode != 0:
-            detail = (stderr or stdout).decode(errors="replace").strip()[-400:]
-            raise ModelClientError(
-                f"{self.name} CLI exited {proc.returncode}: {detail} "
-                f"(is it logged in? run `{self.name}` once in a terminal)")
-        return stdout.decode(errors="replace")
+            raise self._failed(proc.returncode, said, stderr.decode(errors="replace"))
+        return said
+
+    def _env(self) -> dict[str, str]:
+        env = for_programs()
+        if self.name == "gemini":
+            # Without it Gemini refuses every folder that nobody has called trusted
+            # in its window. This one is Manifold's own and empty (Phase 357).
+            env["GEMINI_CLI_TRUST_WORKSPACE"] = "true"
+        return env
+
+    def _failed(self, code: int, stdout: str, stderr: str) -> ModelClientError:
+        """With the program's own reason. Claude Code has it in its JSON; Codex and
+        Gemini end with it, after their warnings and every try (Phase 357)."""
+        said = _claude_said(stdout) if self.name == "claude" else None
+        why = str((said or {}).get("result") or (said or {}).get("subtype") or "").strip()
+        if not why:
+            lines = _COLORS.sub("", stderr if stderr.strip() else stdout).split("\n")
+            why = next((line.strip() for line in reversed(lines) if line.strip()), "")
+        hint = f" (is it logged in? run `{self.name}` once in a terminal)"
+        return ModelClientError(
+            f"{self.name} CLI exited {code}: {why[:400] or 'it gave no reason'}"
+            + (hint if not why or _LOGIN.search(why) else ""))
 
     @staticmethod
     async def _end(proc) -> None:
@@ -414,10 +452,12 @@ class CliBrainClient:
             # Print mode; JSON output carries the reply in .result.
             out = await self._run([self.executable, "-p",
                                    "--output-format", "json"], prompt)
-            try:
-                return str(json.loads(out).get("result", "")) or out.strip()
-            except ValueError:
+            said = _claude_said(out)
+            if said is None:
                 return out.strip()
+            if said.get("is_error"):
+                raise self._failed(0, out, "")
+            return str(said.get("result") or "")
         if self.name == "codex":
             # Non-interactive exec; the final message lands in a temp file
             # (--output-last-message), read-only sandbox, no session litter.

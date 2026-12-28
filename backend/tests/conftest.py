@@ -47,6 +47,12 @@ def mock_connect_fn(host: str):
     return _dial
 
 
+@pytest.fixture(autouse=True)
+def _programs_work_elsewhere(monkeypatch, tmp_path_factory):
+    """`claude`, `codex` and `gemini` start in a folder of the person's home."""
+    monkeypatch.setattr("app.brains.WORK_FOLDER", tmp_path_factory.getbasetemp() / "scratch")
+
+
 @pytest.fixture
 def settings(tmp_path) -> Settings:
     return make_settings(tmp_path)

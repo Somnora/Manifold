@@ -22709,3 +22709,25 @@ seconds.
 - Agent sessions, Autopilot and the chat are not touched: they go by `retry_after`, which this refusal never had.
 - Tried with both programs: a wrong name is answered after 1.6 s by Claude Code and after 7 s by Codex, which asks six times.
   The same trial gave each of them 200 KB through stdin as a brain (Phase 351): whole, and answered in 1.3 and 1.6 s.
+
+## 2026-12-28 - Phase 357: Gemini works as a model again, and a program that fails says why
+
+Tried with the real programs, each against a made-up API on this computer.
+
+- **Gemini CLI (0.74.1, and 0.59.0 has the same text) refuses to work in a folder that nobody has called trusted**, when no
+  person sits before it. Manifold starts it in a folder of its own, so `cli:gemini` never answered. It gets
+  `GEMINI_CLI_TRUST_WORKSPACE=true` now, which Gemini names for this case. *`--skip-trust`*: an older version ends with an
+  unknown option.
+- **That folder is `~/.config/manifold/scratch` and no longer `hub-scratch` in the data folder**, for all three programs. Gemini
+  loads the first `.env` it finds from its folder upwards, and there it was Manifold's: tried, it sent the key that stood
+  in that file, and with trust it takes every line of it. Phase 212 keeps those keys from the programs we start.
+  *An empty `.env` in the folder* stops the search as well, but then a key that the person keeps in `~/.gemini/.env` is not found either.
+- **The reason is the program's own.** Claude Code has it in the JSON on stdout, and we showed stderr when there was any:
+  a warning about the model's name. Codex and Gemini end with it, after their warnings, each try and a stack trace.
+- "Is it logged in?" stands only where the reason speaks of that, or where there is none. It stood below "Credit
+  balance is too low" as well.
+- An empty answer of Claude Code is an empty answer. It was the whole JSON, with session number and costs, which Autopilot
+  then read as the model's words.
+- 200 KB through stdin arrive whole at Gemini too (Phase 351).
+- Tried through Manifold's own code: with the code before this phase Gemini ended after 1.6 s and asked nobody. Now it gets
+  200 KB, uses the person's key and answers.

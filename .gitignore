@@ -50,11 +50,6 @@ manifold-worklog.md
 # dir instead.
 /models/
 
-# CLI-brain scratch dir: a frontier CLI runs with cwd set here, and in
-# development DATA_ROOT is the repo root, so anything it drops would
-# otherwise show up as untracked churn in the user's clone.
-/hub-scratch/
-
 # Phase 119, the agent harness. Both live next to the database, which is
 # the repo root in development. Spilled tool output (full command logs)
 # goes in harness-scratch/; mcp_servers.json is the user's own list of
