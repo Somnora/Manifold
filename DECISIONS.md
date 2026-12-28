@@ -22027,3 +22027,20 @@ is sent from. The scripts still ask for themselves; a test compares the two.
 vLLM takes only nine values for the highest LoRA rank, and ends when it shall keep fewer adapters in memory
 than it serves. Neither is refused: the start script takes the next higher rank and keeps as many as are
 served, which is what "at most 24" and `max_loras: 12` ask for.
+
+## 2026-12-27 - Phase 312: a model server is not sent to a machine with too few GPUs
+
+`tensor_parallel: 8` is what the form fills in for a large model. On a machine with one GPU the job was
+sent all the same, the image of 10 GB and more was downloaded, and the server ended at its start.
+
+**What.** `engine_options.gpus` says how many GPUs a job of `vllm-serve` or `sglang-serve` takes: those
+that one copy is shared out over, times the copies. The machine's number is in the name of a Lambda type;
+for the other clouds it is what nvidia-smi said on the machine. A job for a named machine with fewer is
+refused, and one for any machine waits for another, with the reason, as for the wrong processor (Phase 226).
+As long as nobody has said how many GPUs a machine has, nothing is held back.
+
+- *The number that was measured first, for Lambda too.* In mock mode every machine shows the same drawn
+  GPU, so a demo with 8 GPUs would refuse the models that need them. The name is as certain.
+- *Failing the job instead of letting it wait:* it could run as soon as a larger machine is there, and that
+  is what the queue is for.
+- *Templates of one's own* are left alone: `tensor_parallel` may mean something else there.

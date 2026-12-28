@@ -52,6 +52,7 @@ import httpx
 
 from . import cluster_firewall
 from . import cluster_mesh
+from . import engine_options
 from .awake import Awake
 from .cloud_listing import ANSWER_SECONDS, CloudListing
 from . import mesh_stage
@@ -1857,12 +1858,37 @@ class Orchestrator:
         return (f"{instance_id or instance_type} has an ARM processor, and the "
                 f"image of {template.name} is only for x86")
 
-    def guard_job_target(self, instance_id: str, template=None) -> None:
+    def gpus_of(self, instance_id: str) -> int | None:
+        """How many GPUs a machine has: Lambda says it in the name of the type,
+        and nvidia-smi on the machine. None while nobody has said it."""
+        launch = self.db.find_launch_by_instance(instance_id) or {}
+        named = re.match(r"gpu_(\d+)x_", launch.get("launched_type") or "")
+        return (int(named[1]) if named
+                else self.db.telemetry_summary(instance_id)["gpu_count"])
+
+    def too_few_gpus(self, template, parameters: dict,
+                     instance_id: str) -> str | None:
+        """Why a model server would end at its start on this machine: it shares
+        its model out over more GPUs than there are (Phase 312)."""
+        if template is None:
+            return None
+        needed = engine_options.gpus(
+            template.name, templates_mod.effective_parameters(template, parameters))
+        has = self.gpus_of(instance_id) if needed > 1 else None
+        if has is None or has >= needed:
+            return None
+        return (f"{instance_id} has {has} GPU{'s' * (has != 1)}, and {template.name} "
+                f"is to use {needed} (tensor_parallel says how many the model is "
+                f"shared out over)")
+
+    def guard_job_target(self, instance_id: str, template=None,
+                         parameters: dict | None = None) -> None:
         """Refuse a job for one instance that can never run there: it waited
         in the queue for ever. One that is still booting, or whose connection
         is down just now, is fine: the job waits for it."""
         launch = self.db.find_launch_by_instance(instance_id)
-        why = self.wrong_processor(template, instance_id=instance_id)
+        why = (self.wrong_processor(template, instance_id=instance_id)
+               or self.too_few_gpus(template, parameters or {}, instance_id))
         if why:
             raise LaunchRejected(409, why)
         if instance_id in self.db.auto_managed_instance_ids():

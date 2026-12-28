@@ -5087,7 +5087,8 @@ def create_app(
             target_instance_id=req.target_instance_id, group=None,
             created_by=current_principal())
         if req.target_instance_id and not req.auto_manage:
-            orchestrator.guard_job_target(req.target_instance_id, template)
+            orchestrator.guard_job_target(
+                req.target_instance_id, template, parameters)
             # A loopback port already held on the target box (a running
             # template server or a registered endpoint) is refused NOW,
             # not discovered as a bind error after a multi-GB image pull.

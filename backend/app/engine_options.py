@@ -82,6 +82,11 @@ OPTIONS = {
     },
 }
 
+# How many copies of the model one server runs, each on GPUs of its own: our
+# parameter and the engine's option.
+COPIES = {"vllm-serve": ("data_parallel", "--data-parallel-size"),
+          "sglang-serve": (None, "--dp-size")}
+
 # Parameters of our own that are handed on as such an option.
 PARAMETERS = {"mem_fraction_static": "share"}
 
@@ -97,6 +102,22 @@ def pairs(extra_args: str) -> list[tuple[str, str | None]]:
         elif found and found[-1][1] is None:
             found[-1] = (found[-1][0], word)
     return found
+
+
+def gpus(template: str, values: dict) -> int:
+    """How many GPUs of its machine a job of this template takes. Both servers
+    end at their start when there are fewer. 1 for every other template: what a
+    program does with a machine's GPUs is not known here."""
+    if template not in COPIES:
+        return 1
+    parameter, option = COPIES[template]
+    copies = [values.get(parameter), *(value for name, value in pairs(
+        str(values.get("extra_args") or "")) if name == option)]
+    return _count(values.get("tensor_parallel")) * max(map(_count, copies))
+
+
+def _count(value) -> int:
+    return max(1, int(value)) if _WHOLE.fullmatch(str(value)) else 1
 
 
 def wrong(kind: str, value: str | None) -> str | None:

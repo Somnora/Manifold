@@ -3013,8 +3013,10 @@ class Dispatcher:
 
         def held(iid: str, task: dict, server: bool) -> str | None:
             """What is in the way of `task` on a connected instance."""
-            wrong = self.orchestrator.wrong_processor(
-                self.templates.get(task["template"]), instance_id=iid)
+            template = self.templates.get(task["template"])
+            wrong = (self.orchestrator.wrong_processor(template, instance_id=iid)
+                     or self.orchestrator.too_few_gpus(
+                         template, task.get("parameters") or {}, iid))
             if wrong:
                 return wrong
             if not server:
