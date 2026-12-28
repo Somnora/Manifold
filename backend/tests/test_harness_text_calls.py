@@ -356,3 +356,30 @@ async def test_thinking_that_takes_the_whole_limit_pauses(tmp_path, repo, runtim
     assert row["last_error"] == (
         "The model's last 3 replies held no answer and no tool call. "
         "The last one: it reached its limit of 512 output tokens first.")
+
+
+# == an answer that was cut off (Phase 334) =======================================
+
+
+async def test_half_an_answer_does_not_end_the_run(tmp_path, repo, runtimes):  # noqa: F811
+    """It ended "completed" there, often one word before the next tool call."""
+    runtime, sid, model, row = await run(tmp_path, repo, runtimes, [
+        Reply(content="First I will write the file, with", finish="length"),
+        Reply(tool_calls=[call("write_file", {"path": "made.txt", "content": "b"})]),
+        Reply(content="I wrote made.txt.")], max_output_tokens=512)
+    assert row["status"] == "completed" and (repo / "made.txt").exists()
+    (note,) = repair_turns(runtime, sid)
+    assert note["meta"]["synthetic"] == "cut_answer"
+    assert "at most 512 output tokens" in note["content"]
+    assert turns(runtime, sid)[-1]["content"] == "I wrote made.txt."
+
+
+async def test_answers_that_are_always_cut_pause_the_run(tmp_path, repo, runtimes):  # noqa: F811
+    runtime, sid, model, row = await run(
+        tmp_path, repo, runtimes, [Reply(content="Once upon a", finish="length")] * 3,
+        max_output_tokens=512)
+    assert len(model.payloads) == 3
+    assert (row["status"], row["status_reason"]) == ("paused", "no_answer")
+    assert row["last_error"] == (
+        "The model's last 3 replies were not finished. The last one: it was cut off at a "
+        "token limit (512 output tokens at most).")

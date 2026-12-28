@@ -367,15 +367,17 @@ CUT_TAG_REPLIES = ["Here is the page:\n<table>\n<tr>\n<t", "Page:\n<html>\n<body
 
 
 @pytest.mark.parametrize("content", CUT_TAG_REPLIES, ids=["lt-t", "lt"])
-async def test_cont0_native_a_reply_cut_at_a_line_start_tag_gets_no_repair(
+async def test_cont0_native_a_reply_cut_at_a_line_start_tag_is_not_called_a_call(
         tmp_path, repo, runtimes, content):
     model = ScriptedModel([Reply(content=content, finish="length"), Reply(content="more")])
     runtime = runtimes(tmp_path, model)
     sid = await start(runtime, "write a page", **local(repo))
     row = await wait_run_end(runtime, sid)
     assert (row["tool_mode"], row["status"]) == ("native", "completed")
-    assert repair_turns(runtime, sid) == []
-    assert len(model.payloads) == 1
+    # Since Phase 334 it is asked for the rest, and not told of a tool call.
+    (note,) = repair_turns(runtime, sid)
+    assert note["meta"]["synthetic"] == "cut_answer"
+    assert len(model.payloads) == 2
 
 
 async def test_cont0_fallback_keeps_the_cut_tag_rule(tmp_path, repo, runtimes):

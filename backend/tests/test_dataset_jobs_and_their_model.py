@@ -344,3 +344,62 @@ def test_a_judge_says_that_its_dataset_is_not_complete(tmp_path):
     result, _, _ = _judge(tmp_path, alpaca_rows(2), CRITERIA, reply=lambda p: SCORE)
     assert result.returncode == 0, result.stderr
     assert "train.jsonl is not complete" in result.stdout
+
+
+# -- an answer that was cut off (Phase 334) --------------------------------------
+
+
+def ends(content, why):
+    return 200, {"choices": [{"message": {"content": content}, "finish_reason": why}]}
+
+
+@pytest.mark.parametrize("content, why", [
+    ("a wide sh", "length"), (None, "length"), ("", "stop"), ("a wide", "content_filter")])
+def test_half_an_answer_is_not_a_row_to_train_on(tmp_path, content, why):
+    def reply(payload):
+        return ends(*((content, why) if '"i": 1}' in payload["messages"][1]["content"]
+                      else ("ok", "stop")))
+    result, data, state = _synthesize(tmp_path, rows(3), {"output_format": "alpaca"},
+                                      reply=reply)
+    assert result.returncode == 0, result.stderr
+    assert "2 synthesized, 1 failed" in result.stdout
+    assert [r["output"] for r in _lines(data / "synthesized" / "synthesized.jsonl")
+            ] == ["ok", "ok"]
+    if why == "length":
+        assert "cut off at the token limit" in result.stdout
+        assert "larger max_context" in result.stdout
+        assert len(state["chats"]) == 3         # the same request ends there again
+
+
+def test_a_server_that_is_stopped_in_an_answer_is_waited_for(tmp_path):
+    """vLLM answers 200 with the half it has, and `abort`."""
+    seen = []
+
+    def reply(_payload):
+        seen.append(1)
+        return ends("a wi", "abort") if len(seen) == 2 else ends("ok", "stop")
+    result, data, _ = _synthesize(tmp_path, rows(3), {}, reply=reply)
+    assert result.returncode == 0, result.stderr
+    assert "3 synthesized, 0 failed" in result.stdout
+    assert "the server was stopped in the middle of its answer" in result.stdout
+    assert [r["synthesis"] for r in _lines(data / "synthesized" / "synthesized.jsonl")
+            ] == ["ok"] * 3
+
+
+def test_a_score_that_was_given_counts_though_the_judge_went_on(tmp_path):
+    result, data, _ = _judge(tmp_path, alpaca_rows(2), CRITERIA,
+                             reply=lambda p: ends(SCORE, "length"))
+    assert result.returncode == 0, result.stderr
+    assert len(_lines(data / "synthesized" / "kept-train.jsonl")) == 2
+
+
+def test_a_student_is_not_compared_with_half_an_answer(tmp_path):
+    def reply(payload):
+        text = payload["messages"][1]["content"]
+        if "ANSWER A" in text:
+            return '{"winner": "TIE", "reason": "x"}'
+        return ends("a wide", "length") if "shot 1" in text else ends("a wide shot", "stop")
+    result, card, _, _ = _eval(tmp_path, without_teacher(3), {}, reply=reply)
+    assert result.returncode == 0, result.stderr
+    assert (card["ties"], card["unscored"]) == (2, 1)
+    assert "teacher call failed: the answer was cut off" in card["results"][1]["reason"]

@@ -572,6 +572,40 @@ async def test_sse_events_regroups_lines():
 # -- Phase 116 review, second round -------------------------------------------------
 
 
+def completion(content, finish, key="message"):
+    return {"choices": [{"index": 0, key: {"content": content},
+                         "finish_reason": finish}]}
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_is_stopped_did_not_answer():
+    """vLLM ends the answers it is working on with 200 and `abort`. A session
+    took the half for the whole, and the run was "completed" (Phase 334)."""
+    whole = 'He wrote "abort" and left.'
+    stream = "".join(f"data: {json.dumps(completion(*c, key='delta'))}\n\n" for c in (
+        (whole, None), ("half", "abort"))) + "data: [DONE]\n\n"
+
+    def answer(request):
+        if json.loads(request.content)["stream"]:
+            return httpx.Response(200, content=stream.encode())
+        return httpx.Response(200, json=completion("half", "abort"))
+
+    handler, _ = server({("POST", "/v1/chat/completions"): answer})
+    mc, _ = await connected(Recorder(handler))
+    try:
+        client, got = RealModelClient(mc), []
+        with pytest.raises(ModelClientError, match="being stopped") as exc:
+            async for event in client.chat_stream(8000, {"model": "m"}):
+                got.append(event)
+        # The request ran, so nobody may send it somewhere else by itself.
+        assert exc.value.unreachable is False
+        assert len(got) == 1 and json.dumps(whole) in got[0]
+        with pytest.raises(ModelClientError, match="being stopped"):
+            await client.chat_completion(8000, {"model": "m"})
+    finally:
+        await mc.close()
+
+
 @pytest.mark.asyncio
 async def test_only_a_newline_ends_a_stream_line():
     """U+2028, U+2029 and U+0085 are legal inside a JSON string and model

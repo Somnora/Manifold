@@ -219,6 +219,17 @@ def empty_reply_message(*, cut_off: bool, max_tokens: int) -> str:
             "If it is, say what you did.")
 
 
+def cut_answer_message(max_tokens: int) -> str:
+    """The user turn added when a reply without a tool call was cut off at a
+    token limit (Phase 334). It asks for the whole answer once more, because
+    the last reply is what the user, or the agent that asked, takes as the
+    answer."""
+    return ("Your last reply was cut off at a token limit (this request allowed at most "
+            f"{max_tokens} output tokens), so it does not count as your answer. If the task is "
+            "not finished, go on with the next tool call. If it is, give the whole answer again, "
+            "shorter.")
+
+
 # ---------------------------------------------------------------------------
 # the system prompt
 # ---------------------------------------------------------------------------

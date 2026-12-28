@@ -59,6 +59,24 @@ async def test_external_brain_stream_yields_whole_events(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_half_an_answer_of_a_server_elsewhere_is_an_error(monkeypatch, stream):
+    """A vLLM server that somebody registered ends as ours do (Phase 334)."""
+    half = {"choices": [{"index": 0, "finish_reason": "abort",
+                         "delta" if stream else "message": {"content": "half"}}]}
+    text = json.dumps(half)
+    patch_httpx(monkeypatch, lambda request: httpx.Response(
+        200, content=(f"data: {text}\n\n" if stream else text).encode()))
+    brain = ExternalBrainClient("http://127.0.0.1:11434/v1")
+    with pytest.raises(ModelClientError, match="being stopped"):
+        if stream:
+            async for _ in brain.chat_stream(0, {"model": "m"}):
+                pass
+        else:
+            await brain.chat_completion(0, {"model": "m"})
+
+
+@pytest.mark.asyncio
 async def test_subagent_local_stream_yields_whole_events(monkeypatch):
     patch_httpx(monkeypatch,
                 lambda request: httpx.Response(200, content=RAW_STREAM))

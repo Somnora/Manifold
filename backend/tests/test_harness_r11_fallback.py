@@ -210,13 +210,13 @@ async def test_the_model_is_told_end_to_end(tmp_path, repo, runtimes, content, e
     assert row["status"] == "completed"
 
 
-async def test_prose_with_an_ordinary_less_than_sign_still_ends_end_to_end(
+async def test_prose_with_an_ordinary_less_than_sign_is_no_call_end_to_end(
         tmp_path, repo, runtimes):
     """Control: a text answer cut after an ordinary "<" is a text answer."""
     row, reasons, model, runtime, sid = await _run(
         tmp_path, repo, runtimes, Reply(content="so a <", finish="length"))
     assert reasons == []
-    assert len(model.payloads) == 1
+    assert len(model.payloads) == 2         # asked for the whole answer (Phase 334)
 
 
 # == differential against the real gateway ==================================================

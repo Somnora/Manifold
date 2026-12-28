@@ -159,13 +159,11 @@ async def test_conf3_native_a_leaked_text_call_cut_off_is_told(tmp_path, repo, r
 
 
 @pytest.mark.parametrize("reply", [
-    # A plain answer cut at its token limit: no call was attempted.
-    Reply(content="a long answer that was cut", finish="length"),
     # A complete call in a reply cut right after it: it runs.
     Reply(tool_calls=[call("read_file", {"path": "README.md"})], finish="length"),
     # A fenced example of the text protocol is not a call.
     Reply(content='Example:\n```\n<tool_call>{"name": "x"}</tool_call>\n```\n'),
-], ids=["plain-text-cut", "complete-call-cut", "fenced-example"])
+], ids=["complete-call-cut", "fenced-example"])
 async def test_conf3_native_ordinary_replies_are_unchanged(tmp_path, repo, runtimes, reply):
     model = ScriptedModel([reply, Reply(content="after the tool")])
     runtime = runtimes(tmp_path, model)

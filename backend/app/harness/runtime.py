@@ -4600,13 +4600,16 @@ class HarnessRuntime:
                               stray: StrayCalls | None) -> str:
         """What follows a reply Manifold took no call from. Usually it is the
         final answer. When it tried to call a tool (DESIGN 20.9; the same in
-        both tool modes) or held nothing at all, the model is told so and
-        asked again, at most MAX_FALLBACK_REPAIRS times in a row. Then the
-        run pauses: it used to end "completed", with the work not done."""
+        both tool modes), held nothing at all or was cut off (Phase 334), the
+        model is told so and asked again, at most MAX_FALLBACK_REPAIRS times
+        in a row. Then the run pauses: it used to end "completed", with the
+        work not done."""
         native = session["tool_mode"] == "native"
         cut_off = _cut_at_token_limit(reply)
         reason = self._repair_reason(run, reply, native=native)
-        empty = False
+        # What the pause says when it keeps doing so, and which pause it is.
+        what, pause = ("seem to hold a tool call, and none of them could be run",
+                       "tool_call_not_run")
         if reason is not None:
             if native:
                 # Native mode is not taught the text format: it is told only
@@ -4632,23 +4635,25 @@ class HarnessRuntime:
         elif not reply.content.strip():
             # Neither an answer nor a call: a small model that stopped at
             # once, or one whose thinking took the whole output limit.
-            marker, empty = "empty_reply", True
+            marker = "empty_reply"
+            what, pause = "held no answer and no tool call", "no_answer"
             reason = (f"it reached its limit of {reply.max_tokens} output tokens first"
                       if cut_off else "it was empty")
             message = prompts.empty_reply_message(cut_off=cut_off, max_tokens=reply.max_tokens)
+        elif cut_off:
+            # Half an answer, often one that was about to call a tool.
+            marker = "cut_answer"
+            what, pause = "were not finished", "no_answer"
+            reason = f"it was cut off at a token limit ({reply.max_tokens} output tokens at most)"
+            message = prompts.cut_answer_message(reply.max_tokens)
         else:
             run.repairs_in_row = 0
             return "final"
         if run.repairs_in_row >= MAX_FALLBACK_REPAIRS:
-            what = ("held no answer and no tool call" if empty
-                    else "seem to hold a tool call, and none of them could be run")
             self.db.update_harness_session(run.sid, last_error=ce.storable_text(
                 f"The model's last {run.repairs_in_row + 1} replies {what}. "
                 f"The last one: {reason}.")[:2000])
-            if empty:
-                self._pause(run, "no_answer")
-            else:
-                self._pause(run, "tool_call_not_run")
+            self._pause(run, pause)
             return "stop"
         run.repairs_in_row += 1
         self.db.add_harness_turn(run.sid, "user", content=ce.storable_text(message),

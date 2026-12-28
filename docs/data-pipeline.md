@@ -87,7 +87,8 @@ up to 10 minutes, and no record is lost meanwhile. Then the job fails, because
 every further record would fail as well; it also fails at once when the server
 does not accept the key or does not know the model, and after 20 records in a
 row that failed. A record that the server refuses by itself (too long, for
-example) is counted as failed with the server's reason. A job that stopped
+example) is counted as failed with the server's reason, and so is one whose
+answer was cut off at the token limit. A job that stopped
 goes on where it was when you start the same job again: until all records are
 done, `<output_name>.jsonl.unfinished` lies beside the file and says how far it
 came. Delete that file, or choose another `output_name`, to begin with the first

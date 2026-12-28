@@ -123,9 +123,9 @@ keeps the prompt it was created with.
   call could be run from any of them; `last_error` says what was wrong with
   the last one. `resume` lets the model try again. See "Tool calls written
   as text" below.
-- `no_answer`: three replies in a row held neither an answer nor a tool
-  call. When the model's thinking used up its output limit, `last_error`
-  says so; a session with a higher `max_output_tokens` helps then.
+- `no_answer`: three replies in a row held neither a finished answer nor a
+  tool call. When they ended at the output limit, `last_error` says so; a
+  session with a higher `max_output_tokens` helps then.
 - `token_budget_reached` or `spend_limit_reached`: `resume` with a higher
   `token_budget` or `spend_limit_usd`, or it pauses again at once.
 - `context_exhausted` (what must be kept no longer fits the context window,
@@ -196,7 +196,9 @@ model copied to the start or the end of its reply is dropped.
 An answer that tells of a file edit the session already made is left alone,
 and the edit is not made again. An empty reply is treated like a call in
 text: the model is asked to go on, at most twice in a row, and then the
-session pauses with `no_answer`.
+session pauses with `no_answer`. So is an answer that was cut off at a token
+limit: the model is asked for the next tool call, or for the whole answer
+once more and shorter.
 
 Small models do this most. With Qwen2.5-Coder 1.5B every call arrived as
 text, in native and in fallback mode; the smaller the model, the more it

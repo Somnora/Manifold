@@ -223,3 +223,31 @@ def test_what_a_compaction_copied_happened_once():
         {**t, "tool_name": "run_shell", "meta": {**t.get("meta", {}), "data": {"exit_code": 1}}}
         if t["role"] == "tool" else t for t in turns]
     assert what_it_did(ran)["commands_run"] == 1
+
+
+def test_a_reply_that_was_sent_back_is_not_taught():
+    """A student learns every reply of the model, and learned to break off in
+    the middle and to write its calls as text (Phase 334)."""
+    def note(marker):
+        return turn("user", "Again, please.", meta={"synthetic": marker})
+    (row,), _, _ = build_dataset_rows([capsule(
+        turn("assistant", "write_file {}"), note("text_call"),
+        wrote({"path": "a.py"}), answered(),
+        turn("assistant", "Now I will wr", meta={"interrupted": True}),
+        turn("assistant", "I wrote a"), note("cut_answer"),
+        turn("assistant", "I wrote a.py."))], fmt="openai_messages")
+    assert [(m["role"], m["content"]) for m in row["messages"]] == [
+        ("user", "Fix it."), ("assistant", ""), ("tool", "written"),
+        ("assistant", "I wrote a.py.")]
+
+
+def test_half_an_answer_at_the_end_is_not_taught():
+    half = turn("assistant", "I wrote a", meta={"finish_reason": "length"})
+    (row,), _, stats = build_dataset_rows(
+        [capsule(wrote({"path": "a.py"}), answered(), half), capsule(half, id="ac_2")],
+        fmt="openai_messages")
+    assert [m["role"] for m in row["messages"]] == ["user", "assistant", "tool"]
+    assert stats["skipped_capsules"] == 1       # nothing else was in the second
+    good = capsule(turn("assistant", "Right."), id="ac_good")
+    rows, _, _ = build_dataset_rows([good, capsule(half, passed=False)], fmt="dpo_pairs")
+    assert rows == []

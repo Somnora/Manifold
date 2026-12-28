@@ -22404,3 +22404,34 @@ began from the old adapter's numbers.
 - SGLang gives each load a number of its own and finds what it computed by that. Its path is sent as it is.
 - A second load without an unload is still refused. The message no longer names vLLM's option `load_inplace`, which our
   route does not have; it says to unload first.
+
+## 2026-12-28 - Phase 334: an answer that was cut off is not a finished one
+
+A model server says with each answer how it ended (`finish_reason`). Nothing in the dataset jobs read that, and an agent
+session read it only where a tool call was cut.
+
+**Dataset jobs.** `llm-synthesize` wrote an answer that broke off at the token limit as a row like any other, so the
+student learned to stop in the middle of a sentence. It is a failed row now, counted and named in the log, and not asked
+for again, because the same request ends at the same place. The same for the teacher's answers in `llm-eval`: half an
+answer lost against the student, and the scorecard looked better than it was. An empty answer is no row either.
+
+- The judge's answers are taken as before: a score that can be read counts, whatever came after it.
+- The student's own answers in `llm-eval` are graded as they are. That it does not come to an end is its fault.
+
+**A server that is stopped.** vLLM and SGLang end the answers they are working on with HTTP 200, the half they have and
+`finish_reason: "abort"`. That is a connection that broke in the middle, only with better manners. Both clients that calls to a
+model go through (`refuse_half`) now raise it as that: the gateway answers with an error, a session asks
+again as it does after a break (Phase 277), and the dataset jobs wait for the server.
+
+- *Handing `abort` on to the client*: it is not one of OpenAI's words, and what we translate it to for Claude Code and
+  Codex was "completed" or nothing.
+- It is not sent to another server by itself. The request ran, as with every other break.
+
+**Agent sessions.** A reply without a tool call ended the run as "completed", also when it was cut off, often in the
+sentence that announced the next step. The model is now told so and asked for the next tool call, or for the whole answer
+again and shorter, at most twice in a row. Then the run pauses with `no_answer` and says why.
+
+- *Asking for the rest only*: whoever takes the answer, a person, an agent or the parent of a helper, reads the last
+  reply, and would get the second half.
+- An export for training leaves out every reply that was sent back, and the note that did so: cut off, empty, or with its
+  calls written as text. A reply that somebody interrupted is left out too. The student learns all of the model's replies, and learned these as well.

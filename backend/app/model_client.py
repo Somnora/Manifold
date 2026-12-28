@@ -38,7 +38,7 @@ import httpx
 
 from .connections import TunnelPool, TunnelUnavailable
 from .distill import demo_answer
-from .gateway_middleware import estimate_tokens
+from .gateway_middleware import estimate_tokens, sse_data
 from .loras import path_for_this_load
 
 
@@ -61,6 +61,20 @@ class ModelClientError(Exception):
         self.status = status
         self.body = body
         self.unreachable = unreachable
+
+
+def refuse_half(body) -> None:
+    """Raises for a completion, or a chunk of one, that the server ended
+    before it was finished. vLLM and SGLang do so when they are stopped: they
+    answer 200 with the half that they have and `finish_reason: "abort"`. For
+    the caller that is a connection that broke in the middle of the answer."""
+    choices = body.get("choices") if isinstance(body, dict) else None
+    if isinstance(choices, list) and any(
+            isinstance(c, dict) and c.get("finish_reason") == "abort"
+            for c in choices):
+        raise ModelClientError(
+            "the model server ended its answer before it was finished, as it "
+            "does when it is being stopped")
 
 
 def never_reached(exc: Exception) -> bool:
@@ -175,6 +189,20 @@ async def sse_events(lines) -> AsyncIterator[str]:
             fields = []
     if fields:
         yield "\n".join(fields) + "\n\n"
+
+
+async def answer_events(response) -> AsyncIterator[str]:
+    """The whole events of a streamed completion. One that says the server
+    ended its answer early raises (refuse_half)."""
+    from app.safe_json import safe_json_loads
+
+    async for event in sse_events(sse_lines(response)):
+        if '"abort"' in event:              # hardly ever, so only then read
+            try:
+                refuse_half(safe_json_loads(sse_data(event) or ""))
+            except (ValueError, RecursionError):
+                pass                        # not JSON: the reader's to judge
+        yield event
 
 
 # Engines whose servers can load a LoRA adapter while running. llama.cpp
@@ -405,7 +433,7 @@ class RealModelClient(ModelClient):
                 if resp.status_code >= 400:
                     body = (await resp.aread()).decode(errors="replace")
                     raise self._refused(resp, body)
-                async for event in sse_events(sse_lines(resp)):
+                async for event in answer_events(resp):
                     yield event
         except httpx.HTTPError as exc:
             if answered:
@@ -432,6 +460,7 @@ class RealModelClient(ModelClient):
             raise ModelClientError(
                 "chat completion failed: the model server did not answer "
                 "with a JSON object", status=resp.status_code, body=resp.text)
+        refuse_half(body)
         return body
 
     async def embeddings(self, port: int, payload: dict) -> dict:

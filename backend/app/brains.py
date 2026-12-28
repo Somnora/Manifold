@@ -35,8 +35,8 @@ import httpx
 
 from .config import DATA_ROOT, Settings, for_programs
 from .frontier import fit_request
-from .model_client import (ModelClientError, never_reached, sse_events,
-                           sse_lines)
+from .model_client import (ModelClientError, answer_events, never_reached,
+                           refuse_half)
 
 logger = logging.getLogger("manifold.brains")
 
@@ -178,8 +178,10 @@ class ExternalBrainClient:
         return body
 
     async def chat_completion(self, port: int, payload: dict) -> dict:
-        return await self._post_json(
+        body = await self._post_json(
             "/chat/completions", fit_request(self.base_url, payload))
+        refuse_half(body)
+        return body
 
     async def embeddings(self, port: int, payload: dict) -> dict:
         """POST <base>/embeddings (Ollama and LM Studio both serve it)."""
@@ -222,7 +224,7 @@ class ExternalBrainClient:
                 if resp.status_code != 200:
                     body = (await resp.aread()).decode(errors="replace")
                     raise self._refused(resp.status_code, body)
-                async for event in sse_events(sse_lines(resp)):
+                async for event in answer_events(resp):
                     yield event
         except httpx.HTTPError as exc:
             raise self._unreachable(exc)

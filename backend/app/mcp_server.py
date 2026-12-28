@@ -3347,9 +3347,9 @@ HARNESS_NEXT_STEP = {
         "harness_get_session). harness_resume lets it try again; a model that is better "
         "at calling tools does more."),
     "no_answer": (
-        "Its replies held neither an answer nor a tool call. harness_resume lets it try "
-        "again; if it was still thinking when its output limit ended (last_error in "
-        "harness_get_session), a session with a higher max_output_tokens helps."),
+        "Its replies held no finished answer and no tool call. harness_resume lets it try "
+        "again; if they ended at the output limit (last_error in harness_get_session), a "
+        "session with a higher max_output_tokens helps."),
     "token_budget_reached": (
         "It pauses again at once unless harness_resume is given a higher token_budget."),
     "spend_limit_reached": (

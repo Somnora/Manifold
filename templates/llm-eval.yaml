@@ -200,12 +200,23 @@ env:
     # itself: the teacher's answers say nothing about the judge.
     ROWS_LOST = 20
     TOO_SLOW = f"no answer within {ANSWER_TIME} s"
+    # How an answer ends that is only the first part of one.
+    CUT = {"length": "at the token limit (a server with a larger max_context "
+                     "leaves it more room)",
+           "content_filter": "by the content filter",
+           "repetition": "because it repeated itself"}
     lost = {}
     own_temperature = set()     # models that refuse to be given one
 
-    def ask(base, key, model, system, user, temperature, patience=PATIENCE):
+    class Cut(Exception):
+        pass
+
+    def ask(base, key, model, system, user, temperature, patience=PATIENCE,
+            whole=False):
         # One reply. What passes is waited for, and what is wrong with this
-        # row alone raises. What no row can get past ends the job.
+        # row alone raises. What no row can get past ends the job. `whole`: an
+        # answer that was cut off is none (Phase 334). A row that a student
+        # learns from, or is compared with, must not stop in the middle.
         def end(why):
             sys.exit(f"{why}. The job ends here, because the other rows would "
                      f"fail as well. Check that {base} can be reached from this "
@@ -222,8 +233,16 @@ env:
             passes = False
             try:
                 reply = api(base, key, "/chat/completions", payload)
-                content = reply["choices"][0]["message"]["content"]
-                if content is None:
+                choice = reply["choices"][0]
+                content, ended = (choice["message"]["content"],
+                                  choice.get("finish_reason"))
+                if ended == "abort":
+                    # What vLLM and SGLang send when they are stopped.
+                    raise urllib.error.URLError("the server was stopped in the "
+                                                "middle of its answer")
+                if ended in CUT and (whole or content is None):
+                    raise Cut(f"the answer was cut off {CUT[ended]}")
+                if content is None or whole and not content.strip():
                     raise ValueError("the reply has no text")
                 failed.clear()
                 if "temperature" not in payload:
@@ -249,6 +268,8 @@ env:
                 why, passes = str(exc.reason), True
             except TimeoutError:
                 why, tries = TOO_SLOW, 3        # it would take as long again
+            except Cut as exc:
+                why, tries = str(exc), 3        # and be cut off there again
             except Exception as exc:
                 why = f"{type(exc).__name__}: {exc}"
             if passes:
@@ -473,7 +494,7 @@ env:
             if answer_teacher is None:
                 answer_teacher = ask(
                     teacher_base, teacher_key, teacher,
-                    instruction or "Answer the task.", task, 0.0)
+                    instruction or "Answer the task.", task, 0.0, whole=True)
             asked = "judge"
             first = answer_student if student_is_a else answer_teacher
             second = answer_teacher if student_is_a else answer_student

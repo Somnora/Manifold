@@ -187,6 +187,36 @@ def _given(session: Mapping[str, Any] | None) -> tuple[str | None, list]:
     return prompt, tools
 
 
+# What the runtime writes after a reply that it could not use (runtime.py,
+# `_answer_without_calls`).
+_ASKED_AGAIN = frozenset({"empty_reply", "text_call", "native_repair",
+                          "fallback_repair", "cut_answer"})
+
+
+def _replies_that_counted(turns: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The turns without the replies that Manifold sent back, the notes that
+    sent them back, and the replies that somebody interrupted. A student
+    learns every reply of the model in a row, and would learn to break off
+    and to write its calls as text."""
+    kept: list[dict[str, Any]] = []
+    for turn in turns:
+        meta = turn.get("meta") or {}
+        if turn.get("role") == "user" and meta.get("synthetic") in _ASKED_AGAIN:
+            if kept and kept[-1].get("role") == "assistant" \
+                    and not kept[-1].get("tool_calls"):
+                kept.pop()
+            continue
+        if meta.get("interrupted") or meta.get("reply_size_limit"):
+            continue                    # half a reply, stored without its calls
+        kept.append(turn)
+    # A cut answer at the end: from before Phase 334, or the run paused there.
+    while kept and kept[-1].get("role") == "assistant" \
+            and not kept[-1].get("tool_calls") \
+            and (kept[-1].get("meta") or {}).get("finish_reason") == "length":
+        kept.pop()
+    return kept
+
+
 def _turns_to_train_on(
     capsule: dict[str, Any], *, include_reasoning: bool, extra_secrets: Sequence[str]
 ) -> tuple[list[dict[str, Any]], int]:
@@ -213,7 +243,7 @@ def _turns_to_train_on(
             turns.pop()
         turns.append({"role": role, "content": content, **more})
 
-    for t in original_turns(capsule.get("trajectory") or []):
+    for t in _replies_that_counted(original_turns(capsule.get("trajectory") or [])):
         role, content = t.get("role"), t.get("content") or ""
         if role == "user":
             add(role, content)
@@ -377,6 +407,9 @@ def build_dataset_rows(
                 skipped += 1
                 continue
             turns = turns_of(cap)
+            if not any(t["role"] == "assistant" for t in turns):
+                skipped += 1            # nothing in it to learn from
+                continue
             prompt, tools = given_to(cap)
             row: dict[str, Any] = (
                 {"messages": chat(turns, prompt)} if fmt == "openai_messages"
