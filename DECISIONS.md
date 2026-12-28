@@ -22381,3 +22381,8 @@ every later one failed.
 
 **Reports.** vLLM, Axolotl and Hugging Face's libraries tell their makers what was run, unless they are told not to.
 Every job's container now has `DO_NOT_TRACK=1`, which all of them read. A template's own `env` can set it to `0`.
+
+Tried with the real Axolotl 0.22 on a CPU, with a small model and answers of one word. The old way: the dataset said
+"red" and the second model still answered "blue"; after a preparation that was broken off, the next job failed. The new
+way: a training that was killed after step 8 of 24 went on there and passed by the incomplete checkpoint after it, a
+complete one was kept, and changed data were learned.
