@@ -25,7 +25,7 @@ import pytest
 from app.gateway_middleware import estimate_tokens
 from app.harness import context_engine as ce
 from app.harness.mcp_client import load_mcp_config
-from tests.harness_support import Reply, ScriptedModel, call, wait_run_end
+from tests.harness_support import Reply, ScriptedModel, call, new_text, wait_run_end
 from tests.test_harness_r1_runtime import (  # noqa: F401  (fixtures)
     ADMIN,
     local,
@@ -307,7 +307,7 @@ def test_conf4_a_zero_completion_for_an_empty_stored_reply_is_still_believed():
     assert (tokens, exact) == (3000, True)
 
 
-BIG = "lorem ipsum dolor sit amet, consectetur adipiscing elit sed do " * 560   # ~35 KB
+BIG = new_text(35_000, 0)
 
 
 async def _completion_zero_run(tmp_path, repo, runtimes, *, reasoning: bool = False):

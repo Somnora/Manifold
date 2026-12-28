@@ -190,7 +190,7 @@ def _given(session: Mapping[str, Any] | None) -> tuple[str | None, list]:
 # What the runtime writes after a reply that it could not use (runtime.py,
 # `_answer_without_calls`).
 _ASKED_AGAIN = frozenset({"empty_reply", "text_call", "native_repair",
-                          "fallback_repair", "cut_answer"})
+                          "fallback_repair", "cut_answer", "circles"})
 
 
 def _replies_that_counted(turns: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:

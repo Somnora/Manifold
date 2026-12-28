@@ -490,6 +490,8 @@ import copy
 import dataclasses
 import json
 import math
+import random
+import string
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
@@ -535,6 +537,17 @@ def call(name: str, arguments: dict | str | None = None, *, id: str | None = Non
     if id is not None:
         out["id"] = id
     return out
+
+
+_LETTERS = "".join(random.Random(1).choices(string.ascii_lowercase, k=100_000))
+
+
+def new_text(size: int, at: int) -> str:
+    """Piece number `at` of a long text that does not repeat itself. The same
+    piece again and again is a model going round in circles, which the runtime
+    stops (circles.py)."""
+    start = at * size % len(_LETTERS)
+    return (_LETTERS[start:] + _LETTERS * (size // len(_LETTERS) + 1))[:size]
 
 
 def _pieces(text: str, size: int = 7) -> list[str]:

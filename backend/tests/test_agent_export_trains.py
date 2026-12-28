@@ -235,6 +235,7 @@ def test_a_reply_that_was_sent_back_is_not_taught():
         wrote({"path": "a.py"}), answered(),
         turn("assistant", "Now I will wr", meta={"interrupted": True}),
         turn("assistant", "I wrote a"), note("cut_answer"),
+        turn("assistant", "I wrote. I wrote. I wrote."), note("circles"),
         turn("assistant", "I wrote a.py."))], fmt="openai_messages")
     assert [(m["role"], m["content"]) for m in row["messages"]] == [
         ("user", "Fix it."), ("assistant", ""), ("tool", "written"),

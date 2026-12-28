@@ -21,11 +21,13 @@ import httpx
 import pytest
 
 from app import agent_cli, mcp_server
-from tests.harness_support import Reply, call
+from tests.harness_support import Reply, call, new_text
 from tests.test_harness_routes import bridge  # noqa: F401 - a fixture
 from tests.test_mcp import mcp_wired, wired_app  # noqa: F401 - fixtures
 from tests.test_premerge_bridge import bridge as planner  # noqa: F401 - a fixture
 from tests.test_premerge_bridge import connected_box
+
+LONG_ANSWER = new_text(21_000, 0)
 
 PLAYBOOK = (Path(__file__).resolve().parents[2] / "docs" / "manifold-skill.md").read_text()
 
@@ -422,7 +424,7 @@ async def test_live_shows_text_while_it_is_written(bridge):  # noqa: F811
 
 
 async def test_a_long_session_is_read_in_pages_that_miss_nothing(bridge):  # noqa: F811
-    bridge.push(*looks(12), Reply(content="answer " * 3_000))
+    bridge.push(*looks(12), Reply(content=LONG_ANSWER))
     started = await mcp_server.harness_start_session(model="m", message="go")
     await follow(started["id"])
 
@@ -442,13 +444,13 @@ async def test_a_long_session_is_read_in_pages_that_miss_nothing(bridge):  # noq
 
     # The answer is whole; the thinking is cut, and says by how much.
     turns = [event["data"] for event in events if event["kind"] == "assistant_turn"]
-    assert turns[-1]["content"] == "answer " * 3_000
+    assert turns[-1]["content"] == LONG_ANSWER
     thinking = turns[0]["reasoning_content"]
     assert len(thinking) < 1_100 and "characters left out ...]" in thinking
 
 
 async def test_a_session_shows_its_newest_turns_and_any_other_on_request(bridge):  # noqa: F811
-    bridge.push(*looks(6), Reply(content="answer " * 3_000))
+    bridge.push(*looks(6), Reply(content=LONG_ANSWER))
     started = await mcp_server.harness_start_session(model="m", message="go")
     await follow(started["id"])
     sid = started["id"]
@@ -459,7 +461,7 @@ async def test_a_session_shows_its_newest_turns_and_any_other_on_request(bridge)
     newest = await mcp_server.harness_get_session(sid)
     assert [t["step_index"] for t in newest["turns"]] == steps[-4:]
     assert newest["turns_left_out"] == 10
-    assert newest["turns"][-1]["content"] == "answer " * 3_000
+    assert newest["turns"][-1]["content"] == LONG_ANSWER
     assert "system_prompt" not in newest
 
     # Read from the beginning, a few at a time: each turn once, in order.

@@ -49,6 +49,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import AsyncIterator, Callable, Mapping, Sequence
 
+from .circles import IN_THOUGHT, Circles
 from .config import GatewaySettings
 from .frontier import ROOM_TO_THINK
 from .gateway_anthropic import (
@@ -711,7 +712,7 @@ async def short_answer(client, port: int, payload: dict, tokens: int,
 
 async def _read_short(client, port: int, body: dict, tokens: int,
                       silence: float | None) -> ShortAnswer:
-    text, cut, odd = "", False, None
+    text, cut, odd, thought = "", False, None, Circles(IN_THOUGHT)
     clock = asyncio.get_running_loop().time
     async with (asyncio.timeout(silence) as limit,
                 contextlib.aclosing(client.chat_stream(port, body)) as events):
@@ -736,7 +737,11 @@ async def _read_short(client, port: int, body: dict, tokens: int,
                     odd = chunk
                 continue
             odd = None
-            text += (choices[0].get("delta") or {}).get("content") or ""
+            delta = choices[0].get("delta") or {}
+            thinks = delta.get("reasoning_content") or delta.get("reasoning")
+            if isinstance(thinks, str) and thought.add(thinks):
+                return ShortAnswer(text, True)
+            text += delta.get("content") or ""
             cut = cut or choices[0].get("finish_reason") == "length"
             # The room is for thoughts. A small model that repeats itself
             # would fill it with its answer.

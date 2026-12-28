@@ -22922,3 +22922,24 @@ Somebody presses Esc in Claude Code, or a program's time limit is over. The gate
 other stream of the app was looked through for a cleanup that waits; none has one that a second cancellation could break.
 
 **Not solved:** `mlx_lm.server` itself writes an answer in one piece to the end, whoever listens. It does stop a stream.
+
+## 2026-12-28 - Phase 371: a reply that goes round in circles is stopped
+
+The real Qwen3-0.6B of phase 369 wrote "17 + 25. 17 + 25." until its output limit. In an agent session that is 16,384 tokens,
+minutes on a rented GPU, and the session then asked it again, up to twice. Now the runtime stops such a reply, which ends the
+work on the GPU too, and asks again with a note that says what happened. After three in a row the session pauses with
+`no_answer`, as before.
+
+- **How it is seen** (`app/circles.py`): how much zlib leaves of the newest 6,000 characters, or 20,000 for a page that comes again.
+  In 15,000 stretches of this repository and of a long agent session it never left less than 10%; the same words again leave
+  0.4 to 4%. *Looking for an exact repetition* misses a loop whose words change a little, which is how they go at a temperature
+  above 0.
+- **Two limits.** A loop with a counter ("Step 598: let me check the file again") is as even as a list of a hundred test names
+  that somebody asked for. In a thought it counts as circles (6%), in an answer only what is nearly the same word for word (2%).
+- **Autopilot and the config writer** read an answer up to its limit, but a thought could fill the whole room of phase 336
+  (14,336 tokens). `short_answer` ends it now as an answer that was cut off.
+- **Not looked at:** the arguments of a tool call, because a file may have a thousand equal lines, and what other programs get
+  through `/v1`, because it is not ours to cut.
+- **Of the circles** 300 characters are kept, with a note. All of them in the next request would lead the model back in.
+- Whoever really wants the same line hundreds of times in the answer has to ask for a file. The same goes for a model that
+  writes a file of equal lines as a call in a form of its own: only `<tool_call>` text is held back before it is looked at.

@@ -124,8 +124,9 @@ keeps the prompt it was created with.
   the last one. `resume` lets the model try again. See "Tool calls written
   as text" below.
 - `no_answer`: three replies in a row held neither a finished answer nor a
-  tool call. When they ended at the output limit, `last_error` says so; a
-  session with a higher `max_output_tokens` helps then.
+  tool call, or went round in circles. When they ended at the output limit,
+  `last_error` says so; a session with a higher `max_output_tokens` helps
+  then.
 - `token_budget_reached` or `spend_limit_reached`: `resume` with a higher
   `token_budget` or `spend_limit_usd`, or it pauses again at once.
 - `context_exhausted` (what must be kept no longer fits the context window,
@@ -201,6 +202,12 @@ text: the model is asked to go on, at most twice in a row, and then the
 session pauses with `no_answer`. So is an answer that was cut off at a token
 limit: the model is asked for the next tool call, or for the whole answer
 once more and shorter.
+
+A small model can also get stuck and write the same words over and over.
+Manifold notices that after 6,000 characters (20,000 when it is a whole page
+that comes again), stops the reply, which ends the work on the GPU too, and
+asks again in the same way. Of the circles only the beginning is kept. What a
+model writes into a file is not looked at: a file may have many equal lines.
 
 Small models do this most. With Qwen2.5-Coder 1.5B every call arrived as
 text, in native and in fallback mode; the smaller the model, the more it

@@ -82,6 +82,7 @@ from typing import Any, Callable
 from app import volumes
 from app.auth import bind_principal
 from app.brains import which_with_fallback
+from app.circles import IN_ANSWER, IN_THOUGHT, Circles
 from app.config import DATA_ROOT, HARNESS_LOCAL_SANDBOXES, SANDBOX_IMAGE_NAME
 from app.frontier import limit_with_thinking, working_window
 from app.gateway_balance import affinity_key
@@ -1020,6 +1021,9 @@ class _Reply:
     # The stream ended before the reply did, so the same request may bring a whole
     # one. Not true of a reply that Manifold itself stopped reading.
     broke_off: bool = False
+    # Manifold stopped it, because the model wrote the same words over and over
+    # (circles.py). None of its calls is taken.
+    circles: bool = False
 
 
 # -- the runtime ----------------------------------------------------------------------
@@ -4425,14 +4429,19 @@ class HarnessRuntime:
             if answered:
                 self._account_unfinished(run, payload, run.generated_bytes)
 
+        thought, said = Circles(IN_THOUGHT), Circles(IN_ANSWER)
+        circles = False
+
         def handle(item) -> None:
-            nonlocal finish, error
+            nonlocal finish, error, circles
             if isinstance(item, ReasoningDelta):
                 run.partial_reasoning.append(item.text)
                 self.events.delta(sid, "reasoning_delta", item.text)
+                circles = thought.add(item.text) or circles
             elif isinstance(item, TextDelta):
                 run.partial_content.append(item.text)
                 self.events.delta(sid, "text_delta", item.text)
+                circles = said.add(item.text) or circles
             elif isinstance(item, ToolCallEvent):
                 calls.append(item.call)
             elif isinstance(item, Finish):
@@ -4458,7 +4467,9 @@ class HarnessRuntime:
                 run.generated_bytes += len(generated.encode("utf-8", "surrogatepass"))
                 for item in _feed(normalizer, event_text):
                     handle(item)
-            if over:
+                if circles:
+                    break
+            if over or circles:
                 await _close_stream(stream)
         except asyncio.CancelledError:
             raise       # the partial is kept by the cancel path
@@ -4492,16 +4503,24 @@ class HarnessRuntime:
             return self._reply_over_limit(run, payload, limit=limit, step=step,
                                           started=started, replay=replay,
                                           sent=sent_limit(), requested=max_tokens)
-        for item in normalizer.finish():
-            handle(item)
+        if circles:
+            # What the middleware still holds is more of the same, or a call
+            # that nobody can tell was meant.
+            run.normalizer = None
+            calls, finish, error = [], None, None
+        else:
+            for item in normalizer.finish():
+                handle(item)
         run.streaming = False
         if error is not None:
             # The stream itself said it failed: the caller does not get to
             # _after_reply, so the request is counted here.
             count_failed()
         return _Reply(
-            content="".join(run.partial_content), reasoning="".join(run.partial_reasoning),
+            content=said.without("".join(run.partial_content)),
+            reasoning=thought.without("".join(run.partial_reasoning)),
             calls=calls, finish=finish, error=error, broke_off=error is not None,
+            circles=circles,
             raw_content="".join(raw),
             dropped_calls=normalizer.dropped_calls, repairs=normalizer.repairs,
             latency_ms=int((self._clock() - started) * 1000), payload=payload, step=step,
@@ -4608,6 +4627,8 @@ class HarnessRuntime:
                 "harness_tier_escalate",
                 json.dumps(esc_audit, sort_keys=True),
             )
+        if reply.circles:
+            meta["circles"] = True
         if synthesized:
             meta["synthesized_ids"] = True
         leaked = sum(1 for c in reply.calls if c.leaked)
@@ -4681,7 +4702,8 @@ class HarnessRuntime:
                               stray: StrayCalls | None) -> str:
         """What follows a reply Manifold took no call from. Usually it is the
         final answer. When it tried to call a tool (DESIGN 20.9; the same in
-        both tool modes), held nothing at all or was cut off (Phase 334), the
+        both tool modes), held nothing at all, was cut off (Phase 334) or was
+        stopped because it went round in circles (Phase 371), the
         model is told so and asked again, at most MAX_FALLBACK_REPAIRS times
         in a row. Then the run pauses: it used to end "completed", with the
         work not done."""
@@ -4691,7 +4713,12 @@ class HarnessRuntime:
         # What the pause says when it keeps doing so, and which pause it is.
         what, pause = ("seem to hold a tool call, and none of them could be run",
                        "tool_call_not_run")
-        if reason is not None:
+        if reply.circles:
+            marker = "circles"
+            what, pause = "had no usable answer", "no_answer"
+            reason = "it went on with the same words over and over, so Manifold stopped it"
+            message = prompts.CIRCLES_MESSAGE
+        elif reason is not None:
             if native:
                 # Native mode is not taught the text format: it is told only
                 # what happened; the reason stays in meta (conf5).
@@ -4773,7 +4800,7 @@ class HarnessRuntime:
         is meant, and runs like any other call: the same checks, the same
         approvals. A model that writes its calls this way once keeps doing
         so, so in that session a reply ending in one is a call from then on."""
-        if reply.calls or reply.dropped_calls:
+        if reply.calls or reply.dropped_calls or reply.circles:
             return None, 0
         stray = find_stray_calls(reply.content, run.registry.declared())
         if stray is None or stray.problem or _cut_at_token_limit(reply):

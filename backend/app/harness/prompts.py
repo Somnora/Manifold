@@ -219,6 +219,12 @@ def empty_reply_message(*, cut_off: bool, max_tokens: int) -> str:
             "If it is, say what you did.")
 
 
+# The user turn added when a reply went round in circles (circles.py).
+CIRCLES_MESSAGE = ("Your last reply went on with the same words over and over, so it was stopped. No "
+                   "tool call in it was run. Do not take that thought up again. Think briefly, "
+                   "then make the next tool call or give your answer.")
+
+
 def cut_answer_message(max_tokens: int) -> str:
     """The user turn added when a reply without a tool call was cut off at a
     token limit (Phase 334). It asks for the whole answer once more, because

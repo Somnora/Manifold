@@ -55,6 +55,7 @@ from tests.harness_support import (
     make_git_repo,
     make_manifold_services,
     make_tool_context,
+    new_text,
     tool_call,
     tool_session,
     wait_run_end,
@@ -240,9 +241,9 @@ class FloodModel(ModelClient):
                     "index": 0, "id": "call_flood", "type": "function",
                     "function": {"name": "manifold_ops",
                                  "arguments": json.dumps({"op": "list_instances"})}}]})
-            for _ in range(self.chunks):
+            for number in range(self.chunks):
                 self.sent += 1
-                yield self._chunk({"content": "x" * self.size})
+                yield self._chunk({"content": new_text(self.size, number)})
                 await asyncio.sleep(0)
             yield self._chunk({}, "tool_calls" if self.with_call else "stop")
             yield "data: [DONE]\n\n"
@@ -279,7 +280,8 @@ async def test_cont0_a_reply_past_its_size_bound_is_cut_kept_marked_counted_and_
     # What was read is kept, marked with the bound, and never more.
     (turn,) = assistant_turns(runtime, sid)
     assert 0 < len(turn["content"]) <= bound
-    assert set(turn["content"]) == {"x"}
+    sent = "".join(new_text(1000, number) for number in range(model.sent))
+    assert sent.startswith(turn["content"])
     assert turn["meta"]["reply_size_limit"] == bound
     assert turn["tool_calls"] in (None, [])
     (event,) = log.of("assistant_turn", sid)

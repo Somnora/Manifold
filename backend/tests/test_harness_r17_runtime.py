@@ -42,6 +42,7 @@ from tests.harness_support import (
     call,
     isolate_home,
     make_git_repo,
+    new_text,
     wait_run_end,
 )
 from tests.speed import slowdown
@@ -94,8 +95,8 @@ class ArgumentStream(ScriptedModel):
                                                    "function": {"arguments": ARG_PIECE}}]})
         else:
             yield self._chunk({"content": '{"path": "b.txt", "content": "'})
-            for _ in range(ARG_CHUNKS):
-                yield self._chunk({"content": ARG_PIECE})
+            for number in range(ARG_CHUNKS):
+                yield self._chunk({"content": new_text(len(ARG_PIECE), number)})
         self.streamed.set()
         if self.mode == "fail":
             raise ModelClientError("upstream reset", status=self.status)
