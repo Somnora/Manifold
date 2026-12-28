@@ -59,7 +59,8 @@ mounts, `sync_outputs`, the Files browser and relative paths all work
 identically.
 
 Create one on the Storage page (name, zone, size), then pick it as the
-volume on the launch form. Agents can read the list with the MCP tool
+volume on the launch form, in the Model Hub's deploy wizard, or on the Jobs
+page for a job with a machine of its own; the zone follows it. Agents can read the list with the MCP tool
 `list_volumes` and pass a name as `launch_gpu`'s `filesystem`; creating and
 deleting is deliberately a human action.
 
