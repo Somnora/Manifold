@@ -1175,7 +1175,8 @@ def test_distill_paths_match_the_axolotl_template_mounts(templates):
     mounts = {v.container: v.host for v in templates["axolotl-finetune"].volumes}
     assert mounts[distill.DATASET_DIR] == "{persistent}/synthesized"
     assert mounts[distill.OUTPUT_DIR] == "{persistent}/outputs"
-    assert any(c.startswith(distill.SCRATCH_DIR) for c in mounts)
+    # What the job prepares goes with its container (Phase 332).
+    assert not any(c.startswith(distill.SCRATCH_DIR) for c in mounts)
 
 
 # -- distill.py: the validator is a security boundary -------------------------

@@ -1,24 +1,14 @@
 # LoRA fine-tune with axolotl from a config that lives on the persistent
-# filesystem. Config, base-model cache, and outputs all persist; only
-# intermediate scratch uses the ephemeral volume.
+# filesystem. Config, base-model cache, and outputs all persist. What axolotl
+# writes to /tmp (its prepared data) goes with the container: it knows prepared
+# data by the name of the dataset, so a second training on the same machine
+# would learn from what was in the file before (Phase 332).
 name: axolotl-finetune
 description: LoRA fine-tune from an axolotl config on persistent storage
 image: axolotlai/axolotl:main-latest
 
-# A finished adapter (or model) in the same output_dir is moved aside first: axolotl would
-# write over it (Phase 281). Not when the config goes on from it, and not when
-# only checkpoints are there, which is a training that was broken off. The
-# values arrive as positional arguments, as in the other templates.
 command: >
-  bash -c 'cfg="/data/config/$1"; out="/data/output/$2";
-  if [ -n "$(find "$out" -maxdepth 1 -name "adapter_model.*" -o -name "model*.safetensors" 2>/dev/null)" ] &&
-  ! sed -e "s/#.*//" -e "/^output_dir:/d" "$cfg" |
-  grep -qF -e resume_from_checkpoint -e "$out"; then
-  before="$out-before-$(date +%Y%m%d-%H%M%S)"; mv "$out" "$before" &&
-  echo "manifold: the result that was in $out is now in $before
-  (delete it when you no longer need it)"; fi;
-  exec accelerate launch -m axolotl.cli.train "$cfg" --output_dir "$out"'
-  manifold {{config_path}} {{output_dir}}
+  bash -c 'exec python3 -c "$START_PY" "$@"' manifold {{config_path}} {{output_dir}}
 
 parameters:
   - name: config_path
@@ -27,7 +17,7 @@ parameters:
   - name: output_dir
     type: string
     default: lora-out
-    description: Output directory name, created under <filesystem>/outputs
+    description: Output directory name, created under <filesystem>/outputs. A training that was broken off there goes on; a complete one is kept under another name.
 
 needs_files:
   - "{persistent}/configs/{{config_path}}"
@@ -50,11 +40,101 @@ volumes:
     container: /data/output
   - host: "{persistent}/cache/huggingface"
     container: /root/.cache/huggingface
-  - host: /workspace/ephemeral/axolotl-tmp
-    container: /tmp/axolotl
 
 env:
   HF_HOME: /root/.cache/huggingface
+  # axolotl writes over a finished adapter (Phase 281), and it begins again from
+  # zero after a training was broken off, unless it is told where to go on
+  # (Phase 332).
+  START_PY: |
+    import json, os, sys, time
+    import yaml
+
+    config_file = "/data/config/" + sys.argv[1]
+    out = os.path.normpath("/data/output/" + sys.argv[2])
+    note = out + "/manifold-run.json"
+    command = ["accelerate", "launch", "-m", "axolotl.cli.train", config_file,
+               "--output_dir", out]
+    if not out.startswith("/data/output/"):
+        sys.exit("manifold: output_dir must name a folder inside outputs")
+
+    def texts(value):
+        # Every text in the config, however deep it stands.
+        if isinstance(value, dict):
+            value = list(value.values())
+        if isinstance(value, list):
+            return [t for v in value for t in texts(v)]
+        return [value] if isinstance(value, str) else []
+
+    def data_files(config):
+        # Size and time of each file of ours that the training reads.
+        found = {}
+        for path in texts(config):
+            if path.startswith(("/data/synthesized/", "/data/datasets/")):
+                inside = [os.path.join(folder, name)
+                          for folder, _, names in os.walk(path) for name in names]
+                for file in inside or [path]:
+                    if os.path.exists(file):
+                        found[file] = [os.path.getsize(file), int(os.path.getmtime(file))]
+        return found
+
+    def checkpoints():
+        # The complete ones: axolotl writes trainer_state.json last.
+        steps = []
+        for name in there:
+            try:
+                with open(f"{out}/{name}/trainer_state.json") as f:
+                    json.load(f)
+                steps.append(int(name.removeprefix("checkpoint-")))
+            except (OSError, ValueError):
+                pass
+        return [f"{out}/checkpoint-{step}" for step in sorted(steps)]
+
+    def same_run():
+        try:
+            with open(note) as f:
+                return json.load(f) == run
+        except (OSError, ValueError):
+            return False
+
+    with open(config_file) as f:
+        try:
+            config = yaml.safe_load(f)
+        except yaml.YAMLError:
+            config = None
+    if not isinstance(config, dict):
+        # axolotl says what is wrong with it.
+        os.execvp(command[0], command)
+
+    there = os.listdir(out) if os.path.isdir(out) else []
+    run = json.loads(json.dumps({"config": config, "data": data_files(config)},
+                                default=str))
+    finished = any(name.startswith("adapter_model.") or
+                   name.startswith("model") and name.endswith(".safetensors")
+                   for name in there)
+    config_goes_on = (
+        config.get("resume_from_checkpoint")
+        or config.get("auto_resume_from_checkpoints")
+        or any(os.path.normpath(t) == out or t.startswith(out + "/")
+               for key, value in config.items() if key != "output_dir"
+               for t in texts(value)))
+
+    if not config_goes_on and (finished or checkpoints()):
+        # With `strict`, axolotl does not take the option.
+        if not finished and same_run() and not config.get("strict"):
+            last = checkpoints()[-1]
+            command += ["--resume_from_checkpoint", last]
+            print(f"manifold: going on from {last}, where this training was broken "
+                  f"off (to begin again, name another output_dir)", flush=True)
+        else:
+            before = out + time.strftime("-before-%Y%m%d-%H%M%S")
+            os.rename(out, before)
+            print(f"manifold: the training that was in {out} is now in {before} "
+                  f"(delete it when you no longer need it)", flush=True)
+    os.makedirs(out, exist_ok=True)
+    with open(note, "w") as f:
+        json.dump(run, f, indent=1)
+    os.execvp(command[0], command)
 
 gpu:
   min_vram_gib: 24

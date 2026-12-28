@@ -723,6 +723,9 @@ def render_docker_command(
     # terminal, so a script's progress came in the log late, and after a kill
     # not at all. Before the template's own env, which may say otherwise.
     parts.append("-e PYTHONUNBUFFERED=1")
+    # vLLM, axolotl and Hugging Face's libraries tell their makers what was run,
+    # each one unless it is told not to. All of them read this one (Phase 332).
+    parts.append("-e DO_NOT_TRACK=1")
     for key, value in template.env.items():
         parts.append(f"-e {shlex.quote(f'{key}={value}')}")
     # After the template's own env, so the mesh's values are the ones that

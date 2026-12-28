@@ -233,8 +233,15 @@ exact value to use.
 A second run with the same `output_dir` does not write over the first one's
 adapter: that folder is renamed to `lora-out-before-<date and time>` first, and
 the log says so. It stays where it is when the config goes on from it
-(`resume_from_checkpoint`, `auto_resume_from_checkpoints`, or its path), and
-after a training that was broken off. `lora-merge` keeps an earlier model of the
+(`resume_from_checkpoint`, `auto_resume_from_checkpoints`, or its path).
+
+A training that was broken off goes on from its last complete checkpoint when
+you queue the same job again: the same config, the same `output_dir` and
+unchanged dataset files. When one of them changed, it begins again, and the
+earlier folder is renamed in the same way. `save_strategy` in the config says
+how often there is a checkpoint, and so how much a lost machine can cost you.
+
+`lora-merge` keeps an earlier model of the
 same `output_name` in the same way, and `llm-eval` an earlier scorecard. Delete
 the old ones when you no longer need them: they take up paid storage.
 

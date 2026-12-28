@@ -512,12 +512,13 @@ def _check_output_dir(value) -> str:
 
 def _check_prepared_path(value) -> None:
     """Tokenised-dataset scratch. Allowed to be absent; if present it must
-    be the ephemeral volume, not a persistent mount it would fill up."""
+    go with the container, not fill up a persistent mount, where the next
+    training would find it and not the dataset's new rows (Phase 332)."""
     if value is None:
         return
     if not isinstance(value, str) or not value.strip().startswith(SCRATCH_DIR):
         raise ConfigRejected(
             f"dataset_prepared_path is '{value}'; it must live under "
-            f"{SCRATCH_DIR} (the job's scratch volume), e.g. "
+            f"{SCRATCH_DIR} (it goes with the job), e.g. "
             f"/tmp/axolotl/prepared."
         )

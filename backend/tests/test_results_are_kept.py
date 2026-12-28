@@ -1,4 +1,4 @@
-"""A second run does not write over the first one's result (Phases 281, 282 and 289).
+"""A second run does not write over the first one's result (Phases 281, 282, 289 and 332).
 
 The names have defaults (`merged`, `lora-out`, `sdxl`), so the second run of a template
 often wrote to the same place. These run the templates' own programs, with stand-ins
@@ -7,6 +7,7 @@ for torch and the other libraries of the container."""
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -117,47 +118,131 @@ def train(tmp_path):
     fake.chmod(0o755)
     t = TEMPLATES["axolotl-finetune"]
 
-    def run(config, finished=True, name="my config.yaml"):
-        (data / "config" / name).write_text(config)
+    def run(config, finished=True, name="my config.yaml", **params):
+        (data / "config" / name).write_text(config.replace("/data/", f"{data}/"))
         if finished:
             (data / "output" / "lora-out" / "adapter_model.safetensors").write_text("old")
         docker = bindir / "docker"
         docker.write_text('#!/bin/sh\nwhile [ "$1" != "%s" ]; do shift; done\nshift\n'
                           'exec "$@"\n' % t.image)
         docker.chmod(0o755)
+        python = bindir / "python3"
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        python.chmod(0o755)
         command = render_docker_command(
-            t, coerce_parameters(t, {"config_path": name}),
+            t, coerce_parameters(t, {"config_path": name, **params}),
             filesystem="fs", task_id="t1")
-        for folder in ("config", "output"):
-            command = command.replace(f'="/data/{folder}/', f'="{data}/{folder}/')
-        result = subprocess.run(["/bin/bash", "-c", command], capture_output=True,
-                                text=True, timeout=30,
-                                env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"})
+        result = subprocess.run(
+            ["/bin/bash", "-c", command], capture_output=True, text=True, timeout=30,
+            env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
+                 "START_PY": t.env["START_PY"].replace('"/data/', f'"{data}/')})
         assert result.returncode == 0, result.stderr
         assert (f"TRAIN launch -m axolotl.cli.train {data}/config/{name} "
                 f"--output_dir {data}/output/lora-out") in result.stdout
         return result, sorted(p.name for p in (data / "output").iterdir())
+    run.data = data
     return run
+
+
+def checkpoint(train, step, complete=True):
+    folder = train.data / "output" / "lora-out" / f"checkpoint-{step}"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "adapter_model.safetensors").write_text("half way")
+    if complete:
+        (folder / "trainer_state.json").write_text('{"global_step": %d}' % step)
 
 
 def test_a_training_leaves_the_adapter_of_an_earlier_one(train):
     result, there = train("base_model: x\noutput_dir: /data/output/lora-out\n"
                           "# resume_from_checkpoint: no\n")
-    assert len(there) == 1 and there[0].startswith("lora-out-before-")
-    assert "is now in" in result.stdout and there[0] in result.stdout
+    assert len(there) == 2 and there[1].startswith("lora-out-before-")
+    assert "is now in" in result.stdout and there[1] in result.stdout
 
 
 @pytest.mark.parametrize("line", ["resume_from_checkpoint: checkpoint-5",
-                                  "auto_resume_from_checkpoints: true"])
+                                  "auto_resume_from_checkpoints: true",
+                                  "lora_model_dir: /data/output/lora-out/"])
 def test_a_training_that_goes_on_finds_its_files(train, line):
-    # The second one has "resume_from_checkpoint" in its name too.
     result, there = train(f"base_model: x\n{line}\n")
-    assert there == ["lora-out"]
+    assert there == ["lora-out"] and "manifold:" not in result.stdout
 
 
-def test_a_training_that_was_broken_off_is_not_moved(train):
-    _, there = train("base_model: x\n", finished=False)
-    assert there == ["lora-out"]
+@pytest.mark.parametrize("line", ["auto_resume_from_checkpoints: false",
+                                  "lora_model_dir: /data/output/lora-out-2"])
+def test_a_config_that_goes_on_from_something_else(train, line):
+    """The first was taken for one that goes on, the second too."""
+    _, there = train(f"base_model: x\n{line}\n")
+    assert len(there) == 2
+
+
+# Whether a training that was broken off goes on by itself (Phase 332).
+
+CONFIG = ("base_model: x  # small\ndatasets:\n  - path: /data/synthesized/kept.jsonl\n"
+          "    type: chat_template\noutput_dir: /data/output/other\n")
+
+
+@pytest.fixture
+def broken_off(train):
+    (train.data / "synthesized").mkdir()
+    (train.data / "synthesized" / "kept.jsonl").write_text("{}\n")
+    train(CONFIG, finished=False)
+    for step in (9, 30, 200):
+        checkpoint(train, step)
+    checkpoint(train, 300, complete=False)
+    return train
+
+
+def test_a_training_that_was_broken_off_goes_on(broken_off):
+    last = f"--resume_from_checkpoint {broken_off.data}/output/lora-out/checkpoint-200"
+    # Twice, and a comment in the config is no other training.
+    for config in (CONFIG, CONFIG.replace("# small", "# tiny")):
+        result, there = broken_off(config, finished=False)
+        assert there == ["lora-out"] and last in result.stdout
+        assert "going on from" in result.stdout
+
+
+@pytest.mark.parametrize("what", ["config", "data", "strict", "finished", "no note"])
+def test_another_training_does_not_go_on_from_it(broken_off, what):
+    config = CONFIG
+    if what == "config":
+        config += "learning_rate: 0.1\n"
+    elif what == "strict":      # axolotl would not take the option
+        config += "strict: true\n"
+        broken_off(config, finished=False)
+        for folder in (broken_off.data / "output").glob("lora-out-before-*"):
+            shutil.rmtree(folder)
+        checkpoint(broken_off, 30)
+    elif what == "data":
+        (broken_off.data / "synthesized" / "kept.jsonl").write_text("{}\n{}\n")
+    elif what == "no note":     # begun by an earlier version of Manifold
+        (broken_off.data / "output" / "lora-out" / "manifold-run.json").unlink()
+    result, there = broken_off(config, finished=what == "finished")
+    assert "resume_from_checkpoint" not in result.stdout
+    assert there[0] == "lora-out" and there[1].startswith("lora-out-before-")
+    assert there[1] in result.stdout and len(there) == 2
+    assert not list((broken_off.data / "output" / "lora-out").glob("checkpoint-*"))
+
+
+def test_a_training_that_never_wrote_a_checkpoint_leaves_no_copies(train):
+    for _ in range(3):
+        result, there = train("base_model: x\n", finished=False)
+        assert there == ["lora-out"] and "manifold:" not in result.stdout
+
+
+@pytest.mark.parametrize("folder", [".", "lora-out/"])
+def test_the_outputs_of_all_jobs_are_not_one_training(train, folder):
+    if folder == ".":
+        with pytest.raises(AssertionError, match="must name a folder inside outputs"):
+            train("base_model: x\n", output_dir=folder)
+    else:
+        assert len(train("base_model: x\n", output_dir=folder)[1]) == 2
+
+
+def test_axolotl_does_not_find_the_prepared_data_of_an_earlier_job():
+    """It knows them by the dataset's name, so a second training on the same
+    machine learned from the rows that the file had before (Phase 332)."""
+    assert not [v for v in TEMPLATES["axolotl-finetune"].volumes
+                if v.container.startswith("/tmp") or v.host.startswith("/workspace")]
 
 
 # -- lerobot-act and smolvla-finetune (Phase 282) --------------------------------

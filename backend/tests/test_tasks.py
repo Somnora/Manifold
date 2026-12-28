@@ -84,6 +84,7 @@ def test_every_job_has_shared_memory_and_prints_at_once():
         assert docker[docker.index("--shm-size") + 1] == "32g", template.name
         assert docker.count("--shm-size") == 1
         assert "PYTHONUNBUFFERED=1" in docker, template.name
+        assert "DO_NOT_TRACK=1" in docker, template.name
 
 
 def test_a_template_may_hold_its_output_back():

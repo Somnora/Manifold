@@ -22353,3 +22353,31 @@ Tried at the same time with their real programs, on a CPU, and right as they are
 killed goes on, also with more steps or another batch size; a complete one is kept, Phase 282), faster-whisper 1.2.1 and
 nanoGPT (Phase 281), `lora-merge` with transformers 5.27. A cluster of two Ubuntu machines went through a restart of
 Docker, a hard reboot, a silent network, a broken mesh and a killed Manifold in the middle of a group.
+
+## 2026-12-28 - Phase 332: a fine-tune learns from the data it is given, and goes on after a break
+
+Read in Axolotl's source, after the other trainings had been tried with their real programs (Phase 331).
+
+**Old rows.** Axolotl keeps what it prepared from a dataset under a name made of the dataset's path and settings, not of
+its content. Our configs put that into `/tmp/axolotl`, which the template kept on the machine's scratch disk. So whoever
+judged a dataset again with a higher bar, under the same name, and trained again on the same machine got an adapter
+from the old rows, and nothing said so. A job that was stopped while it prepared left half a folder there, on which
+every later one failed.
+
+- The template no longer mounts that folder. It goes with the container, and each training prepares its data itself.
+- *A folder for each state of the data*: it would save some minutes with a large dataset, and leave copies that a
+  termination saves to the filesystem that costs money.
+
+**From zero.** After a training was broken off, the same job began again in the same folder, unless the config had
+`auto_resume_from_checkpoints`. The robot trainings and TAO go on by themselves (Phases 282 and 289). This one does now:
+
+- It goes on when the config, the size and time of each dataset file and the output folder are the same. A note of them,
+  `manifold-run.json`, lies beside the checkpoints. Everything else begins again, and the earlier folder is renamed.
+- Only from a complete checkpoint: Axolotl writes `trainer_state.json` last.
+- *`auto_resume_from_checkpoints` for every job*: Axolotl then goes on from whatever lies in the folder, also from
+  another model or an incomplete checkpoint.
+- The start is a Python program now, as in the robot trainings. It reads the config as YAML: before, the line
+  `auto_resume_from_checkpoints: false` and a path that only begins like the output folder counted as going on.
+
+**Reports.** vLLM, Axolotl and Hugging Face's libraries tell their makers what was run, unless they are told not to.
+Every job's container now has `DO_NOT_TRACK=1`, which all of them read. A template's own `env` can set it to `0`.
