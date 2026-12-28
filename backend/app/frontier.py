@@ -53,7 +53,7 @@ _NO_SIGNATURE = "skip_thought_signature_validator"
 
 # What these models think counts as output. A limit that was meant for a short
 # answer alone would be used up before the answer begins.
-_ROOM_TO_THINK = 14336
+ROOM_TO_THINK = 14336
 
 # How much of a conversation an agent session keeps before it sums up, when
 # its user names no number. Most of these models take a million tokens, all
@@ -81,7 +81,7 @@ def model_of_today(model: str, today: date) -> str:
 def limit_with_thinking(client: object, answer: int) -> int:
     """`max_tokens` for an answer of at most `answer` tokens from the model
     behind `client`."""
-    room = _ROOM_TO_THINK if is_frontier(getattr(client, "base_url", "")) else 0
+    room = ROOM_TO_THINK if is_frontier(getattr(client, "base_url", "")) else 0
     return answer + room
 
 

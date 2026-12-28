@@ -1416,14 +1416,14 @@ class ScriptedBrain:
         self.replies: list = []
         self.prompts: list[str] = []
 
-    async def chat_completion(self, port, payload):
+    async def chat_stream(self, port, payload):
         self.prompts.append(payload["messages"][0]["content"])
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        if isinstance(reply, dict):
-            return reply
-        return {"choices": [{"message": {"content": reply}}]}
+        if not isinstance(reply, dict):
+            reply = {"choices": [{"delta": {"content": reply}}]}
+        yield f"data: {json.dumps(reply)}\n\n"
 
 
 def wire_brain(app, ref="api:stub") -> ScriptedBrain:

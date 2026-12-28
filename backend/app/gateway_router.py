@@ -40,6 +40,8 @@ Two rules that are easy to break and must not be:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import logging
 import re
 import time
@@ -48,6 +50,7 @@ from datetime import datetime, timezone
 from typing import AsyncIterator, Callable, Mapping, Sequence
 
 from .config import GatewaySettings
+from .frontier import ROOM_TO_THINK
 from .gateway_anthropic import (
     context_overflow_message,
     parse_context_overflow,
@@ -660,7 +663,6 @@ def error_in_event(event: str) -> ModelClientError | None:
     `data: {"error": ...}`), as the error it is. SGLang reports some
     refusals this way; treated like any other early failure they reach the
     client as a real HTTP error in its own protocol."""
-    import json
     data = sse_data(event)
     if not data:
         return None
@@ -679,6 +681,63 @@ def error_in_event(event: str) -> ModelClientError | None:
     return ModelClientError(
         str(message), status=status,
         body=json.dumps({"error": {"message": str(message)}}))
+
+
+@dataclass(frozen=True)
+class ShortAnswer:
+    text: str
+    cut: bool                # it ended at a limit and not by itself
+
+
+async def short_answer(client, port: int, payload: dict,
+                       tokens: int) -> ShortAnswer:
+    """One answer of about `tokens` at most, with room beside it for what the
+    model thinks first: every server counts that as output too. For those who
+    ask a brain for one thing, Autopilot and the config writer (Phase 336)."""
+    body = {**payload, "max_tokens": tokens + ROOM_TO_THINK}
+    try:
+        return await _read_short(client, port, body, tokens)
+    except ModelClientError as exc:
+        fits = clamped_max_tokens(exc, body)
+        if fits is None:
+            raise
+        return await _read_short(client, port, with_max_tokens(body, fits),
+                                 tokens)
+
+
+async def _read_short(client, port: int, body: dict,
+                      tokens: int) -> ShortAnswer:
+    text, cut, odd = "", False, None
+    async with contextlib.aclosing(client.chat_stream(port, body)) as events:
+        async for event in events:
+            data = sse_data(event)
+            if data is None or data.strip() == "[DONE]":
+                continue
+            try:
+                chunk = json.loads(data)
+            except ValueError:
+                continue
+            if not isinstance(chunk, dict):
+                continue
+            choices = chunk.get("choices")
+            if not choices:
+                if chunk.get("error"):
+                    raise (error_in_event(event)
+                           or ModelClientError(str(chunk["error"])))
+                if choices is None:
+                    odd = chunk
+                continue
+            odd = None
+            text += (choices[0].get("delta") or {}).get("content") or ""
+            cut = cut or choices[0].get("finish_reason") == "length"
+            # The room is for thoughts. A small model that repeats itself
+            # would fill it with its answer.
+            if len(text) > tokens * 5:
+                return ShortAnswer(text, True)
+    if odd is not None and not text:
+        raise ModelClientError(
+            f"it answered in an unexpected shape: {str(odd)[:200]}")
+    return ShortAnswer(text, cut)
 
 
 def _route_missing(exc: ModelClientError) -> bool:
@@ -1598,7 +1657,6 @@ class Gateway:
         quarter of the limit is left for the reply that is not written
         yet, so a conversation that just fits before it still fits after.
         """
-        import json
         if self.tunables.response_ttl_hours <= 0:
             return False             # nothing is kept: say so up front
         # Measured as it is stored (ASCII-escaped JSON), so the limit

@@ -67,7 +67,6 @@ from .db import (LIVE_LAUNCH_STATUSES, SQLITE_MAX_INTEGER, SQLITE_MIN_INTEGER,
                  Database, not_finite, unstorable_json, unstorable_number, utcnow)
 from .config import env_value_problem, update_env_file
 from .disk import DISK_FULL, disk_is_full, replace_file
-from .frontier import limit_with_thinking
 from .lambda_api import (
     FilesystemInfo,
     InstanceTypeInfo,
@@ -115,6 +114,7 @@ from .gateway_router import (
     Gateway,
     Plan,
     RouteError,
+    short_answer,
 )
 from .model_client import MockModelClient, ModelClientError
 from .notifications import NotificationCenter, os_notify
@@ -5757,30 +5757,26 @@ def create_app(
             spec=req.spec, dataset=dataset, students=STUDENT_PRESETS,
             student_model=req.student_model)
         try:
-            reply = await client.chat_completion(brain_port, {
+            answer = await short_answer(client, brain_port, {
                 "model": brain_model,
                 "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": limit_with_thinking(client, 2048),
                 # A config, not prose: near-greedy keeps the same spec from
                 # producing a different set of hyperparameters every click.
                 "temperature": 0.2,
-            })
+            }, tokens=2048)
         except ModelClientError as exc:
             raise HTTPException(502, f"the {req.brain} brain failed: {exc}")
-        try:
-            text = reply["choices"][0]["message"]["content"] or ""
-        except (KeyError, IndexError, TypeError):
-            # A brain that answers 200 with a shape we do not recognise is
-            # the same class of problem as one that answers prose: say what
-            # came back instead of raising a KeyError at the user.
+        if answer.cut:
+            # The first half of a config can pass every check below.
             raise HTTPException(
                 502,
-                f"the {req.brain} brain answered in an unexpected shape: "
-                f"{str(reply)[:200]}")
+                f"the answer of the {req.brain} brain was cut off at its token "
+                f"limit, so the config is not whole. Try again, or pick "
+                f"another brain.")
 
         try:
             config = distill.validate_config(
-                text, dataset=dataset, students=STUDENT_PRESETS)
+                answer.text, dataset=dataset, students=STUDENT_PRESETS)
         except distill.ConfigRejected as exc:
             raise HTTPException(502, str(exc))
 

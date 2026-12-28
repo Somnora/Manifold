@@ -22448,3 +22448,18 @@ counts as well, and the panel does not show thoughts: a model that thinks first 
 - The panel reads `finish_reason` and says under the answer that it was cut off, or that the model came to its limit before
   it answered. While the model thinks, the bubble says so.
 - The stream now ends with what the answer used (`usage`), as every stream that goes through the gateway.
+
+## 2026-12-28 - Phase 336: Autopilot and the config writer leave a model room to think
+
+Both asked a brain for at most 2,048 tokens, and the frontier APIs for 14,336 more, because their models think first
+(Phase 227). Open models do so too, and vLLM and SGLang count a thought as output as well. With Qwen3 or DeepSeek R1 on
+the user's own machine a run ended with "unparseable output", though nothing was wrong with what the model wrote.
+
+- `short_answer` in gateway_router.py asks every brain with that room, and once more for what fits when its window is
+  smaller (`clamped_max_tokens`).
+- *The room for everyone, simply as a higher limit*: a small model that repeats itself would fill it, for minutes. So the
+  answer itself is read up to about 2,048 tokens and no further; what a server sends as a thought does not count.
+- Autopilot tells the model that its reply was cut off, and says so when that ends the run.
+- A config that was cut off is refused. Its first half can pass every check, and would train without what was missing.
+- The summary of a long session keeps its own limit (`limit_with_thinking`): there the answer has to stay short enough for
+  the window that it makes room in.

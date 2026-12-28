@@ -35,12 +35,11 @@ from .auth import bind_principal, current_principal
 from .config import Settings
 from .db import Database, utcnow
 from .dispatcher import ParameterError, coerce_parameters
-from .frontier import limit_with_thinking
 from .lambda_api import LambdaAPIError
-from .gateway_router import RouteError, route_error_from_upstream
+from .gateway_router import (RouteError, ShortAnswer, route_error_from_upstream,
+                             short_answer)
 from .model_client import ModelClientError
 from .patience import Patience
-from .gateway_middleware import sse_data
 from .orchestrator import (LaunchRejected, Orchestrator, TerminationBlocked,
                            TerminationRefused)
 from .preferences import GATEABLE_ACTIONS
@@ -178,6 +177,13 @@ def parse_action(text: str) -> tuple[dict | None, str | None]:
         "Your reply contained no JSON action. Respond with exactly one "
         'JSON object: {"thought": "...", "action": "<name>", "args": {...}}'
     )
+
+
+CUT_OFF = (
+    "Your reply was cut off at its token limit before it held a whole JSON "
+    "action, so nothing was done. Keep the thought to one sentence and send "
+    "exactly one JSON object."
+)
 
 
 SYSTEM_PROMPT = """You are Manifold Autopilot, an agent operating a Lambda Cloud GPU \
@@ -379,17 +385,20 @@ class Autopilot:
                     continue
                 patience = Patience()
 
-                messages.append({"role": "assistant", "content": reply})
-                parsed, parse_err = parse_action(reply)
+                messages.append({"role": "assistant", "content": reply.text})
+                parsed, parse_err = parse_action(reply.text)
                 if parsed is None:
                     failures += 1
-                    observation = {"error": parse_err}
-                    self._record(run_id, seq, thought=reply[:300],
+                    observation = {"error": CUT_OFF if reply.cut else parse_err}
+                    self._record(run_id, seq, thought=reply.text[:300],
                                  action="__invalid__", args={},
                                  result=observation)
                     if failures >= MAX_CONSECUTIVE_FAILURES:
                         self._finish(run_id, seq, "failed",
-                                     error="brain kept producing unparseable "
+                                     error="the model's replies kept reaching "
+                                           "their token limit before an action"
+                                           if reply.cut else
+                                           "brain kept producing unparseable "
                                            "output")
                         return
                     messages.append({"role": "user",
@@ -506,7 +515,7 @@ class Autopilot:
     # -- talking to the brain ------------------------------------------------------------
 
     async def _reply(self, run_id: str, patience: Patience, client_fn, model: str,
-                     port: int, messages: list[dict]) -> str:
+                     port: int, messages: list[dict]) -> ShortAnswer:
         """The next reply. A model that gives no answer for a moment is asked again,
         which takes no step of the run; its card says so meanwhile (Phase 277)."""
         while True:
@@ -530,35 +539,16 @@ class Autopilot:
             return reply
 
     async def _chat(self, client_fn, model: str, port: int,
-                    messages: list[dict]) -> str:
+                    messages: list[dict]) -> ShortAnswer:
         client = client_fn()
         if client is None:
             raise ModelClientError("brain unreachable: no connection/client",
                                    unreachable=True)
-        payload = {
+        return await short_answer(client, port, {
             "model": model,
             "messages": messages,
-            "max_tokens": limit_with_thinking(client, 2048),
             "temperature": 0.0,   # agent turns want determinism, not flair
-        }
-        parts: list[str] = []
-        async for event in client.chat_stream(port, payload):
-            # One whole SSE event per item; its data may follow an
-            # `event:` or comment line.
-            data = sse_data(event)
-            if data is None or data.strip() == "[DONE]":
-                continue
-            try:
-                chunk = json.loads(data)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(chunk, dict):
-                continue
-            if chunk.get("error"):
-                raise ModelClientError(str(chunk["error"]))
-            delta = (chunk.get("choices") or [{}])[0].get("delta", {})
-            parts.append(delta.get("content") or "")
-        return "".join(parts)
+        }, tokens=2048)
 
     # -- the action surface ---------------------------------------------------------------
 
