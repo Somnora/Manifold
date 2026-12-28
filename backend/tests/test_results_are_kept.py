@@ -74,6 +74,7 @@ def merge(tmp_path):
     (data / "output" / "lora-out").mkdir(parents=True)
     (data / "output" / "lora-out" / "adapter_config.json").write_text(
         json.dumps({"base_model_name_or_path": "some/base"}))
+    (data / "output" / "lora-out" / "adapter_model.safetensors").write_text("weights")
     (data / "models").mkdir()
     libs = lib(tmp_path, torch=TORCH, transformers=TRANSFORMERS, peft=PEFT)
 
@@ -93,6 +94,20 @@ def test_a_merge_does_not_mix_with_the_model_that_was_there(merge):
     assert kept.name.startswith("merged-before-")
     assert (kept / "model-2.safetensors").read_text() == "old"
     assert str(kept) in result.stdout                   # and says where it is
+
+
+@pytest.mark.parametrize("steps", [(), (30, 200)])
+def test_a_training_that_did_not_end_is_not_merged(merge, tmp_path, steps):
+    """The error came after the base model was downloaded and loaded, and spoke
+    of a file that is missing on the Hub (Phase 339)."""
+    lora = tmp_path / "data" / "output" / "lora-out"
+    (lora / "adapter_model.safetensors").unlink()
+    for step in steps:
+        (lora / f"checkpoint-{step}").mkdir()
+    result, models = merge("new", "model.safetensors")
+    assert result.returncode != 0 and not list(models.iterdir())
+    assert "that training did not end" in result.stderr
+    assert ("adapter_dir=lora-out/checkpoint-200" in result.stderr) == bool(steps)
 
 
 def test_a_merge_that_breaks_off_leaves_the_model_that_was_there(merge):

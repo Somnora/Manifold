@@ -22492,3 +22492,10 @@ from the few short rows.
 - The texts of a row are counted without what the chat template puts around them, so the count is a little low. A row
   that is called too long is too long.
 - A row that cannot be read, or a tokenizer that we may not have, stops nothing: the log says that nobody measured.
+
+## 2026-12-28 - Phase 339: a training that did not end is not merged
+
+Axolotl writes `adapter_config.json` when a training begins and `adapter_model.safetensors` when it ends. `lora-merge`
+looked for the first only. With a training that was broken off it downloaded and loaded the whole base model, and then
+peft spoke of a file that the Hub does not have. It looks for the weights first now, and names both ways on: run the
+training again (it goes on, Phase 332), or merge its last checkpoint.

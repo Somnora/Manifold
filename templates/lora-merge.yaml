@@ -68,6 +68,18 @@ env:
     if not os.path.isfile(cfg_path):
         sys.exit("manifold: no adapter_config.json in " + adapter +
                  " (is adapter_dir the finetune output_dir?)")
+    if not any(os.path.isfile(os.path.join(adapter, "adapter_model" + end))
+               for end in (".safetensors", ".bin")):
+        # Axolotl writes the config when it begins and the weights when it ends.
+        # peft would say so only after the whole base model is loaded.
+        steps = sorted((name for name in os.listdir(adapter)
+                        if name.startswith("checkpoint-") and name[11:].isdigit()),
+                       key=lambda name: int(name[11:]))
+        sys.exit("manifold: no adapter_model.safetensors in " + adapter +
+                 ": that training did not end. Run it again with the same "
+                 "output_dir, it goes on where it stopped" +
+                 (", or merge what it had learned by then: adapter_dir=" +
+                  sys.argv[1].rstrip("/") + "/" + steps[-1] if steps else ""))
     base = override or json.load(open(cfg_path))["base_model_name_or_path"]
     print("manifold: base=" + base + "  adapter=" + adapter + "  ->  " + out,
           flush=True)
