@@ -698,8 +698,9 @@ async def test_the_capacity_precheck_is_unknown_for_gcp(rig):
 def test_a_gcp_auto_managed_job_is_not_parked_on_a_capacity_guess(tmp_path):
     """THE bug (a): region 'us-central1' is not one of GCP's zone strings,
     so the job parked in 'waiting' forever with 'no g2-standard-4 capacity
-    in us-central1' - a reading nobody had made. It now reaches the
-    guarded launch path, which refuses with the real reason."""
+    in us-central1' - a reading nobody had made. It is refused with the
+    real reason when it is queued (Phase 328), and one that is queued
+    already reaches the guarded launch path, which says the same."""
     from tests.test_auto_manage import _app, _fast
     from tests.test_provider_toggle import use_mock_gcp
 
@@ -711,9 +712,13 @@ def test_a_gcp_auto_managed_job_is_not_parked_on_a_capacity_guess(tmp_path):
             "auto_manage": True, "gpu_type": "g2-standard-4",
             "region": "us-central1", "filesystem": "manifold-vol-demo",
             "provider": "gcp"})
-        assert resp.status_code == 202, resp.text
-        task = wait_task(client, resp.json()["task"]["id"],
-                         ("failed", "succeeded"))
+        assert resp.status_code == 400, resp.text
+        assert "lives in us-central1-a" in resp.json()["detail"]
+        task = wait_task(client, app.state.dispatcher.queue.enqueue(
+            template="whisper-batch", parameters={}, auto_manage=True,
+            gpu_type="g2-standard-4", region="us-central1",
+            filesystem="manifold-vol-demo", provider="gcp"),
+            ("failed", "succeeded"))
         assert task["lifecycle"] == "failed", task
         assert "capacity" not in (task["lifecycle_detail"] or "")
         assert "us-central1" in task["error"]
