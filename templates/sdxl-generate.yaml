@@ -34,10 +34,12 @@ parameters:
     description: The image prompt
   - name: count
     type: integer
+    min: 1
     default: 4
     description: Number of images to generate
   - name: steps
     type: integer
+    min: 1
     default: 30
     description: Inference steps (quality vs speed)
   - name: run_name

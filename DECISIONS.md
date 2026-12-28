@@ -22003,3 +22003,27 @@ Phase 306 kept in memory which machines it had dealt with. One that stayed, beca
 could not be saved, was therefore tried again after a restart of Manifold, when somebody might be using
 it. How it went is now written on the cancelled job, where one can read it, and that settles it. A
 machine that another job was given to in the meantime is left alone from the start.
+
+## 2026-12-27 - Phase 311: a parameter says which values it takes
+
+The templates' own scripts refused what they could not work with: `holdout_pct` 60, a judge's `threshold`
+of 70, `quant: q4`, `student_device: gpu`. They did so in the container, after a machine had been launched
+for the job and the image had been downloaded. The form showed a text field for a choice of two words.
+
+**What.** A parameter of a template may have `choices`, `min` and `max`. The backend refuses any other value
+with the rest of the parameters, when the job is queued. The form shows a list to choose from, or the range,
+and every list of templates that an agent reads has them. They go into the run capsule, whose copy a job
+is sent from. The scripts still ask for themselves; a test compares the two.
+
+- *Exactly the value, also in upper and lower case.* `CPU` for `student_device` worked before and is refused
+  now, with the list. Turning it into the nearest choice would run a job with something that nobody wrote.
+- *A limit that makes no sense* (a text, a `min` above the `max`, a default outside of it) is refused when
+  a template is saved. In a file it is a warning and limits nothing: that file ran until now, when the key
+  did nothing.
+- *Left alone:* names that change with a release (parsers, KV cache types, TAO's tasks), and Whisper's sizes,
+  because any model on Hugging Face may stand there too. Its 100 languages too: they would be in every
+  list of templates that a small local model reads.
+
+vLLM takes only nine values for the highest LoRA rank, and ends when it shall keep fewer adapters in memory
+than it serves. Neither is refused: the start script takes the next higher rank and keeps as many as are
+served, which is what "at most 24" and `max_loras: 12` ask for.

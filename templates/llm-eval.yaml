@@ -74,14 +74,17 @@ parameters:
     description: Loopback port of a vllm-serve job on this instance (ignored when the judge and teacher URLs are set)
   - name: limit
     type: integer
+    min: 0
     default: 0
     description: Max held-out items to grade (0 = all). Use a small number to test.
   - name: max_new_tokens
     type: integer
+    min: 1
     default: 512
     description: Generation budget for each student answer
   - name: student_device
     type: string
+    choices: [auto, cpu, cuda]
     default: auto
     description: auto = GPU when one is free, else CPU. cpu = force CPU, the escape hatch for running beside a live teacher (slow).
   - name: judge_base_url

@@ -106,6 +106,7 @@ parameters:
     description: Name for the .gguf; it lands at <filesystem>/models/<name>.gguf
   - name: quant
     type: string
+    choices: [Q4_K_M, Q5_K_M, Q8_0, F16]
     default: Q4_K_M
     description: "Quantization: Q4_K_M (smallest, the usual choice), Q5_K_M (a little bigger, a little better), Q8_0 (near-lossless, ~2x Q4), F16 (no quantization, largest)"
   - name: keep_f16

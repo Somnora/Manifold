@@ -33,14 +33,17 @@ parameters:
     description: Output directory name, created under <filesystem>/outputs. A training that was broken off there goes on; a complete one is kept under another name.
   - name: steps
     type: integer
+    min: 1
     default: 20000
     description: Fine-tune steps (20k is the documented SmolVLA baseline)
   - name: batch_size
     type: integer
+    min: 1
     default: 4
     description: Batch size (4 keeps the 450M base within an A10)
   - name: save_freq
     type: integer
+    min: 1
     default: 5000
     description: Checkpoint every N steps
 

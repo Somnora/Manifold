@@ -178,6 +178,24 @@ const install = async (status) => {
   await page.getByLabel(/^model_id/).fill("org/model");
   ok(await page.locator("pre").getByText("org/model").first().waitFor().then(() => true, () => false),
      "and with it the config is there");
+
+  // Which values a parameter takes was found out by the job's own script, on a
+  // machine that had been launched for it.
+  await template.selectOption("llm-synthesize");
+  const format = page.getByLabel(/^output_format/);
+  ok((await format.locator("option").allTextContents()).join() === "records,alpaca",
+     "a parameter with two values is a choice of two");
+  await page.getByLabel(/^input_path/).fill("rows.csv");
+  await page.getByLabel(/^instruction/).fill("Summarize");
+  await format.selectOption("alpaca");
+  ok(await page.locator("pre").getByText("alpaca").first().waitFor().then(() => true, () => false),
+     "and what is chosen is in the config");
+  const share = page.getByLabel(/^holdout_pct/);
+  await share.fill("60");
+  ok(await page.getByText("'holdout_pct' takes 0 to 50, not 60").waitFor().then(() => true, () => false) &&
+     await page.getByText("integer, 0 to 50").count() === 1 &&
+     await share.evaluate((e) => !e.checkValidity()),
+     "a number outside of its range is refused, and the range stands there");
   await page.close();
 }
 {

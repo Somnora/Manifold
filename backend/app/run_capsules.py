@@ -106,6 +106,7 @@ def template_spec_yaml(template: JobTemplate) -> str:
                 **({"default": p.default} if not p.required else {}),
                 **({"arg_allowlist": list(p.arg_allowlist)}
                    if p.arg_allowlist else {}),
+                **p.limits(),
             }
             for p in template.parameters
         ]

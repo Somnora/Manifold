@@ -39,7 +39,7 @@ image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime
 # The bash -c '...' argv0 pattern keeps $vars for the CONTAINER shell.
 command: >-
   bash -c 'python /scripts/render.py --in /images --out /out
-  --resolution {{resolution}}' argv0
+  --resolution {{resolution}} --style {{style}}' argv0
 parameters:
   - name: input_dir
     type: string            # string | integer | number | boolean
@@ -49,6 +49,12 @@ parameters:
     type: integer
     description: Output resolution
     default: 512
+    min: 64                 # max: works the same way
+  - name: style
+    type: string
+    description: How it is drawn
+    default: clay
+    choices: [clay, wireframe]
 volumes:
   # Your own script: put render.py into scripts/ on the filesystem.
   - host: "{persistent}/scripts"
@@ -68,6 +74,11 @@ env:
 gpu:
   min_vram_gib: 24
 ```
+
+`min`, `max` and `choices` say which values a parameter takes. Any other one is
+refused when the job is queued, before a machine is launched for it, and the
+form on the Jobs page shows a list to choose from. Without them a wrong value is
+only found by your script, on a machine that you pay for.
 
 `min_vram_gib` is compared when a machine is launched only for this job: one
 with less GPU memory is refused before it costs anything. The memory of all its
@@ -113,7 +124,7 @@ enforces, at save time:
 - **Values that would count as something else** are refused in the same way,
   with what to write instead: `KEY: true` in `env` would arrive as `True` and
   `012` as `10` (put both in quotes), `command` is one text and not a list, and
-  a parameter's default has to fit its type.
+  a parameter's default has to fit its type and its own `min`, `max` and `choices`.
   Docker Compose's short forms (`"./data:/data"`, `"8000:8000"`) are not
   understood; the refusal shows how the entry is written here.
 

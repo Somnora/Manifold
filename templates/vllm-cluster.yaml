@@ -186,10 +186,12 @@ parameters:
     description: The API port (127.0.0.1 on node 0 across nodes; the loopback publish on one machine).
   - name: tensor_parallel
     type: integer
+    min: 1
     default: 8
     description: Tensor parallel degree (the GPUs of one node).
   - name: pipeline_parallel
     type: integer
+    min: 1
     default: 1
     description: Pipeline parallel degree (one stage per node across a cluster). tensor_parallel x pipeline_parallel = every GPU the model spans.
   - name: max_context

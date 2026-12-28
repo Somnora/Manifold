@@ -9,6 +9,13 @@ function valueOf(p: TemplateParameter, values: Record<string, string>): string {
   return p.default != null ? String(p.default) : "";
 }
 
+// "1 to 10", for the line above the field.
+function rangeOf({ min, max }: TemplateParameter): string {
+  if (min != null && max != null) return `, ${min} to ${max}`;
+  if (min != null) return `, ${min} or more`;
+  return max != null ? `, ${max} or less` : "";
+}
+
 // The whole point of this component: it renders ANY template's parameter
 // schema. Adding a new template YAML requires zero frontend changes.
 export function ParameterForm({
@@ -127,7 +134,10 @@ export function ParameterForm({
                 {p.name}
                 {p.required && <span className="ml-1 text-red-500">*</span>}
               </span>
-              <span className="font-normal text-zinc-400">{p.type}</span>
+              <span className="font-normal text-zinc-400">
+                {p.type}
+                {rangeOf(p)}
+              </span>
             </span>
             {p.type === "boolean" ? (
               <select
@@ -142,11 +152,31 @@ export function ParameterForm({
                 <option value="true">true</option>
                 <option value="false">false</option>
               </select>
+            ) : p.choices ? (
+              <select
+                className={field}
+                value={currentValue(p)}
+                required={p.required}
+                onFocus={() => setFocusedField(p.name)}
+                onBlur={() => setFocusedField(null)}
+                onChange={(e) =>
+                  setValues((v) => ({ ...v, [p.name]: e.target.value }))
+                }
+              >
+                {/* What is chosen is shown even when it is none of them. */}
+                {[...new Set([currentValue(p), ...p.choices.map(String)])].map((c) => (
+                  <option key={c} value={c}>
+                    {c || (p.choices?.includes("") ? "(empty)" : "Choose one")}
+                  </option>
+                ))}
+              </select>
             ) : (
               <input
                 className={field}
                 type={p.type === "string" ? "text" : "number"}
                 step={p.type === "number" ? "any" : undefined}
+                min={p.min}
+                max={p.max}
                 value={currentValue(p)}
                 placeholder={p.default != null ? String(p.default) : ""}
                 required={p.required}

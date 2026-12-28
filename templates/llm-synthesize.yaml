@@ -74,10 +74,12 @@ parameters:
     description: Loopback port of the vllm-serve job on this instance (ignored when teacher_base_url is set)
   - name: limit
     type: integer
+    min: 0
     default: 0
     description: Max records to process (0 = all). Use a small number to test.
   - name: output_format
     type: string
+    choices: [records, alpaca]
     default: records
     description: records = {record, synthesis} rows; alpaca = {instruction, input, output} rows, with the same as a chat in messages, that axolotl-finetune trains on directly (distillation)
   - name: teacher_base_url
@@ -90,6 +92,8 @@ parameters:
     description: Teacher model id. Empty = auto-discover the one model this instance is serving.
   - name: holdout_pct
     type: integer
+    min: 0
+    max: 50
     default: 0
     description: Percent of generated rows (0 to 50) held back into eval-<output_name>.jsonl for llm-eval, so the scorecard never grades on training data. 0 = no holdout.
   - name: env_file

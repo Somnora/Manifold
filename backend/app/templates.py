@@ -186,10 +186,35 @@ class TemplateParameter:
     # "-" (parameter_value_problems). Otherwise the allowlist is a locked
     # door beside an open one - a flag simply rides in through model_id.
     arg_allowlist: tuple[str, ...] = ()
+    # Phase 311: which values it takes. The scripts asked themselves, and by
+    # then a machine was running for a job that ended with one sentence.
+    choices: tuple = ()
+    min: float | None = None
+    max: float | None = None
 
     @property
     def required(self) -> bool:
         return self.default is None
+
+    def limits(self) -> dict:
+        """choices, min and max as far as there are any, for whoever shows
+        this parameter or writes it down."""
+        said = {"choices": list(self.choices), "min": self.min, "max": self.max}
+        return {key: value for key, value in said.items() if value not in (None, [])}
+
+    def refuses(self, value) -> str | None:
+        """What to say about a value that it does not take, else None."""
+        if self.choices and value not in self.choices:
+            names = ", ".join(str(choice) or '""' for choice in self.choices)
+            return f"takes one of {names}, not {shown(value)}"
+        if ((self.min is None or value >= self.min)
+                and (self.max is None or value <= self.max)):
+            return None
+        if self.max is None:
+            return f"takes {self.min} or more, not {shown(value)}"
+        if self.min is None:
+            return f"takes {self.max} or less, not {shown(value)}"
+        return f"takes {self.min} to {self.max}, not {shown(value)}"
 
 
 @dataclass
@@ -334,6 +359,7 @@ class JobTemplate:
                     # permitted instead of discovering the wall by hitting it.
                     **({"arg_allowlist": list(p.arg_allowlist)}
                        if p.arg_allowlist else {}),
+                    **p.limits(),
                 }
                 for p in self.parameters
             ],
@@ -398,7 +424,8 @@ KNOWN_KEYS = {
     "": ("name", "description", "image", "command", "parameters", "volumes",
          "ports", "env", "gpu", "role", "secret_env", "network", "cluster",
          "user", "entrypoint", "x86_only", "needs_model"),
-    "parameters": ("name", "type", "description", "default", "arg_allowlist"),
+    "parameters": ("name", "type", "description", "default", "choices", "min",
+                   "max", "arg_allowlist"),
     "volumes": ("host", "container", "read_only", "fallback_ephemeral",
                 "optional_persistent"),
     "ports": ("host", "container"),
@@ -492,6 +519,7 @@ def _not_as_written(raw: dict, written: dict) -> list[str]:
         name, default = p.get("name"), p.get("default")
         if not isinstance(p.get("arg_allowlist") or [], list):
             wrong.append(f"arg_allowlist of parameter '{name}' must be a list: [--max-len]")
+        wrong += _limits(p, texts)[1]
         if default is None:
             continue
         kind = p.get("type", "string")
@@ -505,6 +533,48 @@ def _not_as_written(raw: dict, written: dict) -> list[str]:
             wrong.append(f"the default of parameter '{name}' would arrive as "
                          f"{str(default)!r}: put {texts['default']} in quotes")
     return wrong
+
+
+def _limits(p: dict, texts: dict) -> tuple[dict, list[str]]:
+    """choices, min and max of one parameter, and what is wrong with them. When
+    anything is, none of them counts: in a file that is a warning, and a limit
+    that is not what its author meant would refuse every job."""
+    name, kind = p.get("name"), p.get("type", "string")
+    found, wrong = {}, []
+    for key in ("choices", "min", "max"):
+        given = p.get(key)
+        if given is None or kind not in PARAMETER_TYPES:
+            continue
+        if kind == "boolean" or (kind == "string" and key != "choices"):
+            wrong.append(f"{key} of parameter '{name}' does nothing: its type is {kind}")
+            continue
+        if key == "choices" and not (isinstance(given, list) and given):
+            wrong.append(f"choices of parameter '{name}' must be a list: [small, large]")
+            continue
+        try:
+            found[key] = (tuple(read_value(kind, one) for one in given)
+                          if key == "choices" else read_value(kind, given))
+        except (TypeError, ValueError, OverflowError):
+            wrong.append(f"{key} of parameter '{name}' must be {kind}, got {shown(given)}")
+            continue
+        if key == "choices" and kind == "string":
+            wrong += [f"{text} in the choices of parameter '{name}' would arrive as "
+                      f"{value!r}: put {text} in quotes"
+                      for value, text in zip(found[key], texts.get(key) or [])
+                      if value != text]
+    if not wrong and found:
+        if found.get("min", -math.inf) > found.get("max", math.inf):
+            wrong.append(f"min of parameter '{name}' is above its max")
+        elif p.get("default") is not None:
+            try:
+                said = TemplateParameter(str(name), kind, "", **found).refuses(
+                    read_value(kind, p["default"]))
+            except (TypeError, ValueError, OverflowError):
+                said = None         # said of the default itself
+            if said:
+                wrong.append(f"the default of parameter '{name}' is not one of its own "
+                             f"values: it {said}")
+    return ({} if wrong else found), wrong
 
 
 def read_value(kind: str, raw):
@@ -566,12 +636,13 @@ def parse_template(text: str, source: str = "<inline>", *,
             f"template '{name}': a key stands in it twice, and only the last "
             f"one would count: {', '.join(lost)}. It was not saved.")
 
-    wrong = _not_as_written(raw, as_written(text))
+    written = as_written(text)
+    wrong = _not_as_written(raw, written)
     if wrong and author_role is not None:
         raise TemplateError(f"template '{name}': {'; '.join(wrong)}. It was not saved.")
 
     parameters = []
-    for p in raw.get("parameters") or []:
+    for p, texts in zip(raw.get("parameters") or [], written.get("parameters") or []):
         if not p.get("name") or not p.get("description"):
             raise TemplateError(
                 f"template '{name}': every parameter needs a name and a description"
@@ -591,7 +662,7 @@ def parse_template(text: str, source: str = "<inline>", *,
         parameters.append(TemplateParameter(
             name=str(p["name"]), type=ptype,
             description=str(p["description"]), default=p.get("default"),
-            arg_allowlist=tuple(str(f) for f in allowlist),
+            arg_allowlist=tuple(str(f) for f in allowlist), **_limits(p, texts)[0],
         ))
     declared = {p.name for p in parameters}
 
@@ -1071,8 +1142,11 @@ def parameter_value_problems(template: JobTemplate,
        positions; a template that wants free text passes it as its own
        argument instead (gpu-smoke shows the shape).
     5. A value that vLLM or SGLang would end with (engine_options.py).
+    6. One that the parameter does not take: its `choices`, `min` and `max`.
     """
-    problems = engine_options.problems(template.name, values)
+    problems = [f"parameter '{p.name}' {said}" for p in template.parameters
+                if p.name in values and (said := p.refuses(values[p.name]))]
+    problems += engine_options.problems(template.name, values)
     flag_params = [p.name for p in template.parameters if p.arg_allowlist]
     for p in template.parameters:
         if p.type != "string":

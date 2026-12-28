@@ -94,9 +94,11 @@ command: >
       if count(max_loras) > 0:
           cmd.extend(["--max-loras", str(count(max_loras))])
       if count(max_cpu_loras) > 0:
-          cmd.extend(["--max-cpu-loras", str(count(max_cpu_loras))])
+          cmd.extend(["--max-cpu-loras", str(max(count(max_cpu_loras), count(max_loras)))])
       if count(max_lora_rank) > 0:
-          cmd.extend(["--max-lora-rank", str(count(max_lora_rank))])
+          ranks = (1, 8, 16, 32, 64, 128, 256, 320, 512)
+          rank = min([r for r in ranks if r >= count(max_lora_rank)], default=count(max_lora_rank))
+          cmd.extend(["--max-lora-rank", str(rank)])
       for module in lora_modules.replace(",", " ").split():
           cmd.extend(["--lora-modules", module])
 
@@ -137,6 +139,7 @@ parameters:
     description: Container port for the API server (loopback-only on the host)
   - name: tensor_parallel
     type: integer
+    min: 1
     default: 1
     description: Shard the model across this many GPUs (set to 8 on one 8-GPU node for big MoE models)
   - name: tool_call_parser
@@ -154,7 +157,7 @@ parameters:
   - name: max_cpu_loras
     type: integer
     default: 8
-    description: Maximum number of LoRA adapters to cache in CPU memory when enable_lora is true.
+    description: Maximum number of LoRA adapters to cache in CPU memory when enable_lora is true (at least max_loras, or that many are cached).
   - name: lora_modules
     type: string
     default: ""
@@ -162,7 +165,7 @@ parameters:
   - name: max_lora_rank
     type: integer
     default: 64
-    description: Maximum rank for LoRA adapters.
+    description: Maximum rank for LoRA adapters. vLLM knows 1, 8, 16, 32, 64, 128, 256, 320 and 512; for another one it gets the next of them.
   - name: speculative_model
     type: string
     default: ""

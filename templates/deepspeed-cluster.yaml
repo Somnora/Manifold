@@ -106,6 +106,7 @@ parameters:
     description: PyTorch distributed rendezvous port (static rendezvous). Across nodes it is reachable only from the cluster's own nodes over the mesh.
   - name: nproc_per_node
     type: integer
+    min: 1
     default: 8
     description: Number of GPUs on each node.
   - name: config_path

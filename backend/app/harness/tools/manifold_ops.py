@@ -407,7 +407,7 @@ async def _list_templates(ctx, args, principal):
     return {"templates": [
         {"name": t.name, "description": t.description,
          "parameters": [{"name": p.name, "type": p.type, "required": p.required,
-                         "default": p.default} for p in t.parameters]}
+                         "default": p.default, **p.limits()} for p in t.parameters]}
         for t in ctx.services.templates.values()]}
 
 

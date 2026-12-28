@@ -59,6 +59,8 @@ parameters:
     description: What a good pair looks like; the judge scores each pair 1 to 10 against this
   - name: threshold
     type: integer
+    min: 1
+    max: 10
     default: 7
     description: Minimum score to keep a row (1 to 10)
   - name: port
@@ -67,6 +69,7 @@ parameters:
     description: Loopback port of the vllm-serve job on this instance (ignored when judge_base_url is set)
   - name: limit
     type: integer
+    min: 0
     default: 0
     description: Max rows to score (0 = all). Use a small number to test.
   - name: judge_base_url

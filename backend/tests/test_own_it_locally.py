@@ -216,7 +216,10 @@ def test_f16_skips_the_quantizer_entirely(quantize, tmp_path):
     assert (models / "s.gguf").read_text() == "GGUF-F16"
 
 
-def test_an_unknown_quant_is_refused_before_any_work(quantize, tmp_path):
+def test_an_unknown_quant_is_refused_before_any_work(quantize, tmp_path, monkeypatch):
+    # The backend refuses it first (Phase 311), but a job from an older capsule
+    # comes without its limits.
+    monkeypatch.setattr("app.templates.TemplateParameter.refuses", lambda *a: None)
     result, calls, _ = run_script(
         quantize, {"model_dir": "m", "output_name": "s", "quant": "Q3_K_XL"},
         tmp_path)

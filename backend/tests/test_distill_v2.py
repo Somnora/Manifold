@@ -461,9 +461,12 @@ def test_holdout_never_empties_either_side(tmp_path):
     assert "2 training rows and 0 eval rows" in result.stderr
 
 
-def test_holdout_over_fifty_is_refused(tmp_path):
+def test_holdout_over_fifty_is_refused(tmp_path, monkeypatch):
     """A holdout big enough to starve the training file is refused where
     it is free, not discovered as an axolotl failure on a paid GPU."""
+    # The backend refuses it first (Phase 311), but a job from an older capsule
+    # comes without its limits.
+    monkeypatch.setattr("app.templates.TemplateParameter.refuses", lambda *a: None)
     rows = json.dumps({"i": 1}) + "\n"
     result, _, _ = _synthesize(tmp_path, rows,
                                {"output_name": "d", "holdout_pct": 90})
@@ -1144,7 +1147,10 @@ def test_eval_cpu_escape_hatch_and_limit(tmp_path):
     assert {e["device"] for e in logged} == {"cpu"}
 
 
-def test_eval_rejects_a_bad_device_and_a_credentialled_url(tmp_path):
+def test_eval_rejects_a_bad_device_and_a_credentialled_url(tmp_path, monkeypatch):
+    # The backend refuses it first (Phase 311), but a job from an older capsule
+    # comes without its limits.
+    monkeypatch.setattr("app.templates.TemplateParameter.refuses", lambda *a: None)
     result, _, _, _ = _eval(tmp_path, held(1), {"student_device": "tpu"},
                             pick=lambda a, b: "TIE", poison=True)
     assert result.returncode != 0

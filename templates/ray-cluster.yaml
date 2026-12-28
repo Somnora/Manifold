@@ -129,6 +129,7 @@ command: >
 parameters:
   - name: role
     type: string
+    choices: [head, worker]
     default: head
     description: head or worker. Filled in by Manifold for each node of a cluster group (rank 0 is the head); on one machine it is the head.
   - name: node_rank
@@ -165,10 +166,12 @@ parameters:
   # device ids that do not exist.
   - name: num_gpus
     type: integer
+    min: 0
     default: 0
     description: GPUs on this node to expose to Ray. 0 = let Ray detect them (recommended); a number overrides detection.
   - name: join_timeout
     type: integer
+    min: 1
     default: 1200
     description: Seconds a worker waits for the head's GCS port to answer before giving up (the nodes pull the image at their own pace).
 

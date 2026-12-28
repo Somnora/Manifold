@@ -699,7 +699,7 @@ class Autopilot:
                 "description": t.description,
                 "parameters": [
                     {"name": p.name, "type": p.type,
-                     "required": p.required, "default": p.default}
+                     "required": p.required, "default": p.default, **p.limits()}
                     for p in t.parameters
                 ],
             }

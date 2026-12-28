@@ -580,6 +580,10 @@ export type TemplateParameter = {
   description: string;
   default: string | number | boolean | null;
   required: boolean;
+  // The values it takes; the backend refuses the others.
+  choices?: (string | number)[];
+  min?: number;
+  max?: number;
 };
 
 export type Template = {

@@ -201,18 +201,22 @@ parameters:
     description: The API port (127.0.0.1 on node 0 across nodes; the loopback publish on one machine).
   - name: tensor_parallel
     type: integer
+    min: 1
     default: 8
     description: Tensor parallel size (--tp-size; the GPUs of one node).
   - name: pipeline_parallel
     type: integer
+    min: 1
     default: 1
     description: Pipeline parallel size (--pp-size; one stage per node across a cluster).
   - name: attn_dp_size
     type: integer
+    min: 1
     default: 1
     description: Attention data parallel size (--attn-dp-size). SGLang rejects --dp-size above 1 across nodes; this is its multi-node data parallelism.
   - name: ep_size
     type: integer
+    min: 1
     default: 1
     description: Expert parallel size for mixture-of-experts models (--ep-size; SGLang 1.0 has no --enable-ep-moe).
   - name: max_context

@@ -47,10 +47,12 @@ parameters:
     description: Output directory name, created under <filesystem>/outputs. An earlier model there is kept under another name.
   - name: max_iters
     type: integer
+    min: 1
     default: 2000
     description: Training iterations (2000 makes coherent-ish Shakespeare in minutes)
   - name: eval_interval
     type: integer
+    min: 1
     default: 500
     description: Evaluate and checkpoint every N iterations (at least once, at the end)
 
