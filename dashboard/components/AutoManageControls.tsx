@@ -8,29 +8,52 @@ import {
   launchRegions,
   machineName,
   machinesByPrice,
-  type Filesystem,
   type InstanceTypeInfo,
   type Region,
 } from "@/lib/api";
-import { formatMoney } from "@/lib/format";
+import { cloudName, formatMoney } from "@/lib/format";
+import { regionOfZone } from "@/lib/volumes";
 import { ONCE, usePolling } from "@/lib/usePolling";
-import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
 
-// The cloud every option in this form comes from, and so the cloud the
-// Jobs page must name when it queues the job, sizes the model against the
-// chosen GPU, or prices the run. Exported so those three read it from the
-// form that made the choice instead of each assuming one.
-//
-// It is Lambda because the third step is a Lambda filesystem. Naming it
-// matters: with no provider, the catalog routes answer for Lambda while
-// POST /tasks resolves the account default, and on a GCP-default account
-// every GPU this form offered was refused.
-export const AUTO_MANAGE_PROVIDER = LAMBDA_PROVIDER;
+// The clouds that have storage which outlives the machine. A job's files have
+// to be somewhere when its machine is gone.
+const CLOUDS = [LAMBDA_PROVIDER, "gcp"];
 
-const NOTHING: [Record<string, InstanceTypeInfo>, Region[], Filesystem[]] = [{}, [], []];
+// A Lambda filesystem or a Google data volume. A job waits for a volume that
+// another machine has, so that one can be chosen; one that Manifold did not
+// make is never mounted.
+type Storage = { name: string; region: string; label: string; usable: boolean };
+
+const NOTHING: [Record<string, InstanceTypeInfo>, Region[], Storage[]] = [{}, [], []];
+
+async function storageOf(cloud: string): Promise<Storage[]> {
+  if (cloud === LAMBDA_PROVIDER)
+    return (await api.filesystems()).map((f) => ({
+      name: f.name,
+      region: f.region,
+      label: f.name,
+      usable: true,
+    }));
+  return (await api.volumes()).volumes.map((v) => ({
+    name: v.name,
+    region: v.zone,
+    label:
+      `${v.name} · ${v.size_gb} GiB` +
+      (!v.known_to_manifold
+        ? " · not created by Manifold"
+        : v.attached_to.length > 0
+          ? ` · in use by ${v.attached_to[0]}, the job waits for it`
+          : ""),
+    usable: v.known_to_manifold,
+  }));
+}
 
 export type AutoManageState = {
   enabled: boolean;
+  // The cloud that the other three belong to, "" until it is known. The Jobs
+  // page names it when it queues the job, sizes the model and prices the run:
+  // left out, some routes answer for Lambda and others for the default cloud.
+  provider: string;
   gpu_type: string;
   region: string;
   filesystem: string;
@@ -41,7 +64,8 @@ export type AutoManageState = {
 // form), runs the job, syncs outputs, and terminates it — so nothing bills
 // while there is no work. The GPU/region/filesystem cascade mirrors the
 // launch form: available GPUs first, regions with capacity for that GPU, then
-// the region-locked filesystems.
+// the region-locked filesystems. At Google a data volume is the filesystem, and
+// it is locked to a zone.
 export function AutoManageControls({
   value,
   isServer,
@@ -53,16 +77,32 @@ export function AutoManageControls({
   isServer: boolean;
   onChange: (next: AutoManageState) => void;
 }) {
-  const { data: offer, error: loadError } = usePolling(
-    () =>
-      Promise.all([
-        api.instanceTypes(AUTO_MANAGE_PROVIDER),
-        api.regions(AUTO_MANAGE_PROVIDER),
-        api.filesystems(),
-      ]),
+  const { data: settings, error: settingsError } = usePolling(
+    () => api.preferences(),
     ONCE,
   );
+  const usual = settings?.preferences.providers.default_provider;
+  const cloud =
+    value.provider ||
+    (usual && CLOUDS.includes(usual)
+      ? usual
+      : usual || settingsError
+        ? LAMBDA_PROVIDER
+        : "");
+  const { data: offer, error: loadError } = usePolling(
+    async () =>
+      cloud
+        ? Promise.all([
+            api.instanceTypes(cloud),
+            api.regions(cloud),
+            storageOf(cloud),
+          ])
+        : NOTHING,
+    ONCE,
+    cloud,
+  );
   const [types, regions, filesystems] = offer ?? NOTHING;
+  const google = cloud === "gcp";
 
   const set = (patch: Partial<AutoManageState>) =>
     onChange({ ...value, ...patch });
@@ -81,7 +121,7 @@ export function AutoManageControls({
 
   const selectedType = types[value.gpu_type];
   const fsRegions = useMemo(
-    () => new Set(filesystems.map((f) => f.region)),
+    () => new Set(filesystems.filter((f) => f.usable).map((f) => f.region)),
     [filesystems],
   );
   const regionOptions = useMemo(() => {
@@ -103,34 +143,43 @@ export function AutoManageControls({
     [filesystems, value.region],
   );
 
-  // Seed a sensible default GPU (cheapest with capacity) once types load and
-  // the user turns auto-manage on without a choice yet.
+  // What the four start with, and what they become when one of them changes:
+  // the cheapest GPU to be had, a region that has it (one where a filesystem
+  // is, if there is one) and a filesystem in that region. All at once, so that
+  // no step works with what the one before has just replaced.
   useEffect(() => {
-    if (!value.enabled || value.gpu_type || typeOptions.length === 0) return;
-    set({ gpu_type: cheapestGpu(types) });
-  }, [value.enabled, value.gpu_type, typeOptions]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Keep region valid for the GPU (prefer one that already has a filesystem).
-  useEffect(() => {
-    const avail = launchRegions(selectedType);
-    if (avail.length === 0) return;
-    if (!avail.includes(value.region)) {
-      set({ region: avail.find((r) => fsRegions.has(r)) ?? avail[0] });
-    }
-  }, [value.gpu_type, selectedType, fsRegions]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Keep the filesystem inside the chosen region.
-  useEffect(() => {
-    if (fsInRegion.length > 0 && !fsInRegion.some((f) => f.name === value.filesystem)) {
-      set({ filesystem: fsInRegion[0].name });
-    }
-  }, [value.region, fsInRegion]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!value.enabled || !cloud || !offer) return;
+    const gpu_type = types[value.gpu_type] ? value.gpu_type : cheapestGpu(types);
+    const avail = launchRegions(types[gpu_type]);
+    const priced = types[gpu_type]?.price_basis_region;
+    const region =
+      avail.length === 0 || avail.includes(value.region)
+        ? value.region
+        : (avail.find((r) => fsRegions.has(r)) ??
+          avail.find((r) => regionOfZone(r) === priced) ??
+          avail[0]);
+    const usable = filesystems.filter((f) => f.region === region && f.usable);
+    const filesystem = usable.some((f) => f.name === value.filesystem)
+      ? value.filesystem
+      : (usable[0]?.name ?? "");
+    const next = { enabled: true, provider: cloud, gpu_type, region, filesystem };
+    if (
+      cloud !== value.provider ||
+      gpu_type !== value.gpu_type ||
+      region !== value.region ||
+      filesystem !== value.filesystem
+    )
+      onChange(next);
+  }, [value, cloud, offer, types, filesystems, fsRegions, onChange]);
 
   const field =
     "w-full min-w-0 max-w-full rounded border border-zinc-300 bg-white px-2 py-1 text-xs";
   const outOfCapacity =
     !!selectedType && launchRegions(selectedType).length === 0;
-  const noFs = value.region !== "" && fsInRegion.length === 0;
+  const noFs =
+    offer !== null && value.region !== "" && !fsInRegion.some((f) => f.usable);
+  const place = google ? "zone" : "region";
+  const storage = google ? "data volume" : "filesystem";
 
   return (
     <div className="rounded border border-sky-200 bg-sky-50/60 p-3">
@@ -163,11 +212,31 @@ export function AutoManageControls({
               applies, or launch an instance and run it there.
             </p>
           )}
-          <LambdaOnlyNote className="mt-2" />
           {loadError && (
             <p className="mt-2 text-xs text-red-700">{loadError}</p>
           )}
-          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label className="block min-w-0 text-[11px] font-medium text-sky-900">
+              Cloud
+              <select
+                className={`${field} mt-0.5`}
+                value={cloud}
+                onChange={(e) =>
+                  set({
+                    provider: e.target.value,
+                    gpu_type: "",
+                    region: "",
+                    filesystem: "",
+                  })
+                }
+              >
+                {CLOUDS.map((name) => (
+                  <option key={name} value={name}>
+                    {cloudName(name)}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label className="block min-w-0 text-[11px] font-medium text-sky-900">
               GPU
               <select
@@ -185,7 +254,7 @@ export function AutoManageControls({
               </select>
             </label>
             <label className="block min-w-0 text-[11px] font-medium text-sky-900">
-              Region
+              {google ? "Zone" : "Region"}
               <select
                 className={`${field} mt-0.5`}
                 value={value.region}
@@ -193,10 +262,10 @@ export function AutoManageControls({
               >
                 {regionOptions.map((r) => (
                   <option key={r.code} value={r.code} disabled={!r.available}>
-                    {r.name} ({r.code})
+                    {r.name === r.code ? r.code : `${r.name} (${r.code})`}
                     {r.available
                       ? r.hasFs
-                        ? " · has filesystem"
+                        ? ` · has a ${storage}`
                         : ""
                       : " (n/a for this GPU)"}
                   </option>
@@ -204,19 +273,19 @@ export function AutoManageControls({
               </select>
             </label>
             <label className="block min-w-0 text-[11px] font-medium text-sky-900">
-              Filesystem
+              {google ? "Data volume" : "Filesystem"}
               <select
                 className={`${field} mt-0.5`}
                 value={value.filesystem}
                 onChange={(e) => set({ filesystem: e.target.value })}
                 disabled={fsInRegion.length === 0}
               >
-                {fsInRegion.length === 0 && (
-                  <option value="">none in this region</option>
+                {!value.filesystem && (
+                  <option value="">none in this {place}</option>
                 )}
                 {fsInRegion.map((f) => (
-                  <option key={f.name} value={f.name}>
-                    {f.name}
+                  <option key={f.name} value={f.name} disabled={!f.usable}>
+                    {f.label}
                   </option>
                 ))}
               </select>
@@ -226,7 +295,23 @@ export function AutoManageControls({
             <p className="mt-2 text-xs text-amber-700">
               {outOfCapacity
                 ? "That GPU is out of capacity everywhere right now. Manifold will keep waiting for a slot, or pick another GPU."
-                : "No filesystem in this region. Pick a region where you have one."}
+                : fsRegions.size > 0
+                  ? `No ${storage} in this ${place}. Pick a ${place} where you have one.`
+                  : `You have no ${storage} there yet. Make one on the Storage page: the job's files have to be somewhere when its machine is gone.`}
+            </p>
+          )}
+          {selectedType?.price_basis && (
+            <p className="mt-2 text-xs text-zinc-500">
+              {selectedType.price_basis}
+              {value.region &&
+                regionOfZone(value.region) !== selectedType.price_basis_region &&
+                ` Manifold does not have the rate of ${regionOfZone(value.region)}.`}
+            </p>
+          )}
+          {usual && !CLOUDS.includes(usual) && (
+            <p className="mt-2 text-xs text-zinc-500">
+              Your default cloud, {cloudName(usual)}, has no storage where a
+              job&rsquo;s files could stay.
             </p>
           )}
         </>

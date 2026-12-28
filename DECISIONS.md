@@ -22155,3 +22155,20 @@ volume is smaller than the model is refused before the launch.
   or in a zone where the machine is not offered.
 - *The first zone proposed is one that the price is for.* It was the first of the alphabet, in Asia, beside a
   price for the USA. The launch form has had this rule since Phase 111.
+
+## 2026-12-27 - Phase 319: the Jobs page rents a machine at Google too
+
+A job with a machine of its own ran at Google since Phase 114, asked for by an agent. The form on the Jobs
+page offered Lambda only, also to somebody whose default cloud is Google.
+
+**What.** The form has a cloud now and starts with the account's default. For Google the data volume takes the
+place of the filesystem and the zone that of the region.
+
+- *Lambda and Google only.* Shadeform has no storage that outlives a machine, and a job's files have to be
+  somewhere when its machine is gone. The form says so to somebody whose default it is.
+- *A volume that another machine has can be chosen:* the job waits for it (Phase 304). One that Manifold did
+  not make cannot, because it is never mounted.
+- *The four choices are settled in one step.* Four effects, one for each, worked with what the one before had
+  just replaced, and the cloud was lost that way. A region without a filesystem also kept the name of the one
+  chosen before, and the job was refused at its launch.
+- *The capacity watch stays with Lambda.* Google does not say what is free before a launch asks for it.

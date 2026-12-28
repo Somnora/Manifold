@@ -6,7 +6,7 @@ import { cloudName } from "@/lib/format";
 
 // One line saying which cloud a Lambda-only form works with.
 //
-// The auto-manage, capacity-watch and GPU-workspace forms list Lambda's
+// The capacity-watch and GPU-workspace forms list Lambda's
 // catalog and name Lambda on submit (see LAMBDA_PROVIDER in lib/api.ts).
 // That is a choice of cloud, so it is printed where the choice takes
 // effect: a form that quietly rented on Lambda for an account whose default

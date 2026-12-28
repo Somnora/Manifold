@@ -492,7 +492,67 @@ async function modelOnAVolume() {
   await page.close();
 }
 
-const checks = [deployWizard, modelOnAVolume, launchForm, launchChoices, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+// A machine for one job, at the account's default cloud or at the other one.
+async function jobOnItsOwnMachine() {
+  const page = await newPage();
+  await smallWorld(page);
+  await page.unroute(`${BASE}/preferences`);
+  await page.route(`${BASE}/preferences`, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.preferences.providers.default_provider = "gcp";
+    return route.fulfill({ response, json });
+  });
+  const volume = (name, zone, more = {}) => ({
+    name, zone, size_gb: 10, status: "READY", attached_to: [], mount_point: "/data",
+    list_price_usd_per_month: 1, known_to_manifold: true, ...more });
+  await page.route(`${BASE}/volumes`, (route) => route.fulfill({ json: { price_basis: "", volumes: [
+    volume("foreign", "x1-a", { known_to_manifold: false }),
+    volume("busy", "x2-a", { attached_to: ["box"] }), volume("free", "x2-a")] } }));
+  const sent = [];
+  await page.route(`${BASE}/tasks`, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: "Not today." } });
+  });
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  await page.locator("select", { has: page.locator('option[value="gpu-smoke"]') })
+    .first().selectOption("gpu-smoke");
+  await page.getByLabel("Auto-manage the instance for this job").check();
+  const field = (name) => page.locator("label", { hasText: new RegExp(`^${name}`) }).locator("select");
+  const shown = async () => (await Promise.all(["Cloud", "GPU", "(Zone|Region)", "(Data volume|Filesystem)"]
+    .map((name) => field(name).inputValue()))).join(" ");
+  const shows = async (what) => (await until(async () => (await shown()) === what)) || (await shown());
+  const queued = async () => {
+    const before = sent.length;
+    await page.getByRole("button", { name: /^Queue/ }).click();
+    await until(() => sent.length > before);
+    const { provider, gpu_type: gpu, region, filesystem } = sent.at(-1) ?? {};
+    return [provider, gpu, region, filesystem].join(" ");
+  };
+  let is = await shows("gcp google x2-a busy");
+  ok(is === true, `the default cloud, and the zone that has a volume (${is})`);
+  await field("Data volume").selectOption("free");
+  is = await queued();
+  ok(is === "gcp google x2-a free", `the job is queued for them (${is})`);
+  await field("Zone").selectOption("x1-a");
+  is = await shows("gcp google x1-a ");
+  ok(is === true && await field("Data volume").locator("option:disabled").count() === 1,
+     `a volume that Manifold did not make is not used (${is})`);
+  const before = sent.length;
+  await page.getByRole("button", { name: /^Queue/ }).click();
+  ok(await until(async () => await page.getByText("a zone and a data volume").count() === 1)
+     && sent.length === before, "and without one nothing is queued");
+  await field("Cloud").selectOption("lambda");
+  is = await shows("lambda cheap r2 two");
+  ok(is === true && await queued() === "lambda cheap r2 two", `the other cloud has its own (${is})`);
+  await field("Region").selectOption("r1");
+  is = await shows("lambda cheap r1 ");
+  ok(is === true, `a region without a filesystem does not keep the one before (${is})`);
+  await page.close();
+}
+
+const checks = [deployWizard, modelOnAVolume, jobOnItsOwnMachine, launchForm, launchChoices, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

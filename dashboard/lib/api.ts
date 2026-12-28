@@ -243,8 +243,8 @@ export function cheapestGpu(types: Record<string, InstanceTypeInfo>): string {
 
 export type Region = { code: string; name: string };
 
-// The cloud the auto-manage, capacity-watch and GPU-workspace forms work
-// with. Their storage step is a Lambda filesystem (region-locked, listed by
+// The cloud the capacity-watch and GPU-workspace forms work with, and one of
+// the two that the auto-manage form offers (Phase 319). Their storage step is a Lambda filesystem (region-locked, listed by
 // /filesystems, which answers for Lambda alone), so they are Lambda forms:
 // they read Lambda's catalog BY NAME and name Lambda again on submit.
 //

@@ -14,6 +14,7 @@ import {
   type Task,
   type Template,
   type RunCapsule,
+  LAMBDA_PROVIDER,
 } from "@/lib/api";
 import { ask } from "@/components/Ask";
 import { ModalPortal } from "@/components/ModalPortal";
@@ -27,7 +28,6 @@ import { TemplateEditor } from "@/components/TemplateEditor";
 import { DistillConfigPanel } from "@/components/DistillConfigPanel";
 import { OwnItLocallyPanel } from "@/components/OwnItLocallyPanel";
 import {
-  AUTO_MANAGE_PROVIDER,
   AutoManageControls,
   type AutoManageState,
 } from "@/components/AutoManageControls";
@@ -75,6 +75,7 @@ export default function JobsPage() {
   const [capsuleBusy, setCapsuleBusy] = useState(false);
   const [auto, setAuto] = useState<AutoManageState>({
     enabled: false,
+    provider: "",
     gpu_type: "",
     region: "",
     filesystem: "",
@@ -185,10 +186,8 @@ export default function JobsPage() {
   // omitted provider means the account's default cloud there, and sizing a
   // GPU from a catalog it is not in reads "unknown", which silently drops
   // the "will not fit" warning. A running instance knows its cloud. The
-  // auto-manage form's GPUs come from the one cloud that form lists.
-  const fitProvider = auto.enabled
-    ? AUTO_MANAGE_PROVIDER
-    : fitInstance?.provider;
+  // auto-manage form's GPUs come from the cloud that is chosen there.
+  const fitProvider = auto.enabled ? auto.provider : fitInstance?.provider;
   // No cloud to name (an instance row without one) = no check, rather than a
   // check against whichever cloud happens to be the default.
   const fitQuestion =
@@ -226,14 +225,18 @@ export default function JobsPage() {
               // The cloud the form's GPU, region and filesystem were
               // listed from. Without it the backend resolves the account
               // default and refuses a type from any other cloud.
-              provider: AUTO_MANAGE_PROVIDER,
+              provider: auto.provider,
               gpu_type: auto.gpu_type,
               region: auto.region,
               filesystem: auto.filesystem,
             }
           : undefined;
       if (auto.enabled && !autoConfig) {
-        setError("Auto-manage needs a GPU, region, and filesystem.");
+        setError(
+          auto.provider === "gcp"
+            ? "Auto-manage needs a GPU, a zone and a data volume."
+            : "Auto-manage needs a GPU, region, and filesystem.",
+        );
         setSubmitting(false);
         return;
       }
@@ -561,7 +564,7 @@ export default function JobsPage() {
                 instanceType={
                   auto.enabled && auto.gpu_type ? auto.gpu_type : undefined
                 }
-                provider={AUTO_MANAGE_PROVIDER}
+                provider={(auto.enabled && auto.provider) || LAMBDA_PROVIDER}
               />
 
               {isVllm && presets.length > 0 && (
