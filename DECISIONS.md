@@ -22992,3 +22992,16 @@ since before the update, still have no reasoning parser, and all that shows is o
 - *Filling the parsers in instead*: the model's name is a guess, and a wrong reasoning parser gives empty answers (phase 373).
   So it says "going by its name", and a parser that somebody chose is not questioned.
 - `reasoning_inline` of the agent probe now also sees a thought with only its closing tag.
+
+## 2026-12-28 - Phase 375: the chat does not run a tool that was only considered
+
+Phase 372 took a model's thoughts out of what Autopilot, the config writer and the dataset jobs read. The chat on a machine has a
+tool loop of its own, on by default, and read the whole text of a reply: with a server that has no reasoning parser it ran the
+first tool named in the thought, and the thought stood in the answer.
+
+- `answer_only` is the one rule for whoever acts on a whole answer: the thought between its tags goes, and so does what stands
+  before a closing tag alone. Autopilot, the config writer, the chat's tools and a session's summary use it. A reply that was cut
+  off and does not begin with its JSON is not searched for a tool.
+- Without tools the chat's stream goes through the gateway's own `ChatStreamNormalizer`, as `/v1` does: "Thinking…" and then the
+  answer. A closing tag alone stays there, because what was sent cannot be taken back; the line above the chat names the cause
+  (phase 374).

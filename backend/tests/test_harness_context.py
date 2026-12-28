@@ -688,6 +688,7 @@ def test_summary_failures_are_detected():
     assert ce.summary_from_reply("## Goal\nG", "length") is None
     assert ce.summary_from_reply(None, "stop") is None
     assert ce.summary_from_reply("<think>all thinking</think>", "stop") is None
+    assert ce.summary_from_reply("all thinking</think>\n## Goal\nG", "stop") == "## Goal\nG"
     assert ce.summary_from_reply("   ", "stop") is None
     assert ce.summary_from_reply("<think>t</think>\n## Goal\nG", "stop") == \
         "## Goal\nG"

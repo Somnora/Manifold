@@ -29,6 +29,7 @@ from app.gateway_middleware import (
     parse_leaked_call,
     repair_arguments,
     split_think,
+    answer_only,
     sse_data,
     sse_event,
     strip_code_fence,
@@ -352,6 +353,19 @@ def test_unterminated_think_is_all_reasoning():
 def test_split_think_whole_message():
     assert split_think("<think>why</think>because") == ("why", "because")
     assert split_think("<think></think>only answer") == (None, "only answer")
+
+
+@pytest.mark.parametrize("content, answer", [
+    ("because", "because"), ("", ""),
+    ("<think>why</think>\nbecause", "because"),
+    ("<think></think>because", "because"),
+    ("why</think>\n\nbecause", "because"),      # the opening tag stood in the prompt
+    ("<think>cut off", ""), ("<think></think>", ""),
+    # Its thought is over: what it then says about tags stays.
+    ("<think>why</think>It ends with </think>, always.", "It ends with </think>, always."),
+])
+def test_an_answer_without_its_thought(content, answer):
+    assert answer_only(content) == answer
 
 
 # -- the normalizer: text and reasoning ----------------------------------------

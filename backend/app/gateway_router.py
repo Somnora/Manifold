@@ -56,7 +56,7 @@ from .gateway_anthropic import (
     context_overflow_message,
     parse_context_overflow,
 )
-from .gateway_middleware import ThinkSplitter, sse_data
+from .gateway_middleware import ThinkSplitter, answer_only, sse_data
 from .gateway_balance import (
     Balance,
     ReplicaLoad,
@@ -756,10 +756,7 @@ async def _read_short(client, port: int, body: dict, tokens: int,
                 return ShortAnswer(text, True)
     text += "".join(piece for kind, piece in splitter.finish() if kind == "text")
     if not splitter.split:
-        # Some models get the opening tag in their prompt, so that only the
-        # closing one is in what they write (DeepSeek R1).
-        before, tag, after = text.partition(ThinkSplitter.CLOSE)
-        text = after.lstrip() if tag else before
+        text = answer_only(text)        # perhaps with a closing tag alone
     if odd is not None and not text:
         raise ModelClientError(
             f"it answered in an unexpected shape: {str(odd)[:200]}")

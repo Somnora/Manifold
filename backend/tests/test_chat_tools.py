@@ -127,6 +127,37 @@ def test_tool_loop_refuses_remote_code_without_policy(tmp_path):
         assert "remote_code_refused" in actions
 
 
+CONSIDERED = '{"action": "run_job", "args": {"template": "gpu-smoke", "parameters": {}}}'
+
+
+@pytest.mark.parametrize("reply, shown", [
+    (f"<think>I could send {CONSIDERED}. No: they only ask.</think>It is idle.", "It is idle."),
+    # A model that gets the opening tag in its prompt writes only the other.
+    (f"I could send {CONSIDERED}. No: they only ask.</think>\n\nIt is idle.", "It is idle."),
+    (f"I am sure that {CONSIDERED} would", None),       # its token limit, in a thought
+])
+def test_a_tool_that_was_only_considered_is_not_run(tmp_path, reply, shown):
+    """Phase 375: the first action in a model's thoughts was carried out."""
+    client, model = tooled_client(tmp_path, [reply])
+    if shown is None:
+        async def cut(port, payload):
+            return {"choices": [{"message": {"content": reply}, "finish_reason": "length"}]}
+        model.chat_completion = cut
+    with client:
+        [event] = chat(client, "i", "is the GPU busy?")
+        assert event["choices"][0]["delta"]["content"] == (shown or reply)
+        assert not [t for t in client.get("/tasks").json()["tasks"]
+                    if t["template"] == "gpu-smoke"]
+
+
+def test_a_tool_after_a_thought_is_run_and_the_thought_not_sent_back(tmp_path):
+    client, model = tooled_client(tmp_path, [
+        f"<think>A smoke test shows it.</think>{CONSIDERED}", "Queued."])
+    with client:
+        assert chat(client, "i", "check the GPU")[0]["tool"]["ok"] is True
+    assert model.requests[-1]["payload"]["messages"][-2]["content"] == CONSIDERED
+
+
 def test_tool_errors_are_data_not_crashes(tmp_path):
     client, model = tooled_client(tmp_path, [
         '{"action": "read_file", "args": {"path": "/etc/shadow"}}',

@@ -103,6 +103,8 @@ from . import uploads
 from . import volumes
 from .dispatcher import Dispatcher, ParameterError, coerce_parameters
 from .gateway_api import KEEPALIVE_COMMENT, SSE_HEADERS, register_gateway_routes
+from .gateway_middleware import (ChatStreamNormalizer, MiddlewareOptions,
+                                 OpenAIStreamEncoder, StreamError, answer_only)
 from .harness import EventHub, HarnessError, HarnessRuntime, HarnessStore, SwarmOrchestrator
 from .harness.mcp_client import McpClientManager, load_mcp_config, mcp_config_path
 from .harness.persistence import WAITING_FOR_ROLLBACK_REASON
@@ -4025,8 +4027,22 @@ def create_app(
         }
 
         async def relay():
+            # As /v1 does it: what the model thinks is no part of its answer.
+            events = ChatStreamNormalizer(MiddlewareOptions(repair_tools=False))
+            encoder = OpenAIStreamEncoder(fallback_id=f"chat-{task['id']}",
+                                          fallback_model=task["model_id"],
+                                          include_usage=True)
+
+            def lines(seen: list) -> list[str]:
+                return [line for item in seen for line in (
+                    [f'data: {{"error": {json.dumps(item.message)}}}\n\n']
+                    if isinstance(item, StreamError) else encoder.feed(item))]
+
             try:
-                async for line in gateway.chat_stream(plan, payload):
+                async for event in gateway.chat_stream(plan, payload):
+                    for line in lines(events.feed_sse(event)):
+                        yield line
+                for line in lines(events.finish()):
                     yield line
             except RouteError as exc:
                 # Mid-stream failure: surface it as an SSE event the panel
@@ -4095,8 +4111,12 @@ def create_app(
         try:
             for turn in range(MAX_TOOL_TURNS + 1):
                 choice = (await next_reply())["choices"][0]
-                text = choice["message"]["content"] or ""
+                # A tool that the model only considered is not run (Phase 375).
+                text = answer_only(choice["message"]["content"] or "")
                 parsed, _err = parse_action(text)
+                if (choice.get("finish_reason") == "length"
+                        and not text.lstrip().startswith(("{", "`"))):
+                    parsed = None       # perhaps the first half of a thought
                 if parsed is None or turn == MAX_TOOL_TURNS:
                     # Plain text (or out of turns): the final answer.
                     yield delta(text, choice.get("finish_reason"))

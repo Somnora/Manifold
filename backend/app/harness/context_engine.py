@@ -51,12 +51,12 @@ from typing import Callable, Mapping, NamedTuple
 from app.gateway_middleware import (
     ESTIMATE_BYTES_PER_TOKEN,
     _partial_tag_suffix,
+    answer_only,
     declared_tools as declared_tools_of,
     estimate_tokens,
     missing_required,
     parse_leaked_call,
     repair_arguments,
-    split_think,
 )
 
 # ---------------------------------------------------------------------------
@@ -98,7 +98,7 @@ COMPACTION_TAIL_FRACTION = 0.5
 # How much of the window the kept tail's budget sets aside for the summary.
 # The summarizing call may use min(max_output_tokens, 8192) tokens, but that
 # cap also pays for the thinking a reasoning model does before it writes
-# (split_think removes it), and five short sections are far smaller.
+# (answer_only removes it), and five short sections are far smaller.
 # Reserving the whole cap left no room for any kept turn at every window
 # below about 20K tokens (review finding conf10). An eighth of the window,
 # never more than the cap, still keeps the full 8192 from a 64K window up.
@@ -1516,8 +1516,7 @@ def summary_from_reply(content, finish_reason) -> str | None:
     the compaction turn was measured and stored (review round 4, conf12)."""
     if finish_reason == "length" or not isinstance(content, str):
         return None
-    _, text = split_think(content)
-    text = storable_text((text or "").strip())
+    text = storable_text(answer_only(content).strip())
     return text or None
 
 

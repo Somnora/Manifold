@@ -518,6 +518,18 @@ def split_think(content: str) -> tuple[str | None, str | None]:
     return (reasoning or None), (text or None)
 
 
+def answer_only(content: str) -> str:
+    """One whole answer without what the model thought first, for whoever acts
+    on it (Phases 372 and 375). Also when only the closing tag is there: some
+    models get the opening one in their prompt (DeepSeek R1, Qwen3.6). What the
+    gateway hands on keeps such a tag, because it may be what the text is about."""
+    thought, text = split_think(content)
+    if thought is None and text == content:
+        before, tag, after = content.partition(ThinkSplitter.CLOSE)
+        return after.lstrip() if tag else before
+    return text or ""
+
+
 class LeakedToolCallFilter:
     """Finds <tool_call>...</tool_call> blocks in streamed text.
 

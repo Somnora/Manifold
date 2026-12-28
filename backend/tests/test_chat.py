@@ -177,6 +177,16 @@ def test_a_model_with_a_small_window_is_asked_for_what_fits(chatting, tools):
 
 
 @pytest.mark.parametrize("tools", [True, False])
+def test_what_the_model_thought_is_not_its_answer(chatting, tools):
+    """A server without a reasoning parser leaves it in the text (Phase 375)."""
+    model, ask = chatting
+    model.queue_reply(content="<think>They greet me.</think>\n\nGood morning.")
+    chunks = ask(tools=tools)
+    assert "".join(c["choices"][0]["delta"].get("content") or ""
+                   for c in chunks if c["choices"]) == "Good morning."
+
+
+@pytest.mark.parametrize("tools", [True, False])
 def test_what_the_server_says_reaches_the_panel(chatting, tools):
     model, ask = chatting
     model.queue_error("model returned 500: out of memory", status=500)
