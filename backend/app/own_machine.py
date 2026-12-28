@@ -77,17 +77,10 @@ async def check(orchestrator, template, parameters: dict, *, provider: str,
             422, f"Nothing was queued: {why}. Choose a larger machine. If "
                  f"you know that this one is enough, launch it yourself "
                  f"and run the job there without auto_manage.")
-    try:
-        # Budget, policy.yaml, the filesystem and its region, the SSH key.
-        await orchestrator.check_launch(
-            instance_type=gpu_type, region=region, filesystem=filesystem,
-            provider=provider, created_by=created_by)
-    except LaunchRejected as exc:
-        # A queued job waits for these (dispatcher._auto_launch).
-        waits = (exc.status_code == 503 or exc.reason_code == "concurrency"
-                 or exc.room_later)
-        if not waits:
-            raise
+    # Budget, policy.yaml, the filesystem and its region, the SSH key.
+    await orchestrator.check_later_launch(
+        instance_type=gpu_type, region=region, filesystem=filesystem,
+        provider=provider, created_by=created_by)
     return types[gpu_type].price_cents_per_hour / 100
 
 

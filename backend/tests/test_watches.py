@@ -107,18 +107,24 @@ def test_auto_launch_goes_through_guards(
     tmp_path, mock_storage, mock_sidecar
 ):
     """Auto-launch uses request_launch, so the budget guard applies: a watch
-    on an over-budget type sees capacity but is refused the launch."""
+    on an over-budget type is refused (Phase 330), and one that was set before
+    the budget changed sees capacity but is refused the launch."""
     mock_client = MockLambdaClient()
     mock_client.instance_types["gpu_8x_h100_sxm5"].regions_with_capacity = []
     app = make_watch_app(tmp_path, mock_client, mock_storage, mock_sidecar,
                          auto_launch_enabled=True)
     with TestClient(app) as client:
-        watch_id = client.post("/watches", json={
-            "instance_type": "gpu_8x_h100_sxm5",    # $31.92/hr >> $4 budget
-            "region": "us-east-1",
-            "filesystem": "manifold-data",
-            "auto_launch": True,
-        }).json()["watch"]["id"]
+        wanted = {"instance_type": "gpu_8x_h100_sxm5",  # $31.92/hr >> $4 budget
+                  "region": "us-east-1", "filesystem": "manifold-data",
+                  "auto_launch": True}
+        refused = client.post("/watches", json=wanted)
+        assert refused.status_code == 409
+        assert "never launch" in refused.json()["detail"]
+        assert "Budget guard" in refused.json()["detail"]
+        only_told = client.post("/watches", json={**wanted, "auto_launch": False})
+        assert only_told.status_code == 201
+        watch_id = app.state.orchestrator.db.create_watch(
+            **wanted, created_by="local", provider="lambda")
 
         mock_client.instance_types["gpu_8x_h100_sxm5"].regions_with_capacity = [
             "us-east-1"
@@ -366,6 +372,21 @@ def test_watch_validation(client):
         "instance_type": "gpu_1x_a10", "region": "us-west-1",
         "filesystem": "manifold-data", "auto_launch": True,
     }).status_code == 400
+
+
+def test_a_watch_may_be_set_while_there_is_no_room(
+        tmp_path, mock_client, mock_storage, mock_sidecar):
+    """The machine that runs now may be gone when the watched one is free."""
+    app = make_watch_app(tmp_path, mock_client, mock_storage, mock_sidecar,
+                         auto_launch_enabled=True)
+    with TestClient(app) as client:
+        client.post("/instances", json={
+            "instance_type": "gpu_1x_a10", "region": "us-east-1",
+            "filesystem": "manifold-data"})
+        set_ = client.post("/watches", json={
+            "instance_type": "gpu_1x_gh200", "region": "us-east-1",
+            "filesystem": "manifold-data", "auto_launch": True})
+        assert set_.status_code == 201, set_.text
 
 
 def test_cancel_watch(client):

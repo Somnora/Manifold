@@ -22326,3 +22326,12 @@ What usually refuses it is known before: the budget, the number of machines, the
 alias names its type, region and filesystem, so `check_launch` can be asked with them. A refusal takes the way of any
 refused wake: the client gets the reason, and the next try comes after the cooldown. The plan is still made after the
 yes and may still refuse. `list_price` of Phase 326 is gone; every card gets its price from the same check now.
+
+## 2026-12-28 - Phase 330: a watch that could never launch is not set
+
+A capacity watch with auto-launch asked the budget and the policy only when the GPU was free, perhaps days later. For
+a type that costs more than the whole budget the answer was known on the first day: somebody had waited for nothing.
+
+`check_later_launch` is Phase 328's check for a launch that comes later: it lets pass what may be over by then (no free
+slot, no room beside other machines, a cloud that does not answer). Jobs with a machine of their own use it, and now
+these watches. A refused watch says that without auto-launch it can still tell when the GPU is free.

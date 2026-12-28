@@ -6273,19 +6273,17 @@ def create_app(
                 raise HTTPException(
                     400, "auto_launch requires a filesystem to attach"
                 )
-        if req.auto_launch and provider == "lambda":
-            filesystems = {
-                fs.name: fs for fs in await lambda_client.list_filesystems()
-            }
-            fs = filesystems.get(req.filesystem)
-            if fs is None:
-                raise HTTPException(400, f"Unknown filesystem '{req.filesystem}'")
-            if fs.region != req.region:
+            try:
+                await orchestrator.check_later_launch(
+                    instance_type=req.instance_type, region=req.region,
+                    filesystem=req.filesystem, provider=provider,
+                    created_by=current_principal())
+            except LaunchRejected as exc:
                 raise HTTPException(
-                    400,
-                    f"Region mismatch: filesystem '{req.filesystem}' lives in "
-                    f"{fs.region} but the watch targets {req.region}.",
-                )
+                    exc.status_code,
+                    f"This watch could never launch anything. {exc.detail} "
+                    f"Without auto-launch it can still tell you when "
+                    f"{req.instance_type} is free.")
         watch_id = db.create_watch(
             instance_type=req.instance_type, region=req.region,
             filesystem=req.filesystem, auto_launch=req.auto_launch,

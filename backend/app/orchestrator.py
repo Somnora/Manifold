@@ -1441,9 +1441,21 @@ class Orchestrator:
 
     async def check_launch(self, **launch) -> "LaunchAdmission":
         """Raise what request_launch would raise now, and launch nothing. For
-        whoever asks a person first, or queues a launch for later (Phase 328).
-        request_launch asks all of it again."""
+        whoever asks a person first (Phase 328). request_launch asks all of it
+        again."""
         return await self._admit_launch(**launch)
+
+    async def check_later_launch(self, **launch) -> None:
+        """The same for a launch that comes later, on its own: what may be
+        over by then (no free slot, no room beside other machines, a cloud that
+        does not answer) is not raised."""
+        try:
+            await self.check_launch(**launch)
+        except LaunchRejected as exc:
+            may_pass = (exc.status_code == 503 or exc.room_later
+                        or exc.reason_code == "concurrency")
+            if not may_pass:
+                raise
 
     async def _admit_launch(
         self,
