@@ -593,7 +593,38 @@ async function regionalPrice() {
   await page.close();
 }
 
-const checks = [deployWizard, modelOnAVolume, jobOnItsOwnMachine, launchForm, launchChoices, regionalPrice, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+// A preset fills in the parsers of its model. With those of another one the
+// answers of a server can be empty, so they go when another model is typed.
+async function presetOfAModel() {
+  const page = await newPage();
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  await page.locator("select", { has: page.locator('option[value="vllm-serve"]') })
+    .first().selectOption("vllm-serve");
+  const field = (name) => page.locator("label", { hasText: new RegExp(`^${name}`) }).locator("input").first();
+  const shown = async () => (await Promise.all(["max_context", "tool_call_parser", "reasoning_parser"]
+    .map((name) => field(name).inputValue()))).join(" ");
+  const shows = async (what) => (await until(async () => (await shown()) === what)) || (await shown());
+  await page.getByRole("button", { name: /^Qwen3.6 27B \(FP8\)/ }).click();
+  let is = await shows("8192 qwen3_coder qwen3");
+  ok(is === true, `a preset fills in what its model needs (${is})`);
+  await field("model_id").fill("Qwen/Qwen2.5-7B-Instruct");
+  is = await shows("32768 hermes ");
+  ok(is === true, `another model does not keep it (${is})`);
+  await field("tool_call_parser").fill("mistral");
+  await field("model_id").fill("Qwen/Qwen3.6-27B-FP8");
+  is = await shows("8192 mistral qwen3");
+  ok(is === true, `the first one gets it back, but for what was changed by hand (${is})`);
+  // With a machine to run on the page asks about the model.
+  await page.getByLabel("Auto-manage the instance for this job").check();
+  await field("model_id").fill("openai/gpt-oss-20b");
+  await page.getByRole("button", { name: "need openai_gptoss here" }).click();
+  is = await shows("32768 mistral openai_gptoss");
+  ok(is === true && await page.getByRole("button", { name: "need openai here" }).count() === 1,
+     `for a typed model its parsers are offered, and nothing is filled in unasked (${is})`);
+  await page.close();
+}
+
+const checks = [presetOfAModel, deployWizard, modelOnAVolume, jobOnItsOwnMachine, launchForm, launchChoices, regionalPrice, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

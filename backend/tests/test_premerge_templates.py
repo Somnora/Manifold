@@ -39,7 +39,7 @@ from app.dispatcher import (ParameterError, coerce_parameters,
                             output_paths_for, render_docker_command)
 from app.hf_fixtures import FIXTURES
 from app.hf_lookup import FixtureInspector
-from app.model_catalog import MODEL_PRESETS
+from app.model_catalog import MODEL_PRESETS, presets
 from app.model_compiler import (HardwareOption, PlanRequest,
                                 compile_serving_plan)
 from app.main import create_app
@@ -764,9 +764,45 @@ def test_the_qwen3_8b_preset_click_renders_its_own_context(templates):
 
 def test_every_preset_seeds_parameters_vllm_serve_accepts(templates):
     vllm = templates["vllm-serve"]
-    for preset in MODEL_PRESETS:
+    for preset in presets():
         coerce_parameters(vllm, {"model_id": preset["model_id"],
-                                 **preset.get("parameters", {})})
+                                 **preset["parameters"]})
+
+
+@pytest.mark.parametrize("model, tool, reasoning", [
+    ("Qwen/Qwen3-8B", "hermes", "qwen3"),
+    ("Qwen/Qwen3-4B-Instruct-2507", "hermes", None),
+    ("openai/gpt-oss-20b", "openai", "openai_gptoss"),
+    ("Qwen/Qwen3.6-27B-FP8", "qwen3_coder", "qwen3"),
+    ("HuggingFaceBio/Carbon-3B", "hermes", None),       # no family that we know
+])
+def test_a_preset_is_served_with_the_parsers_of_its_family(templates, model, tool, reasoning):
+    """Phase 373: with vllm-serve's own values the thoughts of a model stand in
+    its answers, and its tool calls arrive as plain text."""
+    preset = next(p for p in presets() if p["model_id"] == model)
+    a = run_rendered(templates["vllm-serve"],
+                     {"model_id": model, **preset["parameters"]})["args"]
+    assert a[a.index("--tool-call-parser") + 1] == tool
+    assert (a[a.index("--reasoning-parser") + 1] if "--reasoning-parser" in a else None) == reasoning
+
+
+def test_the_jobs_page_is_told_the_parsers_of_a_typed_model(client):
+    def said(model):
+        return client.get("/estimate/model-fit", params={
+            "model": model, "instance_type": "gpu_1x_a10"}).json()["parsers"]
+
+    assert said("Qwen/Qwen3-32B") == {
+        "vllm": {"tool_call_parser": "hermes", "reasoning_parser": "qwen3"},
+        "sglang": {"tool_call_parser": "qwen", "reasoning_parser": "qwen3"}}
+    # Neither an unknown family nor somebody's own model is guessed.
+    assert said("somebody/something-7b") is None
+    assert said("/data/models/qwen3-tagger") is None
+
+
+def test_the_shelf_keeps_what_a_preset_names_itself():
+    by_id = {p["model_id"]: p["parameters"] for p in presets()}
+    for preset in MODEL_PRESETS:
+        assert by_id[preset["model_id"]].items() >= preset.get("parameters", {}).items()
 
 
 # =============================================================================

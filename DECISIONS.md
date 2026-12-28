@@ -22964,3 +22964,19 @@ one of more than 10,240 characters counted as an answer that was cut off.
   closing tag never came.
 - *Keeping the thoughts for the student*: a server with a parser never gave them to the job, so it would depend on a setting of
   the teacher what the student learns.
+
+## 2026-12-28 - Phase 373: a preset is served with the parsers of its family
+
+A click on a preset of the Jobs page filled in the model and its context, and left the parsers to `vllm-serve`: `hermes` for tool
+calls, none for thoughts. 13 of the 17 models think, among them the first, "Solid general-purpose default". Their thoughts stood
+in every answer (phase 372 is what followed from that), and for 11 the tool parser was the wrong one, so that an agent's tool
+calls arrived as text. A deployment from the Models page always had the right ones.
+
+- `presets()` adds them from the compiler's table (`match_recipe`), which `check-engine-names.py` holds against the newest vLLM
+  every week. The form shows them, and they can be changed there. A model without a known family stays as it was.
+- *The same for a model that somebody types in, as the default of `vllm-serve`*: with a reasoning parser vLLM takes a text without
+  a closing tag for a thought, and the answer is empty. Somebody's own fine-tune of Qwen3 that does not think works today and
+  would stop working. The presets are models that we know. For the same reason the form drops what a preset filled in as soon
+  as another model is typed.
+- For a typed model the form offers the parsers beside the two fields, by name (`parsers` in `/estimate/model-fit`), and fills in
+  nothing unasked. It asks together with "does it fit", so only when there is a machine to ask about. The playbook told agents who serve a model by hand only about the tool parser; it names both now.

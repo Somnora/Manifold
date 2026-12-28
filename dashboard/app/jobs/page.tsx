@@ -615,6 +615,11 @@ export default function JobsPage() {
                 onSubmit={enqueue}
                 submitting={submitting}
                 onModelChange={setFitModel}
+                suggested={
+                  isVllm ? shownFit?.parsers?.vllm
+                  : selected === "sglang-serve" ? shownFit?.parsers?.sglang
+                  : undefined
+                }
                 initialValues={
                   isVllm && seed
                     ? { model_id: seed.model_id, ...seed.parameters }

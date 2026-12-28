@@ -864,6 +864,9 @@ export type ModelFit = {
   verdict: "fits" | "tight" | "no" | "unknown";
   note: string;
   basis: string;
+  // What each engine's template takes for a model of this family, going by the
+  // name. null: the name does not say which family.
+  parsers?: Record<"vllm" | "sglang", Record<string, string>> | null;
 };
 
 export type Utilization = {

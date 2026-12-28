@@ -5733,8 +5733,8 @@ def create_app(
     @app.get("/model-presets")
     async def model_presets():
         """Curated, ungated vLLM-serveable models tiered by GPU VRAM."""
-        from .model_catalog import MODEL_PRESETS
-        return {"presets": MODEL_PRESETS}
+        from .model_catalog import presets
+        return {"presets": presets()}
 
     # -- distillation ------------------------------------------------------------------
 
@@ -8498,6 +8498,7 @@ def create_app(
         falling back to its description only where the catalog is silent
         (Phase 114; this used to parse Lambda type NAMES)."""
         from .estimates import model_fit, vram_from_spec
+        from .model_compiler import parsers_by_name
         resolved, spec = await _catalog_spec(provider, instance_type)
         gpu_description = ""
         vram_gb = None
@@ -8509,6 +8510,8 @@ def create_app(
         result = model_fit(model, instance_type, gpu_description,
                            exact=exact, vram_gb=vram_gb)
         result["provider"] = resolved
+        # The Jobs page offers them beside the fields (Phase 373).
+        result["parsers"] = parsers_by_name(model)
         return result
 
     @app.get("/launches/{launch_id}/utilization")

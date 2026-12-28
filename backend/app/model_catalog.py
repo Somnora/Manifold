@@ -37,6 +37,8 @@ All of it is arithmetic, not a measurement. Raise max_context in the form
 on a bigger card, or ask POST /models/plan what fits.
 """
 
+from .model_compiler import parsers_by_name
+
 # The context the tight presets serve at: what vllm-serve defaulted to when
 # these floors were sized, and what the same click got before Phase 115.
 PRESET_TIGHT_CONTEXT = 8192
@@ -197,6 +199,17 @@ MODEL_PRESETS = [
         "parameters": {"tensor_parallel": 8},
     },
 ]
+
+
+def presets() -> list[dict]:
+    """The shelf as the Jobs page fills it in: each model with the parsers of
+    its family, the ones that a deployment gives it. vllm-serve alone takes
+    hermes for tool calls and none for thoughts. Most of these models think, so
+    their thoughts stood in every answer, and the tool calls of 11 of them
+    arrived as plain text (Phase 373)."""
+    return [{**preset, "parameters": {
+        **(parsers_by_name(preset["model_id"]) or {}).get("vllm", {}),
+        **preset.get("parameters", {})}} for preset in MODEL_PRESETS]
 
 
 # The other end of the shelf: small open bases to distill INTO, not models

@@ -24,6 +24,7 @@ export function ParameterForm({
   submitting,
   initialValues,
   onModelChange,
+  suggested,
 }: {
   template: Template;
   onSubmit: (values: Record<string, unknown>) => void;
@@ -35,6 +36,9 @@ export function ParameterForm({
   // the page can run the advisory model-vs-VRAM fit check. "" when the
   // template has no model_id parameter.
   onModelChange?: (model: string) => void;
+  // What the family of the chosen model needs in some fields. Only offered:
+  // somebody's own version of a model can need something else.
+  suggested?: Record<string, string>;
 }) {
   const [values, setValues] = useState<Record<string, string>>(
     () => ({ ...initialValues }),
@@ -46,6 +50,21 @@ export function ParameterForm({
   const [focusedField, setFocusedField] = useState<string | null>(null);
 
   const currentValue = (p: TemplateParameter) => valueOf(p, values);
+
+  // A preset's other values belong to its model, its parsers above all: with
+  // those of another one a server can give empty answers. So the ones that
+  // nobody changed go when another model is typed, and come back with it.
+  function change(name: string, value: string) {
+    setValues((v) => {
+      const next = { ...v, [name]: value };
+      if (name !== "model_id" || !initialValues?.model_id) return next;
+      if (value === initialValues.model_id) return { ...initialValues, ...next };
+      for (const [key, seeded] of Object.entries(initialValues)) {
+        if (key !== "model_id" && next[key] === seeded) delete next[key];
+      }
+      return next;
+    });
+  }
 
   const modelParam = template.parameters.find((p) => p.name === "model_id");
   const modelValue = modelParam ? currentValue(modelParam) : "";
@@ -145,9 +164,7 @@ export function ParameterForm({
                 value={currentValue(p) || "false"}
                 onFocus={() => setFocusedField(p.name)}
                 onBlur={() => setFocusedField(null)}
-                onChange={(e) =>
-                  setValues((v) => ({ ...v, [p.name]: e.target.value }))
-                }
+                onChange={(e) => change(p.name, e.target.value)}
               >
                 <option value="true">true</option>
                 <option value="false">false</option>
@@ -159,9 +176,7 @@ export function ParameterForm({
                 required={p.required}
                 onFocus={() => setFocusedField(p.name)}
                 onBlur={() => setFocusedField(null)}
-                onChange={(e) =>
-                  setValues((v) => ({ ...v, [p.name]: e.target.value }))
-                }
+                onChange={(e) => change(p.name, e.target.value)}
               >
                 {/* What is chosen is shown even when it is none of them. */}
                 {[...new Set([currentValue(p), ...p.choices.map(String)])].map((c) => (
@@ -184,9 +199,7 @@ export function ParameterForm({
                 required={p.required}
                 onFocus={() => setFocusedField(p.name)}
                 onBlur={() => setFocusedField(null)}
-                onChange={(e) =>
-                  setValues((v) => ({ ...v, [p.name]: e.target.value }))
-                }
+                onChange={(e) => change(p.name, e.target.value)}
               />
               {p.choices && (
                 <datalist id={`${p.name}-choices`}>
@@ -198,6 +211,15 @@ export function ParameterForm({
             <span className="mt-1 block font-normal text-zinc-400">
               {p.description}
             </span>
+            {suggested?.[p.name] && suggested[p.name] !== currentValue(p) && (
+              <button
+                type="button"
+                onClick={() => change(p.name, suggested[p.name])}
+                className="mt-1 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-normal text-amber-800 hover:bg-amber-100"
+              >
+                Models of this family need {suggested[p.name]} here. Fill it in
+              </button>
+            )}
           </label>
         ))}
         <div className="pt-2">

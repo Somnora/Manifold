@@ -451,6 +451,18 @@ def resolve_parsers(recipe: AgentRecipe, engine: str, model_id: str,
     return tool, reasoning
 
 
+def parsers_by_name(model_id: str) -> dict | None:
+    """What the template of each engine takes for this model, going by its name
+    alone. None when the name says nothing: another family, or a path to
+    somebody's own model."""
+    recipe, known = match_recipe(model_id, None)
+    if known != "known" or model_id.startswith("/"):
+        return None
+    return {engine: dict(zip(("tool_call_parser", "reasoning_parser"),
+                             resolve_parsers(recipe, engine, model_id, None)))
+            for engine in ("vllm", "sglang")}
+
+
 # -- memory arithmetic ------------------------------------------------------------
 
 
