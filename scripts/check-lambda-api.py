@@ -18,6 +18,8 @@ from pathlib import Path
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
+from described_api import Described  # noqa: E402
+
 from app.lambda_api import BASE_URL, INSUFFICIENT_CAPACITY, RealLambdaClient  # noqa: E402
 
 CALLS = {
@@ -34,69 +36,6 @@ CALLS = {
     "ending a machine": lambda c: c.terminate_instance("abc"),
     "restarting a machine": lambda c: c.restart_instance("abc"),
 }
-
-
-class Described:
-    """A Lambda that is nothing but its description."""
-
-    def __init__(self, description: dict):
-        self.all, self.every_field, self.wrong = description, True, []
-
-    def schema(self, part: dict) -> dict:
-        while "$ref" in part:
-            found = self.all
-            for name in part["$ref"].removeprefix("#/").split("/"):
-                found = found[name]
-            part = found
-        return part
-
-    def example(self, part: dict):
-        part = self.schema(part)
-        for some in ("anyOf", "oneOf", "allOf"):
-            if some in part:
-                return self.example(part[some][-1])     # null, where it may be
-        if "const" in part:
-            return part["const"]
-        if "enum" in part:
-            return part["enum"][0]
-        kind = part.get("type")
-        if kind == "object" or "properties" in part:
-            fields, needed = part.get("properties", {}), part.get("required", [])
-            made = {name: self.example(field) for name, field in fields.items()
-                    if self.every_field or name in needed}
-            if isinstance(part.get("additionalProperties"), dict):
-                made["some-name"] = self.example(part["additionalProperties"])
-            return made
-        if kind == "array":
-            return [self.example(part["items"])]
-        return {"integer": 1, "number": 1.0, "boolean": True, "null": None}.get(kind, "text")
-
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        way, here = request.method.lower(), request.url.path.split("/")
-        for path, ways in self.all["paths"].items():
-            parts = path.split("/")
-            if way in ways and len(parts) == len(here) and all(
-                    a == b or a.startswith("{") for a, b in zip(parts, here)):
-                break
-        else:
-            self.wrong.append(f"there is no {request.method} {request.url.path}")
-            return httpx.Response(404, json={"error": {"code": "none", "message": ""}})
-        call = ways[way]
-        if call.get("deprecated"):
-            self.wrong.append(f"{request.method} {path} is deprecated")
-        sent = json.loads(request.content or b"{}")
-        if sent:
-            takes = self.schema(call["requestBody"]["content"]["application/json"]["schema"])
-            fields = takes["properties"]
-            self.wrong += [f"{path} does not take {name}" for name in sent
-                           if name not in fields]
-            self.wrong += [f"{path}: {name} is deprecated" for name in sent
-                           if self.schema(fields.get(name, {})).get("deprecated")
-                           or fields.get(name, {}).get("deprecated")]
-            self.wrong += [f"{path} wants {name} too" for name in takes.get("required", [])
-                           if name not in sent]
-        answer = call["responses"]["200"]["content"]["application/json"]["schema"]
-        return httpx.Response(200, json=self.example(answer))
 
 
 async def main() -> int:

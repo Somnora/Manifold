@@ -7,6 +7,7 @@ prepaid Shadeform wallet. Manifold treats it as ONE provider named
 
 Everything Manifold knows about Shadeform's API lives in this file. The
 contract was read from Shadeform's OpenAPI document and docs on 2026-12-10
+(scripts/check-shadeform-api.py compares it with today's every Monday)
 and has NOT yet been exercised against a real account: every create,
 delete and error behaviour below is documented-not-observed, and
 DECISIONS.md (Phase 117) lists what the first live launch must confirm.

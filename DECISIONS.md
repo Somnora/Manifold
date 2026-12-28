@@ -22806,3 +22806,16 @@ through than its limit, and the spend log said too little. The form only said "M
 - **For A100 and H100 machines the page names us-central1 alone.** There that price is still counted, and labelled as before.
   *Refusing them, or adding a margin*: Google does sell them elsewhere, and a made-up number is worse than a labelled one.
 - An agent's list of machines has one price for each type, so it says that some regions ask up to 1.6 times as much.
+
+## 2026-12-28 - Phase 363: Shadeform is asked every week whether our client still fits
+
+Nobody has launched a machine through Shadeform with Manifold yet. The client was written from their API description on
+2026-12-10, so a change there would first show at somebody's paid launch. Read again today: nothing we use has changed, and our
+reader takes their real list of machines (257 rows, 207 offered, the other 50 left out by rules of ours).
+
+- `scripts/check-shadeform-api.py` runs the real client against the description they publish, as `check-lambda-api.py` does for
+  Lambda. The part that plays the API is `described_api.py` now, for both; it also compares query parameters and what is inside
+  of a field. Twelve made-up changes, from a renamed field to a new state, were all noticed.
+- Limits that stand only in sentences (40,000 characters of script, 50 of a name, 100 machines a page) and the table of states
+  are compared as words. *Leaving them out*: a limit that shrinks fails a launch just as a renamed field does.
+- **What no description says stays open:** the error codes of "no capacity" and "no money left", and the first real launch.
