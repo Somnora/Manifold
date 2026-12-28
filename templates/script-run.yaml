@@ -65,6 +65,10 @@ env:
     fi
     python "$s" "$2"
 
+needs_files:
+  - "{persistent}/scripts/{{script}}"
+  - "{persistent}/{{env_file}}"
+
 volumes:
   - host: "{persistent}"
     container: /data

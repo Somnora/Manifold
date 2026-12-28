@@ -22044,3 +22044,25 @@ As long as nobody has said how many GPUs a machine has, nothing is held back.
 - *Failing the job instead of letting it wait:* it could run as soon as a larger machine is there, and that
   is what the queue is for.
 - *Templates of one's own* are left alone: `tensor_parallel` may mean something else there.
+
+## 2026-12-27 - Phase 313: a job without its input says so before its image is downloaded
+
+Every bundled script looks for its input first and ends with a clear sentence. It does that inside its
+container, so after an image of many GB was downloaded, on a machine that costs money. A name with a typing
+error cost those minutes.
+
+**What.** A template says in `needs_files` what has to be on the filesystem. The dispatcher asks the machine
+for it before it sends the job. If something is not there, the job ends without having run, and its error
+says what is in that folder instead, which mostly shows the right name.
+
+- *Only "No such file or directory" counts.* What the login user may not look into, a filesystem that is not
+  mounted yet and a machine that does not answer say nothing about the file. The job is sent then, and its
+  script looks as before.
+- *It is looked for again for 15 seconds.* A network disk keeps for a moment that a name was not there, and
+  the file may just have been uploaded from another machine.
+- *A question of its own, not a line at the front of the job's command.* That line would have waited in a
+  shell on the machine, where a cancel does not reach it, and after a broken connection the job could have
+  been sent twice.
+- *Asking before the machine is launched* would save the launch as well. Lambda's S3 adapter can list files
+  without a machine, but it needs keys of its own, is not in every region, and nothing says how soon it
+  shows a new file. A wrong "not there" would stop a job that is right.

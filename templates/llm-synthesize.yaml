@@ -101,6 +101,10 @@ parameters:
     default: ""
     description: Optional .env on the filesystem (e.g. research/.env), sourced for the teacher API key. Set MANIFOLD_TEACHER_API_KEY (or OPENAI_API_KEY) in it.
 
+needs_files:
+  - "{persistent}/{{input_path}}"
+  - "{persistent}/{{env_file}}"
+
 volumes:
   - host: "{persistent}"
     container: /data

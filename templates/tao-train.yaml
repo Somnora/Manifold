@@ -47,6 +47,9 @@ parameters:
     default: tao-results
     description: Results directory name, created under <filesystem>/outputs. A training that was broken off there goes on; a complete one is kept under another name.
 
+needs_files:
+  - "{persistent}/specs/{{spec_file}}"
+
 volumes:
   - host: "{persistent}/specs"
     container: /data/specs

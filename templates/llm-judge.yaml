@@ -85,6 +85,10 @@ parameters:
     default: ""
     description: Optional .env on the filesystem (e.g. research/.env), sourced for the judge API key. Set MANIFOLD_JUDGE_API_KEY (or OPENAI_API_KEY) in it.
 
+needs_files:
+  - "{persistent}/synthesized/{{input_name}}"
+  - "{persistent}/{{env_file}}"
+
 volumes:
   # The whole filesystem, as llm-synthesize mounts it: the input and both
   # outputs live under synthesized/, and env_file may be anywhere.

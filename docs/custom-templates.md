@@ -98,6 +98,17 @@ needs_model:
   unless: api_base_url      # optional: not when this parameter has a value
 ```
 
+`needs_files` names what has to be on the filesystem. The machine is asked
+before the image is downloaded, and a job without its files ends at once and
+says what is in that folder instead. A path whose parameter is empty is not
+needed, and the ending may be left out:
+
+```yaml
+needs_files:
+  - "{persistent}/scripts/render.py"
+  - "{persistent}/{{input_dir}}"
+```
+
 ## The rules (same jail as the bundled set)
 
 Custom templates get no powers a bundled template lacks. The loader

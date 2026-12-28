@@ -37,6 +37,9 @@ parameters:
     default: en
     description: Language code, or "auto" to detect per file
 
+needs_files:
+  - "{persistent}/{{input_dir}}"
+
 volumes:
   - host: "{persistent}/{{input_dir}}"
     container: /data/input

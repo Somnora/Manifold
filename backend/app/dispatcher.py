@@ -53,7 +53,7 @@ from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
                            nothing_came_of)
 from .providers.base import ProviderError
 from . import detached as det
-from . import awake, instance_disks, serving
+from . import awake, instance_disks, needs_files, serving
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
 from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
@@ -3987,9 +3987,14 @@ class Dispatcher:
         # initializable (fabric manager on SXM boxes), instead of burning
         # billed minutes on a container that dies with "No CUDA GPUs".
         await self._ensure_gpu_ready(conn, instance_id, task_id)
+        missing = await self._missing_file(
+            conn, task_id, needs_files.wanted(template, parameters), filesystem)
         # Stopped while it waited for the GPU (a sibling failed, or its user
         # cancelled it): no secret delivered, no container started.
         if self._settle_if_stopped(task_id, instance_id):
+            return
+        if missing:
+            self._finish_task(task_id, exit_code=-1, output_paths=[], error=missing)
             return
         self.queue.append_log(task_id, f"[manifold] dispatching to {instance_id}")
         if storage_mode != "persistent":
@@ -4313,6 +4318,28 @@ class Dispatcher:
                 waiting_logged = True
             self.touch_activity(instance_id)   # waiting is not idleness
             await asyncio.sleep(poll)
+
+    async def _missing_file(self, conn: ManagedConnection, task_id: str,
+                            paths: list[str], filesystem: str | None) -> str | None:
+        """Why the job cannot run: a file that it needs is not there (Phase
+        313). None also when nobody can tell; its program looks as well.
+
+        One that was uploaded from elsewhere a moment ago can still be unknown
+        on a network disk, so it is looked for again for some seconds."""
+        if not paths or not filesystem:
+            return None
+        said = None
+        for wait in (*needs_files.LOOK_AGAIN, None):
+            try:
+                code, out, _ = await conn.run(needs_files.look_command(paths, filesystem))
+            except Exception:       # noqa: BLE001 - sending the job says it better
+                return None
+            said = needs_files.what_is_missing(out, filesystem) if (
+                code == needs_files.NOT_THERE_EXIT) else None
+            if said is None or wait is None or self._stop_reason(task_id) is not None:
+                break
+            await asyncio.sleep(wait)
+        return said
 
     async def _stream_run(self, conn: ManagedConnection, command: str,
                           task_id: str) -> tuple[int, str, str]:

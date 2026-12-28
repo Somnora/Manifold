@@ -31,6 +31,9 @@ parameters:
     default: ""
     description: Optional base model override (HF id or local path). Empty = read base_model_name_or_path from the adapter's adapter_config.json
 
+needs_files:
+  - "{persistent}/outputs/{{adapter_dir}}"
+
 volumes:
   # The adapter to merge. Read-only: merging never mutates the source, so a
   # bad run can always be retried from the same adapter.

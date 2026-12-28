@@ -319,6 +319,9 @@ class JobTemplate:
     x86_only: bool = False
     # Set: the job stays in the queue while that model is still loading.
     needs_model: NeedsModel | None = None
+    # What has to be on the filesystem, written like a mount:
+    # "{persistent}/configs/{{config_path}}". See needs_files.py.
+    needs_files: tuple[str, ...] = ()
     # Non-fatal advisories surfaced to the Jobs page and list_templates (e.g.
     # a floating image tag that may drift). Computed at parse time.
     warnings: list[str] = field(default_factory=list)
@@ -423,7 +426,7 @@ def _validate_mount(host: str, template_name: str) -> None:
 KNOWN_KEYS = {
     "": ("name", "description", "image", "command", "parameters", "volumes",
          "ports", "env", "gpu", "role", "secret_env", "network", "cluster",
-         "user", "entrypoint", "x86_only", "needs_model"),
+         "user", "entrypoint", "x86_only", "needs_model", "needs_files"),
     "parameters": ("name", "type", "description", "default", "choices", "min",
                    "max", "arg_allowlist"),
     "volumes": ("host", "container", "read_only", "fallback_ephemeral",
@@ -775,6 +778,8 @@ def parse_template(text: str, source: str = "<inline>", *,
 
     needs_model = _parse_needs_model(raw.get("needs_model"), name, role, parameters)
 
+    needs_files = _parse_needs_files(raw.get("needs_files"), name, declared)
+
     secret_env = raw.get("secret_env") or []
     if not isinstance(secret_env, list) or not all(
             isinstance(k, str) for k in secret_env):
@@ -830,9 +835,29 @@ def parse_template(text: str, source: str = "<inline>", *,
         command=command, parameters=parameters, volumes=volumes, ports=ports,
         env=env, gpu=gpu, network=network, user=user, entrypoint=entrypoint,
         x86_only=x86_only, needs_model=needs_model, warnings=warnings, role=role,
+        needs_files=needs_files,
         secret_env=tuple(dict.fromkeys(secret_env)),
         cluster=cluster,
     )
+
+
+def _parse_needs_files(entries, template_name: str, declared: set) -> tuple[str, ...]:
+    entries = entries or []
+    label = f"template '{template_name}': needs_files"
+    if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
+        raise TemplateError(
+            f"{label} must be a list of paths: "
+            f'["{PERSISTENT_TOKEN}/configs/{{{{config}}}}"]')
+    for path in entries:
+        if not path.startswith(f"{PERSISTENT_TOKEN}/") or ".." in path.split("/"):
+            raise TemplateError(
+                f"{label}: '{path}' must begin with {PERSISTENT_TOKEN}/ and stay "
+                f"below it: only the filesystem is there before the job is")
+        unknown = set(PLACEHOLDER_RE.findall(path)) - declared
+        if unknown:
+            raise TemplateError(f"{label}: '{path}' uses undeclared parameter(s): "
+                                f"{', '.join(sorted(unknown))}")
+    return tuple(entries)
 
 
 def _parse_needs_model(block, template_name: str, role: str,

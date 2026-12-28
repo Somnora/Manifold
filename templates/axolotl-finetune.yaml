@@ -29,6 +29,9 @@ parameters:
     default: lora-out
     description: Output directory name, created under <filesystem>/outputs
 
+needs_files:
+  - "{persistent}/configs/{{config_path}}"
+
 volumes:
   - host: "{persistent}/configs"
     container: /data/config

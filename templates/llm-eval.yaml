@@ -108,6 +108,11 @@ parameters:
     default: ""
     description: Optional .env on the filesystem (e.g. research/.env), sourced for the judge and teacher API keys. Set MANIFOLD_JUDGE_API_KEY / MANIFOLD_TEACHER_API_KEY (or OPENAI_API_KEY) in it.
 
+needs_files:
+  - "{persistent}/synthesized/{{eval_name}}"
+  - "{persistent}/models/{{student_path}}"
+  - "{persistent}/{{env_file}}"
+
 volumes:
   # The whole filesystem, as llm-synthesize mounts it: the held-out file is
   # under synthesized/, the student under models/, the scorecard goes to

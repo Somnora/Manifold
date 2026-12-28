@@ -47,6 +47,9 @@ parameters:
     default: 5000
     description: Checkpoint every N steps
 
+needs_files:
+  - "{persistent}/datasets/{{dataset}}"
+
 volumes:
   - host: "{persistent}/datasets"
     container: /data/datasets
