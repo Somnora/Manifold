@@ -65,8 +65,8 @@ that safe, each learned from a real incident:
   llm-synthesize, gpu-smoke, ...). Jobs stream logs, record exit codes,
   and survive backend restarts. Long-running work belongs in a job, not
   in an SSH command.
-- **Auto-manage**: a job mode where Manifold rents a GPU just for the job:
-  launch, run, sync outputs, terminate, all automatic.
+- **Auto-manage**: `run_job` with `auto_manage=true`. Manifold rents a GPU
+  just for the job: launch, run, sync outputs, terminate, all automatic.
 - **Guards**: max hourly spend and max concurrent instances live in the
   backend. If a launch is rejected, tell the user what the guard said; do
   not look for a way around it.
@@ -83,9 +83,6 @@ that safe, each learned from a real incident:
   Either firing terminates with rescue first.
 
 ## Launch a GPU
-
-For one job, `run_job` with `auto_manage=true` launches the box, saves the
-files and terminates it (recipe "Run batch work"). Otherwise:
 
 1. `list_launch_options` FIRST. It returns only {type, region, filesystem}
    combinations with capacity right now, ranked best first (next to
@@ -125,12 +122,12 @@ running pid COUNTS AS ACTIVITY, so the box protects itself from the idle
 sweep with no polling and no keep-alive. `detached_status` with the handle
 gives state and the log tail, and with `wait_seconds` it waits for the end.
 Read the states literally: `vanished` means it ended and how is unknowable;
-`unreachable` is a state of the connection, not the command - retry rather
-than concluding it stopped. Do not hand-roll `nohup ... &`; that dance is exactly what this replaces. A
+`unreachable` is a state of the connection, not the command: retry. Do not
+hand-roll `nohup ... &`; this replaces it. A
 `run_command` that takes longer than its `timeout` goes on by itself and
 answers `still_running: true` with a handle: wait for it with
-`detached_status`, and do not start it again. Unlike `run_detached` it does
-not protect the box from the idle sweep.
+`detached_status`, and do not start it again. It does not protect the box
+from the idle sweep.
 
 `upload_file` puts local files on the instance (relative paths land on the
 persistent filesystem) and `download_file` brings results back. A folder is

@@ -22237,7 +22237,7 @@ models, not the fast `large-v3-turbo`.
 ## 2026-12-28 - Phase 324: an agent can give a job a machine of its own
 
 The Jobs page can let Manifold launch a GPU for one job, save its files and terminate it. Over MCP that was not
-offered, although the error texts of `run_job` named `auto_manage`. An agent launched, waited, ran, saved and
+offered, although the playbook and the error texts of `run_job` named it. An agent launched, waited, ran, saved and
 terminated itself, and when its session ended in between, the machine ran on until the idle timeout.
 
 **What.** `run_job` takes `auto_manage` with `instance_type`, `region`, `filesystem` and `provider`, the fields of a
