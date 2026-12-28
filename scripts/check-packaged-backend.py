@@ -8,6 +8,11 @@ installer cannot be opened there, so nothing had ever started what is in it.
 No key, a data folder and a home folder of its own. About 25 seconds.
 
 One MCP bridge stays open through all of it, as a coding agent keeps one.
+
+Not on Windows it is started with the settings of an app that is opened from
+Finder: the PATH of the system, no TERM, no LANG, in the folder "/". What the
+app starts must work all the same (Phases 353 and 354), and whoever starts it
+in a terminal passes on settings that hide it when it does not.
 """
 
 import http.server
@@ -22,6 +27,7 @@ import urllib.request
 from pathlib import Path
 
 PROGRAM = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
+WINDOWS = os.name == "nt"
 failed: list[str] = []
 
 
@@ -53,6 +59,7 @@ class App:
     def __init__(self, env: dict, log: Path):
         self.process = subprocess.Popen(
             PROGRAM, env={**env, "MANIFOLD_PARENT_WATCHDOG": "1"}, text=True,
+            cwd=None if WINDOWS else "/",
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log.open("a"))
         self.said = self.process.stdout.readline().strip()     # "" when it ended
         self.url = self.said.rpartition(" ")[2]
@@ -96,16 +103,76 @@ class Bridge:
                         )["content"][0]["text"]
 
 
+def as_from_finder() -> dict:
+    kept = {k: os.environ[k] for k in ("USER", "LOGNAME", "TMPDIR") if k in os.environ}
+    return {**kept, "SHELL": "/bin/sh", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+
+
+def install_from_npm(folder: Path, data: Path) -> None:
+    """A program in ~/.local/bin that needs a second one from there, as whatever
+    npm installs needs `node`. It is an MCP server. Names that nobody has."""
+    programs = folder / ".local/bin"
+    programs.mkdir(parents=True)
+    (programs / "made-up-node").symlink_to(sys.executable)
+    server = programs / "made-up-server"
+    server.write_text(f"""#!/usr/bin/env made-up-node
+import sys
+if sys.argv[1:]:
+    sys.exit(print("found"))
+sys.path[:0] = {[p for p in sys.path[1:] if p]!r}
+from mcp.server.fastmcp import FastMCP
+server = FastMCP("made-up")
+def where() -> str:
+    return "here"
+server.tool()(where)
+server.run()
+""", encoding="utf-8")
+    server.chmod(0o755)
+    (data / "mcp_servers.json").write_text(
+        '{"mcpServers": {"made-up": {"command": "made-up-server"}}}', encoding="utf-8")
+
+
+def check_what_it_starts(app: App, folder: Path, data: Path) -> None:
+    from websockets.sync.client import connect     # the backend has it as well
+
+    token = next(line.partition("=")[2].strip(" \"'")
+                 for line in (data / ".env").read_text(encoding="utf-8").splitlines()
+                 if line.startswith("MANIFOLD_API_TOKEN="))
+    asked = urllib.request.Request(f"{app.url}/harness/mcp-servers?refresh=true",
+                                   headers={"Authorization": f"Bearer {token}"})
+    servers = json.load(urllib.request.urlopen(asked, timeout=60))["servers"]
+    ok([each["connected"] for each in servers] == [True],
+       "an MCP server from npm starts, by its name alone", servers)
+
+    said = ""
+    with connect(f"ws{app.url.removeprefix('http')}/local/terminal?token={token}",
+                 origin="http://localhost:3000") as terminal:
+        # In two halves, so that what is typed is not taken for the answer.
+        terminal.send(json.dumps({"type": "input", "data": (
+            'echo "SAY""S $TERM $(locale charmap) $(pwd -P) $(made-up-server --here)."\n')}))
+        end = time.monotonic() + 20
+        while "SAYS" not in said or "." not in said.rpartition("SAYS")[2]:
+            try:
+                said += terminal.recv(timeout=max(0.1, end - time.monotonic()))
+            except TimeoutError:
+                break
+    ok(f"SAYS xterm-256color UTF-8 {folder} found." in said,
+       "the terminal knows what it is, opens at home and finds that program", said[-600:])
+
+
 def check(folder: Path) -> None:
     data, log = folder / "data", folder / "log.txt"
     data.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith("MANIFOLD_")}
+    env = ({k: v for k, v in os.environ.items() if not k.startswith("MANIFOLD_")}
+           if WINDOWS else as_from_finder())
     env |= {"HOME": str(folder), "USERPROFILE": str(folder), "APPDATA": str(folder),
             "MANIFOLD_DATA_DIR": str(data), "MANIFOLD_NO_BREADCRUMB": "1"}
     address = data / "running.json"
 
     other = http.server.ThreadingHTTPServer(("127.0.0.1", 8000), Other)
     threading.Thread(target=other.serve_forever, daemon=True).start()
+    if not WINDOWS:
+        install_from_npm(folder, data)
     bridge = Bridge(env, log)
     running: list[App] = []
 
@@ -126,6 +193,8 @@ def check(folder: Path) -> None:
         ok(b"Manifold" in page, "the pages are in it", page[:200])
         said = bridge.instances()
         ok('"instances"' in said, "the agent finds it, with its token", said)
+        if not WINDOWS:
+            check_what_it_starts(app, folder, data)
         again = start()
         ok(again.said == f"manifold: already serving on {app.url}" and again.process.wait(30) == 0,
            "opened twice, the second says where the first one is", again.said)

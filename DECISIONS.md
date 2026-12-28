@@ -22681,3 +22681,15 @@ colors, `clear` and `vim` complained, and `ls` showed "Caf??.txt". Terminals on 
   locale here, and one that is missing turns the letters off again.
 - The same app runs in `/`, and so did the shell. It opens in the home folder now (`opens_in`). A backend that was started
   in a folder keeps its shells there, which is where Claude Code looks for its earlier conversations.
+
+## 2026-12-28 - Phase 355: the release build starts the app as Finder does
+
+The faults of the last two phases were in every release. The release build does start the packed program (Phase 217), but with
+the settings of the shell that runs the build, so everything worked there.
+
+- `check-packaged-backend.py` gives it what macOS gives an app: four folders in PATH, no TERM, no LANG, the folder `/`. Then
+  it connects an MCP server that lies in `~/.local/bin` and needs a second program from there, and asks the Local terminal
+  what it is, where it stands and whether it finds that program.
+- Made-up names (`made-up-server`, `made-up-node`): `npx` and `node` would be the real ones on many machines.
+- *The same for the window check*: it copies a built app and starts the backend itself, with the same program inside.
+- Windows is left as it was: there an app gets the person's whole PATH, and there is no Local terminal.
