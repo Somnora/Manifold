@@ -350,6 +350,12 @@ The full detail, including every answer pair and which position it took,
 goes to `outputs/scorecard.json` along with `judge_model`, `teacher_model`,
 and `judge_is_teacher`.
 
+The student may write twice as much as its teacher did for the same prompt, and
+at least 512 tokens. A student that goes on beyond that is stopped there; the
+log and `student_cut` in the scorecard say how often. Set `max_new_tokens` only
+for a quick test: a lower limit takes the end off its answers, and it loses for
+that.
+
 **What this number is not.** It is a preference score from one judge, not a
 benchmark. Blind A/B cancels position bias and nothing else. Two biases
 survive: a judge that IS the teacher flatters itself (the template prints a

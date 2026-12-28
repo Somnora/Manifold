@@ -79,9 +79,9 @@ parameters:
     description: Max held-out items to grade (0 = all). Use a small number to test.
   - name: max_new_tokens
     type: integer
-    min: 1
-    default: 512
-    description: Generation budget for each student answer
+    min: 0
+    default: 0
+    description: Most tokens for each student answer. 0 = twice as many as the teacher's answer has, and at least 512.
   - name: student_device
     type: string
     choices: [auto, cpu, cuda]
@@ -426,7 +426,13 @@ env:
         student_dir, dtype=dtype, trust_remote_code=True).to(device)
     student.eval()
 
-    def student_answer(task):
+    def student_answer(task, beside):
+        # (answer, whether it was cut off). A student writes about as much as
+        # its teacher did, so a limit below that takes the end off each answer
+        # and it loses for that. One that does not come to an end is stopped
+        # at twice the length.
+        room = max_new_tokens or max(
+            512, 2 * len(tokenizer(beside or "")["input_ids"]))
         text = task
         chat = bool(getattr(tokenizer, "chat_template", None))
         if chat:
@@ -443,11 +449,11 @@ env:
         with torch.no_grad():
             # Greedy: a scorecard that changes run to run is not a scorecard.
             generated = student.generate(**encoded,
-                                         max_new_tokens=max_new_tokens,
+                                         max_new_tokens=room,
                                          do_sample=False)
-        prompt_len = encoded["input_ids"].shape[1]
-        return tokenizer.decode(generated[0][prompt_len:],
-                                skip_special_tokens=True).strip()
+        new = generated[0][encoded["input_ids"].shape[1]:]
+        cut = len(new) >= room and int(new[-1]) != tokenizer.eos_token_id
+        return tokenizer.decode(new, skip_special_tokens=True).strip(), cut
 
     # -- the blind comparison -------------------------------------------------
     JUDGE_SYSTEM = ("You compare two candidate answers to the same task. "
@@ -482,27 +488,30 @@ env:
         return None, content.strip()[:200]
 
     results = []
-    student_wins = teacher_wins = ties = unscored = 0
+    student_wins = teacher_wins = ties = unscored = student_cut = 0
     for index, (task, stored) in enumerate(items):
-        answer_student = student_answer(task)
-        answer_teacher = stored or None
-        # Deterministic by index, so the assignment is reproducible and
-        # position bias cancels across the run instead of favouring one side.
-        student_is_a = index % 2 == 0
-        asked = "teacher"
-        try:
-            if answer_teacher is None:
+        answer_teacher, winner, reason = stored or None, None, None
+        if answer_teacher is None:
+            try:
                 answer_teacher = ask(
                     teacher_base, teacher_key, teacher,
                     instruction or "Answer the task.", task, 0.0, whole=True)
-            asked = "judge"
-            first = answer_student if student_is_a else answer_teacher
-            second = answer_teacher if student_is_a else answer_student
-            user = (f"TASK\n{task}\n\nANSWER A\n{first}\n\nANSWER B\n{second}")
-            winner, reason = parse_winner(
-                ask(judge_base, judge_key, judge, JUDGE_SYSTEM, user, 0.0))
-        except Exception as exc:
-            winner, reason = None, f"{asked} call failed: {exc}"
+            except Exception as exc:
+                reason = f"teacher call failed: {exc}"
+        answer_student, cut = student_answer(task, answer_teacher)
+        student_cut += cut
+        # Deterministic by index, so the assignment is reproducible and
+        # position bias cancels across the run instead of favouring one side.
+        student_is_a = index % 2 == 0
+        first = answer_student if student_is_a else answer_teacher
+        second = answer_teacher if student_is_a else answer_student
+        user = (f"TASK\n{task}\n\nANSWER A\n{first}\n\nANSWER B\n{second}")
+        if answer_teacher is not None:
+            try:
+                winner, reason = parse_winner(
+                    ask(judge_base, judge_key, judge, JUDGE_SYSTEM, user, 0.0))
+            except Exception as exc:
+                reason = f"judge call failed: {exc}"
         if winner is None:
             verdict = "unscored"
             unscored += 1
@@ -517,6 +526,7 @@ env:
             teacher_wins += 1
         results.append({"index": index, "task": task,
                         "student_answer": answer_student,
+                        "student_cut": cut,
                         "teacher_answer": answer_teacher,
                         "student_position": "A" if student_is_a else "B",
                         "winner": verdict, "reason": reason})
@@ -547,6 +557,7 @@ env:
         "teacher_wins": teacher_wins,
         "ties": ties,
         "unscored": unscored,
+        "student_cut": student_cut,
         "matched_or_beat": matched_or_beat,
         "match_rate_pct": round(rate, 1) if rate is not None else None,
         "ab_rule": "student is A on even item indexes (0-based), B on odd",
@@ -574,6 +585,12 @@ env:
     if unscored:
         print(f"NOTE: {unscored} of {len(items)} items were unscored and are "
               f"excluded from the rate below.", flush=True)
+    if student_cut:
+        why = (f"{max_new_tokens} tokens (max_new_tokens). They may have lost "
+               f"for that; 0 leaves each as much room as it needs"
+               if max_new_tokens else "twice the length of the teacher's")
+        print(f"NOTE: {student_cut} of the student's {len(items)} answers "
+              f"were cut off at {why}.", flush=True)
     print(f"student matched or beat the teacher on {matched_or_beat}/{graded} "
           f"held-out tasks ({rate:.0f}%)", flush=True)
 

@@ -22416,7 +22416,7 @@ for again, because the same request ends at the same place. The same for the tea
 answer lost against the student, and the scorecard looked better than it was. An empty answer is no row either.
 
 - The judge's answers are taken as before: a score that can be read counts, whatever came after it.
-- The student's own answers in `llm-eval` are graded as they are. That it does not come to an end is its fault.
+- The student's own answers in `llm-eval` are graded as they are (Phase 337 says how long they may be).
 
 **A server that is stopped.** vLLM and SGLang end the answers they are working on with HTTP 200, the half they have and
 `finish_reason: "abort"`. That is a connection that broke in the middle, only with better manners. Both clients that calls to a
@@ -22463,3 +22463,15 @@ the user's own machine a run ended with "unparseable output", though nothing was
 - A config that was cut off is refused. Its first half can pass every check, and would train without what was missing.
 - The summary of a long session keeps its own limit (`limit_with_thinking`): there the answer has to stay short enough for
   the window that it makes room in.
+
+## 2026-12-28 - Phase 337: a student may write as much as its teacher
+
+`llm-eval` ended each answer of the student at 512 tokens and said nothing. A student that had learned from longer answers
+was cut off in every one of them, the judge preferred the whole answer beside it, and the scorecard said that the student
+is worse. Whoever read that threw a good model away or paid for another training.
+
+- `max_new_tokens` is 0 now unless somebody sets it: twice the length of the teacher's answer to the same prompt, counted
+  with the student's tokenizer, and at least 512. So the teacher is asked before the student writes.
+- *No limit*: a small student that repeats itself would write until its window is full, for each row.
+- Answers that were cut off all the same are counted, in the log and in the scorecard (`student_cut`). They are judged as
+  they are: not to come to an end at twice the length is a fault of the student.

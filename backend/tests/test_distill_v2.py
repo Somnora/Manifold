@@ -840,6 +840,7 @@ class _Encoded(dict):
 
 class AutoTokenizer:
     chat_template = os.environ.get("STUB_CHAT_TEMPLATE")
+    eos_token_id = 0
 
     def apply_chat_template(self, messages, tokenize, add_generation_prompt,
                             enable_thinking=True):
@@ -853,10 +854,11 @@ class AutoTokenizer:
     def __call__(self, text, return_tensors=None, add_special_tokens=True):
         if add_special_tokens:
             text = "<begin>" + text
-        return _Encoded(input_ids=_Ids([[ord(c) for c in text]]))
+        ids = [ord(c) for c in text]
+        return _Encoded(input_ids=_Ids([ids]) if return_tensors else ids)
 
     def decode(self, ids, skip_special_tokens=False):
-        return "".join(chr(i) for i in ids)
+        return "".join(chr(i) for i in ids if i)
 
 
 class AutoModelForCausalLM:
@@ -882,7 +884,8 @@ class AutoModelForCausalLM:
                 "prompt": "".join(chr(i) for i in input_ids[0]),
             }) + "\\n")
         answer = os.environ.get("STUB_STUDENT_ANSWER", "STUDENT_ANSWER")
-        return [list(input_ids[0]) + [ord(c) for c in answer]]
+        new = [ord(c) for c in answer] + [0]
+        return [list(input_ids[0]) + new[:kwargs["max_new_tokens"]]]
 '''
 
 POISON = ('raise ImportError("{name} must not be imported before the '
@@ -1145,6 +1148,31 @@ def test_eval_cpu_escape_hatch_and_limit(tmp_path):
     logged = [json.loads(l) for l in gen_log.read_text().splitlines()]
     assert {e["max_new_tokens"] for e in logged} == {64}
     assert {e["device"] for e in logged} == {"cpu"}
+
+
+def test_a_student_may_write_as_much_as_its_teacher(tmp_path):
+    """Every answer ended at 512 tokens, in the middle of a sentence. The judge
+    preferred the whole one, and the card said that the student is worse
+    (Phase 337)."""
+    long = {"STUB_STUDENT_ANSWER": "word " * 180 + "END"}       # 903 "tokens"
+    row = json.dumps({"instruction": "Tell it.", "input": "x",
+                      "output": "told " * 160}) + "\n"
+    result, card, _, _ = _eval(tmp_path, row, {}, env_extra=long)
+    assert result.returncode == 0, result.stderr
+    assert card["results"][0]["student_answer"].endswith("END")
+    assert card["student_cut"] == 0 and "cut off" not in result.stdout
+
+
+@pytest.mark.parametrize("limit, said", [
+    (100, "cut off at 100 tokens (max_new_tokens)"),
+    (0, "cut off at twice the length of the teacher's")])
+def test_answers_of_the_student_that_were_cut_off_are_named(tmp_path, limit, said):
+    long = {"STUB_STUDENT_ANSWER": "again " * 300}
+    result, card, _, _ = _eval(tmp_path, held(2), {"max_new_tokens": limit},
+                               env_extra=long)
+    assert result.returncode == 0, result.stderr
+    assert card["student_cut"] == 2 and card["results"][0]["student_cut"] is True
+    assert "2 of the student's 2 answers were " + said in result.stdout
 
 
 def test_eval_rejects_a_bad_device_and_a_credentialled_url(tmp_path, monkeypatch):
