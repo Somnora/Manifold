@@ -1171,15 +1171,20 @@ async def test_a_timed_out_cli_brain_is_reaped_not_left_a_zombie(
     from app.model_client import ModelClientError
 
     class FakeProc:
-        killed = waited = False
+        asked = killed = waited = False
 
         async def communicate(self, input=None):
             await asyncio.sleep(3600)
+
+        def terminate(self):            # which it does not listen to
+            self.asked = True
 
         def kill(self):
             self.killed = True
 
         async def wait(self):
+            if not self.killed:
+                await asyncio.sleep(3600)
             self.waited = True
             return -9
 
@@ -1189,8 +1194,9 @@ async def test_a_timed_out_cli_brain_is_reaped_not_left_a_zombie(
         return proc
 
     monkeypatch.setattr(brains.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(brains, "CLI_END_SECONDS", 0.01)
     cli = brains.CliBrainClient("fake", "fake-cli", timeout=0.01)
     cli._workdir = tmp_path / "hub-scratch"     # never the real data dir
     with pytest.raises(ModelClientError, match="aborted"):
-        await cli._run(["fake-cli"])
-    assert proc.killed and proc.waited
+        await cli._run(["fake-cli"], "ping")
+    assert proc.asked and proc.killed and proc.waited

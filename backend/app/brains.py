@@ -42,6 +42,7 @@ from .model_client import (ModelClientError, answer_events, never_reached,
 
 logger = logging.getLogger("manifold.brains")
 
+CLI_END_SECONDS = 5.0        # for a CLI that is asked to stop
 PROBE_TIMEOUT = 1.5          # local servers answer instantly or not at all
 DETECT_CACHE_SECONDS = 10.0
 
@@ -78,10 +79,10 @@ def which_with_fallback(name: str) -> str | None:
     return None
 
 
-def reads_prompts_as_commands(executable: str) -> bool:
-    """Windows runs a .cmd or .bat file with its command shell, which looks
-    for commands in the arguments too. A prompt is an argument, and there are
-    logs and web pages in it that anybody may have written."""
+def is_batch_file(executable: str) -> bool:
+    """Windows runs a .cmd or .bat file with its command shell. The prompt was an
+    argument once, and that shell looks for commands in the arguments. It goes
+    another way now (Phase 351), which nobody has tried on a real Windows yet."""
     return executable.lower().endswith((".cmd", ".bat"))
 
 
@@ -369,7 +370,9 @@ class CliBrainClient:
     """A frontier CLI (claude / codex / gemini) as a chat brain.
 
     Runs the CLI as a subprocess per turn - argv list, no shell, cwd set to
-    an empty scratch dir so an agentic CLI has nothing to poke at. Same
+    an empty scratch dir so an agentic CLI has nothing to poke at. The
+    prompt goes through stdin: an argument may be 128 KB long on Linux and
+    all of them 32 KB on Windows, and `ps` shows them to everybody. Same
     chat surface as ModelClient, so the agent loop cannot tell the
     difference. Turn-at-once (no token streaming), like the tools chat.
     """
@@ -380,26 +383,30 @@ class CliBrainClient:
         self._timeout = timeout
         self._workdir = DATA_ROOT / "hub-scratch"
 
-    async def _run(self, argv: list[str]) -> str:
+    async def _run(self, argv: list[str], prompt: str) -> str:
         self._workdir.mkdir(parents=True, exist_ok=True)
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv, cwd=str(self._workdir), env=for_programs(),
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(), timeout=self._timeout)
         except FileNotFoundError:
             raise ModelClientError(f"{self.name} CLI vanished from PATH")
+        except OSError as exc:
+            raise ModelClientError(f"{self.name} CLI did not start: {exc}")
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(prompt.encode(errors="replace")),
+                timeout=self._timeout)
         except asyncio.TimeoutError:
-            proc.kill()
-            # Reap it. kill() only sends the signal; without wait() the
-            # child stays a zombie in the process table for the life of
-            # the backend, one per timed-out turn (Phase 114).
-            await proc.wait()
+            await self._end(proc)
             raise ModelClientError(
                 f"{self.name} CLI took over {self._timeout:.0f}s - aborted")
+        except asyncio.CancelledError:      # the run was cancelled meanwhile
+            await self._end(proc)
+            raise
         if proc.returncode != 0:
             detail = (stderr or stdout).decode(errors="replace").strip()[-400:]
             raise ModelClientError(
@@ -407,11 +414,26 @@ class CliBrainClient:
                 f"(is it logged in? run `{self.name}` once in a terminal)")
         return stdout.decode(errors="replace")
 
+    @staticmethod
+    async def _end(proc) -> None:
+        """Asks it to stop before it is killed: what npm installs is a small
+        program that passes this on to the real one, and killed it would leave
+        the real one at work. Waits for it either way; without that it stays a
+        zombie for the life of the backend (Phase 114)."""
+        with contextlib.suppress(ProcessLookupError):
+            proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), CLI_END_SECONDS)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
+
     async def _answer(self, prompt: str) -> str:
         if self.name == "claude":
             # Print mode; JSON output carries the reply in .result.
-            out = await self._run([self.executable, "-p", prompt,
-                                   "--output-format", "json"])
+            out = await self._run([self.executable, "-p",
+                                   "--output-format", "json"], prompt)
             try:
                 return str(json.loads(out).get("result", "")) or out.strip()
             except ValueError:
@@ -423,9 +445,9 @@ class CliBrainClient:
                                              delete=False) as tmp:
                 last = tmp.name
             try:
-                await self._run([self.executable, "exec", prompt,
+                await self._run([self.executable, "exec", "-",   # from stdin
                                  "--skip-git-repo-check", "-s", "read-only",
-                                 "--output-last-message", last])
+                                 "--output-last-message", last], prompt)
                 from pathlib import Path as _P
                 return _P(last).read_text(encoding="utf-8", errors="replace").strip()
             finally:
@@ -434,8 +456,8 @@ class CliBrainClient:
                 except OSError:
                     pass
         if self.name == "gemini":
-            out = await self._run([self.executable, "-p", prompt,
-                                   "-o", "text"])
+            # Without a terminal as its stdin it reads the prompt from there.
+            out = await self._run([self.executable, "-o", "text"], prompt)
             return out.strip()
         raise ModelClientError(f"no adapter for CLI brain '{self.name}'")
 
@@ -725,8 +747,8 @@ class BrainRegistry:
             if adapter is None:
                 continue
             path = self._which(name)
-            if not path or reads_prompts_as_commands(path):
-                continue      # not installed, or not safe -> not offered
+            if not path or is_batch_file(path):
+                continue      # not installed, or not tried -> not offered
             out.append(BrainInfo(
                 ref=f"cli:{name}", kind="cli",
                 label=f"{name} CLI (your {adapter['provider']} login)",
@@ -820,10 +842,10 @@ class BrainRegistry:
             if not path:
                 raise ValueError(
                     f"the {rest} CLI is not installed (or not on PATH)")
-            if reads_prompts_as_commands(path):
+            if is_batch_file(path):
                 raise ValueError(
-                    f"{path} is a batch file, and Windows would run commands that "
-                    f"stand in a prompt. Install the {rest} CLI as an .exe")
+                    f"{path} is a batch file, and Manifold does not start those on "
+                    f"Windows. Install the {rest} CLI as an .exe")
             return (CliBrainClient(rest, path), rest, 0)
         if kind == "api":
             provider, sep, model_override = rest.partition("/")

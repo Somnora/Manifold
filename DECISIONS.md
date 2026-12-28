@@ -22628,3 +22628,17 @@ model silent while it was writing, asked the same three times more, and ended af
 - There is no other end: every request names the most tokens it takes, and a cancelled run stops at once.
 - The page and the MCP bridge wait 15 minutes for a training config instead of 5. The route sends nothing until it is done, so
   they cannot tell a slow model from a silent one.
+
+## 2026-12-28 - Phase 351: the command-line models get the conversation through stdin
+
+`claude`, `codex` and `gemini` got the whole conversation as one argument. Linux takes 128 KB for one, Windows 32 KB for the
+whole command and macOS 1 MB. An Autopilot run is at 128 KB after a few lists and logs, and ended with "internal error:
+Argument list too long". On Windows it said that the program had vanished. `ps` also showed the text to everybody on the computer.
+
+- All three read a prompt from stdin: `claude -p`, `codex exec -`, and `gemini` when stdin is no terminal (read in their
+  documentation and source).
+- A run that is cancelled ends the program. It went on before, on the user's own subscription.
+- It is asked to stop first and killed five seconds later. What npm installs is a small program that starts the real one and
+  passes the request on.
+- *npm's `.cmd` files on Windows, now that no prompt is an argument*: they stay out (phase 218) until somebody has tried them
+  on a real Windows.
