@@ -171,6 +171,8 @@ MODULES = "linux-modules-nvidia-{}-6.8.0-1073-gcp"
     ({"595-server": "595.112.07", "615-server-open": "615.71.09"}, "595-server"),
     ({"595-server": "595.91.07", "580-server": "580.196.07"}, "580-server"),
     ({"595-server": "595.91.07", "565-server": "565.57.01"}, None),
+    # Modules whose driver Ubuntu no longer has: apt-cache fails for it.
+    ({"640-server": "640.10.01", "595-server": "595.112.07"}, "595-server"),
     ({}, None)])
 def test_the_driver_and_its_kernel_modules_are_of_one_version(machine, made_for, takes):
     """With two, nvidia-smi says "Driver/library version mismatch" and the
@@ -187,7 +189,8 @@ def test_the_driver_and_its_kernel_modules_are_of_one_version(machine, made_for,
     shows += "".join(f"  nvidia-driver-{kind}) echo 'Version: {is_}-0ubuntu0.22.04.1';;\n"
                      for kind, is_ in comes.items())
     machine.stand_in("apt-cache", f'case "$1" in search) {found or "true"}\n;; *)\n'
-                                  f'for last; do :; done\ncase "$last" in\n{shows}  esac;; esac\n')
+                                  f'for last; do :; done\ncase "$last" in\n{shows}'
+                                  '  *) exit 100;; esac;; esac\n')
     (machine.there / "bin/uname").unlink()
     machine.stand_in("uname", "echo 6.8.0-1073-gcp\n")
     (machine.there / "bin/nvidia-smi").unlink()

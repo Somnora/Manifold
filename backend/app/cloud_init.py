@@ -82,7 +82,7 @@ if ! command -v nvidia-smi >/dev/null; then
   # (Phase 364). Those without -open first, then the newest; none before 580,
   # the first one for containers with CUDA 13.
   KVER="$(uname -r)"
-  version_in() {{ apt-cache show --no-all-versions "$1" 2>/dev/null | sed -nE "s/^$2([0-9.]+).*/\\1/p" | head -n 1; }}
+  version_in() {{ apt-cache show --no-all-versions "$1" 2>/dev/null | sed -nE "s/^$2([0-9.]+).*/\\1/p" | head -n 1 || true; }}
   DRIVER=""
   for KIND in $(apt-cache search linux-modules-nvidia- 2>/dev/null \
       | sed -nE "s/^linux-modules-nvidia-([0-9]+-server(-open)?)-$KVER .*/\\1/p" \
