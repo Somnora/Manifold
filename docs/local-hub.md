@@ -115,7 +115,8 @@ Every request and decision is audited (`approval_requested`,
 The `>_` button in the header opens a login shell on the machine running
 the backend, as a bottom drawer available on every page - the same xterm
 panel the instances use, pointed at your own box. Once opened it keeps
-running behind a closed drawer (type `exit` to end the shell). Use it
+running behind a closed drawer (type `exit` to end the shell). In the
+desktop app it opens in your home folder. Use it
 to prep datasets, run scripts, or drive the MCP tools without leaving the
 dashboard.
 

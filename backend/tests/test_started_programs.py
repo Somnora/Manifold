@@ -17,6 +17,7 @@ from app import config
 from app.brains import CliBrainClient
 from app.config import for_programs, load_settings
 from app.harness import mcp_client
+from app.harness.workspace import host_locale
 from app.local_runners import LocalRunnerManager
 from app.notifications import os_notify
 from tests.conftest import local_terminal
@@ -89,6 +90,48 @@ def test_the_terminal_is_the_persons_own(client, keys, tmp_path, monkeypatch, mo
     assert _names_seen(seen) == {"https_proxy"}
     # What a chosen model needs is still there.
     assert ("ANTHROPIC_AUTH_TOKEN" in json.loads(seen.read_text())) is bool(model)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pty is POSIX-only")
+@pytest.mark.parametrize("started_from, language", [
+    ({}, None),         # Finder
+    ({"TERM": "dumb", "TERM_PROGRAM": "vscode", "LANG": "de_DE.UTF-8"}, "de_DE.UTF-8")])
+def test_the_terminal_says_what_it_is(client, keys, tmp_path, monkeypatch,
+                                      started_from, language):
+    program, seen = _program(tmp_path, "shell")
+    monkeypatch.setenv("SHELL", program)
+    monkeypatch.setattr(config, "STARTED_WITH", {
+        **{name: value for name, value in os.environ.items()
+           if not name.startswith(("TERM", "LANG", "LC_", "COLORTERM"))}, **started_from})
+    with local_terminal(client) as ws:
+        end = time.monotonic() + 20
+        while not (seen.exists() and seen.read_text()):
+            assert time.monotonic() < end
+            ws.receive_text()
+    env = json.loads(seen.read_text())
+    assert (env["TERM"], env["COLORTERM"]) == ("xterm-256color", "truecolor")
+    assert "TERM_PROGRAM" not in env
+    assert env["LANG"] == (language or host_locale())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pty is POSIX-only")
+@pytest.mark.parametrize("started_in, opens_in", [("/", "home"), ("work", "work")])
+def test_the_terminal_opens_where_a_person_works(client, tmp_path, monkeypatch,
+                                                 started_in, opens_in):
+    for name in ("home", "work"):
+        (tmp_path / name).mkdir()
+    program, seen = tmp_path / "shell", tmp_path / "seen"
+    program.write_text(f"#!/bin/sh\npwd -P > '{seen}'\n")
+    program.chmod(0o755)
+    monkeypatch.setenv("SHELL", str(program))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path / started_in)            # "/" stays "/"
+    with local_terminal(client) as ws:
+        end = time.monotonic() + 20
+        while not (seen.exists() and seen.read_text()):
+            assert time.monotonic() < end
+            ws.receive_text()
+    assert seen.read_text().strip() == str((tmp_path / opens_in).resolve())
 
 
 @pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="no such helper")

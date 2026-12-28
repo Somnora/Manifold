@@ -22667,3 +22667,17 @@ described as `{"command": "npx"}`, as most are, could not be started at all.
   for an agent's commands, which had it already. The person's own order stays.
 - *Asking the login shell for its PATH*: it runs the person's profile, which can take seconds, wait for input or print text.
 - A `node` from nvm is in none of these folders, and neither are the programs that it installed: they are not offered.
+
+## 2026-12-28 - Phase 354: the local terminal says what it is
+
+A shell learns from `TERM` what its terminal can do and from `LANG` how letters are written. Whoever starts the backend in a
+terminal passes both on, which is how all development went. An app opened from Finder has neither. Its Local terminal had no
+colors, `clear` and `vim` complained, and `ls` showed "Caf??.txt". Terminals on a GPU machine had `TERM` all along.
+
+- `in_our_terminal` sets `TERM` and `COLORTERM` always: the page's terminal is an xterm, also when the backend was started
+  in tmux or by an editor. What names that other terminal (`TERM_PROGRAM`) is left out, since programs act on it.
+- `LANG` only when the person has set no language: the UTF-8 one that commands of agents run in (`host_locale`).
+- *Asking macOS for the person's region*: it would give dates and messages in their language, but not every region has a
+  locale here, and one that is missing turns the letters off again.
+- The same app runs in `/`, and so did the shell. It opens in the home folder now (`opens_in`). A backend that was started
+  in a folder keeps its shells there, which is where Claude Code looks for its earlier conversations.

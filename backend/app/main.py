@@ -156,6 +156,8 @@ from .terminal_sessions import (
     WS_SHELL_GONE,
     TerminalSession,
     TerminalSessionManager,
+    in_our_terminal,
+    opens_in,
 )
 from .providers import ProviderRegistry, LambdaProvider, GCPProvider, MockGCPProvider, RealGCPProvider
 from .providers import MockShadeformProvider, RealShadeformProvider
@@ -3717,7 +3719,7 @@ def create_app(
         model = ws.query_params.get("model", "")[:200]
         proxy_root = f"http://127.0.0.1:{own_port()}"
         proxy_base = f"{proxy_root}/v1"
-        env = for_programs()
+        env = await asyncio.to_thread(in_our_terminal, for_programs())
         codex_command = ""
         if model:
             from . import client_configs
@@ -3740,6 +3742,7 @@ def create_app(
             })
             codex_command = shlex.join(["codex", *client_configs.codex_options(
                 proxy_base, "OPENAI_API_KEY", window), "-m", model])
+        folder = opens_in()
         pid, fd = pty.fork()
         if pid == 0:                       # child: become the user's shell
             # The child must NEVER return into this code: if exec fails (a
@@ -3748,6 +3751,8 @@ def create_app(
             # database handles. _exit skips all of that - no unwinding, no
             # atexit, no shared-state teardown.
             try:
+                with contextlib.suppress(OSError):
+                    os.chdir(folder)
                 os.execvpe(shell, [shell, "-l"], env)
             except BaseException:
                 pass
@@ -3863,10 +3868,10 @@ def create_app(
         term_sessions.register(session)
         if sid and resuming:
             # Asked for a session we no longer have: say so, and point at
-            # the conversations that DID survive. The shell inherits this
-            # process's cwd (no chdir above), so that is where any Claude
-            # Code transcripts for it were written.
-            await session.feed(_replaced_shell_notice(local_cwd=os.getcwd()))
+            # the conversations that DID survive. The earlier shell opened in
+            # the same folder, so that is where any Claude Code transcripts
+            # for it were written.
+            await session.feed(_replaced_shell_notice(local_cwd=folder))
         if model:
             # Through feed(), so the banner lands in scrollback and a
             # reattach after refresh replays it too. Never print credentials.

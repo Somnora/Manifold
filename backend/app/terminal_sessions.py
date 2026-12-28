@@ -28,13 +28,39 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from typing import Callable
+
+from .harness.workspace import host_locale
 
 logger = logging.getLogger("manifold.terminal")
 
 # ~ a few thousand lines of replay; xterm's own scrollback is 5000 lines.
 SCROLLBACK_CHARS = 200_000
+
+
+def in_our_terminal(env: dict[str, str]) -> dict[str, str]:
+    """`env` for a shell on this computer that is shown in the page (Phase 354).
+
+    A terminal says what it is and which language it is in. The page's is an
+    xterm, whatever the backend was started from, and an app opened from Finder
+    has neither: no colors, no `vim`, and "Caf??.txt" for a name with an accent.
+    What the person has set as their language stays."""
+    env = {name: value for name, value in env.items()
+           if not name.startswith(("TERM_", "LC_TERMINAL"))}   # the other terminal's
+    env.update(TERM="xterm-256color", COLORTERM="truecolor")
+    if not any(env.get(name) for name in ("LC_ALL", "LC_CTYPE", "LANG")):
+        env["LANG"] = host_locale()
+    return env
+
+
+def opens_in() -> str:
+    """The folder of a new shell on this computer: ours, and the person's own
+    where that is `/`, as in an app opened from Finder."""
+    here = os.getcwd()
+    return os.path.expanduser("~") if here == "/" else here
+
 
 # Flow control watermarks (chars ~= bytes for terminal output). The browser
 # acks what it has actually rendered; we stop feeding when it falls HIGH
