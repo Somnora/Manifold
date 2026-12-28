@@ -166,6 +166,8 @@ def test_auto_launch_launches_within_budget(
         )
         assert len(launch_calls(mock_client)) == 1
         assert mock_client.launch_calls[0]["instance_type"] == "gpu_1x_a10"
+        [launch] = app.state.orchestrator.db.list_launches()
+        assert launch["purpose"] == "launched by a capacity watch"
 
 
 # -- what comes of the launch (Phase 274) ---------------------------------------

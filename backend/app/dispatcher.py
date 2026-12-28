@@ -6768,6 +6768,7 @@ class Dispatcher:
                 instance_type=watch["instance_type"],
                 region=watch["region"],
                 filesystem=watch["filesystem"],
+                purpose="launched by a capacity watch",
                 # The cloud whose catalog fired this watch, never
                 # the account default (Phase 102): launching
                 # anywhere else would answer evidence about one

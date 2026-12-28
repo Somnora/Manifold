@@ -658,6 +658,10 @@ class Autopilot:
                     return {"error": refused}
                 if "provider" in card:      # the cloud that the card named
                     args = {**args, "provider": card["provider"]}
+            if action == "launch_gpu":
+                # What others read before they end the machine (Phase 327).
+                goal = (self.db.get_agent_run(run_id) or {}).get("goal") or ""
+                args = {**args, "purpose": " ".join(f"Autopilot: {goal}".split())[:150]}
             result = await getattr(self, f"_act_{action}")(args)
             if action == "run_job" and "task" in result:
                 own_jobs.add(result["task"]["id"])
@@ -730,6 +734,7 @@ class Autopilot:
             provider=self.orchestrator.resolve_provider(
                 args.get("provider") or None),
             created_by=current_principal(),   # the run starter (see _run_loop)
+            purpose=args["purpose"],
             # The type that was asked for, and whose price the card named.
             allow_fallback_types=False,
         )

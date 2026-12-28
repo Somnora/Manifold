@@ -22293,3 +22293,10 @@ alias that wakes up had no price.
   what runs at that moment.
 - *`tasks.exact_type`* carries it to the dispatcher. Jobs from the Jobs page and over MCP keep the fallback types that
   the owner configured.
+
+## 2026-12-28 - Phase 327: the machines of Autopilot and of a capacity watch say what they are for
+
+`purpose` is what others read on a machine's card, on the Spend page and in the refusal when they want to end it.
+Autopilot's launches and those of a capacity watch left it empty, so the page said "no stated purpose" for exactly the
+machines that nobody had started by hand. Autopilot names the goal of its run now, cut at 150 characters, and the
+watch names itself. The model cannot write the text: the goal is the person's own.

@@ -276,8 +276,8 @@ def test_only_the_type_on_the_card_is_launched(tmp_path):
         app.state.orchestrator.resolve_provider = lambda name: name or "gcp"
         client.post(f"/autopilot/approvals/{pending['id']}", json={"approve": True})
         wait_run(client, run["id"])
-        assert [(a["provider"], a["allow_fallback_types"]) for a in asked] == [
-            ("lambda", False)]
+        assert [(a["provider"], a["allow_fallback_types"], a["purpose"])
+                for a in asked] == [("lambda", False, "Autopilot: Launch a GPU.")]
 
 
 def test_approval_timeout_auto_denies(tmp_path):
