@@ -1656,6 +1656,10 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         quant_unchecked = _quant_block(model, engine, best["gpu_arch"])[1]
         if quant_unchecked:
             warnings.append(f"on {best['instance_type']}: {quant_unchecked}")
+        if download_gb and (best["disk_gb"] or math.inf) < download_gb:
+            # A deploy without a filesystem is refused there.
+            warnings.append(f"on {best['instance_type']}: "
+                            + _disk(download_gb, options[fitted.index(best)])[1])
     if best is None:
         if not options:
             warnings.append("no machines to plan against (no connected "

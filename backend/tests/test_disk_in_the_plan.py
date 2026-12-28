@@ -33,6 +33,7 @@ def test_elsewhere_a_filesystem_can_have_the_room():
     assert plan["deployable"] and not blocked and plan["hardware"]["disk_gb"] == 200
     assert notes == ["the model is 221 GB to download, more than its own disk of 200 GB: "
                      "launch it with a filesystem that has room for it"]
+    assert f"on eight: {notes[0]}" in plan["warnings"]
 
 
 @pytest.mark.parametrize("disk_gb, only, notes", [
@@ -46,6 +47,7 @@ def test_elsewhere_a_filesystem_can_have_the_room():
 def test_what_is_left_beside_the_model(disk_gb, only, notes):
     plan, blocked, said = planned(SMALL, disk_gb=disk_gb, only_its_disk=only)
     assert plan["deployable"] and not blocked and said == notes
+    assert "disk" not in " ".join(plan["warnings"])
 
 
 def test_a_guessed_size_refuses_nothing():
