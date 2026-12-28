@@ -437,7 +437,10 @@ class Image:
     def __init__(self, text): self.text = text
     def save(self, path): open(path, "w").write(self.text)
 class StableDiffusionXLPipeline:
-    from_pretrained = classmethod(lambda cls, *a, **k: cls())
+    @classmethod
+    def from_pretrained(cls, *a, variant, **k):
+        print("weights", variant)
+        return cls()
     def to(self, _): return self
     def __call__(self, prompt, **_):
         return type("R", (), {"images": [Image(prompt)]})
@@ -447,13 +450,28 @@ class StableDiffusionXLPipeline:
 def test_new_pictures_leave_the_older_ones(tmp_path):
     out = tmp_path / "data" / "output"
     out.mkdir(parents=True)
-    libs = lib(tmp_path, torch="float16 = None", diffusers=DIFFUSERS)
+    libs = lib(tmp_path, torch="float16 = None", diffusers=DIFFUSERS,
+               huggingface_hub="try_to_load_from_cache = lambda *a: None")
     for prompt in ("a cat", "a dog"):
         result = run_python("sdxl-generate", "PYCODE", tmp_path / "data", prompt, 2, 30,
                             "sdxl", libs=libs)
         assert result.returncode == 0, result.stderr
     assert [(out / f"sdxl-{i}.png").read_text() for i in range(4)] == [
         "a cat", "a cat", "a dog", "a dog"]
+
+
+@pytest.mark.parametrize("there,takes", [
+    ("None", "fp16"), ("object()", "fp16"),      # never asked for; asked for, and not there
+    ("'/root/.cache/huggingface/.../diffusion_pytorch_model.safetensors'", "None")])
+def test_pictures_take_the_half_size_weights(tmp_path, there, takes):
+    """7 GB and not 14, on every new disk (Phase 368). One that has the large
+    ones does not fetch the others too."""
+    (tmp_path / "data" / "output").mkdir(parents=True)
+    libs = lib(tmp_path, torch="float16 = None", diffusers=DIFFUSERS,
+               huggingface_hub=f"try_to_load_from_cache = lambda *a: {there}")
+    result = run_python("sdxl-generate", "PYCODE", tmp_path / "data", "a cat", 1, 30,
+                        "sdxl", libs=libs)
+    assert result.returncode == 0 and f"weights {takes}\n" in result.stdout, result.stderr
 
 
 # -- llm-eval -------------------------------------------------------------------

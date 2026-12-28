@@ -22877,3 +22877,13 @@ On Ubuntu 24.04, which Google launches move to in April 2027, `pip install` refu
 `python3 -m venv`. That fails on Ubuntu's own images, 22.04 too, because `python3-venv` is not in them. The boot script now
 installs it beside pip. *Switching the refusal off* (`PIP_BREAK_SYSTEM_PACKAGES`): Ubuntu's own tools on the machine, cloud-init
 and apt among them, run on that Python. Tried on a fresh 24.04 with the whole script.
+
+## 2026-12-28 - Phase 368: SDXL's weights at half the size
+
+`sdxl-generate` computes in 16 bits and downloaded the weights in 32: 14.2 GB, which each new disk fetched in paid time. The
+same repo has them in 16 bits, 7.1 GB, and the job now asks for those (`variant="fp16"`). A disk that has the large ones from
+an earlier run goes on with them instead of fetching the others as well.
+
+**How it was checked**, with the versions that the template installs: which files diffusers asks for, on the repo's real list;
+12 parts of each of the four models, read from both files, are the same numbers in 16 bits; the job's own program with a tiny
+real SDXL, from a disk with either kind. **Not tried:** the real model on a GPU.

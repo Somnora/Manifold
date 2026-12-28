@@ -58,9 +58,14 @@ env:
   PYCODE: |
     import os, sys, torch
     from diffusers import StableDiffusionXLPipeline
+    from huggingface_hub import try_to_load_from_cache
     prompt, count, steps, name = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+    model = "stabilityai/stable-diffusion-xl-base-1.0"
+    # The weights in the precision they are used in: 7 GB and not 14 (Phase 368).
+    # A disk that has the large ones from an earlier run goes on with those.
+    large = try_to_load_from_cache(model, "unet/diffusion_pytorch_model.safetensors")
     pipe = StableDiffusionXLPipeline.from_pretrained(
-        "stabilityai/stable-diffusion-xl-base-1.0", torch_dtype=torch.float16
+        model, torch_dtype=torch.float16, variant=None if isinstance(large, str) else "fp16"
     ).to("cuda")
     number = 0
     for _ in range(count):
