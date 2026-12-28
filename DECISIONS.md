@@ -22642,3 +22642,15 @@ Argument list too long". On Windows it said that the program had vanished. `ps` 
   passes the request on.
 - *npm's `.cmd` files on Windows, now that no prompt is an argument*: they stay out (phase 218) until somebody has tried them
   on a real Windows.
+
+## 2026-12-28 - Phase 352: a finished Autopilot run names the machine that is still on
+
+The badge "left an instance running" was made from what the run had done: it asked for a launch and ended nothing. So it stood
+there for a launch that had failed and for a machine that the idle timer had ended the week before, and was missing when a
+run had started two machines and ended one. The notification, which is all that somebody away from the page sees, said nothing.
+
+- `still_on` asks the launches. The badge names each machine that is on now, with its price, and goes when the machine does.
+- The notification says it in its title, because the text below is cut off on some systems. The worklog has it as well.
+- *Ending the machine with the run*: it may be what the goal asked for, or have work on it. The idle timer ends it as before.
+- A run that broke off because of a fault of ours rang no bell. It does now.
+- A run that was going on when Manifold was closed is "failed: Manifold was closed while it ran". It said "cancelled by user".

@@ -456,12 +456,21 @@ function RunCard({ run, onChanged }: { run: AgentRun; onChanged: () => void }) {
           ) : (
             <StatusBadge status={run.status} />
           )}
-          {/* The expensive shape: it started a box and never stopped one.
-              An idle sweep may have reaped it since - this states what the
-              RUN did, which is the part nothing else recorded. */}
-          {run.launched && !run.terminated && run.status !== "running" && (
-            <Badge label="left an instance running" tone="amber" />
-          )}
+          {/* The expensive shape: it started a machine that nobody has
+              stopped since, and the idle timer has not either. */}
+          {run.status !== "running" &&
+            (run.still_on ?? []).map((machine) => (
+              <Badge
+                key={machine.launch_id}
+                tone="amber"
+                label={
+                  `still on: ${machine.instance_type}` +
+                  (machine.hourly_rate_usd == null
+                    ? ""
+                    : `, $${machine.hourly_rate_usd.toFixed(2)}/h`)
+                }
+              />
+            ))}
           <span className="truncate text-sm font-medium">{run.goal}</span>
         </div>
         <div className="flex shrink-0 items-center gap-3 text-xs text-zinc-500">

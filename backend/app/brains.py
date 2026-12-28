@@ -208,8 +208,8 @@ class ExternalBrainClient:
 
     async def _refuse_what_would_be_cut(self, payload: dict) -> None:
         """Raises for a request that Ollama would answer without its oldest
-        messages, and LM Studio not at all. In the words that Claude Code knows ("prompt is too long"),
-        with what to change."""
+        messages, and LM Studio not at all. In the words that Claude Code knows
+        ("prompt is too long"), with what to change."""
         if "Authorization" in self._headers:
             return                      # an API elsewhere, not an engine here
         tokens = estimate_tokens(payload)

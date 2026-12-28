@@ -33,7 +33,7 @@ from typing import Any
 from . import own_machine, serving
 from .auth import bind_principal, current_principal
 from .config import Settings
-from .db import Database, utcnow
+from .db import LIVE_LAUNCH_STATUSES, Database, utcnow
 from .dispatcher import ParameterError, coerce_parameters
 from .lambda_api import LambdaAPIError
 from .gateway_router import (RouteError, ShortAnswer, route_error_from_upstream,
@@ -182,6 +182,33 @@ def run_effect(steps: list[dict]) -> dict:
     }
 
 
+def still_on(db, steps: list[dict]) -> list[dict]:
+    """The machines that a run launched and that have not ended. From the
+    launches and not from what the run did: a launch can fail after it was asked
+    for, and somebody else, or the idle timer, can end a machine (Phase 352)."""
+    on = []
+    for step in steps or []:
+        if step.get("action") != "launch_gpu" or not _succeeded(step):
+            continue
+        launch = db.get_launch(str((step["result"].get("launch") or {}).get("id")))
+        if (launch is None or launch["status"] not in LIVE_LAUNCH_STATUSES
+                or launch["resolved_at"]):
+            continue
+        cents = launch["hourly_rate_cents"]
+        on.append({
+            "launch_id": launch["id"], "instance_id": launch["lambda_instance_id"],
+            "instance_type": launch["launched_type"] or launch["requested_type"],
+            "hourly_rate_usd": None if cents is None else cents / 100})
+    return on
+
+
+def named(machines: list[dict]) -> str:
+    return "; ".join(
+        m["instance_type"] + ("" if m["hourly_rate_usd"] is None
+                              else f", ${m['hourly_rate_usd']:.2f} an hour")
+        for m in machines)
+
+
 def parse_action(text: str) -> tuple[dict | None, str | None]:
     """Extract the first JSON object with an "action" key from model text.
 
@@ -286,6 +313,7 @@ class Autopilot:
         self._waiting_reason = waiting_reason     # Dispatcher.waiting_reason
         self._cancel_task = cancel_task           # Dispatcher.cancel_task
         self.tasks: dict[str, asyncio.Task] = {}
+        self._closing = False           # Manifold ends, nobody cancelled anything
         self._own_jobs: dict[str, set[str]] = {}    # run id -> the jobs it queued
 
     # -- lifecycle ------------------------------------------------------------------
@@ -344,6 +372,7 @@ class Autopilot:
         return True
 
     async def stop(self) -> None:
+        self._closing = True
         # Snapshot: done-callbacks pop entries from the dict as tasks settle.
         tasks = list(self.tasks.values())
         for task in tasks:
@@ -463,21 +492,17 @@ class Autopilot:
             self._finish(run_id, max_steps, "exhausted",
                          error=f"step limit ({max_steps}) reached before done")
         except asyncio.CancelledError:
+            status, why = (("failed", "Manifold was closed while it ran") if self._closing
+                           else ("cancelled", "cancelled by user"))
             self.db.update_agent_run(
-                run_id, status="cancelled", finished_at=utcnow(),
-                error="cancelled by user",
-            )
-            self.db.record_audit("autopilot", "run_cancelled", run_id)
-            self._worklog_run(run_id, "cancelled", error="cancelled by user")
+                run_id, status=status, finished_at=utcnow(), error=why)
+            self.db.record_audit("autopilot", f"run_{status}", f"{run_id}: {why}")
+            self._worklog_run(run_id, status, error=why)
             raise
         except Exception as exc:   # never leave a run stuck 'running'
             logger.exception("autopilot run %s crashed", run_id)
-            self.db.update_agent_run(
-                run_id, status="failed", finished_at=utcnow(),
-                error=f"internal error: {exc}",
-            )
-            self._worklog_run(run_id, "failed",
-                              error=f"internal error: {exc}")
+            steps = (self.db.get_agent_run(run_id) or {}).get("steps_taken") or 0
+            self._finish(run_id, steps, "failed", error=f"internal error: {exc}")
 
     @staticmethod
     def _trim(messages: list[dict]) -> list[dict]:
@@ -509,10 +534,14 @@ class Autopilot:
             + (f": {summary[:150]}" if summary else "")
             + (f": {error[:150]}" if error else ""),
         )
+        on = still_on(self.db, self.db.get_agent_steps(run_id))
+        said = (summary or error or f"{steps} step(s)")[:200]
         self._notify(
             "run_finished",
-            f"Autopilot run {status}",
-            (summary or error or f"{steps} step(s)")[:200],
+            f"Autopilot run {status}" + (
+                "" if not on else ", its machine is still on" if len(on) == 1
+                else f", {len(on)} of its machines are still on"),
+            f"{named(on)}. {said}" if on else said,
             ref=run_id,
         )
         self._worklog_run(run_id, status, steps=steps, summary=summary,
@@ -537,6 +566,9 @@ class Autopilot:
                 lines.append(f"summary: {summary[:500]}")
             if error:
                 lines.append(f"error: {error[:300]}")
+            on = still_on(self.db, self.db.get_agent_steps(run_id))
+            if on:
+                lines.append(f"still on when it ended: {named(on)}")
             self.worklog.record(f"autopilot run {status}", lines)
         except Exception:
             logger.exception("worklog entry for run %s failed", run_id)

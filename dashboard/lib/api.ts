@@ -1063,6 +1063,13 @@ export type AgentRun = {
   effect?: "acted" | "no_effect";
   launched?: boolean;
   terminated?: boolean;
+  // The machines it launched that have not ended yet, by whoever.
+  still_on?: {
+    launch_id: string;
+    instance_id: string | null;
+    instance_type: string;
+    hourly_rate_usd: number | null;
+  }[];
 };
 
 export type GateableAction = "launch_gpu" | "run_job" | "terminate_instance";
