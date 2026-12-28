@@ -16,6 +16,7 @@ import pytest
 from app import config
 from app.brains import CliBrainClient
 from app.config import for_programs, load_settings
+from app.harness import mcp_client
 from app.local_runners import LocalRunnerManager
 from app.notifications import os_notify
 from tests.conftest import local_terminal
@@ -102,6 +103,59 @@ def test_the_helper_that_shows_a_notification_gets_none(keys, tmp_path, monkeypa
 def test_what_the_person_exported_themselves_stays(keys, monkeypatch):
     monkeypatch.setitem(config.STARTED_WITH, "ANTHROPIC_API_KEY", "exported")
     assert for_programs()["ANTHROPIC_API_KEY"] == "exported"
+
+
+@pytest.fixture
+def from_finder(tmp_path, monkeypatch):
+    """A backend with the PATH that a Mac app gets, and the folder where this
+    person's programs are. One of them is `node`, here a Python by that name."""
+    folder = tmp_path / "npm-global"
+    folder.mkdir()
+    (folder / "node").symlink_to(sys.executable)
+    bare = "/usr/bin:/bin:/usr/sbin:/sbin"
+    monkeypatch.setattr(config, "WELL_KNOWN_BIN_DIRS", (str(folder),))
+    monkeypatch.setattr(config, "STARTED_WITH", {**os.environ, "PATH": bare})
+    monkeypatch.setenv("PATH", bare)
+
+    def install(name: str, text: str) -> str:
+        (folder / name).write_text(f"#!/usr/bin/env node\n{text}")
+        (folder / name).chmod(0o755)
+        return str(folder / name)
+
+    return install
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a script as program")
+def test_a_program_from_npm_finds_its_node(from_finder):
+    """It said "env: node: No such file or directory" (Phase 353)."""
+    gemini = from_finder("gemini", "import sys; print('pong to', sys.stdin.read()[-4:])")
+    answer = asyncio.run(CliBrainClient("gemini", gemini).chat_completion(
+        0, {"messages": [{"role": "user", "content": "ping"}]}))
+    assert answer["choices"][0]["message"]["content"].startswith("pong to")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a script as program")
+async def test_an_mcp_server_is_found_by_its_name_alone(from_finder):
+    """As in {"command": "npx"}, which is how most of them are described."""
+    # The real Python and its packages, which a link to it does not know.
+    from_finder("npx", (
+        "import sys\n"
+        f"sys.path[:0] = {[p for p in sys.path if p]!r}\n"
+        "from mcp.server.fastmcp import FastMCP\n"
+        "server = FastMCP('tiny')\n"
+        "def where() -> str:\n    return 'here'\n"
+        "server.tool()(where)\nserver.run()\n"))
+    (entry,) = mcp_client.load_mcp_config(
+        json.dumps({"mcpServers": {"tiny": {"command": "npx"}}}), environ={}).servers
+    async with mcp_client.default_connector(entry) as session:
+        tools, _ = await mcp_client.list_all_tools(session)
+    assert [tool.name for tool in tools] == ["where"]
+
+
+def test_the_persons_own_order_stays(monkeypatch):
+    monkeypatch.setattr(config, "WELL_KNOWN_BIN_DIRS", ("/a", "/b"))
+    assert config.search_path(os.pathsep.join(["/b", "", "/c"])) == os.pathsep.join(
+        ["/b", "/c", "/a"])
 
 
 STARTS = {"create_subprocess_exec", "create_subprocess_shell", "Popen", "run",

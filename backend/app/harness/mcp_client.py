@@ -79,6 +79,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
 
+from app.config import search_path
 from app.harness.context_engine import storable_value, unholdable
 
 logger = logging.getLogger(__name__)
@@ -1118,11 +1119,13 @@ async def default_connector(config: McpServerConfig, *,
     if config.transport == "stdio":
         # env = only what the admin configured; the SDK adds its safe default
         # list (HOME, LOGNAME, PATH, SHELL, TERM, USER) and nothing else, so
-        # the backend's .env secrets are not inherited by the child.
+        # the backend's .env secrets are not inherited by the child. That PATH
+        # is a bare one in an app started from Finder: no `npx`, no `uvx`.
         params = StdioServerParameters(
             command=config.command or "",
             args=list(config.args),
-            env=dict(config.env),
+            env={"PATH": search_path(os.environ.get("PATH", os.defpath)),
+                 **config.env},
             cwd=config.cwd,
         )
         async with stdio_client(params) as (read, write):

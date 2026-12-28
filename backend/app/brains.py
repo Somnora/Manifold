@@ -34,7 +34,7 @@ from typing import AsyncIterator
 
 import httpx
 
-from .config import DATA_ROOT, Settings, for_programs
+from .config import DATA_ROOT, WELL_KNOWN_BIN_DIRS, Settings, for_programs
 from .frontier import fit_request
 from .gateway_middleware import estimate_tokens
 from .model_client import (ModelClientError, answer_events, never_reached,
@@ -45,26 +45,6 @@ logger = logging.getLogger("manifold.brains")
 CLI_END_SECONDS = 5.0        # for a CLI that is asked to stop
 PROBE_TIMEOUT = 1.5          # local servers answer instantly or not at all
 DETECT_CACHE_SECONDS = 10.0
-
-# A macOS app launched from Finder inherits launchd's bare PATH
-# (/usr/bin:/bin:...), which hides every user-installed CLI - the packaged
-# app reported "No brains found" to a user logged into all three frontier
-# CLIs. So CLI detection searches these well-known install dirs on top of
-# PATH. Order matters only for duplicates: PATH wins, then this list.
-WELL_KNOWN_BIN_DIRS = (
-    "/opt/homebrew/bin",      # Homebrew (Apple Silicon)
-    "/usr/local/bin",         # Homebrew (Intel), classic installs
-    "~/.local/bin",           # pipx / uv / npm prefix installs
-    "~/.npm-global/bin",      # npm with a user prefix
-    "~/.bun/bin",             # bun global installs
-    "~/bin",
-    # Docker, when it was installed for one user or without the links in
-    # /usr/local/bin. Its login helper (docker-credential-desktop) sits in
-    # the same folder, and a download fails when docker cannot find that.
-    "~/.docker/bin",
-    "~/.orbstack/bin",
-    "/Applications/Docker.app/Contents/Resources/bin",
-)
 
 
 def which_with_fallback(name: str) -> str | None:

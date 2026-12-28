@@ -22654,3 +22654,16 @@ run had started two machines and ended one. The notification, which is all that 
 - *Ending the machine with the run*: it may be what the goal asked for, or have work on it. The idle timer ends it as before.
 - A run that broke off because of a fault of ours rang no bell. It does now.
 - A run that was going on when Manifold was closed is "failed: Manifold was closed while it ran". It said "cancelled by user".
+
+## 2026-12-28 - Phase 353: a program from npm finds its node, also in an app opened from Finder
+
+An app that is opened from Finder has a PATH of four system folders. Manifold looks for `codex` and `gemini` in the folders
+of Homebrew, npm and uv as well (`WELL_KNOWN_BIN_DIRS`), found them, offered them as a brain, and started them with the bare
+PATH. What npm installs is a script for `node`, so all that came back was "env: node: No such file or directory". Found with
+the newest Codex from npm; the one from Homebrew is a program of its own and works. An MCP server that is
+described as `{"command": "npx"}`, as most are, could not be started at all.
+
+- `search_path` adds these folders at the end of PATH, for everything that goes through `for_programs`, for MCP servers and
+  for an agent's commands, which had it already. The person's own order stays.
+- *Asking the login shell for its PATH*: it runs the person's profile, which can take seconds, wait for input or print text.
+- A `node` from nvm is in none of these folders, and neither are the programs that it installed: they are not offered.

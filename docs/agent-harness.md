@@ -1312,7 +1312,7 @@ of its entries are disabled). A filled-in file looks like this:
 
 | field | meaning |
 |---|---|
-| `command` + `args`, `env`, `cwd` | a server Manifold starts (stdio). It gets the `env` you list plus the MCP SDK's few default variables (such as `PATH` and `HOME`), not the rest of Manifold's environment. `cwd` must be absolute |
+| `command` + `args`, `env`, `cwd` | a server Manifold starts (stdio). It gets the `env` you list plus the MCP SDK's few default variables (such as `HOME` and `PATH`, to which Manifold adds the folders of Homebrew, npm and uv, so `npx` and `uvx` work), not the rest of Manifold's environment. `cwd` must be absolute |
 | `url` + `headers` | a Streamable HTTP server. `https`, or plain `http` to localhost only; no credentials in the URL |
 | `auto_approve` | tool names that run without asking. Every other tool asks (`external_mcp_write`), whatever the server says about itself. Read again before every call, so removing a tool takes effect at once. Editing it (or `operators`) does not reconnect the server, so calls running on it are not cut |
 | `operators` | `true` lets operators give the server to a session and decide its cards; otherwise both need admin. Default `false` |

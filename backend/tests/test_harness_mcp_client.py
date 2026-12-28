@@ -11,6 +11,7 @@ import asyncio
 import base64
 import collections
 import json
+import os
 import time
 from contextlib import asynccontextmanager
 
@@ -22,6 +23,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.lowlevel import Server
 from mcp.shared.memory import create_connected_server_and_client_session
 
+from app.config import search_path
 from app.harness import mcp_client as mc
 from app.harness.mcp_client import (
     McpClientManager,
@@ -984,8 +986,9 @@ async def test_default_connector_stdio_passes_only_the_configured_env(monkeypatc
             pass  # pragma: no cover
     params = captured["params"]
     assert (params.command, params.args, params.cwd) == ("npx", ["-y", "server"], "/tmp")
-    # Only the resolved configured env; the SDK merges its own safe defaults
-    # (HOME, LOGNAME, PATH, SHELL, TERM, USER) when it spawns.
+    # Only the resolved configured env and the folders of installed programs;
+    # the SDK merges its own safe defaults (HOME, LOGNAME, SHELL, TERM, USER).
+    assert params.env.pop("PATH") == search_path(os.environ["PATH"])
     assert params.env == {"GITHUB_TOKEN": "gh-value-123456"}
 
 

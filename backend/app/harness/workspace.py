@@ -91,7 +91,8 @@ except ImportError:  # pragma: no cover - Windows
     fcntl = None
 
 from app import volumes
-from app.brains import WELL_KNOWN_BIN_DIRS, which_with_fallback
+from app.brains import which_with_fallback
+from app.config import search_path
 from app.detached import ended_for_memory
 from app.harness.context_engine import display_name
 from app.uploads import NOT_YOURS
@@ -711,14 +712,9 @@ def scrubbed_env(environ: dict[str, str] | None = None) -> dict[str, str]:
     # a file in the workspace named `ls` run in place of the real one.
     parts = [p for p in env.get("PATH", DEFAULT_PATH).split(os.pathsep)
              if p and os.path.isabs(p)]
-    # A GUI-launched backend has a thin PATH; the same well-known bin dirs
-    # brains.which_with_fallback searches are appended so `uv`, `npm` and
-    # friends resolve the way they do in the user's terminal.
-    for directory in WELL_KNOWN_BIN_DIRS:
-        expanded = os.path.expanduser(directory)
-        if expanded not in parts:
-            parts.append(expanded)
-    env["PATH"] = os.pathsep.join(parts)
+    # With the folders that a backend started from Finder does not have, so
+    # `uv`, `npm` and friends resolve the way they do in the user's terminal.
+    env["PATH"] = search_path(os.pathsep.join(parts))
     # Never the backend's own LANG/LC_ALL (see PIN_LOCALE): a pinned one.
     env["LC_ALL"] = env["LANG"] = host_locale()
     env.update(COMMAND_ENV)

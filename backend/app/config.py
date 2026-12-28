@@ -57,6 +57,36 @@ STARTED_WITH = dict(os.environ)
 _PROXIES = {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
 
 
+# A macOS app launched from Finder inherits launchd's bare PATH
+# (/usr/bin:/bin:...), which hides every user-installed CLI - the packaged
+# app reported "No brains found" to a user logged into all three frontier
+# CLIs. So these well-known install dirs are searched on top of PATH, and the
+# programs we start have them on theirs (Phase 353). Order matters only for
+# duplicates: PATH wins, then this list.
+WELL_KNOWN_BIN_DIRS = (
+    "/opt/homebrew/bin",      # Homebrew (Apple Silicon)
+    "/usr/local/bin",         # Homebrew (Intel), classic installs
+    "~/.local/bin",           # pipx / uv / npm prefix installs
+    "~/.npm-global/bin",      # npm with a user prefix
+    "~/.bun/bin",             # bun global installs
+    "~/bin",
+    # Docker, when it was installed for one user or without the links in
+    # /usr/local/bin. Its login helper (docker-credential-desktop) sits in
+    # the same folder, and a download fails when docker cannot find that.
+    "~/.docker/bin",
+    "~/.orbstack/bin",
+    "/Applications/Docker.app/Contents/Resources/bin",
+)
+
+
+def search_path(path: str) -> str:
+    """`path` with those folders after it, for a program that we start. One that
+    npm installed is a script for `node`, which is in one of them as well."""
+    folders = [folder for folder in path.split(os.pathsep) if folder]
+    known = map(os.path.expanduser, WELL_KNOWN_BIN_DIRS)
+    return os.pathsep.join(dict.fromkeys([*folders, *known]))
+
+
 def for_programs(*names: str) -> dict[str, str]:
     """The environment for a program that we start (Phase 212).
 
@@ -66,7 +96,8 @@ def for_programs(*names: str) -> dict[str, str]:
     proxy is always passed on, because without it nothing reaches the network."""
     return {**STARTED_WITH, **{
         name: value for name, value in os.environ.items()
-        if name in names or name.upper() in _PROXIES}}
+        if name in names or name.upper() in _PROXIES
+    }, "PATH": search_path(STARTED_WITH.get("PATH", os.defpath))}
 
 
 def _default_data_root() -> Path:
