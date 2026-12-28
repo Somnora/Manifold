@@ -285,28 +285,9 @@ async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
     args = call.arguments.get("args") or {}
     services = _services(ctx)
     cls = approval_for(ctx, "manifold_ops", op=op)
-    preview = None
-    if op == "launch_gpu":
-        _refuse_over_spend_limit(ctx)
-        try:
-            launch = await services.orchestrator.check_launch(
-                instance_type=args["instance_type"], region=args["region"],
-                filesystem=args.get("filesystem") or "",
-                provider=args.get("provider") or None,
-                created_by=ctx.session.get("created_by"), allow_fallback_types=False)
-        except LaunchRejected as exc:
-            raise ToolProblem(exc.detail) from exc
-        except LambdaAPIError as exc:       # it did not answer
-            raise ToolProblem(str(exc)) from exc
-        if cls is not None:
-            preview = gpu_spend_preview(
-                op=op, instance_type=args["instance_type"], region=args["region"],
-                filesystem=args.get("filesystem") or "none, nothing outlives it",
-                hourly_rate_usd=launch.price_cents / 100)
-            preview["provider"] = launch.provider
-            if args.get("purpose"):
-                preview["purpose"] = args["purpose"]
-    elif op == "run_job":
+    preview, provider = None, None
+    template, coerced = None, {}
+    if op == "run_job":
         template = services.templates.get(args["template"])
         if template is None:
             raise ToolProblem(_unknown_template(services, args["template"]))
@@ -314,30 +295,53 @@ async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
             coerced = coerce_parameters(template, args.get("parameters") or {})
         except ParameterError as exc:
             raise ToolProblem(str(exc)) from exc
-        machine, provider = {}, None
-        if args.get("auto_manage"):
-            _refuse_over_spend_limit(ctx)
-            machine = {key: args.get(key) for key in ("instance_type", "region", "filesystem")}
-            try:
-                provider = services.orchestrator.resolve_provider(args.get("provider") or None)
-                machine["hourly_rate_usd"] = await own_machine.check(
-                    services.orchestrator, template, coerced, provider=provider,
-                    gpu_type=machine["instance_type"], region=machine["region"],
-                    filesystem=machine["filesystem"],
-                    created_by=ctx.session.get("created_by"))
-            except LaunchRejected as exc:
-                raise ToolProblem(exc.detail) from exc
-            except LambdaAPIError as exc:       # it did not answer
-                raise ToolProblem(str(exc)) from exc
-        if cls is not None:
-            preview = gpu_spend_preview(op=op, template=args["template"],
-                                        instance_id=args.get("instance_id"), **machine)
+    rents = op == "launch_gpu" or (op == "run_job" and args.get("auto_manage"))
+    if rents:
+        _refuse_over_spend_limit(ctx)
+    if cls is not None and rents:
+        try:
+            provider, rate = await _where_and_how_much(ctx, op, args, template, coerced)
+        except LaunchRejected as exc:
+            raise ToolProblem(exc.detail) from exc
+        except LambdaAPIError as exc:       # it did not answer
+            raise ToolProblem(str(exc)) from exc
+        preview = gpu_spend_preview(
+            op=op, template=args.get("template"), instance_type=args["instance_type"],
+            region=args["region"], hourly_rate_usd=rate,
+            filesystem=args.get("filesystem") or "none, nothing outlives it")
+        preview["provider"] = provider
+        if op == "run_job":
             preview["parameters"] = args.get("parameters") or {}
-            if machine:
-                preview["provider"] = provider
-                preview["machine"] = own_machine.ON_THE_CARD
+            preview["machine"] = own_machine.ON_THE_CARD
+        elif args.get("purpose"):
+            preview["purpose"] = args["purpose"]
+    elif cls is not None and op == "run_job":
+        preview = gpu_spend_preview(op=op, template=args["template"],
+                                    instance_id=args.get("instance_id"))
+        preview["parameters"] = args.get("parameters") or {}
     return Prepared(call=call, approval_class=cls, preview=preview,
-                    parallel_safe=op in READ_OPS)
+                    parallel_safe=op in READ_OPS,
+                    # The cloud on the card, also when the default changes
+                    # while the person is thinking.
+                    extra={"provider": provider} if provider else {})
+
+
+async def _where_and_how_much(ctx, op: str, args: dict, template,
+                              coerced: dict) -> tuple[str, float]:
+    """The cloud and dollars per hour of the machine that `op` rents. Raises
+    what the launch would be refused for: nobody is asked then (Phase 328)."""
+    orchestrator, principal = ctx.services.orchestrator, ctx.session.get("created_by")
+    provider = orchestrator.resolve_provider(args.get("provider") or None)
+    if op == "run_job":
+        return provider, await own_machine.check(
+            orchestrator, template, coerced, provider=provider,
+            gpu_type=args.get("instance_type"), region=args.get("region"),
+            filesystem=args.get("filesystem"), created_by=principal)
+    launch = await orchestrator.check_launch(
+        instance_type=args["instance_type"], region=args["region"],
+        filesystem=args.get("filesystem") or "", provider=provider,
+        created_by=principal, allow_fallback_types=False)
+    return provider, launch.price_cents / 100
 
 
 # -- the ops -----------------------------------------------------------------------------
@@ -753,6 +757,8 @@ def _leave_to_finish(task: asyncio.Task, op: str,
 async def _run(ctx: ToolContext, prepared: Prepared) -> ToolOutput:
     op = prepared.call.arguments["op"]
     args = prepared.call.arguments.get("args") or {}
+    if prepared.extra.get("provider"):
+        args = {**args, "provider": prepared.extra["provider"]}
     _services(ctx)
     principal = ctx.session.get("created_by")
 

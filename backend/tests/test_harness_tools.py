@@ -1160,6 +1160,23 @@ async def test_nobody_is_asked_for_a_launch_that_would_be_refused(ops, change, w
         assert why in (prepared.error or ""), (name, prepared.error)
 
 
+async def test_the_cloud_on_the_card_is_the_one(ops, monkeypatch):
+    """The account's default cloud changed while the person was thinking."""
+    asked = []
+
+    async def request_launch(**kwargs):
+        asked.append(kwargs["provider"])
+        return {"id": "l-1", "status": "launching"}
+
+    monkeypatch.setattr(ops.orchestrator, "request_launch", request_launch)
+    ready = await FULL.prepare(tool_call("manifold_ops", {
+        "op": "launch_gpu", "args": A10}), ops.ctx)
+    assert ready.preview["provider"] == "lambda"
+    monkeypatch.setattr(ops.orchestrator, "resolve_provider", lambda name: name or "gcp")
+    out = await FULL.execute(ready, ops.ctx)
+    assert out.ok and asked == ["lambda"]
+
+
 async def test_spend_limit_stops_further_launches(ops):
     ops.ctx.session["spend_limit_usd"] = 5.0
     ops.services.spend_of_session = lambda sid: {"spend_usd": None, "spend_usd_upper": None,
