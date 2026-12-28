@@ -91,6 +91,11 @@ server is still loading and has not listed its models, an unknown name is
 a `503` ("cannot tell yet") instead, because it may be a name on exactly
 that server.
 
+When nothing is served at all, the answer is a `503` as long as a GPU
+machine is on or starting, and a `404` when there is none: asking again
+would not help. `/v1/messages` answers `400` where the others say `404`,
+because Claude Code shows the text of a `400` and replaces that of a `404`.
+
 ### LoRA adapters
 
 An adapter is a model name of its own. Ask for it by name and the request

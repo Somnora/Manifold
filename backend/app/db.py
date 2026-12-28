@@ -1537,6 +1537,13 @@ class Database:
         ).fetchall()
         return [self._launch_dict(r) for r in rows]
 
+    def a_machine_is_on(self) -> bool:
+        """Whether a launch is under way or has a machine that has not ended."""
+        marks = ",".join("?" for _ in LIVE_LAUNCH_STATUSES)
+        return self._execute(
+            f"SELECT 1 FROM launches WHERE status IN ({marks}) LIMIT 1",
+            LIVE_LAUNCH_STATUSES).fetchone() is not None
+
     def pending_launch_count(self) -> int:
         """How MANY launches are admitted but not yet visible on the cloud.
 

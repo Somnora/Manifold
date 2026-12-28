@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app.config import Guardrails
 from app.main import create_app
 from app.model_client import MockModelClient
-from tests.conftest import make_settings, mock_connect_fn
+from tests.conftest import make_settings, mock_connect_fn, wait_for_launch_status
 from tests.test_chat import make_serving_task
 from tests.test_safety_hook import launch_and_wait, wait_connected
 
@@ -126,12 +126,21 @@ def test_route_by_instance_id(client):
     assert resp.status_code == 200
 
 
-def test_no_model_served_is_503(client):
-    resp = client.post("/v1/chat/completions", json={
-        "model": "anything", "messages": [{"role": "user", "content": "x"}],
-    })
-    assert resp.status_code == 503
-    assert resp.json()["error"]["code"] == "no_model_served"
+def test_with_nothing_served_only_a_machine_makes_it_worth_asking_again(client):
+    """A client sends a request again after a 503. Claude Code did for minutes, and
+    then said what it could have said at once (Phase 356)."""
+    def ask() -> tuple[int, str]:
+        resp = client.post("/v1/chat/completions", json={
+            "model": "anything", "messages": [{"role": "user", "content": "x"}]})
+        return resp.status_code, resp.json()["error"]["code"]
+
+    assert ask() == (404, "no_model_served")
+    launch = client.post("/instances", json={
+        "instance_type": "gpu_1x_a10", "region": "us-east-1",
+        "filesystem": "manifold-data"}).json()["launch"]["id"]
+    assert ask() == (503, "no_model_served")        # it is starting
+    wait_for_launch_status(client, launch, ("active",))
+    assert ask() == (503, "no_model_served")        # it is on
 
 
 def test_unknown_model_among_many_is_404(tmp_path, mock_client, mock_storage,

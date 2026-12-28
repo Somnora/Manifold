@@ -210,12 +210,17 @@ def test_count_tokens_uses_the_tokenizer_or_says_it_estimated(client,
 
 
 def test_anthropic_errors_use_anthropics_envelope(client, mock_model):
-    # Nothing served.
+    # Nothing served, and no machine: a 400, whose text Claude Code shows.
     resp = client.post("/v1/messages", json=claude_code_request(stream=False))
-    assert resp.status_code == 503
+    assert resp.status_code == 400
     body = resp.json()
     assert body["type"] == "error"
-    assert body["error"]["type"] == "overloaded_error"
+    assert body["error"]["type"] == "invalid_request_error"
+    assert body["error"]["message"].startswith("No model is being served")
+    # A machine is there that may serve one in a moment.
+    client.app.state.orchestrator.db.a_machine_is_on = lambda: True
+    later = client.post("/v1/messages", json=claude_code_request(stream=False))
+    assert (later.status_code, later.json()["error"]["type"]) == (503, "overloaded_error")
     assert body["request_id"] == resp.headers["request-id"]
     # A request the translator refuses.
     bad = claude_code_request(stream=False)
@@ -776,9 +781,9 @@ def test_gateway_metrics_are_truthful(client, mock_model):
     # A request that fails before it is routed: every unknown is null.
     resp = client.post("/v1/chat/completions", json={
         "model": "nope", "messages": [{"role": "user", "content": "x"}]})
-    assert resp.status_code == 503
+    assert resp.status_code == 404
     row = last_row(client)
-    assert row["status_code"] == 503 and row["requested_model"] == "nope"
+    assert row["status_code"] == 404 and row["requested_model"] == "nope"
     for key in ("resolved_model", "instance_id", "prompt_tokens",
                 "cached_tokens", "completion_tokens", "ttft_ms",
                 "tokens_per_sec", "tool_calls_count", "tool_repairs_count"):

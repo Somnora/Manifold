@@ -197,14 +197,19 @@ def anthropic_message(err: RouteError) -> str:
 
 
 def anthropic_error(err: RouteError, request_id: str) -> SafeJSONResponse:
+    # Claude Code has a text of its own for a 404: "There's an issue with the
+    # selected model". Ours, which names the models that are there, it shows
+    # only with a 400 (Phase 356).
+    status = 400 if err.code in ("model_not_found", "no_model_served") \
+        and err.status == 404 else err.status
     body = anthropic_error_body(
-        err.status, anthropic_message(err),
+        status, anthropic_message(err),
         _ANTHROPIC_KINDS.get(err.kind), request_id=request_id)
     if err.extra:
         # Same structured fields as the OpenAI envelope, inside `error`.
         body["error"] = {**err.extra, **body["error"]}
     return SafeJSONResponse(
-        status_code=err.status,
+        status_code=status,
         content=body,
         headers={**_error_headers(err, request_id),
                  "request-id": request_id})

@@ -817,7 +817,8 @@ class Gateway:
     instance_id, port, task_id, model_id, template, registered, since);
     readiness(instance_id, task_id, port) -> the dispatcher's readiness
     view; model_client_for(instance_id) -> ModelClient or None; brains ->
-    the BrainRegistry (local engines and frontier APIs).
+    the BrainRegistry (local engines and frontier APIs); may_come() -> whether
+    a GPU machine is there that could still serve a model.
     """
 
     def __init__(self, *, list_endpoints: Callable[[], Sequence],
@@ -826,6 +827,7 @@ class Gateway:
                  tunables: GatewayTunables | None = None,
                  touch_activity: Callable[[str], None] | None = None,
                  invalidate_readiness: Callable[[str], None] | None = None,
+                 may_come: Callable[[], bool] = lambda: True,
                  monotonic: Callable[[], float] = time.monotonic,
                  now: Callable[[], str] = _utc_now):
         self._list_endpoints = list_endpoints
@@ -837,6 +839,7 @@ class Gateway:
         self.tunables = tunables or GatewayTunables()
         self._touch = touch_activity or (lambda instance_id: None)
         self._invalidate = invalidate_readiness or (lambda task_id: None)
+        self._may_come = may_come
         self._monotonic = monotonic
         self._now = now
         # Scale-from-zero aliases (Phase 117): autowake.Autowake, set by
@@ -1214,11 +1217,13 @@ class Gateway:
                 # Read only now, on the refusal: asking the local engines
                 # what they serve on every request would slow each one.
                 answering = await self._local_refs()
-                if not answering:
-                    raise
-                raise RouteError(
-                    exc.status, no_model_served_message(requested, answering),
-                    exc.code, exc.kind) from None
+                message = (no_model_served_message(requested, answering)
+                           if answering else exc.message)
+                if self._may_come():
+                    raise RouteError(exc.status, message, exc.code, exc.kind) from None
+                # A 503 asks for the same request again. Claude Code does so for
+                # minutes without a word, and nobody can answer it (Phase 356).
+                raise RouteError(404, message, exc.code) from None
         attempts: list[Attempt] = []
         balance: Balance | None = None
         first_error: RouteError | None = None

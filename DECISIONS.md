@@ -22693,3 +22693,19 @@ the settings of the shell that runs the build, so everything worked there.
 - Made-up names (`made-up-server`, `made-up-node`): `npx` and `node` would be the real ones on many machines.
 - *The same for the window check*: it copies a built app and starts the backend itself, with the same program inside.
 - Windows is left as it was: there an app gets the person's whole PATH, and there is no Local terminal.
+
+## 2026-12-28 - Phase 356: a model that nobody can serve is refused at once
+
+A request while nothing was served got a 503, which tells a client that the same request may work shortly. The real Claude Code
+(2.1.358) took that at its word: `claude -p` asked 11 times and said nothing for three minutes. The text it then showed had
+been in the first answer: which models of this computer answer, and by which name. Codex (0.180.0) asked 30 times in 26
+seconds.
+
+- With no launch under way, no machine on and no connection to one, the answer is a 404 (`may_come`). Otherwise it stays a
+  503: the server may be loading, or the connection may be coming back.
+- `/v1/messages` says 400 where the others say 404. Claude Code replaces the text of a 404 with "There's an issue with the
+  selected model", which names no model. That goes for a wrong name among several as well.
+- *`x-should-retry: false` beside the 503*: Claude Code did not heed it.
+- Agent sessions, Autopilot and the chat are not touched: they go by `retry_after`, which this refusal never had.
+- Tried with both programs: a wrong name is answered after 1.6 s by Claude Code and after 7 s by Codex, which asks six times.
+  The same trial gave each of them 200 KB through stdin as a brain (Phase 351): whole, and answered in 1.3 and 1.6 s.

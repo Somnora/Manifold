@@ -4134,6 +4134,8 @@ def create_app(
         api_names=tuple(b.name for b in settings.hub.api_brains),
         tunables=settings.gateway,
         touch_activity=dispatcher.touch_activity,
+        # A machine that somebody started by hand has a connection and no launch.
+        may_come=lambda: bool(orchestrator.connections) or db.a_machine_is_on(),
         invalidate_readiness=dispatcher.invalidate_readiness,
     )
     app.state.gateway = gateway
