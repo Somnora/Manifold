@@ -119,6 +119,12 @@ def validate_model_spec(model: str) -> str:
     return val
 
 
+# How long an answer may be when a request does not say. The server's own number
+# is 512, thinking included, and it ends there without an error. The other
+# engines we start go on until the model is done (Phase 342).
+MLX_MAX_TOKENS = 16384
+
+
 def build_mlx_argv(
     cmd_prefix: list[str],
     *,
@@ -127,6 +133,8 @@ def build_mlx_argv(
     max_tokens: int | None = None,
 ) -> list[str]:
     """Build strictly loopback-only argv for `mlx_lm.server`."""
+    if max_tokens is None:
+        max_tokens = MLX_MAX_TOKENS
     validate_model_spec(model)
     if not (1024 <= int(port) <= 65535):
         raise LocalRunnerError(422, f"port must be between 1024 and 65535, got {port}")
@@ -136,11 +144,9 @@ def build_mlx_argv(
         "--host", "127.0.0.1",
         "--port", str(int(port)),
     ]
-    if max_tokens is not None:
-        if not (64 <= int(max_tokens) <= 262144):
-            raise LocalRunnerError(422, "max_tokens must be between 64 and 262144")
-        argv.extend(["--max-tokens", str(int(max_tokens))])
-    return argv
+    if not (64 <= int(max_tokens) <= 262144):
+        raise LocalRunnerError(422, "max_tokens must be between 64 and 262144")
+    return [*argv, "--max-tokens", str(int(max_tokens))]
 
 
 def build_llamacpp_argv(

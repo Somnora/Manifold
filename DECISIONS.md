@@ -22528,3 +22528,14 @@ an hour, because it had no Apple Silicon Mac free. Nothing was wrong, and nothin
 - *Another kind of Mac as a second choice*: `macos-14` is being retired, and an installer from another system is another
   installer.
 - It starts nothing that nobody asked for: the tag is what starts a release, and the `release` job is as before.
+
+## 2026-12-28 - Phase 342: an MLX model may finish its answer
+
+`mlx_lm.server` ends an answer after 512 tokens when the request does not name a limit, and a thought counts. Codex and
+other programs that come through `/v1` often name none, so they got half an answer from a model that ran on MLX and a whole
+one from the same model on llama.cpp.
+
+- A runner that Manifold starts gets `--max-tokens 16384` unless somebody chose another number. A small model that repeats
+  itself still comes to an end.
+- vLLM, SGLang, llama-server, Ollama and LM Studio have no such limit (looked up in SGLang's and mlx-lm's source of today).
+- mlx-lm before 0.26 (July 2025) does not know the option and will not start. The card then shows its words.

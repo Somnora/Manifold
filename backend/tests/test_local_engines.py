@@ -163,7 +163,10 @@ def test_argv_strict_loopback_and_gguf_confinement(tmp_path):
     assert "--host" in mlx_argv
     assert mlx_argv[mlx_argv.index("--host") + 1] == "127.0.0.1"
     assert "--port" in mlx_argv and mlx_argv[mlx_argv.index("--port") + 1] == "18110"
-    assert "--max-tokens" in mlx_argv
+    assert mlx_argv[-2:] == ["--max-tokens", "4096"]
+    # Not said is not the server's own 512, which ends an answer half way.
+    assert build_mlx_argv(["mlx"], model="a/b", port=18110)[-2:] == [
+        "--max-tokens", "16384"]
 
     # Local GGUF resolves strictly inside library_dir.
     llama_argv, served = build_llamacpp_argv(
