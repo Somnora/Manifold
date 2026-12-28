@@ -22558,3 +22558,19 @@ fill most of that, so the model worked without the first things it was told, and
 - *Making a copy of the model with a larger `num_ctx`*: that loads it with more memory than the user gave it, and an 8 GB Mac
   would swap.
 - Not covered: other programs that reach Ollama through our `/v1`, and LM Studio, which has the same kind of setting.
+
+## 2026-12-28 - Phase 344: what Ollama would cut is refused, for every program
+
+Claude Code sends its instructions and all its tools with each question. That is far more than the 4,096 tokens that Ollama
+reads on most computers, so through `/v1` it got answers from a model that had not seen them. Autopilot met the same.
+
+- `ExternalBrainClient` asks for the window (Phase 343) before it sends, so that every caller is covered by one check. It
+  answers with a 400 that starts with "prompt is too long: N tokens > M maximum", which Claude Code knows, and goes on with
+  the setting to change. `context_overflow_message` passes that sentence on as it is.
+- Only what is *clearly* too long, 1.5 times the window by our estimate. Ollama has no way to count tokens, and refusing a
+  request that fits would be worse than what we have. Between 1 and 1.5 times nothing is said.
+- An alias does not go on to its next target. That may be a paid API, chosen for when Ollama is not there, and each request
+  of such a program would then cost money without anybody having decided it.
+- Requests below 2,048 tokens are sent without asking: LM Studio writes an error into its log for each question about a path
+  it does not know.
+- A model without a tag (`llama3.1`) is `llama3.1:latest` in Ollama's list. Phase 343 did not find it there.

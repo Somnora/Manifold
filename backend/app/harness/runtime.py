@@ -81,7 +81,7 @@ from typing import Any, Callable
 
 from app import volumes
 from app.auth import bind_principal
-from app.brains import which_with_fallback
+from app.brains import RAISE_OLLAMAS_WINDOW, which_with_fallback
 from app.config import DATA_ROOT, HARNESS_LOCAL_SANDBOXES, SANDBOX_IMAGE_NAME
 from app.frontier import limit_with_thinking, working_window
 from app.gateway_balance import affinity_key
@@ -4118,9 +4118,7 @@ class HarnessRuntime:
                 why = (f"The model reads at most {window:,} tokens, and what this session "
                        f"has to send is about {tokens:,}, before the model writes a word.")
                 if run.window_from_ollama:
-                    why += (" Ollama sets that number, not the model: choose a larger "
-                            "context length in Ollama's settings, or start it with "
-                            "OLLAMA_CONTEXT_LENGTH=32768, and resume this session.")
+                    why += f" {RAISE_OLLAMAS_WINDOW}, and resume this session."
                 self._pause_full(run, why)
                 return
             await self._attach_reminder(run, session, turns, tokens=tokens, exact=exact)

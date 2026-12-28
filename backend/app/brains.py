@@ -35,6 +35,7 @@ import httpx
 
 from .config import DATA_ROOT, Settings, for_programs
 from .frontier import fit_request
+from .gateway_middleware import estimate_tokens
 from .model_client import (ModelClientError, answer_events, never_reached,
                            refuse_half)
 
@@ -101,6 +102,18 @@ class BrainInfo:
     location: str | None = None          # cloud_gpu | local_machine | frontier_api
     hourly_cost_usd: float | None = None
     observed_tok_per_sec: float | None = None
+
+
+# Ollama leaves the oldest messages out of what is too long for it and says
+# nothing, so we say it. Our count is an estimate, and plain English takes
+# about a quarter fewer tokens than it says: only what is clearly too long is
+# refused. Nothing gives a model a window so small that a request below
+# NEVER_TOO_LONG tokens would be, so the engine is not asked about those.
+CLEARLY_TOO_LONG = 1.5
+NEVER_TOO_LONG = 2048
+RAISE_OLLAMAS_WINDOW = (
+    "Ollama sets the maximum, not the model: choose a larger context length in "
+    "Ollama's settings, or start it with OLLAMA_CONTEXT_LENGTH=32768")
 
 
 class ExternalBrainClient:
@@ -177,7 +190,23 @@ class ExternalBrainClient:
                 f"object", status=resp.status_code, body=resp.text)
         return body
 
+    async def _refuse_what_would_be_cut(self, payload: dict) -> None:
+        """Raises for a request that Ollama would answer without its oldest
+        messages. In the words that Claude Code knows ("prompt is too long"),
+        with what to change."""
+        if "Authorization" in self._headers:
+            return                      # an API elsewhere, not an engine here
+        tokens = estimate_tokens(payload)
+        if tokens <= NEVER_TOO_LONG:
+            return
+        window = await self.loaded_window(str(payload.get("model") or ""))
+        if window is not None and tokens > CLEARLY_TOO_LONG * window:
+            raise ModelClientError(
+                f"prompt is too long: {tokens} tokens > {window} maximum (the first number "
+                f"is an estimate). {RAISE_OLLAMAS_WINDOW}.", status=400)
+
     async def chat_completion(self, port: int, payload: dict) -> dict:
+        await self._refuse_what_would_be_cut(payload)
         body = await self._post_json(
             "/chat/completions", fit_request(self.base_url, payload))
         refuse_half(body)
@@ -221,6 +250,8 @@ class ExternalBrainClient:
         that comes next would do the same."""
         if not self.base_url.endswith("/v1"):
             return None
+        if ":" not in model.rsplit("/", 1)[-1]:
+            model += ":latest"          # its full name, which is what the list has
         root, client = self.base_url.removesuffix("/v1"), self._get_client()
 
         async def loaded() -> dict | None:
@@ -244,6 +275,7 @@ class ExternalBrainClient:
                           payload: dict) -> AsyncIterator[str]:
         """Whole SSE events, each ending in a blank line: the same contract
         as ModelClient.chat_stream."""
+        await self._refuse_what_would_be_cut(payload)
         payload = {**fit_request(self.base_url, payload), "stream": True}
         client = self._get_client()
         try:

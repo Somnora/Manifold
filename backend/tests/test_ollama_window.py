@@ -2,10 +2,15 @@
 messages out of a longer request without a word (Phase 343). A session asks it
 for the number before it sends anything."""
 
+import re
+
 import httpx
 import pytest
 
 from app.brains import ExternalBrainClient
+from app.gateway_api import anthropic_message
+from app.gateway_router import clamped_max_tokens, route_error_from_upstream
+from app.model_client import ModelClientError
 from tests.harness_support import FakeGateway, Reply, ScriptedModel, call, wait_run_end
 from tests.test_harness_runtime import ADMIN, local, repo, runtimes  # noqa: F401
 
@@ -104,6 +109,71 @@ async def test_an_engine_that_does_not_say_is_not_guessed(answer):
         assert request.method == "GET"      # nothing is loaded on another engine
         return answer
     assert await brain(engine).loaded_window("qwen3:8b") is None
+
+
+async def test_a_name_without_a_tag_is_the_latest_one():
+    def ollama(request):
+        assert request.method == "GET"      # it is loaded, under its full name
+        return httpx.Response(200, json={"models": [
+            {"name": "llama3.1:latest", "context_length": 4096}]})
+    assert await brain(ollama).loaded_window("llama3.1") == 4096
+
+
+def with_window(window, sent):
+    def ollama(request):
+        if request.url.path == "/api/ps":
+            sent.append("asked")
+            return httpx.Response(200, json={"models": [
+                {"name": "qwen3:8b", "context_length": window}]})
+        sent.append("sent")
+        return httpx.Response(200, json={"choices": [
+            {"finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]})
+    return brain(ollama)
+
+
+def question(tokens):
+    return {"model": "qwen3:8b",
+            "messages": [{"role": "user", "content": "x" * int(tokens * 3.5)}]}
+
+
+@pytest.mark.parametrize("tokens, window, expected", [
+    (12000, 4096, ["asked"]),               # Claude Code on most computers
+    (12000, 32768, ["asked", "sent"]),
+    (5000, 4096, ["asked", "sent"]),        # by an estimate: may well fit
+    (500, 4096, ["sent"]),
+])
+@pytest.mark.parametrize("stream", [True, False])
+async def test_what_is_clearly_too_long_is_refused(tokens, window, expected, stream):
+    sent = []
+    client = with_window(window, sent)
+
+    async def ask():
+        if stream:
+            return [e async for e in client.chat_stream(0, question(tokens))]
+        return await client.chat_completion(0, question(tokens))
+
+    if expected[-1] == "sent":
+        await ask()
+    else:
+        with pytest.raises(ModelClientError) as refused:
+            await ask()
+        # What a program gets through /v1, in each protocol.
+        error = route_error_from_upstream(refused.value)
+        assert (error.status, error.code) == (400, "context_length_exceeded")
+        said = anthropic_message(error)
+        assert said == error.message
+        assert re.match(r"prompt is too long: 1200\d tokens > 4096 maximum ", said)
+        assert "OLLAMA_CONTEXT_LENGTH=32768" in said
+        assert clamped_max_tokens(refused.value, {"max_tokens": 32000}) is None
+    assert sent == expected
+
+
+async def test_an_api_elsewhere_is_never_asked():
+    sent = []
+    client = with_window(4096, sent)
+    client._headers["Authorization"] = "Bearer x"
+    await client.chat_completion(0, question(12000))
+    assert sent == ["sent"]
 
 
 async def test_nobody_there():

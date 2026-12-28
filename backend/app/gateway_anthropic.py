@@ -779,6 +779,8 @@ def context_overflow_message(upstream_message: str) -> str | None:
     server counted (prompt plus requested output). Numbers appear only
     when the server's message carried them.
     """
+    if (upstream_message or "").startswith("prompt is too long"):
+        return upstream_message         # those words already, and what to do
     found = parse_context_overflow(upstream_message)
     if found is None:
         return None
