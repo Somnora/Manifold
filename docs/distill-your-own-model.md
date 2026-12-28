@@ -143,6 +143,9 @@ teacher:
 - `limit`: `25` for the first run. Read the output in Browse, tighten the
   instruction, then re-run with `0` (all records).
 
+A teacher that thinks first (Qwen3, DeepSeek R1) is fine, but slower: what it
+thought is left out of the rows, wherever its server puts it.
+
 Using an API teacher instead? Set `teacher_base_url` (e.g.
 `https://api.example.com/v1`), `teacher_model`, and `env_file`. Left empty,
 both fall back to the model this instance is serving, discovered from

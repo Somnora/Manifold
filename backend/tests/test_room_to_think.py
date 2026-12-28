@@ -82,6 +82,53 @@ def test_autopilot_is_told_that_its_reply_was_cut_off(
     assert "cut off at its token limit" in told
 
 
+DRAFT = '{"thought": "stop it?", "action": "terminate_instance", "args": {"instance_id": "%s"}}'
+DONE = '{"action": "done", "args": {"summary": "nothing to do"}}'
+
+
+@pytest.mark.parametrize("reply, steps", [
+    ("<think>I could send " + DRAFT + " but nobody asked for it.</think>\n\n" + DONE, ["done"]),
+    # The opening tag was in the model's prompt, as DeepSeek R1 has it.
+    ("I could send " + DRAFT + " but nobody asked for it.\n</think>\n\n" + DONE, ["done"]),
+    # It never came to its answer.
+    ("<think>I could send " + DRAFT, ["__invalid__", "done"]),
+    ("I could send " + DRAFT + " but" + " no" * 5000, ["__invalid__", "done"]),
+])
+def test_autopilot_does_not_do_what_was_only_considered(
+        tmp_path, mock_client, mock_storage, mock_sidecar, reply, steps):
+    """The server had no reasoning parser, so the thought stood in the answer, and
+    the first action in the text was carried out (Phase 372)."""
+    model = ScriptedBrain([])
+    app = build_app(tmp_path, mock_client, mock_storage, mock_sidecar, model)
+    with TestClient(app) as client:
+        brain = make_brain_instance(client)
+        model.replies = [reply.replace("%s", brain), DONE]
+        run_id = client.post("/autopilot/runs", json={
+            "goal": "Is all well?", "brain_instance_id": brain}).json()["run"]["id"]
+        run = wait_run(client, run_id)
+    assert run["status"] == "succeeded", run["error"]
+    assert [step["action"] for step in run["steps"]] == steps
+    assert {i.status for i in mock_client.instances.values()} == {"active"}
+
+
+async def test_a_thought_in_the_text_has_the_room_of_a_thought():
+    thought = " ".join(f"{i} is not it, {i * i % 97} may be." for i in range(3000))
+    model = MockModelClient()
+    model.queue_reply(content=f"<think>{thought}</think>yes")
+    answer = await short_answer(model, 8000, ASK, 2048)
+    assert len(thought) > 5 * 2048 and (answer.text, answer.cut) == ("yes", False)
+
+
+def test_a_config_comes_from_the_answer_and_not_from_the_thought(client, mock_model):
+    client.app.state.brains.resolve = lambda ref: (mock_model, "m", 8000)
+    mock_model.queue_reply(content=(
+        "<think>First idea:\n```yaml\nbase_model: nobody/nothing\n```\nNo.</think>\n" + GOOD_CONFIG))
+    resp = client.post("/distill/config", json={
+        "spec": "tag film shots", "dataset": DATASET, "brain": "api:stub"})
+    assert resp.status_code == 200, resp.text
+    assert "nobody/nothing" not in resp.text
+
+
 def test_a_config_that_was_cut_off_is_refused(client, mock_model):
     """The part that came passes every check."""
     client.app.state.brains.resolve = lambda ref: (mock_model, "m", 8000)

@@ -51,6 +51,37 @@ def test_the_two_go_on_in_the_same_way():
     assert len(parts) == 2 and len(set(parts)) == 1
 
 
+THOUGHTS = ["<think>\nIs it {} or a close-up?\n</think>\n\n", "Is it {} or a close-up?\n</think>\n\n"]
+
+
+@pytest.mark.parametrize("thought", THOUGHTS, ids=["both tags", "only the closing one"])
+def test_a_thought_is_no_part_of_the_answer(tmp_path, thought):
+    """A thinking model on a server without a reasoning parser (Phase 372). The
+    rows taught the student the teacher's thoughts, and no verdict was read."""
+    result, data, _ = _synthesize(tmp_path, rows(2), {"output_format": "alpaca"},
+                                  reply=lambda _payload: thought + '{"shot": "wide"}')
+    assert result.returncode == 0, result.stderr
+    for row in _lines(data / "synthesized" / "synthesized.jsonl"):
+        assert row["output"] == row["messages"][1]["content"] == '{"shot": "wide"}'
+    result, data, _ = _judge(tmp_path, alpaca_rows(2), CRITERIA,
+                             reply=lambda _payload: thought + SCORE)
+    assert result.returncode == 0, result.stderr
+    assert len(_lines(data / "synthesized" / "kept-train.jsonl")) == 2
+    result, card, _, _ = _eval(
+        tmp_path, held(2), {}, reply=lambda _payload: thought + '{"winner": "TIE", "reason": "x"}')
+    assert result.returncode == 0, result.stderr
+    assert (card["ties"], card["unscored"]) == (2, 0)
+
+
+def test_a_thought_without_an_answer_is_no_row(tmp_path):
+    result, data, _ = _synthesize(
+        tmp_path, rows(3), {},
+        reply=lambda p: "ok" if '"i": 1' not in p["messages"][1]["content"] else "<think>Is it")
+    assert result.returncode == 0, result.stderr
+    assert "record 1 failed" in result.stdout or "record 2 failed" in result.stdout
+    assert len(_lines(data / "synthesized" / "synthesized.jsonl")) == 2
+
+
 def test_a_teacher_that_is_gone_ends_the_job(tmp_path):
     began = time.monotonic()
     result, data, state = _synthesize(

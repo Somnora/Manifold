@@ -56,7 +56,7 @@ from .gateway_anthropic import (
     context_overflow_message,
     parse_context_overflow,
 )
-from .gateway_middleware import sse_data
+from .gateway_middleware import ThinkSplitter, sse_data
 from .gateway_balance import (
     Balance,
     ReplicaLoad,
@@ -696,6 +696,9 @@ async def short_answer(client, port: int, payload: dict, tokens: int,
     """One answer of about `tokens` at most, with room beside it for what the
     model thinks first: every server counts that as output too. For those who
     ask a brain for one thing, Autopilot and the config writer (Phase 336).
+    What the model thought is never part of the answer, also when its server
+    leaves it in the text: Autopilot carried out an action that was only
+    considered there (Phase 372).
     TimeoutError when nothing came from it for `silence` seconds, however long
     the whole answer takes: a slow model that thinks is at work (Phase 350)."""
     body = {**payload, "max_tokens": tokens + ROOM_TO_THINK}
@@ -713,6 +716,7 @@ async def short_answer(client, port: int, payload: dict, tokens: int,
 async def _read_short(client, port: int, body: dict, tokens: int,
                       silence: float | None) -> ShortAnswer:
     text, cut, odd, thought = "", False, None, Circles(IN_THOUGHT)
+    splitter = ThinkSplitter()
     clock = asyncio.get_running_loop().time
     async with (asyncio.timeout(silence) as limit,
                 contextlib.aclosing(client.chat_stream(port, body)) as events):
@@ -739,14 +743,23 @@ async def _read_short(client, port: int, body: dict, tokens: int,
             odd = None
             delta = choices[0].get("delta") or {}
             thinks = delta.get("reasoning_content") or delta.get("reasoning")
-            if isinstance(thinks, str) and thought.add(thinks):
-                return ShortAnswer(text, True)
-            text += delta.get("content") or ""
+            pieces = [("reasoning", thinks)] if isinstance(thinks, str) else []
+            for kind, piece in pieces + splitter.feed(delta.get("content") or ""):
+                if kind == "text":
+                    text += piece
+                elif thought.add(piece):
+                    return ShortAnswer(text, True)
             cut = cut or choices[0].get("finish_reason") == "length"
             # The room is for thoughts. A small model that repeats itself
             # would fill it with its answer.
             if len(text) > tokens * 5:
                 return ShortAnswer(text, True)
+    text += "".join(piece for kind, piece in splitter.finish() if kind == "text")
+    if not splitter.split:
+        # Some models get the opening tag in their prompt, so that only the
+        # closing one is in what they write (DeepSeek R1).
+        before, tag, after = text.partition(ThinkSplitter.CLOSE)
+        text = after.lstrip() if tag else before
     if odd is not None and not text:
         raise ModelClientError(
             f"it answered in an unexpected shape: {str(odd)[:200]}")

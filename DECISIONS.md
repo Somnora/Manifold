@@ -22943,3 +22943,24 @@ work on the GPU too, and asks again with a note that says what happened. After t
 - **Of the circles** 300 characters are kept, with a note. All of them in the next request would lead the model back in.
 - Whoever really wants the same line hundreds of times in the answer has to ask for a file. The same goes for a model that
   writes a file of equal lines as a call in a form of its own: only `<tool_call>` text is held back before it is looked at.
+
+## 2026-12-28 - Phase 372: a thought is no part of the answer
+
+A model server without a reasoning parser leaves what the model thought in its answer, between `<think>` and `</think>`. The
+gateway and the agent sessions separate the two. Whoever asks a model by itself did not:
+
+- **Autopilot** takes the first JSON action in the text. In a thought that is one the model only considered: "I could terminate
+  it, but nobody asked for that" terminated the machine (its files were saved first, and a launch still asks by default).
+- **The config writer** takes the first block of YAML, which can be a first draft.
+- **`llm-synthesize`** wrote the teacher's thoughts into every training row, and `llm-judge` and `llm-eval` could not read a
+  single verdict. Each of them is a paid run for nothing.
+
+`short_answer` and the `ask` of the three jobs now leave the thought out. In `short_answer` it also gets the room of a thought:
+one of more than 10,240 characters counted as an answer that was cut off.
+
+- **A closing tag alone** ends a thought here as well: DeepSeek R1 and others get the opening tag in their prompt. The gateway
+  leaves such a text alone, because it serves everybody, also who writes about tags. Here one short answer is expected.
+- **A cut reply that does not begin with its JSON** is not searched for an action: it may be the first half of a thought whose
+  closing tag never came.
+- *Keeping the thoughts for the student*: a server with a parser never gave them to the job, so it would depend on a setting of
+  the teacher what the student learns.

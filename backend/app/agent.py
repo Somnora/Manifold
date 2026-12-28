@@ -450,6 +450,10 @@ class Autopilot:
 
                 messages.append({"role": "assistant", "content": reply.text})
                 parsed, parse_err = parse_action(reply.text)
+                if reply.cut and not reply.text.lstrip().startswith(("{", "`")):
+                    # Perhaps the first half of a thought, and the action in it
+                    # one that was only considered (Phase 372).
+                    parsed = None
                 if parsed is None:
                     failures += 1
                     observation = {"error": CUT_OFF if reply.cut else parse_err}

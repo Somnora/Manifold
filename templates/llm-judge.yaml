@@ -195,6 +195,14 @@ env:
                 choice = reply["choices"][0]
                 content, ended = (choice["message"]["content"],
                                   choice.get("finish_reason"))
+                # A server without a reasoning parser leaves in the text what
+                # the model thought first. Some models write only the closing
+                # tag, because the opening one stands in their prompt.
+                thought, tag, answer = (content or "").partition("</think>")
+                if tag:
+                    content = answer.strip()
+                elif thought.lstrip().startswith("<think>"):
+                    content = None      # it never came to its answer
                 if ended == "abort":
                     # What vLLM and SGLang send when they are stopped.
                     raise urllib.error.URLError("the server was stopped in the "
