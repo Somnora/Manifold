@@ -7,12 +7,14 @@ show this fault, because nothing cancels a response there."""
 import asyncio
 import json
 
+import httpx
 import pytest
 import uvicorn
 
 from app.lambda_api import MockLambdaClient
 from app.local_runners import ManagedRunner
 from app.main import create_app
+from app.model_client import RealModelClient
 from app.storage import MockStorage
 
 from tests.conftest import make_settings, mock_connect_fn
@@ -59,7 +61,7 @@ async def until(true) -> None:
 
 
 @pytest.fixture
-async def served(tmp_path):
+async def served(tmp_path, monkeypatch):
     model = Model()
     upstream = await asyncio.start_server(model, "127.0.0.1", 0)
     app = create_app(make_settings(tmp_path), lambda_client=MockLambdaClient(),
@@ -72,14 +74,26 @@ async def served(tmp_path):
         port=upstream.sockets[0].getsockname()[1], context_length=None, started_at="")
     port = server.servers[0].sockets[0].getsockname()[1]
 
+    # The same server as the model of a machine, through a pool like a tunnel's.
+    class OnAMachine(RealModelClient):
+        async def _http(self, port):
+            return tunnel
+    tunnel = httpx.AsyncClient(
+        base_url="http://127.0.0.1:%d" % upstream.sockets[0].getsockname()[1])
+    monkeypatch.setattr(app.state.dispatcher, "_pick_dispatchable", lambda: [])
+    monkeypatch.setattr(app.state.orchestrator, "model_client_for",
+                        lambda instance_id: OnAMachine(None))
+    task = app.state.queue.enqueue(template="vllm-serve", parameters={"model_id": "org/m"})
+    app.state.queue.mark_running(task, "i-1")
+
     async def ask_and_leave(path: str, stream: bool) -> None:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
-        body = json.dumps({"model": "local:mlx-lr_x/org/m", "stream": stream,
-                           "max_tokens": 100, "input": "hi",
-                           "messages": [{"role": "user", "content": "hi"}]}
-                          if path != "/v1/responses" else
-                          {"model": "local:mlx-lr_x/org/m", "stream": stream,
-                           "input": "hi"}).encode()
+        said = {"messages": [{"role": "user", "content": "hi"}]}
+        routed = {"model": "local:mlx-lr_x/org/m", "stream": stream}
+        body = json.dumps(
+            {"tools": not stream, **said} if path.startswith("/instances") else
+            {**routed, "input": "hi"} if path == "/v1/responses" else
+            {**routed, "max_tokens": 100, "input": "hi", **said}).encode()
         before = model.asked
         writer.write(b"POST %s HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\n"
                      b"content-length: %d\r\n\r\n" % (path.encode(), len(body)) + body)
@@ -91,6 +105,7 @@ async def served(tmp_path):
     yield app, model, ask_and_leave
     model.over = server.should_exit = True
     await running
+    await tunnel.aclose()
     upstream.close()
 
 
@@ -103,6 +118,15 @@ async def test_the_model_stops_when_its_client_has_left(served, path, stream):
     db = app.state.orchestrator.db
     await until(lambda: db.list_proxy_requests())
     assert [r["error_code"] for r in db.list_proxy_requests()] == ["client_disconnected"]
+
+
+@pytest.mark.parametrize("tools", [False, True])
+async def test_stop_in_the_chat_on_a_machine_ends_the_answer(served, tools):
+    """The panel's Stop button hangs up too. That route never had the fault:
+    it closes its stream itself, without `abandon`."""
+    _app, model, ask_and_leave = served
+    await ask_and_leave("/instances/i-1/chat", not tools)
+    await until(lambda: model.closed == 1)
 
 
 async def test_clients_that_left_do_not_use_the_gateway_up(served):
