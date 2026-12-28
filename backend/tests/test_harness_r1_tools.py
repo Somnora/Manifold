@@ -267,7 +267,8 @@ async def test_an_approved_launch_never_lands_on_an_unapproved_fallback_type(tmp
 
 
 def test_the_launch_description_says_the_type_is_never_swapped():
-    assert "never swapped for another type" in manifold_ops.DESCRIPTION
+    assert ("Exactly that type: with no capacity the launch fails"
+            in manifold_ops.DESCRIPTION)
 
 
 # == cont2: an interrupt never cuts a spending or destructive op in half =======================

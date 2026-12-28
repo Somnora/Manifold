@@ -82,8 +82,10 @@ def test_fields_that_are_empty_ask_for_nothing(client):
 @pytest.mark.parametrize("prompt, table", [
     (agent.SYSTEM_PROMPT, agent.ACTION_ARGS), (chat_tools.TOOLS_PROMPT, chat_tools.TOOL_ARGS)])
 def test_the_prompt_and_the_check_name_the_same_arguments(prompt, table):
-    told = {name: set(re.findall(r'"(\w+)"\??: ', args.replace("{...}", "")))
-            for name, args in re.findall(r"^- (\w+) (\{.*?\})(?: ->|$)", prompt, re.M)}
+    told: dict[str, set] = {}       # run_job stands there in two forms
+    for name, args in re.findall(r"^- (\w+) (\{.*?\})(?: ->|$)", prompt, re.M):
+        told.setdefault(name, set()).update(
+            re.findall(r'"(\w+)"\??: ', args.replace("{...}", "")))
     assert told == {name: set(args) for name, args in table.items()}
 
 
