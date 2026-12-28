@@ -28,7 +28,7 @@ def test_submission_is_atomic_hashed_and_normalized(client):
     assert capsule["result"] is None
     # Operational task parameters retain the submitted shape for backwards
     # compatibility; the evidence carries the normalized defaults.
-    assert capsule["snapshot"]["parameters"]["language"] == "en"
+    assert capsule["snapshot"]["parameters"]["language"] == "auto"
     assert capsule["snapshot"]["code_revision"] == "git:abc123"
     assert capsule["snapshot"]["input_artifacts"][0]["sha256"] == "a" * 64
     template = capsule["snapshot"]["template"]
