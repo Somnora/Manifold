@@ -41,6 +41,7 @@ import time
 import uuid
 from typing import AsyncIterator, Callable
 
+import anyio
 from fastapi import Request
 from fastapi.responses import StreamingResponse
 
@@ -260,18 +261,45 @@ async def abandon(task: asyncio.Task | None, stream) -> None:
     """Stop reading an upstream stream nobody will consume: cancel the
     pending read and close the stream, so the model server stops
     generating for a client that left and the tunnel's connection goes
-    back to the pool. Safe to call twice and after a normal end."""
-    if task is not None and not task.done():
-        task.cancel()
-    if task is not None:
+    back to the pool. Safe to call twice and after a normal end.
+
+    Shielded: Starlette cancels a response whose client left again and again
+    until it has ended. The second time hit httpx while it was closing the
+    connection, which then stayed open: the model wrote on for nobody, and
+    after 32 of those a local engine got no request any more (Phase 370)."""
+    with anyio.CancelScope(shield=True):
+        if task is not None and not task.done():
+            task.cancel()
+        if task is not None:
+            try:
+                await task
+            except BaseException:
+                pass
         try:
-            await task
-        except BaseException:
+            await stream.aclose()
+        except Exception:
             pass
+
+
+async def while_there(request: Request, work):
+    """What `work` returns, or the end of it when the client leaves first. An
+    answer in one piece has nothing to notice that by: the model wrote it to
+    the end, and a client that asks again after its own time limit made the
+    next one slower (Phase 370). The request's body must have been read."""
+    async def leaves() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    working, leaving = asyncio.ensure_future(work), asyncio.ensure_future(leaves())
     try:
-        await stream.aclose()
-    except Exception:
-        pass
+        await asyncio.wait({working, leaving}, return_when=asyncio.FIRST_COMPLETED)
+        if working.done():
+            return working.result()
+        raise RouteError(499, "client disconnected", "client_disconnected")
+    finally:
+        working.cancel()
+        leaving.cancel()
+        await asyncio.gather(working, leaving, return_exceptions=True)
 
 
 async def relay(task: asyncio.Task, stream,
@@ -609,7 +637,8 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
                 body, raw=raw, id_seed=request_id)
 
             if not stream:
-                completion = await gateway.chat_completion(plan, body, log)
+                completion = await while_there(
+                    request, gateway.chat_completion(plan, body, log))
                 out = completion
                 if raw:
                     log.set_usage(_usage_from_body(completion))
@@ -733,7 +762,7 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
             # to a replica by its own id, which spreads them evenly, and a
             # saturated replica is still shed from.
             plan = await gateway.plan(requested, affinity=request_id)
-            out = await gateway.embeddings(plan, body, log)
+            out = await while_there(request, gateway.embeddings(plan, body, log))
             usage = out.get("usage") if isinstance(out, dict) else None
             tokens = usage.get("prompt_tokens") \
                 if isinstance(usage, dict) else None
@@ -782,7 +811,8 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
                     translation.dropped_tools)
 
             if not translation.stream:
-                completion = await gateway.chat_completion(plan, payload, log)
+                completion = await while_there(
+                    request, gateway.chat_completion(plan, payload, log))
                 try:
                     canonical = normalize_completion(completion, options)
                     message = message_from_canonical(
@@ -913,7 +943,8 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
                         conversation + [assistant])
 
             if not translation.stream:
-                completion = await gateway.chat_completion(plan, payload, log)
+                completion = await while_there(
+                    request, gateway.chat_completion(plan, payload, log))
                 try:
                     canonical = normalize_completion(completion, options)
                 except UpstreamShapeError as exc:

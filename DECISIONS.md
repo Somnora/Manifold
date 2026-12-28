@@ -22904,3 +22904,21 @@ format work. Three things did not:
 - **After that it was dead and looked alive.** Its generating thread ends, the process and `/v1/models` go on. Manifold reads the
   line that says so, ends the process and shows the reason. It does not start it again by itself: the same work would fill the
   memory again, and what helps is a smaller model.
+
+## 2026-12-28 - Phase 370: the model stops when its client has left
+
+Somebody presses Esc in Claude Code, or a program's time limit is over. The gateway meant to end the model's answer then
+(`abandon`, since Phase 116), and on real connections it did not:
+
+- **Streams.** Starlette ends a response whose client left by cancelling it again and again until it is over. `abandon` waits for
+  a task of its own, so each of those went on into that task, and the second one hit httpx while it was closing the connection.
+  It stayed open, and the model wrote to the end for nobody, on a paid GPU too. `abandon` is now shielded.
+- **It used the gateway up.** A local engine gets at most 32 connections, and every client that left kept one. After 32 the
+  answer to everything was `PoolTimeout`, until Manifold was started again. (A machine's tunnel has no such limit.)
+- **Answers in one piece** had nothing that could notice. `while_there` waits for the answer and for the client's end, whichever
+  comes first. The request is then written down as 499 `client_disconnected`; a stream stays 200, it had begun.
+
+`test_client_left.py` uses real connections, because the test client never cancels a response: the older tests passed. Every
+other stream of the app was looked through for a cleanup that waits; none has one that a second cancellation could break.
+
+**Not solved:** `mlx_lm.server` itself writes an answer in one piece to the end, whoever listens. It does stop a stream.
