@@ -187,7 +187,7 @@ async def test_a_launch_that_has_no_machine_yet_can_be_cancelled(rig):
     rig.client.scripted_launch_errors = [LambdaAPIError(INSUFFICIENT_CAPACITY, "none left")]
     launch = (await rig.orch.request_launch(**LAUNCH, created_by="ann"))["id"]
     await until(lambda: rig.db.get_launch(launch)["status"] == "retrying", "a refusal")
-    with pytest.raises(TerminationRefused, match="launched by 'ann'"):
+    with pytest.raises(TerminationRefused, match="requested by 'ann'.*should be cancelled"):
         await rig.orch.cancel_launch(launch, caller="bob")
     assert rig.db.get_launch(launch)["status"] == "retrying"
 

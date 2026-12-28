@@ -351,8 +351,10 @@ class TerminationRefused(Exception):
         # the whole cluster once, and says that is what it checked.
         # kind="Job" (Phase 252): the dispatcher's cancel_task.
         # kind="Restart" (Phase 264): restart().
+        # kind="Launch" (Phase 247): cancel_launch(), before there is a machine.
         did, end, why = {
             "Job": ("started", "cancelled", ""),
+            "Launch": ("requested", "cancelled", ": it may be waited for"),
             "Restart": ("launched", "restarted", ": it stops what runs there"),
         }.get(kind, ("launched", "terminated",
                      ": a box that looks idle may be loading a model"))
