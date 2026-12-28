@@ -8209,7 +8209,13 @@ def create_app(
                     409, f"{served_ref} is {size_gb:.0f} GB to download, and the "
                          f"own disk of {instance_type} has {disk_gb:.0f} GB: name "
                          f"a filesystem that has room for it")
-            region = req.region or (
+            volume = (await orchestrator.gcp_volume(req.filesystem)
+                      if req.filesystem and provider == "gcp" else None) or {}
+            if size_gb and volume and size_gb > volume["size_gb"] * 2**30 / 1e9:
+                raise HTTPException(
+                    409, f"{served_ref} is {size_gb:.0f} GB to download, and the "
+                         f"volume {req.filesystem} has {volume['size_gb']} GiB")
+            region = req.region or volume.get("zone") or (
                 _auto_launch_region(provider, instance_type, hardware,
                                     principal=principal)
                 if instance_type else None)

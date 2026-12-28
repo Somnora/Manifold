@@ -2298,6 +2298,15 @@ class Orchestrator:
         return (cloud_provider
                 if hasattr(cloud_provider, "find_volume") else None)
 
+    async def gcp_volume(self, name: str) -> dict | None:
+        """What Google says about this data volume. None when it has none of
+        that name or cannot be asked: the launch asks again and says which."""
+        provider = self._gcp_volumes()
+        try:
+            return await provider.find_volume(name) if provider else None
+        except ProviderError:
+            return None
+
     async def _admit_gcp_volume(self, name: str, *, zone: str,
                                 cloud_provider) -> None:
         """Admit (or refuse) one data volume for a launch, ASKING GOOGLE.

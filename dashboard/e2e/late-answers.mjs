@@ -441,7 +441,58 @@ async function deployWizard() {
   await page.close();
 }
 
-const checks = [deployWizard, launchForm, launchChoices, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+// A Google volume decides the zone, and the zone does away with the volume.
+async function modelOnAVolume() {
+  const page = await newPage();
+  const sent = [];
+  const volume = (name, zone, more = {}) => ({
+    name, zone, size_gb: 100, status: "READY", attached_to: [], mount_point: "/data",
+    list_price_usd_per_month: 10, known_to_manifold: true, ...more });
+  const machine = { kind: "launch", provider: "gcp", instance_type: "eight", verdict: "fits",
+    price_usd_per_hour: 3, price_basis_region: "us-x1", regions_with_capacity: [],
+    regions_offered: ["asia-x1-a", "us-x1-a", "us-x1-b"], notes: [] };
+  await page.route((url) => url.pathname === "/models/plan", (route) =>
+    route.fulfill({ json: { verdict: "fits", engine: "vllm", deployable: true,
+      hourly_cost_usd: 3, hardware: machine, candidates: [machine], warnings: [] } }));
+  await page.route((url) => url.pathname === "/models/deploy", (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: "The budget is used up." } });
+  });
+  let asked = 0;
+  await page.route(`${BASE}/volumes`, (route) => {
+    asked += 1;
+    return route.fulfill({ json: { price_basis: "", volumes: [volume("mine", "us-x1-b"),
+      volume("taken", "us-x1-a", { attached_to: ["box"] }), volume("far", "eu-x1-a")] } });
+  });
+  await visit(page, `${BASE}/models`, "/local-runners");
+  await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
+  await page.getByPlaceholder("Qwen/Qwen3-32B").fill("org/large-70b");
+  ok(asked === 0, "Google is not asked for volumes before one of its machines is chosen");
+  await page.getByTestId("compile-plan-btn").click();
+  const zone = page.getByLabel("Target Region / Zone");
+  const storage = page.getByLabel("Google Data Volume (optional)");
+  await storage.locator("option", { hasText: "mine" }).waitFor({ state: "attached" });
+  ok(await zone.inputValue() === "us-x1-a" && await storage.inputValue() === "",
+     `a zone is proposed that the price is for (${await zone.inputValue()})`);
+  ok(await storage.locator("option:disabled").count() === 2,
+     "a volume that is in use or elsewhere cannot be chosen");
+  const launch = page.getByRole("button", { name: "Launch & Serve Model" });
+  const launched = async () => {
+    const before = sent.length;
+    await launch.click();
+    await until(() => sent.length > before && launch.isEnabled());
+    return `${sent.at(-1).region} ${sent.at(-1).filesystem}`;
+  };
+  await storage.selectOption("mine");
+  ok(await zone.inputValue() === "us-x1-b" && await launched() === "us-x1-b mine",
+     "a volume brings its zone along");
+  await zone.selectOption("us-x1-a");
+  ok(await storage.inputValue() === "" && await launched() === "us-x1-a undefined",
+     "another zone is launched in without it");
+  await page.close();
+}
+
+const checks = [deployWizard, modelOnAVolume, launchForm, launchChoices, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

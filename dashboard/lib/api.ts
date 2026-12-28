@@ -2526,6 +2526,8 @@ export type ModelPlanCandidate = {
   vram_total_gb?: number | null;
   vram_per_gpu_gb?: number | null;
   price_usd_per_hour?: number | null;
+  price_basis_region?: string;
+  disk_gb?: number | null;
   fits?: boolean;
   verdict?: string;
   blocked?: string;

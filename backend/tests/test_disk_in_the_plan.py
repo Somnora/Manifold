@@ -4,6 +4,7 @@ model of 221 GB was planned on eight H100s that could not store it."""
 
 import pytest
 
+from app.config import Guardrails
 from app.model_compiler import PlanRequest, compile_serving_plan
 from tests.test_cross_cloud_placement import three_clouds
 from tests.test_model_compiler import meta, option
@@ -84,6 +85,25 @@ def test_no_machine_is_launched_whose_disk_is_too_small(tmp_path, supplied):
         # With one it goes on to the guards of a launch.
         other = client.post("/models/deploy", json={**ask, "filesystem": "a-volume"})
         assert "own disk" not in other.text
+
+
+def test_a_volume_has_to_have_the_room_and_brings_its_zone(tmp_path):
+    with deploy_client(tmp_path, guardrails=Guardrails(
+            max_concurrent_instances=2, max_hourly_spend_usd=100.0)) as client:
+        gcp, _ = three_clouds(client)
+        for name, size_gb in (("small", 200), ("large", 500)):
+            made = client.post("/volumes", json={
+                "name": name, "zone": "us-central1-b", "size_gb": size_gb})
+            assert made.status_code in (200, 201), made.text
+        ask = {"model_id": LARGE, "provider": "gcp", "instance_type": "a2-ultragpu-8g",
+               "auto_launch": True, "purpose": "x"}
+        said = client.post("/models/deploy", json={**ask, "filesystem": "small"})
+        assert said.status_code == 409 and said.json()["detail"] == (
+            f"{LARGE} is 221 GB to download, and the volume small has 200 GiB")
+        assert counts(client) == (0, 0)
+        said = client.post("/models/deploy", json={**ask, "filesystem": "large"})
+        assert said.status_code == 202, said.text
+        assert said.json()["launch"]["region"] == "us-central1-b"
 
 
 def test_a_model_that_fits_is_launched_without_a_filesystem(tmp_path):

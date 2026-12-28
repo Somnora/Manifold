@@ -18,6 +18,7 @@ import {
   type Volume,
 } from "@/lib/api";
 import { formatMoney } from "@/lib/format";
+import { regionOfZone, volumeBlocker } from "@/lib/volumes";
 import { HardwareGuide } from "@/components/HardwareGuide";
 
 // Guided order of operations, mirroring Lambda's own console:
@@ -53,13 +54,6 @@ const MAX_EXTRA_FILESYSTEMS = 4;
 // GCE's project-wide GPU cap. It counts every region at once, so it gates a
 // launch no matter which zone is chosen.
 const GLOBAL_GPU_METRIC = "GPUS_ALL_REGIONS";
-
-// us-central1-a -> us-central1. A GCE zone is its region plus one trailing
-// letter; anything not shaped that way (Lambda's region codes) is already a
-// region and passes through untouched. Mirrors gcp_catalog.zone_to_region.
-function regionOfZone(zone: string): string {
-  return zone.replace(/-[a-z]$/, "");
-}
 
 // What the quota rows say about launching THIS shape here. Five outcomes,
 // and keeping them apart is the whole point: "your project has room",
@@ -125,16 +119,6 @@ function quotaSnapshot(row: GcpQuotaRow): string {
   // says the wrong thing about why there is no room.
   if (row.limit <= 0) return `${row.metric}${where} is 0 as of this check`;
   return `${row.metric}${where} is ${row.usage} of ${row.limit} in use as of this check`;
-}
-
-// Why this volume cannot be attached right now, or null when it can.
-// Rendered on a DISABLED option rather than hidden: a volume missing from
-// the list reads as "you do not have one", and both reasons below are
-// things the user can act on (terminate the holder; create one here).
-function volumeBlocker(v: Volume): string | null {
-  if (v.attached_to.length > 0) return `in use by ${v.attached_to[0]}`;
-  if (!v.known_to_manifold) return "not created by Manifold";
-  return null;
 }
 
 const QUOTA_AMBER =

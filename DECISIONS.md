@@ -22140,3 +22140,18 @@ launch it without a filesystem is refused.
   That they take about twice that on the disk is an estimate, so nothing is refused for it.
 - *`storage_gib` was 0* for Google's and Shadeform's machines, which reads as "no disk". It is the size now,
   and null when a cloud does not say.
+
+## 2026-12-27 - Phase 318: a model can be deployed onto a Google volume
+
+The wizard under Models offered Lambda's filesystems only. At Google each launch downloaded the model again,
+and a model that is larger than the machine's own disk (Phase 317) could not be deployed from there at all.
+
+**What.** For a Google machine the wizard lists the project's data volumes, as the launch form does. The zone
+follows the volume. A deploy that names a volume and no region is launched in the volume's zone, and one whose
+volume is smaller than the model is refused before the launch.
+
+- *Nothing is chosen by itself,* unlike at Lambda: a volume decides the zone, and only one machine can have it.
+- *A volume that cannot be used is shown with its reason* and cannot be chosen: in use, not made by Manifold,
+  or in a zone where the machine is not offered.
+- *The first zone proposed is one that the price is for.* It was the first of the alphabet, in Asia, beside a
+  price for the USA. The launch form has had this rule since Phase 111.

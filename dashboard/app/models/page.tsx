@@ -14,7 +14,9 @@ import {
   type ModelPlanRequest,
   type ModelPlanResponse,
   type ModelPreset,
+  type Volume,
 } from "@/lib/api";
+import { regionOfZone, volumeBlocker } from "@/lib/volumes";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { CopyButton } from "@/components/CopyButton";
 import { ModalPortal } from "@/components/ModalPortal";
@@ -600,14 +602,30 @@ function DeployModelWizard({
     () => api.filesystems(),
     ONCE,
   );
+  // Google's are asked for only when one of its machines is chosen: without a
+  // Google account that is an error.
+  const google = selectedCand?.provider === "gcp";
+  const { data: volumes, error: volumesError } = usePolling(
+    async () => (google ? (await api.volumes()).volumes : []),
+    ONCE,
+    google ? "gcp" : "",
+  );
+  const volumeUnfit = (v: Volume) =>
+    volumeBlocker(v) ??
+    (candidateRegions(selectedCand).includes(v.zone)
+      ? null
+      : "this machine is not offered there");
   const storageHere =
     selectedCand?.provider === "lambda"
       ? (filesystems ?? []).filter(
           (fs) => !pickedRegion || fs.region === pickedRegion,
         )
       : [];
-  const storage =
-    pickedFs === "" || storageHere.some((fs) => fs.name === pickedFs)
+  const storage = google
+    ? ((volumes ?? []).find(
+        (v) => v.name === pickedFs && v.zone === pickedRegion && !volumeUnfit(v),
+      )?.name ?? "")
+    : pickedFs === "" || storageHere.some((fs) => fs.name === pickedFs)
       ? (pickedFs ?? "")
       : (storageHere[0]?.name ?? "");
   const [planning, setPlanning] = useState(false);
@@ -616,7 +634,12 @@ function DeployModelWizard({
 
   function pickCandidate(c: ModelPlanCandidate | null) {
     setSelectedCand(c);
-    setPickedRegion(candidateRegions(c)[0] ?? "");
+    const regions = candidateRegions(c);
+    // Google's zones come sorted, and the price is that of one region.
+    const priced = regions.find(
+      (r) => regionOfZone(r) === c?.price_basis_region,
+    );
+    setPickedRegion(priced ?? regions[0] ?? "");
     setPickedFs(null);
   }
 
@@ -675,9 +698,7 @@ function DeployModelWizard({
               provider: hw?.provider,
               instance_type: hw?.instance_type,
               ...(resolvedRegion ? { region: resolvedRegion } : {}),
-              ...(hw?.provider === "lambda" && storage
-                ? { filesystem: storage }
-                : {}),
+              ...(storage ? { filesystem: storage } : {}),
             }),
       });
       onDeployed();
@@ -996,6 +1017,44 @@ function DeployModelWizard({
                               : "Loading your filesystems..."}
                           </span>
                         )}
+                      </label>
+                    )}
+                    {google && (
+                      <label className="space-y-1">
+                        <span className="font-medium text-zinc-700">
+                          Google Data Volume (optional)
+                        </span>
+                        <select
+                          value={storage}
+                          onChange={(e) => {
+                            const name = e.target.value;
+                            const volume = volumes?.find((v) => v.name === name);
+                            setPickedFs(name);
+                            if (volume) setPickedRegion(volume.zone);
+                          }}
+                          className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
+                        >
+                          <option value="">None (scratch disk)</option>
+                          {(volumes ?? []).map((v) => (
+                            <option
+                              key={v.name}
+                              value={v.name}
+                              disabled={volumeUnfit(v) !== null}
+                            >
+                              {v.name} · {v.size_gb} GiB · {v.zone}
+                              {volumeUnfit(v) ? ` · ${volumeUnfit(v)}` : ""}
+                            </option>
+                          ))}
+                        </select>
+                        <span
+                          className={`block ${!volumes && volumesError ? "text-red-700" : "text-zinc-500"}`}
+                        >
+                          {volumes
+                            ? "Keeps the model for the next launch. The zone follows it, because it attaches only there."
+                            : volumesError
+                              ? `Your volumes could not be loaded: ${volumesError}`
+                              : "Asking Google for your volumes..."}
+                        </span>
                       </label>
                     )}
                   </div>
