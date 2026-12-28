@@ -28,6 +28,7 @@ from app.lambda_api import LambdaAPIError
 from app.model_compiler import (PlanRequest, compile_serving_plan)
 from app.providers import MockGCPProvider, MockShadeformProvider
 from app.providers.base import ProviderError, ProviderUnavailable
+from app.providers.gcp_catalog import zone_to_region
 from tests.test_model_compiler import meta, option
 from tests.conftest import wait_for_launch_status
 from tests.test_model_deploy import deploy_client, write_policy
@@ -513,7 +514,9 @@ def test_prices_keep_the_basis_label_their_cloud_attaches(tmp_path):
             if row["provider"] == "gcp":
                 # A dated list price: labelled, as on /instance-types.
                 assert "list price" in row["price_basis"]
-                assert row["price_basis_region"] == "us-central1"
+                # Its own, or the one that Google names a price for.
+                assert row["price_basis_region"] in (
+                    zone_to_region(row["region"]), "us-central1")
                 assert row["capacity"] == "unknown"
             else:
                 assert "price_basis" not in row

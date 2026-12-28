@@ -3,6 +3,7 @@
 
 import { API_BASE } from "./backend";
 import { authHeaders, notifyUnauthorized } from "./token";
+import { regionOfZone } from "./volumes";
 
 export class ApiError extends Error {
   status: number;
@@ -182,9 +183,10 @@ export type InstanceTypeInfo = {
   // Present when the price is a dated list price rather than a live meter
   // (GCP v1). The string IS the honesty label; show it near the number.
   price_basis?: string;
-  // The region price_basis is quoted in ("us-central1"), as a field so no
-  // screen has to parse it out of that sentence. GCP only.
+  // The region that price is for ("us-central1"), and what the others ask,
+  // where Google names a price for them. GCP only. Read them with priceIn().
   price_basis_region?: string;
+  price_usd_by_region?: Record<string, number>;
   // The provider quota metric a launch of this shape is gated on
   // ("NVIDIA_T4_GPUS"). GCP only, and absent for a shape whose gating
   // metric is unknown - never guessed from the GPU name.
@@ -200,6 +202,19 @@ export type InstanceTypeInfo = {
   // Why a job of the template that was asked about is refused this machine.
   unsuitable?: string;
 };
+
+// What this GPU costs in that region or zone. `known` is false when the cloud
+// names no price for it there: then it is the one of price_basis_region.
+export function priceIn(
+  t: InstanceTypeInfo,
+  zone: string,
+): { usd: number; known: boolean } {
+  const usd = t.price_usd_by_region?.[regionOfZone(zone)];
+  return {
+    usd: usd ?? t.price_usd_per_hour,
+    known: usd !== undefined || !zone || !t.price_basis_region,
+  };
+}
 
 // Where a type can be asked for: the regions with capacity when the cloud
 // reports that, else the regions it is offered in. Empty means there is

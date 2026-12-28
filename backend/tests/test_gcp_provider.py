@@ -317,7 +317,8 @@ def test_gcp_catalog_carries_its_quota_metric_and_price_region(tmp_path,
         shelf = types["n1-standard-8-t4"]
         assert shelf["quota_metric"] == "NVIDIA_T4_GPUS"
         assert shelf["price_basis_region"] == gcp_catalog.PRICE_BASIS_REGION
-        assert gcp_catalog.PRICE_BASIS_REGION in shelf["price_basis"]
+        assert shelf["price_usd_by_region"][gcp_catalog.PRICE_BASIS_REGION] == \
+            shelf["price_usd_per_hour"]
         # A shape the shelf does not carry has NO metric rather than one
         # guessed from its GPU name: the form renders that as "cannot tell".
         assert "quota_metric" not in types["g2-standard-12"]

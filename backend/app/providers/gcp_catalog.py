@@ -11,9 +11,10 @@ per zone.
 WHAT IS LIVE AND WHAT IS A LABEL. Zone availability is live: the provider
 intersects this shelf with `acceleratorTypes.aggregatedList` at request
 time, so a zone only appears if Google says the accelerator exists there.
-Prices are NOT live in v1: they are Google's published on-demand list
-prices for us-central1, recorded on the date below, and every catalog
-entry carries `price_basis` saying exactly that. The money rule (exact or
+Prices are NOT live: they are Google's published on-demand list prices,
+for us-central1 on the shelf and for the other regions beside it (Phase 362),
+recorded on the date below, and every catalog entry carries `price_basis`
+saying exactly that. The money rule (exact or
 labelled) is satisfied by the label - and the spend ledger stays honest
 because launch rows record this rate, which the bill may not match. The
 Billing Catalog API is the v2 upgrade.
@@ -27,17 +28,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 # Stamped into every entry's price_basis. Update it when refreshing prices.
-PRICES_RECORDED = "2026-08-14"
+PRICES_RECORDED = "2026-12-28"
 
-# The region every price below is quoted in. Travels to the client as its
-# own field (price_basis_region) so the launch form can compare it with the
-# selected zone instead of parsing the prose sentence beneath it.
+# The region the shelf's prices are quoted in. A price travels to the client
+# with the region it is for (price_basis_region), which is this one when no
+# region was asked for, or when Google names no price for it (price_in).
 PRICE_BASIS_REGION = "us-central1"
 
 PRICE_BASIS = (
-    f"Google's on-demand list price for {PRICE_BASIS_REGION} as recorded "
-    f"{PRICES_RECORDED}, not a live meter. Your bill is Google's; spot, "
-    f"sustained-use and regional differences all move it."
+    f"Google's on-demand list price as recorded {PRICES_RECORDED}, not a "
+    f"live meter. Your bill is Google's; spot and sustained-use discounts "
+    f"move it."
 )
 
 # The GCE accelerator-type ids the live availability check keys on.
@@ -85,19 +86,78 @@ SHELF: tuple[GCPShelfEntry, ...] = (
     GCPShelfEntry("a2-highgpu-1g", "a2-highgpu-1g", A100_40, 1, 0,
                   "A100", 40, 12, 85, 367),
     GCPShelfEntry("a2-highgpu-4g", "a2-highgpu-4g", A100_40, 4, 0,
-                  "A100", 40, 48, 340, 1468),
+                  "A100", 40, 48, 340, 1469),
     GCPShelfEntry("a2-highgpu-8g", "a2-highgpu-8g", A100_40, 8, 0,
-                  "A100", 40, 96, 680, 2936),
+                  "A100", 40, 96, 680, 2939),
     GCPShelfEntry("a2-ultragpu-1g", "a2-ultragpu-1g", A100_80, 1, 0,
                   "A100", 80, 12, 170, 507),
     GCPShelfEntry("a2-ultragpu-8g", "a2-ultragpu-8g", A100_80, 8, 0,
                   "A100", 80, 96, 1360, 4055),
     GCPShelfEntry("a3-highgpu-8g", "a3-highgpu-8g", H100_80, 8, 0,
-                  "H100", 80, 208, 1872, 8800,
+                  "H100", 80, 208, 1872, 8849,
                   "often needs a reservation; on-demand capacity is rare"),
 )
 
+# The same list prices in Google's other regions, cents an hour, for the
+# machines whose price Google publishes by region. A region costs up to 1.6
+# times what us-central1 does. For the A100 and H100 machines its page names
+# us-central1 alone. scripts/check-google-prices.py compares all of it with
+# the page every week, and writes these lines.
+PRICED_BY_REGION = ("n1-standard-4-t4", "n1-standard-8-t4", "g2-standard-4",
+                    "g2-standard-8", "g2-standard-24", "g2-standard-48")
+REGIONAL_CENTS: dict[str, tuple[int | None, ...]] = {
+    "africa-south1": (67, 88, 92, 112, 262, 523),
+    "asia-east1": (57, 79, 82, 99, 232, 463),
+    "asia-east2": (71, 97, 99, 119, 280, 560),
+    "asia-northeast1": (61, 86, 91, 110, 257, 514),
+    "asia-northeast2": (61, 86, 91, 110, 257, 514),
+    "asia-northeast3": (61, 86, 91, 110, 257, 514),
+    "asia-south1": (64, 87, 74, 89, 208, 417),
+    "asia-south2": (65, 88, 83, 98, 226, 452),
+    "asia-southeast1": (60, 84, 87, 105, 247, 494),
+    "asia-southeast2": (66, 91, 95, 115, 269, 538),
+    "australia-southeast1": (71, 98, 88, 107, 250, 500),
+    "australia-southeast2": (77, 104, 92, 111, 260, 520),
+    "europe-central2": (64, 87, 90, 108, 251, 502),
+    "europe-north1": (None, None, 78, 94, 220, 441),
+    "europe-southwest1": (64, 86, 83, 101, 236, 472),
+    "europe-west1": (56, 77, 78, 94, 220, 441),
+    "europe-west10": (78, 103, 104, 121, 276, 553),
+    "europe-west12": (70, 94, 91, 110, 258, 516),
+    "europe-west2": (65, 90, 80, 97, 228, 456),
+    "europe-west3": (65, 90, 83, 101, 236, 472),
+    "europe-west4": (56, 77, 74, 90, 210, 421),
+    "europe-west6": (70, 95, 98, 117, 272, 544),
+    "europe-west8": (63, 85, 82, 99, 232, 464),
+    "europe-west9": (63, 85, 82, 99, 232, 464),
+    "me-central1": (66, 89, 86, 104, 243, 486),
+    "me-central2": (86, 117, 113, 137, 320, 640),
+    "me-west1": (59, 80, 78, 94, 220, 440),
+    "northamerica-northeast1": (59, 80, 78, 94, 220, 441),
+    "northamerica-northeast2": (None, None, 78, 94, 220, 441),
+    "southamerica-east1": (78, 108, 112, 136, 318, 635),
+    "southamerica-west1": (77, 104, 101, 122, 286, 572),
+    "us-east1": (54, 73, 71, 85, 200, 400),
+    "us-east4": (58, 80, 70, 85, 199, 399),
+    "us-east5": (54, 73, 80, 96, 225, 451),
+    "us-south1": (64, 86, 83, 101, 236, 472),
+    "us-west1": (54, 73, 71, 85, 200, 400),
+    "us-west2": (64, 87, 85, 103, 241, 481),
+    "us-west3": (64, 87, 85, 103, 241, 481),
+    "us-west4": (58, 80, 80, 96, 225, 451),
+    "us-west8": (54, 73, 71, 85, 200, 400),
+}
+
 BY_NAME: dict[str, GCPShelfEntry] = {e.name: e for e in SHELF}
+
+
+def price_in(entry: GCPShelfEntry, region: str) -> int | None:
+    """Cents an hour in this region, None where Google names no price."""
+    if region == PRICE_BASIS_REGION:
+        return entry.price_cents_per_hour
+    if entry.name not in PRICED_BY_REGION or region not in REGIONAL_CENTS:
+        return None
+    return REGIONAL_CENTS[region][PRICED_BY_REGION.index(entry.name)]
 
 
 def gpu_description(entry: GCPShelfEntry) -> str:

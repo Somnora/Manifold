@@ -43,10 +43,15 @@ Small requests are usually approved in minutes to hours.
 
 Zone availability is live: the catalog intersects Manifold's curated
 shelf (T4 at ~$0.54/hr through 8x H100) with Google's own
-acceleratorTypes listing at request time. Prices are NOT live in v1: they
-are dated on-demand list prices, and every entry carries that label -
-your bill is Google's meter. The Billing Catalog API is the planned
-upgrade.
+acceleratorTypes listing at request time. Prices are NOT live: they are
+dated on-demand list prices, and every entry carries that label - your bill
+is Google's meter.
+
+Google asks more in some regions, up to 1.6 times the price of us-central1.
+For the T4 and L4 machines Manifold has the price of each region: the launch
+form shows it for the chosen zone, and the budget, `policy.yaml` and the spend
+log count it. For the A100 and H100 machines Google's page names us-central1
+alone, so that price is counted everywhere, and the form says so.
 
 ## Data volumes: a persistent home for a GCP box
 

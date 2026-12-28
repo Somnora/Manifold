@@ -24,7 +24,9 @@ on:
       - scripts/check-agent-commands.py
       - scripts/check-lambda-api.py
       - scripts/check-frontier-models.py
+      - scripts/check-google-prices.py
       - backend/app/brains.py
+      - backend/app/providers/gcp_catalog.py
       - backend/app/lambda_api.py
       - backend/app/frontier.py
       - backend/app/distill.py
@@ -57,6 +59,18 @@ jobs:
       - name: Compare our client with the description Lambda publishes
         working-directory: backend
         run: uv run python ../scripts/check-lambda-api.py
+
+  google:
+    name: Google's prices are the ones we count with
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Read Google's price pages
+        working-directory: backend
+        run: uv run python ../scripts/check-google-prices.py
 
   frontier:
     name: Claude, OpenAI and Gemini still offer the models we start with

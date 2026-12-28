@@ -1146,9 +1146,9 @@ def launch_options(
         if not t.regions_with_capacity:
             unavailable.append(name)
             continue
-        price = t.price_cents_per_hour / 100
         no_gpu = {"gpus": 0} if t.specs.get("gpus") == 0 else {}
         for region in t.regions_with_capacity:
+            price = t.price_in(region) / 100
             here = fs_by_region.get(region, [])
             if here:
                 # Most-populated filesystem first, so "where my data is" wins.
@@ -1688,7 +1688,7 @@ class Orchestrator:
                 f"Registered keys: {', '.join(registered) or '(none)'}.",
             )
 
-        price = types[instance_type].price_cents_per_hour
+        price = types[instance_type].price_in(region)
         # Phase 82: the reviewable policy, checked before any money-side
         # guard (a denial costs nothing and names its rule). Binds every
         # principal INCLUDING the owner: the way around policy.yaml is a
@@ -1730,11 +1730,11 @@ class Orchestrator:
         for fb in fallbacks:
             if fb == instance_type or fb in candidates or fb not in types:
                 continue
-            if current_spend + types[fb].price_cents_per_hour > budget_cents:
+            if current_spend + types[fb].price_in(region) > budget_cents:
                 continue
             if self.policy.allows_launch(
                     instance_type=fb, region=region,
-                    hourly_rate_usd=types[fb].price_cents_per_hour / 100.0,
+                    hourly_rate_usd=types[fb].price_in(region) / 100.0,
                     max_lifetime_seconds=max_lifetime_seconds,
                     role=role) is not None:
                 continue
@@ -1749,7 +1749,7 @@ class Orchestrator:
             ssh_key_name=resolved_key,
             price_cents=price,
             candidates=candidates,
-            prices={t: types[t].price_cents_per_hour for t in candidates},
+            prices={t: types[t].price_in(region) for t in candidates},
             idle_timeout_seconds=idle_timeout_seconds,
             max_lifetime_seconds=max_lifetime_seconds,
             # Validated here, after the guard, exactly where request_launch
@@ -6385,10 +6385,10 @@ class Orchestrator:
 
         def may_launch(spec, region: str) -> bool:
             return (spec.name not in plan.types_to_try
-                    and self.price_over_budget(spec.price_cents_per_hour, owner) is None
+                    and self.price_over_budget(spec.price_in(region), owner) is None
                     and self.policy.allows_launch(
                         instance_type=spec.name, region=region,
-                        hourly_rate_usd=spec.price_cents_per_hour / 100.0,
+                        hourly_rate_usd=spec.price_in(region) / 100.0,
                         max_lifetime_seconds=launch.get("max_lifetime_seconds"),
                         role=role) is None)
 

@@ -63,6 +63,7 @@ from app.providers.base import (
     ProviderCreateUnconfirmed,
     ProviderError,
     ProviderUnreachable,
+    price_note,
 )
 from app.run_capsules import manual_job_snapshot
 from app.serving import port_collisions
@@ -383,7 +384,7 @@ async def _list_instance_types(ctx, args, principal):
     return {"provider": provider, "instance_types": {
         spec.name: {"usd_per_hour": spec.price_cents_per_hour / 100, **where(spec)}
         for spec in sorted(specs, key=lambda s: s.name)},
-        **await orchestrator.storage_for_launch(provider)}
+        **price_note(specs), **await orchestrator.storage_for_launch(provider)}
 
 
 async def _launch_gpu(ctx, args, principal):

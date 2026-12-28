@@ -571,7 +571,29 @@ async function jobOnItsOwnMachine() {
   await page.close();
 }
 
-const checks = [deployWizard, modelOnAVolume, jobOnItsOwnMachine, launchForm, launchChoices, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+// Google asks more in some regions: the form shows the price of the chosen one.
+async function regionalPrice() {
+  const page = await newPage();
+  await openForm(page);
+  await page.getByRole("button", { name: "Google Cloud", exact: true }).click();
+  const form = page.locator("form", { has: page.getByRole("button", { name: "Google Cloud", exact: true }) });
+  const [gpu, region] = [0, 1].map((i) => form.locator("select").nth(i));
+  await until(async () => (await region.inputValue()).startsWith("us-central1"));
+  const price = async () => (await gpu.locator("option:checked").innerText()).split("/hr")[0].trim();
+  await gpu.selectOption("g2-standard-4");
+  const home = await price();
+  await region.selectOption("europe-west4-a");
+  ok(home === "$0.71" && await until(async () => (await price()) === "$0.74") &&
+     await form.getByText("Google names no price").count() === 0,
+     `the price follows the zone (${home}, then ${await price()})`);
+  await gpu.selectOption("a2-highgpu-1g");
+  ok(await until(async () => (await form.getByText(
+       /Google names no price for this GPU in europe-west4: the one shown is for us-central1/).count()) === 1),
+     "and where Google names none the form says whose price it shows");
+  await page.close();
+}
+
+const checks = [deployWizard, modelOnAVolume, jobOnItsOwnMachine, launchForm, launchChoices, regionalPrice, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

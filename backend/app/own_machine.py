@@ -81,7 +81,7 @@ async def check(orchestrator, template, parameters: dict, *, provider: str,
     await orchestrator.check_later_launch(
         instance_type=gpu_type, region=region, filesystem=filesystem,
         provider=provider, created_by=created_by)
-    return types[gpu_type].price_cents_per_hour / 100
+    return types[gpu_type].price_in(region) / 100
 
 
 def misplaced(args: dict) -> str | None:

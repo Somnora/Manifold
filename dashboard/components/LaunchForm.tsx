@@ -12,6 +12,7 @@ import {
   launchRegions,
   machineName,
   machinesByPrice,
+  priceIn,
   reportsCapacity,
   type InstanceTypeInfo,
   type Region,
@@ -525,14 +526,11 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     [gcpQuota, selectedType],
   );
 
-  // The listed prices are one region's. When the chosen zone is somewhere
-  // else, say so beside them - the price still shows, because relative
-  // price is how a GPU gets picked and the GPU is picked before a region
-  // exists. Manifold does not have the other region's rate, and will not
-  // invent a multiplier for it.
-  const pricedRegion = selectedType?.price_basis_region;
-  const priceRegionMismatch =
-    !!pricedRegion && !!region && regionOfZone(region) !== pricedRegion;
+  // The prices are those of the chosen zone. Google names none for some GPUs
+  // outside us-central1: then that one shows, because relative price is how a
+  // GPU gets picked, with a sentence that says so.
+  const priceUnknownHere =
+    !!selectedType && !priceIn(selectedType, region).known;
 
   // Nowhere to launch the chosen GPU. On a cloud that reports capacity
   // that means "out of capacity"; on one that does not (GCP) it can only
@@ -654,11 +652,11 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
         <div className="mb-4 space-y-2">
           <p className={QUOTA_NEUTRAL}>
             {Object.values(types).find((t) => t.price_basis)?.price_basis}
-            {priceRegionMismatch ? (
+            {priceUnknownHere ? (
               <>
-                {" "}You have {regionOfZone(region)} selected, and Google
-                prices per region - Manifold does not have that
-                region&rsquo;s rate.
+                {" "}Google names no price for this GPU in{" "}
+                {regionOfZone(region)}: the one shown is for{" "}
+                {selectedType?.price_basis_region}.
               </>
             ) : null}
             {" "}A data volume gives a GCP box a persistent home at
@@ -703,7 +701,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
           {!loaded && <option value={instanceType}>Loading...</option>}
           {typeOptions.map(({ name, t, available }) => (
             <option key={name} value={name} disabled={!available}>
-              {formatMoney(t.price_usd_per_hour)}/hr ·{" "}
+              {formatMoney(priceIn(t, region).usd)}/hr ·{" "}
               {machineName(t)}
               {available
                 ? ""
@@ -1030,7 +1028,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
           ) : selectedType ? (
             <span>
               <span className="font-medium text-zinc-700">
-                {formatMoney(selectedType.price_usd_per_hour)}/hr
+                {formatMoney(priceIn(selectedType, region).usd)}/hr
               </span>{" "}
               {machineName(selectedType)} · {selectedType.specs.memory_gib} GiB RAM
             </span>

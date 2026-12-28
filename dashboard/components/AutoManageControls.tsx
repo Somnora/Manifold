@@ -8,6 +8,7 @@ import {
   launchRegions,
   machineName,
   machinesByPrice,
+  priceIn,
   type InstanceTypeInfo,
   type Region,
 } from "@/lib/api";
@@ -272,7 +273,7 @@ export function AutoManageControls({
                     title={t.unsuitable}
                     disabled={!available || !!t.unsuitable}
                   >
-                    {formatMoney(t.price_usd_per_hour)}/hr ·{" "}
+                    {formatMoney(priceIn(t, value.region).usd)}/hr ·{" "}
                     {machineName(t)}
                     {t.unsuitable
                       ? " · not for this job"
@@ -325,9 +326,8 @@ export function AutoManageControls({
           {selectedType?.price_basis && (
             <p className="mt-2 text-xs text-zinc-500">
               {selectedType.price_basis}
-              {value.region &&
-                regionOfZone(value.region) !== selectedType.price_basis_region &&
-                ` Manifold does not have the rate of ${regionOfZone(value.region)}.`}
+              {!priceIn(selectedType, value.region).known &&
+                ` Google names no price for this GPU in ${regionOfZone(value.region)}: the one shown is for ${selectedType.price_basis_region}.`}
             </p>
           )}
           {usual && !CLOUDS.includes(usual) && (

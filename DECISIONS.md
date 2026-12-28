@@ -22790,3 +22790,19 @@ Unauthorized'" with a link to Mozilla, a wrong address gave "Session terminated"
   renew, for each server, to replace one line of config that other agents need as well.
 - Gemini as a client of Manifold's own MCP server was tried too, set up as docs/mcp-setup.md says: all 88 tools arrive, or the 32
   of `everyday`, and calls are answered.
+
+## 2026-12-28 - Phase 362: a Google machine is counted at the price of its region
+
+The prices in `gcp_catalog.py` were typed in on 2026-08-14, for us-central1, and every launch was counted at them. Compared with
+Google's price pages: eleven of twelve are right to three cents, the H100 machine was 49 cents an hour too low. But Google asks
+more elsewhere: 1.2 times in Los Angeles, 1.1 to 1.5 in Europe, 1.6 in Sao Paulo and Dammam. There the budget let more
+through than its limit, and the spend log said too little. The form only said "Manifold does not have that region's rate".
+
+- The pages hold the prices of every region in the data they are drawn from. `scripts/check-google-prices.py` reads them by
+  column heading, compares all 248 with the catalog every Monday, and prints the lines when Google changed something. No key.
+  *Google's Billing Catalog API*: always current, but it wants an API key of its own and one more thing to set up.
+- `CloudInstanceTypeSpec.price_in(region)` is what a launch counts: budget, policy.yaml, the launch row, a running machine, a
+  job's own machine, launch options, and a plan for a named region. The form shows the price of the chosen zone.
+- **For A100 and H100 machines the page names us-central1 alone.** There that price is still counted, and labelled as before.
+  *Refusing them, or adding a margin*: Google does sell them elsewhere, and a made-up number is worse than a labelled one.
+- An agent's list of machines has one price for each type, so it says that some regions ask up to 1.6 times as much.

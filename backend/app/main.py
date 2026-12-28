@@ -2572,12 +2572,15 @@ def create_app(
                     f"{t.gpu_type} ({t.gpu_ram_gb} GB)"
                     if t.gpus and t.gpu_type else "N/A"),
                 "price_usd_per_hour": t.price_cents_per_hour / 100,
+                **({"price_usd_by_region": {
+                    gcp_catalog.zone_to_region(zone): cents / 100
+                    for zone, cents in t.prices_by_region.items()}}
+                   if provider == "gcp" else {}),
                 # Dated list price, not a live meter: the label rides every
                 # entry so no screen can show the number without it.
                 **({"price_basis": basis} if basis else {}),
-                # The region that price is quoted in, as a field rather than
-                # a sentence, so a screen can tell whether the selected zone
-                # is the one being priced.
+                # The region that price is quoted in; the others that Google
+                # names a price for are in price_usd_by_region.
                 **({"price_basis_region": basis_region} if basis_region
                    else {}),
                 **({"quota_metric": quota_metrics[t.name]}
@@ -2742,6 +2745,7 @@ def create_app(
                         f"{spec.gpu_type} ({spec.gpu_ram_gb} GB)"
                         if spec.gpus and spec.gpu_type else "N/A"),
                     price_cents_per_hour=spec.price_cents_per_hour,
+                    prices_by_region=spec.prices_by_region,
                     specs={"vcpus": spec.vcpus, "memory_gib": spec.ram_gb,
                            "storage_gib": spec.disk_gb, "gpus": spec.gpus},
                     regions_with_capacity=list(spec.regions_available),
@@ -2865,8 +2869,9 @@ def create_app(
                 capacity_notes[name] = options["capacity_note"]
             unavailable += [{"provider": name, "instance_type": itype}
                             for itype in options["unavailable"]]
-            basis, basis_region = _price_basis(name)
             for row in options["targets"]:
+                basis, basis_region = _price_basis(
+                    name, row["instance_type"], row["region"])
                 row["storage"] = placement.row_storage(
                     filesystem=row["filesystem"],
                     lists_filesystems=lists_filesystems,
@@ -7569,16 +7574,22 @@ def create_app(
             return "", allowed
         return f"policy refuses it: {denials[0][1]}", []
 
-    def _price_basis(provider: str | None) -> tuple[str, str]:
+    def _price_basis(provider: str | None, instance_type: str = "",
+                     region: str | None = None) -> tuple[str, str]:
         """(label, region) for a cloud whose catalog price is a dated list
-        price quoted for one region, not a live meter. ("", "") for a
-        cloud whose price is live. Same source as /instance-types."""
+        price, not a live meter: the region is the one the price is for, which
+        is `region` when Google names a price for this type there (Phase 362).
+        ("", "") for a cloud whose price is live."""
         if provider == "gcp":
             from .providers import gcp_catalog
-            return gcp_catalog.PRICE_BASIS, gcp_catalog.PRICE_BASIS_REGION
+            entry = gcp_catalog.BY_NAME.get(instance_type)
+            there = gcp_catalog.zone_to_region(region or "")
+            known = entry and gcp_catalog.price_in(entry, there) is not None
+            return (gcp_catalog.PRICE_BASIS,
+                    there if known else gcp_catalog.PRICE_BASIS_REGION)
         return "", ""
 
-    def _label_prices(plan: dict) -> None:
+    def _label_prices(plan: dict, region: str | None = None) -> None:
         """The money rule (exact or labelled) for plans: wherever a plan
         shows a dated list price, price_basis and price_basis_region ride
         next to the number - on each candidate, on the chosen hardware and
@@ -7586,7 +7597,9 @@ def create_app(
         def label(row: dict | None) -> None:
             if not row or row.get("price_usd_per_hour") is None:
                 return
-            basis, basis_region = _price_basis(row.get("provider"))
+            basis, basis_region = _price_basis(
+                row.get("provider"), row.get("instance_type") or "",
+                row.get("region") or region)
             if basis:
                 row["price_basis"] = basis
                 row["price_basis_region"] = basis_region
@@ -7634,7 +7647,7 @@ def create_app(
             regions = priced or regions
         return regions[0]
 
-    def _price_phrase(provider: str | None, price) -> str:
+    def _price_phrase(provider: str | None, price, basis_region) -> str:
         """A price as it reads inside a sentence: ", $2.00/hr", and where
         the price is a dated list price for one region (GCP) the sentence
         says so, because a sentence cannot carry the price_basis field a
@@ -7642,24 +7655,27 @@ def create_app(
         data a caller may have edited."""
         if isinstance(price, bool) or not isinstance(price, (int, float)):
             return ""
-        _basis, basis_region = _price_basis(provider)
-        if not basis_region:
+        if not _price_basis(provider)[0] or not isinstance(basis_region, str):
             return f", ${price:.2f}/hr"
         return (f", ${price:.2f}/hr list price for {basis_region}, "
                 f"not a live rate")
 
-    def _price_region_note(provider: str | None, region: str) -> str:
+    def _price_region_note(provider: str | None, instance_type: str,
+                           region: str, shown_for: str | None) -> str:
         """One sentence when a launch lands outside the region its price
-        is quoted for, else "". The price still shows (relative price is
-        how machines are compared); the sentence says it is not that
-        region's rate, as the launch form does."""
-        _basis, basis_region = _price_basis(provider)
+        is shown for, else "": what it costs there, or that nobody knows."""
+        _basis, basis_region = _price_basis(provider, instance_type, region)
         if not basis_region:
             return ""
-        from .providers.gcp_catalog import zone_to_region
-        launch_region = zone_to_region(region)
-        if launch_region == basis_region:
+        from .providers import gcp_catalog
+        launch_region = gcp_catalog.zone_to_region(region)
+        if launch_region == (shown_for or gcp_catalog.PRICE_BASIS_REGION):
             return ""
+        if launch_region == basis_region:
+            cents = gcp_catalog.price_in(
+                gcp_catalog.BY_NAME[instance_type], launch_region) or 0
+            return (f"this launch is in {launch_region}, where Google's list "
+                    f"price is ${cents / 100:.2f}/hr")
         return (f"the price shown is the list price for {basis_region}; "
                 f"this launch is in {launch_region}, which is priced "
                 f"separately, and Manifold does not have that region's rate")
@@ -7829,13 +7845,14 @@ def create_app(
                 # would have listed a Shadeform type with no capacity
                 # anywhere as "unknown" and let a plan choose it.)
                 reports = spec.reports_capacity
-                rate = spec.price_cents_per_hour / 100
+                price = spec.price_in(region or "")
+                rate = price / 100
                 blocked, allowed = _policy_block(
                     spec.name, [region] if region else regions, rate,
                     principal=principal)
                 if check_budget:
                     over = orchestrator.price_over_budget(
-                        spec.price_cents_per_hour,
+                        price,
                         principal if principal is not None
                         else current_principal())
                     blocked = "; ".join(b for b in (blocked, over) if b)
@@ -8011,7 +8028,7 @@ def create_app(
                     plan["storage_notes"][name] = note
                 if supported and "filesystems_unknown" in beside:
                     plan["warnings"].append(note)
-        _label_prices(plan)
+        _label_prices(plan, region)
         return plan
 
     @app.post("/models/plan")
@@ -8194,7 +8211,8 @@ def create_app(
                 raise HTTPException(
                     422, "auto_launch needs an instance type and region "
                          "(from the plan, or pass instance_type/region)")
-            price_note = _price_region_note(provider, region)
+            price_note = _price_region_note(
+                provider, instance_type, region, hardware.get("price_basis_region"))
             if price_note and isinstance(plan.get("warnings"), list):
                 plan["warnings"].append(price_note)
             launch = await orchestrator.request_launch(
@@ -8220,7 +8238,8 @@ def create_app(
                         f"{best_launch['instance_type']} "
                         f"({best_launch['provider']}"
                         + _price_phrase(best_launch.get("provider"),
-                                        best_launch.get("price_usd_per_hour"))
+                                        best_launch.get("price_usd_per_hour"),
+                                        best_launch.get("price_basis_region"))
                         + ")"
                         if best_launch else "")
                 raise HTTPException(

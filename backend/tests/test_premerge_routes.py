@@ -815,7 +815,7 @@ def test_gcp_auto_launch_lands_where_the_price_is_quoted(tmp_path):
         wait_for_launch_status(client, body["launch"]["id"])
 
 
-def test_a_gcp_launch_outside_the_priced_region_says_so(tmp_path):
+def test_a_gcp_launch_in_a_named_region_has_its_price(tmp_path):
     with gcp_client(tmp_path) as client:
         resp = client.post("/models/deploy", json={
             "model_id": "Qwen/Qwen3-8B", "purpose": "p", "auto_launch": True,
@@ -823,9 +823,12 @@ def test_a_gcp_launch_outside_the_priced_region_says_so(tmp_path):
         assert resp.status_code == 202, resp.text
         body = resp.json()
         assert body["launch"]["region"] == "asia-east1-a"
-        note = [w for w in body["plan"]["warnings"]
-                if "priced separately" in w]
-        assert note and "us-central1" in note[0] and "asia-east1" in note[0]
+        from app.providers import gcp_catalog
+        there = body["plan"]["hardware"]
+        assert there["price_basis_region"] == "asia-east1"
+        assert round(there["price_usd_per_hour"] * 100) == gcp_catalog.price_in(
+            gcp_catalog.BY_NAME[there["instance_type"]], "asia-east1")
+        assert not [w for w in body["plan"]["warnings"] if "list price" in w]
         wait_for_launch_status(client, body["launch"]["id"])
 
 

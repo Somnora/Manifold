@@ -62,6 +62,7 @@ def shelf_spec(entry, zones: List[str]) -> CloudInstanceTypeSpec:
     used to carry its own four hand-written types - one (g2-standard-12)
     that the real shelf does not offer, and prices that disagreed with the
     shelf's (a T4 at 35c/hr against the recorded 73c)."""
+    from . import gcp_catalog
     return CloudInstanceTypeSpec(
         name=entry.name,
         description=(
@@ -74,6 +75,10 @@ def shelf_spec(entry, zones: List[str]) -> CloudInstanceTypeSpec:
         gpu_ram_gb=entry.gpu_ram_gb,
         disk_gb=BOOT_DISK_GB,
         price_cents_per_hour=entry.price_cents_per_hour,
+        prices_by_region={
+            zone: cents for zone in zones
+            if (cents := gcp_catalog.price_in(
+                entry, gcp_catalog.zone_to_region(zone))) is not None},
         # The zones Google OFFERS the accelerator in. Not a capacity
         # reading: a zone on this list can be out of stock, and only a
         # launch finds out.
@@ -142,7 +147,7 @@ class MockGCPProvider(GCPProvider):
             ip_address="192.168.1.100",
             status="active",
             created_at=datetime.now(timezone.utc),
-            price_cents_per_hour=ts.price_cents_per_hour,
+            price_cents_per_hour=ts.price_in(region),
             ssh_key_name=ssh_key_names[0] if ssh_key_names else None,
             file_system_names=list(filesystem_names),
         )
@@ -447,7 +452,9 @@ class RealGCPProvider(GCPProvider):
             ip_address=ip,
             status=status,
             created_at=datetime.now(timezone.utc),
-            price_cents_per_hour=(shelf.price_cents_per_hour if shelf else 0),
+            price_cents_per_hour=(
+                gcp_catalog.price_in(shelf, gcp_catalog.zone_to_region(zone))
+                or shelf.price_cents_per_hour if shelf else 0),
             gpu_description=(gcp_catalog.gpu_description(shelf)
                              if shelf else ""),
             gpu_type=(shelf.gpu_type if shelf else None),

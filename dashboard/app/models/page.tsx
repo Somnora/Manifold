@@ -878,6 +878,9 @@ function DeployModelWizard({
                   {chosen?.price_usd_per_hour != null
                     ? `${formatMoney(chosen.price_usd_per_hour)}/hr`
                     : "—"}
+                  {chosen?.price_basis_region &&
+                    regionOfZone(pickedRegion) !== chosen.price_basis_region &&
+                    ` in ${chosen.price_basis_region}`}
                   {runsAlready(chosen) && " (running already)"}
                 </span>
               </div>

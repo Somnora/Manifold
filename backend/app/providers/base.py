@@ -108,6 +108,9 @@ class CloudInstanceTypeSpec(BaseModel):
     # The machine's own disk, without a filesystem. None = not known.
     disk_gb: Optional[int] = None
     price_cents_per_hour: int
+    # Where the price is known to be another one, or known at all: region (as
+    # in regions_available) to cents. Empty: one price for every region.
+    prices_by_region: Dict[str, int] = {}
     # Where this cloud's catalog lists the type. What the list MEANS is the
     # cloud's own, and reports_capacity says which:
     #   True   the catalog reports LIVE CAPACITY, so a region in this list
@@ -122,6 +125,11 @@ class CloudInstanceTypeSpec(BaseModel):
     # jobs with "no capacity" that nobody had observed.
     regions_available: List[str]
     reports_capacity: bool = False
+
+    def price_in(self, region: str) -> int:
+        """Cents an hour in this region. A launch counts this one: for the
+        budget, for policy.yaml and in its row (Phase 362)."""
+        return self.prices_by_region.get(region, self.price_cents_per_hour)
 
     @property
     def regions_with_capacity(self) -> Optional[List[str]]:
@@ -139,6 +147,15 @@ class CloudInstanceTypeSpec(BaseModel):
         if not self.reports_capacity:
             return None
         return region in self.regions_available
+
+def price_note(specs) -> Dict[str, str]:
+    """For a list with one price for each type: that some regions ask more."""
+    most = max((cents / spec.price_cents_per_hour for spec in specs
+                for cents in spec.prices_by_region.values()), default=1)
+    return {} if most <= 1 else {"price_note": (
+        f"usd_per_hour is the price in this cloud's cheap regions. Others cost up "
+        f"to {most:.1f} times as much, and a launch counts the price of its own")}
+
 
 class CloudInstanceInfo(BaseModel):
     id: str

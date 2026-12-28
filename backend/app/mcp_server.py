@@ -764,8 +764,8 @@ async def list_launch_options(
     - `blocked_targets`: policy.yaml or the hourly spend limit refuses them.
       Never launch one. launch_gpu can still refuse a listed target once what
       already runs is counted.
-    - `price_basis` {provider: note}: that cloud's prices are dated list
-      prices, not live rates."""
+    - `price_basis` {provider: note}: dated list prices, not live rates.
+      `price_basis_region`: the region it is for, if not this."""
     params: dict = {"provider": provider} if provider else {}
     if model_id:
         params["model_id"] = model_id
@@ -780,6 +780,8 @@ async def list_launch_options(
     # number of regions it is offered in. It was two thirds of the answer.
     basis: dict = {}
     for target in answer.get("targets") or []:
+        if target["region"].startswith(target.get("price_basis_region") or "-"):
+            del target["price_basis_region"]        # its own: nothing to say
         said = target.get("price_basis")
         if said and basis.setdefault(target["provider"], said) == said:
             del target["price_basis"]

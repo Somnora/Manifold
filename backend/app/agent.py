@@ -43,7 +43,7 @@ from .patience import Patience
 from .orchestrator import (LaunchRejected, Orchestrator, TerminationBlocked,
                            TerminationRefused)
 from .preferences import GATEABLE_ACTIONS
-from .providers.base import ProviderError
+from .providers.base import ProviderError, price_note
 from .run_capsules import manual_job_snapshot
 from .task_queue import TaskQueue
 from .templates import JobTemplate
@@ -771,7 +771,7 @@ class Autopilot:
             t.name: {"usd_per_hour": t.price_cents_per_hour / 100,
                      **where(t)}
             for t in sorted(specs, key=lambda t: t.name)
-        }, **await self.orchestrator.storage_for_launch(provider)}
+        }, **price_note(specs), **await self.orchestrator.storage_for_launch(provider)}
 
     async def _act_list_instances(self, args: dict) -> dict:
         fleet = await self.orchestrator.fleet()

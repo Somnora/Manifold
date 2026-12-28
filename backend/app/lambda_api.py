@@ -64,6 +64,11 @@ class InstanceTypeInfo:
     price_cents_per_hour: int
     specs: dict
     regions_with_capacity: list[str] = field(default_factory=list)
+    # CloudInstanceTypeSpec.prices_by_region, for another cloud's types.
+    prices_by_region: dict[str, int] = field(default_factory=dict)
+
+    def price_in(self, region: str) -> int:
+        return self.prices_by_region.get(region, self.price_cents_per_hour)
 
 
 @dataclass
