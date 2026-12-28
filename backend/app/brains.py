@@ -36,7 +36,7 @@ from typing import AsyncIterator
 import httpx
 
 from .breadcrumb import BREADCRUMB_DIR
-from .config import WELL_KNOWN_BIN_DIRS, Settings, for_programs
+from .config import Settings, for_programs, known_bin_dirs
 from .frontier import fit_request
 from .gateway_middleware import estimate_tokens
 from .model_client import (ModelClientError, answer_events, never_reached,
@@ -54,8 +54,8 @@ def which_with_fallback(name: str) -> str | None:
     path = shutil.which(name)
     if path:
         return path
-    for d in WELL_KNOWN_BIN_DIRS:
-        candidate = os.path.join(os.path.expanduser(d), name)
+    for folder in known_bin_dirs():
+        candidate = os.path.join(folder, name)
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
     return None

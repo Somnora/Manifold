@@ -22745,3 +22745,15 @@ With the code before phase 357 it fails for Gemini twice and for the reason of C
 Also tried with it: the first question of Claude Code has 14,308 tokens and that of Codex 11,289, so the 32,000 of phase
 347 still leave room to work.
 With a model that reads 4,096 tokens both end at once and say that the conversation is too long (Phase 343).
+
+## 2026-12-28 - Phase 359: programs installed with nvm are found, and an MCP server does not start in `/`
+
+- Phase 353 left nvm out, because its folder has the version in its name. nvm is how many people have their Node, and what
+  its npm installs lies in the same folder: `codex`, `gemini`, `npx`. `_node_from_nvm` reads `alias/default` as nvm does and
+  takes the one folder that a new terminal would have. What belongs to another version is not found there either.
+  Compared with the real nvm 0.42.0 and two versions of Node: the same folder for seven kinds of alias.
+- volta, asdf, mise and fnm have a folder that stays the same, and are in the list.
+- They come last: whoever has a Node from Homebrew as well keeps what worked before. *First, as in a terminal*: an nvm
+  from years ago, no longer loaded there, would win with its old Node.
+- An MCP server that names no folder works in the home folder where Manifold runs in `/`, like the Local terminal
+  (`opens_in`, now in config.py). A file server that is given "." offered an agent the whole disk.

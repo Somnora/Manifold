@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 from typing import Callable
 
@@ -53,13 +52,6 @@ def in_our_terminal(env: dict[str, str]) -> dict[str, str]:
     if not any(env.get(name) for name in ("LC_ALL", "LC_CTYPE", "LANG")):
         env["LANG"] = host_locale()
     return env
-
-
-def opens_in() -> str:
-    """The folder of a new shell on this computer: ours, and the person's own
-    where that is `/`, as in an app opened from Finder."""
-    here = os.getcwd()
-    return os.path.expanduser("~") if here == "/" else here
 
 
 # Flow control watermarks (chars ~= bytes for terminal output). The browser

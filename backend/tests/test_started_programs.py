@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from app import config
-from app.brains import CliBrainClient
+from app.brains import CliBrainClient, which_with_fallback
 from app.config import for_programs, load_settings
 from app.harness import mcp_client
 from app.harness.workspace import host_locale
@@ -157,6 +157,7 @@ def from_finder(tmp_path, monkeypatch):
     (folder / "node").symlink_to(sys.executable)
     bare = "/usr/bin:/bin:/usr/sbin:/sbin"
     monkeypatch.setattr(config, "WELL_KNOWN_BIN_DIRS", (str(folder),))
+    monkeypatch.setattr(config, "NVM_FOLDERS", ())
     monkeypatch.setattr(config, "STARTED_WITH", {**os.environ, "PATH": bare})
     monkeypatch.setenv("PATH", bare)
 
@@ -178,24 +179,61 @@ def test_a_program_from_npm_finds_its_node(from_finder):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a script as program")
-async def test_an_mcp_server_is_found_by_its_name_alone(from_finder):
-    """As in {"command": "npx"}, which is how most of them are described."""
+@pytest.mark.parametrize("started_in, works_in", [("/", "home"), ("work", "work")])
+async def test_an_mcp_server_is_found_by_its_name_alone(
+        from_finder, tmp_path, monkeypatch, started_in, works_in):
+    """As in {"command": "npx"}, which is how most of them are described. It does
+    not work in `/`, where the app does: "." would be the whole disk."""
+    for name in ("home", "work"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path / started_in)            # "/" stays "/"
     # The real Python and its packages, which a link to it does not know.
     from_finder("npx", (
         "import sys\n"
         f"sys.path[:0] = {[p for p in sys.path if p]!r}\n"
         "from mcp.server.fastmcp import FastMCP\n"
         "server = FastMCP('tiny')\n"
-        "def where() -> str:\n    return 'here'\n"
+        "import os\ndef where() -> str:\n    return os.getcwd()\n"
         "server.tool()(where)\nserver.run()\n"))
     (entry,) = mcp_client.load_mcp_config(
         json.dumps({"mcpServers": {"tiny": {"command": "npx"}}}), environ={}).servers
     async with mcp_client.default_connector(entry) as session:
         tools, _ = await mcp_client.list_all_tools(session)
+        there = await session.call_tool("where", {})
     assert [tool.name for tool in tools] == ["where"]
+    assert there.content[0].text == str((tmp_path / works_in).resolve())
+
+
+@pytest.mark.parametrize("aliases, version", [
+    ({}, "v24.11.0"),                                       # none was chosen: the newest
+    ({"default": "22"}, "v22.9.0"),
+    ({"default": "v9.1.0"}, "v9.1.0"),
+    ({"default": "lts/*", "lts/*": "lts/jod", "lts/jod": "v22.3.0"}, "v22.3.0"),
+    ({"default": "2"}, "v24.11.0"),                         # "2" is no beginning of "22"
+    ({"default": "node"}, "v24.11.0"),
+    ({"default": "default"}, "v24.11.0")])
+@pytest.mark.skipif(sys.platform == "win32", reason="nvm for Windows is another program")
+def test_a_program_that_was_installed_with_nvm_is_found(
+        tmp_path, monkeypatch, aliases, version):
+    for one in ("v9.1.0", "v22.3.0", "v22.9.0", "v24.11.0"):
+        folder = tmp_path / "versions/node" / one / "bin"
+        folder.mkdir(parents=True)
+        (folder / "codex").write_text("#!/bin/sh\n")
+        (folder / "codex").chmod(0o755)
+    (tmp_path / "alias/lts").mkdir(parents=True)
+    for name, of in aliases.items():
+        (tmp_path / "alias" / name).write_text(of + "\n")
+    monkeypatch.setattr(config, "WELL_KNOWN_BIN_DIRS", ())
+    monkeypatch.setattr(config, "NVM_FOLDERS", (str(tmp_path / "none"), str(tmp_path)))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    chosen = str(tmp_path / "versions/node" / version / "bin")
+    assert which_with_fallback("codex") == chosen + "/codex"
+    assert config.search_path("/usr/bin:/bin") == f"/usr/bin:/bin:{chosen}"
 
 
 def test_the_persons_own_order_stays(monkeypatch):
+    monkeypatch.setattr(config, "NVM_FOLDERS", ())
     monkeypatch.setattr(config, "WELL_KNOWN_BIN_DIRS", ("/a", "/b"))
     assert config.search_path(os.pathsep.join(["/b", "", "/c"])) == os.pathsep.join(
         ["/b", "/c", "/a"])

@@ -535,7 +535,7 @@ def test_which_fallback_finds_cli_off_path(tmp_path, monkeypatch):
     cli.write_text("#!/bin/sh\necho hi\n")
     cli.chmod(cli.stat().st_mode | stat.S_IEXEC)
 
-    monkeypatch.setattr(brains_mod, "WELL_KNOWN_BIN_DIRS", (str(bin_dir),))
+    monkeypatch.setattr("app.config.WELL_KNOWN_BIN_DIRS", (str(bin_dir),))
     monkeypatch.setattr(brains_mod.shutil, "which", lambda name: None)
 
     assert brains_mod.which_with_fallback("claude") == str(cli)

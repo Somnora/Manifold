@@ -79,7 +79,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
 
-from app.config import search_path
+from app.config import opens_in, search_path
 from app.harness.context_engine import storable_value, unholdable
 
 logger = logging.getLogger(__name__)
@@ -1126,7 +1126,9 @@ async def default_connector(config: McpServerConfig, *,
             args=list(config.args),
             env={"PATH": search_path(os.environ.get("PATH", os.defpath)),
                  **config.env},
-            cwd=config.cwd,
+            # In that app we run in `/`, and a server that is given "." would
+            # offer the whole disk (Phase 359).
+            cwd=config.cwd or opens_in(),
         )
         async with stdio_client(params) as (read, write):
             async with _SafeClientSession(read, write, read_timeout_seconds=session_timeout) as session:

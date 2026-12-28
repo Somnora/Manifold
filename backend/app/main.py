@@ -61,7 +61,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .safe_json import SafeJSONResponse
 from .sidecar_client import SidecarError, SidecarRefused
 
-from .config import DATA_ROOT, Settings, for_programs, load_settings
+from .config import DATA_ROOT, Settings, for_programs, load_settings, opens_in
 from .connections import CommandTimeout, ConnectionState, MockSSHConnection
 from .db import (LIVE_LAUNCH_STATUSES, SQLITE_MAX_INTEGER, SQLITE_MIN_INTEGER,
                  Database, not_finite, unstorable_json, unstorable_number, utcnow)
@@ -157,7 +157,6 @@ from .terminal_sessions import (
     TerminalSession,
     TerminalSessionManager,
     in_our_terminal,
-    opens_in,
 )
 from .providers import ProviderRegistry, LambdaProvider, GCPProvider, MockGCPProvider, RealGCPProvider
 from .providers import MockShadeformProvider, RealShadeformProvider

@@ -62,7 +62,7 @@ _PROXIES = {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
 # app reported "No brains found" to a user logged into all three frontier
 # CLIs. So these well-known install dirs are searched on top of PATH, and the
 # programs we start have them on theirs (Phase 353). Order matters only for
-# duplicates: PATH wins, then this list.
+# duplicates: PATH wins, then this list, then the Node of nvm.
 WELL_KNOWN_BIN_DIRS = (
     "/opt/homebrew/bin",      # Homebrew (Apple Silicon)
     "/usr/local/bin",         # Homebrew (Intel), classic installs
@@ -76,15 +76,47 @@ WELL_KNOWN_BIN_DIRS = (
     "~/.docker/bin",
     "~/.orbstack/bin",
     "/Applications/Docker.app/Contents/Resources/bin",
+    # Whoever keeps several versions of Node: the chosen one, and what its npm
+    # installed (Phase 359).
+    "~/.volta/bin",
+    "~/.asdf/shims",
+    "~/.local/share/mise/shims",
+    "~/.local/share/fnm/aliases/default/bin",
+    "~/Library/Application Support/fnm/aliases/default/bin",
 )
+NVM_FOLDERS = ("~/.nvm", "~/.config/nvm")
+
+
+def _node_from_nvm() -> list[str]:
+    """The folder of the Node that a new terminal gets from nvm. The file
+    alias/default names it, often by its beginning ("22") or by another alias
+    ("lts/*"). Where it does not, the newest one counts."""
+    for root in map(Path, map(os.path.expanduser, NVM_FOLDERS)):
+        folders = sorted(root.glob("versions/node/v*/bin"), key=lambda folder: [
+            int(number) for number in re.findall(r"\d+", folder.parent.name)])
+        if not folders:
+            continue
+        wanted = "default"
+        for _ in range(4):
+            try:
+                wanted = (root / "alias" / wanted).read_text(encoding="utf-8").strip()
+            except (OSError, ValueError):
+                break
+        begins = f"v{wanted.removeprefix('v')}."
+        named = [f for f in folders if f"{f.parent.name}.".startswith(begins)]
+        return [str((named or folders)[-1])]
+    return []
+
+
+def known_bin_dirs() -> list[str]:
+    return [*map(os.path.expanduser, WELL_KNOWN_BIN_DIRS), *_node_from_nvm()]
 
 
 def search_path(path: str) -> str:
     """`path` with those folders after it, for a program that we start. One that
     npm installed is a script for `node`, which is in one of them as well."""
     folders = [folder for folder in path.split(os.pathsep) if folder]
-    known = map(os.path.expanduser, WELL_KNOWN_BIN_DIRS)
-    return os.pathsep.join(dict.fromkeys([*folders, *known]))
+    return os.pathsep.join(dict.fromkeys([*folders, *known_bin_dirs()]))
 
 
 def for_programs(*names: str) -> dict[str, str]:
@@ -98,6 +130,13 @@ def for_programs(*names: str) -> dict[str, str]:
         name: value for name, value in os.environ.items()
         if name in names or name.upper() in _PROXIES
     }, "PATH": search_path(STARTED_WITH.get("PATH", os.defpath))}
+
+
+def opens_in() -> str:
+    """The folder for a shell or program on this computer that names none: ours,
+    and the person's own where that is `/`, as in an app opened from Finder."""
+    here = os.getcwd()
+    return os.path.expanduser("~") if here == "/" else here
 
 
 def _default_data_root() -> Path:
