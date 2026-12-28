@@ -22106,3 +22106,19 @@ HuggingFace. The reason names the config.
   our token could load the model, the reason says so, and that a copy of the template with
   `secret_env: [HF_TOKEN]` gets it. Whether the bundled trainings should get it is the owner's decision.
 - *A token that lies in the cache folder* counts as access: HuggingFace's own library reads it there.
+
+## 2026-12-27 - Phase 316: a model that does not fit on its disk is not downloaded
+
+A Google machine has a disk of 200 GB, some of Shadeform's have 100 GB, and a volume is as large as it was
+made. A server whose model is larger downloaded until the disk was full, and ended then.
+
+**What.** Before a job is sent, the size of its model at HuggingFace is compared with what is free on the disk
+of its cache folder, and with what lies there of the model already. The reason gives the numbers.
+
+- *Only what cannot work is refused.* The size is the least that is downloaded: the weight files, or the
+  smallest GGUF file when none is named. The image, which needs room on the machine's own disk too, is not
+  counted, because nobody knows its size on the disk before.
+- *`df`'s "available" is not used:* it leaves out a part that is kept for root, and containers write as root.
+- *Nobody can tell* when the folder cannot be read, the filesystem is not mounted, the size is unknown or
+  another revision is named than the one that was asked about. The job is sent then, as before.
+- *A `base_model` parameter* (`lora-merge`) is looked for as well, as the one in a training's config is.

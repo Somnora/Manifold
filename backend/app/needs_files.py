@@ -120,6 +120,31 @@ def cached_command(repo: str, folders: list[str]) -> str:
             f"find \"$d\" -maxdepth 3 -iname {name} 2>&1 | head -n 1; done")
 
 
+def room_command(repo: str, folder: str, filesystem: str | None) -> str:
+    """Shell that prints how full the disk of this folder is, and how much of
+    the model lies there already (Phase 316). The folder need not be there yet."""
+    mounted = f"{volumes.mounted_probe(filesystem)} || exit 0; " if filesystem else ""
+    name = shlex.quote("*" + repo.replace("/", "*") + "*")
+    return (f"{mounted}d={shlex.quote(folder)}; p=$d; "
+            "while [ \"$p\" ] && [ ! -e \"$p\" ]; do p=${p%/*}; done; "
+            "LC_ALL=C df -Pk \"${p:-/}\" | tail -n 1; "
+            f"LC_ALL=C find \"$d\" -maxdepth 3 -iname {name} -exec du -sk {{}} + 2>&1")
+
+
+def room_gb(said: str) -> tuple[float, float] | None:
+    """(free, there) from what room_command printed, or None when nobody can
+    tell. What df calls available leaves out a part that is kept for root, and
+    a container writes as root."""
+    disk, *there = [line for line in said.splitlines() if line.strip()] or [""]
+    try:
+        blocks, used = map(int, disk.split()[1:3])
+        there = sum(int(line.split()[0]) for line in there
+                    if not line.endswith("No such file or directory"))
+    except ValueError:
+        return None
+    return (blocks - used) * 1024 / 1e9, there * 1024 / 1e9
+
+
 def what_is_missing(said: str, filesystem: str) -> str | None:
     """The sentence for the job, from what look_command printed."""
     path, *there = [line for line in said.splitlines() if line] or [""]

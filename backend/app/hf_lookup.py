@@ -150,6 +150,18 @@ def split_model_ref(model_ref: str) -> tuple[str, str | None]:
     return repo, (quant.strip() or None)
 
 
+def least_download_gb(meta: dict, model_ref: str) -> float | None:
+    """What a server downloads of this model at least; None when nobody can
+    tell. A GGUF reference without a quant leaves the choice to the server, so
+    the smallest file counts."""
+    quant = (split_model_ref(model_ref)[1] or "").lower()
+    sizes = [entry["size_gb"] for entry in meta.get("gguf_files") or []
+             if not quant or entry["quant"].lower() == quant]
+    if not quant and not meta.get("is_gguf"):
+        sizes.append(meta.get("weights_gb"))
+    return min(sizes) if sizes and None not in sizes else None
+
+
 def empty_metadata(model_id: str, source: str, *,
                    error: str | None = None) -> dict:
     """The full key set with nothing known. `reachable` says whether any

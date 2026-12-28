@@ -53,7 +53,7 @@ from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
                            nothing_came_of)
 from .providers.base import ProviderError
 from . import detached as det
-from .hf_lookup import split_model_ref
+from .hf_lookup import least_download_gb, split_model_ref
 from . import awake, instance_disks, needs_files, serving
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
@@ -542,6 +542,8 @@ NOT_TAKEN_SECONDS = 30.0
 # How long a job is kept whose machine its cloud no longer lists (Phase 172).
 # A list can lack a machine that runs on, and the next one has it again.
 NOT_LISTED_SECONDS = 300.0
+HUGGINGFACE_CACHE = "/cache/huggingface"
+
 # How long a job waits for the filesystem of its machine to be mounted (Phase
 # 296). After a restart that comes after the connection, and Manifold itself
 # mounts a Google volume, at its next look at the machine.
@@ -762,6 +764,13 @@ def docker_events(name: str, since: str, *events: str) -> str:
     return (f"docker events --since {since} --until $(($(date +%s)+1)) "
             f"--filter container={name} {wanted} "
             "--format '{{.Action}} {{.Actor.Attributes.exitCode}}' 2>/dev/null")
+
+
+def _model_folders(template: JobTemplate, filesystem: str | None) -> list[str]:
+    """Where a job's containers keep what they download, on the machine."""
+    root = volumes.mount_path(filesystem) if filesystem else EPHEMERAL_ROOT
+    return [v.host.replace(PERSISTENT_TOKEN, root) for v in template.volumes
+            if v.host.startswith(f"{PERSISTENT_TOKEN}/cache/")]
 
 
 def after_docker_run(name: str, log_q: str) -> str:
@@ -4329,10 +4338,15 @@ class Dispatcher:
         that its config names, is not there for it."""
         said = await self._missing_file(
             conn, task_id, needs_files.wanted(template, parameters), filesystem)
-        given = "HF_TOKEN" in template.secret_env
-        said = said or await self._refused_model(conn, template, [
-            serving.task_source_model({"parameters": parameters}),
-            parameters.get("speculative_model")] if given else [], filesystem)
+        refs = []
+        if any(f.endswith(HUGGINGFACE_CACHE) for f in _model_folders(template, filesystem)):
+            refs.append(parameters.get("base_model"))
+        if "HF_TOKEN" in template.secret_env:
+            refs += [serving.task_source_model({"parameters": parameters}),
+                     parameters.get("speculative_model")]
+        said = (said or await self._refused_model(conn, template, refs, filesystem)
+                or await self._no_room_for(conn, template, refs, filesystem,
+                                           parameters.get("revision")))
         for path in needs_files.configs(template, parameters) if filesystem else ():
             if said or self._stop_reason(task_id) is not None:
                 break
@@ -4342,7 +4356,8 @@ class Dispatcher:
                 break
             files, model = needs_files.named_in(text, template) if code == 0 else ([], "")
             said = (await self._missing_file(conn, task_id, files, filesystem)
-                    or await self._refused_model(conn, template, [model], filesystem))
+                    or await self._refused_model(conn, template, [model], filesystem)
+                    or await self._no_room_for(conn, template, [model], filesystem))
             said = said and f"{said.rstrip('.')}. It is named in {path}."
         return said
 
@@ -4380,9 +4395,7 @@ class Dispatcher:
             return None
         ours = self.settings.hf_token
         given = "HF_TOKEN" in template.secret_env
-        root = volumes.mount_path(filesystem) if filesystem else EPHEMERAL_ROOT
-        folders = [v.host.replace(PERSISTENT_TOKEN, root) for v in template.volumes
-                   if v.host.startswith(f"{PERSISTENT_TOKEN}/cache/")]
+        folders = _model_folders(template, filesystem)
         for ref in refs:
             if not ref or str(ref).startswith("/"):
                 continue
@@ -4401,6 +4414,37 @@ class Dispatcher:
                     return f"The job did not run: {refused}"
             except Exception:       # noqa: BLE001 - nobody can tell; the server will
                 logger.debug("model lookup before a job failed", exc_info=True)
+        return None
+
+    async def _no_room_for(self, conn: ManagedConnection, template: JobTemplate,
+                           refs: list, filesystem: str | None,
+                           revision: str | None = None) -> str | None:
+        """Why the job cannot download one of these models: it is larger than
+        what is free on its disk (Phase 316). It ended there when the disk was
+        full, after most of the model had been downloaded."""
+        folders = [f for f in _model_folders(template, filesystem)
+                   if f.endswith((HUGGINGFACE_CACHE, "/cache/llama.cpp"))]
+        if self._model_lookup is None or len(folders) != 1:
+            return None
+        for ref in refs:
+            if not ref or str(ref).startswith("/"):
+                continue
+            try:
+                meta = await self._model_lookup(str(ref), self.settings.hf_token)
+                needed = least_download_gb(meta, str(ref))
+                if needed is None or revision not in (None, "", meta["hf_commit_sha"]):
+                    continue            # another revision can be smaller
+                _, said, _ = await conn.run(needs_files.room_command(
+                    split_model_ref(str(ref))[0], folders[0], filesystem))
+                room = needs_files.room_gb(said)
+                if room and needed > sum(room):
+                    free, there = room
+                    return (f"The job did not run: {ref} is {needed:.1f} GB to download"
+                            + (f", {there:.1f} GB of it are there," if there >= 0.1 else "")
+                            + f" and {free:.1f} GB are free on "
+                            + (filesystem or "the machine's own disk"))
+            except Exception:       # noqa: BLE001 - nobody can tell; the job will
+                logger.debug("looking for a model's room failed", exc_info=True)
         return None
 
     async def _stream_run(self, conn: ManagedConnection, command: str,
