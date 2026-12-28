@@ -1150,7 +1150,7 @@ def launch_options(
             here = fs_by_region.get(region, [])
             if here:
                 # Most-populated filesystem first, so "where my data is" wins.
-                for fs in sorted(here, key=lambda f: -f.bytes_used):
+                for fs in sorted(here, key=lambda f: -(f.bytes_used or 0)):
                     targets.append({
                         "provider": provider,
                         "instance_type": name,

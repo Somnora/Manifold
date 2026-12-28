@@ -738,7 +738,7 @@ async def list_launch_options(
     persistent: Annotated[bool, Field(description=(
         "Targets next to one of your filesystems come before the rest. Every "
         "target says `storage`: persistent, scratch (nothing on that box survives "
-        "termination) or unknown (the cloud has volumes this list does not show; "
+        "termination) or unknown (it could not be read; "
         'see storage_notes). Needs provider="all".'))] = False,
     note: str = "",
 ) -> dict:
@@ -759,6 +759,8 @@ async def list_launch_options(
       field says; the empty list does not mean "no capacity".
     - `capacity: "unknown"` (Google Cloud): the type is OFFERED there, and a
       launch can still be turned away for stock. Try another zone then.
+    - `filesystems_in_use`: a machine has it, so no target does.
+      `filesystems_unknown`: why the storage could not be read.
     - `blocked_targets`: policy.yaml or the hourly spend limit refuses them.
       Never launch one. launch_gpu can still refuse a listed target once what
       already runs is counted.
@@ -800,10 +802,9 @@ async def launch_gpu(
     filesystem: Annotated[str, Field(description=(
         "Mounted at /lambda/nfs/<name>, where jobs, sync_outputs and relative "
         'paths resolve. "" is none: nothing on the box survives it. On Lambda, a '
-        "filesystem from list_filesystems. On Google Cloud, a data volume from "
-        "list_volumes (list_launch_options does not know them and says null): pass "
-        "the volume's own `zone` as `region`, and attach only that one. Such a "
-        "launch FAILS if the volume cannot be mounted."))],
+        "filesystem from list_filesystems. On Google Cloud, one data volume from "
+        "list_volumes, with its own `zone` as `region`; the launch FAILS if it "
+        "cannot be mounted."))],
     purpose: Annotated[str, Field(description=(
         'What this box is for, e.g. "Tally extraction and evaluation run".'))],
     name: Annotated[str, Field(description="The label people see.")] = "",
@@ -1866,9 +1867,7 @@ async def list_volumes(note: str = "") -> dict:
 
     To use one, pass its name as launch_gpu's `filesystem` with
     provider="gcp" and its own `zone` as the region. Manifold formats it on
-    first use and mounts it before the launch reports active; a launch whose
-    volume could not be mounted FAILS rather than coming up with an
-    unmounted path that looks persistent."""
+    first use; a launch whose volume could not be mounted FAILS."""
     return await _call("list_volumes", "GET", "/volumes", note=note)
 
 

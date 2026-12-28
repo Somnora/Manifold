@@ -12,8 +12,8 @@ Ranking, in this order:
   1. model fit, when a model was named. The verdict comes from Phase 115's
      model_compiler (fit_rank); none of its arithmetic is repeated here.
   2. persistent storage, when the caller asked for it: co-located with a
-     filesystem that holds data, then with an empty one, then a cloud whose
-     volumes this list cannot see, then scratch-only.
+     filesystem that holds data, then with one that is empty or does not say,
+     then a cloud whose storage could not be listed, then scratch-only.
   3. lowest hourly price.
 A machine without a GPU (`gpus: 0`) comes after all the others.
 A target that policy.yaml or the hourly spend limit would refuse is not in
@@ -31,7 +31,7 @@ ALL_PROVIDERS = "all"
 # What a launch of this target can attach.
 STORAGE_PERSISTENT = "persistent"   # a named filesystem lives in its region
 STORAGE_SCRATCH = "scratch"         # nothing persistent can attach there
-STORAGE_UNKNOWN = "unknown"         # the cloud has volumes this list cannot see
+STORAGE_UNKNOWN = "unknown"         # nobody could list what the cloud has
 
 _STORAGE_RANK = {STORAGE_PERSISTENT: 0, STORAGE_UNKNOWN: 1, STORAGE_SCRATCH: 2}
 
@@ -44,8 +44,8 @@ def row_storage(*, filesystem: str | None, lists_filesystems: bool,
                 filesystem_supported: bool) -> str:
     """The storage label for one target row.
 
-    lists_filesystems: this cloud's filesystems are in the target list
-    (Lambda), so a row with none really has none in its region.
+    lists_filesystems: this cloud's filesystems were read, so a row with none
+    really has none in its region.
     filesystem_supported: the provider's own attribute (False = the cloud
     has no persistent storage in Manifold at all)."""
     if filesystem:
@@ -55,20 +55,33 @@ def row_storage(*, filesystem: str | None, lists_filesystems: bool,
     return STORAGE_UNKNOWN
 
 
-def storage_note(provider: str, *, lists_filesystems: bool,
+def storage_beside(said: dict) -> dict:
+    """What a list of targets says beside its rows about the storage of its
+    cloud, from orchestrator.storage_for_launch: volumes that no row names,
+    because a machine has them, and why it could not be read."""
+    if "filesystems" not in said:
+        return {"filesystems_unknown": said.get("filesystems_unknown")
+                or "Manifold cannot ask this cloud for them"}
+    held = [fs for fs in said["filesystems"] if "in_use_by" in fs]
+    return {"filesystems_in_use": held} if held else {}
+
+
+def storage_note(provider: str, beside: dict, *,
                  filesystem_supported: bool) -> str:
     """One sentence on what this cloud's storage labels mean, or "" when
-    the labels need no explaining (a cloud whose filesystems are listed)."""
-    if lists_filesystems:
-        return ""
+    the labels need no explaining. `beside` is storage_beside's answer."""
     if not filesystem_supported:
         return (f"{provider} has no persistent storage in Manifold: every "
                 f"launch there is scratch-only, and files on the instance "
                 f"are gone at termination unless they are synced first.")
-    return (f"{provider} has persistent volumes, but they are not listed "
-            f"in these targets, so each one says storage \"unknown\". Read "
-            f"GET /volumes (list_volumes) and pass the volume name on the "
-            f"launch yourself.")
+    if "filesystems_unknown" in beside:
+        return (f"the {provider} filesystems could not be listed "
+                f"({beside['filesystems_unknown']}), so its machines say storage "
+                f"\"unknown\"")
+    held = [f"{fs['name']} ({fs['region']}) is attached to {fs['in_use_by']}"
+            for fs in beside.get("filesystems_in_use", [])]
+    return (f"{'; '.join(held)}: a volume attaches to one machine at a time, so no "
+            f"machine here is offered with it" if held else "")
 
 
 def target_rank(row: dict, *, by_fit: bool, persistent: bool) -> tuple:

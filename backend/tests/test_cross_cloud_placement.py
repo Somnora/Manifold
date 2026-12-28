@@ -141,7 +141,7 @@ def test_storage_labels():
     # Shadeform: no persistent storage at all.
     assert label(filesystem=None, lists_filesystems=False,
                  filesystem_supported=False) == "scratch"
-    # GCP: volumes exist but this list cannot see them. Not "scratch".
+    # GCP, when its volumes could not be read. Not "scratch".
     assert label(filesystem=None, lists_filesystems=False,
                  filesystem_supported=True) == "unknown"
 
@@ -418,12 +418,13 @@ def test_persistent_puts_colocated_targets_ahead_of_cheaper_scratch(
         assert cheapest["filesystem"] is None
         # No filesystem means no size: null, not zero.
         assert cheapest["filesystem_bytes_used"] is None
-        # Scratch-only clouds and clouds with unlisted volumes say why.
+        # A scratch-only cloud says why. Google's volumes were read, and
+        # Manifold made none of them (test_volumes.py has the others).
         assert "scratch-only" in body["storage_notes"]["shadeform"]
-        assert "GET /volumes" in body["storage_notes"]["gcp"]
         assert "lambda" not in body["storage_notes"]
+        assert "gcp" not in body["storage_notes"]
         gcp_row = next(t for t in body["targets"] if t["provider"] == "gcp")
-        assert gcp_row["storage"] == "unknown"
+        assert gcp_row["storage"] == "scratch"
 
 
 def test_with_a_model_the_machines_it_fits_on_come_first(tmp_path):

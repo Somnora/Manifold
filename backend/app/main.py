@@ -2709,17 +2709,16 @@ def create_app(
             if want_specs:
                 specs = await cloud.list_instance_types()
         else:
-            # DELIBERATELY EMPTY, still (Phase 112). GCP now has persistent
-            # storage - data volumes - but a target row carries
-            # filesystem_bytes_used, and a Persistent Disk cannot report one
-            # from outside the instance: a 0 there would assert "empty"
-            # about a disk that may be full, and the ranking would then sort
-            # on that invention. So GCP targets stay honestly storage-less
-            # and a caller that wants a volume reads GET /volumes and passes
-            # the name itself. Making these rows volume-aware needs a target
-            # shape that can say "size unknown" first.
-            filesystems = []
             specs = await cloud.list_instance_types()
+            # Google's data volumes (Phase 322): a target in the zone of a free
+            # one names it. How full it is cannot be asked from outside the
+            # machine, so its filesystem_bytes_used is null, never 0.
+            storage = (await orchestrator.storage_for_launch(resolved)
+                       if specs and cloud.filesystem_supported else {})
+            filesystems = [
+                FilesystemInfo(id=fs["name"], name=fs["name"], mount_point="",
+                               region=fs["region"], is_in_use=False, bytes_used=None)
+                for fs in storage.get("filesystems", []) if "in_use_by" not in fs]
             # Types whose (type, region) rows below are "sold here", not
             # "in stock here": this cloud's catalog does not report
             # capacity. Each such row says so (see below).
@@ -2746,6 +2745,8 @@ def create_app(
             }
         options = launch_options(types, filesystems, provider=resolved)
         options["provider"] = resolved
+        if resolved != "lambda" and specs and cloud.filesystem_supported:
+            options |= placement.storage_beside(storage)
         # A cloud that does not report capacity (GCP): its rows are the
         # zones each type is offered in. Without this they read exactly
         # like Lambda's rows, which ARE live capacity. Present only for
@@ -2849,12 +2850,10 @@ def create_app(
             if specs is not None:
                 specs_by_provider[name] = specs
             cloud = orchestrator.providers.get_provider(name)
-            # Lambda is the one cloud whose filesystems are in the target
-            # rows (see _provider_targets).
-            lists_filesystems = name == "lambda"
+            lists_filesystems = (cloud.filesystem_supported
+                                 and "filesystems_unknown" not in options)
             note = placement.storage_note(
-                name, lists_filesystems=lists_filesystems,
-                filesystem_supported=cloud.filesystem_supported)
+                name, options, filesystem_supported=cloud.filesystem_supported)
             if note:
                 storage_notes[name] = note
             if options.get("capacity_note"):
@@ -7838,8 +7837,7 @@ def create_app(
     def _launch_options(specs: dict, only_type: str | None = None,
                         region: str | None = None, *,
                         check_budget: bool = False,
-                        filesystem_regions: set[str] | None = None,
-                        label_storage: bool = False,
+                        storage: dict[str, dict] | None = None,
                         principal: str | None = None
                         ) -> list[HardwareOption]:
         """Catalog types a plan could launch. region is the one the caller
@@ -7880,10 +7878,8 @@ def create_app(
                         principal if principal is not None
                         else current_principal())
                     blocked = "; ".join(b for b in (blocked, over) if b)
-                storage = ""
-                if label_storage:
-                    storage = _type_storage(provider, allowed or regions,
-                                            filesystem_regions)
+                near = "" if storage is None else _type_storage(
+                    provider, allowed or regions, storage[provider])
                 options.append(HardwareOption(
                     kind="launch", provider=provider, instance_type=spec.name,
                     gpus=spec.gpus,
@@ -7897,26 +7893,22 @@ def create_app(
                     regions_with_capacity=regions if reports else [],
                     regions_offered=regions,
                     description=spec.description,
-                    blocked=blocked, storage=storage, disk_gb=spec.disk_gb,
+                    blocked=blocked, storage=near, disk_gb=spec.disk_gb,
                     only_its_disk=not orchestrator.providers.get_provider(
                         provider).filesystem_supported))
         return options
 
-    def _type_storage(provider: str, regions: list[str],
-                      filesystem_regions: set[str] | None) -> str:
+    def _type_storage(provider: str, regions: list[str], storage: dict) -> str:
         """The storage label for a launch TYPE (a plan candidate is a
-        type, not a type in one region): "persistent" when a filesystem
-        lives in at least one region the type can launch in."""
-        cloud = orchestrator.providers.get_provider(provider)
-        if provider != "lambda":
-            return placement.row_storage(
-                filesystem=None, lists_filesystems=False,
-                filesystem_supported=cloud.filesystem_supported)
-        if filesystem_regions is None:
-            return ""    # could not read the filesystems: no label
-        return (placement.STORAGE_PERSISTENT
-                if any(r in filesystem_regions for r in regions)
-                else placement.STORAGE_SCRATCH)
+        type, not a type in one region): "persistent" when a filesystem that
+        nothing holds lives in at least one region the type can launch in."""
+        near = [fs["name"] for fs in storage.get("filesystems", [])
+                if fs["region"] in regions and "in_use_by" not in fs]
+        return placement.row_storage(
+            filesystem=near[0] if near else None,
+            lists_filesystems="filesystems" in storage,
+            filesystem_supported=orchestrator.providers.get_provider(
+                provider).filesystem_supported)
 
     async def _plan(req, *, instance_id: str | None = None,
                     launch_only: bool = False, provider: str | None = None,
@@ -7967,22 +7959,20 @@ def create_app(
             timeout=PLACEMENT_READ_TIMEOUT_SECONDS if all_clouds else None)
         launch_specs = {name: specs[name] for name in launch_from
                         if name in specs}
-        filesystem_regions: set[str] | None = None
-        storage_warning = ""
-        if all_clouds and "lambda" in launch_specs:
+
+        async def its_storage(name: str) -> dict:
+            # Bounded like the catalog reads: "a bounded read per cloud"
+            # covers every read the all-clouds plan makes.
             try:
-                # Bounded like the catalog reads: "a bounded read per
-                # cloud" covers every read the all-clouds plan makes.
-                filesystem_regions = {
-                    fs.region
-                    for fs in await asyncio.wait_for(
-                        lambda_client.list_filesystems(),
-                        timeout=PLACEMENT_READ_TIMEOUT_SECONDS)}
-            except Exception as exc:   # noqa: BLE001 - said in the plan
-                storage_warning = (
-                    f"the Lambda filesystems could not be listed "
-                    f"({type(exc).__name__}), so Lambda candidates carry "
-                    f"no storage label")
+                return await asyncio.wait_for(
+                    orchestrator.storage_for_launch(name),
+                    timeout=PLACEMENT_READ_TIMEOUT_SECONDS)
+            except TimeoutError as exc:
+                return {"filesystems_unknown": type(exc).__name__}
+        storage: dict[str, dict] | None = None
+        if all_clouds:
+            storage = dict(zip(launch_specs, await asyncio.gather(
+                *map(its_storage, launch_specs))))
         options: list[HardwareOption] = []
         skipped: list[dict] = []
         chosen = bool(instance_id or instance_type)
@@ -7993,8 +7983,7 @@ def create_app(
             options += _launch_options(
                 launch_specs, instance_type, region,
                 check_budget=all_clouds,
-                filesystem_regions=filesystem_regions,
-                label_storage=all_clouds, principal=principal)
+                storage=storage, principal=principal)
             if instance_type and not any(o.kind == "launch"
                                          for o in options):
                 unread = [e for e in catalog_errors
@@ -8050,14 +8039,17 @@ def create_app(
                     "not every cloud could be read, so a cheaper or "
                     "better machine may exist on: "
                     + ", ".join(sorted(plan["unavailable_providers"])))
-            if storage_warning:
-                plan["warnings"].append(storage_warning)
-            plan["storage_notes"] = {
-                name: note for name in sorted(specs)
-                if (note := placement.storage_note(
-                    name, lists_filesystems=name == "lambda",
-                    filesystem_supported=orchestrator.providers
-                    .get_provider(name).filesystem_supported))}
+            plan["storage_notes"] = {}
+            for name in sorted(storage):
+                beside = placement.storage_beside(storage[name])
+                supported = orchestrator.providers.get_provider(
+                    name).filesystem_supported
+                note = placement.storage_note(name, beside,
+                                              filesystem_supported=supported)
+                if note:
+                    plan["storage_notes"][name] = note
+                if supported and "filesystems_unknown" in beside:
+                    plan["warnings"].append(note)
         _label_prices(plan)
         return plan
 

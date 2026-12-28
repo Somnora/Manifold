@@ -73,7 +73,7 @@ class FilesystemInfo:
     mount_point: str   # e.g. /lambda/nfs/<name>
     region: str
     is_in_use: bool
-    bytes_used: int = 0
+    bytes_used: int | None = 0      # None: a data volume at Google cannot say
 
 
 @dataclass

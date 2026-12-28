@@ -39,6 +39,7 @@ from app.db import utcnow
 from app.dispatcher import wrap_remote_command
 from app.lambda_api import MockLambdaClient
 from app.orchestrator import LaunchRejected, Orchestrator
+from app.providers.base import ProviderUnavailable
 from app.providers.gcp_provider import MockGCPProvider, RealGCPProvider
 from app.providers.registry import ProviderRegistry
 from tests.conftest import make_settings, mock_connect_fn, wait_for_launch_status
@@ -1480,14 +1481,60 @@ def test_a_volume_is_not_a_filesystem_and_the_storage_page_says_so(
         assert resp.status_code == 404
 
 
-def test_launch_options_still_offers_gcp_no_filesystems(tmp_path, monkeypatch):
-    """Deliberately deferred: a volume-aware target would have to carry a
-    filesystem_bytes_used a Persistent Disk cannot report, and 0 there would
-    assert "empty"."""
+def test_launch_options_name_a_free_volume(tmp_path, monkeypatch):
+    """An agent copies a target into its launch, and every one at Google said that
+    there was no storage (Phase 322). A volume cannot say how full it is."""
+    here = "us-central1-a"
     with mock_mode_client(tmp_path, monkeypatch) as c:
         options = c.get("/launch-options?provider=gcp").json()
-        assert options["provider"] == "gcp"
-        assert all(t["filesystem"] is None for t in options["targets"])
+        assert {(t["filesystem"], t["filesystem_bytes_used"])
+                for t in options["targets"] if t["region"] == here} == {
+                    ("manifold-vol-demo", None)}
+        assert {t["filesystem"] for t in options["targets"] if t["region"] != here} == {None}
+        assert not [key for key in options if key.startswith("filesystems_")]
+        top = options["targets"][0]
+        assert (top["region"], top["colocated"]) == (here, True)
+
+        launched = c.post("/instances", json={
+            key: top[key] for key in ("provider", "instance_type", "region", "filesystem")})
+        assert launched.status_code == 202, launched.text
+        wait_for_launch_status(c, launched.json()["launch"]["id"], "active")
+        after = c.get("/launch-options?provider=gcp").json()
+        assert all(t["filesystem"] is None for t in after["targets"])
+        (held,) = after["filesystems_in_use"]
+        assert (held["name"], held["region"]) == ("manifold-vol-demo", here)
+        both = c.get("/launch-options?provider=all").json()
+        assert f"is attached to {held['in_use_by']}" in both["storage_notes"]["gcp"]
+        assert {t["storage"] for t in both["targets"] if t["provider"] == "gcp"} == {"scratch"}
+
+
+def test_volumes_that_cannot_be_listed_are_unknown_and_not_none(tmp_path, monkeypatch):
+    with mock_mode_client(tmp_path, monkeypatch) as c:
+        async def silent():
+            raise ProviderUnavailable("Google does not answer")
+        monkeypatch.setattr(c.app.state.orchestrator.providers.get_provider("gcp"),
+                            "list_volumes", silent)
+        options = c.get("/launch-options?provider=gcp").json()
+        assert options["filesystems_unknown"] == "Google does not answer"
+        both = c.get("/launch-options?provider=all").json()
+        assert {t["storage"] for t in both["targets"] if t["provider"] == "gcp"} == {"unknown"}
+        assert "Google does not answer" in both["storage_notes"]["gcp"]
+        plan = c.post("/models/plan", json={"model_id": "Qwen/Qwen3-8B", "provider": "all"}).json()
+        assert {t["storage"] for t in plan["candidates"]
+                if t["provider"] == "gcp" and t["kind"] == "launch"} == {"unknown"}
+        assert any("Google does not answer" in said for said in plan["warnings"])
+
+
+def test_a_plan_over_all_clouds_knows_the_volumes(tmp_path, monkeypatch):
+    with mock_mode_client(tmp_path, monkeypatch) as c:
+        plan = c.post("/models/plan", json={"model_id": "Qwen/Qwen3-8B", "provider": "all"}).json()
+        zones = {name: entry["regions_offered"]
+                 for name, entry in c.get("/instance-types?provider=gcp").json().items()}
+        said = {t["instance_type"]: t["storage"] for t in plan["candidates"]
+                if t["provider"] == "gcp" and t["kind"] == "launch"}
+        assert said and said == {name: "persistent" if "us-central1-a" in zones[name]
+                                 else "scratch" for name in said}
+        assert "gcp" not in plan["storage_notes"]
 
 
 def test_the_cleanup_view_refuses_to_measure_an_unmounted_volume(client):

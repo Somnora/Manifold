@@ -234,9 +234,9 @@ as `region` (a volume is zonal and cannot attach from anywhere else),
 attach exactly one (`extra_filesystems` is refused - a disk attaches to one
 instance at a time), and expect the launch to spend a little longer before
 it reports active, because Manifold formats a new volume and mounts it
-first. `list_launch_options` does not know about volumes, so its GCP
-targets all say `filesystem: null`; read `list_volumes` and pass the name
-yourself. A launch whose volume cannot be mounted FAILS rather than coming
+first. `list_launch_options` names a volume on the targets in its zone, with
+`filesystem_bytes_used: null` because a volume cannot say how full it is. One
+that a machine has already is under `filesystems_in_use` instead. A launch whose volume cannot be mounted FAILS rather than coming
 up with a path that looks persistent - and a job on a box whose volume is
 not mounted refuses instead of writing to a disk that dies with the box.
 

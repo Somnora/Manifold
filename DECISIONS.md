@@ -22203,3 +22203,19 @@ the others, lists the refused ones last and does not let them be chosen; the cos
   machines on each visit, needed or not.
 - *A machine's name says how many GPUs and CPUs it has.* Google sells the same T4 at $0.54 and at $0.73, and the
   form showed the same words for both; "A100 (40 GB)" stood for one and for eight.
+
+## 2026-12-28 - Phase 322: the launch options name Google's data volumes
+
+Agents are told to copy a target of `list_launch_options` into their launch. At Google every target said
+`filesystem: null`, since Phase 112 on purpose: a row has `filesystem_bytes_used`, a volume cannot say how full it
+is, and 0 would have meant "empty". So an agent that did as it was told got a machine whose files are lost.
+
+**What.** The size may be null now, and a target in the zone of a volume names it. The cross-cloud list and the
+plan over all clouds label such machines "persistent" too.
+
+- *Only a volume that is free and that Manifold made.* A launch with any other is refused. One that a machine has
+  is named in `filesystems_in_use` with that machine.
+- *Not read is not none:* `filesystems_unknown` has the reason, and the label is "unknown".
+- *A machine without the volume in its zone is not offered there,* as with a Lambda filesystem. An agent that wants
+  one passes "".
+- *One function reads the storage* for these lists, Autopilot and the agent sessions (`storage_for_launch`).
