@@ -45,6 +45,7 @@ ONCE = {
 # Where a program goes that did not understand its command.
 MAKERS = {"api.openai.com:443", "api.anthropic.com:443"}
 asked: list[str] = []       # the models that the made-up server was asked for
+sizes: list[int] = []       # about how many tokens each question had
 elsewhere: list[str] = []   # the other servers that a program wanted
 
 
@@ -65,6 +66,8 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         asked.append(body["model"])
+        sent = json.dumps([body.get("messages"), body.get("tools")], ensure_ascii=False)
+        sizes.append(round(len(sent.encode()) / 3.5))
         head = {"id": "c1", "created": int(time.time()), "model": body["model"]}
         usage = {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10}
         if not body.get("stream"):
@@ -159,6 +162,7 @@ def main() -> int:
                 given = get("/gateway/client-config?"
                             + urllib.parse.urlencode({"client": client}))
                 asked.clear()
+                sizes.clear()
                 elsewhere.clear()
                 try:
                     run = subprocess.run(
@@ -172,7 +176,7 @@ def main() -> int:
                         and not MAKERS & set(elsewhere))
                 failed += not good
                 print(f"{'PASS' if good else 'FAIL'}      {client}: the model was asked "
-                      f"{len(asked)} times")
+                      f"{len(asked)} times, with up to {max(sizes, default=0):,} tokens")
                 if elsewhere:
                     print(f"          it also wanted: {', '.join(sorted(set(elsewhere)))}")
                 if not good:
