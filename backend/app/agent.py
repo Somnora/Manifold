@@ -59,6 +59,31 @@ REST_REMOVED = (" ... (Manifold removed the rest: this result was too long for y
                 "Ask for less of it.)")
 SHORT_RESULT = 1000            # characters; cutting one of these makes no room
 
+
+def make_room(conversation: list[dict]) -> bool:
+    """For a conversation that is too long for its model: takes out the older
+    half (by length) of what the actions returned, and with none left the second
+    half of the newest one. What the model wrote stays. False when nothing is
+    left to take. The chat with tools does the same (Phase 349)."""
+    results = [m for m in conversation if m["role"] == "user"]
+    if not results:
+        return False
+    *earlier, newest = results
+    old = [m for m in earlier if len(m["content"]) > len(LEFT_OUT)]
+    if old:
+        half, taken = sum(len(m["content"]) for m in old) / 2, 0
+        for m in old:
+            if taken >= half:
+                break
+            taken += len(m["content"])
+            m["content"] = LEFT_OUT
+        return True
+    if len(newest["content"]) < SHORT_RESULT:
+        return False
+    newest["content"] = newest["content"][:len(newest["content"]) // 2] + REST_REMOVED
+    return True
+
+
 # Actions that CHANGE something: they spend money, queue work, write a
 # template, move files, or stop billing. Everything else the loop can call
 # (list_*, get_*, wait) only reads. The split is what lets a finished run
@@ -455,27 +480,6 @@ class Autopilot:
                               error=f"internal error: {exc}")
 
     @staticmethod
-    def _shorten(messages: list[dict]) -> bool:
-        """Takes the older half (by length) of the results out of the
-        conversation; with none left, the second half of the newest one. What
-        the model did stays. False when nothing is left to take."""
-        *earlier, newest = messages[1:]
-        old = [m for m in earlier
-               if m["role"] == "user" and len(m["content"]) > len(LEFT_OUT)]
-        if old:
-            half, taken = sum(len(m["content"]) for m in old) / 2, 0
-            for m in old:
-                if taken >= half:
-                    break
-                taken += len(m["content"])
-                m["content"] = LEFT_OUT
-            return True
-        if len(newest["content"]) < SHORT_RESULT:
-            return False
-        newest["content"] = newest["content"][:len(newest["content"]) // 2] + REST_REMOVED
-        return True
-
-    @staticmethod
     def _trim(messages: list[dict]) -> list[dict]:
         if len(messages) <= MAX_HISTORY_MESSAGES:
             return messages
@@ -557,7 +561,7 @@ class Autopilot:
             except (ModelClientError, asyncio.TimeoutError) as exc:
                 error = (route_error_from_upstream(exc) if isinstance(exc, ModelClientError)
                          else RouteError(504, "", "timeout", lost=True))
-                if error.code == "context_length_exceeded" and self._shorten(messages):
+                if error.code == "context_length_exceeded" and make_room(messages[1:]):
                     continue
                 wait = patience.wait_after(error)
                 if wait is None:
@@ -569,7 +573,7 @@ class Autopilot:
                 continue
             if patience.tries:
                 self.db.update_agent_run(run_id, error=None)
-            if reply.window_full and self._shorten(messages):
+            if reply.window_full and make_room(messages[1:]):
                 continue
             return reply
 

@@ -4037,7 +4037,7 @@ def create_app(
         arms; the plain relay above still streams)."""
         import json as _json
 
-        from .agent import parse_action
+        from .agent import make_room, parse_action
         from .chat_tools import (
             MAX_TOOL_TURNS,
             TOOLS_PROMPT,
@@ -4048,6 +4048,30 @@ def create_app(
                                     instance_id, dispatcher.waiting_reason,
                                     dispatcher.cancel_task, task["id"])
         history = [{"role": "system", "content": TOOLS_PROMPT}] + req.messages
+        said = len(history)         # after these comes what the tools returned
+
+        async def next_reply() -> dict:
+            """Older results go when the conversation has become too long for the
+            model, as in Autopilot. What the person wrote is never touched."""
+            while True:
+                plan.clamped_max_tokens = None
+                try:
+                    reply = await gateway.chat_completion(plan, {
+                        "model": task["model_id"],
+                        "messages": history,
+                        "max_tokens": req.max_tokens,
+                        "temperature": req.temperature,
+                    })
+                except RouteError as exc:
+                    if (exc.code == "context_length_exceeded"
+                            and make_room(history[said:])):
+                        continue
+                    raise
+                no_room = (plan.clamped_max_tokens is not None
+                           and reply["choices"][0].get("finish_reason") == "length")
+                if no_room and make_room(history[said:]):
+                    continue
+                return reply
 
         def delta(text: str, finish: str | None) -> str:
             chunk = {"choices": [{"delta": {"content": text},
@@ -4056,13 +4080,7 @@ def create_app(
 
         try:
             for turn in range(MAX_TOOL_TURNS + 1):
-                reply = await gateway.chat_completion(plan, {
-                    "model": task["model_id"],
-                    "messages": history,
-                    "max_tokens": req.max_tokens,
-                    "temperature": req.temperature,
-                })
-                choice = reply["choices"][0]
+                choice = (await next_reply())["choices"][0]
                 text = choice["message"]["content"] or ""
                 parsed, _err = parse_action(text)
                 if parsed is None or turn == MAX_TOOL_TURNS:

@@ -22609,3 +22609,11 @@ server refused it, the run asked for the same three times and ended with "brain 
 - The same when an answer was cut off because the window had no more room for it.
 - *Counting tokens beforehand*: only the server knows its window and its tokenizer, and it says so with the refusal.
 - *A summary, as the harness makes*: these are lists and logs that can be read again, for nothing.
+
+## 2026-12-28 - Phase 349: the chat with tools makes room too
+
+The chat's tools return as much as Autopilot's actions: 16 KB of a file, eight times for one question. A model with an ordinary
+window refused the third file, and the person got the server's error instead of an answer.
+
+- The same as phase 348, with the same function (`make_room` in agent.py): older results go first, then half of the newest.
+- What the person wrote is never shortened. When their own messages are too long, the error stays as it was.
