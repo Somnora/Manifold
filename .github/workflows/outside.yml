@@ -24,6 +24,7 @@ on:
       - scripts/check-agent-commands.py
       - scripts/check-lambda-api.py
       - scripts/check-frontier-models.py
+      - backend/app/brains.py
       - backend/app/lambda_api.py
       - backend/app/frontier.py
       - backend/app/distill.py
@@ -70,7 +71,7 @@ jobs:
         run: uv run python ../scripts/check-frontier-models.py
 
   agents:
-    name: the commands of Connect Any Agent reach a model
+    name: the agents reach a model through Manifold, and answer as one
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -82,7 +83,7 @@ jobs:
       - name: Install the newest agents
         run: |
           npm install --prefix "$RUNNER_TEMP/agents" --no-fund --no-audit \
-            @anthropic-ai/claude-code @openai/codex opencode-ai
+            @anthropic-ai/claude-code @openai/codex opencode-ai @google/gemini-cli
           uv tool install --python 3.12 aider-chat
       - name: Ask each one a question
         working-directory: backend

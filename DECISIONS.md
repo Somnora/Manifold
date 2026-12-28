@@ -22731,3 +22731,16 @@ Tried with the real programs, each against a made-up API on this computer.
 - 200 KB through stdin arrive whole at Gemini too (Phase 351).
 - Tried through Manifold's own code: with the code before this phase Gemini ended after 1.6 s and asked nobody. Now it gets
   200 KB, uses the person's key and answers.
+
+## 2026-12-28 - Phase 358: once a week the three programs answer as Manifold's models
+
+Gemini had stopped working in Manifold's folder and nobody knew: the tests start a stand-in that does what we expect. The
+weekly check already installs the newest agents to try the commands of "Connect Any Agent", so it asks `cli:claude`,
+`cli:codex` and `cli:gemini` as well, through `CliBrainClient`:
+
+- 200 KB of conversation have to arrive with their last words, and the answer has to come back.
+- A model name that nobody serves, or a key that Google refuses, has to come back as that reason.
+
+With the code before phase 357 it fails for Gemini twice and for the reason of Claude Code. About 25 seconds for the three.
+Also tried with it: the first question of Claude Code has 14,308 tokens and that of Codex 11,289, so the 32,000 of phase
+347 still leave room to work.
