@@ -939,6 +939,8 @@ export type Brain = {
   ready: boolean;
   // Phase 121: enriched truthful nullable metadata (null when unknown).
   context_length?: number | null;
+  // How to raise it, when the engine sets it and not the model.
+  raise_context?: string | null;
   supports_tools?: boolean | null;
   supports_reasoning?: boolean | null;
   supports_vision?: boolean | null;

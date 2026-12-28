@@ -8,7 +8,10 @@ import re
 import httpx
 import pytest
 
-from app.brains import RAISE_LMSTUDIOS_WINDOW, RAISE_OLLAMAS_WINDOW, ExternalBrainClient, LoadedWindow
+from app.brains import (RAISE_LMSTUDIOS_WINDOW, RAISE_OLLAMAS_WINDOW, BrainRegistry,
+                        ExternalBrainClient, LoadedWindow)
+from app.client_configs import generate_client_config
+from app.config import Settings
 from app.gateway_api import anthropic_message
 from app.gateway_router import clamped_max_tokens, route_error_from_upstream
 from app.model_client import ModelClientError
@@ -169,6 +172,35 @@ async def test_lm_studio_says_it_in_its_own_list(model, tokens):
             tokens and LoadedWindow(tokens, RAISE_LMSTUDIOS_WINDOW))
     # It writes an error into its log for a path it does not know: once only.
     assert seen == ["/api/ps", "/api/v1/models", "/api/v1/models"]
+
+
+async def test_the_list_of_models_shows_what_is_loaded_and_loads_nothing(monkeypatch):
+    def ollama(request):
+        assert request.method == "GET"
+        return httpx.Response(200, json={"models": [
+            {"name": "llama3.1:latest", "context_length": 4096}]})
+
+    async def models(url):
+        return ["llama3.1:latest", "qwen3:8b"] if "11434" in url else None
+
+    registry = BrainRegistry(Settings(), None, None, None, http_get=models)
+    monkeypatch.setattr(registry, "_external_client", lambda url: brain(ollama))
+    loaded, other = [b for _, b in await registry._all_local_brains(speeds={})]
+    assert (loaded.context_length, loaded.raise_context) == (4096, RAISE_OLLAMAS_WINDOW)
+    assert (other.context_length, other.raise_context) == (None, None)
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex", "opencode", "aider"])
+def test_the_command_for_an_agent_names_a_window_that_is_too_small(client):
+    def first_note(window, how=None):
+        return generate_client_config(client, base_url="http://127.0.0.1:8000", model="m",
+                                      context_tokens=window, raise_context=how)["notes"][0]
+
+    said = first_note(4096, RAISE_OLLAMAS_WINDOW)
+    assert "only 4,096 tokens" in said and "OLLAMA_CONTEXT_LENGTH=32768" in said
+    assert "32,768 or more" in first_note(8192)     # a server on a GPU machine
+    for enough in (32768, None):
+        assert "tokens there" not in first_note(enough, RAISE_OLLAMAS_WINDOW)
 
 
 def with_window(window, sent):

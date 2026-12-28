@@ -82,6 +82,12 @@ def _env_token_value(auth_mode: str) -> str:
 KEY_NAMES = {"proxy_key": "MANIFOLD_PROXY_KEY", "api_token": "MANIFOLD_API_TOKEN", "open": ""}
 
 
+# What a coding agent sends with its first question, its instructions and tools,
+# can alone be longer than a window below this. Ollama's own advice for coding
+# agents is 64,000.
+ROOM_FOR_AN_AGENT = 32_000
+
+
 def _toml(text: str) -> str:
     return json.dumps(text, ensure_ascii=False)     # the same quoting
 
@@ -142,6 +148,7 @@ def generate_client_config(
     auth_mode: str = "open",
     ready_models: Sequence[str] | None = (),
     context_tokens: int | None = None,
+    raise_context: str | None = None,
 ) -> dict[str, Any]:
     """Generate truthful, copy-paste-ready wiring for one external coding client.
 
@@ -177,6 +184,14 @@ def generate_client_config(
             "No model is currently ready on the gateway — start a GPU or local "
             "runner and substitute its served model id or alias."
         )
+
+    if context_tokens and context_tokens < ROOM_FOR_AN_AGENT and key not in ("curl", "cursor"):
+        # First of all notes: with this, nothing else helps.
+        notes.insert(0, (
+            f"This model reads only {context_tokens:,} tokens there. The instructions and tools "
+            f"of a coding agent alone can be longer. "
+            + (f"{raise_context}. Then copy this again, the number stands in it."
+               if raise_context else "Serve it with a longer context, 32,768 or more.")))
 
     q_model = shlex.quote(chosen)
     env: dict[str, str] = {}

@@ -4233,10 +4233,13 @@ def create_app(
         is listed under "invalid" with the reason, and is not routed."""
         return gateway.config()
 
-    def _context_window(known: list, model: str) -> int | None:
-        """The smallest window that a server of `model` has, None: not known."""
-        return min((b.context_length for b in known
-                    if model in (b.ref, b.model) and b.context_length), default=None)
+    def _context_window(known: list, model: str) -> tuple[int | None, str | None]:
+        """The smallest window that a server of `model` has (None: not known),
+        and how to raise it when the engine sets it."""
+        smallest = min((b for b in known if model in (b.ref, b.model) and b.context_length),
+                       key=lambda b: b.context_length, default=None)
+        return ((smallest.context_length, smallest.raise_context) if smallest
+                else (None, None))
 
     @app.get("/gateway/client-config")
     async def get_gateway_client_config(
@@ -4276,6 +4279,7 @@ def create_app(
                 logger.exception("could not list the gateway's models")
                 ready_models = None
         wanted = (model or "").strip() or next(iter(ready_models or []), "")
+        context_tokens, raise_context = _context_window(known, wanted)
         try:
             return client_configs.generate_client_config(
                 client,
@@ -4283,7 +4287,8 @@ def create_app(
                 model=model,
                 auth_mode=auth_mode,
                 ready_models=ready_models,
-                context_tokens=_context_window(known, wanted),
+                context_tokens=context_tokens,
+                raise_context=raise_context,
             )
         except client_configs.ClientConfigError as exc:
             raise HTTPException(422, str(exc))

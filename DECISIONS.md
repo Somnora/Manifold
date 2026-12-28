@@ -22584,3 +22584,14 @@ LM Studio also loads a model with 4,096 tokens unless somebody chose more, and w
   it will get. We do not load it to ask, as we do with Ollama: LM Studio has settings of its own for that.
 - The client remembers which question the engine answered, because LM Studio writes an error into its log for the other one.
 - Written from LM Studio's published description and tried with a stand-in, not with the real program.
+
+## 2026-12-28 - Phase 346: the command for an agent says when the model reads too little
+
+Connect Any Agent made a command for Claude Code on an Ollama model and said that the model's window was not known. Now that
+Phase 344 refuses what does not fit, the person would only learn it from the first error.
+
+- The list of models asks each engine for the windows of what is loaded (`loaded_windows`), and loads nothing for it. The
+  number and how to raise it stand in the list, in the command and in its first note.
+- Below 32,000 tokens every command gets such a note, also for a server on a GPU machine. Ollama's own advice for coding agents
+  is 64,000; 32,768 is what a model gets that Manifold starts itself.
+- A model that is not loaded has no number, as before.

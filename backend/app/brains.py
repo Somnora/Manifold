@@ -23,6 +23,7 @@ Brain refs are strings so they fit the existing agent_runs schema:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -94,6 +95,7 @@ class BrainInfo:
     ready: bool = True
     # Enriched truthful metadata (Phase 121): every unknown field stays None.
     context_length: int | None = None
+    raise_context: str | None = None     # how, when the engine sets it and not the model
     supports_tools: bool | None = None
     supports_reasoning: bool | None = None
     supports_vision: bool | None = None
@@ -146,8 +148,8 @@ class ExternalBrainClient:
             self._headers["Authorization"] = f"Bearer {api_key}"
         self._timeout = timeout
         self._client: httpx.AsyncClient | None = None
-        # Which question about windows this engine answered (loaded_window).
-        self._asks: str | None = None
+        # "ollama" or "lmstudio", once it answered a question that only it knows.
+        self._engine: str | None = None
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or getattr(self._client, "is_closed", False):
@@ -258,19 +260,57 @@ class ExternalBrainClient:
 
         Ollama and LM Studio give a model 4,096 on most computers, whatever
         it can. Ollama leaves the oldest messages out of a longer request and
-        answers without a word about it."""
+        answers without a word about it. It knows the number only of a model
+        that is loaded, so this loads it; the request that comes next would do
+        the same."""
+        windows = await self.loaded_windows()
+        name = self.name_in_windows(model)
+        if name not in windows and self._engine == "ollama":
+            with contextlib.suppress(httpx.HTTPError):
+                await self._get_client().post(
+                    f"{self.base_url.removesuffix('/v1')}/api/generate", json={"model": name})
+            windows = await self.loaded_windows()
+        return windows.get(name)
+
+    def name_in_windows(self, model: str) -> str:
+        """Ollama lists a model without a tag by its full name."""
+        if self._engine == "ollama" and ":" not in model.rsplit("/", 1)[-1]:
+            return model + ":latest"
+        return model
+
+    async def loaded_windows(self) -> dict[str, LoadedWindow | None]:
+        """loaded_window of every model that is loaded. Loads nothing."""
         if not self.base_url.endswith("/v1"):
-            return None
+            return {}
+        root = self.base_url.removesuffix("/v1")
+        found: dict[str, LoadedWindow | None] = {}
+
+        def add(name, tokens, raise_it: str) -> None:
+            tokens = _positive_int(tokens)
+            found[name] = tokens and LoadedWindow(tokens, raise_it)
+
         try:
-            for ask in (self._ollamas_window, self._lmstudios_window):
-                if self._asks in (None, ask.__name__):
-                    is_it, window = await ask(self.base_url.removesuffix("/v1"), model)
-                    if is_it:
-                        self._asks = ask.__name__
-                        return window
+            if self._engine != "lmstudio":
+                rows = await self._models_at(f"{root}/api/ps")
+                if rows is not None:
+                    self._engine = "ollama"
+                    for row in rows:
+                        add(row.get("name"), row.get("context_length"), RAISE_OLLAMAS_WINDOW)
+                    return found
+            if self._engine != "ollama":
+                rows = await self._models_at(f"{root}/api/v1/models")
+                if rows is not None:
+                    self._engine = "lmstudio"
+                    for row in rows:
+                        for one in row.get("loaded_instances") or []:
+                            config = one.get("config") if isinstance(one, dict) else None
+                            if isinstance(config, dict):
+                                for name in (row.get("key"), one.get("id")):
+                                    add(name, config.get("context_length"),
+                                        RAISE_LMSTUDIOS_WINDOW)
         except (httpx.HTTPError, ValueError):
             pass
-        return None
+        return found
 
     async def _models_at(self, url: str) -> list[dict] | None:
         resp = await self._get_client().get(url, timeout=5.0)
@@ -278,40 +318,6 @@ class ExternalBrainClient:
         if not isinstance(body, dict) or "models" not in body:
             return None
         return [row for row in body["models"] or [] if isinstance(row, dict)]
-
-    async def _ollamas_window(self, root: str, model: str) -> tuple[bool, LoadedWindow | None]:
-        """(whether it is Ollama, the window). It knows the number only of a
-        model that is loaded, so this loads it; the request that comes next
-        would do the same."""
-        if ":" not in model.rsplit("/", 1)[-1]:
-            model += ":latest"          # its full name, which is what the list has
-
-        async def loaded() -> dict | None:
-            rows = await self._models_at(f"{root}/api/ps")
-            return None if rows is None else {
-                row.get("name"): _positive_int(row.get("context_length")) for row in rows}
-
-        there = await loaded()
-        if there is None:
-            return False, None
-        if model not in there:
-            await self._get_client().post(f"{root}/api/generate", json={"model": model})
-            there = await loaded() or {}
-        tokens = there.get(model)
-        return True, tokens and LoadedWindow(tokens, RAISE_OLLAMAS_WINDOW)
-
-    async def _lmstudios_window(self, root: str, model: str) -> tuple[bool, LoadedWindow | None]:
-        rows = await self._models_at(f"{root}/api/v1/models")
-        if rows is None:
-            return False, None
-        for row in rows:
-            for one in row.get("loaded_instances") or []:
-                if isinstance(one, dict) and model in (one.get("id"), row.get("key")):
-                    config = one.get("config")
-                    tokens = _positive_int(config.get("context_length")
-                                           if isinstance(config, dict) else None)
-                    return True, tokens and LoadedWindow(tokens, RAISE_LMSTUDIOS_WINDOW)
-        return True, None
 
     async def chat_stream(self, port: int,
                           payload: dict) -> AsyncIterator[str]:
@@ -650,12 +656,17 @@ class BrainRegistry:
                 models = await self._http_get(f"{ep.base_url}/models")
                 if models is None:
                     continue
+                client = self._external_client(ep.base_url)
+                windows = await client.loaded_windows() if models else {}
                 for model in models:
                     ref = f"local:{ep.name}/{model}"
+                    window = windows.get(client.name_in_windows(model))
                     configured.append((ep.name, BrainInfo(
                         ref=ref, kind="local",
                         label=f"{model} ({ep.name}, this machine)",
                         model=model, detail=ep.base_url,
+                        context_length=window and window.tokens,
+                        raise_context=window and window.raise_it,
                         engine=ep.name.lower(),
                         location="local_machine",
                         observed_tok_per_sec=speeds.get(ref) or speeds.get(model),

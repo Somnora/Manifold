@@ -260,7 +260,10 @@ export default function ModelsHubPage() {
                             </span>
                           )}
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-zinc-600">
+                        <td
+                          className="px-3 py-2.5 text-right font-mono text-zinc-600"
+                          title={b.raise_context ?? undefined}
+                        >
                           {b.context_length != null
                             ? `${Math.round(b.context_length / 1024)}K`
                             : "—"}
