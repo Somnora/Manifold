@@ -952,7 +952,11 @@ class HardwareOption:
     can launch), "scratch" (nothing persistent there), "unknown" (the
     cloud has volumes the caller could not list), or "" when the caller
     did not look. It is a label; it only moves the ranking when
-    the request sets prefer_persistent."""
+    the request sets prefer_persistent.
+
+    disk_gb (Phase 317) is the own disk of a machine that would be launched,
+    None when the cloud does not say. only_its_disk: that cloud has no
+    filesystems, so the model has to fit there."""
     kind: str
     provider: str
     instance_type: str
@@ -971,6 +975,8 @@ class HardwareOption:
     regions_offered: list[str] = field(default_factory=list)
     blocked: str = ""
     storage: str = ""
+    disk_gb: float | None = None
+    only_its_disk: bool = False
     # Phase 118: a multi-node cluster planned as ONE machine of `nodes`
     # identical nodes; gpus and vram_per_gpu_gb are PER NODE, and
     # price_usd_per_hour is per node too (the plan multiplies it).
@@ -1002,6 +1008,9 @@ _CAPACITY_RANK = {"available": 0, "unknown": 1, "none": 2}
 # "unknown": the cloud has volumes the caller could not list.
 _STORAGE_RANK = {"persistent": 0, "unknown": 1, "scratch": 2}
 MAX_CANDIDATES = 12
+# The images of vLLM and SGLang are 10 to 15 GB to download (December 2026) and
+# about twice that on the disk, beside the system and the GPU driver.
+ROOM_BESIDE_THE_MODEL_GB = 50
 
 
 def select_engine(model: dict, request: PlanRequest
@@ -1192,11 +1201,34 @@ def _busy_without_telemetry(mem: dict) -> dict:
     return out
 
 
+def _disk(download_gb: float | None, option: HardwareOption) -> tuple[str, str]:
+    """(why the model cannot be there, a note) for the machine's own disk,
+    which holds the system and the server's image too."""
+    if download_gb is None or option.disk_gb is None:
+        return "", ""
+    disk = f"its own disk of {option.disk_gb:.0f} GB"
+    left = option.disk_gb - download_gb
+    if left >= ROOM_BESIDE_THE_MODEL_GB:
+        return "", ""
+    if left > 0:
+        return "", (f"the model leaves {left:.0f} GB of {disk} for the system "
+                    f"and the server's image"
+                    + ("" if option.only_its_disk else
+                       ", unless a filesystem is attached"))
+    too_large = f"the model is {download_gb:.0f} GB to download, more than {disk}"
+    if option.only_its_disk:
+        return too_large, ""
+    return "", f"{too_large}: launch it with a filesystem that has room for it"
+
+
 def _fit_option(model: dict, request: PlanRequest, engine: str,
                 recipe: AgentRecipe, option: HardwareOption,
                 weights_gb: float | None, target: int,
-                concurrency: int) -> dict:
+                concurrency: int, download_gb: float | None = None) -> dict:
     notes: list[str] = []
+    disk_block, disk_note = _disk(download_gb, option)
+    if disk_note:
+        notes.append(disk_note)
     gpus = option.gpus or None
     arch = option.gpu_arch
     nodes = max(1, int(option.nodes or 1))
@@ -1336,7 +1368,9 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
         "capacity": option.capacity,
         "regions_with_capacity": list(option.regions_with_capacity),
         "regions_offered": list(option.regions_offered),
-        "blocked": "; ".join(b for b in (option.blocked, quant_block) if b),
+        "blocked": "; ".join(
+            b for b in (option.blocked, quant_block, disk_block) if b),
+        "disk_gb": option.disk_gb,
         "port": option.port,
         "tensor_parallel": tp,
         "tensor_parallel_basis": tp_basis,
@@ -1576,8 +1610,10 @@ def compile_serving_plan(model: dict, request: PlanRequest,
     prefix = request.prefix_caching
     prefix_on = prefix != "off"
 
+    # Only a size that was read; a guess refuses no machine.
+    download_gb = weights_gb if str(weights_basis).startswith("exact") else None
     fitted = [_fit_option(model, request, engine, recipe, opt, weights_gb,
-                          target, concurrency) for opt in options]
+                          target, concurrency, download_gb) for opt in options]
     ranked = sorted(
         fitted, key=lambda c: _rank_key(c, request.prefer_persistent))
     # Candidates a warning names are always shown, even past the cut.
@@ -1769,7 +1805,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
             "kind", "provider", "instance_type", "instance_id",
             "description", "gpus", "vram_per_gpu_gb", "gpu_arch",
             "price_usd_per_hour", "capacity", "regions_with_capacity",
-            "regions_offered", "tensor_parallel", "tensor_parallel_basis", "data_parallel",
+            "disk_gb", "regions_offered", "tensor_parallel", "tensor_parallel_basis", "data_parallel",
             "enable_expert_parallel", "kv_cache_dtype", "context")}
         if cluster_nodes > 1:
             hardware.update({k: best.get(k) for k in (

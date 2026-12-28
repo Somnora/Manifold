@@ -189,7 +189,7 @@ export type InstanceTypeInfo = {
   // ("NVIDIA_T4_GPUS"). GCP only, and absent for a shape whose gating
   // metric is unknown - never guessed from the GPU name.
   quota_metric?: string;
-  specs: { vcpus: number; memory_gib: number; storage_gib: number; gpus: number };
+  specs: { vcpus: number; memory_gib: number; storage_gib: number | null; gpus: number };
   // Regions with capacity RIGHT NOW, from a cloud whose catalog reports it
   // (Lambda). null = this cloud does not report capacity (GCP): that is
   // "unknown", never "none". Read it through launchRegions() below.

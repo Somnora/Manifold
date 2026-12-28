@@ -334,6 +334,7 @@ def spec_from_row(row: dict) -> Optional[CloudInstanceTypeSpec]:
     gpus = row["num_gpus"]
     gpu_type = row.get("gpu_type") or config.get("gpu_type") or "GPU"
     vram = config["vram_per_gpu_in_gb"]
+    disk = config.get("storage_in_gb")
     return CloudInstanceTypeSpec(
         name=type_name(cloud, row["shade_instance_type"]),
         # Both halves of what the user is renting: the card, and whose
@@ -345,6 +346,7 @@ def spec_from_row(row: dict) -> Optional[CloudInstanceTypeSpec]:
         gpus=gpus,
         gpu_type=gpu_type,
         gpu_ram_gb=vram,
+        disk_gb=disk if type(disk) is int and disk > 0 else None,
         # Already integer cents: no conversion, no rounding.
         price_cents_per_hour=row["hourly_price"],
         regions_available=[region_name(cloud, region)

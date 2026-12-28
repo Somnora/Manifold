@@ -21,6 +21,7 @@ class LambdaProvider(CloudProvider):
                     gpus=info.specs.get("gpus", 0),
                     gpu_type=info.gpu_description,
                     gpu_ram_gb=0, # Not provided strictly by API
+                    disk_gb=info.specs.get("storage_gib") or None,
                     price_cents_per_hour=info.price_cents_per_hour,
                     # Lambda's catalog is a capacity reading: the API field
                     # is regions_with_capacity_available.

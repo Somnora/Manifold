@@ -22122,3 +22122,21 @@ of its cache folder, and with what lies there of the model already. The reason g
 - *Nobody can tell* when the folder cannot be read, the filesystem is not mounted, the size is unknown or
   another revision is named than the one that was asked about. The job is sent then, as before.
 - *A `base_model` parameter* (`lora-merge`) is looked for as well, as the one in a training's config is.
+
+## 2026-12-27 - Phase 317: a plan knows how large a machine's own disk is
+
+Phase 316 refuses a model that does not fit when the machine is there, which is after its launch was paid
+for. GLM-4.5-Air (221 GB) was planned on eight H100s at Google, whose own disk has 200 GB.
+
+**What.** Each cloud's catalog says how large the machine's own disk is: Lambda and Shadeform state it, and
+for Google it is what we ask for. A plan compares it with the model's size. At a cloud without filesystems
+(Shadeform) such a machine is not chosen. Elsewhere the machine stays with a note, and a deploy that would
+launch it without a filesystem is refused.
+
+- *Only a size that was read* refuses anything. One that was guessed from the name does not.
+- *Google's disk is not made larger.* It counts towards a quota that is small for a new project, so a larger
+  one would make launches fail that work now.
+- *Less than 50 GB beside the model* gets a note. The images of vLLM and SGLang are 10 to 15 GB to download.
+  That they take about twice that on the disk is an estimate, so nothing is refused for it.
+- *`storage_gib` was 0* for Google's and Shadeform's machines, which reads as "no disk". It is the size now,
+  and null when a cloud does not say.

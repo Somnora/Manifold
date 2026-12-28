@@ -105,6 +105,8 @@ class CloudInstanceTypeSpec(BaseModel):
     gpus: int
     gpu_type: Optional[str] = None
     gpu_ram_gb: int
+    # The machine's own disk, without a filesystem. None = not known.
+    disk_gb: Optional[int] = None
     price_cents_per_hour: int
     # Where this cloud's catalog lists the type. What the list MEANS is the
     # cloud's own, and reports_capacity says which:

@@ -139,7 +139,8 @@ from .templates import (AUTOPILOT_AUTHOR, load_templates, model_port,
                         parse_template)
 from .run_capsules import (UNSTORABLE_TEXT, build_capsule_snapshot,
                            capsule_markdown, model_pin, storable)
-from .hf_lookup import empty_metadata, local_metadata, split_model_ref
+from .hf_lookup import (empty_metadata, least_download_gb, local_metadata,
+                        split_model_ref)
 from . import placement
 from . import cluster_jobs
 from . import autowake as autowake_module
@@ -2575,10 +2576,8 @@ def create_app(
                    else {}),
                 **({"quota_metric": quota_metrics[t.name]}
                    if t.name in quota_metrics else {}),
-                # storage size is not part of the cross-provider spec;
-                # 0 is honest here where a guess would not be.
                 "specs": {"vcpus": t.vcpus, "memory_gib": t.ram_gb,
-                          "storage_gib": 0, "gpus": t.gpus},
+                          "storage_gib": t.disk_gb, "gpus": t.gpus},
                 # Capacity is only stated for a cloud whose catalog reports
                 # it. GCP's lists the zones a type is SOLD in, and stock in
                 # them is unknown until a launch asks. Those zones used to
@@ -2722,7 +2721,7 @@ def create_app(
                         if spec.gpus and spec.gpu_type else "N/A"),
                     price_cents_per_hour=spec.price_cents_per_hour,
                     specs={"vcpus": spec.vcpus, "memory_gib": spec.ram_gb,
-                           "storage_gib": 0, "gpus": spec.gpus},
+                           "storage_gib": spec.disk_gb, "gpus": spec.gpus},
                     regions_with_capacity=list(spec.regions_available),
                 )
                 for spec in specs
@@ -7880,7 +7879,9 @@ def create_app(
                     regions_with_capacity=regions if reports else [],
                     regions_offered=regions,
                     description=spec.description,
-                    blocked=blocked, storage=storage))
+                    blocked=blocked, storage=storage, disk_gb=spec.disk_gb,
+                    only_its_disk=not orchestrator.providers.get_provider(
+                        provider).filesystem_supported))
         return options
 
     def _type_storage(provider: str, regions: list[str],
@@ -8199,6 +8200,15 @@ def create_app(
                                          "from instead of the plan")
             instance_type = req.instance_type or hardware.get("instance_type")
             provider = req.provider or hardware.get("provider")
+            disk_gb = (hardware.get("disk_gb")
+                       if instance_type == hardware.get("instance_type") else None)
+            size_gb = least_download_gb(await _model_metadata(served_ref), served_ref)
+            if (not req.filesystem and size_gb and type(disk_gb) in (int, float)
+                    and size_gb > disk_gb):
+                raise HTTPException(
+                    409, f"{served_ref} is {size_gb:.0f} GB to download, and the "
+                         f"own disk of {instance_type} has {disk_gb:.0f} GB: name "
+                         f"a filesystem that has room for it")
             region = req.region or (
                 _auto_launch_region(provider, instance_type, hardware,
                                     principal=principal)

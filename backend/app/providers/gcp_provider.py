@@ -53,6 +53,9 @@ class GCPProvider(CloudProvider):
     pass
 
 
+BOOT_DISK_GB = 200
+
+
 def shelf_spec(entry, zones: List[str]) -> CloudInstanceTypeSpec:
     """One gcp_catalog shelf entry as a catalog spec. Shared by the real
     and the mock provider (Phase 114) so the two cannot drift: the mock
@@ -69,6 +72,7 @@ def shelf_spec(entry, zones: List[str]) -> CloudInstanceTypeSpec:
         gpus=entry.accelerator_count,
         gpu_type=entry.gpu_type,
         gpu_ram_gb=entry.gpu_ram_gb,
+        disk_gb=BOOT_DISK_GB,
         price_cents_per_hour=entry.price_cents_per_hour,
         # The zones Google OFFERS the accelerator in. Not a capacity
         # reading: a zone on this list can be out of stock, and only a
@@ -261,7 +265,6 @@ class RealGCPProvider(GCPProvider):
     # providers. The driver block in cloud_init.py no-ops where drivers
     # already exist (Lambda) and installs them here.
     IMAGE = "projects/ubuntu-os-cloud/global/images/family/ubuntu-2204-lts"
-    BOOT_DISK_GB = 200
     # GPUs cannot live-migrate; GCE refuses GPU instances without this.
     SCHEDULING = {"on_host_maintenance": "TERMINATE", "automatic_restart": True}
     # The id every caller holds is the instance NAME (_to_info), and GCE
@@ -555,7 +558,7 @@ class RealGCPProvider(GCPProvider):
             disk.boot = True
             disk.auto_delete = True
             disk.initialize_params = compute.AttachedDiskInitializeParams(
-                source_image=self.IMAGE, disk_size_gb=self.BOOT_DISK_GB,
+                source_image=self.IMAGE, disk_size_gb=BOOT_DISK_GB,
                 disk_type=f"zones/{zone}/diskTypes/pd-balanced")
             inst.disks = [disk]
             if volume:
