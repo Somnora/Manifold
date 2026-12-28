@@ -2523,21 +2523,6 @@ class Orchestrator:
             "price_basis": vol.PRICE_BASIS,
         }
 
-    async def list_price(self, provider: str, instance_type: str) -> float | None:
-        """Dollars per hour from the cloud's own price list, for a card that
-        asks a person. Unknown (the list cannot be read, or does not have the
-        type) is None, never 0."""
-        try:
-            specs = await asyncio.wait_for(
-                self.providers.get_provider(provider).list_instance_types(), 15)
-        except Exception:   # noqa: BLE001 - an unreadable price is an absent price
-            return None
-        for spec in specs:
-            if getattr(spec, "name", None) == instance_type:
-                cents = getattr(spec, "price_cents_per_hour", None)
-                return None if cents is None else cents / 100
-        return None
-
     async def storage_for_launch(self, provider: str) -> dict:
         """What a launch at this cloud can name as its filesystem, and where it
         is, for a model that chooses a machine (Phase 320). {} for a cloud that

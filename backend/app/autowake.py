@@ -703,8 +703,8 @@ class Autowake:
     endpoints() -> the gateway's current list[Endpoint] (async).
     gated() -> whether Settings currently gates launches behind approval.
     notify(kind, title, body, ref) -> the NotificationCenter, or None.
-    price(provider, instance_type) -> dollars per hour for the approval card,
-        or None when nobody can tell (async).
+    check(alias) -> what the launch would cost per hour, for the approval card
+        (async), or raises WakeRefused for one that would be refused now.
     """
 
     def __init__(self, *, db, deploy: Callable[[dict, str], Awaitable[dict]],
@@ -719,7 +719,7 @@ class Autowake:
                  cooldown_seconds: float = 300.0,
                  poll_seconds: float = 5.0,
                  notify: Callable | None = None,
-                 price: Callable[[str, str], Awaitable[float | None]] | None = None,
+                 check: Callable[[dict], Awaitable[float]] | None = None,
                  now: Callable[[], datetime] = _utc_now,
                  sleep: Callable[[float], Awaitable] = asyncio.sleep):
         self._db = db
@@ -736,7 +736,7 @@ class Autowake:
         self._cooldown = cooldown_seconds
         self._poll_seconds = poll_seconds
         self._notify = notify or (lambda *args, **kwargs: None)
-        self._price = price
+        self._check = check
         self._now = now
         self._sleep = sleep
         # Wakes this process is launching right now: alias name -> task.
@@ -1034,9 +1034,15 @@ class Autowake:
             self._refuse(name, row["wake_id"], problem, "creator_revoked")
             return
         asks = row["require_approval"] or self._gated()
-        # Before the claim: from there to the card nothing may wait.
-        rate = (await self._price(row["provider"], row["instance_type"])
-                if asks and self._price else None)
+        rate = None
+        if asks and self._check:
+            # Before the claim: from there to the card nothing may wait. And
+            # nobody is asked for what the budget would refuse (Phase 329).
+            try:
+                rate = await self._check(row)
+            except WakeRefused as exc:
+                self._refuse(name, row["wake_id"], exc.reason, exc.code)
+                return
         wake_id = uuid.uuid4().hex[:12]
         if not self._db.claim_autowake_wake(name, wake_id, principal):
             return      # another request claimed it first; just report

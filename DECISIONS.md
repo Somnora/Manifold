@@ -22318,3 +22318,11 @@ queued, by anybody.
 - *The price on the card* is the one that the budget was compared with.
 - *A Google data volume* is looked at when the job is queued, too. That was only done for Lambda's filesystems.
 - *Not for a model alias that wakes up:* its launch comes out of a whole deployment plan, made after the yes.
+
+## 2026-12-28 - Phase 329: a wake that would be refused does not ask either
+
+Phase 328 left the model alias that wakes up out, because its launch comes from a deployment plan made after the yes.
+What usually refuses it is known before: the budget, the number of machines, the policy, a filesystem elsewhere. The
+alias names its type, region and filesystem, so `check_launch` can be asked with them. A refusal takes the way of any
+refused wake: the client gets the reason, and the next try comes after the cooldown. The plan is still made after the
+yes and may still refuse. `list_price` of Phase 326 is gone; every card gets its price from the same check now.

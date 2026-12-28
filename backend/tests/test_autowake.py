@@ -703,10 +703,13 @@ def test_a_policy_that_requires_a_lifetime_is_met_by_pinning_one(tmp_path):
         assert launch["max_lifetime_seconds"] == 7200
 
 
-def test_budget_refusal_launches_nothing_and_returns_the_reason(tmp_path):
+@pytest.mark.parametrize("asks", [False, True])
+def test_budget_refusal_launches_nothing_and_returns_the_reason(tmp_path, asks):
+    """Nor is a person asked first (Phase 329)."""
     tight = Guardrails(max_concurrent_instances=2, max_hourly_spend_usd=0.5)
     with TestClient(make_app(tmp_path, guardrails=tight)) as client:
-        ungate(client)
+        if not asks:
+            ungate(client)
         save(client)
         resp = client.post("/v1/responses", json=RESPONSES)
         assert resp.status_code == 503, resp.text
@@ -719,6 +722,7 @@ def test_budget_refusal_launches_nothing_and_returns_the_reason(tmp_path):
         assert counts(client) == (0, 0)
         assert alias_row(client)["state"] == "sleeping"
         assert len(audit(client, "autowake_refused")) == 1
+        assert audit(client, "approval_requested") == []
 
 
 def test_concurrency_refusal_launches_nothing(tmp_path):
@@ -952,6 +956,7 @@ def test_the_approval_gate_is_honoured(tmp_path):
         assert card["action"] == "launch_gpu"
         assert card["args"]["alias"] == NAME
         assert card["args"]["instance_type"] == "gpu_1x_h100_pcie"
+        assert card["args"]["hourly_rate_usd"] > 0
         # More requests: the same card, still nothing launched.
         for path, body in PROTOCOLS:
             again = client.post(path, json=body)
@@ -1373,24 +1378,38 @@ async def test_the_launch_step_checks_the_switch_itself(harness):
     assert row["last_refusal_code"] == "disabled"
 
 
-@pytest.mark.parametrize("rate", [1.29, None])
-async def test_the_card_of_a_wake_says_what_the_machine_costs(tmp_path, rate):
-    """Phase 326. Nobody can tell: then it says nothing, and never 0."""
+async def test_the_card_of_a_wake_says_what_the_machine_costs(tmp_path):
+    """Phase 326."""
     h = Harness(tmp_path, gated=True)
     h.save()
-    asked = []
 
-    async def price(provider, instance_type):
-        asked.append((provider, instance_type))
-        return rate
+    async def check(alias):
+        return 1.29
 
-    h.service._price = price
+    h.service._check = check
     try:
         await h.ask()
-        args = h.db.get_approval(h.row()["approval_id"])["args"]
-        assert args.get("hourly_rate_usd") == rate
-        assert ("hourly_rate_usd" in args) is (rate is not None)
-        assert asked == [(args["provider"], args["instance_type"])]
+        assert h.db.get_approval(h.row()["approval_id"])["args"]["hourly_rate_usd"] == 1.29
+    finally:
+        h.db.close()
+
+
+async def test_nobody_is_asked_for_a_wake_that_would_be_refused(tmp_path):
+    """A person said yes, and only then the budget said no (Phase 329)."""
+    h = Harness(tmp_path, gated=True)
+    h.save()
+
+    async def check(alias):
+        raise WakeRefused("Budget guard: too much", "budget")
+
+    h.service._check = check
+    try:
+        await h.ask()
+        row = h.row()
+        assert (row["state"], row["approval_id"]) == ("sleeping", None)
+        assert (row["last_refusal_code"], row["last_refusal"]) == (
+            "budget", "Budget guard: too much")
+        assert h.db.pending_approvals() == [] and h.deploys == []
     finally:
         h.db.close()
 

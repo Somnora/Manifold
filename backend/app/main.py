@@ -8268,9 +8268,20 @@ def create_app(
     async def _autowake_deploy(alias: dict, wake_id: str) -> dict:
         req = _autowake_request(
             alias, autowake_module.wake_purpose(alias, wake_id))
+        result = await _or_wake_refused(_deploy(
+            req, alias["created_by"], allow_fallback_types=False))
+        return {"launch": result["launch"], "task": result["task"]}
+
+    async def _autowake_check(alias: dict) -> float:
+        launch = await _or_wake_refused(orchestrator.check_launch(
+            instance_type=alias["instance_type"], region=alias["region"],
+            filesystem=alias["filesystem"] or "", provider=alias["provider"],
+            created_by=alias["created_by"], allow_fallback_types=False))
+        return launch.price_cents / 100
+
+    async def _or_wake_refused(launching):
         try:
-            result = await _deploy(req, alias["created_by"],
-                                   allow_fallback_types=False)
+            return await launching
         except LaunchRejected as exc:
             raise autowake_module.WakeRefused(exc.detail, exc.reason_code)
         except HTTPException as exc:
@@ -8287,7 +8298,6 @@ def create_app(
                 f"Lambda API: {exc.message}", "provider")
         except ProviderError as exc:
             raise autowake_module.WakeRefused(str(exc), "provider")
-        return {"launch": result["launch"], "task": result["task"]}
 
     autowake = autowake_module.Autowake(
         db=db, deploy=_autowake_deploy, endpoints=gateway.endpoints,
@@ -8305,7 +8315,7 @@ def create_app(
         wait_seconds=settings.gateway.autowake_wait_seconds,
         cooldown_seconds=settings.gateway.autowake_refusal_cooldown_seconds,
         poll_seconds=settings.gateway.autowake_poll_seconds,
-        notify=notifier.notify, price=orchestrator.list_price,
+        notify=notifier.notify, check=_autowake_check,
     )
     gateway.autowake = autowake
     app.state.autowake = autowake
