@@ -48,9 +48,15 @@ def mock_connect_fn(host: str):
 
 
 @pytest.fixture(autouse=True)
-def _programs_work_elsewhere(monkeypatch, tmp_path_factory):
-    """`claude`, `codex` and `gemini` start in a folder of the person's home."""
-    monkeypatch.setattr("app.brains.WORK_FOLDER", tmp_path_factory.getbasetemp() / "scratch")
+def _programs_work_elsewhere(tmp_path_factory):
+    """`claude`, `codex` and `gemini` start in a folder of the person's home.
+
+    With a monkeypatch of its own: the test's would then be the first thing set
+    up and the last undone, and a fixture that cleans up after a test would find
+    what the test had put in its place."""
+    with pytest.MonkeyPatch.context() as ours:
+        ours.setattr("app.brains.WORK_FOLDER", tmp_path_factory.getbasetemp() / "scratch")
+        yield
 
 
 @pytest.fixture
