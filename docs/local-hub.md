@@ -84,7 +84,9 @@ audit trail. A frontier model gets no more power than a 4B local one.
 Pick which actions need your approval per run (or set the default in
 Settings - out of the box only `launch_gpu` is gated; see the Settings
 page for why gating `terminate_instance` costs money). A gated action
-pauses as a pending card on the Autopilot page until you Approve or Deny:
+pauses as a pending card on the Autopilot page until you Approve or Deny. A
+card that rents a GPU names the cloud and its hourly price. Exactly that type
+is launched, never one of `launch.fallback_instance_types`:
 
 - **Approve** -> the action executes through the normal guarded path.
 - **Deny** -> the agent receives "DENIED by the user" as data and adapts.

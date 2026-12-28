@@ -1373,6 +1373,28 @@ async def test_the_launch_step_checks_the_switch_itself(harness):
     assert row["last_refusal_code"] == "disabled"
 
 
+@pytest.mark.parametrize("rate", [1.29, None])
+async def test_the_card_of_a_wake_says_what_the_machine_costs(tmp_path, rate):
+    """Phase 326. Nobody can tell: then it says nothing, and never 0."""
+    h = Harness(tmp_path, gated=True)
+    h.save()
+    asked = []
+
+    async def price(provider, instance_type):
+        asked.append((provider, instance_type))
+        return rate
+
+    h.service._price = price
+    try:
+        await h.ask()
+        args = h.db.get_approval(h.row()["approval_id"])["args"]
+        assert args.get("hourly_rate_usd") == rate
+        assert ("hourly_rate_usd" in args) is (rate is not None)
+        assert asked == [(args["provider"], args["instance_type"])]
+    finally:
+        h.db.close()
+
+
 async def test_a_creator_revoked_while_the_wake_awaits_approval_launches_nothing(
         tmp_path):
     """The creator is checked when the wake begins AND right before the

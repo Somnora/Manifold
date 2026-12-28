@@ -5967,11 +5967,10 @@ class Dispatcher:
                 # submission instead of assuming Lambda, which is what lets
                 # GCP jobs auto-manage at all.
                 provider=provider,
-                # The first word finds what a session spent, and its card
-                # named one type and its price.
+                # The first word finds what a session spent.
                 purpose=(f"harness:{session} " if session else "")
                 + f"only for {_job(job)}",
-                allow_fallback_types=not session,
+                allow_fallback_types=not job.get("exact_type"),
                 # Chain attribution (Phase 79): the loop launches, but the
                 # PERSON is whoever enqueued the job.
                 created_by=job.get("created_by"))

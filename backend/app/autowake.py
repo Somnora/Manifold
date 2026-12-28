@@ -703,6 +703,8 @@ class Autowake:
     endpoints() -> the gateway's current list[Endpoint] (async).
     gated() -> whether Settings currently gates launches behind approval.
     notify(kind, title, body, ref) -> the NotificationCenter, or None.
+    price(provider, instance_type) -> dollars per hour for the approval card,
+        or None when nobody can tell (async).
     """
 
     def __init__(self, *, db, deploy: Callable[[dict, str], Awaitable[dict]],
@@ -717,6 +719,7 @@ class Autowake:
                  cooldown_seconds: float = 300.0,
                  poll_seconds: float = 5.0,
                  notify: Callable | None = None,
+                 price: Callable[[str, str], Awaitable[float | None]] | None = None,
                  now: Callable[[], datetime] = _utc_now,
                  sleep: Callable[[float], Awaitable] = asyncio.sleep):
         self._db = db
@@ -733,6 +736,7 @@ class Autowake:
         self._cooldown = cooldown_seconds
         self._poll_seconds = poll_seconds
         self._notify = notify or (lambda *args, **kwargs: None)
+        self._price = price
         self._now = now
         self._sleep = sleep
         # Wakes this process is launching right now: alias name -> task.
@@ -1029,17 +1033,22 @@ class Autowake:
         if problem is not None:
             self._refuse(name, row["wake_id"], problem, "creator_revoked")
             return
+        asks = row["require_approval"] or self._gated()
+        # Before the claim: from there to the card nothing may wait.
+        rate = (await self._price(row["provider"], row["instance_type"])
+                if asks and self._price else None)
         wake_id = uuid.uuid4().hex[:12]
         if not self._db.claim_autowake_wake(name, wake_id, principal):
             return      # another request claimed it first; just report
         self._db.record_audit(
             "backend", "autowake_wake",
             f"{name}: woken by a request from {principal}; wake {wake_id}")
-        if row["require_approval"] or self._gated():
+        if asks:
             args = {"alias": name, "model_id": row["model_id"],
                     "provider": row["provider"],
                     "instance_type": row["instance_type"],
                     "region": row["region"],
+                    **({"hourly_rate_usd": rate} if rate is not None else {}),
                     "max_active_seconds": row["max_active_seconds"],
                     "idle_timeout_seconds": row["idle_timeout_seconds"],
                     "max_lifetime_seconds": row["max_lifetime_seconds"],
@@ -1056,7 +1065,9 @@ class Autowake:
                 "approval_requested",
                 f"Model alias {name} wants to launch a GPU",
                 f"{row['instance_type']} in {row['region']} "
-                f"({row['provider']}) to serve {row['model_id']}. Nothing "
+                f"({row['provider']}"
+                + (f", ${rate:.2f} per hour" if rate is not None else "")
+                + f") to serve {row['model_id']}. Nothing "
                 f"is launched until you decide; it is denied after "
                 f"{self._approval_timeout / 60:.0f} minutes.",
                 ref=approval_id)

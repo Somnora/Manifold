@@ -581,6 +581,53 @@ class Autopilot:
         self.db.decide_approval(approval_id, "expired")
         return "expired"
 
+    async def _card(self, action: str, args: dict) -> dict:
+        """What the person reads who is asked: the arguments, and for a machine
+        also its cloud and its price (Phase 326). A job that cannot run raises
+        here, before anybody is asked."""
+        template, coerced = self._job(args) if action == "run_job" else (None, {})
+        if action != "launch_gpu" and not args.get("auto_manage"):
+            return args
+        provider = self.orchestrator.resolve_provider(args.get("provider") or None)
+        card = {**args, "provider": provider}
+        if template is not None:
+            await own_machine.check(
+                self.orchestrator, template, coerced, provider=provider,
+                gpu_type=args.get("instance_type"), region=args.get("region"),
+                filesystem=args.get("filesystem"))
+            card["machine"] = own_machine.ON_THE_CARD
+        rate = await self.orchestrator.list_price(provider, str(args["instance_type"]))
+        if rate is not None:
+            card["hourly_rate_usd"] = rate
+        return card
+
+    async def _ask(self, run_id: str, seq: int, action: str, card: dict) -> str | None:
+        """Ask a person and wait. None: yes; otherwise why not, for the model."""
+        approval_id = self.db.create_approval(run_id, seq, action, card)
+        self.db.record_audit(
+            "autopilot", "approval_requested",
+            f"run {run_id} step {seq}: {action} "
+            f"{json.dumps(card)[:150]} (id {approval_id})")
+        rate = card.get("hourly_rate_usd")
+        price = f"${rate:.2f} per hour. " if rate is not None else ""
+        self._notify(
+            "approval_requested",
+            f"Autopilot needs your approval: {action}",
+            f"{price}{json.dumps(card)[:160]}\nThe run is paused until you "
+            f"decide, and auto-denies after "
+            f"{self.settings.autopilot.approval_timeout_seconds / 60:.0f} "
+            f"minutes.",
+            ref=approval_id,
+        )
+        decision = await self._await_approval(approval_id)
+        if decision == "denied":
+            return (f"{action} was DENIED by the user. Do not "
+                    f"retry it unchanged; adapt or finish.")
+        if decision == "expired":
+            return (f"{action} approval timed out with no "
+                    f"human decision - treat as denied.")
+        return None
+
     async def _execute(self, run_id: str, seq: int, action: str, args: dict,
                        gated: frozenset[str]) -> dict:
         """Run one action; ALL failures come back as {"error": ...} data so
@@ -603,30 +650,14 @@ class Autopilot:
                              f"end with it, and this run did not start it. Only the "
                              f"user cancels it, on the page."}
         starts_a_gpu = action == "run_job" and args.get("auto_manage")
-        if action in gated or (starts_a_gpu and "launch_gpu" in gated):
-            approval_id = self.db.create_approval(run_id, seq, action, args)
-            self.db.record_audit(
-                "autopilot", "approval_requested",
-                f"run {run_id} step {seq}: {action} "
-                f"{json.dumps(args)[:150]} (id {approval_id})")
-            self._notify(
-                "approval_requested",
-                f"Autopilot needs your approval: {action}",
-                f"{json.dumps(args)[:160]}\nThe run is paused until you "
-                f"decide, and auto-denies after "
-                f"{self.settings.autopilot.approval_timeout_seconds / 60:.0f} "
-                f"minutes.",
-                ref=approval_id,
-            )
-            decision = await self._await_approval(approval_id)
-            if decision == "denied":
-                return {"error": f"{action} was DENIED by the user. Do not "
-                                 f"retry it unchanged; adapt or finish."}
-            if decision == "expired":
-                return {"error": f"{action} approval timed out with no "
-                                 f"human decision - treat as denied."}
-            # approved: fall through and execute for real.
         try:
+            if action in gated or (starts_a_gpu and "launch_gpu" in gated):
+                card = await self._card(action, args)
+                refused = await self._ask(run_id, seq, action, card)
+                if refused:
+                    return {"error": refused}
+                if "provider" in card:      # the cloud that the card named
+                    args = {**args, "provider": card["provider"]}
             result = await getattr(self, f"_act_{action}")(args)
             if action == "run_job" and "task" in result:
                 own_jobs.add(result["task"]["id"])
@@ -699,6 +730,8 @@ class Autopilot:
             provider=self.orchestrator.resolve_provider(
                 args.get("provider") or None),
             created_by=current_principal(),   # the run starter (see _run_loop)
+            # The type that was asked for, and whose price the card named.
+            allow_fallback_types=False,
         )
         return {"launch": {k: launch[k] for k in ("id", "status")}}
 
@@ -727,18 +760,22 @@ class Autopilot:
             for t in self.templates.values()
         ]}
 
-    async def _act_run_job(self, args: dict) -> dict:
+    def _job(self, args: dict) -> tuple[JobTemplate, dict]:
+        """The template that run_job names, and its parameters."""
         name = str(args["template"])
-        parameters = args.get("parameters") or {}
-        instance_id = str(args.get("instance_id") or "") or None
         template = self.templates.get(name)
         if template is None:
-            return {"error": f"unknown template '{name}'. Available: "
-                             f"{', '.join(sorted(self.templates))}"}
+            raise LaunchRejected(404, f"unknown template '{name}'. Available: "
+                                      f"{', '.join(sorted(self.templates))}")
         try:
-            coerced = coerce_parameters(template, parameters)
+            return template, coerce_parameters(template, args.get("parameters") or {})
         except ParameterError as exc:
-            return {"error": str(exc)}
+            raise LaunchRejected(422, str(exc)) from exc
+
+    async def _act_run_job(self, args: dict) -> dict:
+        template, coerced = self._job(args)
+        name, parameters = template.name, args.get("parameters") or {}
+        instance_id = str(args.get("instance_id") or "") or None
         if instance_id:         # as POST /tasks does
             self.orchestrator.guard_job_target(instance_id, template, coerced)
             collisions = serving.port_collisions(

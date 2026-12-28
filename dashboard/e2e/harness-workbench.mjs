@@ -102,7 +102,12 @@ const agentCard = {
 const autopilotCard = {
   id: "card-autopilot", run_id: "run-1", run_goal: "train the student", seq: 2, status: "pending",
   action: "launch_instance", created_at: new Date(now).toISOString(),
-  args: { instance_type: "gpu_1x_a10", region: "us-west-1" },
+  args: { instance_type: "gpu_1x_a10", region: "us-west-1", provider: "lambda",
+          hourly_rate_usd: 1.29 },
+};
+const unpricedCard = {
+  ...autopilotCard, id: "card-unpriced",
+  args: { instance_type: "gpu_1x_a10", region: "us-west-1", provider: "lambda" },
 };
 const reply = (status, json) =>
   ({ status, json, headers: { "access-control-allow-origin": "*" } });
@@ -122,11 +127,13 @@ ok(await says(approvals, "cannot be shown yet"), "/autopilot says approvals coul
 ok((await approvalChip.innerText()).includes("—"), "the header shows no count it does not have");
 await shot("approvals-1-not-loaded");
 
-answer = listing(agentCard, autopilotCard);
-ok(await says(approvals, "Waiting for your approval (2)"), "/autopilot lists what is waiting");
+answer = listing(agentCard, autopilotCard, unpricedCard);
+ok(await says(approvals, "Waiting for your approval (3)"), "/autopilot lists what is waiting");
 const cards = await approvals.innerText();
 ok(cards.includes("$ npm test -- --runInBand"), "an agent's card shows its command");
 ok(!cards.includes('{"'), "no card is raw JSON");
+ok(cards.includes("$1.29 per hour"), "a card that rents a GPU names its price");
+ok(cards.includes("not known: the cloud's price list"), "and says when nobody can tell it");
 ok(/auto-denies in 2m/.test(cards), "an agent's card counts down to its own deadline");
 ok(/auto-denies in (9|10)m/.test(cards), "an Autopilot card counts down on Autopilot's clock");
 await shot("approvals-2-waiting");

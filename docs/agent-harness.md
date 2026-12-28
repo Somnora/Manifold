@@ -1114,7 +1114,7 @@ the repository, so that the commit its results name can still be looked at.
   reported as unknown, and is not sent again.
 - `manifold_ops` `launch_gpu` launches exactly the instance type the model
   asked for, the one its approval card names. `launch.fallback_instance_types`
-  in `config.yaml` is never used for a session's launch: when the type has
+  in `config.yaml` is never used for a launch of a session or of Autopilot: when the type has
   no capacity the launch fails, and the model can ask for another type,
   which gets its own approval card.
 - `spend_limit_usd`: counts the dollars accrued by instances this session

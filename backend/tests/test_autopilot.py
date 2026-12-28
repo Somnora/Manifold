@@ -230,7 +230,10 @@ def test_a_job_with_its_own_machine_is_gated_as_a_launch(tmp_path, mock_client,
                                                          mock_storage, mock_sidecar):
     """It starts a GPU, so whoever wants to be asked before a launch is asked,
     even when jobs need no approval (Phase 325)."""
-    brain = ScriptedBrain([OWN_MACHINE % ', "instance_id": "i-1"', OWN_MACHINE % "", DONE])
+    brain = ScriptedBrain([
+        OWN_MACHINE % ', "instance_id": "i-1"',
+        (OWN_MACHINE % "").replace('"us-east-1"', '"us-west-1"'),
+        OWN_MACHINE % "", DONE])
     app = build_app(tmp_path, mock_client, mock_storage, mock_sidecar, brain,
                     guardrails=Guardrails(max_concurrent_instances=2,
                                           max_hourly_spend_usd=4.00))
@@ -244,15 +247,21 @@ def test_a_job_with_its_own_machine_is_gated_as_a_launch(tmp_path, mock_client,
             cards = client.get("/approvals/pending").json()["approvals"]
             time.sleep(0.02)
         [card] = cards
-        assert card["action"] == "run_job" and card["args"]["instance_type"] == "gpu_1x_a10"
+        assert card["action"] == "run_job" and card["args"] == {
+            "template": "gpu-smoke", "auto_manage": True, "instance_type": "gpu_1x_a10",
+            "region": "us-east-1", "filesystem": "manifold-data", "provider": "lambda",
+            "machine": "launched only for this job, and terminated when the job ends",
+            "hourly_rate_usd": 1.29}
         before = {t["id"] for t in client.get("/tasks").json()["tasks"]}
         client.post(f"/approvals/{card['id']}", json={"approve": True})
         run = wait_run(client, run_id)
-        contradicts, queued = run["steps"][0]["result"], run["steps"][1]["result"]
-        assert "instance_id cannot count" in contradicts["error"]     # and no card for it
+        contradicts, elsewhere, queued = (step["result"] for step in run["steps"][:3])
+        # No card for what cannot run.
+        assert "instance_id cannot count" in contradicts["error"]
+        assert "Region mismatch" in elsewhere["error"]
         [task] = [t for t in client.get("/tasks").json()["tasks"] if t["id"] not in before]
         assert task["id"] == queued["task"]["id"] and task["gpu_type"] == "gpu_1x_a10"
-        assert task["auto_manage"] and task["for_session"] is None
+        assert task["auto_manage"] and task["for_session"] is None and task["exact_type"]
 
 
 def test_step_limit_exhausts_run(tmp_path, mock_client, mock_storage,

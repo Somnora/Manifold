@@ -280,21 +280,6 @@ def _services(ctx: ToolContext):
     return ctx.services
 
 
-async def _hourly_rate(services, provider: str, instance_type: str) -> float | None:
-    """The provider's own list price, for the approval card. Unknown (the
-    list cannot be read, or does not have the type) is None, never 0."""
-    try:
-        specs = await services.orchestrator.providers.get_provider(
-            provider).list_instance_types()
-    except Exception:   # noqa: BLE001 - an unreadable price is an absent price
-        return None
-    for spec in specs:
-        if getattr(spec, "name", None) == instance_type:
-            cents = getattr(spec, "price_cents_per_hour", None)
-            return None if cents is None else cents / 100
-    return None
-
-
 async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
     op = call.arguments["op"]
     args = call.arguments.get("args") or {}
@@ -311,8 +296,8 @@ async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
             preview = gpu_spend_preview(
                 op=op, instance_type=args["instance_type"], region=args["region"],
                 filesystem=args.get("filesystem") or "none, nothing outlives it",
-                hourly_rate_usd=await _hourly_rate(services, provider,
-                                                   args["instance_type"]))
+                hourly_rate_usd=await services.orchestrator.list_price(
+                    provider, args["instance_type"]))
             preview["provider"] = provider
             if args.get("purpose"):
                 preview["purpose"] = args["purpose"]
@@ -340,15 +325,14 @@ async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
                 raise ToolProblem(str(exc)) from exc
         if cls is not None:
             if machine:
-                machine["hourly_rate_usd"] = await _hourly_rate(
-                    services, provider, machine["instance_type"])
+                machine["hourly_rate_usd"] = await services.orchestrator.list_price(
+                    provider, machine["instance_type"])
             preview = gpu_spend_preview(op=op, template=args["template"],
                                         instance_id=args.get("instance_id"), **machine)
             preview["parameters"] = args.get("parameters") or {}
             if machine:
                 preview["provider"] = provider
-                preview["machine"] = ("launched only for this job, and terminated when "
-                                      "the job ends")
+                preview["machine"] = own_machine.ON_THE_CARD
     return Prepared(call=call, approval_class=cls, preview=preview,
                     parallel_safe=op in READ_OPS)
 

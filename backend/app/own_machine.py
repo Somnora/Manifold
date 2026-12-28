@@ -14,6 +14,8 @@ from .templates import model_port
 
 # What a caller names of the machine: a target of the launch options.
 MACHINE_ARGS = ("instance_type", "region", "filesystem", "provider")
+# What the person reads who is asked for such a job.
+ON_THE_CARD = "launched only for this job, and terminated when the job ends"
 
 
 async def check(orchestrator, template, parameters: dict, *, provider: str,
@@ -107,7 +109,8 @@ async def queue_for_an_agent(orchestrator, queue, template, parameters: dict,
                              coerced: dict, args: dict, *, created_by: str | None,
                              for_session: str | None = None) -> str:
     """Queue it as POST /tasks does, for Autopilot and the agent sessions.
-    `for_session`: the session whose spend limit this machine counts towards."""
+    `for_session`: the session whose spend limit this machine counts towards.
+    The type is the one that a person said yes to, so no other stands in."""
     provider = orchestrator.resolve_provider(args.get("provider") or None)
     where = {"gpu_type": args.get("instance_type"), "region": args.get("region"),
              "filesystem": args.get("filesystem")}
@@ -119,7 +122,7 @@ async def queue_for_an_agent(orchestrator, queue, template, parameters: dict,
     task_id = queue.enqueue(
         template=template.name, parameters=parameters, auto_manage=True,
         provider=provider, created_by=created_by, capsule_snapshot=snapshot,
-        for_session=for_session, **where)
+        for_session=for_session, exact_type=True, **where)
     orchestrator.db.record_audit(
         created_by, "task_enqueue_auto",
         f"{task_id} ({template.name}) auto-manage {provider} "

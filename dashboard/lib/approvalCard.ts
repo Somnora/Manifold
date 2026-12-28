@@ -11,6 +11,7 @@
 // look for args.command and args.path, found neither on a harness card, and
 // showed only the approval class: "Approve" with nothing to approve.
 import type { Approval } from "./api";
+import { formatMoney } from "./format";
 
 export type ApprovalCardView = {
   tool: string | null;
@@ -59,7 +60,7 @@ export function describeApproval(card: Approval): ApprovalCardView {
   const command = text(body.command);
   const path = text(body.path);
   const diff = text(body.diff);
-  const skip = new Set(["command", "path", "diff"]);
+  const skip = new Set(["command", "path", "diff", "hourly_rate_usd"]);
   if (!preview) {
     // An Autopilot card's args are the action's arguments and nothing else;
     // these keys are the harness card's own bookkeeping.
@@ -69,6 +70,16 @@ export function describeApproval(card: Approval): ApprovalCardView {
   for (const [label, value] of Object.entries(body)) {
     if (skip.has(label) || value === null || value === undefined) continue;
     details.push({ label, value: shown(value) });
+  }
+  if (body.instance_type) {
+    // A machine will be rented: say what it costs, or that nobody can tell.
+    const rate = body.hourly_rate_usd;
+    details.push({
+      label: "price",
+      value: typeof rate === "number"
+        ? `${formatMoney(rate)} per hour`
+        : "not known: the cloud's price list could not be read",
+    });
   }
   if (preview && args.preview_notes) {
     details.push({ label: "preview_notes", value: shown(args.preview_notes) });

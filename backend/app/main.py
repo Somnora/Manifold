@@ -8305,7 +8305,7 @@ def create_app(
         wait_seconds=settings.gateway.autowake_wait_seconds,
         cooldown_seconds=settings.gateway.autowake_refusal_cooldown_seconds,
         poll_seconds=settings.gateway.autowake_poll_seconds,
-        notify=notifier.notify,
+        notify=notifier.notify, price=orchestrator.list_price,
     )
     gateway.autowake = autowake
     app.state.autowake = autowake

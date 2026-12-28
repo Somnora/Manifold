@@ -179,7 +179,7 @@ def _queue_for_session(app, session):
     return app.state.orchestrator, app.state.dispatcher.queue.enqueue(
         template="gpu-smoke", parameters={}, auto_manage=True, gpu_type="gpu_1x_a10",
         region="us-east-1", filesystem="manifold-data", provider="lambda",
-        for_session=session)
+        for_session=session, exact_type=True)
 
 
 def test_a_sessions_machine_counts_towards_its_spend_limit(tmp_path):
@@ -225,6 +225,22 @@ def test_main_asks_the_sessions_real_limit(tmp_path):
         harness = app.state.harness
         assert app.state.dispatcher.over_spend_limit == harness.over_spend_limit
         assert harness.over_spend_limit("hs_nobody00000") is None
+
+
+def test_a_job_from_the_page_may_get_a_fallback_type(tmp_path):
+    app, _ = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]))
+    with TestClient(app) as client:
+        asked = []
+        request_launch = app.state.orchestrator.request_launch
+
+        async def spy(**kwargs):
+            asked.append(kwargs["allow_fallback_types"])
+            return await request_launch(**kwargs)
+
+        app.state.orchestrator.request_launch = spy
+        task_id = _queue_auto(client, template="gpu-smoke").json()["task"]["id"]
+        _wait_lifecycle(client, task_id, ("done",))
+        assert asked == [True]
 
 
 async def test_an_agent_gets_a_machine_only_for_its_job(tmp_path):

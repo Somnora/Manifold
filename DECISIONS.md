@@ -22273,3 +22273,23 @@ a person is asked. These checks were inside two routes and are now in `own_machi
 - *Autopilot can cancel such a job when its own run queued it.* It could cancel none (Phase 253), because it started
   none. The machine was rented until the job ends, so ending it early needs no other yes. Those of others stay alone.
 - *Not for the chat's tools.* They cannot launch a machine at all, and that stays so.
+
+## 2026-12-28 - Phase 326: every card that rents a GPU says where and for how much
+
+An agent session's card named the cloud and the hourly price. Autopilot's card showed only what the model had written:
+a type and a region. Without a cloud named, the machine went to the account's default cloud, which the card did not
+say either, and one of config.yaml's fallback types could be launched instead, at another price. The card of a model
+alias that wakes up had no price.
+
+**What.** All three name the cloud and the price, from the cloud's own list (`orchestrator.list_price`).
+
+- *What was approved is what is launched:* the cloud on the card, even when the default changes meanwhile, and that
+  type only. Without capacity the launch fails and the model may ask for another type, with a card of its own. That
+  holds for Autopilot without approvals too: the model chose a type and is told what became of it.
+- *An unknown price is absent* from the card's data, never 0. The page says "not known" then, because a missing line
+  is easy to overlook when it is about money.
+- *A job that cannot run is refused before a person is asked,* also by Autopilot: an unknown template or parameter, a
+  machine that is too small, a filesystem elsewhere. Budget and policy still answer after the yes, as they depend on
+  what runs at that moment.
+- *`tasks.exact_type`* carries it to the dispatcher. Jobs from the Jobs page and over MCP keep the fallback types that
+  the owner configured.

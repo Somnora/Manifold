@@ -213,6 +213,12 @@ def test_denied_action_never_executes_and_run_adapts(tmp_path):
         pending = wait_pending(client)
         assert pending["action"] == "launch_gpu"
         assert pending["run_goal"] == "Launch a GPU."
+        # Where it is rented and for how much, which the model did not say
+        # (Phase 326).
+        assert pending["args"] == {
+            "instance_type": "gpu_1x_a10", "region": "us-east-1",
+            "filesystem": "manifold-data", "provider": "lambda",
+            "hourly_rate_usd": 1.29}
 
         resp = client.post(f"/autopilot/approvals/{pending['id']}",
                            json={"approve": False})
@@ -241,6 +247,37 @@ def test_approved_action_executes_for_real(tmp_path):
         again = client.post(f"/autopilot/approvals/{pending['id']}",
                             json={"approve": False})
         assert again.status_code == 409
+
+
+def test_an_unknown_price_is_not_on_the_card(tmp_path):
+    app, mock, _ = approval_app(
+        tmp_path, [LAUNCH.replace("gpu_1x_a10", "gpu_9x_none"), DONE])
+    with TestClient(app) as client:
+        start_gated_run(client)
+        assert "hourly_rate_usd" not in wait_pending(client)["args"]
+
+
+def test_only_the_type_on_the_card_is_launched(tmp_path):
+    """config.yaml's fallback types would have been another machine at another
+    price than the one that the person said yes to."""
+    app, mock, _ = approval_app(tmp_path, [LAUNCH, DONE])
+    with TestClient(app) as client:
+        asked = []
+        request_launch = app.state.orchestrator.request_launch
+
+        async def spy(**kwargs):
+            asked.append(kwargs)
+            return await request_launch(**kwargs)
+
+        app.state.orchestrator.request_launch = spy
+        run = start_gated_run(client)
+        # Another default cloud meanwhile changes nothing: the card named one.
+        pending = wait_pending(client)
+        app.state.orchestrator.resolve_provider = lambda name: name or "gcp"
+        client.post(f"/autopilot/approvals/{pending['id']}", json={"approve": True})
+        wait_run(client, run["id"])
+        assert [(a["provider"], a["allow_fallback_types"]) for a in asked] == [
+            ("lambda", False)]
 
 
 def test_approval_timeout_auto_denies(tmp_path):
