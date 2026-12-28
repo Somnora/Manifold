@@ -1,5 +1,8 @@
 """LoRA name and path rules (Phase 116). Pure."""
 
+import os
+import posixpath
+
 import pytest
 
 from app.loras import (
@@ -82,3 +85,31 @@ def test_upstream_model_name_per_engine():
 ])
 def test_whether_a_server_takes_adapters_while_it_runs(template, parameters, takes):
     assert takes_loras(template, parameters) is takes
+
+
+def test_every_load_of_an_adapter_has_a_path_of_its_own_to_the_same_folder():
+    """vLLM keeps computed prompts under name and path, so an adapter that
+    was trained again must not come with the path of the earlier one."""
+    from app.loras import path_for_this_load
+
+    now = 1_798_450_000_000
+    spelled = [path_for_this_load("/data/outputs/coder", now + i)
+               for i in range(500)]
+    assert len(set(spelled)) == 500
+    assert "/data/outputs/coder" not in spelled
+    assert {posixpath.normpath(path) for path in spelled} == {
+        "/data/outputs/coder"}
+    assert max(map(len, spelled)) < 120
+
+
+def test_the_spelled_path_opens_the_adapters_files(tmp_path):
+    from app.loras import path_for_this_load
+
+    (tmp_path / "coder").mkdir()
+    (tmp_path / "coder" / "adapter_config.json").write_text(
+        "{}", encoding="utf-8")
+    path = path_for_this_load(str(tmp_path / "coder"), 1_798_450_000_123)
+    # as vLLM joins it
+    with open(os.path.join(path, "adapter_config.json"),
+              encoding="utf-8") as f:
+        assert f.read() == "{}"

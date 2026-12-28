@@ -4,6 +4,7 @@ session they ride on ends. No leaked listeners, no leaked clients."""
 
 import asyncio
 import json
+import os
 
 import httpx
 import pytest
@@ -501,6 +502,9 @@ async def test_lora_load_speaks_each_engines_dialect():
         assert out == {"engine": "sglang", "lora_name": "coder",
                        "loaded_adapters": {"coder": "/data/outputs/coder"}}
         body = {"lora_name": "coder", "lora_path": "/data/outputs/coder"}
+        # vLLM keeps computed prompts under the path, SGLang does not.
+        assert seen[0][1]["lora_path"] != "/data/outputs/coder"
+        seen[0][1]["lora_path"] = os.path.normpath(seen[0][1]["lora_path"])
         assert seen == [("vllm", body, None),
                         ("sglang", body, "Bearer manifold-loopback")]
         with pytest.raises(ModelClientError) as exc:
@@ -513,6 +517,26 @@ async def test_lora_load_speaks_each_engines_dialect():
             await client.load_lora_adapter(8000, "coder", "/data/outputs/c",
                                            engine="llamacpp")
         assert exc.value.status == 409
+    finally:
+        await mc.close()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_load_names_the_path_as_it_was_given():
+    def no_such_adapter(request):
+        path = json.loads(request.content)["lora_path"]
+        return httpx.Response(404, json={"error": {
+            "message": f"Loading lora coder failed: No adapter found for "
+                       f"{path}", "type": "NotFoundError", "code": 404}})
+
+    handler, _ = server({("POST", "/v1/load_lora_adapter"): no_such_adapter})
+    mc, _ = await connected(Recorder(handler))
+    try:
+        with pytest.raises(ModelClientError) as exc:
+            await RealModelClient(mc).load_lora_adapter(
+                8000, "coder", "/data/outputs/coder")
+        assert json.loads(exc.value.body)["error"]["message"].endswith(
+            "No adapter found for /data/outputs/coder")
     finally:
         await mc.close()
 

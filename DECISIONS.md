@@ -22380,9 +22380,27 @@ every later one failed.
   `auto_resume_from_checkpoints: false` and a path that only begins like the output folder counted as going on.
 
 **Reports.** vLLM, Axolotl and Hugging Face's libraries tell their makers what was run, unless they are told not to.
-Every job's container now has `DO_NOT_TRACK=1`, which all of them read. A template's own `env` can set it to `0`.
+The two vLLM templates had vLLM's own switch already. Every job's container now has `DO_NOT_TRACK=1`, which all of them
+read, so copies of a template and people's own templates have it too. A template's own `env` can set it to `0`.
 
 Tried with the real Axolotl 0.22 on a CPU, with a small model and answers of one word. The old way: the dataset said
 "red" and the second model still answered "blue"; after a preparation that was broken off, the next job failed. The new
 way: a training that was killed after step 8 of 24 went on there and passed by the incomplete checkpoint after it, a
 complete one was kept, and changed data were learned.
+
+## 2026-12-28 - Phase 333: an adapter that was trained again answers as itself
+
+vLLM keeps what it computed for the beginning of a prompt and finds it again by the adapter's name and path, not by its
+weights. Unloading the adapter does not clear that; vLLM's own source warns of it. In Manifold a second training writes
+to the same folder (the earlier one is renamed since Phase 332), so name and path stay the same. Whoever unloaded the
+adapter, loaded the new one and asked the same questions again, which is what an evaluation does, got answers that
+began from the old adapter's numbers.
+
+- Each load on vLLM now sends the path in a spelling of its own: the time of the load, in slashes and dots that name the
+  same folder. The path rule is checked before that, and the answer to the caller has the path as it was given.
+- *A symlink or a copy with a new name for each load*: it writes on the machine, and something has to clean it up.
+- *Clearing vLLM's cache*: its route for that exists only in its development mode, which opens other routes too.
+- *A counter*: Manifold may be restarted while the server goes on, and would then count from the start again.
+- SGLang gives each load a number of its own and finds what it computed by that. Its path is sent as it is.
+- A second load without an unload is still refused. The message no longer names vLLM's option `load_inplace`, which our
+  route does not have; it says to unload first.

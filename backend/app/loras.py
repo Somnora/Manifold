@@ -76,6 +76,19 @@ def confine_lora_path(path) -> str:
         + f" (got {path!r})")
 
 
+def path_for_this_load(path: str, now_ms: int) -> str:
+    """`path` for vLLM, spelled as in no load before it (Phase 333).
+
+    vLLM keeps what it computed for a prompt under the adapter's name and
+    path, and unloading the adapter does not clear that. An adapter that was
+    trained again has both unchanged, so a prompt asked before would go on
+    from the old adapter's numbers. The time of the load is therefore added
+    in slashes and dots, which name the same folder: "/" is a 0, "/." a 1.
+    """
+    return path + "".join("/." if bit == "1" else "/"
+                          for bit in format(now_ms, "b"))
+
+
 def engine_for_template(template_name: str | None) -> str | None:
     """'vllm' / 'sglang' for a template that can load adapters at runtime,
     None for one that cannot (llamacpp-serve, a batch job) or that

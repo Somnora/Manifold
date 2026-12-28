@@ -3,6 +3,7 @@ every streaming client, the faithful mock model server, and adapter
 loading in the subagent engine."""
 
 import json
+import os
 
 import httpx
 import pytest
@@ -337,6 +338,11 @@ class FakeConnection:
         return FakeListener()
 
 
+def same_folder(body):
+    """vLLM is sent the path in a spelling of its own for each load."""
+    return {**body, "lora_path": os.path.normpath(body["lora_path"])}
+
+
 def model_server(*, loaded=(), engine="vllm"):
     """A model server that lists `loaded` adapters and accepts loads in
     one engine's dialect only."""
@@ -378,8 +384,8 @@ async def test_adapter_is_loaded_over_the_ssh_forward_with_its_real_path():
     out = await engine.dispatch("base", {"messages": []})
     assert out == {"sent_model": "coder"}
     # The body is vLLM's: the NAME and the real PATH, never name-as-path.
-    assert state["body"] == {"lora_name": "coder",
-                             "lora_path": "/data/outputs/coder"}
+    assert same_folder(state["body"]) == {"lora_name": "coder",
+                                          "lora_path": "/data/outputs/coder"}
     assert ("POST", "/v1/load_lora_adapter") in state["calls"]
     assert conn.forwards == [("127.0.0.1", 0, "127.0.0.1", 8000)]   # pooled
     # Second dispatch: known loaded, no second load.
@@ -454,8 +460,9 @@ async def test_local_endpoint_uses_the_same_load_route(monkeypatch):
                                 url="http://127.0.0.1:8000")
     assert await engine.ensure_adapter_loaded(
         endpoint, "coder", "/data/outputs/coder") is True
-    assert state["body"] == {"lora_name": "coder",
-                             "lora_path": "/data/outputs/coder"}
+    assert state["body"]["lora_path"] != "/data/outputs/coder"
+    assert same_folder(state["body"]) == {"lora_name": "coder",
+                                          "lora_path": "/data/outputs/coder"}
 
 
 def test_deregistering_an_endpoint_forgets_what_was_loaded_on_it():

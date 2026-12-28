@@ -711,7 +711,7 @@ def test_lora_route_refusals(client, mock_model):
                        json=LORA).status_code == 200
     again = client.post(f"/instances/{instance_id}/loras/load", json=LORA)
     assert again.status_code == 400
-    assert "already been loaded" in again.json()["detail"]
+    assert "unload it first" in again.json()["detail"]
     missing = client.post(f"/instances/{instance_id}/loras/unload",
                           json={"lora_name": "never-loaded"})
     assert missing.status_code == 404

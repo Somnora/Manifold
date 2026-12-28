@@ -115,6 +115,9 @@ server, or an alias (`409`). Unload with
 `POST /instances/<id>/loras/unload` and `{"lora_name": "coder"}`. Over
 MCP the tools are `load_lora_adapter` and `unload_lora_adapter`.
 
+A running server does not notice that an adapter was trained again: unload
+it, then load it under the same name.
+
 llama.cpp servers cannot load an adapter while running.
 
 ### Aliases

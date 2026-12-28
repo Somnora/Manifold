@@ -30,6 +30,7 @@ import asyncio
 import contextvars
 import hashlib
 import json
+import time
 from typing import AsyncIterator, Callable
 
 import asyncssh
@@ -38,6 +39,7 @@ import httpx
 from .connections import TunnelPool, TunnelUnavailable
 from .distill import demo_answer
 from .gateway_middleware import estimate_tokens
+from .loras import path_for_this_load
 
 
 class ModelClientError(Exception):
@@ -497,14 +499,20 @@ class RealModelClient(ModelClient):
                     engine: str) -> dict:
         what = f"LoRA {action} failed"
         if engine == "vllm":
+            path = body.get("lora_path", "")
+            if path:
+                body = {**body, "lora_path": path_for_this_load(
+                    path, time.time_ns() // 1_000_000)}
             # 200 with a PLAIN-TEXT body on success; JSON errors otherwise.
             resp = await self._request(
                 port, "POST", f"/v1/{action}_lora_adapter", what=what,
                 json_body=body, timeout=LORA_TIMEOUT_SECONDS)
+            said = resp.text.replace(body["lora_path"], path) if path \
+                else resp.text
             if resp.status_code >= 400:
-                raise self._refused(resp)
+                raise self._refused(resp, said)
             return {"engine": engine, "lora_name": name,
-                    "detail": resp.text.strip()[:300] or None}
+                    "detail": said.strip()[:300] or None}
         if engine == "sglang":
             resp = await self._request(
                 port, "POST", f"/{action}_lora_adapter", what=what,

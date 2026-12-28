@@ -2,6 +2,7 @@ import asyncio
 import httpx
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Dict, List, Optional
 
@@ -220,6 +221,7 @@ class LocalSubagentEngine:
             await RealModelClient(endpoint.connection).load_lora_adapter(
                 endpoint.remote_port, name, path, engine=engine)
             return
+        from .loras import path_for_this_load
         from .model_client import ModelClientError, SGLANG_ADMIN_KEY
         base = endpoint.url.rstrip("/")
         body = {"lora_name": name, "lora_path": path}
@@ -229,6 +231,8 @@ class LocalSubagentEngine:
                     f"{base}/load_lora_adapter", json=body,
                     headers={"Authorization": f"Bearer {SGLANG_ADMIN_KEY}"})
             else:
+                body["lora_path"] = path_for_this_load(
+                    path, time.time_ns() // 1_000_000)
                 resp = await client.post(f"{base}/v1/load_lora_adapter",
                                          json=body)
         if resp.status_code >= 400:

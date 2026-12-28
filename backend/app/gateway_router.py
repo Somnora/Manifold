@@ -1539,6 +1539,13 @@ class Gateway:
                 409, f"The model server on port {ep.port} does not accept "
                      f"LoRA {action}s. Start it with enable_lora set.",
                 "lora_unsupported")
+        if action == "load" and ("already been loaded" in message
+                                 or "already exists" in message):
+            # The server's own advice names an option that we do not have.
+            return RouteError(
+                exc.status, f"An adapter named '{name}' is already loaded on "
+                f"port {ep.port}. To load it again, for example after another "
+                f"training, unload it first.", "lora_rejected")
         if exc.status in (400, 404, 409, 422):
             return RouteError(exc.status,
                               f"Could not {action} LoRA adapter "
