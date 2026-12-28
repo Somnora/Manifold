@@ -875,6 +875,8 @@ function ExternalMcpServersCard() {
                   {srv.tools != null && (
                     <span className="font-mono text-[11px] text-zinc-500">
                       tools: {srv.tools.length}
+                      {!!srv.tools_tokens &&
+                        `, about ${srv.tools_tokens.toLocaleString("en-US")} tokens in every request`}
                     </span>
                   )}
                   <Badge

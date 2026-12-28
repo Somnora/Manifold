@@ -57,12 +57,15 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import functools
 import json
 import logging
 import math
 import os
 import re
+import sys
+import threading
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -80,7 +83,8 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
 
 from app.config import opens_in, search_path
-from app.harness.context_engine import storable_value, unholdable
+from app.harness.context_engine import (canonical_json, estimate_tokens_text,
+                                        storable_value, unholdable)
 
 logger = logging.getLogger(__name__)
 
@@ -691,6 +695,13 @@ class McpToolSpec:
         }
 
 
+def _tokens_of(spec: McpToolSpec) -> int:
+    """About how many tokens this tool adds to every request of a session."""
+    return estimate_tokens_text(canonical_json({"type": "function", "function": {
+        "name": spec.namespaced, "description": spec.description,
+        "parameters": spec.input_schema}}))
+
+
 def sanitize_tool_name(name: str) -> str:
     """Anything outside [A-Za-z0-9_-] becomes "_" (MCP allows "." and others
     that function-calling APIs reject)."""
@@ -1099,6 +1110,48 @@ def _http_timeout(call_timeout: float) -> httpx.Timeout:
                          write=HTTP_TIMEOUT.write, pool=HTTP_TIMEOUT.pool)
 
 
+# Lines with which npm, Node and a terminal surround what a server says.
+_NOT_A_REASON = re.compile(
+    r"npm (warn|notice)\b|npm error( code \w+| 404)?$|npm error A complete log|at .+[:(]|"
+    r"node:|Node\.js v\d|\^+$|throw ", re.I)
+_COLORS = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# What brings the programs that most servers are started with.
+_BROUGHT_BY = {"npx": "Node.js (https://nodejs.org) brings it",
+               "uvx": "uv (https://docs.astral.sh/uv) brings it",
+               "docker": "Docker Desktop or OrbStack brings it"}
+
+
+class _NoProgram(Exception):
+    """The server's command is not installed; the text is for the person."""
+
+
+class _Stderr:
+    """A server's stderr. It goes on to ours as before, and its end is kept: a
+    server that stops says there why, mostly that a key is missing (Phase 360)."""
+
+    def __init__(self) -> None:
+        reads, writes = os.pipe()
+        self.file = os.fdopen(writes, "wb", 0)
+        self._end = b""
+        self._reader = threading.Thread(target=self._read, args=(reads,), daemon=True)
+        self._reader.start()
+
+    def _read(self, reads: int) -> None:
+        with os.fdopen(reads, "rb", 0) as pipe:
+            while block := pipe.read(4096):
+                self._end = (self._end + block)[-4000:]
+                with contextlib.suppress(Exception):     # a windowed app has none
+                    sys.stderr.write(block.decode(errors="replace"))
+
+    def last_words(self) -> str:
+        self.file.close()
+        self._reader.join(0.3)
+        lines = [line.strip() for line in _COLORS.sub(
+            "", self._end.decode(errors="replace")).splitlines()]
+        return " ".join([line for line in lines
+                         if line and not _NOT_A_REASON.match(line)][-4:])[-500:]
+
+
 @asynccontextmanager
 async def default_connector(config: McpServerConfig, *,
                             call_timeout: float = DEFAULT_CALL_TIMEOUT_SECONDS,
@@ -1130,10 +1183,26 @@ async def default_connector(config: McpServerConfig, *,
             # offer the whole disk (Phase 359).
             cwd=config.cwd or opens_in(),
         )
-        async with stdio_client(params) as (read, write):
-            async with _SafeClientSession(read, write, read_timeout_seconds=session_timeout) as session:
-                await session.initialize()
-                yield session
+        said = _Stderr()
+        try:
+            async with stdio_client(params, errlog=said.file) as (read, write):
+                said.file.close()               # the server has its own
+                async with _SafeClientSession(
+                        read, write, read_timeout_seconds=session_timeout) as session:
+                    await session.initialize()
+                    yield session
+        except FileNotFoundError as exc:
+            if exc.filename != config.command:
+                raise                           # its folder
+            by = _BROUGHT_BY.get(config.command)
+            raise _NoProgram(f"there is no program {config.command!r} on this computer"
+                             + (f"; {by}" if by else "")) from None
+        except BaseException as exc:
+            if words := said.last_words():
+                exc.add_note(words)
+            raise
+        finally:
+            said.file.close()
     elif config.transport == "http":
         # A redirect must not carry the configured headers, tokens included,
         # to another server. The SDK sees to it since mcp 1.30: it follows a
@@ -1275,8 +1344,10 @@ def _describe(exc: BaseException) -> str:
     parts = []
     for leaf in leaves[:3]:
         message = str(leaf)
-        parts.append(f"{type(leaf).__name__}: {message}" if message else type(leaf).__name__)
-    return "; ".join(parts)[:400]
+        parts.append(message if isinstance(leaf, _NoProgram) else
+                     f"{type(leaf).__name__}: {message}" if message else type(leaf).__name__)
+    said = " ".join(getattr(exc, "__notes__", []))      # _Stderr.last_words
+    return "; ".join(parts)[:400] + (f". It said: {said}" if said else "")
 
 
 async def _reap(task: asyncio.Task) -> None:
@@ -1529,6 +1600,9 @@ class McpClientManager:
                 await conn.ready.wait()
         except asyncio.TimeoutError:
             conn.error = f"it did not finish connecting within {self._connect_timeout:g} s"
+            if os.path.basename(conn.config.command or "") in _BROUGHT_BY:
+                conn.error += ("; the first start downloads the server, "
+                               "so try again in a minute")
             await self._stop(conn)
 
     async def _drop_stale(self, config: McpConfig) -> None:
@@ -1846,10 +1920,11 @@ class McpClientManager:
             if live and conn is not None and conn.tools is not None:
                 specs, skipped = build_tool_specs(cfg, conn.tools)
                 entry["tools"] = [spec.view() for spec in specs]
+                entry["tools_tokens"] = sum(map(_tokens_of, specs))
                 entry["skipped_tools"] = skipped
                 entry["listing_note"] = conn.listing_note
             else:
-                entry["tools"] = None
+                entry["tools"] = entry["tools_tokens"] = None
                 entry["skipped_tools"] = None
                 entry["listing_note"] = None
             servers.append(entry)

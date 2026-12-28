@@ -340,11 +340,14 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
     "server.run()", ""].join("\n"));
   fs.writeFileSync(path.join(place.data, "mcp_servers.json"), JSON.stringify({ mcpServers: {
     notes: { command: python, args: [path.join(home, "notes.py")], auto_approve: ["search"] },
+    keyless: { command: python, args: ["-c", "import sys; sys.exit('A_KEY is required')"] },
     broken: { command: python, autoApprove: [] } } }));
   await servers.getByRole("button", { name: "Connect & refresh" }).click();
   await servers.getByText("connected", { exact: true }).waitFor({ timeout: 30000 });
-  ok(/notes stdio tools: 1 connected search/i.test(squash(await servers.innerText())),
-     "it says which tools a server has", squash(await servers.innerText()));
+  const listed = squash(await servers.innerText());
+  ok(/notes stdio tools: 1, about \d+ tokens in every request connected search/i.test(listed),
+     "it says which tools a server has, and what they take", listed);
+  ok(listed.includes("It said: A_KEY is required"), "and why another did not start", listed);
   await shot("10-mcp-settings");
 
   await visit(page, `${base}/workbench/?token=${token}`, "/harness/sessions");

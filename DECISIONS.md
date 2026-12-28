@@ -22757,3 +22757,21 @@ With a model that reads 4,096 tokens both end at once and say that the conversat
   from years ago, no longer loaded there, would win with its old Node.
 - An MCP server that names no folder works in the home folder where Manifold runs in `/`, like the Local terminal
   (`opens_in`, now in config.py). A file server that is given "." offered an agent the whole disk.
+
+## 2026-12-28 - Phase 360: an MCP server that does not start is quoted, and each one says what it takes
+
+No real MCP server had ever been tried. Twelve were now, started as the app does it (npm: filesystem, everything, memory,
+sequential-thinking, context7, playwright, chrome-devtools, notion, github; uv: fetch, git, time). All connected, no tool was
+left out, and calls worked. Two things did not hold up:
+
+- **Why one does not start.** Of nine that could not, seven gave "McpError: Connection closed": no key, no address, a
+  misspelled package, a folder that is not there. Each had said so on its stderr, which went to our log. `_Stderr` passes it
+  on as before and keeps the end; `connect_error` quotes the last four lines without what npm and Node put around them.
+  Keys from the config are taken out as in every other text. *A file instead of a pipe and a thread*: a server that talks a
+  lot would fill the disk.
+- A program that is not installed is named, with what brings `npx`, `uvx` and `docker`. When the first start takes longer than
+  30 seconds, the message says that it downloads the server and to try again. *A longer limit*: whoever creates a session waits for it.
+- **What it takes.** Tools are sent with every request. Notion's 24 take about 20,000 tokens, chrome-devtools' 38 about 9,000,
+  time's 3 about 600. A model with 32,768 tokens has little left beside the first, and nothing said so. `tools_tokens` stands
+  in Settings and in the form for a new session, as soon as the server has been connected once; a session that pauses because
+  its window is full names the server when its tools take an eighth of the window or more.

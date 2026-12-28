@@ -2856,6 +2856,8 @@ export type HarnessMcpServer = {
   connected?: boolean | null;
   connect_error?: string | null;
   tools?: { name: string }[] | null;
+  // About how many tokens they add to every request; null: not listed yet.
+  tools_tokens?: number | null;
   error?: string | null;
 };
 

@@ -562,6 +562,19 @@ def _field(req: Any, name: str, default: Any = None) -> Any:
     return default if value is None else value
 
 
+def _large_server(session: dict, window: int) -> str:
+    """The MCP server whose tools take the most of a full window, if it is much."""
+    sizes: dict[str, int] = {}
+    for tool in ce.session_tools(session) or []:
+        if of := parse_namespaced((tool.get("function") or {}).get("name") or ""):
+            sizes[of[0]] = sizes.get(of[0], 0) + ce.estimate_tokens_text(ce.canonical_json(tool))
+    server = max(sizes, key=sizes.get, default=None)
+    if server is None or sizes[server] * 8 < window:
+        return ""
+    return (f" About {sizes[server]:,} of them describe the tools of the MCP server "
+            f"{server}. A new session without it has that room.")
+
+
 def tools_unsupported(exc: RouteError) -> bool:
     """Is this the server saying it cannot do native tool calling?"""
     if exc.status != 400 or exc.code == "context_length_exceeded":
@@ -4119,6 +4132,7 @@ class HarnessRuntime:
             if tokens + ce.MIN_OUTPUT_TOKENS > window:
                 why = (f"The model reads at most {window:,} tokens, and what this session "
                        f"has to send is about {tokens:,}, before the model writes a word.")
+                why += _large_server(session, window)
                 if run.raise_window:
                     why += f" {run.raise_window}, and resume this session."
                 self._pause_full(run, why)

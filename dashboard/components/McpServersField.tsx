@@ -57,6 +57,8 @@ export function McpServersField({
               : s.auto_approve?.length
                 ? `asks before every tool except ${s.auto_approve.join(", ")}`
                 : "asks before every tool"}
+            {!!s.tools_tokens &&
+              `; its tools take about ${s.tools_tokens.toLocaleString("en-US")} tokens of every request`}
           </span>
         </label>
       ))}

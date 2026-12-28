@@ -1338,6 +1338,14 @@ Rules:
   While the file cannot be read, no new MCP call is made and no connection
   is closed: a call that is running finishes, and the servers stay as they
   were until the file reads again.
+- A server that does not start mostly says why on its stderr: a key that is
+  missing, a folder that is not there. `connect_error` quotes the end of it.
+  The first start with `npx` or `uvx` downloads the server; when that takes
+  longer than 30 seconds, connect once more.
+- `tools_tokens` is about how much a server's tools add to every request of
+  a session that has it. Among well-known servers that is 600 tokens (time)
+  to 20,000 (Notion), and a model with a small window has no room for the
+  latter. Settings and the form for a new session show it.
 - The file is read on every use, so an edit needs no restart.
   `GET /harness/mcp-servers` first pings every open connection:
   `connected` is true only when the server answered (an error answer, or
@@ -1445,9 +1453,9 @@ their turns, and `get_run_capsule` reads one.
   (Qwen2.5-Coder 1.5B, which writes its calls as text, and Qwen3 1.7B, which
   makes them natively, both on llama.cpp), not with the larger models a GPU
   instance serves, and not with vLLM or SGLang.
-- No real GPU instance's shell and no real MCP server process have been
-  tested yet. Those parts are tested against a local stand-in for SSH and
-  in-memory MCP servers. The Docker sandbox is tested against a real Docker
+- No real GPU instance's shell has been tested yet, only a local stand-in for
+  SSH. Twelve well-known MCP servers were tried by hand (December 2026); the
+  tests use small ones of their own. The Docker sandbox is tested against a real Docker
   on Linux, but not against Docker Desktop on a Mac.
 - Local workspaces are not supported on Windows.
 - Model API token costs are not counted toward `spend_limit_usd`.
