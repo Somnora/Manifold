@@ -52,6 +52,12 @@ logger = logging.getLogger("manifold.autopilot")
 
 MAX_CONSECUTIVE_FAILURES = 3
 MAX_HISTORY_MESSAGES = 40      # system prompt + trailing window
+# What stands in place of an old result when the conversation grew too long.
+LEFT_OUT = json.dumps({"left_out": "This result was removed because the conversation became "
+                                   "too long. Repeat the action if you need it again."})
+REST_REMOVED = (" ... (Manifold removed the rest: this result was too long for you. "
+                "Ask for less of it.)")
+SHORT_RESULT = 1000            # characters; cutting one of these makes no room
 
 # Actions that CHANGE something: they spend money, queue work, write a
 # template, move files, or stop billing. Everything else the loop can call
@@ -377,9 +383,12 @@ class Autopilot:
                     self._record(run_id, seq, thought="",
                                  action="__brain_error__", args={},
                                  result={"error": said})
-                    if patience.tries or failures >= MAX_CONSECUTIVE_FAILURES:
-                        self._finish(run_id, seq, "failed",
-                                     error=f"brain unreachable: {said}")
+                    too_long = (isinstance(exc, ModelClientError) and
+                                route_error_from_upstream(exc).code == "context_length_exceeded")
+                    if too_long or patience.tries or failures >= MAX_CONSECUTIVE_FAILURES:
+                        what = ("the model reads too little for this run" if too_long
+                                else "brain unreachable")
+                        self._finish(run_id, seq, "failed", error=f"{what}: {said}")
                         return
                     await self._sleep(2)
                     continue
@@ -444,6 +453,27 @@ class Autopilot:
             )
             self._worklog_run(run_id, "failed",
                               error=f"internal error: {exc}")
+
+    @staticmethod
+    def _shorten(messages: list[dict]) -> bool:
+        """Takes the older half (by length) of the results out of the
+        conversation; with none left, the second half of the newest one. What
+        the model did stays. False when nothing is left to take."""
+        *earlier, newest = messages[1:]
+        old = [m for m in earlier
+               if m["role"] == "user" and len(m["content"]) > len(LEFT_OUT)]
+        if old:
+            half, taken = sum(len(m["content"]) for m in old) / 2, 0
+            for m in old:
+                if taken >= half:
+                    break
+                taken += len(m["content"])
+                m["content"] = LEFT_OUT
+            return True
+        if len(newest["content"]) < SHORT_RESULT:
+            return False
+        newest["content"] = newest["content"][:len(newest["content"]) // 2] + REST_REMOVED
+        return True
 
     @staticmethod
     def _trim(messages: list[dict]) -> list[dict]:
@@ -517,16 +547,19 @@ class Autopilot:
     async def _reply(self, run_id: str, patience: Patience, client_fn, model: str,
                      port: int, messages: list[dict]) -> ShortAnswer:
         """The next reply. A model that gives no answer for a moment is asked again,
-        which takes no step of the run; its card says so meanwhile (Phase 277)."""
+        which takes no step of the run; its card says so meanwhile (Phase 277).
+        A conversation that is too long for it loses its older results first."""
         while True:
             try:
                 reply = await asyncio.wait_for(
                     self._chat(client_fn, model, port, messages),
                     timeout=self.settings.autopilot.chat_timeout_seconds)
             except (ModelClientError, asyncio.TimeoutError) as exc:
-                wait = patience.wait_after(
-                    route_error_from_upstream(exc) if isinstance(exc, ModelClientError)
-                    else RouteError(504, "", "timeout", lost=True))
+                error = (route_error_from_upstream(exc) if isinstance(exc, ModelClientError)
+                         else RouteError(504, "", "timeout", lost=True))
+                if error.code == "context_length_exceeded" and self._shorten(messages):
+                    continue
+                wait = patience.wait_after(error)
                 if wait is None:
                     raise
                 self.db.update_agent_run(run_id, error=(
@@ -536,6 +569,8 @@ class Autopilot:
                 continue
             if patience.tries:
                 self.db.update_agent_run(run_id, error=None)
+            if reply.window_full and self._shorten(messages):
+                continue
             return reply
 
     async def _chat(self, client_fn, model: str, port: int,

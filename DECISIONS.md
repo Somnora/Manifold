@@ -22595,3 +22595,17 @@ Phase 344 refuses what does not fit, the person would only learn it from the fir
 - Below 32,000 tokens every command gets such a note, also for a server on a GPU machine. Ollama's own advice for coding agents
   is 64,000; 32,768 is what a model gets that Manifold starts itself.
 - A model that is not loaded has no number, as before.
+
+## 2026-12-28 - Phase 348: a long Autopilot run makes room in its conversation
+
+Autopilot keeps its last 40 messages, however long they are. The list of templates takes about 5,500 tokens and 200 lines of a
+job's log up to 7,000, so a run that looked at a few logs was longer than the 32,768 tokens of an ordinary server. The
+server refused it, the run asked for the same three times and ended with "brain unreachable", perhaps with a machine on.
+
+- When the model says that the conversation is too long, the older half of the results (by length) is taken out and the model
+  is asked again. That takes no step and is no failure. In place of a result stands that it was removed, and that the action
+  can be repeated. All actions of the model stay. When only the newest result is left, its second half goes.
+- When even that is not enough, the run ends at once and says that the model reads too little for it.
+- The same when an answer was cut off because the window had no more room for it.
+- *Counting tokens beforehand*: only the server knows its window and its tokenizer, and it says so with the refusal.
+- *A summary, as the harness makes*: these are lists and logs that can be read again, for nothing.

@@ -45,7 +45,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import AsyncIterator, Callable, Mapping, Sequence
 
@@ -687,6 +687,7 @@ def error_in_event(event: str) -> ModelClientError | None:
 class ShortAnswer:
     text: str
     cut: bool                # it ended at a limit and not by itself
+    window_full: bool = False       # and that limit was what the window had left
 
 
 async def short_answer(client, port: int, payload: dict,
@@ -701,8 +702,9 @@ async def short_answer(client, port: int, payload: dict,
         fits = clamped_max_tokens(exc, body)
         if fits is None:
             raise
-        return await _read_short(client, port, with_max_tokens(body, fits),
-                                 tokens)
+        reply = await _read_short(client, port, with_max_tokens(body, fits),
+                                  tokens)
+        return replace(reply, window_full=reply.cut)
 
 
 async def _read_short(client, port: int, body: dict,
