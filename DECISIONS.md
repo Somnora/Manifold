@@ -22233,3 +22233,22 @@ models, not the fast `large-v3-turbo`.
 - *Such a repo is looked up before the job is sent,* like the model of a server (Phase 314).
 - *An empty language is refused now.* It meant "auto", which is in the list.
 - *No weekly check:* the version is fixed in the template. Who changes it copies the two lists again.
+
+## 2026-12-28 - Phase 324: an agent can give a job a machine of its own
+
+The Jobs page can let Manifold launch a GPU for one job, save its files and terminate it. Over MCP that was not
+offered, although the error texts of `run_job` named `auto_manage`. An agent launched, waited, ran, saved and
+terminated itself, and when its session ended in between, the machine ran on until the idle timeout.
+
+**What.** `run_job` takes `auto_manage` with `instance_type`, `region`, `filesystem` and `provider`, the fields of a
+target of `list_launch_options`. The playbook names it as the first way to run one job.
+
+- *A switch, not only the machine's type:* naming a type without it is refused, as before. An agent that means a
+  machine that runs already would launch a second one.
+- *The same route and the same guards* as the page. Nothing new is decided in the bridge.
+- *The machine says what it is for:* "only for job ... (whisper-batch)", which was empty until now, also for jobs
+  from the page. Others read it before they terminate something.
+- *Autopilot and agent sessions do not get it yet.* Their launches wait for a person's yes with its price on the
+  card; that card has to exist for such a job first.
+- *Room:* the texts of `get_spend`, `deploy_model` and `list_persistent_files` are shorter. Nothing that an agent acts
+  on is gone.

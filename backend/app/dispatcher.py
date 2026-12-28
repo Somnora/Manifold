@@ -5957,7 +5957,7 @@ class Dispatcher:
                 # them exist. Phase 114 records that cloud on the task at
                 # submission instead of assuming Lambda, which is what lets
                 # GCP jobs auto-manage at all.
-                provider=provider,
+                provider=provider, purpose=f"only for {_job(job)}",
                 # Chain attribution (Phase 79): the loop launches, but the
                 # PERSON is whoever enqueued the job.
                 created_by=job.get("created_by"))

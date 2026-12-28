@@ -4,10 +4,15 @@ functions the dashboard uses. These drive the full loop against mocks (zero
 spend) and pin the Gate B behavior.
 """
 
+import asyncio
+import contextlib
 import time
 
+import httpx
+from asgi_lifespan import LifespanManager
 from fastapi.testclient import TestClient
 
+from app import mcp_server
 from app.config import (
     AutoManageSettings,
     Guardrails,
@@ -48,6 +53,21 @@ def _app(settings, *, sidecar, mock=None, image_checker=None):
         notification_sender=lambda title, body: None,
     )
     return app, mock
+
+
+@contextlib.asynccontextmanager
+async def bridged(app):
+    """The MCP bridge talking to this app, in this process."""
+    async with LifespanManager(app) as manager:
+        old = mcp_server._client, mcp_server._app_answered
+        mcp_server._client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=manager.app), base_url="http://manifold.test")
+        mcp_server._app_answered = True
+        try:
+            yield
+        finally:
+            await mcp_server._client.aclose()
+            mcp_server._client, mcp_server._app_answered = old
 
 
 def _queue_auto(client, *, template="whisper-batch", gpu="gpu_1x_a10",
@@ -152,6 +172,31 @@ def test_auto_managed_whisper_full_lifecycle(tmp_path):
 
 
 # -- Gate B: capacity is scarce, then appears; the guarded retry rides it --------
+
+
+async def test_an_agent_gets_a_machine_only_for_its_job(tmp_path):
+    """Over MCP it had to launch, run, save and terminate itself, and a session
+    that ended in between left the machine running (Phase 324)."""
+    app, mock = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]))
+    async with bridged(app):
+        refused = await mcp_server.run_job("gpu-smoke", {}, instance_type="gpu_1x_a10")
+        assert "only counts with auto_manage: true" in refused["error"]
+        assert mock.launch_calls == []
+
+        target = next(t for t in (await mcp_server.list_launch_options())["targets"]
+                      if t["filesystem"] and t["instance_type"] == "gpu_1x_a10")
+        job = (await mcp_server.run_job("gpu-smoke", {}, auto_manage=True, **{
+            key: target[key] for key in ("instance_type", "region", "filesystem", "provider")
+        }))["task"]
+        for _ in range(500):
+            now = await mcp_server.get_job_status(job["id"])
+            if now["lifecycle"] in ("done", "failed"):
+                break
+            await asyncio.sleep(0.02)
+        assert (now["status"], now["lifecycle"]) == ("succeeded", "done"), now
+        assert (await mcp_server.list_instances())["instances"] == []
+        [launch] = app.state.orchestrator.db.list_launches()
+        assert launch["purpose"] == f"only for job {job['id']} (gpu-smoke)"
 
 
 def test_auto_managed_job_rides_out_capacity_failures(tmp_path):

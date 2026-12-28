@@ -1219,13 +1219,10 @@ async def get_spend(note: str = "") -> dict:
     Call this BEFORE launching anything expensive, and to notice a box that
     is still running.
 
-    Two honest limits on every number here:
-
-    - Only launches that Manifold started are counted, not an instance
-      created in the Lambda console. Filesystem storage is not in the totals:
-      `storage_estimate` has it, at the rate the user set.
-    - What is counted is an UPPER BOUND: the clock starts when the cloud
-      accepted the launch, and billing starts a little later.
+    Only launches that Manifold started are counted, not an instance created
+    in a cloud's console, and storage is not in the totals
+    (`storage_estimate`). It is an UPPER BOUND: the clock starts when the
+    cloud accepted the launch, and billing starts a little later.
 
     Costs that cannot be known are `unresolved` (a low/high range, with
     launch ids) and `rate_unknown` (a count), never in a total as $0. Report
@@ -1273,10 +1270,17 @@ async def run_job(template: str, parameters: dict, note: str = "",
                   target_instance_id: str = "",
                   depends_on: list[str] | None = None,
                   code_revision: str = "",
-                  input_artifacts: list[dict] | None = None) -> dict:
+                  input_artifacts: list[dict] | None = None,
+                  auto_manage: bool = False, instance_type: str = "",
+                  region: str = "", filesystem: str = "",
+                  provider: str = "") -> dict:
     """Enqueue a job from a template; its parameters are checked at once. It
     runs on target_instance_id, or without one on the first free instance
     (never a cluster's node). While it is queued, get_job_status says why.
+
+    auto_manage=true launches a GPU only for this job, saves its files and
+    terminates it when the job ends. Copy instance_type, region, filesystem
+    and provider from a target of list_launch_options that has a filesystem.
 
     depends_on: ids of earlier jobs. It waits until ALL of them succeed and
     is 'skipped' if one fails. They must exist and may not be servers (a
@@ -1287,6 +1291,9 @@ async def run_job(template: str, parameters: dict, note: str = "",
         body["target_instance_id"] = target_instance_id
     if depends_on:
         body["depends_on"] = depends_on
+    machine = {"auto_manage": auto_manage, "gpu_type": instance_type, "region": region,
+               "filesystem": filesystem, "provider": provider}
+    body |= {key: value for key, value in machine.items() if value}
     if code_revision:
         body["code_revision"] = code_revision
     if input_artifacts:
@@ -1294,7 +1301,7 @@ async def run_job(template: str, parameters: dict, note: str = "",
     return await _call(
         "run_job", "POST", "/tasks",
         note=note, args={"template": template, "parameters": parameters,
-                         **{k: body[k] for k in ("target_instance_id", "depends_on")
+                         **{k: body[k] for k in ("target_instance_id", "depends_on", *machine)
                             if k in body}},
         body=body,
     )
@@ -1407,12 +1414,10 @@ async def deploy_model(purpose: str, model_id: str = "",
     (workload, target_context, engine_preference, quant_preference,
     enable_lora); a choice left out is planned at its default, which can
     be a different engine. Or pass plan= to serve that exact plan on the
-    machine it names. To put a planned model on a NEW GPU while a
-    connected box also fits, use the arguments, not plan= (that plan names
-    the connected box). A plan is compiled for one machine (fp8, for
-    instance, is only applied on GPUs that support it), so name the same
-    instance_type to get the same plan. The reply's `plan` and `task` say
-    what was queued: read them.
+    machine it names: a connected one that fits, if there is any, so for a
+    NEW GPU use the arguments. A plan is compiled for one machine: name the
+    same instance_type to get the same plan. The reply's `plan` and `task`
+    say what was queued: read them.
 
     Where it runs: target_instance_id (a connected box), or
     auto_launch=true (a NEW GPU through the guarded launch path - budget,
@@ -1924,14 +1929,11 @@ async def list_persistent_files(
     """Browse one directory level of a persistent filesystem.
 
     If a connected instance mounts the target filesystem, this browses over
-    its SSH connection and needs NO S3 keys. It returns {source, filesystem, root, path,
-    entries:[{name, is_dir, size_bytes, modified}]}. `prefix` is relative to
-    the filesystem, e.g. "outputs/images".
+    its SSH connection and needs NO S3 keys. `prefix` is relative to the
+    filesystem, e.g. "outputs/images".
 
-    Only when no connected instance mounts the filesystem does it fall back to
-    Lambda's S3 "Files" API — which CAN browse with nothing running, but needs
-    S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY in .env and returns {filesystem,
-    files:[...]}. If `filesystem` is omitted and exactly one exists (or one
+    Otherwise it asks Lambda's S3 "Files" API, which needs no running
+    instance but S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY in .env. If `filesystem` is omitted and exactly one exists (or one
     instance is connected), it is used.
 
     At most 200 entries are listed; `left_out` counts the others (find or ls

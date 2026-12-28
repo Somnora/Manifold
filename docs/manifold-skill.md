@@ -84,6 +84,9 @@ that safe, each learned from a real incident:
 
 ## Launch a GPU
 
+For one job, `run_job` with `auto_manage=true` launches the box, saves the
+files and terminates it (recipe "Run batch work"). Otherwise:
+
 1. `list_launch_options` FIRST. It returns only {type, region, filesystem}
    combinations with capacity right now, ranked best first (next to
    existing data beats empty beats scratch). Never guess a region.
@@ -343,6 +346,15 @@ after a live test, and a cluster of more nodes is refused until then.
 
 ### Run batch work or custom code
 
+- One job and no machine yet: `run_job` with `auto_manage=true`. Manifold
+  launches a GPU only for it, saves its files to the filesystem and
+  terminates the box when the job ends, so nothing is left running. Copy
+  `instance_type`, `region`, `filesystem` and `provider` from one target of
+  `list_launch_options` that names a filesystem. A cancelled job ends its
+  machine too, and without free GPUs the job waits for one
+  (`waiting_reason` in `get_job_status`). For several jobs in a row, or one
+  that you will have to try more than once, launch a box yourself: each
+  boot is paid. Servers are refused; use `deploy_model`.
 - `run_job` with `script-run` for one-off scripts, or `save_template` to
   turn a proven workflow into a reusable recipe with parameters.
 - Chain jobs with `depends_on`: pass earlier task ids and the job waits
