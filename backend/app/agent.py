@@ -186,9 +186,9 @@ Respond with EXACTLY ONE JSON object per turn, nothing else:
 {"thought": "<brief reasoning>", "action": "<name>", "args": {...}}
 
 Actions:
-- list_instance_types {"provider"?: str} -> the cloud it read ("provider") and its GPU types with $/hr and regions_with_capacity (regions that have capacity right now). A cloud that does not report capacity gives regions_offered and capacity "unknown" instead: the type is sold there, and only a launch finds out if it is in stock. Omit provider for the account default
+- list_instance_types {"provider"?: str} -> the cloud it read ("provider") and its GPU types with $/hr and regions_with_capacity (regions that have capacity right now). A cloud that does not report capacity gives regions_offered and capacity "unknown" instead: the type is sold there, and only a launch finds out if it is in stock. "filesystems" are the storage that a launch there can name. Omit provider for the account default
 - list_instances {} -> running instances with connection state
-- launch_gpu {"instance_type": str, "region": str, "filesystem": str, "provider"?: str} -> start a GPU (async; poll get_launch_status). Pass the "provider" list_instance_types reported, so the launch goes to the cloud whose catalog you chose from
+- launch_gpu {"instance_type": str, "region": str, "filesystem"?: str, "provider"?: str} -> start a GPU (async; poll get_launch_status). "filesystem" is one of those list_instance_types gave, and it must be in "region"; without one nothing on the machine outlives it and most jobs refuse to run there. Pass the "provider" list_instance_types reported, so the launch goes to the cloud whose catalog you chose from
 - get_launch_status {"launch_id": str} -> launching|retrying|booting|active|failed
 - cancel_launch {"launch_id": str} -> give up a launch that still waits for a GPU (launching or retrying); later, terminate_instance ends its machine
 - list_templates {} -> runnable job templates and their parameters
@@ -655,7 +655,7 @@ class Autopilot:
             t.name: {"usd_per_hour": t.price_cents_per_hour / 100,
                      **where(t)}
             for t in sorted(specs, key=lambda t: t.name)
-        }}
+        }, **await self.orchestrator.storage_for_launch(provider)}
 
     async def _act_list_instances(self, args: dict) -> dict:
         fleet = await self.orchestrator.fleet()
@@ -670,7 +670,7 @@ class Autopilot:
         launch = await self.orchestrator.request_launch(
             instance_type=str(args["instance_type"]),
             region=str(args["region"]),
-            filesystem=str(args["filesystem"]),
+            filesystem=str(args.get("filesystem") or ""),
             # The brain's named provider (the one list_instance_types
             # reported), else the account default - resolved here, at the
             # guarded path, like every launch (Phase 114). Lambda used to be

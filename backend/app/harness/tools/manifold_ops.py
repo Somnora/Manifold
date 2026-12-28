@@ -79,8 +79,8 @@ LOG_TAIL_MAX = 500
 OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool]] = {
     "list_instances": ((), (), True),
     "list_instance_types": ((), ("provider",), True),
-    "launch_gpu": (("instance_type", "region", "filesystem"),
-                   ("provider", "purpose", "name"), False),
+    "launch_gpu": (("instance_type", "region"),
+                   ("filesystem", "provider", "purpose", "name"), False),
     "get_launch_status": (("launch_id",), (), True),
     "cancel_launch": (("launch_id",), (), False),
     "terminate_instance": (("instance_id",), ("lose_home_files",), False),
@@ -100,7 +100,8 @@ ARG_PROPERTIES: dict[str, dict] = {
                       "description": "e.g. gpu_1x_a10 (from list_instance_types)."},
     "region": {"type": "string", "minLength": 1},
     "filesystem": {"type": "string", "minLength": 1,
-                   "description": "Persistent filesystem to mount."},
+                   "description": "One of list_instance_types' filesystems, "
+                                  "in the same region."},
     "provider": {"type": "string", "minLength": 1,
                  "description": "Cloud name; default: the account's default cloud."},
     "purpose": {"type": "string", "maxLength": PURPOSE_MAX_CHARS,
@@ -133,9 +134,10 @@ DESCRIPTION = (
     "goes through Manifold's guards; launch_gpu and run_job may wait for a "
     "human's approval. Ops and their args:\n"
     "- list_instances {}\n"
-    "- list_instance_types {provider?}\n"
-    "- launch_gpu {instance_type, region, filesystem, provider?, purpose?, name?}: "
-    "starts billing; then poll get_launch_status. Launches exactly that type, "
+    "- list_instance_types {provider?}: also filesystems\n"
+    "- launch_gpu {instance_type, region, filesystem?, provider?, purpose?, name?}: "
+    "starts billing; then poll get_launch_status. Without a filesystem most jobs "
+    "refuse to run on it. Launches exactly that type, "
     "never swapped for another type: with no capacity the launch fails, and you "
     "may ask for another type\n"
     "- get_launch_status {launch_id}\n"
@@ -292,7 +294,7 @@ async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
         if cls is not None:
             preview = gpu_spend_preview(
                 op=op, instance_type=args["instance_type"], region=args["region"],
-                filesystem=args["filesystem"],
+                filesystem=args.get("filesystem") or "none, nothing outlives it",
                 hourly_rate_usd=await _hourly_rate(services, provider,
                                                    args["instance_type"]))
             preview["provider"] = provider
@@ -352,7 +354,8 @@ async def _list_instance_types(ctx, args, principal):
 
     return {"provider": provider, "instance_types": {
         spec.name: {"usd_per_hour": spec.price_cents_per_hour / 100, **where(spec)}
-        for spec in sorted(specs, key=lambda s: s.name)}}
+        for spec in sorted(specs, key=lambda s: s.name)},
+        **await orchestrator.storage_for_launch(provider)}
 
 
 async def _launch_gpu(ctx, args, principal):
@@ -367,7 +370,7 @@ async def _launch_gpu(ctx, args, principal):
     # filter here, and that set can change between the card and the launch.
     launch = await orchestrator.request_launch(
         instance_type=args["instance_type"], region=args["region"],
-        filesystem=args["filesystem"], provider=provider,
+        filesystem=args.get("filesystem") or "", provider=provider,
         name=args.get("name") or "", created_by=principal,
         purpose=f"{session_purpose_prefix(session_id(ctx))} {purpose}",
         allow_fallback_types=False)

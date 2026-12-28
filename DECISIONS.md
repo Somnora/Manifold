@@ -22172,3 +22172,18 @@ place of the filesystem and the zone that of the region.
   just replaced, and the cloud was lost that way. A region without a filesystem also kept the name of the one
   chosen before, and the job was refused at its launch.
 - *The capacity watch stays with Lambda.* Google does not say what is free before a launch asks for it.
+
+## 2026-12-27 - Phase 320: Autopilot and agent sessions are told which storage there is
+
+Both had to name a filesystem to launch a GPU, and no action of theirs said which ones exist. A model guessed,
+was refused, and read the names in the refusal, without their regions; at Google it read none that were free.
+
+**What.** `list_instance_types` also answers with the filesystems of that cloud: name and region, at Google the
+data volumes with their size and which machine has one now. It is the action a model asks before a launch
+anyway, so it costs no step and no line for another action.
+
+- *Unknown is said as unknown:* when the storage cannot be read, the machines are still listed and
+  `filesystems_unknown` has the reason. A cloud without storage that outlives a machine has neither field.
+- *A volume that Manifold did not make is left out,* because it is never mounted.
+- *A launch may name none now,* as over MCP. It had to, so no agent could launch at Shadeform at all. The
+  approval card says "none, nothing outlives it".

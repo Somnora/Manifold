@@ -2517,6 +2517,25 @@ class Orchestrator:
             "price_basis": vol.PRICE_BASIS,
         }
 
+    async def storage_for_launch(self, provider: str) -> dict:
+        """What a launch at this cloud can name as its filesystem, and where it
+        is, for a model that chooses a machine (Phase 320). {} for a cloud that
+        has no storage which outlives a machine; when it cannot be read, why."""
+        try:
+            if provider == "lambda" and self.client:
+                return {"filesystems": [
+                    {"name": fs.name, "region": fs.region}
+                    for fs in await self.client.list_filesystems()]}
+            if provider == "gcp" and self._gcp_volumes():
+                return {"filesystems": [
+                    {"name": v["name"], "region": v["zone"], "size_gb": v["size_gb"],
+                     **({"in_use_by": v["attached_to"][0]} if v["attached_to"] else {})}
+                    for v in (await self.list_volumes())["volumes"]
+                    if v["known_to_manifold"]]}     # no other is ever mounted
+        except Exception as exc:    # noqa: BLE001 - the machines are worth telling
+            return {"filesystems_unknown": str(exc)}
+        return {}
+
     @staticmethod
     def _volume_payload(disk: dict, row: dict | None) -> dict:
         """One volume as a client sees it: Google's facts plus our overlay.
