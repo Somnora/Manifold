@@ -3728,7 +3728,7 @@ def create_app(
             gw_key = settings.proxy_api_key or settings.api_token or "unused"
             window = None
             with contextlib.suppress(Exception):    # not known: said nowhere
-                window = _context_window(await brains.list_brains(), model)
+                window, _ = _context_window(await brains.list_brains(), model)
             env.update({
                 "OPENAI_BASE_URL": proxy_base,
                 "OPENAI_API_BASE": proxy_base,      # older SDKs
