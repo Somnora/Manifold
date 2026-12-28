@@ -22514,3 +22514,17 @@ the log called it "detected en" (tried with the real faster-whisper 1.2.1).
 - `av` and `huggingface-hub` have fixed versions too. faster-whisper 1.2.1 takes any `av` from 11 on, but opens no file with
   19. Only the Python 3.11 of our image keeps pip from that one today.
 - `sdxl-generate` says that SDXL reads about the first 55 words of a prompt (77 tokens). The library says it in the log only.
+
+## 2026-12-28 - Phase 341: a release build that got no machine is started again
+
+The release 0.3.5 waits since 2026-12-27: two installers were built, and GitHub gave the third build up after a quarter of
+an hour, because it had no Apple Silicon Mac free. Nothing was wrong, and nothing was published. A person had to see it.
+
+- `again.yml` runs after `desktop` and starts such a build again, up to three times. The other installers stay as they are.
+- Only what never got a machine: no runner, not one step. A build that ran and failed needs a person, and so does a run
+  with one of each. A run that somebody cancelled is "cancelled" and not a "failure", and is left alone.
+- One job waits for all attempts. *One job for each attempt*: GitHub may not tell a workflow about a run that a workflow
+  has started, so the second attempt might have been the last one.
+- *Another kind of Mac as a second choice*: `macos-14` is being retired, and an installer from another system is another
+  installer.
+- It starts nothing that nobody asked for: the tag is what starts a release, and the `release` job is as before.

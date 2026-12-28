@@ -129,7 +129,10 @@ in `backend/pyproject.toml`, `dashboard/package.json`, `desktop/package.json`,
 the lock files beside them.
 
 The `release` job in the workflow waits for the three builds, then publishes
-them together as one release, or nothing when one is missing. Share the
+them together as one release, or nothing when one is missing. When GitHub has no
+machine free for one of them within a quarter of an hour it gives that build up;
+`.github/workflows/again.yml` then asks again, up to three times. A build that
+ran and failed is not started again. Share the
 `/releases/latest` URL or the specific `/releases/tag/v0.1.0` link.
 
 > `/releases/latest` resolves to the newest NON-prerelease release, and
