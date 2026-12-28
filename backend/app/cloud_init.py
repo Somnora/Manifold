@@ -72,23 +72,32 @@ began driver
 # jobs until a container can actually see the card, so slow is safe.
 if ! command -v nvidia-smi >/dev/null; then
   again apt-get update -qq
-  # Discover, never guess: prebuilt module packages exist per (driver
-  # series x exact kernel build), and the series line moves. The 2026-08-15
-  # gate booted a kernel with 535/565/580/595 builds available and 570 -
-  # the hardcoded guess - absent; worse, the meta-package installed modules
-  # for the NEXT kernel, loadable only after a reboot nobody asked for.
-  # So: newest series that has modules for the RUNNING kernel, exactly.
+  # Discover, never guess: prebuilt kernel modules exist per driver series and
+  # exact kernel, and the line of series moves. The 2026-08-15 gate had 535,
+  # 565, 580 and 595 for its kernel, and not the 570 that stood here.
+  # A driver and its modules must also be of ONE version, or nvidia-smi says
+  # "Driver/library version mismatch" and no job gets the GPU. A new version
+  # comes with modules for the newest kernel only, and an image can be one
+  # kernel behind. apt installs both all the same, so it is asked here
+  # (Phase 364). Those without -open first, then the newest; none before 580,
+  # the first one for containers with CUDA 13.
   KVER="$(uname -r)"
-  SERIES="$(apt-cache search linux-modules-nvidia- 2>/dev/null \
-    | grep -oE "linux-modules-nvidia-[0-9]+-server-$KVER" \
-    | sed -E "s/linux-modules-nvidia-([0-9]+)-server-.*/\\1/" \
-    | sort -rn | head -1)"
-  if [ -n "$SERIES" ]; then
-    apt-get install -y -qq "linux-modules-nvidia-$SERIES-server-$KVER" \
-      "nvidia-driver-$SERIES-server"
+  version_in() {{ apt-cache show --no-all-versions "$1" 2>/dev/null | sed -nE "s/^$2([0-9.]+).*/\\1/p" | head -n 1; }}
+  DRIVER=""
+  for KIND in $(apt-cache search linux-modules-nvidia- 2>/dev/null \
+      | sed -nE "s/^linux-modules-nvidia-([0-9]+-server(-open)?)-$KVER .*/\\1/p" \
+      | sort -t- -k3,3 -k1,1nr); do
+    [ "${{KIND%%-*}}" -ge 580 ] || continue
+    MADE="$(version_in "linux-modules-nvidia-$KIND-$KVER" "Depends: .*nvidia-kernel-common-[0-9]+-server \\(>= ")"
+    COMES="$(version_in "nvidia-driver-$KIND" "Version: ")"
+    if [ -n "$MADE" ] && [ "$MADE" = "$COMES" ]; then DRIVER="$KIND"; break; fi
+    echo "manifold: not driver $KIND: it is $COMES, its modules for $KVER are $MADE"
+  done
+  if [ -n "$DRIVER" ]; then
+    apt-get install -y -qq "linux-modules-nvidia-$DRIVER-$KVER" "nvidia-driver-$DRIVER"
   else
-    # No prebuilt modules for this kernel at all: DKMS builds its own.
-    apt-get install -y -qq nvidia-driver-550-server
+    # None goes with this kernel: the machine builds the modules itself.
+    apt-get install -y -qq "linux-headers-$KVER" nvidia-dkms-580-server nvidia-driver-580-server
   fi
   modprobe nvidia || true
 fi

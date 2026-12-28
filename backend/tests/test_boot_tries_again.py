@@ -160,6 +160,45 @@ def test_a_cluster_node_without_its_tools_does_not_come_up(machine, times, comes
     assert (machine.there / "bin/wg-quick").exists() is comes_up
 
 
+MODULES = "linux-modules-nvidia-{}-6.8.0-1073-gcp"
+
+
+@pytest.mark.parametrize("made_for,takes", [
+    # As on 2026-12-28 for the kernel before the newest but one: by number, so
+    # without asking, 595 came, whose modules are of another version.
+    ({"595-server": "595.91.07", "580-server": "580.178.04",
+      "615-server-open": "615.71.09"}, "615-server-open"),
+    ({"595-server": "595.112.07", "615-server-open": "615.71.09"}, "595-server"),
+    ({"595-server": "595.91.07", "580-server": "580.196.07"}, "580-server"),
+    ({"595-server": "595.91.07", "565-server": "565.57.01"}, None),
+    ({}, None)])
+def test_the_driver_and_its_kernel_modules_are_of_one_version(machine, made_for, takes):
+    """With two, nvidia-smi says "Driver/library version mismatch" and the
+    machine costs money without a GPU. apt installs them all the same."""
+    comes = {"615-server-open": "615.71.09", "595-server": "595.112.07",
+             "580-server": "580.196.07", "565-server": "565.57.01"}
+    found = "".join(f"echo '{MODULES.format(kind)} - Linux kernel nvidia modules'\n"
+                    for kind in made_for)
+    shows = "".join(
+        f"  {MODULES.format(kind)}) echo 'Version: 6.8.0-1073.81~22.04.1'\n"
+        f"    echo 'Depends: linux-image-6.8.0-1073-gcp, nvidia-kernel-common-"
+        f"{kind.removesuffix('-open')} (<= {made}-1), nvidia-kernel-common-"
+        f"{kind.removesuffix('-open')} (>= {made})';;\n" for kind, made in made_for.items())
+    shows += "".join(f"  nvidia-driver-{kind}) echo 'Version: {is_}-0ubuntu0.22.04.1';;\n"
+                     for kind, is_ in comes.items())
+    machine.stand_in("apt-cache", f'case "$1" in search) {found or "true"}\n;; *)\n'
+                                  f'for last; do :; done\ncase "$last" in\n{shows}  esac;; esac\n')
+    (machine.there / "bin/uname").unlink()
+    machine.stand_in("uname", "echo 6.8.0-1073-gcp\n")
+    (machine.there / "bin/nvidia-smi").unlink()
+    machine.boot()
+    (asked,) = [c for c in (machine.there / "calls").read_text(encoding="utf-8").splitlines()
+                if "nvidia-driver-" in c and c.startswith("apt-get install")]
+    assert asked.split("-qq ")[1] == (
+        f"{MODULES.format(takes)} nvidia-driver-{takes}" if takes else
+        "linux-headers-6.8.0-1073-gcp nvidia-dkms-580-server nvidia-driver-580-server")
+
+
 def test_ubuntus_own_updates_leave_the_jobs_alone(machine):
     """They come every morning. After one of Docker no job could start on a
     real machine: "client version 1.52 is too new" (Phase 292). Ubuntu compares

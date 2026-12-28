@@ -396,3 +396,53 @@ def test_instance_cards_carry_their_provider(client):
     card = next(i for i in client.get("/instances").json()["instances"]
                 if i["id"] == instance_id)
     assert card["provider"] == "lambda"
+
+
+@pytest.mark.parametrize("says", [
+    "404 The resource '{image}' was not found",
+    "400 Invalid value for field 'resource.disks[0].initializeParams.sourceImage': "
+    "'https://www.googleapis.com/compute/v1/{image}'. The referenced image resource "
+    "cannot be found."])
+async def test_a_launch_takes_the_next_image_when_google_took_one_away(monkeypatch, says):
+    """Google does that with Ubuntu 22.04 in April 2027 (Phase 364). Every launch
+    would have failed from that day on."""
+    from tests.test_volumes import FakeCompute
+
+    asked = []
+
+    class Google(FakeCompute):
+        def InstancesClient(self):
+            client = super().InstancesClient()
+            insert = client.insert
+
+            def refusing(**kw):
+                image = kw["instance_resource"].disks[0].initialize_params.source_image
+                asked.append(image.rsplit("/", 1)[1])
+                if asked[-1] in gone:
+                    raise RuntimeError(says.format(image=image))
+                return insert(**kw)
+            client.insert = refusing
+            return client
+
+    p = RealGCPProvider("test-project", "us-central1-a",
+                        public_key_fn=lambda: "ssh-ed25519 AAAA test")
+    google = Google()
+    monkeypatch.setattr(p, "_compute", lambda: google)
+
+    async def launch(name):
+        asked.clear()
+        return await p.launch_instance("us-central1-a", "g2-standard-4", ["k"], [], name=name)
+
+    gone = set()
+    assert await launch("a") == "a" and asked == ["ubuntu-2204-lts"]
+    gone = {"ubuntu-2204-lts"}
+    assert await launch("b") == "b" and asked == ["ubuntu-2204-lts", "ubuntu-2404-lts-amd64"]
+    assert [i["instance"].name for i in google.inserted] == ["a", "b"]
+    gone = {"ubuntu-2204-lts", "ubuntu-2404-lts-amd64"}
+    with pytest.raises(ProviderError, match="ubuntu-2404-lts-amd64"):
+        await launch("c")
+    # Any other refusal is not asked a second time.
+    says = "ZONE_RESOURCE_POOL_EXHAUSTED: {image}"
+    with pytest.raises(ProviderCapacityError):
+        await launch("d")
+    assert len(asked) == 1

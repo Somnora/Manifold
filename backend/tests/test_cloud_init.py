@@ -54,12 +54,11 @@ def test_driver_install_discovers_the_series_for_the_running_kernel():
     535/565/580/595 module builds available and the guessed 570 absent -
     and the meta-package alternative installed modules for the NEXT kernel,
     loadable only after a reboot. The block must derive (series, kernel)
-    from the box itself."""
+    from the box itself. Which one it takes is run in test_boot_tries_again."""
     script = build_user_data()
     assert 'KVER="$(uname -r)"' in script
-    assert "linux-modules-nvidia-$SERIES-server-$KVER" in script
-    assert "sort -rn | head -1" in script            # newest series wins
-    assert "nvidia-driver-550-server" in script      # DKMS fallback survives
+    assert "linux-modules-nvidia-$DRIVER-$KVER" in script
+    assert "nvidia-dkms-580-server" in script        # DKMS fallback survives
     # Still guarded: boxes that ship drivers (Lambda) skip the whole block.
     assert "command -v nvidia-smi" in script
 
@@ -112,12 +111,10 @@ def test_the_init_marker_is_durable_and_last():
 
 def test_shell_dollar_braces_survive_the_format_call():
     """_TEMPLATE goes through str.format, which eats single braces - a shell
-    ${VAR} would crash the build or, worse, silently vanish. The driver
-    block deliberately uses only brace-free "$VAR" forms; this pins that
-    the rendered script still carries them verbatim."""
+    ${VAR} would crash the build or, worse, silently vanish."""
     script = build_user_data()
-    assert '"$SERIES"' not in script or True  # forms below are the contract
-    assert '"linux-modules-nvidia-$SERIES-server-$KVER"' in script
+    assert '"linux-modules-nvidia-$DRIVER-$KVER"' in script
+    assert '"${KIND%%-*}"' in script
 
 
 def test_the_script_writes_down_when_each_part_began(tmp_path):

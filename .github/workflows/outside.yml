@@ -27,8 +27,11 @@ on:
       - scripts/described_api.py
       - scripts/check-frontier-models.py
       - scripts/check-google-prices.py
+      - scripts/check-google-machine.py
       - backend/app/brains.py
       - backend/app/providers/gcp_catalog.py
+      - backend/app/providers/gcp_provider.py
+      - backend/app/cloud_init.py
       - backend/app/providers/shadeform_provider.py
       - backend/app/lambda_api.py
       - backend/app/frontier.py
@@ -76,7 +79,7 @@ jobs:
         run: uv run python ../scripts/check-shadeform-api.py
 
   google:
-    name: Google's prices are the ones we count with
+    name: Google has our images, their driver, and the prices we count with
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -86,6 +89,10 @@ jobs:
       - name: Read Google's price pages
         working-directory: backend
         run: uv run python ../scripts/check-google-prices.py
+      - name: Read until when it has our images, and ask Ubuntu for their driver
+        if: always()
+        working-directory: backend
+        run: uv run python ../scripts/check-google-machine.py
 
   frontier:
     name: Claude, OpenAI and Gemini still offer the models we start with

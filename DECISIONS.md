@@ -22819,3 +22819,29 @@ reader takes their real list of machines (257 rows, 207 offered, the other 50 le
 - Limits that stand only in sentences (40,000 characters of script, 50 of a name, 100 machines a page) and the table of states
   are compared as words. *Leaving them out*: a limit that shrinks fails a launch just as a renamed field does.
 - **What no description says stays open:** the error codes of "no capacity" and "no money left", and the first real launch.
+
+## 2026-12-28 - Phase 364: Google's Ubuntu image has a successor, and a driver goes with its kernel
+
+Two things outside of Manifold decide whether a machine at Google gets its GPU, and nothing looked at either.
+
+**The image.** Every launch names the family `ubuntu-2204-lts`. Google's page says "EOS and image deprecation date: April 2027";
+from then on every launch would have been refused. `IMAGES` has 24.04 behind it (until June 2029): a launch that is refused
+because its image is not found is sent again with the next. Nothing was made by the first, so nothing can be made twice.
+*24.04 at once*: 22.04 is the one that ran on a real machine (2026-08-19), and this way nothing changes before it must.
+
+**The driver.** The boot script took the newest series with prebuilt kernel modules for the running kernel. But the driver
+itself comes in its newest version, and a new version gets modules for the newest kernel only. On a kernel one or two behind,
+apt installs both without a word, and `nvidia-smi` then says "Driver/library version mismatch": a paid machine without a GPU.
+In Ubuntu's lists of today that is so for kernel 1073 and older; it depends on how old Google's image is that day.
+
+- The script asks apt for both versions and takes the newest series where they are the same: today 595 on the newest kernel,
+  as before, and 615-open on 1073. The open modules run on every GPU we offer at Google (T4 and later).
+- Where none goes with the kernel, the machine builds the modules of 580 itself, some minutes. That was `nvidia-driver-550-server`.
+- None before 580: containers with CUDA 13 need it.
+- *Taking the older driver that goes with the modules*: Ubuntu's lists have only the newest of each.
+
+`scripts/check-google-machine.py` reads Google's dates every Monday, fails 120 days before the last of our images goes, and has
+the real apt of both Ubuntus say what the driver step would install (in Docker, on GitHub).
+
+**How it was checked:** the driver step ran against Ubuntu's real package lists of today for eight kernels, with a stand-in for
+apt. **Not tried:** a real machine at Google with 24.04, with the open modules, or building its own.

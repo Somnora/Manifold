@@ -269,7 +269,12 @@ class RealGCPProvider(GCPProvider):
     # key, which is the same rider Lambda boots with - one bootstrap, two
     # providers. The driver block in cloud_init.py no-ops where drivers
     # already exist (Lambda) and installs them here.
-    IMAGE = "projects/ubuntu-os-cloud/global/images/family/ubuntu-2204-lts"
+    # Google takes 22.04 away in April 2027 (Phase 364). It is the one that was
+    # tried on a real machine, so it comes first while it is there; a launch
+    # that is refused because of its image is sent again with the next.
+    # scripts/check-google-machine.py reads Google's dates every Monday.
+    IMAGES = tuple(f"projects/ubuntu-os-cloud/global/images/family/{family}"
+                   for family in ("ubuntu-2204-lts", "ubuntu-2404-lts-amd64"))
     # GPUs cannot live-migrate; GCE refuses GPU instances without this.
     SCHEDULING = {"on_host_maintenance": "TERMINATE", "automatic_restart": True}
     # The id every caller holds is the instance NAME (_to_info), and GCE
@@ -555,7 +560,7 @@ class RealGCPProvider(GCPProvider):
         compute = await asyncio.to_thread(self._compute)
         instance_name = name or f"manifold-{uuid.uuid4().hex[:10]}"
 
-        def create():
+        def create(image: str):
             inst = compute.Instance()
             inst.name = instance_name
             inst.machine_type = (
@@ -565,7 +570,7 @@ class RealGCPProvider(GCPProvider):
             disk.boot = True
             disk.auto_delete = True
             disk.initialize_params = compute.AttachedDiskInitializeParams(
-                source_image=self.IMAGE, disk_size_gb=BOOT_DISK_GB,
+                source_image=image, disk_size_gb=BOOT_DISK_GB,
                 disk_type=f"zones/{zone}/diskTypes/pd-balanced")
             inst.disks = [disk]
             if volume:
@@ -616,7 +621,17 @@ class RealGCPProvider(GCPProvider):
             return instance_name
 
         try:
-            return await self._run(create)
+            for image in self.IMAGES:
+                try:
+                    return await self._run(lambda: create(image))
+                except Exception as exc:
+                    # "The resource ... was not found", "The referenced image
+                    # resource cannot be found": nothing was made.
+                    if (image == self.IMAGES[-1] or image not in str(exc)
+                            or "found" not in str(exc)):
+                        raise
+                    logger.warning("Google has no image %s any more: %s",
+                                   image, str(exc)[:200])
         except ProviderError:
             raise
         except Exception as exc:

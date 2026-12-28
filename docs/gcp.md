@@ -161,6 +161,10 @@ plausible-looking value for them would be worse than not showing it.
 - **Boot installs the NVIDIA driver.** GCE Ubuntu images ship none, so
   first boot takes several extra minutes; the GPU-readiness probe holds
   jobs until a container can actually see the card.
+- **The machine runs Ubuntu 22.04, and 24.04 once Google takes 22.04 away**
+  (April 2027). Jobs run in containers and notice nothing. A script of yours
+  that calls `pip install` on the machine itself needs a virtual environment
+  on 24.04 (`python3 -m venv`).
 - **TPUs are not modelled at all.** TPU VMs are a different API and a
   different execution model (no CUDA, no `docker --gpus`; JAX/XLA); they
   would be their own template family, not a catalog entry.
