@@ -30,6 +30,9 @@ NO_SUCH_REPO = """\
 0.20.510.234 I srv  llama_server: initializing ...
 0.20.773.519 E get_repo_commit: error: GET failed (401): Invalid username or password.
 0.20.776.350 E srv  server_run_i: exiting due to model loading error"""
+GPU_FULL = ("2026-12-28 15:44:51,860 - ERROR - mlx_lm.server generation thread died: "
+            "[METAL] Command buffer execution failed: Insufficient Memory "
+            "(00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory).")
 PYTHON = """\
 Traceback (most recent call last):
   File "server.py", line 3, in <module>
@@ -139,6 +142,9 @@ def test_one_file_and_the_same_in_parts_are_not_added_up():
                    "password. Hugging Face also answers this when there is no such "
                    "repository."),
     (PYTHON, "ValueError: Model type nonsense not supported."),
+    (GPU_FULL, "The Mac's memory for the GPU was full. Take a smaller model, or send "
+               "it fewer requests at once. ([METAL] Command buffer execution failed: "
+               "Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory).)"),
     ("one\n\ntwo\n", "two"),
     ("", None),
 ])
@@ -153,7 +159,7 @@ def manager(tmp_path, program: str) -> LocalRunnerManager:
             sys.executable, "-c", program, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT)
     (tmp_path / "m.gguf").write_bytes(b"x")
-    return LocalRunnerManager(library_dir_fn=lambda: tmp_path,
+    return LocalRunnerManager(library_dir_fn=lambda: tmp_path, apple_silicon=True,
                               which=lambda name: f"/bin/{name}", spawn_fn=spawn)
 
 
@@ -176,6 +182,44 @@ async def test_a_runner_that_failed_says_why_until_it_is_tried_again(tmp_path):
     [again] = runners.list_runners()
     assert again["id"] != first["id"]
     await runners.stop_all()
+
+
+async def test_an_mlx_server_that_can_never_answer_again_is_ended(tmp_path):
+    """The real one (0.32.2) went on running after the GPU's memory was full, and
+    everybody saw a model that is ready (Phase 369)."""
+    runners = manager(tmp_path, f"import time; print({GPU_FULL!r}, flush=True); "
+                      "print('RuntimeError: generation thread died\\n' * 5000, flush=True); "
+                      "time.sleep(60)")
+    await runners.start_runner(engine="mlx", model="org/m")
+    failed = await settled(runners, lambda r: r["status"] == "failed")
+    assert failed["reason"].startswith("The Mac's memory for the GPU was full.")
+
+
+async def test_an_older_mlx_server_starts_without_the_option_it_does_not_know(tmp_path):
+    """--prompt-cache-bytes came with 0.31; argparse names what it does not know."""
+    started = []
+
+    async def spawn(argv):
+        started.append(list(argv))
+        known = "--prompt-cache-bytes" not in argv
+        return await asyncio.create_subprocess_exec(
+            sys.executable, "-c", "import time; print('Starting httpd', flush=True); "
+            "time.sleep(60)" if known else
+            "print('mlx_lm.server: error: unrecognized arguments: "
+            "--prompt-cache-bytes 2000'); raise SystemExit(2)",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    runners = LocalRunnerManager(library_dir_fn=lambda: tmp_path, apple_silicon=True,
+                                 which=lambda name: f"/bin/{name}", spawn_fn=spawn)
+    await runners.start_runner(engine="mlx", model="org/m")
+    runner = await settled(runners, lambda r: r["log_tail"] or r["status"] != "running")
+    if lm.memory_gb():         # not on Windows, and there is no MLX there
+        [first, second] = started
+        at = first.index("--prompt-cache-bytes")
+        assert second == first[:at] + first[at + 2:] and "--temp" in second
+    runner = await settled(runners, lambda r: "Starting httpd" in r["log_tail"])
+    assert runner["status"] == "running" and runner["pid"]
+    await runners.stop_all()
+    assert runners.list_runners()[0]["status"] == "stopped"
 
 
 async def test_a_very_long_line_does_not_end_the_watching(tmp_path):

@@ -124,6 +124,19 @@ def validate_model_spec(model: str) -> str:
 # engines we start go on until the model is done (Phase 342).
 MLX_MAX_TOKENS = 16384
 
+# How it picks each word, when a request does not say. The server's own number
+# is temperature 0, always the likeliest one, and with that a small model that
+# thinks goes round in circles: 9 of 24 simple questions got no answer, and 2
+# with these numbers, which are llama-server's own (Phase 369).
+MLX_SAMPLING = ("--temp", "0.8", "--top-p", "0.95", "--top-k", "40", "--min-p", "0.05")
+
+# It keeps the last ten states of a conversation, each one whole: 10 to 50 GB
+# for a long agent session. It drops the older ones above this. Since 0.31.
+MLX_CACHE_LIMIT = "--prompt-cache-bytes"
+
+# What the MLX server says when it can never answer again. It goes on running.
+_MLX_IS_DEAD = "generation thread died:"
+
 
 def build_mlx_argv(
     cmd_prefix: list[str],
@@ -131,8 +144,10 @@ def build_mlx_argv(
     model: str,
     port: int,
     max_tokens: int | None = None,
+    memory_gb: float | None = None,
 ) -> list[str]:
-    """Build strictly loopback-only argv for `mlx_lm.server`."""
+    """Build strictly loopback-only argv for `mlx_lm.server`. A quarter of the
+    computer's memory is for what it keeps of earlier requests."""
     if max_tokens is None:
         max_tokens = MLX_MAX_TOKENS
     validate_model_spec(model)
@@ -143,7 +158,10 @@ def build_mlx_argv(
         "--model", model,
         "--host", "127.0.0.1",
         "--port", str(int(port)),
+        *MLX_SAMPLING,
     ]
+    if memory_gb:
+        argv += [MLX_CACHE_LIMIT, str(int(memory_gb / 4 * 1e9))]
     if not (64 <= int(max_tokens) <= 262144):
         raise LocalRunnerError(422, "max_tokens must be between 64 and 262144")
     return [*argv, "--max-tokens", str(int(max_tokens))]
@@ -228,6 +246,13 @@ def why_it_failed(lines: Iterable[str]) -> str | None:
     marks its errors with an E, and the first one is the cause; Python says it
     last."""
     said = [line.strip() for line in lines if line.strip()]
+    for line in said:
+        if _MLX_IS_DEAD in line:
+            why = line.split(_MLX_IS_DEAD, 1)[1].strip()
+            if "Insufficient Memory" in why:
+                why = ("The Mac's memory for the GPU was full. Take a smaller model, "
+                       f"or send it fewer requests at once. ({why})")
+            return why
     marked = [m.group(1) for line in said if (m := _LLAMA_ERROR_RE.match(line))]
     errors = [line for line in said if "error" in line.lower()]
     why = marked[0] if marked else (errors or said or [None])[-1]
@@ -265,6 +290,7 @@ class ManagedRunner:
     stopped_at: str | None = None
     proc: Any = field(default=None, repr=False)
     logs: deque[str] = field(default_factory=lambda: deque(maxlen=LOG_TAIL_LINES), repr=False)
+    dead: str | None = None         # the line that says it will never answer again
     _reader_task: asyncio.Task | None = field(default=None, repr=False)
 
     @property
@@ -295,7 +321,7 @@ class ManagedRunner:
             "status": self.status,
             "pid": pid,
             "exit_code": self.exit_code,
-            "reason": (why_it_failed(self.logs) if self.status == "failed"
+            "reason": (why_it_failed([self.dead] if self.dead else self.logs) if self.status == "failed"
                        else None),
             "started_at": self.started_at,
             "stopped_at": self.stopped_at,
@@ -436,7 +462,8 @@ class LocalRunnerManager:
                     "Silicon macOS and `pip install mlx-lm`)",
                 )
             argv = build_mlx_argv(
-                cmd_prefix, model=model, port=chosen_port, max_tokens=max_tokens
+                cmd_prefix, model=model, port=chosen_port, max_tokens=max_tokens,
+                memory_gb=localmodels.memory_gb(),
             )
             served_name = model.strip()
             ctx_len: int | None = None
@@ -512,10 +539,23 @@ class LocalRunnerManager:
                         else str(line).rstrip("\r\n")
                     )
                     runner.logs.append(text)
+                    if _MLX_IS_DEAD in text and runner.dead is None:
+                        runner.dead = text
+                        proc.terminate()
             rc = await proc.wait()
+            if (MLX_CACHE_LIMIT in runner.argv and runner.status == "running"
+                    and any(f"unrecognized arguments: {MLX_CACHE_LIMIT}" in line
+                            for line in runner.logs)):
+                # A server from before 0.31. It knows everything else.
+                at = runner.argv.index(MLX_CACHE_LIMIT)
+                del runner.argv[at:at + 2]
+                runner.logs.clear()
+                runner.proc = await self._spawn(runner.argv)
+                return await self._watch_runner(runner)
             runner.exit_code = int(rc) if rc is not None else 0
             if runner.status == "running":
-                runner.status = "stopped" if runner.exit_code == 0 else "failed"
+                runner.status = ("stopped" if runner.exit_code == 0 and not runner.dead
+                                 else "failed")
                 runner.stopped_at = _utcnow()
         except asyncio.CancelledError:
             raise

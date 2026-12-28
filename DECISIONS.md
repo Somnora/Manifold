@@ -22887,3 +22887,20 @@ an earlier run goes on with them instead of fetching the others as well.
 **How it was checked**, with the versions that the template installs: which files diffusers asks for, on the repo's real list;
 12 parts of each of the four models, read from both files, are the same numbers in 16 bits; the job's own program with a tiny
 real SDXL, from a disk with either kind. **Not tried:** the real model on a GPU.
+
+## 2026-12-28 - Phase 369: what the real MLX server does on a Mac
+
+`mlx_lm.server` 0.32.2 with Qwen3-0.6B, started by Manifold on an 8 GB Mac. Chat, streams, tool calls and the Anthropic
+format work. Three things did not:
+
+- **It thought in circles.** The server's own temperature is 0, and nearly no client names one. 9 of 24 simple questions got no
+  answer within 2,500 tokens. With llama-server's own numbers it was 2, with those of Qwen's model card 3. A runner now gets
+  llama-server's (`MLX_SAMPLING`), so that a model answers alike on both engines. What a request names still counts.
+  *The model's own `generation_config.json`* would be better and is what vLLM reads, but many MLX repos do not have the file.
+- **It ran out of the GPU's memory.** It keeps the last ten states of a conversation, each one whole: 2.8 GB after twelve short
+  steps of 4,000 tokens, and with a larger model or a long session many times that. `--prompt-cache-bytes` with a quarter of the
+  Mac's memory drops the older ones. The newest is always kept, so an agent's next step still starts from it. A server from
+  before 0.31 does not know the option and is started again without it (tried with 0.29.1).
+- **After that it was dead and looked alive.** Its generating thread ends, the process and `/v1/models` go on. Manifold reads the
+  line that says so, ends the process and shows the reason. It does not start it again by itself: the same work would fill the
+  memory again, and what helps is a smaller model.

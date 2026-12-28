@@ -167,6 +167,12 @@ def test_argv_strict_loopback_and_gguf_confinement(tmp_path):
     # Not said is not the server's own 512, which ends an answer half way.
     assert build_mlx_argv(["mlx"], model="a/b", port=18110)[-2:] == [
         "--max-tokens", "16384"]
+    # What it keeps of earlier requests may take a quarter of the memory.
+    limited = build_mlx_argv(["mlx"], model="a/b", port=18110, memory_gb=16)
+    assert limited[limited.index("--prompt-cache-bytes") + 1] == "4000000000"
+    assert "--prompt-cache-bytes" not in mlx_argv
+    # Its own temperature is 0, and a small model then goes round in circles.
+    assert mlx_argv[mlx_argv.index("--temp") + 1] == "0.8"
 
     # Local GGUF resolves strictly inside library_dir.
     llama_argv, served = build_llamacpp_argv(
