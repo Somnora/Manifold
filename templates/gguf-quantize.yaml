@@ -48,6 +48,10 @@ user: root
 # NOT a parameter - putting a parameter there shifts every slot by one, and
 # nothing notices until a model called "manifold" fails to load.
 #
+# The .gguf gets its name when it is complete, and an earlier one of that name
+# is kept beside it. The f16 lies on the scratch disk only while the job runs: a
+# termination would save it to the filesystem (Phase 331).
+#
 # The script contains no single quotes anywhere, deliberately: one would end
 # the outer quoting and hand the rest of the program to the instance shell.
 #
@@ -85,13 +89,20 @@ command: >
   python3 -c "$FIXUP_PY" "$work";
   f16="/tmp/quant/$out-f16.gguf";
   final="/data/models/$out.gguf";
+  trap "rm -rf $f16 $work" EXIT;
+  place() { if [ -e "$2" ]; then before="${2%.gguf}-before-$(date +%Y%m%d-%H%M%S).gguf";
+  mv "$2" "$before";
+  echo "manifold: the file that was in $2 is now in $before (delete it when you no longer need it)"; fi;
+  mv "$1" "$2"; };
   echo "manifold: converting $src to f16 gguf (this reads the whole model)";
   python3 "$conv" "$work" --outfile "$f16" --outtype f16;
-  if [ "$q" = "F16" ]; then mv "$f16" "$final";
+  if [ "$q" = "F16" ]; then mv "$f16" "$final.part";
   else echo "manifold: quantizing to $q";
-  "$qz" "$f16" "$final" "$q";
-  case "$keep" in True|true|1) mv "$f16" "/data/models/$out-f16.gguf";
+  "$qz" "$f16" "$final.part" "$q";
+  case "$keep" in True|true|1) mv "$f16" "/data/models/$out-f16.gguf.part";
+  place "/data/models/$out-f16.gguf.part" "/data/models/$out-f16.gguf";
   echo "manifold: kept the f16 at /data/models/$out-f16.gguf";; esac; fi;
+  place "$final.part" "$final";
   ls -lh "$final";
   echo "manifold: wrote $final - pull it home with POST /models/pull"' manifold
   {{model_dir}} {{output_name}} {{quant}} {{keep_f16}}

@@ -22335,3 +22335,21 @@ a type that costs more than the whole budget the answer was known on the first d
 `check_later_launch` is Phase 328's check for a launch that comes later: it lets pass what may be over by then (no free
 slot, no room beside other machines, a cloud that does not answer). Jobs with a machine of their own use it, and now
 these watches. A refused watch says that without auto-launch it can still tell when the GPU is free.
+
+## 2026-12-28 - Phase 331: a quantized model is kept, and its half-way file is not
+
+Phase 281 looked for templates whose second run writes over the first one's result. It missed `gguf-quantize`: the name
+of its file has a default, `student`. Found on a real Ubuntu machine with the real llama.cpp image, where a small model
+went the whole way (adapter, merge, quantize, serve) and gave the answer it was taught.
+
+- An earlier `.gguf` of the same name is renamed to `<name>-before-<time>.gguf`, and the log says so.
+- The file is written as `<name>.gguf.part` and gets its name when it is complete. A job that was broken off left a part
+  of a model that could be pulled home like a whole one.
+- The f16 in between (2 GB per billion parameters) is deleted when the job ends. The template said that it is thrown
+  away, but it stayed on the scratch disk, and a termination saved it to the filesystem that costs money, or was refused
+  when it was too large to save.
+
+Tried at the same time with their real programs, on a CPU, and right as they are: LeRobot 0.7.1 (a training that was
+killed goes on, also with more steps or another batch size; a complete one is kept, Phase 282), faster-whisper 1.2.1 and
+nanoGPT (Phase 281), `lora-merge` with transformers 5.27. A cluster of two Ubuntu machines went through a restart of
+Docker, a hard reboot, a silent network, a broken mesh and a killed Manifold in the middle of a group.

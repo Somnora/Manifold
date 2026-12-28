@@ -396,7 +396,8 @@ rather than booting anything for it (`depends_on` the merge task, same
 target instance). A 1.5B student is roughly 3 GB of f16 safetensors and about
 1 GB as Q4_K_M, so the thing you download is a third the size. Q5_K_M is
 slightly better and slightly bigger; Q8_0 is near-lossless at about twice
-Q4; F16 skips quantization entirely.
+Q4; F16 skips quantization entirely. An earlier file of the same name stays, as
+`<name>-before-<time>.gguf`.
 
 **Pull it home.** Jobs page, or Models page -> **Own It Locally & Pulls** ->
 **Own it locally** -> name the .gguf -> Pull.

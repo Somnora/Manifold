@@ -45,7 +45,7 @@ def quantize():
 # -- the bash script, EXECUTED ------------------------------------------------
 
 _SHIM = """#!/usr/bin/env python3
-import json, os, sys
+import json, os, shutil, sys
 log = os.environ["SHIM_LOG"]
 calls = json.load(open(log)) if os.path.exists(log) else []
 calls.append(sys.argv)
@@ -55,8 +55,13 @@ json.dump(calls, open(log, "w"))
 if "--outfile" in sys.argv:
     out = sys.argv[sys.argv.index("--outfile") + 1]
     open(out, "w").write("GGUF-F16")
-elif len(sys.argv) >= 3 and sys.argv[2].endswith(".gguf"):
-    open(sys.argv[2], "w").write("GGUF-QUANT")
+    # What it was given to read, which the script deletes afterwards.
+    shutil.rmtree(log + ".read", ignore_errors=True)
+    shutil.copytree(sys.argv[1], log + ".read", symlinks=True)
+elif len(sys.argv) >= 3 and sys.argv[2].endswith(".gguf.part"):
+    open(sys.argv[2], "w").write("GGUF-" + sys.argv[3])
+    if os.environ.get("QUANTIZE_FAILS"):
+        sys.exit(1)
 """
 
 
@@ -147,8 +152,8 @@ def test_quantize_calls_convert_then_quantize_with_the_right_argv(quantize,
     # metadata file without touching the user's weights. What matters is
     # that it carries the user's model - and is not the literal "manifold"
     # that $0 holds, which is the vllm-serve bug in this template's shape.
-    work = Path(convert[1])
-    assert work.name == "src-student", convert[1]
+    assert Path(convert[1]).name == "src-student", convert[1]
+    work = tmp_path / "calls.json.read"
     assert (work / "config.json").resolve() == \
         (models / "my-student" / "config.json").resolve()
     assert convert[convert.index("--outtype") + 1] == "f16"
@@ -157,7 +162,7 @@ def test_quantize_calls_convert_then_quantize_with_the_right_argv(quantize,
     assert quant[0].endswith("llama-quantize")
     # llama-quantize <in> <out> <type>: positional and order-sensitive.
     assert quant[1].endswith("student-f16.gguf")
-    assert quant[2] == str(models / "student.gguf")
+    assert quant[2] == str(models / "student.gguf.part")
     assert quant[3] == "Q4_K_M"
     assert (models / "student.gguf").exists()
 
@@ -174,7 +179,7 @@ def test_a_list_shaped_extra_special_tokens_is_normalised(quantize, tmp_path):
     assert result.returncode == 0, result.stderr
     assert "normalised 2 extra_special_tokens" in result.stdout
 
-    work = Path(calls[0][1])
+    work = tmp_path / "calls.json.read"
     fixed = json.loads((work / "tokenizer_config.json").read_text())
     assert fixed["extra_special_tokens"] == {
         "extra_special_token_0": "<|im_start|>",
@@ -193,7 +198,7 @@ def test_a_mapping_shaped_tokenizer_is_left_alone(quantize, tmp_path):
         tokenizer={"extra_special_tokens": {"pad": "<|pad|>"}})
     assert result.returncode == 0, result.stderr
     assert "normalised" not in result.stdout
-    work = Path(calls[0][1])
+    work = tmp_path / "calls.json.read"
     assert json.loads((work / "tokenizer_config.json").read_text())[
         "extra_special_tokens"] == {"pad": "<|pad|>"}
 
@@ -260,6 +265,30 @@ def test_keep_f16_is_off_by_default_and_works_when_asked(quantize, tmp_path):
         quantize, {"model_dir": "m", "output_name": "s", "keep_f16": True},
         tmp_path / "second")
     assert (models2 / "s-f16.gguf").exists()
+
+
+def test_a_second_file_of_the_same_name_leaves_the_first(quantize, tmp_path):
+    """The name has a default, `student` (Phase 331)."""
+    for quant in ("Q4_K_M", "Q8_0"):
+        result, _, models = run_script(
+            quantize, {"model_dir": "m", "quant": quant, "keep_f16": True}, tmp_path)
+        assert result.returncode == 0, result.stderr
+    assert (models / "student.gguf").read_text() == "GGUF-Q8_0"
+    [before] = models.glob("student-before-*.gguf")
+    assert before.read_text() == "GGUF-Q4_K_M" and before.name in result.stdout
+    assert len(list(models.glob("student-f16*.gguf"))) == 2
+    assert not list(models.glob("*.part"))
+
+
+@pytest.mark.parametrize("fails", ["", "1"])
+def test_nothing_half_done_looks_like_a_model(quantize, tmp_path, monkeypatch, fails):
+    """And the f16 does not stay on the scratch disk, from where a termination
+    would save it to the filesystem (Phase 331)."""
+    monkeypatch.setenv("QUANTIZE_FAILS", fails)
+    result, _, models = run_script(quantize, {"model_dir": "m"}, tmp_path)
+    assert (result.returncode != 0) == bool(fails)
+    assert (models / "student.gguf").exists() != bool(fails)
+    assert list((tmp_path / "quant").iterdir()) == []
 
 
 def test_a_missing_toolchain_says_which_image_is_wrong(quantize, tmp_path):
