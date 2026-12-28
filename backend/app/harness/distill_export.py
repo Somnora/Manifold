@@ -489,7 +489,8 @@ def build_distillation_recipe(
             f" About {too_long} of the {len(sizes)} rows are longer than the config's "
             f"sequence_len of {sequence_len} tokens (an estimate), and Axolotl leaves "
             "those out. A higher number needs more GPU memory and a student that "
-            "reads that much."
+            "reads that much. The job stops before it trains when more than a tenth "
+            "is too long; excess_length_strategy: drop lets it train without them."
         )
     if is_dpo:
         note += (

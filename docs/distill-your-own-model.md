@@ -264,7 +264,7 @@ lora_alpha: 32
 lora_dropout: 0.05
 lora_target_linear: true
 
-sequence_len: 2048
+sequence_len: 2048        # longer rows are left out, see below
 micro_batch_size: 2
 gradient_accumulation_steps: 8
 num_epochs: 3
@@ -281,6 +281,12 @@ save_strategy: epoch
 to answer after those words. A server, `llm-eval` and Ollama ask it as a chat, so
 it would never be asked the way it was trained. Rows from before Manifold 0.3.5
 have no `messages`; `llm-judge` adds them to the rows it keeps.
+
+**How long may a row be?** Axolotl trains without every row that is longer than
+`sequence_len` tokens, question and answer together. The job measures your rows
+first. When more than a tenth is too long it stops before it trains and names a
+length that holds them all; fewer are named in the log. To train without the
+long ones, add `excess_length_strategy: drop` to a config you write by hand.
 
 **Never point `datasets[0].path` at a glob.** `/data/synthesized/*.jsonl`
 would sweep in `eval-distill.jsonl`, train the student on its own exam, and

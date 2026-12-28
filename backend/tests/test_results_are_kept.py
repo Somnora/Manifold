@@ -108,17 +108,30 @@ def test_a_merge_that_breaks_off_leaves_the_model_that_was_there(merge):
 # -- axolotl-finetune -----------------------------------------------------------
 
 
+# What the image has, for the measuring of the rows: one word is one token.
+WORDS_AS_TOKENS = '''
+class AutoTokenizer:
+    @classmethod
+    def from_pretrained(cls, name, trust_remote_code):
+        if name == "private/base":
+            raise OSError("you need access")
+        return lambda text, add_special_tokens: {"input_ids": text.split()}
+'''
+
+
 @pytest.fixture
 def train(tmp_path):
     data, bindir = tmp_path / "data", tmp_path / "bin"
     for folder in (data / "config", data / "output" / "lora-out" / "checkpoint-5", bindir):
         folder.mkdir(parents=True)
+    (tmp_path / "libs").mkdir()
+    (tmp_path / "libs" / "transformers.py").write_text(WORDS_AS_TOKENS)
     fake = bindir / "accelerate"
     fake.write_text('#!/bin/sh\necho "TRAIN $*"\n')
     fake.chmod(0o755)
     t = TEMPLATES["axolotl-finetune"]
 
-    def run(config, finished=True, name="my config.yaml", **params):
+    def run(config, finished=True, name="my config.yaml", code=0, **params):
         (data / "config" / name).write_text(config.replace("/data/", f"{data}/"))
         if finished:
             (data / "output" / "lora-out" / "adapter_model.safetensors").write_text("old")
@@ -135,10 +148,11 @@ def train(tmp_path):
         result = subprocess.run(
             ["/bin/bash", "-c", command], capture_output=True, text=True, timeout=30,
             env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
+                 "PYTHONPATH": str(tmp_path / "libs"),
                  "START_PY": t.env["START_PY"].replace('"/data/', f'"{data}/')})
-        assert result.returncode == 0, result.stderr
-        assert (f"TRAIN launch -m axolotl.cli.train {data}/config/{name} "
-                f"--output_dir {data}/output/lora-out") in result.stdout
+        assert result.returncode == code, result.stderr
+        assert ((f"TRAIN launch -m axolotl.cli.train {data}/config/{name} "
+                 f"--output_dir {data}/output/lora-out") in result.stdout) == (code == 0)
         return result, sorted(p.name for p in (data / "output").iterdir())
     run.data = data
     return run
@@ -221,6 +235,72 @@ def test_another_training_does_not_go_on_from_it(broken_off, what):
     assert there[0] == "lora-out" and there[1].startswith("lora-out-before-")
     assert there[1] in result.stdout and len(there) == 2
     assert not list((broken_off.data / "output" / "lora-out").glob("checkpoint-*"))
+
+
+def rows_of(*lengths):
+    """A chat row for each length, in words; the two roles count as well."""
+    return "".join(json.dumps({"messages": [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": "word " * (n - 3)}]}) + "\n" for n in lengths)
+
+
+LONG = """base_model: x
+sequence_len: 100
+datasets:
+  - path: /data/synthesized/kept.jsonl
+    type: chat_template
+"""
+
+
+@pytest.fixture
+def with_rows(train):
+    def run(rows, config=LONG, **more):
+        (train.data / "synthesized").mkdir(exist_ok=True)
+        (train.data / "synthesized" / "kept.jsonl").write_text(rows)
+        return train(config, **more)
+    run.data = train.data
+    return run
+
+
+def test_a_training_without_most_of_its_rows_does_not_begin(with_rows):
+    """Axolotl leaves out rows above sequence_len and says so in one line among
+    thousands; the job ended well (Phase 338)."""
+    result, there = with_rows(rows_of(50, 101, 1000), code=1)
+    assert ("2 of the 3 rows that were measured are longer than sequence_len (100 tokens)"
+            in result.stderr)
+    assert "The longest has about 1000 tokens" in result.stderr
+    assert "1536 holds every row" in result.stderr
+    assert there == ["lora-out"]        # and the adapter that is there stays
+
+
+def test_a_few_long_rows_are_named_and_the_training_begins(with_rows):
+    result, _ = with_rows(rows_of(*[100] * 19, 101))
+    assert "manifold: 1 of the 20 rows that were measured" in result.stdout
+    result, _ = with_rows(rows_of(*[100] * 20))
+    assert "measured" not in result.stdout
+
+
+@pytest.mark.parametrize("line", ["excess_length_strategy: drop", "base_model: private/base"])
+def test_rows_that_are_not_measured_stop_nothing(with_rows, line):
+    """Somebody decided it, or nobody can tell."""
+    config = LONG.replace("base_model: x", line if "base_model" in line
+                          else f"base_model: x\n{line}")
+    result, _ = with_rows(rows_of(1000), config)
+    assert ("not measured beforehand (OSError: you need access)" in result.stdout) == (
+        "private" in line)
+
+
+def test_a_config_without_a_length_gets_axolotls_own(with_rows):
+    config = LONG.replace("sequence_len: 100\n", "")
+    result, _ = with_rows(rows_of(513), config, code=1)
+    assert "longer than sequence_len (512 tokens)" in result.stderr
+
+
+def test_a_training_that_goes_on_is_not_measured_again(with_rows, train):
+    with_rows(rows_of(*[100] * 19, 101), finished=False)
+    checkpoint(train, 30)
+    result, _ = train(LONG, finished=False)
+    assert "going on from" in result.stdout and "measured" not in result.stdout
 
 
 def test_a_training_that_never_wrote_a_checkpoint_leaves_no_copies(train):

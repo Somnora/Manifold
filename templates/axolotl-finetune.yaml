@@ -78,6 +78,58 @@ env:
                         found[file] = [os.path.getsize(file), int(os.path.getmtime(file))]
         return found
 
+    def row_lengths(config):
+        # About how many tokens each row of our own files has, a little less
+        # than axolotl counts. A long file is sampled.
+        files = [d for d in config.get("datasets") or [] if isinstance(d, dict)
+                 and d.get("type") in ("chat_template", "alpaca")
+                 and str(d.get("path")).startswith(("/data/synthesized/", "/data/datasets/"))
+                 and os.path.isfile(d["path"])]
+        if not files or config.get("excess_length_strategy"):
+            return []
+        from transformers import AutoTokenizer
+        tokenizer = AutoTokenizer.from_pretrained(
+            config.get("tokenizer_config") or config["base_model"],
+            trust_remote_code=bool(config.get("trust_remote_code")))
+        found = []
+        for d in files:
+            keys = ([d.get("field_messages") or "messages", "tools"]
+                    if d["type"] == "chat_template" else
+                    ["instruction", "input", "output"])
+            with open(d["path"], encoding="utf-8") as f:
+                rows = [line for line in f if line.strip()]
+            for line in rows[::len(rows) // 5000 + 1]:
+                row = json.loads(line)
+                text = " ".join(texts([row.get(key) for key in keys]))
+                found.append(len(tokenizer(text, add_special_tokens=False)["input_ids"]))
+        return found
+
+    def refuse_long_rows(config):
+        # axolotl leaves out every row that is longer than sequence_len and
+        # says so in one line among thousands. A training on the few short rows
+        # took as much money, and ended well (Phase 338).
+        try:
+            limit = int(config.get("sequence_len") or 512)      # its own default
+            lengths = row_lengths(config)
+        except Exception as exc:
+            print(f"manifold: the rows were not measured beforehand "
+                  f"({type(exc).__name__}: {str(exc)[:200]})", flush=True)
+            return
+        long = [n for n in lengths if n > limit]
+        if not long:
+            return
+        said = (f"manifold: {len(long)} of the {len(lengths)} rows that were measured "
+                f"are longer than sequence_len ({limit} tokens), and axolotl trains "
+                f"without such rows. The longest has about {max(long)} tokens.")
+        if len(long) * 10 <= len(lengths):
+            print(said, flush=True)
+            return
+        enough = (max(long) * 11 // 10 // 512 + 1) * 512
+        sys.exit(f"{said} That is too much of the dataset, so nothing was trained. "
+                 f"Set sequence_len in the config, {enough} holds every row and takes "
+                 f"more GPU memory, or shorten the rows. To train without the long "
+                 f"ones, add excess_length_strategy: drop.")
+
     def checkpoints():
         # The complete ones: axolotl writes trainer_state.json last.
         steps = []
@@ -119,9 +171,13 @@ env:
                for key, value in config.items() if key != "output_dir"
                for t in texts(value)))
 
+    # With `strict`, axolotl does not take the option.
+    goes_on = (not config_goes_on and not finished and checkpoints()
+               and same_run() and not config.get("strict"))
+    if not goes_on:
+        refuse_long_rows(config)
     if not config_goes_on and (finished or checkpoints()):
-        # With `strict`, axolotl does not take the option.
-        if not finished and same_run() and not config.get("strict"):
+        if goes_on:
             last = checkpoints()[-1]
             command += ["--resume_from_checkpoint", last]
             print(f"manifold: going on from {last}, where this training was broken "

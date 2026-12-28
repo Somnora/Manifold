@@ -22475,3 +22475,20 @@ is worse. Whoever read that threw a good model away or paid for another training
 - *No limit*: a small student that repeats itself would write until its window is full, for each row.
 - Answers that were cut off all the same are counted, in the log and in the scorecard (`student_cut`). They are judged as
   they are: not to come to an end at twice the length is a fault of the student.
+
+## 2026-12-28 - Phase 338: a training without most of its rows does not begin
+
+Axolotl leaves out every row that is longer than `sequence_len`, which is 512 tokens when the config does not say, and
+2,048 in our example. It says so in one line among thousands ("Dropped 812 sequences outside valid range"). Rows made from
+transcripts or documents are longer than that. The training took its hours, the job was green, and the student had learned
+from the few short rows.
+
+- `axolotl-finetune` measures the rows of our own files before it starts Axolotl, with the tokenizer of the base model. When
+  more than a tenth is too long it stops, before the base model is downloaded, and names a length that holds every row.
+  Fewer are named in the log.
+- `excess_length_strategy` in the config is Axolotl's own word for this. Whoever set it has decided, and nothing is measured.
+- *Raising `sequence_len` ourselves*: it costs GPU memory, and may end the training hours later or at once.
+- *Axolotl's own `raise`*: one long row in ten thousand would end the job.
+- The texts of a row are counted without what the chat template puts around them, so the count is a little low. A row
+  that is called too long is too long.
+- A row that cannot be read, or a tokenizer that we may not have, stops nothing: the log says that nobody measured.
