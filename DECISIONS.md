@@ -22617,3 +22617,14 @@ window refused the third file, and the person got the server's error instead of 
 
 - The same as phase 348, with the same function (`make_room` in agent.py): older results go first, then half of the newest.
 - What the person wrote is never shortened. When their own messages are too long, the error stays as it was.
+
+## 2026-12-28 - Phase 350: Autopilot waits as long as its model is writing
+
+Since phase 336 a model may think for 14,336 tokens before it answers, but Autopilot still gave the whole answer five minutes.
+At 25 tokens a second, an ordinary speed on a Mac or for a large model on one GPU, that is half of it. The run called the
+model silent while it was writing, asked the same three times more, and ended after twenty minutes with "brain unreachable".
+
+- `chat_timeout_seconds` counts from the last sign of the model now (`silence` in `short_answer`). Thoughts are signs too.
+- There is no other end: every request names the most tokens it takes, and a cancelled run stops at once.
+- The page and the MCP bridge wait 15 minutes for a training config instead of 5. The route sends nothing until it is done, so
+  they cannot tell a slow model from a silent one.

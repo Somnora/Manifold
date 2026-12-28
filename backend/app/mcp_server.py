@@ -1686,9 +1686,10 @@ async def generate_training_config(spec: str, dataset: str, brain: str,
               "spec": f"({len(spec)} chars)"},
         body={"spec": spec, "dataset": dataset, "brain": brain,
               "student_model": student_model},
-        # A CLI brain is allowed to think for up to 280s server-side; the
-        # client's default 60s would abandon the call mid-answer.
-        request_timeout=300.0,
+        # A CLI brain is allowed to think for up to 280s server-side, and a
+        # slow model of one's own writes longer (Phase 350); the client's
+        # default 60s would abandon the call mid-answer.
+        request_timeout=900.0,
     )
 
 

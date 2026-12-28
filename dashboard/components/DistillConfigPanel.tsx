@@ -237,8 +237,8 @@ export function DistillConfigPanel({
               </div>
               {busy && (
                 <p className="text-[11px] text-zinc-400">
-                  A brain that runs as a CLI on this machine can take a few
-                  minutes to answer. Leave this open.
+                  A model that thinks first, or one that runs on this
+                  computer, can take several minutes. Leave this open.
                 </p>
               )}
             </>

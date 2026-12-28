@@ -193,7 +193,7 @@ class AutopilotSettings:
     max_steps_default: int = 20
     max_steps_cap: int = 50
     wait_cap_seconds: float = 120.0
-    chat_timeout_seconds: float = 300.0
+    chat_timeout_seconds: float = 300.0     # without a sign of the model
     # How long a run waits on a human Approve/Deny before the pending
     # action auto-denies (the run then adapts; it does not die).
     approval_timeout_seconds: float = 600.0

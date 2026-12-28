@@ -555,9 +555,7 @@ class Autopilot:
         A conversation that is too long for it loses its older results first."""
         while True:
             try:
-                reply = await asyncio.wait_for(
-                    self._chat(client_fn, model, port, messages),
-                    timeout=self.settings.autopilot.chat_timeout_seconds)
+                reply = await self._chat(client_fn, model, port, messages)
             except (ModelClientError, asyncio.TimeoutError) as exc:
                 error = (route_error_from_upstream(exc) if isinstance(exc, ModelClientError)
                          else RouteError(504, "", "timeout", lost=True))
@@ -587,7 +585,7 @@ class Autopilot:
             "model": model,
             "messages": messages,
             "temperature": 0.0,   # agent turns want determinism, not flair
-        }, tokens=2048)
+        }, tokens=2048, silence=self.settings.autopilot.chat_timeout_seconds)
 
     # -- the action surface ---------------------------------------------------------------
 

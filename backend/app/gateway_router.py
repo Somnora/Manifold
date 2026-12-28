@@ -690,28 +690,34 @@ class ShortAnswer:
     window_full: bool = False       # and that limit was what the window had left
 
 
-async def short_answer(client, port: int, payload: dict,
-                       tokens: int) -> ShortAnswer:
+async def short_answer(client, port: int, payload: dict, tokens: int,
+                       silence: float | None = None) -> ShortAnswer:
     """One answer of about `tokens` at most, with room beside it for what the
     model thinks first: every server counts that as output too. For those who
-    ask a brain for one thing, Autopilot and the config writer (Phase 336)."""
+    ask a brain for one thing, Autopilot and the config writer (Phase 336).
+    TimeoutError when nothing came from it for `silence` seconds, however long
+    the whole answer takes: a slow model that thinks is at work (Phase 350)."""
     body = {**payload, "max_tokens": tokens + ROOM_TO_THINK}
     try:
-        return await _read_short(client, port, body, tokens)
+        return await _read_short(client, port, body, tokens, silence)
     except ModelClientError as exc:
         fits = clamped_max_tokens(exc, body)
         if fits is None:
             raise
         reply = await _read_short(client, port, with_max_tokens(body, fits),
-                                  tokens)
+                                  tokens, silence)
         return replace(reply, window_full=reply.cut)
 
 
-async def _read_short(client, port: int, body: dict,
-                      tokens: int) -> ShortAnswer:
+async def _read_short(client, port: int, body: dict, tokens: int,
+                      silence: float | None) -> ShortAnswer:
     text, cut, odd = "", False, None
-    async with contextlib.aclosing(client.chat_stream(port, body)) as events:
+    clock = asyncio.get_running_loop().time
+    async with (asyncio.timeout(silence) as limit,
+                contextlib.aclosing(client.chat_stream(port, body)) as events):
         async for event in events:
+            if silence is not None:
+                limit.reschedule(clock() + silence)
             data = sse_data(event)
             if data is None or data.strip() == "[DONE]":
                 continue

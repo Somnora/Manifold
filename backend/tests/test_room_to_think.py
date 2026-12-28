@@ -5,11 +5,13 @@ a thought as well, so a model such as Qwen3 on the user's own machine came to
 the limit first: Autopilot ended with "unparseable output", and a config of
 which the end was missing could pass every check."""
 
+import asyncio
 import json
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.config import AutopilotSettings
 from app.frontier import ROOM_TO_THINK
 from app.gateway_router import short_answer
 from app.model_client import MockModelClient, ModelClientError
@@ -90,3 +92,47 @@ def test_a_config_that_was_cut_off_is_refused(client, mock_model):
     resp = client.post("/distill/config", json=request)
     assert resp.status_code == 502
     assert "not whole" in resp.json()["detail"]
+
+
+class Slow(ScriptedBrain):
+    """Thinks for a while, one piece after the other, and then answers."""
+
+    def __init__(self, replies, pieces, pause, then_silent=False):
+        super().__init__(replies)
+        self.pieces, self.pause, self.then_silent = pieces, pause, then_silent
+
+    async def chat_stream(self, port, payload):
+        for _ in range(self.pieces):
+            await asyncio.sleep(self.pause)
+            yield 'data: {"choices": [{"delta": {"reasoning_content": "hm"}}]}\n\n'
+        if self.then_silent:
+            await asyncio.sleep(60)
+        async for event in super().chat_stream(port, payload):
+            yield event
+
+
+async def test_a_slow_model_is_not_a_silent_one():
+    """Ten times as long as it may be silent, and never silent for that long."""
+    answer = await short_answer(Slow(["yes"], pieces=50, pause=0.1), 0, ASK, 2048, silence=0.5)
+    assert answer.text == "yes"
+
+
+@pytest.mark.parametrize("pieces", [0, 3])
+async def test_a_silent_one_is_given_up(pieces):
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(
+            short_answer(Slow(["yes"], pieces, 0.01, then_silent=True), 0, ASK, 2048,
+                         silence=0.3), 20)
+
+
+def test_autopilot_waits_for_a_model_that_is_writing(
+        tmp_path, mock_client, mock_storage, mock_sidecar):
+    model = Slow(['{"action": "done", "args": {"summary": "ok"}}'], pieces=20, pause=0.1)
+    app = build_app(tmp_path, mock_client, mock_storage, mock_sidecar, model,
+                    autopilot=AutopilotSettings(chat_timeout_seconds=1.0))
+    with TestClient(app) as client:
+        brain = make_brain_instance(client)
+        run_id = client.post("/autopilot/runs", json={
+            "goal": "Say ok.", "brain_instance_id": brain}).json()["run"]["id"]
+        run = wait_run(client, run_id)
+    assert (run["status"], run["steps_taken"]) == ("succeeded", 1), run["error"]

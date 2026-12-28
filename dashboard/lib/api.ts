@@ -1586,7 +1586,7 @@ export const api = {
     request<{ config: DistillConfig }>("/distill/config", {
       method: "POST",
       body: JSON.stringify(body),
-      timeoutMs: 5 * 60_000,
+      timeoutMs: 15 * 60_000,
     }).then((r) => r.config),
 
   localModels: () => request<LocalModelLibrary>("/models/local"),
