@@ -5409,7 +5409,7 @@ def create_app(
             await own_machine.check(
                 orchestrator, template, parameters, provider=provider,
                 gpu_type=where["gpu_type"], region=where["region"],
-                filesystem=where["filesystem"])
+                filesystem=where["filesystem"], created_by=current_principal())
         except LaunchRejected as exc:
             raise HTTPException(exc.status_code, exc.detail)
 

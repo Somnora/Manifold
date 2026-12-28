@@ -332,7 +332,9 @@ list has it, the MCP tool and its arguments, or the checkpoint a
 tool, never the command, path or diff: notifications are readable by any
 viewer. Nobody deciding within `harness.approval_timeout_seconds` (10
 minutes by default) counts as a denial. A denied action does not run, and
-the model is told so.
+the model is told so. You are not asked for a launch that your budget, the
+limit on machines or `policy.yaml` would refuse; the model gets that reason at
+once. The guards are asked again when it launches.
 
 | class | covers | gated by default |
 |---|---|---|

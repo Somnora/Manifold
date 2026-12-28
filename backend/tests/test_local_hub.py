@@ -249,12 +249,19 @@ def test_approved_action_executes_for_real(tmp_path):
         assert again.status_code == 409
 
 
-def test_an_unknown_price_is_not_on_the_card(tmp_path):
+@pytest.mark.parametrize("instance_type, why", [
+    ("gpu_9x_none", "Unknown instance type"),
+    ("gpu_8x_a100_80gb_sxm4", "Budget guard")])
+def test_nobody_is_asked_for_what_would_be_refused(tmp_path, instance_type, why):
+    """A person said yes, and only then the budget said no (Phase 328)."""
     app, mock, _ = approval_app(
-        tmp_path, [LAUNCH.replace("gpu_1x_a10", "gpu_9x_none"), DONE])
+        tmp_path, [LAUNCH.replace("gpu_1x_a10", instance_type), DONE])
     with TestClient(app) as client:
-        start_gated_run(client)
-        assert "hourly_rate_usd" not in wait_pending(client)["args"]
+        run = wait_run(client, start_gated_run(client)["id"])
+        assert why in run["steps"][0]["result"]["error"]
+        assert "approval_requested" not in [
+            e["action"] for e in client.get("/audit").json()["entries"]]
+        assert mock.launch_calls == []
 
 
 def test_only_the_type_on_the_card_is_launched(tmp_path):

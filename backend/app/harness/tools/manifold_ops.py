@@ -289,16 +289,21 @@ async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
     if op == "launch_gpu":
         _refuse_over_spend_limit(ctx)
         try:
-            provider = services.orchestrator.resolve_provider(args.get("provider") or None)
+            launch = await services.orchestrator.check_launch(
+                instance_type=args["instance_type"], region=args["region"],
+                filesystem=args.get("filesystem") or "",
+                provider=args.get("provider") or None,
+                created_by=ctx.session.get("created_by"), allow_fallback_types=False)
         except LaunchRejected as exc:
             raise ToolProblem(exc.detail) from exc
+        except LambdaAPIError as exc:       # it did not answer
+            raise ToolProblem(str(exc)) from exc
         if cls is not None:
             preview = gpu_spend_preview(
                 op=op, instance_type=args["instance_type"], region=args["region"],
                 filesystem=args.get("filesystem") or "none, nothing outlives it",
-                hourly_rate_usd=await services.orchestrator.list_price(
-                    provider, args["instance_type"]))
-            preview["provider"] = provider
+                hourly_rate_usd=launch.price_cents / 100)
+            preview["provider"] = launch.provider
             if args.get("purpose"):
                 preview["purpose"] = args["purpose"]
     elif op == "run_job":
@@ -315,18 +320,16 @@ async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
             machine = {key: args.get(key) for key in ("instance_type", "region", "filesystem")}
             try:
                 provider = services.orchestrator.resolve_provider(args.get("provider") or None)
-                await own_machine.check(
+                machine["hourly_rate_usd"] = await own_machine.check(
                     services.orchestrator, template, coerced, provider=provider,
                     gpu_type=machine["instance_type"], region=machine["region"],
-                    filesystem=machine["filesystem"])
+                    filesystem=machine["filesystem"],
+                    created_by=ctx.session.get("created_by"))
             except LaunchRejected as exc:
                 raise ToolProblem(exc.detail) from exc
-            except LambdaAPIError as exc:       # its filesystems could not be read
+            except LambdaAPIError as exc:       # it did not answer
                 raise ToolProblem(str(exc)) from exc
         if cls is not None:
-            if machine:
-                machine["hourly_rate_usd"] = await services.orchestrator.list_price(
-                    provider, machine["instance_type"])
             preview = gpu_spend_preview(op=op, template=args["template"],
                                         instance_id=args.get("instance_id"), **machine)
             preview["parameters"] = args.get("parameters") or {}

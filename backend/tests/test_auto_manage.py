@@ -292,7 +292,9 @@ def test_auto_managed_job_rides_out_capacity_failures(tmp_path):
 
 def test_auto_managed_over_budget_is_rejected_with_reason(tmp_path):
     # Budget cap below the cheapest GPU: the launch can never be admitted, so
-    # the job fails with the guard's reason and NO instance is ever created.
+    # the job is refused when it is queued (Phase 328), and one that was queued
+    # before the cap changed fails with the guard's reason. No instance is ever
+    # created.
     settings = _fast(
         tmp_path,
         guardrails=Guardrails(max_concurrent_instances=1,
@@ -301,8 +303,9 @@ def test_auto_managed_over_budget_is_rejected_with_reason(tmp_path):
     app, mock = _app(settings, sidecar=sidecar)
     with TestClient(app) as client:
         r = _queue_auto(client)   # gpu_1x_a10 is $1.29/hr > $0.50 cap
-        assert r.status_code == 202
-        task_id = r.json()["task"]["id"]
+        assert r.status_code == 409 and "Budget guard" in r.json()["detail"]
+        assert client.get("/tasks").json()["tasks"] == []
+        _, task_id = _queue_for_session(app, None)
 
         failed = _wait_lifecycle(client, task_id, ("failed",))
         assert failed["lifecycle"] == "failed"

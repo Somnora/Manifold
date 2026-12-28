@@ -20,9 +20,9 @@ ON_THE_CARD = "launched only for this job, and terminated when the job ends"
 
 async def check(orchestrator, template, parameters: dict, *, provider: str,
                 gpu_type: str | None, region: str | None,
-                filesystem: str | None) -> None:
-    """Raise LaunchRejected for a job that would pay a machine in vain. The
-    budget, concurrency and policy guards ask when it is launched."""
+                filesystem: str | None, created_by: str | None) -> float:
+    """What the machine costs per hour. Raises LaunchRejected for a job that
+    would pay one in vain, or that could never get one."""
     if template.is_server:
         # The machine is given back when its job ends, and neither the
         # idle timeout nor the lifetime limit touches it before (Phase 245).
@@ -77,18 +77,18 @@ async def check(orchestrator, template, parameters: dict, *, provider: str,
             422, f"Nothing was queued: {why}. Choose a larger machine. If "
                  f"you know that this one is enough, launch it yourself "
                  f"and run the job there without auto_manage.")
-    if provider != "lambda":
-        # Any other cloud's storage is validated by the guarded launch path
-        # itself when the lifecycle fires (GCP volumes: zone + users).
-        return
-    fs = {fs.name: fs for fs in await cloud.client.list_filesystems()}.get(filesystem)
-    if fs is None:
-        raise LaunchRejected(400, f"Unknown filesystem '{filesystem}'")
-    if fs.region != region:
-        raise LaunchRejected(
-            400, f"Region mismatch: filesystem '{filesystem}' is in "
-                 f"{fs.region}, not {region}. Lambda filesystems are "
-                 f"region-locked; pick {fs.region}.")
+    try:
+        # Budget, policy.yaml, the filesystem and its region, the SSH key.
+        await orchestrator.check_launch(
+            instance_type=gpu_type, region=region, filesystem=filesystem,
+            provider=provider, created_by=created_by)
+    except LaunchRejected as exc:
+        # A queued job waits for these (dispatcher._auto_launch).
+        waits = (exc.status_code == 503 or exc.reason_code == "concurrency"
+                 or exc.room_later)
+        if not waits:
+            raise
+    return types[gpu_type].price_cents_per_hour / 100
 
 
 def misplaced(args: dict) -> str | None:
@@ -114,7 +114,8 @@ async def queue_for_an_agent(orchestrator, queue, template, parameters: dict,
     provider = orchestrator.resolve_provider(args.get("provider") or None)
     where = {"gpu_type": args.get("instance_type"), "region": args.get("region"),
              "filesystem": args.get("filesystem")}
-    await check(orchestrator, template, coerced, provider=provider, **where)
+    await check(orchestrator, template, coerced, provider=provider,
+                created_by=created_by, **where)
     snapshot = build_capsule_snapshot(
         template=template, parameters=coerced, auto_manage=True, provider=provider,
         target_instance_id=None, dependency_graph=[], created_by=created_by,

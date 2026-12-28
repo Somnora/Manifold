@@ -22300,3 +22300,21 @@ alias that wakes up had no price.
 Autopilot's launches and those of a capacity watch left it empty, so the page said "no stated purpose" for exactly the
 machines that nobody had started by hand. Autopilot names the goal of its run now, cut at 150 characters, and the
 watch names itself. The model cannot write the text: the goal is the person's own.
+
+## 2026-12-28 - Phase 328: nobody is asked for a launch that would be refused
+
+A person said yes to a GPU, and only then the budget, the number of machines or `policy.yaml` said no. A job with a
+machine of its own had the same from the Jobs page: it was queued, and failed a moment later for a reason that was
+known when it was submitted.
+
+**What.** `orchestrator.check_launch` asks everything that `request_launch` asks before it launches, and launches
+nothing. Autopilot and agent sessions call it before the card is made, and `own_machine.check` before such a job is
+queued, by anybody.
+
+- *The guards ask again at the launch.* What runs may have changed while a person was thinking; only that answer
+  counts.
+- *What a queued job waits for is no refusal:* a free slot, room that other machines take, a cloud that does not answer
+  just now. The dispatcher waits for those, so the check lets them pass.
+- *The price on the card* is the one that the budget was compared with.
+- *A Google data volume* is looked at when the job is queued, too. That was only done for Lambda's filesystems.
+- *Not for a model alias that wakes up:* its launch comes out of a whole deployment plan, made after the yes.

@@ -1138,11 +1138,26 @@ async def test_launch_goes_through_request_launch_tagged_with_the_session(ops):
 
 
 async def test_launch_guard_refusals_become_error_text(ops):
-    _, out = await op(ops, "launch_gpu", {**A10, "region": "mars-1"})
-    assert out.ok is False and out.text.startswith("Error: ")
+    ready = await FULL.prepare(tool_call("manifold_ops", {
+        "op": "launch_gpu", "args": A10}), ops.ctx)
+    assert ready.error is None
+    # The limit was lowered while the approval waited.
+    ops.orchestrator.hourly_budget_cents = lambda: 100
+    out = await FULL.execute(ready, ops.ctx)
+    assert out.ok is False and out.text.startswith("Error: Budget guard")
     assert ops.rec.audit_rows("harness_op")[0]["ok"] is False
-    _, bad_cloud = await op(ops, "launch_gpu", {**A10, "provider": "nope"})
-    assert bad_cloud.ok is False
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"region": "mars-1"}, "Region mismatch"), ({"provider": "nope"}, "nope"),
+    ({"instance_type": "gpu_8x_a100_80gb_sxm4"}, "Budget guard")])
+async def test_nobody_is_asked_for_a_launch_that_would_be_refused(ops, change, why):
+    """A person said yes, and only then the budget said no (Phase 328)."""
+    for name, more in (("launch_gpu", {}), ("run_job", {
+            "template": "gpu-smoke", "auto_manage": True})):
+        prepared = await FULL.prepare(tool_call("manifold_ops", {
+            "op": name, "args": {**A10, **more, **change}}), ops.ctx)
+        assert why in (prepared.error or ""), (name, prepared.error)
 
 
 async def test_spend_limit_stops_further_launches(ops):

@@ -1439,6 +1439,12 @@ class Orchestrator:
             allow_fallback_types=allow_fallback_types, added_count=1)
         return self._commit_launch(admission, name=name)
 
+    async def check_launch(self, **launch) -> "LaunchAdmission":
+        """Raise what request_launch would raise now, and launch nothing. For
+        whoever asks a person first, or queues a launch for later (Phase 328).
+        request_launch asks all of it again."""
+        return await self._admit_launch(**launch)
+
     async def _admit_launch(
         self,
         *,

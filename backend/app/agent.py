@@ -583,23 +583,24 @@ class Autopilot:
 
     async def _card(self, action: str, args: dict) -> dict:
         """What the person reads who is asked: the arguments, and for a machine
-        also its cloud and its price (Phase 326). A job that cannot run raises
-        here, before anybody is asked."""
+        also its cloud and its price (Phase 326). What would be refused after
+        the yes raises here, before anybody is asked."""
         template, coerced = self._job(args) if action == "run_job" else (None, {})
         if action != "launch_gpu" and not args.get("auto_manage"):
             return args
         provider = self.orchestrator.resolve_provider(args.get("provider") or None)
-        card = {**args, "provider": provider}
         if template is not None:
-            await own_machine.check(
+            rate = await own_machine.check(
                 self.orchestrator, template, coerced, provider=provider,
                 gpu_type=args.get("instance_type"), region=args.get("region"),
-                filesystem=args.get("filesystem"))
-            card["machine"] = own_machine.ON_THE_CARD
-        rate = await self.orchestrator.list_price(provider, str(args["instance_type"]))
-        if rate is not None:
-            card["hourly_rate_usd"] = rate
-        return card
+                filesystem=args.get("filesystem"), created_by=current_principal())
+            return {**args, "provider": provider, "hourly_rate_usd": rate,
+                    "machine": own_machine.ON_THE_CARD}
+        launch = await self.orchestrator.check_launch(
+            instance_type=str(args["instance_type"]), region=str(args["region"]),
+            filesystem=str(args.get("filesystem") or ""), provider=provider,
+            created_by=current_principal(), allow_fallback_types=False)
+        return {**args, "provider": provider, "hourly_rate_usd": launch.price_cents / 100}
 
     async def _ask(self, run_id: str, seq: int, action: str, card: dict) -> str | None:
         """Ask a person and wait. None: yes; otherwise why not, for the model."""
