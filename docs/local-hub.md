@@ -27,16 +27,16 @@ No cloud account is needed for this.
    and the `/v1` gateway for other programs. Small models make mistakes that
    large ones do not; look at what one changed before you rely on it.
 
-### Ollama reads only 4,096 tokens unless you say otherwise
+### Ollama and LM Studio read only 4,096 tokens unless you say otherwise
 
 On a computer with less than 24 GB of graphics memory (most Macs) Ollama gives
 every model 4,096 tokens, whatever the model can read. It leaves the oldest
 messages out of a longer request and does not say so. The instructions and tools
-of an agent alone can be longer than that. Choose 32,000 or more under "Context
+of an agent alone can be longer than that. In Ollama, choose 32,000 or more under "Context
 length" in Ollama's settings, or start it with `OLLAMA_CONTEXT_LENGTH=32768 ollama
-serve`; a longer context takes more memory. A Workbench session asks Ollama for
-the number first, and pauses with both numbers when it does not fit. Everything
-else that asks Ollama through Manifold (Autopilot, or Claude Code through `/v1`)
+serve`. In LM Studio, load the model with a larger context length. A longer
+context takes more memory. A Workbench session asks the engine for the number first, and pauses with both numbers when it does not fit. Everything
+else that asks one of them through Manifold (Autopilot, or Claude Code through `/v1`)
 gets the error `prompt is too long` when a request is clearly longer than that.
 `llama-server`, started from the Models page, gets 32,768.
 

@@ -131,8 +131,8 @@ keeps the prompt it was created with.
 - `context_exhausted` (what must be kept no longer fits the context window,
   even after the rest was summarized; `last_error` has both numbers): `resume`
   tries again and pauses again if it still does not fit; fork from an earlier
-  step to go on. With Ollama, raise its context length and resume: see
-  [local-hub.md](local-hub.md#ollama-reads-only-4096-tokens-unless-you-say-otherwise).
+  step to go on. With Ollama or LM Studio, raise its context length and resume: see
+  [local-hub.md](local-hub.md#ollama-and-lm-studio-read-only-4096-tokens-unless-you-say-otherwise).
 - `access_revoked` (the session's folder is no longer allowed, or the
   current config no longer allows its sandbox or one of its MCP servers;
   `last_error` says which):

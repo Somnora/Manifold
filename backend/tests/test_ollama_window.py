@@ -1,13 +1,14 @@
-"""Ollama gives a model 4,096 tokens on most computers and leaves the oldest
-messages out of a longer request without a word (Phase 343). A session asks it
-for the number before it sends anything."""
+"""Ollama and LM Studio give a model 4,096 tokens on most computers, and Ollama
+leaves the oldest messages out of a longer request without a word. A session asks
+for the number before it sends anything (Phases 343 and 345), and what is clearly
+too long is refused for everybody (Phase 344)."""
 
 import re
 
 import httpx
 import pytest
 
-from app.brains import ExternalBrainClient
+from app.brains import RAISE_LMSTUDIOS_WINDOW, RAISE_OLLAMAS_WINDOW, ExternalBrainClient, LoadedWindow
 from app.gateway_api import anthropic_message
 from app.gateway_router import clamped_max_tokens, route_error_from_upstream
 from app.model_client import ModelClientError
@@ -22,7 +23,7 @@ class Ollama(ScriptedModel):
     async def loaded_window(self, model):
         assert model == self.model_id
         self.asked += 1
-        return self.window
+        return self.window and LoadedWindow(self.window, RAISE_OLLAMAS_WINDOW)
 
 
 async def session(runtimes, tmp_path, repo, model, *, kind="local", **more):  # noqa: F811
@@ -66,7 +67,7 @@ async def test_ollama_is_asked_once_in_a_run(tmp_path, repo, runtimes):  # noqa:
 
 
 @pytest.mark.parametrize("kind, window, cap, expected", [
-    ("local", None, None, (None, "config_default")),        # LM Studio, llama-server
+    ("local", None, None, (None, "config_default")),        # llama-server
     ("instance", 1000, None, (None, "config_default")),     # not on this computer
     ("local", 65536, 20000, (20000, "request")),            # what somebody chose stays
 ])
@@ -96,7 +97,7 @@ async def test_a_model_that_is_not_loaded_is_loaded_to_ask():
         there = [{"name": "qwen3:8b", "context_length": 4096}] if len(seen) > 1 else []
         return httpx.Response(200, json={"models": there})
 
-    assert await brain(ollama).loaded_window("qwen3:8b") == 4096
+    assert (await brain(ollama).loaded_window("qwen3:8b")).tokens == 4096
     assert seen == ["GET /api/ps", "POST /api/generate", "GET /api/ps"]
 
 
@@ -116,7 +117,33 @@ async def test_a_name_without_a_tag_is_the_latest_one():
         assert request.method == "GET"      # it is loaded, under its full name
         return httpx.Response(200, json={"models": [
             {"name": "llama3.1:latest", "context_length": 4096}]})
-    assert await brain(ollama).loaded_window("llama3.1") == 4096
+    assert (await brain(ollama).loaded_window("llama3.1")).tokens == 4096
+
+
+LMSTUDIO = {"models": [
+    {"key": "qwen/qwen3-8b", "loaded_instances": [], "max_context_length": 40960},
+    {"key": "google/gemma-4-26b-a4b", "max_context_length": 262144, "loaded_instances": [
+        {"id": "my-gemma", "config": {"context_length": 4096}}]}]}
+
+
+@pytest.mark.parametrize("model, tokens", [
+    ("google/gemma-4-26b-a4b", 4096), ("my-gemma", 4096),
+    ("qwen/qwen3-8b", None)])           # not loaded: what the model can is not what it gets
+async def test_lm_studio_says_it_in_its_own_list(model, tokens):
+    seen = []
+
+    def lmstudio(request):
+        seen.append(request.url.path)
+        if request.url.path == "/api/v1/models":
+            return httpx.Response(200, json=LMSTUDIO)
+        return httpx.Response(200, json={"error": "Unexpected endpoint or method."})
+
+    client = brain(lmstudio)
+    for _ in range(2):
+        assert await client.loaded_window(model) == (
+            tokens and LoadedWindow(tokens, RAISE_LMSTUDIOS_WINDOW))
+    # It writes an error into its log for a path it does not know: once only.
+    assert seen == ["/api/ps", "/api/v1/models", "/api/v1/models"]
 
 
 def with_window(window, sent):

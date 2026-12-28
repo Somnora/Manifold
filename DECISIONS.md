@@ -22574,3 +22574,13 @@ reads on most computers, so through `/v1` it got answers from a model that had n
 - Requests below 2,048 tokens are sent without asking: LM Studio writes an error into its log for each question about a path
   it does not know.
 - A model without a tag (`llama3.1`) is `llama3.1:latest` in Ollama's list. Phase 343 did not find it there.
+
+## 2026-12-28 - Phase 345: LM Studio is asked, too
+
+LM Studio also loads a model with 4,096 tokens unless somebody chose more, and we assumed 32,768 there.
+`GET /api/v1/models` names the number for each loaded model, so Phases 343 and 344 count for it, with its own way out.
+
+- A model that is not loaded has no window, and we go on assuming. Its list says what the model *can* read, which is not what
+  it will get. We do not load it to ask, as we do with Ollama: LM Studio has settings of its own for that.
+- The client remembers which question the engine answered, because LM Studio writes an error into its log for the other one.
+- Written from LM Studio's published description and tried with a stand-in, not with the real program.

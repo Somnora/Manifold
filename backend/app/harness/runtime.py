@@ -81,7 +81,7 @@ from typing import Any, Callable
 
 from app import volumes
 from app.auth import bind_principal
-from app.brains import RAISE_OLLAMAS_WINDOW, which_with_fallback
+from app.brains import which_with_fallback
 from app.config import DATA_ROOT, HARNESS_LOCAL_SANDBOXES, SANDBOX_IMAGE_NAME
 from app.frontier import limit_with_thinking, working_window
 from app.gateway_balance import affinity_key
@@ -941,10 +941,11 @@ class _Run:
     # the request was too long; a second overflow pauses (DESIGN 11.3).
     overflow_retried: bool = False
     unavailable_noted: bool = False
-    # Ollama was asked how much its model reads (once in each run), and the
-    # session's window is what it said.
+    # The engine on this computer was asked how much its model reads (once in
+    # each run). raise_window: the session's window is what it said, and this
+    # is how to raise it.
     window_asked: bool = False
-    window_from_ollama: bool = False
+    raise_window: str | None = None
     loop_guard: LoopGuard = field(default_factory=LoopGuard)
 
 
@@ -3999,9 +4000,9 @@ class HarnessRuntime:
     def _window(self, session: dict) -> int:
         return session.get("context_window") or self.hs.default_context_window
 
-    async def _ask_ollama(self, run: _Run, session: dict, attempt) -> bool:
-        """Whether the session's window is another one now, because Ollama said
-        what it gives the model (see loaded_window). Asked before the first
+    async def _ask_the_engine(self, run: _Run, session: dict, attempt) -> bool:
+        """Whether the session's window is another one now, because the engine
+        said what it gives the model (see loaded_window). Asked before the first
         request of each run: a session that paused for it goes on once the
         number was raised there."""
         ask = getattr(attempt.client, "loaded_window", None)
@@ -4010,11 +4011,12 @@ class HarnessRuntime:
         run.window_asked = True
         if attempt.kind != "local" or ask is None:
             return False
-        window = await ask(attempt.upstream_model)
+        said = await ask(attempt.upstream_model)
+        window = said and said.tokens
         known, source = session.get("context_window"), session.get("context_window_source")
         if window is None or (source == "request" and known and known <= window):
             return False
-        run.window_from_ollama = True
+        run.raise_window = said.raise_it
         if (known, source) == (window, "server"):
             return False
         self.db.update_harness_session(run.sid, context_window=window,
@@ -4022,7 +4024,7 @@ class HarnessRuntime:
         return True
 
     async def _window_was_raised(self, run: _Run, session: dict) -> bool:
-        """_ask_ollama before a summary or a pause for which the number of an
+        """_ask_the_engine before a summary or a pause for which the number of an
         earlier run is the reason."""
         if run.window_asked or session.get("context_window_source") != "server":
             return False
@@ -4031,7 +4033,7 @@ class HarnessRuntime:
                                            principal=session.get("created_by"))
         except RouteError:
             return False
-        return bool(plan.attempts) and await self._ask_ollama(run, session, plan.attempts[0])
+        return bool(plan.attempts) and await self._ask_the_engine(run, session, plan.attempts[0])
 
     def _context(self, session: dict, turns: list[dict]) -> tuple[int, bool]:
         """context_engine.context_tokens with the last call's numbers taken
@@ -4117,8 +4119,8 @@ class HarnessRuntime:
             if tokens + ce.MIN_OUTPUT_TOKENS > window:
                 why = (f"The model reads at most {window:,} tokens, and what this session "
                        f"has to send is about {tokens:,}, before the model writes a word.")
-                if run.window_from_ollama:
-                    why += f" {RAISE_OLLAMAS_WINDOW}, and resume this session."
+                if run.raise_window:
+                    why += f" {run.raise_window}, and resume this session."
                 self._pause_full(run, why)
                 return
             await self._attach_reminder(run, session, turns, tokens=tokens, exact=exact)
@@ -4334,7 +4336,7 @@ class HarnessRuntime:
                                        affinity=affinity_key({}, explicit=sid),
                                        principal=session.get("created_by"))
         attempt = plan.attempts[0] if plan.attempts else None
-        if attempt is not None and await self._ask_ollama(run, session, attempt):
+        if attempt is not None and await self._ask_the_engine(run, session, attempt):
             raise _WindowChanged
         replay = attempt is not None and attempt.kind in REPLAY_REASONING_KINDS
         self._replay_reasoning[sid] = replay

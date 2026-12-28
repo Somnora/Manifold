@@ -104,6 +104,14 @@ class BrainInfo:
     observed_tok_per_sec: float | None = None
 
 
+@dataclass(frozen=True)
+class LoadedWindow:
+    """How many tokens an engine lets a loaded model read, and what to do
+    when that is too few."""
+    tokens: int
+    raise_it: str
+
+
 # Ollama leaves the oldest messages out of what is too long for it and says
 # nothing, so we say it. Our count is an estimate, and plain English takes
 # about a quarter fewer tokens than it says: only what is clearly too long is
@@ -114,6 +122,9 @@ NEVER_TOO_LONG = 2048
 RAISE_OLLAMAS_WINDOW = (
     "Ollama sets the maximum, not the model: choose a larger context length in "
     "Ollama's settings, or start it with OLLAMA_CONTEXT_LENGTH=32768")
+RAISE_LMSTUDIOS_WINDOW = (
+    "LM Studio sets the maximum, not the model: load the model there again with a "
+    "larger context length")
 
 
 class ExternalBrainClient:
@@ -135,6 +146,8 @@ class ExternalBrainClient:
             self._headers["Authorization"] = f"Bearer {api_key}"
         self._timeout = timeout
         self._client: httpx.AsyncClient | None = None
+        # Which question about windows this engine answered (loaded_window).
+        self._asks: str | None = None
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or getattr(self._client, "is_closed", False):
@@ -192,7 +205,7 @@ class ExternalBrainClient:
 
     async def _refuse_what_would_be_cut(self, payload: dict) -> None:
         """Raises for a request that Ollama would answer without its oldest
-        messages. In the words that Claude Code knows ("prompt is too long"),
+        messages, and LM Studio not at all. In the words that Claude Code knows ("prompt is too long"),
         with what to change."""
         if "Authorization" in self._headers:
             return                      # an API elsewhere, not an engine here
@@ -200,10 +213,10 @@ class ExternalBrainClient:
         if tokens <= NEVER_TOO_LONG:
             return
         window = await self.loaded_window(str(payload.get("model") or ""))
-        if window is not None and tokens > CLEARLY_TOO_LONG * window:
+        if window is not None and tokens > CLEARLY_TOO_LONG * window.tokens:
             raise ModelClientError(
-                f"prompt is too long: {tokens} tokens > {window} maximum (the first number "
-                f"is an estimate). {RAISE_OLLAMAS_WINDOW}.", status=400)
+                f"prompt is too long: {tokens} tokens > {window.tokens} maximum (the first "
+                f"number is an estimate). {window.raise_it}.", status=400)
 
     async def chat_completion(self, port: int, payload: dict) -> dict:
         await self._refuse_what_would_be_cut(payload)
@@ -239,37 +252,66 @@ class ExternalBrainClient:
                 f"JSON object", status=resp.status_code, body=resp.text)
         return body
 
-    async def loaded_window(self, model: str) -> int | None:
-        """How many tokens Ollama lets `model` read, None when this is no
-        Ollama or it does not say.
+    async def loaded_window(self, model: str) -> LoadedWindow | None:
+        """How many tokens this engine lets `model` read, None when it does
+        not say (llama-server, mlx_lm.server) or has not loaded it.
 
-        On a computer with less than 24 GB of graphics memory that is 4,096,
-        whatever the model can. Ollama leaves the oldest messages out of a
-        longer request and answers without a word about it. It knows the
-        number only of a model that is loaded, so this loads it; the request
-        that comes next would do the same."""
+        Ollama and LM Studio give a model 4,096 on most computers, whatever
+        it can. Ollama leaves the oldest messages out of a longer request and
+        answers without a word about it."""
         if not self.base_url.endswith("/v1"):
             return None
+        try:
+            for ask in (self._ollamas_window, self._lmstudios_window):
+                if self._asks in (None, ask.__name__):
+                    is_it, window = await ask(self.base_url.removesuffix("/v1"), model)
+                    if is_it:
+                        self._asks = ask.__name__
+                        return window
+        except (httpx.HTTPError, ValueError):
+            pass
+        return None
+
+    async def _models_at(self, url: str) -> list[dict] | None:
+        resp = await self._get_client().get(url, timeout=5.0)
+        body = resp.json() if resp.status_code == 200 else None
+        if not isinstance(body, dict) or "models" not in body:
+            return None
+        return [row for row in body["models"] or [] if isinstance(row, dict)]
+
+    async def _ollamas_window(self, root: str, model: str) -> tuple[bool, LoadedWindow | None]:
+        """(whether it is Ollama, the window). It knows the number only of a
+        model that is loaded, so this loads it; the request that comes next
+        would do the same."""
         if ":" not in model.rsplit("/", 1)[-1]:
             model += ":latest"          # its full name, which is what the list has
-        root, client = self.base_url.removesuffix("/v1"), self._get_client()
 
         async def loaded() -> dict | None:
-            resp = await client.get(f"{root}/api/ps", timeout=5.0)
-            body = resp.json() if resp.status_code == 200 else None
-            if not isinstance(body, dict) or "models" not in body:
-                return None
-            return {row.get("name"): _positive_int(row.get("context_length"))
-                    for row in body["models"] or [] if isinstance(row, dict)}
+            rows = await self._models_at(f"{root}/api/ps")
+            return None if rows is None else {
+                row.get("name"): _positive_int(row.get("context_length")) for row in rows}
 
-        try:
-            there = await loaded()
-            if there is not None and model not in there:
-                await client.post(f"{root}/api/generate", json={"model": model})
-                there = await loaded()
-        except (httpx.HTTPError, ValueError):
-            return None
-        return (there or {}).get(model)
+        there = await loaded()
+        if there is None:
+            return False, None
+        if model not in there:
+            await self._get_client().post(f"{root}/api/generate", json={"model": model})
+            there = await loaded() or {}
+        tokens = there.get(model)
+        return True, tokens and LoadedWindow(tokens, RAISE_OLLAMAS_WINDOW)
+
+    async def _lmstudios_window(self, root: str, model: str) -> tuple[bool, LoadedWindow | None]:
+        rows = await self._models_at(f"{root}/api/v1/models")
+        if rows is None:
+            return False, None
+        for row in rows:
+            for one in row.get("loaded_instances") or []:
+                if isinstance(one, dict) and model in (one.get("id"), row.get("key")):
+                    config = one.get("config")
+                    tokens = _positive_int(config.get("context_length")
+                                           if isinstance(config, dict) else None)
+                    return True, tokens and LoadedWindow(tokens, RAISE_LMSTUDIOS_WINDOW)
+        return True, None
 
     async def chat_stream(self, port: int,
                           payload: dict) -> AsyncIterator[str]:
