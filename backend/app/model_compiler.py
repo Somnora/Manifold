@@ -1554,8 +1554,11 @@ def compile_serving_plan(model: dict, request: PlanRequest,
                             "--trust-remote-code for this unknown family")
     elif recipe.note:
         warnings.append(recipe.note)
-    if model.get("gated") or (recipe.gated_hint
-                              and not model.get("reachable")):
+    if model.get("refused"):
+        if not model.get("error"):          # said above, in the same words
+            warnings.append(model["refused"])
+    elif model.get("gated") or (recipe.gated_hint
+                                and not model.get("reachable")):
         warnings.append("gated repo: the server downloads it with HF_TOKEN "
                         "from .env, and the license must be accepted on "
                         "HuggingFace first")
@@ -1585,7 +1588,9 @@ def compile_serving_plan(model: dict, request: PlanRequest,
                  and c["capacity"] != "none" and not c["blocked"]), None)
 
     requires_remote_code = recipe.needs_remote_code
-    deployable = best is not None and not cluster_refusal
+    # Not on any machine, also one that the caller names (Phase 314).
+    deployable = (best is not None and not cluster_refusal
+                  and not model.get("refused"))
     if cluster_refusal:
         warnings.append(cluster_refusal)
     if requires_remote_code and not request.allow_remote_code:
@@ -1775,7 +1780,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         "model_id": request.model_id,
         "workload": request.workload,
         "model": {k: model.get(k) for k in (
-            "source", "reachable", "error", "hf_commit_sha", "gated",
+            "source", "reachable", "error", "refused", "hf_commit_sha", "gated",
             "params_b", "weights_gb", "weights_basis", "architectures",
             "model_type", "is_gguf", "quantization_config",
             "max_position_embeddings", "num_hidden_layers",

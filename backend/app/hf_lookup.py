@@ -109,6 +109,7 @@ from typing import Any, Awaitable, Callable
 HF_BASE = "https://huggingface.co"
 INSPECT_TTL_SECONDS = 600.0          # metadata barely moves in ten minutes
 INSPECT_FAILURE_TTL_SECONDS = 60.0   # an outage or rate limit heals faster
+INSPECT_REFUSED_TTL_SECONDS = 10.0   # whoever accepts a license tries again at once
 _CACHE_MAX_ENTRIES = 256
 
 # owner/name, both [A-Za-z0-9._-], checked BEFORE the id goes into a URL
@@ -152,12 +153,15 @@ def split_model_ref(model_ref: str) -> tuple[str, str | None]:
 def empty_metadata(model_id: str, source: str, *,
                    error: str | None = None) -> dict:
     """The full key set with nothing known. `reachable` says whether any
-    metadata was actually read; `error` says why not."""
+    metadata was actually read; `error` says why not. `refused` says why a
+    server with our token cannot download this model: None while nobody said
+    so, an unreachable HuggingFace included (Phase 314)."""
     return {
         "model_id": model_id,
         "source": source,
         "reachable": False,
         "error": error,
+        "refused": None,
         "params_b": None,
         "weights_gb": None,
         "weights_basis": None,
@@ -564,6 +568,19 @@ def _config_error(status: int, *, gated: bool, has_token: bool) -> str:
     return f"config.json not readable (HTTP {status})"
 
 
+def _no_files(repo: str, *, gated: bool, has_token: bool) -> str:
+    """Why nobody with our token can download this model's files."""
+    page = f"https://huggingface.co/{repo}"
+    if not gated:
+        return f"HuggingFace refuses the files of {repo} to " + (
+            "the account of HF_TOKEN" if has_token else "whoever has no token")
+    if has_token:
+        return (f"{repo} is gated, and HF_TOKEN has no access to it: accept its "
+                f"license at {page} with the account of that token")
+    return (f"{repo} is gated, and no HF_TOKEN is configured: accept its license "
+            f"at {page}, and put a token of that account into .env")
+
+
 def _token_fingerprint(token: str) -> str:
     """Cache-key material for the token: a short hash, never the value."""
     if not token:
@@ -609,7 +626,8 @@ class ModelInspector:
             result["cached"] = True
             return result
         result, retry_soon = await self._lookup(repo, token)
-        ttl = self._failure_ttl if retry_soon else self._ttl
+        ttl = (INSPECT_REFUSED_TTL_SECONDS if result["refused"] else
+               self._failure_ttl if retry_soon else self._ttl)
         if len(self._cache) >= _CACHE_MAX_ENTRIES:
             for stale in [k for k, (exp, _) in self._cache.items()
                           if exp <= now] or list(self._cache)[:1]:
@@ -637,13 +655,15 @@ class ModelInspector:
                 repo, "huggingface",
                 error=f"HuggingFace unreachable ({type(exc).__name__})"), True
         if status >= 400 or not isinstance(api, dict):
-            return empty_metadata(
-                repo, "huggingface",
-                error=_api_error(status, bool(token))), True
+            unknown = empty_metadata(
+                repo, "huggingface", error=_api_error(status, bool(token)))
+            if status in (401, 403, 404):
+                unknown["refused"] = unknown["error"]
+            return unknown, True
         sha = api.get("sha")
         revision = sha if isinstance(sha, str) and _SHA_RE.match(sha) \
             else "main"
-        config, note = None, None
+        config, note, refused = None, None, None
         retry_soon = False
         try:
             # At the pinned sha, not main: the architecture read must be
@@ -657,12 +677,17 @@ class ModelInspector:
                                      has_token=bool(token))
                 config = None
                 retry_soon = cstatus == 429 or cstatus >= 500
+                if cstatus in (401, 403):
+                    refused = _no_files(repo, gated=bool(api.get("gated")),
+                                        has_token=bool(token))
         except Exception as exc:   # noqa: BLE001 - config is optional
             note = f"config.json not fetched ({type(exc).__name__})"
             config = None
             retry_soon = True
-        return parse_model_metadata(repo, api, config, source="huggingface",
-                                    config_note=note), retry_soon
+        meta = parse_model_metadata(repo, api, config, source="huggingface",
+                                    config_note=note)
+        meta["refused"] = refused
+        return meta, retry_soon
 
 
 _DEFAULT_INSPECTOR = ModelInspector()
@@ -699,9 +724,13 @@ class FixtureInspector:
                       "makes no network calls)")
         config = fixture.get("config")
         note = fixture.get("config_note")
+        refused = None
         if fixture.get("config_gated") and not token:
             config = None
             note = _config_error(403, gated=True, has_token=False)
-        return parse_model_metadata(repo, copy.deepcopy(fixture["api"]),
+            refused = _no_files(repo, gated=True, has_token=False)
+        meta = parse_model_metadata(repo, copy.deepcopy(fixture["api"]),
                                     copy.deepcopy(config), source="fixture",
                                     config_note=note)
+        meta["refused"] = refused
+        return meta

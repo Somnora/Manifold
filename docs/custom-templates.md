@@ -109,6 +109,9 @@ needs_files:
   - "{persistent}/{{input_dir}}"
 ```
 
+A parameter whose value is a path inside a `read_only` mount of the
+filesystem is looked for without being named here.
+
 ## The rules (same jail as the bundled set)
 
 Custom templates get no powers a bundled template lacks. The loader

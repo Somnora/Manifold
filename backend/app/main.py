@@ -1545,7 +1545,7 @@ def create_app(
     dispatcher = Dispatcher(
         settings, orchestrator, queue, templates, db, lambda_client,
         image_checker=image_checker, notifier=notifier, worklog=worklog,
-        prefs=prefs,
+        prefs=prefs, model_lookup=hf_inspect_fn,
     )
     autopilot = Autopilot(settings, orchestrator, queue, templates, db,
                           notifier=notifier, worklog=worklog,
@@ -8166,6 +8166,8 @@ def create_app(
         # and where a local path outside /data/models is refused (422).
         model_meta = (plan.get("model") or {}) if req.plan is None else \
             (await _model_metadata(served_ref))
+        if model_meta.get("refused"):
+            raise HTTPException(409, f"not deployable: {model_meta['refused']}")
         revision = parameters.get("revision") or None
         model_source = {
             "model_id": model_id,

@@ -1059,7 +1059,7 @@ def test_a_dotted_model_deploys_on_shadeform(tmp_path):
     launch was admitted (202), then the Shadeform adapter refused the
     name with "Rename the launch", to a caller who has no name field. The
     adapter now sends a name that fits, and the launch runs."""
-    with deploy_client(tmp_path) as client:
+    with deploy_client(tmp_path, hf_token="hf_x") as client:    # it is gated
         _gcp, shadeform = three_clouds(client)
         resp = client.post("/models/deploy", json={
             "model_id": "meta-llama/Llama-3.1-8B-Instruct",

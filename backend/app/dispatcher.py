@@ -53,6 +53,7 @@ from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
                            nothing_came_of)
 from .providers.base import ProviderError
 from . import detached as det
+from .hf_lookup import split_model_ref
 from . import awake, instance_disks, needs_files, serving
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
@@ -1207,6 +1208,7 @@ class Dispatcher:
         notifier=None,
         worklog=None,
         prefs=None,
+        model_lookup=None,
         clock=time.monotonic,
     ):
         self.settings = settings
@@ -1238,6 +1240,7 @@ class Dispatcher:
         # "YYYY-MM" so a new month starts quiet without any reset job.
         self._budget_announced: tuple[str, float] | None = None
         self._clock = clock
+        self._model_lookup = model_lookup
         self._cloud_silent_since: dict[str, float] = {}     # by job id
         self._lost_answers: Counter = Counter()             # by job id
         self._loops: list[asyncio.Task] = []
@@ -3987,8 +3990,10 @@ class Dispatcher:
         # initializable (fabric manager on SXM boxes), instead of burning
         # billed minutes on a container that dies with "No CUDA GPUs".
         await self._ensure_gpu_ready(conn, instance_id, task_id)
-        missing = await self._missing_file(
-            conn, task_id, needs_files.wanted(template, parameters), filesystem)
+        missing = (
+            await self._missing_file(
+                conn, task_id, needs_files.wanted(template, parameters), filesystem)
+            or await self._refused_model(conn, template, parameters, filesystem))
         # Stopped while it waited for the GPU (a sibling failed, or its user
         # cancelled it): no secret delivered, no container started.
         if self._settle_if_stopped(task_id, instance_id):
@@ -4326,8 +4331,11 @@ class Dispatcher:
 
         One that was uploaded from elsewhere a moment ago can still be unknown
         on a network disk, so it is looked for again for some seconds."""
-        if not paths or not filesystem:
+        if not paths:
             return None
+        if not filesystem:
+            return (f"The job did not run: it needs {paths[0]} from a filesystem, "
+                    f"and this machine was launched without one.")
         said = None
         for wait in (*needs_files.LOOK_AGAIN, None):
             try:
@@ -4340,6 +4348,30 @@ class Dispatcher:
                 break
             await asyncio.sleep(wait)
         return said
+
+    async def _refused_model(self, conn: ManagedConnection, template: JobTemplate,
+                             parameters: dict, filesystem: str | None) -> str | None:
+        """Why the server cannot load its model: HuggingFace has none of that
+        name or keeps it from our token, which is the token the server gets
+        (Phase 314). It ended there after its image had been downloaded."""
+        if self._model_lookup is None or "HF_TOKEN" not in template.secret_env:
+            return None
+        root = volumes.mount_path(filesystem) if filesystem else EPHEMERAL_ROOT
+        folders = [v.host.replace(PERSISTENT_TOKEN, root) for v in template.volumes
+                   if v.fallback_ephemeral]
+        for ref in (serving.task_source_model({"parameters": parameters}),
+                    parameters.get("speculative_model")):
+            if not ref or str(ref).startswith("/"):
+                continue
+            try:
+                refused = (await self._model_lookup(
+                    str(ref), self.settings.hf_token)).get("refused")
+                if refused and not (await conn.run(needs_files.cached_command(
+                        split_model_ref(str(ref))[0], folders)))[1].strip():
+                    return f"The job did not run: {refused}"
+            except Exception:       # noqa: BLE001 - nobody can tell; the server will
+                logger.debug("model lookup before a job failed", exc_info=True)
+        return None
 
     async def _stream_run(self, conn: ManagedConnection, command: str,
                           task_id: str) -> tuple[int, str, str]:

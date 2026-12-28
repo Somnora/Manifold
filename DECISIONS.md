@@ -22066,3 +22066,25 @@ says what is in that folder instead, which mostly shows the right name.
 - *Asking before the machine is launched* would save the launch as well. Lambda's S3 adapter can list files
   without a machine, but it needs keys of its own, is not in every region, and nothing says how soon it
   shows a new file. A wrong "not there" would stop a job that is right.
+
+## 2026-12-27 - Phase 314: a model that HuggingFace does not give us is not paid for
+
+Llama and Gemma are gated. A deploy without `HF_TOKEN`, or with one whose account has not accepted the
+license, planned the model from its public numbers, warned, and launched. The machine booted, downloaded the
+image and then ended with a 401. The same happened with a misspelled name when the caller named the machine,
+and on a running machine with every server from the Jobs page or an agent.
+
+**What.** `hf_lookup` says `refused` when HuggingFace itself said no to our token: 401, 403 or 404 for the
+repo, or 401 or 403 for its config.json. The server gets the same token, so the answer is the same there. A
+refused model is not deployable, on any machine. Every server is asked about once more before it is sent,
+in the dispatcher, because jobs come from six places and all go through it.
+
+- *Only a no counts.* An unreachable HuggingFace, a rate limit, an error of its own and a repo without a
+  config.json leave everything as it was.
+- *Files that are there already.* A server loads a cached model although HuggingFace refuses it now, so the
+  machine's cache is looked through before a server is held back. A deploy to a new machine cannot look.
+  Whoever has such a model starts it from the Jobs page.
+- *A refusal is kept for 10 seconds,* not for ten minutes: whoever accepts a license tries again at once.
+- *A model on the filesystem* (`/data/models/...`, an adapter under `/data/outputs/...`) is looked for like
+  the files of Phase 313. No template has to name it: a value that leads into a mount which the job may only
+  read is something that it needs. A machine without a filesystem cannot have it, which is said too.

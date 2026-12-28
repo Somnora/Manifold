@@ -33,6 +33,17 @@ def test_what_the_bundled_templates_need():
     assert wanted("script-run", script="../x.py") == []
 
 
+def test_a_path_in_a_folder_that_a_job_may_only_read():
+    """Nobody has to name it: a server is given its model like that."""
+    assert wanted("vllm-serve", model_id="org/m") == []
+    assert wanted("vllm-serve", model_id="/data/models/my model/") == ["models/my model"]
+    assert wanted("vllm-serve", model_id="org/m",
+                  lora_modules="a=/data/outputs/a b=/data/outputs/b,c=org/c") == [
+        "outputs/a", "outputs/b"]
+    assert wanted("llamacpp-serve", model="/data/models/x.gguf") == ["models/x.gguf"]
+    assert wanted("sglang-serve", model_id="/data/models/../x") == []
+
+
 @pytest.mark.parametrize("name", [n for n, t in BUNDLED.items() if t.needs_files])
 def test_what_is_needed_is_what_the_program_opens(name):
     """The place is written twice, here and as the container sees it."""
@@ -115,12 +126,17 @@ async def test_a_long_folder_is_cut(rig, disk):                         # noqa: 
     assert answer.endswith("f18, f19, ...")
 
 
+async def test_a_machine_without_a_filesystem(rig):                     # noqa: F811
+    said = await rig[0]._missing_file(None, "t", ["models/x"], None)
+    assert said == ("The job did not run: it needs models/x from a filesystem, and "
+                    "this machine was launched without one.")
+
+
 @needs_a_shell
 async def test_nobody_says_it_who_cannot_know(rig, disk):               # noqa: F811
     root, node = disk
     ask = rig[0]._missing_file
     assert await ask(node, "t", ["in/x"], "not-mounted") is None
-    assert await ask(node, "t", ["in/x"], None) is None
     assert await ask(node, "t", [], "fs") is None
 
     async def gone(command):
