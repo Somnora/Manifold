@@ -22775,3 +22775,18 @@ left out, and calls worked. Two things did not hold up:
   time's 3 about 600. A model with 32,768 tokens has little left beside the first, and nothing said so. `tools_tokens` stands
   in Settings and in the form for a new session, as soon as the server has been connected once; a session that pauses because
   its window is full names the server when its tools take an eighth of the window or more.
+
+## 2026-12-28 - Phase 361: what an MCP server on the web says when it refuses
+
+Six open servers were tried for real (context7, DeepWiki, Hugging Face, Cloudflare docs, Microsoft Learn, AWS Knowledge): all
+connect, and calls work. The refusals did not help anybody: Notion, Linear, Sentry and GitHub gave "Client error '401
+Unauthorized'" with a link to Mozilla, a wrong address gave "Session terminated".
+
+- An HTTP error is said in words now, with what to do about it, and with the first 200 characters of the server's own answer
+  (GitHub: "Authorization header is badly formatted"). The body is read for at most two seconds; a web page is left out.
+- **A login in the browser goes through `mcp-remote`,** as does the older protocol of addresses that end in `/sse`. Tried
+  through Manifold's client with a made-up login server: the browser opens, the login is remembered, and somebody who needs 40
+  seconds is in with the second try. *A login of our own (the SDK has the parts)*: a page to come back to, tokens to keep and to
+  renew, for each server, to replace one line of config that other agents need as well.
+- Gemini as a client of Manifold's own MCP server was tried too, set up as docs/mcp-setup.md says: all 88 tools arrive, or the 32
+  of `everyday`, and calls are answered.

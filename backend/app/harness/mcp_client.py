@@ -1048,6 +1048,9 @@ class _McpHttpClient(httpx.AsyncClient):
             return response
         ping_id = _ping_request_id(request)
         if ping_id is None:
+            with contextlib.suppress(Exception):    # it may say why: see _refused
+                async with asyncio.timeout(2):
+                    await response.aread()
             return response
         if response.status_code in _GATEWAY_STATUSES:
             await response.aclose()
@@ -1337,15 +1340,47 @@ def _leaf_exceptions(exc: BaseException) -> Iterable[BaseException]:
         yield exc
 
 
-def _describe(exc: BaseException) -> str:
+_REMOTE = "start it through mcp-remote (docs/agent-harness.md says how)"
+
+
+def _refused(response: httpx.Response, config: McpServerConfig) -> str:
+    """What an HTTP error status means to whoever wrote the config."""
+    status = response.status_code
+    if status in (401, 403) and config.headers:
+        why = f"it did not accept what is under `headers` (HTTP {status})"
+    elif status == 401:
+        why = (f"it wants a key or a login (HTTP 401): put its key under `headers`, or, "
+               f"for a login in the browser, {_REMOTE}")
+    elif status == 405:
+        why = f"it does not speak Streamable HTTP at this address (HTTP 405): {_REMOTE}"
+    else:
+        why = f"it answered HTTP {status} {response.reason_phrase}".rstrip()
+    try:
+        said = " ".join(response.text.split())[:200]
+    except httpx.StreamError:                       # it was not read
+        said = ""
+    return f"{why}. It said: {said}" if said and not said.startswith("<") else why
+
+
+def _in_words(exc: BaseException, config: McpServerConfig) -> str:
+    message = str(exc)
+    if isinstance(exc, _NoProgram):
+        return message
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.is_error:
+        return _refused(exc.response, config)
+    if isinstance(exc, httpx.ConnectError):
+        return f"nothing answers at its address, or it cannot be reached from here ({message})"
+    if isinstance(exc, McpError) and _http_404(config, exc):
+        return (f"there is no MCP server at this address (HTTP 404); when it is one that "
+                f"ends in /sse, {_REMOTE}")
+    return f"{type(exc).__name__}: {message}" if message else type(exc).__name__
+
+
+def _describe(exc: BaseException, config: McpServerConfig) -> str:
     leaves = list(_leaf_exceptions(exc))
     if not leaves:
         return "the connection was cancelled"
-    parts = []
-    for leaf in leaves[:3]:
-        message = str(leaf)
-        parts.append(message if isinstance(leaf, _NoProgram) else
-                     f"{type(leaf).__name__}: {message}" if message else type(leaf).__name__)
+    parts = [_in_words(leaf, config) for leaf in leaves[:3]]
     said = " ".join(getattr(exc, "__notes__", []))      # _Stderr.last_words
     return "; ".join(parts)[:400] + (f". It said: {said}" if said else "")
 
@@ -1445,7 +1480,7 @@ class McpClientManager:
         except (KeyboardInterrupt, SystemExit):
             raise
         except BaseException as exc:  # transports raise exception groups
-            conn.error = _redact(_describe(exc), conn.config)
+            conn.error = _redact(_describe(exc, conn.config), conn.config)
             logger.warning("MCP server %s: connection ended: %s", conn.config.name, conn.error)
         finally:
             conn.session = None
@@ -1601,8 +1636,8 @@ class McpClientManager:
         except asyncio.TimeoutError:
             conn.error = f"it did not finish connecting within {self._connect_timeout:g} s"
             if os.path.basename(conn.config.command or "") in _BROUGHT_BY:
-                conn.error += ("; the first start downloads the server, "
-                               "so try again in a minute")
+                conn.error += ("; the first start downloads the server, and one with a "
+                               "login waits for you in the browser: try again after that")
             await self._stop(conn)
 
     async def _drop_stale(self, config: McpConfig) -> None:

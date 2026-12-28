@@ -1313,7 +1313,7 @@ of its entries are disabled). A filled-in file looks like this:
 | field | meaning |
 |---|---|
 | `command` + `args`, `env`, `cwd` | a server Manifold starts (stdio). It gets the `env` you list plus the MCP SDK's few default variables (such as `HOME` and `PATH`, to which Manifold adds the folders of Homebrew, npm, uv, nvm and other Node managers, so `npx` and `uvx` work), not the rest of Manifold's environment. `cwd` must be absolute; without it the server runs where Manifold does, and in the app in your home folder. Name the folder for a server that offers files |
-| `url` + `headers` | a Streamable HTTP server. `https`, or plain `http` to localhost only; no credentials in the URL |
+| `url` + `headers` | a Streamable HTTP server that is open or takes a key; for one with a login see below. `https`, or plain `http` to localhost only; no credentials in the URL |
 | `auto_approve` | tool names that run without asking. Every other tool asks (`external_mcp_write`), whatever the server says about itself. Read again before every call, so removing a tool takes effect at once. Editing it (or `operators`) does not reconnect the server, so calls running on it are not cut |
 | `operators` | `true` lets operators give the server to a session and decide its cards; otherwise both need admin. Default `false` |
 | `enabled` | `false` keeps the entry but never connects. Default `true` |
@@ -1342,6 +1342,20 @@ Rules:
   missing, a folder that is not there. `connect_error` quotes the end of it.
   The first start with `npx` or `uvx` downloads the server; when that takes
   longer than 30 seconds, connect once more.
+- Manifold itself does not log in with a browser, and does not speak the
+  older protocol of addresses that end in `/sse`. For both, let `mcp-remote`
+  stand in between (it needs Node.js):
+
+  ```json
+  "notion": {"command": "npx",
+             "args": ["-y", "mcp-remote", "https://mcp.notion.com/mcp"]}
+  ```
+
+  The first connection opens the login in your browser. When you need longer
+  than 30 seconds for it, connect once more afterwards. The login is
+  remembered in `~/.mcp-auth`, in plain files that only your user can read. A
+  server that also takes a key (GitHub does) needs none of this: name the key
+  under `headers`.
 - `tools_tokens` is about how much a server's tools add to every request of
   a session that has it. Among well-known servers that is 600 tokens (time)
   to 20,000 (Notion), and a model with a small window has no room for the
