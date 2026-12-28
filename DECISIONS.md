@@ -22867,6 +22867,13 @@ Now the driver comes as `nvidia-headless-no-dkms-<series>` and the libraries tha
   the same one.
 
 **How it was checked**, on a real Ubuntu 24.04 (ARM, on this Mac, no GPU): the whole boot script; the
-install took 14 s, and 82 s with compiling, on a processor faster than Google's small machines have; the kernel loaded the
-prebuilt module, of the driver's version, and found no GPU. With the real apt and the lists for x86, for twelve kernels at Google on 22.04 and 24.04. Manifold ran jobs and commands on 24.04, broke
+install took 14 s, and 82 s with compiling, and the boot script from first start to end 155 s, not 284 s, on a processor
+faster than Google's small machines have; the kernel loaded the prebuilt module, of the driver's version, and found no GPU. With the real apt and the lists for x86, for twelve kernels at Google on 22.04 and 24.04. Manifold ran jobs and commands on 24.04, broke
 them in the usual ways, and ended the machine: all 8,014 files saved unchanged. **Not tried:** a real machine at Google.
+
+## 2026-12-28 - Phase 367: a machine can make a virtual environment
+
+On Ubuntu 24.04, which Google launches move to in April 2027, `pip install` refuses to install for the whole machine and names
+`python3 -m venv`. That fails on Ubuntu's own images, 22.04 too, because `python3-venv` is not in them. The boot script now
+installs it beside pip. *Switching the refusal off* (`PIP_BREAK_SYSTEM_PACKAGES`): Ubuntu's own tools on the machine, cloud-init
+and apt among them, run on that Python. Tried on a fresh 24.04 with the whole script.

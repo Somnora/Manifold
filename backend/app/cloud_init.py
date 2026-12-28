@@ -165,8 +165,9 @@ fi
 began workspace
 mkdir -p /workspace/ephemeral
 chown {login_user}:{login_user} /workspace/ephemeral
-# People's own scripts expect pip. Not every image has it.
-apt-get install -y -qq python3-pip || true
+# People's own scripts expect pip. Not every image has it. On Ubuntu 24.04 it
+# only installs into a virtual environment, and no image of Ubuntu can make one.
+apt-get install -y -qq python3-pip python3-venv || true
 
 # --- Claude Code CLI (auth is manual/interactive on first use) -------------
 began claude

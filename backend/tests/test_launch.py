@@ -72,7 +72,7 @@ async def test_user_data_installs_nothing_that_listens(orchestrator, mock_client
     assert "manifold_sidecar" not in user_data and ".service <<" not in user_data
     assert "pip install" not in user_data
     # People's own start-up scripts use pip, and not every image has it.
-    assert "apt-get install -y -qq python3-pip" in user_data
+    assert "apt-get install -y -qq python3-pip python3-venv" in user_data
     assert "tailscale" not in user_data.lower()     # direct-ssh: no tailscale
     # Claude Code CLI is installed for agent-on-box (Phase 5); auth stays
     # manual/interactive — no credentials in user-data.
