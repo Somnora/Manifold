@@ -4341,6 +4341,8 @@ class Dispatcher:
         refs = []
         if any(f.endswith(HUGGINGFACE_CACHE) for f in _model_folders(template, filesystem)):
             refs.append(parameters.get("base_model"))
+            refs += [value for p in template.parameters if p.or_repo
+                     and "/" in (value := str(parameters.get(p.name) or ""))]
         if "HF_TOKEN" in template.secret_env:
             refs += [serving.task_source_model({"parameters": parameters}),
                      parameters.get("speculative_model")]

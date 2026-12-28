@@ -22219,3 +22219,17 @@ plan over all clouds label such machines "persistent" too.
 - *A machine without the volume in its zone is not offered there,* as with a Lambda filesystem. An agent that wants
   one passes "".
 - *One function reads the storage* for these lists, Autopilot and the agent sessions (`storage_for_launch`).
+
+## 2026-12-28 - Phase 323: Whisper's models and languages are known before the job is queued
+
+`whisper-batch` took any text for its model and its language. "english" instead of "en" failed for every file, after
+the image and the model had been downloaded on a machine that costs money. The description named five of the 19
+models, not the fast `large-v3-turbo`.
+
+**What.** Both have `choices` now, copied from faster-whisper 1.2.1, the version that the job installs.
+
+- *Not only the names:* a repo with a model for faster-whisper worked until now and has to go on. `or_repo: true`
+  beside `choices` takes a value with a "/" too, for any template. The form shows a text field with suggestions then.
+- *Such a repo is looked up before the job is sent,* like the model of a server (Phase 314).
+- *An empty language is refused now.* It meant "auto", which is in the list.
+- *No weekly check:* the version is fixed in the template. Who changes it copies the two lists again.

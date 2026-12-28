@@ -588,6 +588,7 @@ export type TemplateParameter = {
   required: boolean;
   // The values it takes; the backend refuses the others.
   choices?: (string | number)[];
+  or_repo?: boolean;            // and beside them any HuggingFace repo
   min?: number;
   max?: number;
 };

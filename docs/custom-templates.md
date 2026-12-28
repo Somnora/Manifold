@@ -78,7 +78,8 @@ gpu:
 `min`, `max` and `choices` say which values a parameter takes. Any other one is
 refused when the job is queued, before a machine is launched for it, and the
 form on the Jobs page shows a list to choose from. Without them a wrong value is
-only found by your script, on a machine that you pay for.
+only found by your script, on a machine that you pay for. With `or_repo: true`
+beside its `choices` a parameter also takes any HuggingFace repo (`owner/name`).
 
 `min_vram_gib` is compared when a machine is launched only for this job: one
 with less GPU memory is refused before it costs anything. The memory of all its

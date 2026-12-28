@@ -191,22 +191,28 @@ class TemplateParameter:
     choices: tuple = ()
     min: float | None = None
     max: float | None = None
+    # Phase 323: beside its choices it takes any HuggingFace repo.
+    or_repo: bool = False
 
     @property
     def required(self) -> bool:
         return self.default is None
 
     def limits(self) -> dict:
-        """choices, min and max as far as there are any, for whoever shows
-        this parameter or writes it down."""
-        said = {"choices": list(self.choices), "min": self.min, "max": self.max}
+        """choices, or_repo, min and max as far as there are any, for whoever
+        shows this parameter or writes it down."""
+        said = {"choices": list(self.choices), "min": self.min, "max": self.max,
+                "or_repo": self.or_repo or None}
         return {key: value for key, value in said.items() if value not in (None, [])}
 
     def refuses(self, value) -> str | None:
         """What to say about a value that it does not take, else None."""
         if self.choices and value not in self.choices:
+            if self.or_repo and "/" in str(value):
+                return None
             names = ", ".join(str(choice) or '""' for choice in self.choices)
-            return f"takes one of {names}, not {shown(value)}"
+            repo = " or a HuggingFace repo (owner/name)" if self.or_repo else ""
+            return f"takes one of {names}{repo}, not {shown(value)}"
         if ((self.min is None or value >= self.min)
                 and (self.max is None or value <= self.max)):
             return None
@@ -428,7 +434,7 @@ KNOWN_KEYS = {
          "ports", "env", "gpu", "role", "secret_env", "network", "cluster",
          "user", "entrypoint", "x86_only", "needs_model", "needs_files"),
     "parameters": ("name", "type", "description", "default", "choices", "min",
-                   "max", "arg_allowlist"),
+                   "max", "or_repo", "arg_allowlist"),
     "volumes": ("host", "container", "read_only", "fallback_ephemeral",
                 "optional_persistent"),
     "ports": ("host", "container"),
@@ -539,7 +545,7 @@ def _not_as_written(raw: dict, written: dict) -> list[str]:
 
 
 def _limits(p: dict, texts: dict) -> tuple[dict, list[str]]:
-    """choices, min and max of one parameter, and what is wrong with them. When
+    """choices, or_repo, min and max of one parameter, and what is wrong with them. When
     anything is, none of them counts: in a file that is a warning, and a limit
     that is not what its author meant would refuse every job."""
     name, kind = p.get("name"), p.get("type", "string")
@@ -565,6 +571,13 @@ def _limits(p: dict, texts: dict) -> tuple[dict, list[str]]:
                       f"{value!r}: put {text} in quotes"
                       for value, text in zip(found[key], texts.get(key) or [])
                       if value != text]
+    if p.get("or_repo") is not None:
+        found["or_repo"] = yes_or_no(p["or_repo"])
+        if found["or_repo"] is None:
+            wrong.append(f"or_repo of parameter '{name}' must be true or false")
+        elif kind != "string" or not p.get("choices"):
+            wrong.append(f"or_repo of parameter '{name}' does nothing without the "
+                         f"choices of a string")
     if not wrong and found:
         if found.get("min", -math.inf) > found.get("max", math.inf):
             wrong.append(f"min of parameter '{name}' is above its max")

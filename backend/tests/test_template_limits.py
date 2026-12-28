@@ -34,6 +34,8 @@ WRONG = {
     "type: integer, min: 1, default: 0":
         "the default of parameter 'p' is not one of its own values: it takes 1 or more, not 0",
     "choices: [a, b], default: c": "it takes one of a, b, not 'c'",
+    "choices: [a, b], or_repo: maybe": "or_repo of parameter 'p' must be true or false",
+    "or_repo: true": "or_repo of parameter 'p' does nothing without the choices of a string",
 }
 
 
@@ -55,6 +57,8 @@ def test_in_a_file_it_is_a_warning_and_limits_nothing(part):
 @pytest.mark.parametrize("declared, right, wrong, said", [
     ("choices: [a, b]", "b", "B", "parameter 'p' takes one of a, b, not 'B'"),
     ('choices: ["", a]', "", "c", "takes one of \"\", a, not 'c'"),
+    ("choices: [a, b], or_repo: true", "org/m", "m",
+     "takes one of a, b or a HuggingFace repo (owner/name), not 'm'"),
     ('choices: ["on", "off"]', "on", "yes", "takes one of on, off"),
     ("type: integer, choices: [2, 4]", "4", 3, "takes one of 2, 4, not 3"),
     ("type: integer, min: 1", 1, 0, "parameter 'p' takes 1 or more, not 0"),
@@ -77,7 +81,11 @@ def test_a_limit_is_shown_and_goes_into_the_capsule():
     copy = parse_template(template_spec_yaml(template), author_role="admin")
     assert copy.parameters == template.parameters
     [plain] = parse_template(whole("")).to_api()["parameters"]
-    assert not {"min", "max", "choices"} & set(plain)
+    assert not {"min", "max", "choices", "or_repo"} & set(plain)
+    either = parse_template(whole(PARAMETER % "choices: [a, b], or_repo: true"))
+    assert either.to_api()["parameters"][0]["or_repo"] is True
+    copy = parse_template(template_spec_yaml(either), author_role="admin")
+    assert copy.parameters == either.parameters
 
 
 @pytest.mark.parametrize("name, values, said", [
@@ -88,6 +96,8 @@ def test_a_limit_is_shown_and_goes_into_the_capsule():
     ("llm-judge", {"input_name": "a", "criteria": "x", "threshold": 70}, "1 to 10"),
     ("llm-eval", {"eval_name": "a", "student_path": "b", "student_device": "gpu"},
      "one of auto, cpu, cuda"),
+    ("whisper-batch", {"language": "english"}, "one of auto, af, .*, en, .*, no, .*, yue, not"),
+    ("whisper-batch", {"model_size": "large-v4"}, "large-v3-turbo, .* or a HuggingFace repo"),
     ("sdxl-generate", {"prompt": "x", "count": 0}, "1 or more"),
     ("lerobot-act", {"dataset": "d", "steps": 0}, "1 or more"),
     ("vllm-serve", {"model_id": "org/m", "tensor_parallel": 0}, "1 or more"),

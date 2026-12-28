@@ -122,6 +122,21 @@ async def test_the_model_it_speculates_with_counts_too(machine):
     assert "org/draft cannot be downloaded" in error and not machine.sent
 
 
+@pytest.mark.parametrize("named, sent", [("org/m", False), ("large-v3", True)])
+async def test_a_model_beside_the_choices_counts_too(machine, named, sent):
+    """Whisper has names of its own, which are no repos (Phase 323)."""
+    hub = Hub(404)
+    machine.dispatcher._model_lookup = hub.inspect
+    machine.launch("i-1", filesystem="fs")
+    conn = machine.connect("i-1", [(0, "", "")])
+    job = machine.queue.enqueue(template="whisper-batch", parameters={
+        "input_dir": "inbox", "model_size": named, "language": "auto"})
+    await machine.dispatcher._run_task(machine.queue.get(job), "i-1", conn)
+    said = machine.queue.get(job)["error"] or ""
+    assert ("no such model on HuggingFace" in said) is not sent
+    assert bool(machine.sent) is sent and bool(hub.asked) is not sent
+
+
 @pytest.mark.parametrize("hub, answer", [
     (Hub(200, (401, None)), (0, "/lambda/nfs/fs/cache/huggingface/hub/models--org--m\n", "")),
     (Hub(200), (0, "", "")),

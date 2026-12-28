@@ -152,7 +152,7 @@ export function ParameterForm({
                 <option value="true">true</option>
                 <option value="false">false</option>
               </select>
-            ) : p.choices ? (
+            ) : p.choices && !p.or_repo ? (
               <select
                 className={field}
                 value={currentValue(p)}
@@ -171,8 +171,10 @@ export function ParameterForm({
                 ))}
               </select>
             ) : (
+              <>
               <input
                 className={field}
+                list={p.choices ? `${p.name}-choices` : undefined}
                 type={p.type === "string" ? "text" : "number"}
                 step={p.type === "number" ? "any" : undefined}
                 min={p.min}
@@ -186,6 +188,12 @@ export function ParameterForm({
                   setValues((v) => ({ ...v, [p.name]: e.target.value }))
                 }
               />
+              {p.choices && (
+                <datalist id={`${p.name}-choices`}>
+                  {p.choices.map((c) => <option key={c} value={c} />)}
+                </datalist>
+              )}
+              </>
             )}
             <span className="mt-1 block font-normal text-zinc-400">
               {p.description}
