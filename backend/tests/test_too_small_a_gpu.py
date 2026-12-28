@@ -11,7 +11,10 @@ from fastapi.testclient import TestClient
 from app.estimates import too_small
 from app.lambda_api import MockLambdaClient
 from app.main import create_app
+from app.templates import load_templates
 from tests.conftest import make_settings, mock_connect_fn
+from tests.harness_support import REPO_TEMPLATES_DIR
+from tests.test_cross_cloud_placement import three_clouds
 
 
 def machine(gpus, each, said=""):
@@ -52,3 +55,35 @@ def test_no_machine_is_launched_for_it(tmp_path):
         assert client.get("/tasks").json()["tasks"] == []
         said = client.post("/tasks", json={**job, "gpu_type": "gpu_1x_a10"})
         assert said.status_code == 202, said.text
+
+
+def test_the_catalog_says_which_machines_a_job_is_refused(tmp_path):
+    """The form on the Jobs page proposed the cheapest GPU, also to a job that is
+    refused it (Phase 321). Both ask the same two questions."""
+    app = create_app(make_settings(tmp_path), lambda_client=MockLambdaClient(),
+                     storage_factory=lambda fs: None, connect_fn=mock_connect_fn,
+                     sidecar_factory=lambda conn: None, env_path=tmp_path / ".env")
+    with TestClient(app) as client:
+        three_clouds(client)
+        orchestrator = client.app.state.orchestrator
+        templates = load_templates(REPO_TEMPLATES_DIR)[0]
+        refused = {}
+        for cloud in ("lambda", "gcp", "shadeform"):
+            specs = client.portal.call(
+                orchestrator.providers.get_provider(cloud).list_instance_types)
+            for name in ("axolotl-finetune", "gpu-smoke", "script-run"):
+                said = client.get("/instance-types",
+                                  params={"provider": cloud, "template": name}).json()
+                assert {spec.name for spec in specs} == set(said)
+                for spec in specs:
+                    why = (orchestrator.wrong_processor(templates[name],
+                                                        instance_type=spec.name)
+                           or too_small(templates[name], spec))
+                    assert said[spec.name].get("unsuitable") == why, (cloud, name)
+                refused[cloud, name] = [n for n, m in said.items() if "unsuitable" in m]
+        assert "n1-standard-4-t4" in refused["gcp", "axolotl-finetune"]
+        assert "cpu_4x_general" in refused["lambda", "gpu-smoke"]
+        assert refused["lambda", "script-run"] == []
+        plain = client.get("/instance-types", params={"provider": "gcp"}).json()
+        assert not any("unsuitable" in machine for machine in plain.values())
+        assert client.get("/instance-types", params={"template": "nope"}).status_code == 404

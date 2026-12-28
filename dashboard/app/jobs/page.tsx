@@ -480,6 +480,7 @@ export default function JobsPage() {
                   terminate), or leave off to run on a connected instance. */}
               <AutoManageControls
                 value={auto}
+                template={selected}
                 isServer={serverTemplates.has(selected)}
                 onChange={setAuto}
               />

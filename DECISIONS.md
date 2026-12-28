@@ -22187,3 +22187,19 @@ anyway, so it costs no step and no line for another action.
 - *A volume that Manifold did not make is left out,* because it is never mounted.
 - *A launch may name none now,* as over MCP. It had to, so no agent could launch at Shadeform at all. The
   approval card says "none, nothing outlives it".
+
+## 2026-12-28 - Phase 321: a job is offered the cheapest machine that it is not refused
+
+The form on the Jobs page proposed the cheapest GPU of the cloud. At Google that is a T4 with 16 GB, also for a
+training that needs 24, and the job was refused when it was sent (Phase 250).
+
+**What.** `GET /instance-types?template=` answers with `unsuitable`, a reason, on each machine that a job of this
+template is refused: too little GPU memory, or an ARM processor for an x86 image. The form proposes the cheapest of
+the others, lists the refused ones last and does not let them be chosen; the cost estimate does the same.
+
+- *The backend says it,* with the two functions that refuse the job. Comparing the numbers in the page would have
+  been a second copy of the rule.
+- *It is asked when the box is ticked,* and again for another template. Before, the page asked a cloud for its
+  machines on each visit, needed or not.
+- *A machine's name says how many GPUs and CPUs it has.* Google sells the same T4 at $0.54 and at $0.73, and the
+  form showed the same words for both; "A100 (40 GB)" stood for one and for eight.

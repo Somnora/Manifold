@@ -705,7 +705,6 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
             <option key={name} value={name} disabled={!available}>
               {formatMoney(t.price_usd_per_hour)}/hr ·{" "}
               {machineName(t)}
-              {t.specs.gpus > 1 ? ` · ${t.specs.gpus}x` : ""}
               {available
                 ? ""
                 : reportsCapacity(t)
@@ -1033,9 +1032,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
               <span className="font-medium text-zinc-700">
                 {formatMoney(selectedType.price_usd_per_hour)}/hr
               </span>{" "}
-              {machineName(selectedType)}:{" "}
-              {selectedType.specs.gpus} GPU, {selectedType.specs.vcpus} vCPU,{" "}
-              {selectedType.specs.memory_gib} GiB RAM
+              {machineName(selectedType)} · {selectedType.specs.memory_gib} GiB RAM
             </span>
           ) : (
             ""

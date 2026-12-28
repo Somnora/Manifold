@@ -30,6 +30,7 @@ import time
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Annotated
 from urllib.parse import quote
 
@@ -2602,8 +2603,25 @@ def create_app(
         return entry.get("regions_offered") or []
 
     @app.get("/instance-types")
-    async def instance_types(provider: str = "lambda"):
-        return await _catalog_for(provider)
+    async def instance_types(provider: str = "lambda", template: str = ""):
+        """The machines of one cloud. With a template, each one that a job of it
+        would be refused says why, as `unsuitable` (Phase 321)."""
+        machines = await _catalog_for(provider)
+        if not template:
+            return machines
+        job = templates.get(template)
+        if job is None:
+            raise HTTPException(404, f"Unknown template '{template}'.")
+        from .estimates import too_small
+        for name, machine in machines.items():
+            why = (orchestrator.wrong_processor(job, instance_type=name)
+                   or too_small(job, SimpleNamespace(
+                       name=name, gpus=machine["specs"]["gpus"], gpu_ram_gb=None,
+                       gpu_type=machine["gpu_description"],
+                       description=machine["description"])))
+            if why:
+                machine["unsuitable"] = why
+        return machines
 
     @app.get("/gpu-guide")
     async def gpu_guide_route(provider: str = "lambda"):

@@ -24,7 +24,8 @@ const CLOUDS = [LAMBDA_PROVIDER, "gcp"];
 // make is never mounted.
 type Storage = { name: string; region: string; label: string; usable: boolean };
 
-const NOTHING: [Record<string, InstanceTypeInfo>, Region[], Storage[]] = [{}, [], []];
+const NO_TYPES: Record<string, InstanceTypeInfo> = {};
+const NOTHING: [Region[], Storage[]] = [[], []];
 
 async function storageOf(cloud: string): Promise<Storage[]> {
   if (cloud === LAMBDA_PROVIDER)
@@ -68,10 +69,13 @@ export type AutoManageState = {
 // it is locked to a zone.
 export function AutoManageControls({
   value,
+  template,
   isServer,
   onChange,
 }: {
   value: AutoManageState;
+  // The chosen job: not every machine is large enough for it.
+  template: string;
   // The chosen job runs until it is stopped. The backend refuses one here:
   // its machine would never be given back. Said before it is sent.
   isServer: boolean;
@@ -89,19 +93,21 @@ export function AutoManageControls({
       : usual || settingsError
         ? LAMBDA_PROVIDER
         : "");
-  const { data: offer, error: loadError } = usePolling(
-    async () =>
-      cloud
-        ? Promise.all([
-            api.instanceTypes(cloud),
-            api.regions(cloud),
-            storageOf(cloud),
-          ])
-        : NOTHING,
+  const ask = value.enabled && cloud !== "";
+  const { data: offered, error: typesError } = usePolling(
+    async () => (ask ? api.instanceTypes(cloud, template) : NO_TYPES),
     ONCE,
-    cloud,
+    `${ask} ${cloud} ${template}`,
   );
-  const [types, regions, filesystems] = offer ?? NOTHING;
+  const { data: places, error: placesError } = usePolling(
+    async () =>
+      ask ? Promise.all([api.regions(cloud), storageOf(cloud)]) : NOTHING,
+    ONCE,
+    `${ask} ${cloud}`,
+  );
+  const loadError = typesError || placesError;
+  const types = offered ?? NO_TYPES;
+  const [regions, filesystems] = places ?? NOTHING;
   const google = cloud === "gcp";
 
   const set = (patch: Partial<AutoManageState>) =>
@@ -115,7 +121,11 @@ export function AutoManageControls({
           t,
           available: launchRegions(t).length > 0,
         }))
-        .sort((a, b) => Number(b.available) - Number(a.available)),
+        .sort(
+          (a, b) =>
+            Number(!!a.t.unsuitable) - Number(!!b.t.unsuitable) ||
+            Number(b.available) - Number(a.available),
+        ),
     [types],
   );
 
@@ -144,12 +154,14 @@ export function AutoManageControls({
   );
 
   // What the four start with, and what they become when one of them changes:
-  // the cheapest GPU to be had, a region that has it (one where a filesystem
+  // the cheapest GPU to be had that suits the job, a region that has it (one where a filesystem
   // is, if there is one) and a filesystem in that region. All at once, so that
   // no step works with what the one before has just replaced.
   useEffect(() => {
-    if (!value.enabled || !cloud || !offer) return;
-    const gpu_type = types[value.gpu_type] ? value.gpu_type : cheapestGpu(types);
+    if (!value.enabled || !cloud || !offered || !places) return;
+    const chosen = types[value.gpu_type];
+    const gpu_type =
+      chosen && !chosen.unsuitable ? value.gpu_type : cheapestGpu(types);
     const avail = launchRegions(types[gpu_type]);
     const priced = types[gpu_type]?.price_basis_region;
     const region =
@@ -170,16 +182,25 @@ export function AutoManageControls({
       filesystem !== value.filesystem
     )
       onChange(next);
-  }, [value, cloud, offer, types, filesystems, fsRegions, onChange]);
+  }, [value, cloud, offered, places, types, filesystems, fsRegions, onChange]);
 
   const field =
     "w-full min-w-0 max-w-full rounded border border-zinc-300 bg-white px-2 py-1 text-xs";
   const outOfCapacity =
     !!selectedType && launchRegions(selectedType).length === 0;
   const noFs =
-    offer !== null && value.region !== "" && !fsInRegion.some((f) => f.usable);
+    places !== null && value.region !== "" && !fsInRegion.some((f) => f.usable);
   const place = google ? "zone" : "region";
   const storage = google ? "data volume" : "filesystem";
+  const problem = selectedType?.unsuitable
+    ? `No machine there suits this job: ${selectedType.unsuitable}.`
+    : outOfCapacity
+      ? "That GPU is out of capacity everywhere right now. Manifold will keep waiting for a slot, or pick another GPU."
+      : noFs && fsRegions.size > 0
+        ? `No ${storage} in this ${place}. Pick a ${place} where you have one.`
+        : noFs
+          ? `You have no ${storage} there yet. Make one on the Storage page: the job's files have to be somewhere when its machine is gone.`
+          : "";
 
   return (
     <div className="rounded border border-sky-200 bg-sky-50/60 p-3">
@@ -245,10 +266,19 @@ export function AutoManageControls({
                 onChange={(e) => set({ gpu_type: e.target.value })}
               >
                 {typeOptions.map(({ name, t, available }) => (
-                  <option key={name} value={name} disabled={!available}>
+                  <option
+                    key={name}
+                    value={name}
+                    title={t.unsuitable}
+                    disabled={!available || !!t.unsuitable}
+                  >
                     {formatMoney(t.price_usd_per_hour)}/hr ·{" "}
                     {machineName(t)}
-                    {available ? "" : " · out of capacity"}
+                    {t.unsuitable
+                      ? " · not for this job"
+                      : available
+                        ? ""
+                        : " · out of capacity"}
                   </option>
                 ))}
               </select>
@@ -291,15 +321,7 @@ export function AutoManageControls({
               </select>
             </label>
           </div>
-          {(outOfCapacity || noFs) && (
-            <p className="mt-2 text-xs text-amber-700">
-              {outOfCapacity
-                ? "That GPU is out of capacity everywhere right now. Manifold will keep waiting for a slot, or pick another GPU."
-                : fsRegions.size > 0
-                  ? `No ${storage} in this ${place}. Pick a ${place} where you have one.`
-                  : `You have no ${storage} there yet. Make one on the Storage page: the job's files have to be somewhere when its machine is gone.`}
-            </p>
-          )}
+          {problem && <p className="mt-2 text-xs text-amber-700">{problem}</p>}
           {selectedType?.price_basis && (
             <p className="mt-2 text-xs text-zinc-500">
               {selectedType.price_basis}

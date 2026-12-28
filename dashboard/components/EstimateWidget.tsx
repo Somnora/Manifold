@@ -37,9 +37,9 @@ export function EstimateWidget({
   const [pickedGpu, setPickedGpu] = useState("");
   const controlled = !!instanceType;
   const { data: offered, error: typesError } = usePolling(
-    () => api.instanceTypes(provider),
+    () => api.instanceTypes(provider, template),
     ONCE,
-    provider,
+    `${provider} ${template}`,
   );
   const types = offered ?? NO_TYPES;
   const options = useMemo(

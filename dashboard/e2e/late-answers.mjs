@@ -549,6 +549,25 @@ async function jobOnItsOwnMachine() {
   await field("Region").selectOption("r1");
   is = await shows("lambda cheap r1 ");
   ok(is === true, `a region without a filesystem does not keep the one before (${is})`);
+
+  // The cheapest machine is too small for a training, which is refused it.
+  await page.route(asks("/instance-types", "gcp"), async (route) => {
+    const machine = (price, more = {}) => ({
+      description: "", gpu_description: `${price} dollar GPU`, price_usd_per_hour: price,
+      specs: { gpus: 1, vcpus: 8, memory_gib: 64 }, regions_with_capacity: null,
+      regions_offered: ["x1-a", "x2-a"], ...more });
+    const training = new URL(route.request().url()).searchParams.get("template") === "axolotl-finetune";
+    return route.fulfill({ json: { large: machine(9),
+      google: machine(3, training ? { unsuitable: "google has 16 GB" } : {}) } });
+  });
+  await field("Cloud").selectOption("gcp");
+  is = await shows("gcp google x2-a busy");
+  ok(is === true, `a small job gets the cheapest machine (${is})`);
+  await page.locator("select", { has: page.locator('option[value="gpu-smoke"]') })
+    .first().selectOption("axolotl-finetune");
+  is = await shows("gcp large x2-a busy");
+  ok(is === true && await field("GPU").locator("option:disabled", { hasText: "not for this job" }).count() === 1,
+     `a larger one the cheapest that is large enough (${is})`);
   await page.close();
 }
 

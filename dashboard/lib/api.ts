@@ -197,6 +197,8 @@ export type InstanceTypeInfo = {
   // Where the type is SOLD. Sent only by a cloud that cannot say where it
   // is in stock; a launch there may still be turned away for capacity.
   regions_offered?: string[];
+  // Why a job of the template that was asked about is refused this machine.
+  unsuitable?: string;
 };
 
 // Where a type can be asked for: the regions with capacity when the cloud
@@ -225,20 +227,24 @@ export function machinesByPrice(
   );
 }
 
-// Lambda calls the GPU of a machine that has none "N/A".
+// "8x A100 (80 GB) · 124 vCPUs". Google sells one GPU with more or fewer CPUs,
+// at several prices. Lambda calls the GPU of a machine that has none "N/A".
 export function machineName(t: InstanceTypeInfo): string {
-  return (t.specs.gpus !== 0 && t.gpu_description) || t.description;
+  if (t.specs.gpus === 0 || !t.gpu_description) return t.description;
+  const count = t.specs.gpus > 1 ? `${t.specs.gpus}x ` : "";
+  return `${count}${t.gpu_description} · ${t.specs.vcpus} vCPUs`;
 }
 
 // What a form proposes until somebody chooses: the cheapest GPU that can be
-// asked for somewhere. Lambda also sells a machine without a GPU, and by
-// price alone every form proposed that one while it was in stock.
+// asked for somewhere and suits the job. Lambda also sells a machine without a
+// GPU, and by price alone every form proposed that one while it was in stock.
 export function cheapestGpu(types: Record<string, InstanceTypeInfo>): string {
   const machines = machinesByPrice(types);
-  const free = machines.find(
+  const suited = machines.filter(([, t]) => !t.unsuitable);
+  const free = suited.find(
     ([, t]) => t.specs.gpus !== 0 && launchRegions(t).length > 0,
   );
-  return (free ?? machines[0])?.[0] ?? "";
+  return (free ?? suited[0] ?? machines[0])?.[0] ?? "";
 }
 
 export type Region = { code: string; name: string };
@@ -1189,9 +1195,11 @@ export const api = {
   // without one (for Lambda), but every submit route now treats a missing
   // provider as the account default, so a caller that omits it here can be
   // listing one cloud and submitting to another. See LAMBDA_PROVIDER.
-  instanceTypes: (provider: string) =>
+  // With a template, the machines that a job of it is refused say why.
+  instanceTypes: (provider: string, template = "") =>
     request<Record<string, InstanceTypeInfo>>(
-      `/instance-types?provider=${encodeURIComponent(provider)}`,
+      `/instance-types?provider=${encodeURIComponent(provider)}` +
+        (template ? `&template=${encodeURIComponent(template)}` : ""),
     ),
 
   regions: (provider: string) =>
