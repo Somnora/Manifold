@@ -658,7 +658,7 @@ class ModelInspector:
             unknown = empty_metadata(
                 repo, "huggingface", error=_api_error(status, bool(token)))
             if status in (401, 403, 404):
-                unknown["refused"] = unknown["error"]
+                unknown["refused"] = f"{repo} cannot be downloaded. {unknown['error']}"
             return unknown, True
         sha = api.get("sha")
         revision = sha if isinstance(sha, str) and _SHA_RE.match(sha) \

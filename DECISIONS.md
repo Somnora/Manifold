@@ -22088,3 +22088,6 @@ in the dispatcher, because jobs come from six places and all go through it.
 - *A model on the filesystem* (`/data/models/...`, an adapter under `/data/outputs/...`) is looked for like
   the files of Phase 313. No template has to name it: a value that leads into a mount which the job may only
   read is something that it needs. A machine without a filesystem cannot have it, which is said too.
+- *Tried on a real Ubuntu* (Phases 312 to 314): a wrong name, an adapter that is not there, a folder that only
+  root may look into, a file that another machine writes meanwhile, a cancel, a disk that is mounted later and
+  a silent network. Each job ran once or not at all, with the right reason.

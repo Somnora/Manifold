@@ -119,7 +119,7 @@ async def test_the_model_it_speculates_with_counts_too(machine):
         async def fetch(self, url, headers):
             return (401, None) if "draft" in url else await super().fetch(url, headers)
     error, _ = await machine.serve(Two(200), speculative_model="org/draft")
-    assert "there is no such repo" in error and not machine.sent
+    assert "org/draft cannot be downloaded" in error and not machine.sent
 
 
 @pytest.mark.parametrize("hub, answer", [
