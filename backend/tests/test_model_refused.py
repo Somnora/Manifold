@@ -136,7 +136,7 @@ async def test_a_server_is_sent(machine, hub, answer):
 @needs_a_shell
 @pytest.mark.parametrize("there, found", [
     (None, False), ("hub/models--org--other", False), ("hub/models--Org--M", True),
-    ("org_m-Q4.gguf", True)])
+    ("org_m-Q4.gguf", True), ("token/of its own", True)])
 async def test_the_cache_is_looked_through(tmp_path, monkeypatch, there, found):
     import os
 

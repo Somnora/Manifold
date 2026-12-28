@@ -3990,10 +3990,8 @@ class Dispatcher:
         # initializable (fabric manager on SXM boxes), instead of burning
         # billed minutes on a container that dies with "No CUDA GPUs".
         await self._ensure_gpu_ready(conn, instance_id, task_id)
-        missing = (
-            await self._missing_file(
-                conn, task_id, needs_files.wanted(template, parameters), filesystem)
-            or await self._refused_model(conn, template, parameters, filesystem))
+        missing = await self._what_is_missing(
+            conn, task_id, template, parameters, filesystem)
         # Stopped while it waited for the GPU (a sibling failed, or its user
         # cancelled it): no secret delivered, no container started.
         if self._settle_if_stopped(task_id, instance_id):
@@ -4324,6 +4322,30 @@ class Dispatcher:
             self.touch_activity(instance_id)   # waiting is not idleness
             await asyncio.sleep(poll)
 
+    async def _what_is_missing(self, conn: ManagedConnection, task_id: str,
+                               template: JobTemplate, parameters: dict,
+                               filesystem: str | None) -> str | None:
+        """Why the job could only fail: a file or a model that it needs, or
+        that its config names, is not there for it."""
+        said = await self._missing_file(
+            conn, task_id, needs_files.wanted(template, parameters), filesystem)
+        given = "HF_TOKEN" in template.secret_env
+        said = said or await self._refused_model(conn, template, [
+            serving.task_source_model({"parameters": parameters}),
+            parameters.get("speculative_model")] if given else [], filesystem)
+        for path in needs_files.configs(template, parameters) if filesystem else ():
+            if said or self._stop_reason(task_id) is not None:
+                break
+            try:
+                code, text, _ = await conn.run(needs_files.read_command(path, filesystem))
+            except Exception:       # noqa: BLE001 - sending the job says it better
+                break
+            files, model = needs_files.named_in(text, template) if code == 0 else ([], "")
+            said = (await self._missing_file(conn, task_id, files, filesystem)
+                    or await self._refused_model(conn, template, [model], filesystem))
+            said = said and f"{said.rstrip('.')}. It is named in {path}."
+        return said
+
     async def _missing_file(self, conn: ManagedConnection, task_id: str,
                             paths: list[str], filesystem: str | None) -> str | None:
         """Why the job cannot run: a file that it needs is not there (Phase
@@ -4350,22 +4372,30 @@ class Dispatcher:
         return said
 
     async def _refused_model(self, conn: ManagedConnection, template: JobTemplate,
-                             parameters: dict, filesystem: str | None) -> str | None:
-        """Why the server cannot load its model: HuggingFace has none of that
-        name or keeps it from our token, which is the token the server gets
-        (Phase 314). It ended there after its image had been downloaded."""
-        if self._model_lookup is None or "HF_TOKEN" not in template.secret_env:
+                             refs: list, filesystem: str | None) -> str | None:
+        """Why the job cannot load one of these models: HuggingFace has none of
+        that name or keeps it from our token (Phase 314), or the job is not
+        given that token. It ended there after its image had been downloaded."""
+        if self._model_lookup is None:
             return None
+        ours = self.settings.hf_token
+        given = "HF_TOKEN" in template.secret_env
         root = volumes.mount_path(filesystem) if filesystem else EPHEMERAL_ROOT
         folders = [v.host.replace(PERSISTENT_TOKEN, root) for v in template.volumes
-                   if v.fallback_ephemeral]
-        for ref in (serving.task_source_model({"parameters": parameters}),
-                    parameters.get("speculative_model")):
+                   if v.host.startswith(f"{PERSISTENT_TOKEN}/cache/")]
+        for ref in refs:
             if not ref or str(ref).startswith("/"):
                 continue
             try:
-                refused = (await self._model_lookup(
-                    str(ref), self.settings.hf_token)).get("refused")
+                meta = await self._model_lookup(str(ref), ours if given else "")
+                refused = meta.get("refused")
+                if refused and not given:
+                    if ours:
+                        refused = (await self._model_lookup(str(ref), ours)).get("refused")
+                    if meta.get("gated") or not refused:
+                        refused = (f"{refused or f'{ref} needs a HuggingFace token'}. "
+                                   f"{template.name} is not given HF_TOKEN; a copy of it "
+                                   f"with secret_env: [HF_TOKEN] is")
                 if refused and not (await conn.run(needs_files.cached_command(
                         split_model_ref(str(ref))[0], folders)))[1].strip():
                     return f"The job did not run: {refused}"

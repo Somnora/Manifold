@@ -110,7 +110,8 @@ needs_files:
 ```
 
 A parameter whose value is a path inside a `read_only` mount of the
-filesystem is looked for without being named here.
+filesystem is looked for without being named here. If one of the files is a
+YAML config, what it names in those mounts is looked for too.
 
 ## The rules (same jail as the bundled set)
 

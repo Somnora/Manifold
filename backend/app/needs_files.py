@@ -8,6 +8,8 @@ before that now.
 import re
 import shlex
 
+import yaml
+
 from . import volumes
 from .templates import (PERSISTENT_TOKEN, PLACEHOLDER_RE, JobTemplate,
                         substitute_parameters)
@@ -15,6 +17,7 @@ from .templates import (PERSISTENT_TOKEN, PLACEHOLDER_RE, JobTemplate,
 NOT_THERE_EXIT = 66                     # sysexits.h: EX_NOINPUT
 LOOK_AGAIN = (3, 5, 7)                  # seconds before each further look
 NAMES = 20
+CONFIG_BYTES = 200_000
 
 
 def wanted(template: JobTemplate, parameters: dict) -> list[str]:
@@ -29,18 +32,61 @@ def wanted(template: JobTemplate, parameters: dict) -> list[str]:
             continue
         path = substitute_parameters(text, parameters).removeprefix(f"{PERSISTENT_TOKEN}/")
         paths.append(path)
+    return _looked_for(paths + _inside(template, parameters.values()))
+
+
+def _looked_for(paths: list[str]) -> list[str]:
+    return [path for path in dict.fromkeys(paths) if ".." not in path.split("/")]
+
+
+def _inside(template: JobTemplate, values) -> list[str]:
+    """What these values name in the folders that the job may only read."""
+    paths = []
     for volume in template.volumes:
         if not volume.read_only or not volume.host.startswith(PERSISTENT_TOKEN) or (
                 "{{" in volume.host):
             continue
         inside = volume.container.rstrip("/") + "/"
-        for value in map(str, parameters.values()):
+        for value in map(str, values):
             # Only a whole value can have a blank in its path: "a=/x b=/y".
             for part in [value] if value.startswith(inside) else re.split(r"[\s,=]+", value):
                 if part.startswith(inside):
                     paths.append("/".join((volume.host.removeprefix(PERSISTENT_TOKEN).strip("/"),
                                            part.removeprefix(inside).rstrip("/"))))
-    return [path for path in dict.fromkeys(paths) if ".." not in path.split("/")]
+    return paths
+
+
+def configs(template: JobTemplate, parameters: dict) -> list[str]:
+    """The YAML files among what the job needs: a training's config, which
+    names its dataset and its model (Phase 315)."""
+    return [path for path in wanted(template, parameters) if path.endswith((".yaml", ".yml"))]
+
+
+def read_command(path: str, filesystem: str) -> str:
+    return (f"head -c {CONFIG_BYTES} -- "
+            f"{shlex.quote(f'{volumes.mount_path(filesystem)}/{path}')}")
+
+
+def named_in(text: str, template: JobTemplate) -> tuple[list[str], str]:
+    """(files, model): what a config names in the folders that the job may only
+    read, and its base_model. Patterns and values that the program fills in
+    itself are left out, and so is a file that is no YAML."""
+    try:
+        config = yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError, RecursionError):
+        return [], ""
+    values, seen, left = [], set(), [config]
+    while left:                         # an anchor can stand in it many times
+        part = left.pop()
+        if isinstance(part, str):
+            values.append(part)
+        elif isinstance(part, (dict, list)) and id(part) not in seen:
+            seen.add(id(part))
+            left += part.values() if isinstance(part, dict) else part
+    files = [path for path in _inside(template, sorted(values))
+             if not re.search(r"[*?\[{$]", path)]
+    model = config.get("base_model") if isinstance(config, dict) else None
+    return _looked_for(files), model if isinstance(model, str) else ""
 
 
 def look_command(paths: list[str], filesystem: str) -> str:
@@ -66,10 +112,11 @@ def look_command(paths: list[str], filesystem: str) -> str:
 
 def cached_command(repo: str, folders: list[str]) -> str:
     """Shell that prints something when one of these folders has files of the
-    model already, or when nobody can tell. A server loads those although
-    HuggingFace refuses the model now."""
+    model already, or a token of its own, or when nobody can tell. A job loads
+    such a model although HuggingFace refuses it to us now."""
     name = shlex.quote("*" + repo.replace("/", "*") + "*")
-    return (f"for d in {' '.join(map(shlex.quote, folders))}; do [ ! -e \"$d\" ] || "
+    return (f"for d in {' '.join(map(shlex.quote, folders))}; do "
+            f"[ ! -s \"$d/token\" ] || echo token; [ ! -e \"$d\" ] || "
             f"find \"$d\" -maxdepth 3 -iname {name} 2>&1 | head -n 1; done")
 
 

@@ -22091,3 +22091,18 @@ in the dispatcher, because jobs come from six places and all go through it.
 - *Tried on a real Ubuntu* (Phases 312 to 314): a wrong name, an adapter that is not there, a folder that only
   root may look into, a file that another machine writes meanwhile, a cancel, a disk that is mounted later and
   a silent network. Each job ran once or not at all, with the right reason.
+
+## 2026-12-27 - Phase 315: what a training's config names is looked for too
+
+The config of a training was looked for (Phase 313), but not what stands in it. A dataset that had another
+name, or a gated base model, ended the training after Axolotl's image, the largest of ours, was downloaded.
+
+**What.** When one of the files that a job needs is a YAML file, the dispatcher reads it on the machine. Its
+values that lead into a read-only folder of the job are looked for, and its `base_model` is asked about at
+HuggingFace. The reason names the config.
+
+- *Patterns and values with a variable* (`*.jsonl`, `${x}`) are left out: the program finds those itself.
+- *With the token that the job gets,* which for Axolotl is none: only the servers are given `HF_TOKEN`. When
+  our token could load the model, the reason says so, and that a copy of the template with
+  `secret_env: [HF_TOKEN]` gets it. Whether the bundled trainings should get it is the owner's decision.
+- *A token that lies in the cache folder* counts as access: HuggingFace's own library reads it there.
