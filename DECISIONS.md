@@ -22845,3 +22845,28 @@ the real apt of both Ubuntus say what the driver step would install (in Docker, 
 
 **How it was checked:** the driver step ran against Ubuntu's real package lists of today for eight kernels, with a stand-in for
 apt. **Not tried:** a real machine at Google with 24.04, with the open modules, or building its own.
+
+**Corrected by Phase 366, an hour later:** the mismatch did not happen on real machines, because the driver's package compiled
+modules of its own, which come first. And 615-open, taken for kernel 1073 here, is an empty package that brings 620.
+
+## 2026-12-28 - Phase 366: a Google machine no longer compiles a driver that is there ready-made
+
+The boot script asked for two things: Ubuntu's prebuilt NVIDIA modules for the running kernel, and `nvidia-driver-<series>`.
+The second depends on `nvidia-dkms-<series>`, and only the package for the newest kernel stands in for that one, never the one
+for a certain kernel. So every machine compiled the modules as well, in paid time, and used its own.
+
+Now the driver comes as `nvidia-headless-no-dkms-<series>` and the libraries that `nvidia-driver` would bring for jobs
+(compute, video, OpenGL). What is missing is the driver for a screen.
+
+- The check of Phase 364 is what makes this safe: without the compiled modules, a driver and modules of two versions really do
+  not work together. It compares the version of the library that the package brings, and no longer the package's own. A series
+  that ended leaves an empty package with its old number, which brings the next series.
+- No series fits: `nvidia-driver-580-server` and the kernel's headers, so the machine compiles, as all did until now.
+- *A kernel that somebody installs by hand later* has no modules until `linux-modules-nvidia-<series>-<kernel>` is installed.
+  Before, it was compiled for by itself. Ubuntu's own updates leave the kernel alone (Phase 292), and Google's restart starts
+  the same one.
+
+**How it was checked**, on a real Ubuntu 24.04 (ARM, on this Mac, no GPU): the whole boot script; the
+install took 14 s, and 82 s with compiling, on a processor faster than Google's small machines have; the kernel loaded the
+prebuilt module, of the driver's version, and found no GPU. With the real apt and the lists for x86, for twelve kernels at Google on 22.04 and 24.04. Manifold ran jobs and commands on 24.04, broke
+them in the usual ways, and ended the machine: all 8,014 files saved unchanged. **Not tried:** a real machine at Google.

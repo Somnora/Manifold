@@ -58,7 +58,7 @@ def test_driver_install_discovers_the_series_for_the_running_kernel():
     script = build_user_data()
     assert 'KVER="$(uname -r)"' in script
     assert "linux-modules-nvidia-$DRIVER-$KVER" in script
-    assert "nvidia-dkms-580-server" in script        # DKMS fallback survives
+    assert "nvidia-driver-580-server" in script      # DKMS fallback survives
     # Still guarded: boxes that ship drivers (Lambda) skip the whole block.
     assert "command -v nvidia-smi" in script
 

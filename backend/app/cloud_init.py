@@ -68,19 +68,21 @@ began driver
 # using a plain Ubuntu image (chosen because it consumes cloud-init
 # user-data, the same rider Lambda boots with). The -gcp package carries
 # prebuilt kernel modules for GCE's kernel; the fallback DKMS-builds on
-# anything else. Takes several minutes: the dispatcher's GPU probe holds
-# jobs until a container can actually see the card, so slow is safe.
+# anything else. Takes a while: the dispatcher's GPU probe holds jobs until a
+# container can actually see the card, so slow is safe.
 if ! command -v nvidia-smi >/dev/null; then
   again apt-get update -qq
   # Discover, never guess: prebuilt kernel modules exist per driver series and
   # exact kernel, and the line of series moves. The 2026-08-15 gate had 535,
   # 565, 580 and 595 for its kernel, and not the 570 that stood here.
-  # A driver and its modules must also be of ONE version, or nvidia-smi says
-  # "Driver/library version mismatch" and no job gets the GPU. A new version
-  # comes with modules for the newest kernel only, and an image can be one
-  # kernel behind. apt installs both all the same, so it is asked here
-  # (Phase 364). Those without -open first, then the newest; none before 580,
-  # the first one for containers with CUDA 13.
+  # nvidia-driver-... compiles its own modules beside them, for minutes, so the
+  # driver comes as the packages "no-dkms" (Phase 366). Then the two must be of
+  # ONE version, or nvidia-smi says "Driver/library version mismatch" and no job
+  # gets the GPU: a new version has modules for the newest kernel only, and an
+  # image can be one kernel behind. The version is that of the library the
+  # package brings, because the one of a series that ended brings the next
+  # series. Those without -open first, then the newest; none before 580, the
+  # first one for containers with CUDA 13.
   KVER="$(uname -r)"
   version_in() {{ apt-cache show --no-all-versions "$1" 2>/dev/null | sed -nE "s/^$2([0-9.]+).*/\\1/p" | head -n 1 || true; }}
   DRIVER=""
@@ -89,15 +91,18 @@ if ! command -v nvidia-smi >/dev/null; then
       | sort -t- -k3,3 -k1,1nr); do
     [ "${{KIND%%-*}}" -ge 580 ] || continue
     MADE="$(version_in "linux-modules-nvidia-$KIND-$KVER" "Depends: .*nvidia-kernel-common-[0-9]+-server \\(>= ")"
-    COMES="$(version_in "nvidia-driver-$KIND" "Version: ")"
+    COMES="$(version_in "nvidia-headless-no-dkms-$KIND" "Depends: .*libnvidia-compute-${{KIND%-open}} \\(= ")"
     if [ -n "$MADE" ] && [ "$MADE" = "$COMES" ]; then DRIVER="$KIND"; break; fi
     echo "manifold: not driver $KIND: it is $COMES, its modules for $KVER are $MADE"
   done
   if [ -n "$DRIVER" ]; then
-    apt-get install -y -qq "linux-modules-nvidia-$DRIVER-$KVER" "nvidia-driver-$DRIVER"
+    OF="${{DRIVER%-open}}"
+    apt-get install -y -qq "linux-modules-nvidia-$DRIVER-$KVER" "nvidia-headless-no-dkms-$DRIVER" \
+      "nvidia-utils-$OF" "libnvidia-decode-$OF" "libnvidia-encode-$OF" "libnvidia-extra-$OF" \
+      "libnvidia-fbc1-$OF" "libnvidia-gl-$OF"
   else
-    # None goes with this kernel: the machine builds the modules itself.
-    apt-get install -y -qq "linux-headers-$KVER" nvidia-dkms-580-server nvidia-driver-580-server
+    # None goes with this kernel: the machine compiles the modules itself.
+    apt-get install -y -qq "linux-headers-$KVER" nvidia-driver-580-server
   fi
   modprobe nvidia || true
 fi

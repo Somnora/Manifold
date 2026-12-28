@@ -164,11 +164,12 @@ MODULES = "linux-modules-nvidia-{}-6.8.0-1073-gcp"
 
 
 @pytest.mark.parametrize("made_for,takes", [
-    # As on 2026-12-28 for the kernel before the newest but one: by number, so
-    # without asking, 595 came, whose modules are of another version.
+    # As on 2026-12-28 for a kernel that is behind. The package of 615, which
+    # ended, brings the libraries of 620.
     ({"595-server": "595.91.07", "580-server": "580.178.04",
-      "615-server-open": "615.71.09"}, "615-server-open"),
-    ({"595-server": "595.112.07", "615-server-open": "615.71.09"}, "595-server"),
+      "615-server-open": "615.71.09"}, None),
+    ({"595-server": "595.91.07", "620-server-open": "620.70.06"}, "620-server-open"),
+    ({"595-server": "595.112.07", "620-server-open": "620.70.06"}, "595-server"),
     ({"595-server": "595.91.07", "580-server": "580.196.07"}, "580-server"),
     ({"595-server": "595.91.07", "565-server": "565.57.01"}, None),
     # Modules whose driver Ubuntu no longer has: apt-cache fails for it.
@@ -176,8 +177,9 @@ MODULES = "linux-modules-nvidia-{}-6.8.0-1073-gcp"
     ({}, None)])
 def test_the_driver_and_its_kernel_modules_are_of_one_version(machine, made_for, takes):
     """With two, nvidia-smi says "Driver/library version mismatch" and the
-    machine costs money without a GPU. apt installs them all the same."""
-    comes = {"615-server-open": "615.71.09", "595-server": "595.112.07",
+    machine costs money without a GPU. apt installs them all the same. And no
+    nvidia-driver-..., which compiles modules of its own (Phase 366)."""
+    comes = {"620-server-open": "620.70.06", "595-server": "595.112.07",
              "580-server": "580.196.07", "565-server": "565.57.01"}
     found = "".join(f"echo '{MODULES.format(kind)} - Linux kernel nvidia modules'\n"
                     for kind in made_for)
@@ -186,8 +188,13 @@ def test_the_driver_and_its_kernel_modules_are_of_one_version(machine, made_for,
         f"    echo 'Depends: linux-image-6.8.0-1073-gcp, nvidia-kernel-common-"
         f"{kind.removesuffix('-open')} (<= {made}-1), nvidia-kernel-common-"
         f"{kind.removesuffix('-open')} (>= {made})';;\n" for kind, made in made_for.items())
-    shows += "".join(f"  nvidia-driver-{kind}) echo 'Version: {is_}-0ubuntu0.22.04.1';;\n"
-                     for kind, is_ in comes.items())
+    shows += "".join(
+        f"  nvidia-headless-no-dkms-{kind}) echo 'Version: {is_}-0ubuntu0.22.04.1'\n"
+        f"    echo 'Depends: nvidia-kernel-common-{kind.removesuffix('-open')} (>= {is_}), "
+        f"libnvidia-compute-{kind.removesuffix('-open')} (= {is_}-0ubuntu0.22.04.1), x';;\n"
+        for kind, is_ in comes.items())
+    shows += ("  nvidia-headless-no-dkms-615-server-open) echo 'Version: 615.71.09-0ubuntu0.22.04.1'\n"
+              "    echo 'Depends: nvidia-headless-no-dkms-620-server-open';;\n")
     machine.stand_in("apt-cache", f'case "$1" in search) {found or "true"}\n;; *)\n'
                                   f'for last; do :; done\ncase "$last" in\n{shows}'
                                   '  *) exit 100;; esac;; esac\n')
@@ -196,10 +203,14 @@ def test_the_driver_and_its_kernel_modules_are_of_one_version(machine, made_for,
     (machine.there / "bin/nvidia-smi").unlink()
     machine.boot()
     (asked,) = [c for c in (machine.there / "calls").read_text(encoding="utf-8").splitlines()
-                if "nvidia-driver-" in c and c.startswith("apt-get install")]
-    assert asked.split("-qq ")[1] == (
-        f"{MODULES.format(takes)} nvidia-driver-{takes}" if takes else
-        "linux-headers-6.8.0-1073-gcp nvidia-dkms-580-server nvidia-driver-580-server")
+                if "nvidia-" in c and "server" in c and c.startswith("apt-get install")]
+    if takes:
+        assert asked.split("-qq ")[1].startswith(
+            f"{MODULES.format(takes)} nvidia-headless-no-dkms-{takes} "
+            f"nvidia-utils-{takes.removesuffix('-open')} ")
+        assert "nvidia-driver" not in asked and "open" not in asked.split(takes)[-1]
+    else:
+        assert asked.split("-qq ")[1] == "linux-headers-6.8.0-1073-gcp nvidia-driver-580-server"
 
 
 def test_ubuntus_own_updates_leave_the_jobs_alone(machine):
