@@ -66,6 +66,31 @@ async def test_ollama_is_asked_once_in_a_run(tmp_path, repo, runtimes):  # noqa:
     assert model.asked == 1 and len(model.payloads) == 2
 
 
+async def test_a_window_that_was_guessed_does_not_stop_a_session(
+        tmp_path, repo, runtimes):  # noqa: F811
+    """A session that an earlier version paused, for a number it had guessed."""
+    model = Ollama([Reply(content="One."), Reply(content="Two.")])
+    model.window = 65536
+    runtime, sid, row = await session(runtimes, tmp_path, repo, model)
+    assert row["status"] == "completed"
+    runtime.db.update_harness_session(sid, context_window=50,
+                                      context_window_source="observed_truncation")
+    await runtime.send_message(sid, "go on", **ADMIN)
+    row = await wait_run_end(runtime, sid)
+    assert (row["status"], row["context_window"]) == ("completed", 65536)
+    assert [t["role"] for t in runtime.db.list_harness_turns(sid)].count("compaction") == 0
+
+
+async def test_a_larger_model_that_takes_a_turn_is_not_the_sessions_model(
+        tmp_path, repo, runtimes, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("app.harness.escalation.peek_turn_tier",
+                        lambda db, sid, ref: ("deep-model", "deep", "asked", None))
+    model = Ollama([Reply(content="Done.")])
+    _, _, row = await session(runtimes, tmp_path, repo, model)
+    assert model.asked == 0 and len(model.payloads) == 1
+    assert row["context_window_source"] == "config_default"
+
+
 @pytest.mark.parametrize("kind, window, cap, expected", [
     ("local", None, None, (None, "config_default")),        # llama-server
     ("instance", 1000, None, (None, "config_default")),     # not on this computer

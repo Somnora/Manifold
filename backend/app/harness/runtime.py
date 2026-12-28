@@ -4025,8 +4025,8 @@ class HarnessRuntime:
 
     async def _window_was_raised(self, run: _Run, session: dict) -> bool:
         """_ask_the_engine before a summary or a pause for which the number of an
-        earlier run is the reason."""
-        if run.window_asked or session.get("context_window_source") != "server":
+        earlier run, or a guess, is the reason."""
+        if run.window_asked or session.get("context_window_source") == "request":
             return False
         try:
             plan = await self.gateway.plan(session["model_ref"],
@@ -4336,7 +4336,9 @@ class HarnessRuntime:
                                        affinity=affinity_key({}, explicit=sid),
                                        principal=session.get("created_by"))
         attempt = plan.attempts[0] if plan.attempts else None
-        if attempt is not None and await self._ask_the_engine(run, session, attempt):
+        # Not for a turn that a larger model takes over: the window is this one's.
+        if (attempt is not None and chosen_model == session["model_ref"]
+                and await self._ask_the_engine(run, session, attempt)):
             raise _WindowChanged
         replay = attempt is not None and attempt.kind in REPLAY_REASONING_KINDS
         self._replay_reasoning[sid] = replay
