@@ -3647,11 +3647,12 @@ class Dispatcher:
                 # The box is reachable again: put its server (if this is
                 # one) back in the subagent registry now, not a sweep later.
                 resynced = True
-                self.queue.append_log(task_id, (
-                    f"[manifold] {reason}; reattached"
-                    + ("" if log.known else
-                       " (what it prints from here on is only in its log "
-                       "on the box)")))
+                if task_id not in self._not_sent:
+                    self.queue.append_log(task_id, (
+                        f"[manifold] {reason}; reattached"
+                        + ("" if log.known else
+                           " (what it prints from here on is only in its log "
+                           "on the box)")))
                 self.sync_subagent_endpoints()
                 if template and task.get("storage_mode") == "ephemeral_cache":
                     # Restate what the dispatch recorded (a second write
@@ -3701,6 +3702,8 @@ class Dispatcher:
                 self._not_sent.discard(task_id)
                 self._put_back(task_id, instance_id, conn, NothingSent(
                     "Manifold was closed before it was sent"))
+                # Its machine did not turn it away, so it need not wait.
+                self._not_taken.pop(task_id, None)
                 return
             if state in ("gone", "restarted", "unmounted"):
                 # No exit file, no container and no `docker run`: the box was

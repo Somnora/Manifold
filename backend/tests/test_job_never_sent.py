@@ -183,9 +183,8 @@ async def picked_up(rig):   # noqa: F811
     return d
 
 
-async def test_a_job_that_was_not_sent_when_manifold_was_closed(rig, monkeypatch):    # noqa: F811
+async def test_a_job_that_was_not_sent_when_manifold_was_closed(rig):    # noqa: F811
     """Phase 307. It failed at the next start, "result unknown"."""
-    monkeypatch.setattr(disp, "NOT_TAKEN_SECONDS", 0.0)
     rig.box.pull()
     rig.box.end(0)
     d = await rig.backend()
@@ -204,7 +203,8 @@ async def test_a_job_that_was_not_sent_when_manifold_was_closed(rig, monkeypatch
     task = rig.task()
     assert (task["status"], task["instance_id"], started(rig.box)) == ("queued", None, 0)
     assert any("Manifold was closed before it was sent" in x for x in rig.log())
-    d._dispatch_once()
+    assert not any("reattached" in x for x in rig.log())
+    d._dispatch_once()                          # at once, not in half a minute
     task = await ended(rig)
     assert (task["status"], task["error"]) == ("succeeded", None), rig.log()
     assert started(rig.box) == 1

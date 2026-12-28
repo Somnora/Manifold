@@ -21974,6 +21974,10 @@ machine lost all trace of it, is run and paid for twice.
 Only at the start of Manifold, and once for each: a job that fails before it is sent for a reason of our
 own must not be sent for ever.
 
+Tried on a real Ubuntu machine with Docker, with Manifold ended by a quit and by a kill during the look at
+the GPU: the job ran once each time. It waited 30 seconds too long, which is meant for a machine that
+turned the job away, and its log said "reattached". Both are gone since Phase 310.
+
 ## 2026-12-27 - Phase 308: a wrong value for a server's option is refused before a machine is launched
 
 `extra_args` was checked for the names of the options and not for their values. With
