@@ -19,6 +19,7 @@ from app.config import (
     IdleSettings,
     TaskSettings,
 )
+from app.harness.tools.manifold_ops import spend_for_session
 from app.lambda_api import MockLambdaClient
 from app.main import create_app
 from app.model_client import MockModelClient
@@ -172,6 +173,58 @@ def test_auto_managed_whisper_full_lifecycle(tmp_path):
 
 
 # -- Gate B: capacity is scarce, then appears; the guarded retry rides it --------
+
+
+def _queue_for_session(app, session):
+    return app.state.orchestrator, app.state.dispatcher.queue.enqueue(
+        template="gpu-smoke", parameters={}, auto_manage=True, gpu_type="gpu_1x_a10",
+        region="us-east-1", filesystem="manifold-data", provider="lambda",
+        for_session=session)
+
+
+def test_a_sessions_machine_counts_towards_its_spend_limit(tmp_path):
+    """Its launch carries the session's name, and only the type that the card
+    named is rented (Phase 325)."""
+    app, mock = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]))
+    with TestClient(app) as client:
+        asked = []
+        request_launch = app.state.orchestrator.request_launch
+
+        async def spy(**kwargs):
+            asked.append(kwargs)
+            return await request_launch(**kwargs)
+
+        app.state.orchestrator.request_launch = spy
+        orchestrator, task_id = _queue_for_session(app, "hs_0123456789ab")
+        _wait_lifecycle(client, task_id, ("done",))
+        [launch] = orchestrator.db.list_launches()
+        assert launch["purpose"] == (
+            f"harness:hs_0123456789ab only for job {task_id} (gpu-smoke)")
+        assert spend_for_session(orchestrator.db, orchestrator,
+                                 "hs_0123456789ab")["launches"] == 1
+        assert asked[0]["allow_fallback_types"] is False
+        assert "for_session" in client.get(f"/tasks/{task_id}").json()
+
+
+def test_a_session_over_its_limit_gets_no_machine_for_a_job_that_waited(tmp_path):
+    """The jobs before it cost money after it was approved."""
+    app, mock = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]))
+    with TestClient(app) as client:
+        asked = []
+        app.state.dispatcher.over_spend_limit = lambda sid: (
+            asked.append(sid) or "launch refused: this session's spend limit is reached")
+        _, task_id = _queue_for_session(app, "hs_0123456789ab")
+        task = _wait_lifecycle(client, task_id, ("failed",))
+        assert task["status"] == "failed" and "spend limit is reached" in task["error"]
+        assert asked == ["hs_0123456789ab"] and mock.launch_calls == []
+
+
+def test_main_asks_the_sessions_real_limit(tmp_path):
+    app, _ = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]))
+    with TestClient(app):
+        harness = app.state.harness
+        assert app.state.dispatcher.over_spend_limit == harness.over_spend_limit
+        assert harness.over_spend_limit("hs_nobody00000") is None
 
 
 async def test_an_agent_gets_a_machine_only_for_its_job(tmp_path):

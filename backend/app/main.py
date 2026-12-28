@@ -80,6 +80,7 @@ from .lambda_api import (
     capacity_error,
 )
 from .agent import Autopilot
+from . import own_machine
 from . import serving
 from .request_check import nothing_is_dropped
 from .auth import (
@@ -4159,6 +4160,7 @@ def create_app(
     # running on the box (review round 19): a long command or an approval
     # wait touches no activity, and the box was reaped mid-command.
     dispatcher.harness_in_use = harness.instance_in_use
+    dispatcher.over_spend_limit = harness.over_spend_limit
 
     def _gateway_http_error(err: RouteError) -> HTTPException:
         headers = ({"Retry-After": str(int(err.retry_after))}
@@ -5078,18 +5080,12 @@ def create_app(
                 422, "Nothing was queued: a job with auto_manage: true gets a "
                      "machine of its own, so target_instance_id cannot count. "
                      "Leave one of them out.")
-        if req.auto_manage:
-            why = orchestrator.wrong_processor(template, instance_type=req.gpu_type)
-            if why:
-                raise HTTPException(422, f"Nothing was queued: {why}.")
         # Validate NOW so a bad request fails at enqueue, not minutes later
         # on the instance. The dispatcher re-validates before running.
         try:
             parameters = coerce_parameters(template, req.parameters)
         except ParameterError as exc:
             raise HTTPException(422, str(exc))
-        if req.auto_manage:
-            _refuse_a_machine_of_its_own(template, parameters)
         # --trust-remote-code is policy-gated (Phase 115); a refusal is a
         # 403 from the orchestrator, audited, before anything is queued.
         orchestrator.guard_remote_code(
@@ -5118,6 +5114,9 @@ def create_app(
                 provider = orchestrator.resolve_provider(req.provider)
             except LaunchRejected as exc:
                 raise HTTPException(exc.status_code, exc.detail)
+            # Fail fast here; the guarded launch path validates again (and
+            # enforces budget/concurrency) when the lifecycle actually fires.
+            await _check_own_machine(template, parameters, provider, req.model_dump())
         depends_on = _validate_dependencies(req.depends_on)
         for artifact in req.input_artifacts:
             if not isinstance(artifact, dict) or not artifact.get("path"):
@@ -5159,10 +5158,6 @@ def create_app(
         )
 
         if req.auto_manage:
-            # Fail fast on a bad GPU/region/filesystem here; the guarded launch
-            # path validates again (and enforces budget/concurrency) when the
-            # lifecycle actually fires.
-            await _validate_auto_manage(req, provider, template)
             task_id = queue.enqueue(
                 template=req.template, parameters=req.parameters,
                 auto_manage=True, gpu_type=req.gpu_type, region=req.region,
@@ -5322,17 +5317,8 @@ def create_app(
                 raise HTTPException(409, "; ".join(collisions))
         replay_provider = env.get("provider") or "lambda"
         if auto_manage:
-            _refuse_a_machine_of_its_own(template, parameters)
-            replay_req = TaskRequest(
-                template=template.name,
-                parameters=parameters,
-                auto_manage=True,
-                gpu_type=env.get("gpu_type"),
-                region=env.get("region"),
-                filesystem=env.get("filesystem"),
-                provider=replay_provider,
-            )
-            await _validate_auto_manage(replay_req, replay_provider, template)
+            await _check_own_machine(template, parameters, replay_provider, {
+                key: env.get(key) for key in ("gpu_type", "region", "filesystem")})
 
         replay_snapshot = build_capsule_snapshot(
             template=template,
@@ -5417,77 +5403,15 @@ def create_app(
             raise HTTPException(502, str(exc))
         return {spec.name: spec for spec in specs}
 
-    def _refuse_a_machine_of_its_own(template, parameters: dict) -> None:
-        """422 for a job that auto_manage would pay a machine for in vain."""
-        if template.is_server:
-            # The machine is given back when its job ends, and neither the
-            # idle timeout nor the lifetime limit touches it before (Phase 245).
-            raise HTTPException(
-                422, f"Nothing was queued: {template.name} is a server and "
-                     f"never ends by itself, so a machine launched only for it "
-                     f"would cost money until you cancel the job, without the "
-                     f"idle timeout. Deploy the model from the Model Hub "
-                     f"(POST /models/deploy with auto_launch), or launch an "
-                     f"instance and run {template.name} there without "
-                     f"auto_manage.")
-        if model_port(template, parameters) is not None:
-            # It would pay for the boot, wait 5 minutes and fail (Phase 243).
-            elsewhere = template.needs_model.unless
-            raise HTTPException(
-                422, f"Nothing was queued: {template.name} asks a model on its "
-                     f"own machine, and one that is launched for a single job "
-                     f"serves none. Serve a model first and run this job there, "
-                     f"without auto_manage"
-                     + (f", or give the address of another model in {elsewhere}."
-                        if elsewhere else "."))
-
-    async def _validate_auto_manage(req: "TaskRequest", provider: str,
-                                    template) -> None:
-        if not orchestrator.providers.get_provider(
-                provider).filesystem_supported:
-            # Refused at submission. An auto-managed job needs a
-            # filesystem (its outputs are synced there before the machine
-            # is terminated), and a scratch-only cloud refuses every launch
-            # that names one. Accepted, the job could only fail when it
-            # launched, or park "until capacity appears" with a promise to
-            # launch that could never be kept.
-            raise HTTPException(
-                422, f"auto-manage cannot run on {provider}: an "
-                     f"auto-managed job syncs its outputs to a persistent "
-                     f"filesystem before it terminates the machine, and "
-                     f"{provider} launches are scratch-only. Launch a "
-                     f"{provider} instance yourself (POST /instances) and "
-                     f"run the job on it, or auto-manage on a cloud with "
-                     f"persistent storage.")
-        if not (req.gpu_type and req.region and req.filesystem):
-            raise HTTPException(
-                422, "auto-manage needs gpu_type, region, and filesystem")
-        types = await _provider_types(provider)
-        if req.gpu_type not in types:
-            raise HTTPException(
-                400, f"Unknown {provider} instance type '{req.gpu_type}'")
-        from .estimates import too_small
-        why = too_small(template, types[req.gpu_type])
-        if why:
-            raise HTTPException(
-                422, f"Nothing was queued: {why}. Choose a larger machine. If "
-                     f"you know that this one is enough, launch it yourself "
-                     f"and run the job there without auto_manage.")
-        if provider != "lambda":
-            # Lambda filesystems are listed (and region-locked) below; any
-            # other cloud's storage is validated by the guarded launch path
-            # itself when the lifecycle fires (GCP volumes: zone + users).
-            return
-        filesystems = {fs.name: fs for fs in await lambda_client.list_filesystems()}
-        fs = filesystems.get(req.filesystem)
-        if fs is None:
-            raise HTTPException(400, f"Unknown filesystem '{req.filesystem}'")
-        if fs.region != req.region:
-            raise HTTPException(
-                400,
-                f"Region mismatch: filesystem '{req.filesystem}' is in "
-                f"{fs.region}, not {req.region}. Lambda filesystems are "
-                f"region-locked; pick {fs.region}.")
+    async def _check_own_machine(template, parameters: dict, provider: str,
+                                 where: dict) -> None:
+        try:
+            await own_machine.check(
+                orchestrator, template, parameters, provider=provider,
+                gpu_type=where["gpu_type"], region=where["region"],
+                filesystem=where["filesystem"])
+        except LaunchRejected as exc:
+            raise HTTPException(exc.status_code, exc.detail)
 
     @app.post("/tasks/{task_id}/cancel")
     async def cancel_task(task_id: str, confirm_owner: str = ""):

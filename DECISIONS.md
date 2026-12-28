@@ -22252,3 +22252,24 @@ target of `list_launch_options`. The playbook names it as the first way to run o
   card; that card has to exist for such a job first.
 - *Room:* the texts of `get_spend`, `deploy_model` and `list_persistent_files` are shorter. Nothing that an agent acts
   on is gone.
+
+## 2026-12-28 - Phase 325: Autopilot and agent sessions can do that too
+
+Both launched, waited, ran, saved and terminated in steps of their own. A small model forgets the last one, and a
+session that is stopped in between leaves its machine to the idle timeout.
+
+**What.** `run_job` takes `auto_manage` with `instance_type`, `region`, `filesystem` and `provider` there as well.
+What would only cost money (a server, a type that is too small, a filesystem elsewhere) is refused, in a session before
+a person is asked. These checks were inside two routes and are now in `own_machine.py`, for everybody.
+
+- *The card of a session* shows what is rented and its hourly price, as that of `launch_gpu` does. So exactly that
+  type is launched, none of config.yaml's fallback types.
+- *The spend limit.* The task remembers its session (`tasks.for_session`), and the launch gets the purpose
+  `harness:<session>`, by which a session's costs are found. The limit is asked when the job is queued, after the
+  approval, and once more right before the launch, because the job may have waited for hours. Used up by then: the job
+  fails and says why.
+- *Autopilot asks when launches or jobs need approval.* Such a job starts a GPU; whoever only wants to be asked before
+  launches is asked here too.
+- *Autopilot can cancel such a job when its own run queued it.* It could cancel none (Phase 253), because it started
+  none. The machine was rented until the job ends, so ending it early needs no other yes. Those of others stay alone.
+- *Not for the chat's tools.* They cannot launch a machine at all, and that stays so.

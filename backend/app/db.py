@@ -1126,6 +1126,9 @@ class Database:
         # dispatcher runs it on that launch's machine once it is active,
         # and fails it with the reason if the launch ends first.
         self._ensure_column("tasks", "target_launch_id", "TEXT")
+        # Phase 325: the agent session that queued an auto-managed job. The
+        # machine launched for it counts towards that session's spend limit.
+        self._ensure_column("tasks", "for_session", "TEXT")
         # Phase 118: a cluster group's members. Every member of one
         # distributed run (a head and its workers) shares group_id;
         # group_rank is the node rank it runs on (0 = head) and group_role
@@ -2241,6 +2244,7 @@ class Database:
                     parent_capsule_id: str | None = None,
                     provider: str | None = None,
                     target_launch_id: str | None = None,
+                    for_session: str | None = None,
                     task_id: str | None = None,
                     created_at: str | None = None) -> str:
         """`task_id` and `created_at` are for the demo's invented history
@@ -2262,15 +2266,15 @@ class Database:
                         auto_manage, gpu_type, region, filesystem,
                         lifecycle, lifecycle_events, target_instance_id,
                         depends_on, created_by, capsule_id, provider,
-                        target_launch_id)
-                       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        target_launch_id, for_session)
+                       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (task_id, created_at, template, json.dumps(parameters),
                      1 if auto_manage else 0, gpu_type, region, filesystem,
                      lifecycle, events, target_instance_id,
                      json.dumps(depends_on) if depends_on else None,
                      created_by, capsule_id,
                      provider if auto_manage else None,
-                     None if auto_manage else target_launch_id),
+                     None if auto_manage else target_launch_id, for_session),
                 )
                 if capsule_snapshot is not None:
                     from .run_capsules import canonical_json, capsule_sha256

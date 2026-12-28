@@ -338,7 +338,7 @@ the model is told so.
 |---|---|---|
 | `shell_mutating` | a command that is not read-only and not destructive: it changes things, uses the network, or builds and tests (builds and tests are free in the Docker sandbox) | yes |
 | `shell_destructive` | `rm -r`, `git reset --hard`, force pushes, disk tools, ... | yes |
-| `gpu_spend` | `manifold_ops` `launch_gpu` and `run_job` | yes |
+| `gpu_spend` | `manifold_ops` `launch_gpu` and `run_job`, also with a machine only for that job | yes |
 | `external_mcp_write` | an external MCP tool not listed in its server's `auto_approve` | always |
 | `file_write` | `edit_file`, `write_file`, `git_rollback` | no, but see below |
 
@@ -350,6 +350,16 @@ Two gates hold whatever `gated_classes` says:
 
 The first has one exception, and it is a person's choice, not a setting: a
 command you allowed for the session, next.
+
+### A machine for one job
+
+`run_job` with `auto_manage: true` rents a GPU only for that job. Its card
+shows the type, region, filesystem, cloud and hourly price. After your yes
+Manifold launches exactly that type, runs the job, saves its files to the
+filesystem and terminates the machine, even when the session has ended
+meanwhile. A type without capacity is waited for. The machine counts towards
+the session's spend limit, which is asked again right before the launch: when
+other jobs used it up in between, the job fails and nothing is launched.
 
 ### Allowing a command for the session
 

@@ -23,7 +23,8 @@ What this module must never do:
   session's spend cannot be bounded (a launch with no known rate);
 - launch a different machine than the one the approval card showed:
   request_launch gets allow_fallback_types=False, so config.yaml's
-  fallback types never stand in for the approved type and price;
+  fallback types never stand in for the approved type and price (the
+  dispatcher does the same for a job with a machine of its own);
 - let an interrupt cut a spending or destructive op in half: those ops
   are shielded, left to finish, and their real outcome is audited;
 - say an op failed when it may have taken effect (ok is None then);
@@ -37,7 +38,7 @@ import json
 import logging
 from typing import Any, Awaitable, Callable
 
-from app import spend
+from app import own_machine, spend
 from app.auth import bind_principal
 from app.db import utcnow
 from app.dispatcher import ParameterError, coerce_parameters
@@ -85,7 +86,8 @@ OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool]] = {
     "cancel_launch": (("launch_id",), (), False),
     "terminate_instance": (("instance_id",), ("lose_home_files",), False),
     "list_templates": ((), (), True),
-    "run_job": (("template",), ("parameters", "instance_id"), False),
+    "run_job": (("template",), ("parameters", "instance_id", "auto_manage",
+                                *own_machine.MACHINE_ARGS), False),
     "get_job_status": (("task_id",), (), True),
     "get_job_logs": (("task_id",), ("tail",), True),
     "cancel_job": (("task_id",), (), False),
@@ -111,6 +113,9 @@ ARG_PROPERTIES: dict[str, dict] = {
     "instance_id": {"type": "string", "minLength": 1},
     "lose_home_files": {"type": "boolean",
                         "description": "The files in its home folder may be deleted."},
+    "auto_manage": {"type": "boolean",
+                    "description": "Launch a GPU only for this job, save its files and "
+                                   "terminate it when the job ends."},
     "template": {"type": "string", "minLength": 1},
     "parameters": {"type": "object", "description": "Template parameters."},
     "task_id": {"type": "string", "minLength": 1},
@@ -137,22 +142,22 @@ DESCRIPTION = (
     "- list_instance_types {provider?}: also filesystems\n"
     "- launch_gpu {instance_type, region, filesystem?, provider?, purpose?, name?}: "
     "starts billing; then poll get_launch_status. Without a filesystem most jobs "
-    "refuse to run on it. Launches exactly that type, "
-    "never swapped for another type: with no capacity the launch fails, and you "
-    "may ask for another type\n"
+    "refuse to run on it. Exactly that type: with no capacity the launch fails\n"
     "- get_launch_status {launch_id}\n"
-    "- cancel_launch {launch_id}: gives up a launch that still waits for a GPU\n"
+    "- cancel_launch {launch_id}: only while it waits for a GPU\n"
     "- terminate_instance {instance_id, lose_home_files?}: saves the files in "
     "/workspace/ephemeral first; refused while the home folder, which is never "
     "saved, holds files\n"
     "- list_templates {}\n"
-    "- run_job {template, parameters?, instance_id?}: queues a job\n"
+    "- run_job {template, parameters?, instance_id?}: queues a job. Best for one "
+    "job: {template, parameters?, auto_manage: true, instance_type, region, "
+    "filesystem}\n"
     "- get_job_status {task_id}\n"
     "- get_job_logs {task_id, tail?}\n"
-    "- cancel_job {task_id}: stops a job, queued or running; its instance goes on\n"
+    "- cancel_job {task_id}: stops it; only a machine of its own ends too\n"
     "- sync_outputs {instance_id}: copies scratch files to persistent storage\n"
     "- spend_summary {}\n"
-    "- list_models {}: models the gateway can serve right now")
+    "- list_models {}: models the gateway serves now")
 
 
 # -- argument checks the schema cannot express --------------------------------------
@@ -182,6 +187,8 @@ def check_args(arguments: Any) -> list[str]:
     for key in required:
         if key not in args:
             problems.append(f"{op} needs args.{key}")
+    if op == "run_job" and (why := own_machine.misplaced(args)):
+        problems.append(why)
     return problems
 
 
@@ -229,30 +236,39 @@ def spend_for_session(db, orchestrator, sid: str, *, now_iso: str | None = None)
 
 
 def _refuse_over_spend_limit(ctx: ToolContext) -> None:
-    """Before launch_gpu: refuse when a spend limit this session counts
-    towards is reached, or when the spend under it cannot be bounded
+    """Before launch_gpu, and before a job that gets a machine of its own."""
+    why = over_spend_limit(ctx.services.db, ctx.services.spend_of_session,
+                           session_id(ctx), ctx.session)
+    if why:
+        raise ToolProblem(why)
+
+
+def over_spend_limit(db, spend_of_session, own: str,
+                     session: dict | None = None) -> str | None:
+    """Why session `own` may not launch a machine now: a spend limit it counts
+    towards is reached, or the spend under it cannot be bounded
     (conservative: the upper bound is what is compared). A limit covers the
     session's helpers, so a helper counts towards its coordinator's limit
     too (budgets.py, phase 134)."""
-    own, db = session_id(ctx), ctx.services.db
     for sid in budgets.with_coordinators(db, own):
-        row = ctx.session if sid == own else db.get_harness_session(sid)
+        row = session if session and sid == own else db.get_harness_session(sid)
         limit = row.get("spend_limit_usd") if row else None
         if limit is None:
             continue
-        spent = budgets.spend(db, ctx.services.spend_of_session, sid)
+        spent = budgets.spend(db, spend_of_session, sid)
         upper = spent["spend_usd_upper"] if spent else None
         whose = "this session" if sid == own else f"session {sid}, which started this helper,"
         if upper is None:
-            raise ToolProblem(f"launch refused: {whose} has a spend limit, and the cost "
-                              f"of an instance launched under it is not known, so its "
-                              f"spend cannot be bounded. Ask the user.")
+            return (f"launch refused: {whose} has a spend limit, and the cost "
+                    f"of an instance launched under it is not known, so its "
+                    f"spend cannot be bounded. Ask the user.")
         if upper >= limit:
             limit_of = "this session's spend limit" if sid == own else (
                 f"the spend limit of session {sid}, which covers its helpers,")
-            raise ToolProblem(f"launch refused: {limit_of} of ${limit:.2f} "
-                              f"is reached (up to ${upper:.2f} so far). Ask the user to "
-                              f"raise it.")
+            return (f"launch refused: {limit_of} of ${limit:.2f} "
+                    f"is reached (up to ${upper:.2f} so far). Ask the user to "
+                    f"raise it.")
+    return None
 
 
 # -- prepare ---------------------------------------------------------------------------
@@ -305,13 +321,34 @@ async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
         if template is None:
             raise ToolProblem(_unknown_template(services, args["template"]))
         try:
-            coerce_parameters(template, args.get("parameters") or {})
+            coerced = coerce_parameters(template, args.get("parameters") or {})
         except ParameterError as exc:
             raise ToolProblem(str(exc)) from exc
+        machine, provider = {}, None
+        if args.get("auto_manage"):
+            _refuse_over_spend_limit(ctx)
+            machine = {key: args.get(key) for key in ("instance_type", "region", "filesystem")}
+            try:
+                provider = services.orchestrator.resolve_provider(args.get("provider") or None)
+                await own_machine.check(
+                    services.orchestrator, template, coerced, provider=provider,
+                    gpu_type=machine["instance_type"], region=machine["region"],
+                    filesystem=machine["filesystem"])
+            except LaunchRejected as exc:
+                raise ToolProblem(exc.detail) from exc
+            except LambdaAPIError as exc:       # its filesystems could not be read
+                raise ToolProblem(str(exc)) from exc
         if cls is not None:
+            if machine:
+                machine["hourly_rate_usd"] = await _hourly_rate(
+                    services, provider, machine["instance_type"])
             preview = gpu_spend_preview(op=op, template=args["template"],
-                                        instance_id=args.get("instance_id"))
+                                        instance_id=args.get("instance_id"), **machine)
             preview["parameters"] = args.get("parameters") or {}
+            if machine:
+                preview["provider"] = provider
+                preview["machine"] = ("launched only for this job, and terminated when "
+                                      "the job ends")
     return Prepared(call=call, approval_class=cls, preview=preview,
                     parallel_safe=op in READ_OPS)
 
@@ -439,6 +476,14 @@ async def _run_job(ctx, args, principal):
     services.orchestrator.guard_mesh_task(
         template=template, parameters=coerced, target_instance_id=target,
         group=None, stage="harness", created_by=principal)
+    if args.get("auto_manage"):
+        _refuse_over_spend_limit(ctx)
+        task_id = await own_machine.queue_for_an_agent(
+            services.orchestrator, services.queue, template, parameters, coerced, args,
+            created_by=principal, for_session=session_id(ctx))
+        return {"task": {"id": task_id, "status": "queued"},
+                "next": "poll get_job_status with this task id. Manifold launches the GPU, "
+                        "saves the job's files and terminates it: do neither yourself"}
     # Every submitted job gets a run capsule: the frozen spec dispatch runs.
     snapshot = manual_job_snapshot(
         template=template, parameters=coerced,
@@ -461,7 +506,7 @@ async def _get_job_status(ctx, args, principal):
     if ctx.services.dispatcher is not None:
         task["waiting_reason"] = ctx.services.dispatcher.waiting_reason(task)
     return _present(task, ("id", "template", "status", "waiting_reason", "exit_code",
-                           "error", "output_paths", "instance_id"))
+                           "lifecycle", "error", "output_paths", "instance_id"))
 
 
 async def _get_job_logs(ctx, args, principal):

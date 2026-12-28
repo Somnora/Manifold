@@ -30,7 +30,7 @@ import json
 import logging
 from typing import Any
 
-from . import serving
+from . import own_machine, serving
 from .auth import bind_principal, current_principal
 from .config import Settings
 from .db import Database, utcnow
@@ -74,7 +74,8 @@ ACTION_ARGS = {
     "get_launch_status": ("launch_id",),
     "cancel_launch": ("launch_id",),
     "list_templates": (),
-    "run_job": ("template", "parameters", "instance_id"),
+    "run_job": ("template", "parameters", "instance_id", "auto_manage",
+                *own_machine.MACHINE_ARGS),
     "save_template": ("yaml",),
     "get_job_status": ("task_id",),
     "get_job_logs": ("task_id", "tail"),
@@ -193,10 +194,11 @@ Actions:
 - cancel_launch {"launch_id": str} -> give up a launch that still waits for a GPU (launching or retrying); later, terminate_instance ends its machine
 - list_templates {} -> runnable job templates and their parameters
 - run_job {"template": str, "parameters": {...}, "instance_id"?: str} -> queue a job on that instance; without instance_id on the first free one, which may be a machine you did not start
+- run_job {"template": str, "parameters": {...}, "auto_manage": true, "instance_type": str, "region": str, "filesystem": str, "provider"?: str} -> better for a single job: Manifold launches a GPU only for it, saves its files and terminates it when the job ends. Do neither yourself then
 - save_template {"yaml": str} -> create a custom job template (image, command with {{param}} placeholders, parameter schema; mounts only under {persistent} or /workspace/ephemeral). Use when the goal needs a job no existing template covers - then run it with run_job. The template stays for the user afterwards, so parameterize it well.
 - get_job_status {"task_id": str} -> queued|running|succeeded|failed|skipped + outputs
 - get_job_logs {"task_id": str, "tail": int} -> recent log lines
-- cancel_job {"task_id": str} -> stop a job, queued or running; the instance goes on and bills
+- cancel_job {"task_id": str} -> stop a job, queued or running; the instance goes on and bills, unless it was launched only for this job
 - sync_outputs {"instance_id": str} -> save ephemeral scratch to persistent storage
 - terminate_instance {"instance_id": str, "force": bool, "lose_home_files"?: bool} -> stop billing; force=false first RESCUES ephemeral files (saving them to persistent storage), and is blocked only if some file still could not be saved, or if the home folder holds files: those are never saved, so move what matters to /workspace/ephemeral or pass lose_home_files=true
 - wait {"seconds": number} -> pause before polling again
@@ -247,6 +249,7 @@ class Autopilot:
         self._waiting_reason = waiting_reason     # Dispatcher.waiting_reason
         self._cancel_task = cancel_task           # Dispatcher.cancel_task
         self.tasks: dict[str, asyncio.Task] = {}
+        self._own_jobs: dict[str, set[str]] = {}    # run id -> the jobs it queued
 
     # -- lifecycle ------------------------------------------------------------------
 
@@ -292,7 +295,8 @@ class Autopilot:
         # Settled runs drop out of the registry; without this, a long-lived
         # backend accumulates every finished task object forever and stop()
         # re-cancels hundreds of already-done runs.
-        task.add_done_callback(lambda _t: self.tasks.pop(run_id, None))
+        task.add_done_callback(lambda _t: (self.tasks.pop(run_id, None),
+                                           self._own_jobs.pop(run_id, None)))
         return run_id
 
     def cancel_run(self, run_id: str) -> bool:
@@ -585,7 +589,21 @@ class Autopilot:
         refused = refuse_args(action, args, ACTION_ARGS)
         if refused:             # before a person is asked to approve it
             return {"error": refused}
-        if action in gated:
+        misplaced = own_machine.misplaced(args) if action == "run_job" else None
+        if misplaced:
+            return {"error": f"{misplaced}. Nothing was queued."}
+        own_jobs = self._own_jobs.setdefault(run_id, set())
+        task_id = str(args.get("task_id"))
+        if (action == "cancel_job" and task_id not in own_jobs
+                and (self.queue.get(task_id) or {}).get("auto_manage")):
+            # Its machine would end with it, also in a run where ending a
+            # machine needs a person's yes. That of a job which this run
+            # started was rented until the job ends (Phase 325).
+            return {"error": f"job {task_id} has a machine of its own, which would "
+                             f"end with it, and this run did not start it. Only the "
+                             f"user cancels it, on the page."}
+        starts_a_gpu = action == "run_job" and args.get("auto_manage")
+        if action in gated or (starts_a_gpu and "launch_gpu" in gated):
             approval_id = self.db.create_approval(run_id, seq, action, args)
             self.db.record_audit(
                 "autopilot", "approval_requested",
@@ -609,7 +627,10 @@ class Autopilot:
                                  f"human decision - treat as denied."}
             # approved: fall through and execute for real.
         try:
-            return await getattr(self, f"_act_{action}")(args)
+            result = await getattr(self, f"_act_{action}")(args)
+            if action == "run_job" and "task" in result:
+                own_jobs.add(result["task"]["id"])
+            return result
         except asyncio.CancelledError:
             raise
         except LaunchRejected as exc:
@@ -736,6 +757,11 @@ class Autopilot:
                 template=template, parameters=coerced,
                 target_instance_id=instance_id, group=None, stage="autopilot",
                 created_by=current_principal())
+            if args.get("auto_manage"):
+                task_id = await own_machine.queue_for_an_agent(
+                    self.orchestrator, self.queue, template, parameters, coerced, args,
+                    created_by=current_principal())
+                return {"task": {"id": task_id, "status": "queued"}}
         except LaunchRejected as exc:
             return {"error": exc.detail}
         # Every submitted job gets a run capsule (Phase 113b), whoever
@@ -776,7 +802,7 @@ class Autopilot:
         if task is None:
             return {"error": f"task {args['task_id']} not found"}
         return {**{k: task[k] for k in ("id", "status", "exit_code", "error",
-                                        "output_paths", "instance_id")},
+                                        "output_paths", "instance_id", "lifecycle")},
                 "waiting_reason": self._waiting_reason(task)}
 
     async def _act_get_job_logs(self, args: dict) -> dict:
@@ -791,11 +817,6 @@ class Autopilot:
         task_id = str(args["task_id"])
         if self._cancel_task is None:
             return {"error": "cancelling a job is not available in this run"}
-        if (self.queue.get(task_id) or {}).get("auto_manage"):
-            # A run starts no such job. Its machine would end with it, also in
-            # a run where ending a machine needs a person's yes.
-            return {"error": f"job {task_id} has a machine of its own, which would "
-                             f"end with it. Only the user cancels it, on the page."}
         return await self._cancel_task(task_id, caller=current_principal())
 
     async def _act_sync_outputs(self, args: dict) -> dict:

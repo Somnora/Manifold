@@ -1405,6 +1405,8 @@ class Dispatcher:
         self._group_stopping: set[str] = set()
         self._group_cancel: dict[str, str] = {}
         self._background: set[asyncio.Task] = set()
+        # Set by main: why an agent session may not start another machine.
+        self.over_spend_limit = lambda session_id: None
 
     # -- lifecycle ---------------------------------------------------------------
 
@@ -5942,6 +5944,13 @@ class Dispatcher:
         # launch attempts into a wall (the old behavior failed the job after
         # the retries ran out). Unknown fails open.
         provider = self._job_provider(job)
+        # An agent session's limit was asked when it queued the job, and the
+        # jobs before this one have cost money since (Phase 325).
+        session = job.get("for_session")
+        why = self.over_spend_limit(session) if session else None
+        if why:
+            self._fail(job, why)
+            return False
         if await self._capacity_status(job["gpu_type"], job["region"],
                                        provider) is False:
             self._park_for_capacity(job)
@@ -5957,7 +5966,12 @@ class Dispatcher:
                 # them exist. Phase 114 records that cloud on the task at
                 # submission instead of assuming Lambda, which is what lets
                 # GCP jobs auto-manage at all.
-                provider=provider, purpose=f"only for {_job(job)}",
+                provider=provider,
+                # The first word finds what a session spent, and its card
+                # named one type and its price.
+                purpose=(f"harness:{session} " if session else "")
+                + f"only for {_job(job)}",
+                allow_fallback_types=not session,
                 # Chain attribution (Phase 79): the loop launches, but the
                 # PERSON is whoever enqueued the job.
                 created_by=job.get("created_by"))

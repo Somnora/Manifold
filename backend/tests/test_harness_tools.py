@@ -43,6 +43,7 @@ from app.harness.workspace import (
     scratch_dir_for,
     write_spill,
 )
+from app.lambda_api import LambdaAPIError
 from app.orchestrator import TerminationBlocked, TerminationRefused
 from tests.harness_support import (
     FakeDockerExecutor,
@@ -1213,6 +1214,76 @@ async def test_run_job_enqueues_with_a_capsule(ops):
     assert task["created_by"] == "tester" and task["status"] == "queued"
     assert task["capsule_id"]
     assert ops.db.get_run_capsule(task["capsule_id"]) is not None
+
+
+OWN = {"template": "gpu-smoke", "auto_manage": True, **A10}
+
+
+async def test_a_job_gets_a_machine_of_its_own(ops):
+    """Its card says what is rented and for how much, as launch_gpu's does, and
+    the machine counts towards the session's spend limit (Phase 325)."""
+    prepared, out = await op(ops, "run_job", OWN)
+    assert prepared.approval_class == "gpu_spend"
+    assert prepared.preview == {
+        "op": "run_job", "template": "gpu-smoke", "parameters": {},
+        "instance_type": "gpu_1x_a10", "region": "us-east-1",
+        "filesystem": "manifold-data", "hourly_rate_usd": 1.29, "provider": "lambda",
+        "machine": "launched only for this job, and terminated when the job ends"}
+    assert out.ok is True, out.text
+    task = ops.services.queue.get(json.loads(out.text)["task"]["id"])
+    assert (task["for_session"], task["created_by"], task["gpu_type"], task["region"],
+            task["filesystem"], task["provider"], task["lifecycle"]) == (
+        SID, "tester", "gpu_1x_a10", "us-east-1", "manifold-data", "lambda", "queued")
+    capsule = ops.db.get_run_capsule(task["capsule_id"])
+    assert capsule["snapshot"]["environment"]["auto_manage"] is True
+
+
+@pytest.mark.parametrize("change,why", [
+    ({"template": "vllm-serve", "parameters": {"model_id": "a/b"}}, "never ends by itself"),
+    ({"instance_type": "gpu_9x_none"}, "Unknown lambda instance type"),
+    ({"region": "us-west-1"}, "Region mismatch"),
+    ({"filesystem": "nope"}, "Unknown filesystem"),
+    ({"provider": "nope"}, "nope"),
+    ({"instance_id": "i-1"}, "instance_id cannot count"),
+    ({"auto_manage": False}, "only counts with auto_manage: true"),
+])
+async def test_a_machine_in_vain_is_refused_before_a_person_is_asked(ops, change, why):
+    prepared = await FULL.prepare(tool_call("manifold_ops", {
+        "op": "run_job", "args": {**OWN, **change}}), ops.ctx)
+    assert why in (prepared.error or ""), prepared.error
+    assert ops.services.queue.list() == []
+
+
+async def test_a_machine_of_its_own_while_lambda_does_not_answer(ops, monkeypatch):
+    async def down():
+        raise LambdaAPIError("global/down", "try later", status=503)
+
+    monkeypatch.setattr(ops.orchestrator.providers.get_provider("lambda").client,
+                        "list_filesystems", down)
+    prepared = await FULL.prepare(tool_call("manifold_ops", {
+        "op": "run_job", "args": OWN}), ops.ctx)
+    assert "try later" in prepared.error
+
+
+async def test_a_machine_of_its_own_needs_room_under_the_spend_limit(ops):
+    ops.ctx.session["spend_limit_usd"] = 5.0
+
+    def spent(usd):
+        ops.services.spend_of_session = lambda sid: {
+            "spend_usd": usd, "spend_usd_upper": usd, "complete": True}
+
+    async def prepare():
+        return await FULL.prepare(tool_call("manifold_ops", {
+            "op": "run_job", "args": OWN}), ops.ctx)
+
+    spent(5.5)
+    assert "spend limit of $5.00 is reached" in (await prepare()).error
+    spent(1.0)
+    ready = await prepare()
+    spent(9.0)      # while the approval waited
+    out = await FULL.execute(ready, ops.ctx)
+    assert out.ok is False and "spend limit" in out.text
+    assert ops.services.queue.list() == []
 
 
 async def test_a_session_cancels_what_it_started(ops):

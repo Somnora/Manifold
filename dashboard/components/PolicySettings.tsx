@@ -143,7 +143,7 @@ export function PolicySettings() {
             checked={prefs.approvals.launch_gpu}
             onChange={(v) => save({ approvals: { launch_gpu: v } })}
             label="starts a GPU instance"
-            hint="The one that costs money to say yes to. Recommended."
+            hint="The one that costs money to say yes to, also for a job that gets a GPU of its own. Recommended."
           />
           <Toggle
             checked={prefs.approvals.run_job}

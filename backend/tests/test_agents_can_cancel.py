@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from app import mcp_server
 from app.agent import Autopilot
+from app.templates import load_templates
+from tests.harness_support import REPO_TEMPLATES_DIR
 from tests.test_cancel import rig  # noqa: F401 - a fixture
 from tests.test_mcp import mcp_wired, wired_app  # noqa: F401 - fixtures
 
@@ -64,7 +66,8 @@ async def test_the_owner_is_named_when_it_is_somebody_elses(mcp_wired):
 
 async def test_autopilot_cancels_a_job_and_a_launch(rig):
     dispatcher, orch, queue = rig
-    pilot = Autopilot(orch.settings, orch, queue, {}, orch.db,
+    pilot = Autopilot(orch.settings, orch, queue, load_templates(REPO_TEMPLATES_DIR)[0],
+                      orch.db,
                       cancel_task=dispatcher.cancel_task)
 
     async def act(action, **args):
@@ -78,6 +81,12 @@ async def test_autopilot_cancels_a_job_and_a_launch(rig):
     assert "started by 'alice'" in (await act("cancel_job", task_id=others))["error"]
     # Its machine would end too, also where that needs a person's yes.
     assert "machine of its own" in (await act("cancel_job", task_id=auto))["error"]
+    # The one that this run queued itself is its own to stop (Phase 325).
+    mine = (await act("run_job", template="gpu-smoke", auto_manage=True,
+                      instance_type="gpu_1x_a10", region="us-east-1",
+                      filesystem="manifold-data"))["task"]["id"]
+    assert (await act("get_job_status", task_id=mine))["lifecycle"]
+    assert "error" not in await act("cancel_job", task_id=mine)
     assert [queue.get(i)["status"] for i in (own, others, auto)] == [
         "failed", "queued", "queued"]
     assert "not found" in (await act("cancel_job", task_id="nope"))["error"]

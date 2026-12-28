@@ -172,7 +172,7 @@ from app.harness.tools import (
     describe_exception,
     error_output,
 )
-from app.harness.tools.manifold_ops import spend_for_session
+from app.harness.tools.manifold_ops import over_spend_limit, spend_for_session
 from app.harness.workspace import (
     DEFAULT_REMOTE_ALLOWED_ROOTS,
     LocalWorkspaceAdapter,
@@ -1193,6 +1193,11 @@ class HarnessRuntime:
             return True
         session = self._harness_session_of(approval)
         return session is None or session["workspace_kind"] != "local"
+
+    def over_spend_limit(self, session_id: str) -> str | None:
+        """Why a machine for a job of this session may not be launched now
+        (Dispatcher.over_spend_limit, Phase 325)."""
+        return over_spend_limit(self.db, self._spend_fn, session_id)
 
     def instance_in_use(self, instance_id: str) -> str | None:
         """Why the harness is using GPU instance `instance_id` right now, or
