@@ -277,7 +277,8 @@ tool calling did NOT work - fix the parser, do not ship the agent.
    fit the family. The template's own are `hermes` and none; pass
    `tool_call_parser` and `reasoning_parser` as `plan_model_deployment`
    names them. Without the second, the thoughts of a model that thinks
-   (Qwen3, gpt-oss, DeepSeek R1) stand in every answer.
+   (Qwen3, gpt-oss, DeepSeek R1) stand in every answer. The answer of
+   `run_job` and `get_model_status` has `advice` when one is missing.
 3. `get_job_status` until running, then poll readiness: the model needs
    minutes to download and load after the container starts.
 4. Talk to it at http://localhost:8000/v1 (the gateway on the user's

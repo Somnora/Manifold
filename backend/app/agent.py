@@ -39,6 +39,7 @@ from .lambda_api import LambdaAPIError
 from .gateway_router import (RouteError, ShortAnswer, route_error_from_upstream,
                              short_answer)
 from .model_client import ModelClientError
+from .model_compiler import parser_advice
 from .patience import Patience
 from .orchestrator import (LaunchRejected, Orchestrator, TerminationBlocked,
                            TerminationRefused)
@@ -882,7 +883,8 @@ class Autopilot:
                                      target_instance_id=instance_id,
                                      created_by=current_principal(),
                                      capsule_snapshot=snapshot)
-        return {"task": {"id": task_id, "status": "queued"}}
+        return {"task": {"id": task_id, "status": "queued"},
+                **parser_advice(template, coerced)}
 
     async def _act_save_template(self, args: dict) -> dict:
         """Author a custom template mid-run. Same validated path as the Jobs

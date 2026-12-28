@@ -25,6 +25,7 @@ from .agent import refuse_args
 from .auth import current_principal
 from .db import Database
 from .dispatcher import ParameterError, coerce_parameters
+from .model_compiler import parser_advice
 from .orchestrator import LaunchRejected, Orchestrator, TerminationRefused
 from .run_capsules import manual_job_snapshot
 from .sidecar_client import SidecarError
@@ -242,6 +243,7 @@ class ChatToolExecutor:
             capsule_snapshot=snapshot)
         return {"task": {"id": task_id, "status": "queued",
                          "instance_id": self.instance_id},
+                **parser_advice(template, coerced),
                 "note": "poll get_job_status; logs via get_job_logs"}
 
     async def _act_get_job_status(self, args: dict) -> dict:

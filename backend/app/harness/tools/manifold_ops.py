@@ -56,6 +56,7 @@ from app.harness.tools import (
     session_id,
 )
 from app.lambda_api import LambdaAPIError
+from app.model_compiler import parser_advice
 from app.orchestrator import (HomeFilesAtRisk, LaunchRejected, TerminationBlocked,
                               TerminationRefused, TurnedOff)
 from app.providers.base import (
@@ -487,7 +488,7 @@ async def _run_job(ctx, args, principal):
     task = {"id": task_id, "status": "queued"}
     if target:
         task["instance_id"] = target
-    return {"task": task,
+    return {"task": task, **parser_advice(template, coerced),
             "next": "poll get_job_status with this task id; read logs with get_job_logs"}
 
 

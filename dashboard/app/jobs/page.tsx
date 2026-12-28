@@ -240,7 +240,7 @@ export default function JobsPage() {
         setSubmitting(false);
         return;
       }
-      const task = await api.enqueueTask(
+      const { task, advice } = await api.enqueueTask(
         selected,
         values,
         autoConfig,
@@ -251,9 +251,10 @@ export default function JobsPage() {
         ? `; runs after ${dependsOn.length} job${dependsOn.length === 1 ? "" : "s"}`
         : "";
       setNotice(
-        autoConfig
+        (autoConfig
           ? `Queued ${task.id} (${task.template}): Manifold will rent a ${autoConfig.gpu_type} for it${chained}`
-          : `Queued ${task.id} (${task.template})${chained}`,
+          : `Queued ${task.id} (${task.template})${chained}`) +
+          (advice ? `. ${advice}` : ""),
       );
       setDependsOn([]);
       refresh();

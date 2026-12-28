@@ -802,6 +802,8 @@ export type ModelStatus = {
   registered?: boolean;
   model_id?: string;
   port?: number;
+  // What its job lacks, going by the model's name: a parser.
+  advice?: string;
   // Every endpoint on the instance, whichever one was selected.
   endpoints?: ServingEndpoint[];
 };
@@ -1389,7 +1391,7 @@ export const api = {
     targetInstanceId?: string,
     dependsOn?: string[],
   ) =>
-    request<{ task: Task }>("/tasks", {
+    request<{ task: Task; advice?: string }>("/tasks", {
       method: "POST",
       body: JSON.stringify({
         template,
@@ -1400,7 +1402,7 @@ export const api = {
           : {}),
         ...(dependsOn && dependsOn.length ? { depends_on: dependsOn } : {}),
       }),
-    }).then((r) => r.task),
+    }),
 
   // `launch`: the machine that a deploy launched for this job, which goes on.
   cancelTask: (taskId: string, confirmOwner = "") =>

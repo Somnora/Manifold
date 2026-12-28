@@ -463,6 +463,32 @@ def parsers_by_name(model_id: str) -> dict | None:
             for engine in ("vllm", "sglang")}
 
 
+def parser_advice(template, parameters: dict) -> dict:
+    """{"advice": ...} for a server that is started without a parser of its
+    model's family, else {}. Said to whoever queues it and whoever looks at it
+    (Phase 374). Another parser that somebody chose is left alone."""
+    engine = {"vllm-serve": "vllm", "sglang-serve": "sglang"}.get(template.name)
+    model = str(parameters.get("model_id") or "")
+    needs = (parsers_by_name(model) or {}).get(engine) or {}
+    flags = str(parameters.get("extra_args") or "")
+    lacks, so = [], []
+    for name, flag, effect in (
+            ("reasoning_parser", "--reasoning-parser", "its thoughts can stand in its answers"),
+            ("tool_call_parser", "--tool-call-parser", "its tool calls can arrive as plain text")):
+        default = next((p.default for p in template.parameters if p.name == name), "")
+        has = parameters.get(name, default)
+        if needs.get(name) and has != needs[name] and has in (None, "", default) \
+                and flag not in flags:
+            lacks.append(f"{name}={needs[name]}")
+            so.append(effect)
+    if not lacks:
+        return {}
+    return {"advice": (
+        f"Going by its name, {model} needs {' and '.join(lacks)}, and this job was "
+        f"queued without: {' and '.join(so)}. To change that, end the job and "
+        f"queue it again with {'both' if len(lacks) > 1 else 'this parser'}.")}
+
+
 # -- memory arithmetic ------------------------------------------------------------
 
 

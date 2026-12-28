@@ -621,6 +621,15 @@ async function presetOfAModel() {
   is = await shows("32768 mistral openai_gptoss");
   ok(is === true && await page.getByRole("button", { name: "need openai here" }).count() === 1,
      `for a typed model its parsers are offered, and nothing is filled in unasked (${is})`);
+  await page.route(`${BASE}/tasks`, (route) => route.request().method() === "POST"
+    ? route.fulfill({ status: 202, json: { task: { id: "t1", template: "vllm-serve" },
+                                          advice: "This job was queued without a parser." } })
+    : route.fallback());
+  await page.getByLabel("Auto-manage the instance for this job").uncheck();
+  await page.getByRole("button", { name: /^Queue/ }).click();
+  ok(await until(async () => await page.getByText(
+       "Queued t1 (vllm-serve). This job was queued without a parser.").count() === 1),
+     "and what a queued server lacks is said");
   await page.close();
 }
 

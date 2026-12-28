@@ -119,7 +119,8 @@ const newPage = async () => {
 {
   const page = await newPage();
   await page.route("**/instances/i-1/model*", (route) => route.fulfill({
-    json: { serving: true, ready: true, model_id: "test-model", port: 8000, endpoints: [] } }));
+    json: { serving: true, ready: true, model_id: "test-model", port: 8000, endpoints: [],
+            advice: "Going by its name, test-model needs reasoning_parser=qwen3." } }));
   await page.addInitScript(() => {
     sessionStorage.setItem("manifold-dock", JSON.stringify({
       sessions: [{ id: "c1", kind: "chat", title: "box", instanceId: "i-1" }],
@@ -152,6 +153,8 @@ const newPage = async () => {
   const box = answer.locator("xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]");
   ok(await until(async () => (await answer.innerText()).includes("Line 60."), 8000)
      && await until(() => atEnd(box), 1000), "the chat follows the answer");
+  ok(await page.getByText("test-model needs reasoning_parser=qwen3").isVisible(),
+     "and says what the model's server lacks");
   // At the dock's usual size. The chat was higher than the dock, so the answer
   // was out of view above and the field cut off below.
   const seen = (locator, fromBottom) => locator.evaluate((el, fromBottom) => {

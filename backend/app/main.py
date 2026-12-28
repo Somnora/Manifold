@@ -149,7 +149,8 @@ from . import placement
 from . import cluster_jobs
 from . import autowake as autowake_module
 from .model_compiler import (SERVING_TEMPLATES, HardwareOption, PlanRequest,
-                             compile_serving_plan, gpu_arch)
+                             compile_serving_plan, gpu_arch, parser_advice,
+                             parsers_by_name)
 from .ide_attach import write_ssh_config_block, get_ide_urls
 from .terminal_sessions import (
     WS_NO_CONNECTION,
@@ -3930,6 +3931,9 @@ def create_app(
         readiness = await dispatcher.model_ready(
             instance_id, task["id"], task["port"], agent_probe=True
         )
+        template = templates.get(task["template"] or "")
+        advice = parser_advice(
+            template, (queue.get(task["id"]) or {}).get("parameters") or {}) if template else {}
         return {
             "serving": True,
             "ready": readiness["ready"],
@@ -3943,6 +3947,7 @@ def create_app(
             "reasoning_inline": readiness["reasoning_inline"],
             "context_window_reported": readiness["context_window_reported"],
             "probe_error": readiness["probe_error"],
+            **advice,
             "task_id": task["id"],
             "template": task["template"],
             "registered": task["registered"],
@@ -5228,7 +5233,7 @@ def create_app(
                 + (f" -> {req.target_instance_id}"
                    if req.target_instance_id else "")
                 + (f" after {', '.join(depends_on)}" if depends_on else ""))
-        return {"task": queue.get(task_id)}
+        return {"task": queue.get(task_id), **parser_advice(template, parameters)}
 
     @app.get("/run-capsules")
     async def list_run_capsules(limit: RowCount = 100, group_id: str | None = None):
@@ -8498,7 +8503,6 @@ def create_app(
         falling back to its description only where the catalog is silent
         (Phase 114; this used to parse Lambda type NAMES)."""
         from .estimates import model_fit, vram_from_spec
-        from .model_compiler import parsers_by_name
         resolved, spec = await _catalog_spec(provider, instance_type)
         gpu_description = ""
         vram_gb = None

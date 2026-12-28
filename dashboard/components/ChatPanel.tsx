@@ -310,6 +310,12 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
         </span>
       </div>
 
+      {model.advice && (
+        <p className="border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800">
+          {model.advice}
+        </p>
+      )}
+
       <div
         ref={box}
         onScroll={onScroll}

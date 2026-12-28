@@ -22980,3 +22980,15 @@ calls arrived as text. A deployment from the Models page always had the right on
   as another model is typed.
 - For a typed model the form offers the parsers beside the two fields, by name (`parsers` in `/estimate/model-fit`), and fills in
   nothing unasked. It asks together with "does it fit", so only when there is a machine to ask about. The playbook told agents who serve a model by hand only about the tool parser; it names both now.
+
+## 2026-12-28 - Phase 374: a server that lacks its family's parsers says so
+
+Phase 373 helps who fills in the form. An agent that queues `vllm-serve` with nothing but a model id, and a server that runs
+since before the update, still have no reasoning parser, and all that shows is odd answers.
+
+- `parser_advice` compares a job of `vllm-serve` or `sglang-serve` with `parsers_by_name` and says in one sentence what is
+  missing, what it does and how to change it. It is `advice` in the answer to POST /tasks and to an agent's `run_job` (session,
+  Autopilot, chat), in GET /instances/{id}/model, and above the chat. Without a reason the field is not there.
+- *Filling the parsers in instead*: the model's name is a guess, and a wrong reasoning parser gives empty answers (phase 373).
+  So it says "going by its name", and a parser that somebody chose is not questioned.
+- `reasoning_inline` of the agent probe now also sees a thought with only its closing tag.

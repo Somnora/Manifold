@@ -246,7 +246,7 @@ async def agent_readiness_probe(client, port: int, model_info: dict | None,
     # about the model: both fields stay null rather than say "no".
     if reasoning:
         out["reasoning_detected"], out["reasoning_inline"] = True, False
-    elif "<think>" in content:
+    elif "</think>" in content or "<think>" in content:     # some write only the closing tag
         # In the CONTENT: no reasoning parser is splitting it, so an agent
         # would read the model's thinking as its answer.
         out["reasoning_detected"], out["reasoning_inline"] = True, True
