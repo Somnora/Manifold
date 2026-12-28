@@ -22499,3 +22499,18 @@ Axolotl writes `adapter_config.json` when a training begins and `adapter_model.s
 looked for the first only. With a training that was broken off it downloaded and loaded the whole base model, and then
 peft spoke of a file that the Hub does not have. It looks for the weights first now, and names both ways on: run the
 training again (it goes on, Phase 332), or merge its last checkpoint.
+
+## 2026-12-28 - Phase 340: a recording is transcribed in its own language
+
+`whisper-batch` told Whisper that everything is English unless somebody set `language`. Whisper believes that. A German
+recording came out as "We have started in the early stages and business in between 12 people", which nobody had said, and
+the log called it "detected en" (tried with the real faster-whisper 1.2.1).
+
+- The default is `auto`. Up to four pieces of half a minute decide, not only the first, which may be music.
+- The log and the .json say how sure Whisper was. Below 50%, the threshold of the library itself, the job names the
+  recording at the end.
+- A language that somebody named is not called "detected" any more. It is not compared with what is spoken: that would mean to read
+  each recording twice, for a choice that was made on purpose.
+- `av` and `huggingface-hub` have fixed versions too. faster-whisper 1.2.1 takes any `av` from 11 on, but opens no file with
+  19. Only the Python 3.11 of our image keeps pip from that one today.
+- `sdxl-generate` says that SDXL reads about the first 55 words of a prompt (77 tokens). The library says it in the log only.

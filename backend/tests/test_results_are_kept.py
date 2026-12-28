@@ -473,14 +473,18 @@ def test_the_scorecard_of_an_earlier_student_stays(tmp_path):
 WHISPER = """
 import collections, pathlib
 Segment = collections.namedtuple("Segment", "start end text")
-Info = collections.namedtuple("Info", "language duration")
+Info = collections.namedtuple("Info", "language duration language_probability")
 class WhisperModel:
-    def __init__(self, *a, **k): pass
-    def transcribe(self, path, **_):
+    def __init__(self, name, **_):
+        self.model, self.is_multilingual = self, not name.endswith(".en")
+    def transcribe(self, path, language, **_):
         text = pathlib.Path(path).read_text()
+        spoken, _, sure = text.partition(" ")
+        if language is None and sure and self.is_multilingual:
+            return iter([Segment(0.0, 1.5, text)]), Info(spoken, 1.5, float(sure))
         if text == "broken":
             raise RuntimeError("not a recording")
-        return iter([Segment(0.0, 1.5, text)]), Info("en", 1.5)
+        return iter([Segment(0.0, 1.5, text)]), Info(language or "en", 1.5, 1)
 """
 
 
@@ -489,12 +493,12 @@ def whisper(tmp_path):
     data = tmp_path / "data"
     libs = lib(tmp_path, faster_whisper=WHISPER)
 
-    def run(files, model="large-v3"):
+    def run(files, model="large-v3", language="en"):
         for name, text in files.items():
             path = data / "input" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        result = run_python("whisper-batch", "PYCODE", data, model, "en", libs=libs)
+        result = run_python("whisper-batch", "PYCODE", data, model, language, libs=libs)
         texts = {p.name: json.loads(p.read_text())["text"]
                  for p in sorted((data / "output").glob("*.json"))}
         return result, texts, data / "output"
@@ -519,6 +523,25 @@ def test_a_transcription_goes_on_where_it_stopped(whisper):
     assert whisper({})[0].returncode == 0
     result, texts, _ = whisper({}, model="small")
     assert "2 transcribed, 0 already there" in result.stdout and len(texts) == 2
+
+
+def test_a_recording_is_transcribed_in_its_own_language(whisper):
+    """English was the default. Whisper then writes English for whatever is
+    spoken, and the log said "detected en" (Phase 340)."""
+    language, = [p for p in TEMPLATES["whisper-batch"].parameters if p.name == "language"]
+    assert language.default == "auto"
+    result, _, out = whisper({"a.wav": "de 0.98", "b.wav": "cy 0.31"}, language="auto")
+    assert "language de detected, 98% sure" in result.stdout
+    said = json.loads((out / "a.json").read_text())
+    assert (said["language"], said["language_probability"]) == ("de", 0.98)
+    guess, = [l for l in result.stdout.splitlines() if "is a guess" in l]
+    assert guess.endswith(": b.wav (cy, 31%)")
+    # One that was named, or that a model knows alone, is not called detected.
+    for model, language, spoken in (("large-v3", "de", "de"), ("small.en", "auto", "en")):
+        result, _, out = whisper({}, model=model, language=language)
+        assert "2 transcribed, 0 already there" in result.stdout
+        assert f"language {spoken})" in result.stdout and "guess" not in result.stdout
+        assert "language_probability" not in json.loads((out / "b.json").read_text())
 
 
 def test_a_transcript_from_before_is_not_written_over(whisper, tmp_path):

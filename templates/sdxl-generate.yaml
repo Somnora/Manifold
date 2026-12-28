@@ -31,7 +31,7 @@ command: >
 parameters:
   - name: prompt
     type: string
-    description: The image prompt
+    description: The image prompt. SDXL reads about the first 55 words, what comes after them has no effect.
   - name: count
     type: integer
     min: 1
