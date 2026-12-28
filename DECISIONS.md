@@ -22539,3 +22539,22 @@ one from the same model on llama.cpp.
   itself still comes to an end.
 - vLLM, SGLang, llama-server, Ollama and LM Studio have no such limit (looked up in SGLang's and mlx-lm's source of today).
 - mlx-lm before 0.26 (July 2025) does not know the option and will not start. The card then shows its words.
+
+## 2026-12-28 - Phase 343: a session asks Ollama how much its model reads
+
+Ollama gives a model 4,096 tokens on a computer with less than 24 GB of graphics memory, whatever the model can. From a
+longer request it leaves out the oldest messages and answers as if nothing had happened. An agent's instructions and tools
+fill most of that, so the model worked without the first things it was told, and looked stupid. We assumed 32,768.
+
+- Before the first request of each run a session on a local engine asks `/api/ps`, which holds the real number for each
+  loaded model (`loaded_window` in brains.py). A model that is not loaded is loaded for that; the request would do it too.
+  llama-server and LM Studio have no `/api/ps`, and nothing changes for them.
+- In each run, not once for the session: whoever raised the number in Ollama's settings resumes the session.
+- What does not fit pauses before anything is sent (`context_exhausted`), with both numbers in `last_error` and how to raise
+  Ollama's. The other two ways into that pause write their sentence too, so that an old one is never shown.
+- *The size of Ollama's own count of the prompt* (Phase 119) stays for engines that say nothing. It only sees a prompt that was
+  cut by more than half.
+- *Sending `num_ctx` with each request*: `/v1` of Ollama does not take it.
+- *Making a copy of the model with a larger `num_ctx`*: that loads it with more memory than the user gave it, and an 8 GB Mac
+  would swap.
+- Not covered: other programs that reach Ollama through our `/v1`, and LM Studio, which has the same kind of setting.

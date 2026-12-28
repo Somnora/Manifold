@@ -129,8 +129,10 @@ keeps the prompt it was created with.
 - `token_budget_reached` or `spend_limit_reached`: `resume` with a higher
   `token_budget` or `spend_limit_usd`, or it pauses again at once.
 - `context_exhausted` (what must be kept no longer fits the context window,
-  even after the rest was summarized): `resume` tries again and pauses
-  again if it still does not fit; fork from an earlier step to go on.
+  even after the rest was summarized; `last_error` has both numbers): `resume`
+  tries again and pauses again if it still does not fit; fork from an earlier
+  step to go on. With Ollama, raise its context length and resume: see
+  [local-hub.md](local-hub.md#ollama-reads-only-4096-tokens-unless-you-say-otherwise).
 - `access_revoked` (the session's folder is no longer allowed, or the
   current config no longer allows its sandbox or one of its MCP servers;
   `last_error` says which):

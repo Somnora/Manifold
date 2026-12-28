@@ -3356,7 +3356,8 @@ HARNESS_NEXT_STEP = {
         "It pauses again at once unless harness_resume is given a higher "
         "spend_limit_usd. That is the user's money, so ask them first."),
     "context_exhausted": (
-        "What must be kept no longer fits the context window. harness_resume tries again "
+        "What must be kept no longer fits the context window (last_error in "
+        "harness_get_session has both numbers). harness_resume tries again "
         "and pauses again if it still does not fit; harness_fork from an earlier step is "
         "the way on."),
     "access_revoked": (

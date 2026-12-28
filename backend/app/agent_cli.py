@@ -307,7 +307,7 @@ STOP_TEXT = {
     "spend_limit_reached": "Paused: it reached its spend limit. Going on needs a higher "
                            "spend_limit_usd, set when resuming over the API.",
     "context_exhausted": "Paused: the conversation no longer fits the model's context "
-                         "window. Fork it from an earlier step to go on.",
+                         "window. {error} Fork it from an earlier step to go on.",
     "access_revoked": "Paused: {error} An admin has to restore that access before it can "
                       "go on, or fork the session when the key that created it was revoked.",
 }

@@ -230,6 +230,9 @@ TEXT_CALLS_KEY = "text_calls"
 SUMMARY_MAX_TOKENS = 8192
 # How long model_info may take at session creation (DESIGN 11.6).
 MODEL_INFO_TIMEOUT_SECONDS = 5.0
+# last_error of a session that paused although its own count said that it fits.
+REFUSED_AS_TOO_LONG = ("The model server refused the request as too long, and nothing more "
+                       "of the conversation could be summarized.")
 # Pinned files are read up to this size; the prompt cuts them to
 # harness.pinned_max_bytes and says how big they really were.
 PINNED_READ_CAP = 1_048_576
@@ -890,6 +893,11 @@ class _CallState:
     spilled_to: str | None = None
 
 
+class _WindowChanged(Exception):
+    """Nothing was sent: the model reads another number of tokens than the
+    session was measured against."""
+
+
 @dataclass
 class _Run:
     """What one run of one session holds while it is alive."""
@@ -933,6 +941,10 @@ class _Run:
     # the request was too long; a second overflow pauses (DESIGN 11.3).
     overflow_retried: bool = False
     unavailable_noted: bool = False
+    # Ollama was asked how much its model reads (once in each run), and the
+    # session's window is what it said.
+    window_asked: bool = False
+    window_from_ollama: bool = False
     loop_guard: LoopGuard = field(default_factory=LoopGuard)
 
 
@@ -3970,6 +3982,11 @@ class HarnessRuntime:
     def _pause(self, run: _Run, reason: str) -> None:
         self._set_terminal(run, "paused", reason)
 
+    def _pause_full(self, run: _Run, why: str) -> None:
+        """Paused because what must be kept does not fit the model."""
+        self.db.update_harness_session(run.sid, last_error=why)
+        self._pause(run, "context_exhausted")
+
     def _fail(self, run: _Run, message: str, *, reason: str = "model_error") -> None:
         # The message quotes the model server's own words, which can hold a
         # lone surrogate (an unpaired escape in its error body); stored
@@ -3981,6 +3998,40 @@ class HarnessRuntime:
 
     def _window(self, session: dict) -> int:
         return session.get("context_window") or self.hs.default_context_window
+
+    async def _ask_ollama(self, run: _Run, session: dict, attempt) -> bool:
+        """Whether the session's window is another one now, because Ollama said
+        what it gives the model (see loaded_window). Asked before the first
+        request of each run: a session that paused for it goes on once the
+        number was raised there."""
+        ask = getattr(attempt.client, "loaded_window", None)
+        if run.window_asked:
+            return False
+        run.window_asked = True
+        if attempt.kind != "local" or ask is None:
+            return False
+        window = await ask(attempt.upstream_model)
+        known, source = session.get("context_window"), session.get("context_window_source")
+        if window is None or (source == "request" and known and known <= window):
+            return False
+        run.window_from_ollama = True
+        if (known, source) == (window, "server"):
+            return False
+        self.db.update_harness_session(run.sid, context_window=window,
+                                       context_window_source="server")
+        return True
+
+    async def _window_was_raised(self, run: _Run, session: dict) -> bool:
+        """_ask_ollama before a summary or a pause for which the number of an
+        earlier run is the reason."""
+        if run.window_asked or session.get("context_window_source") != "server":
+            return False
+        try:
+            plan = await self.gateway.plan(session["model_ref"],
+                                           principal=session.get("created_by"))
+        except RouteError:
+            return False
+        return bool(plan.attempts) and await self._ask_ollama(run, session, plan.attempts[0])
 
     def _context(self, session: dict, turns: list[dict]) -> tuple[int, bool]:
         """context_engine.context_tokens with the last call's numbers taken
@@ -4040,6 +4091,10 @@ class HarnessRuntime:
                 return
             window = self._window(session)
             tokens, exact = self._context(session, turns)
+            full = (tokens + ce.MIN_OUTPUT_TOKENS > window
+                    or ce.should_compact(tokens, window, self.hs.compact_threshold))
+            if full and await self._window_was_raised(run, session):
+                continue
             if run.force_compact or ce.should_compact(tokens, window, self.hs.compact_threshold):
                 cause = run.compact_cause or "threshold"
                 run.force_compact, run.compact_cause = False, None
@@ -4057,10 +4112,16 @@ class HarnessRuntime:
                 elif cause == OVERFLOW_CAUSE:
                     # The server said the request does not fit and nothing
                     # could be summarized: sending it again would fail again.
-                    self._pause(run, "context_exhausted")
+                    self._pause_full(run, REFUSED_AS_TOO_LONG)
                     return
             if tokens + ce.MIN_OUTPUT_TOKENS > window:
-                self._pause(run, "context_exhausted")
+                why = (f"The model reads at most {window:,} tokens, and what this session "
+                       f"has to send is about {tokens:,}, before the model writes a word.")
+                if run.window_from_ollama:
+                    why += (" Ollama sets that number, not the model: choose a larger "
+                            "context length in Ollama's settings, or start it with "
+                            "OLLAMA_CONTEXT_LENGTH=32768, and resume this session.")
+                self._pause_full(run, why)
                 return
             await self._attach_reminder(run, session, turns, tokens=tokens, exact=exact)
             outcome = await self._model_turn(run)
@@ -4213,13 +4274,15 @@ class HarnessRuntime:
             turns = self.db.list_harness_turns(sid)
             try:
                 reply = await self._call_model(run, session, turns)
+            except _WindowChanged:
+                return "continue"       # the loop looks again whether it fits
             except (RouteError, ModelClientError) as raw_exc:
                 exc = (raw_exc if isinstance(raw_exc, RouteError)
                        else route_error_from_upstream(raw_exc))
                 failed = "model call failed"
                 if exc.code == "context_length_exceeded":
                     if run.overflow_retried:
-                        self._pause(run, "context_exhausted")
+                        self._pause_full(run, REFUSED_AS_TOO_LONG)
                         return "stop"
                     # Compact and retry once, through the loop: it compacts,
                     # checks the budget and the fit, and attaches the
@@ -4273,6 +4336,8 @@ class HarnessRuntime:
                                        affinity=affinity_key({}, explicit=sid),
                                        principal=session.get("created_by"))
         attempt = plan.attempts[0] if plan.attempts else None
+        if attempt is not None and await self._ask_ollama(run, session, attempt):
+            raise _WindowChanged
         replay = attempt is not None and attempt.kind in REPLAY_REASONING_KINDS
         self._replay_reasoning[sid] = replay
         messages = ce.build_messages(session, turns, replay_reasoning=replay)

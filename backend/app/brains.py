@@ -210,6 +210,36 @@ class ExternalBrainClient:
                 f"JSON object", status=resp.status_code, body=resp.text)
         return body
 
+    async def loaded_window(self, model: str) -> int | None:
+        """How many tokens Ollama lets `model` read, None when this is no
+        Ollama or it does not say.
+
+        On a computer with less than 24 GB of graphics memory that is 4,096,
+        whatever the model can. Ollama leaves the oldest messages out of a
+        longer request and answers without a word about it. It knows the
+        number only of a model that is loaded, so this loads it; the request
+        that comes next would do the same."""
+        if not self.base_url.endswith("/v1"):
+            return None
+        root, client = self.base_url.removesuffix("/v1"), self._get_client()
+
+        async def loaded() -> dict | None:
+            resp = await client.get(f"{root}/api/ps", timeout=5.0)
+            body = resp.json() if resp.status_code == 200 else None
+            if not isinstance(body, dict) or "models" not in body:
+                return None
+            return {row.get("name"): _positive_int(row.get("context_length"))
+                    for row in body["models"] or [] if isinstance(row, dict)}
+
+        try:
+            there = await loaded()
+            if there is not None and model not in there:
+                await client.post(f"{root}/api/generate", json={"model": model})
+                there = await loaded()
+        except (httpx.HTTPError, ValueError):
+            return None
+        return (there or {}).get(model)
+
     async def chat_stream(self, port: int,
                           payload: dict) -> AsyncIterator[str]:
         """Whole SSE events, each ending in a blank line: the same contract

@@ -81,6 +81,8 @@ const EXPLAINED = new Set([
 // A backend older than Phase 134 did not write a sentence for these two, so
 // what is there may be about an older stop. The newer one names the limit.
 const LIMIT_SENTENCE = /^The (token budget|spend limit) of .* is used up /;
+// The same for this one before Phase 343.
+const WINDOW_SENTENCE = /^The model (reads at most|server refused the request as too long)/;
 
 export function describeStop(
   session: Pick<HarnessSessionView, "status" | "status_reason" | "last_error" | "running">,
@@ -109,6 +111,7 @@ export function describeStop(
   const isAboutThis =
     EXPLAINED.has(reason) ||
     ((reason === "token_budget_reached" || reason === "spend_limit_reached") &&
-      LIMIT_SENTENCE.test(sentence ?? ""));
+      LIMIT_SENTENCE.test(sentence ?? "")) ||
+    (reason === "context_exhausted" && WINDOW_SENTENCE.test(sentence ?? ""));
   return { ...known, tone: "amber", detail: isAboutThis ? sentence : null };
 }
