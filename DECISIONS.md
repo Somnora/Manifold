@@ -22744,3 +22744,4 @@ weekly check already installs the newest agents to try the commands of "Connect 
 With the code before phase 357 it fails for Gemini twice and for the reason of Claude Code. About 25 seconds for the three.
 Also tried with it: the first question of Claude Code has 14,308 tokens and that of Codex 11,289, so the 32,000 of phase
 347 still leave room to work.
+With a model that reads 4,096 tokens both end at once and say that the conversation is too long (Phase 343).
