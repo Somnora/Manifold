@@ -276,7 +276,7 @@ def test_a_training_without_most_of_its_rows_does_not_begin(with_rows):
 def test_a_few_long_rows_are_named_and_the_training_begins(with_rows):
     result, _ = with_rows(rows_of(*[100] * 19, 101))
     assert "manifold: 1 of the 20 rows that were measured" in result.stdout
-    result, _ = with_rows(rows_of(*[100] * 20))
+    result, _ = with_rows(rows_of(*[100] * 20), finished=False)
     assert "measured" not in result.stdout
 
 
