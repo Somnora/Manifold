@@ -21,13 +21,13 @@ export function Onboarding({
   envPath,
   demoCommand,
   demoUrl,
-  onDemoChanged,
+  onSetupChanged,
   onFinished,
 }: {
   envPath: string;
   demoCommand: string | null;
   demoUrl: string | null;
-  onDemoChanged: () => void;
+  onSetupChanged: () => void;
   onFinished: () => void;
 }) {
   const [step, setStep] = useState<Step>("welcome");
@@ -74,7 +74,7 @@ export function Onboarding({
             envPath={envPath}
             demoCommand={demoCommand}
             demoUrl={demoUrl}
-            onDemoChanged={onDemoChanged}
+            onDemoChanged={onSetupChanged}
           />
         )}
         {step === "key" && (
@@ -85,6 +85,7 @@ export function Onboarding({
             setError={setError}
             onNext={(saved) => {
               setConnected(saved);
+              onSetupChanged();
               setError("");
               setStep("guardrails");
             }}

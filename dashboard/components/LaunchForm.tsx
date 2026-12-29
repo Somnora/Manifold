@@ -19,6 +19,7 @@ import {
   type Volume,
 } from "@/lib/api";
 import { formatMoney } from "@/lib/format";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { regionOfZone, volumeBlocker } from "@/lib/volumes";
 import { HardwareGuide } from "@/components/HardwareGuide";
 
@@ -242,20 +243,19 @@ const NO_TYPES: Record<string, InstanceTypeInfo> = {};
 const NO_REGIONS: Region[] = [];
 const NO_VOLUMES: Volume[] = [];
 
+async function offersOf(provider: string) {
+  const [types, regions, filesystems] = await Promise.all([
+    api.instanceTypes(provider),
+    api.regions(provider),
+    // Filesystems are Lambda's. Another cloud's form has no use for them,
+    // and must not wait for Lambda or fail with it.
+    provider === LAMBDA_PROVIDER ? api.filesystems() : [],
+  ]);
+  return { types, regions, filesystems };
+}
+
 export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
-  // What the clouds answered last, and which cloud it was. The form only shows
-  // and launches what the chosen cloud answered: Google can take seconds, and
-  // until then Lambda's machines and prices would stand under its name.
-  const [catalog, setCatalog] = useState<{
-    of: string;
-    types: Record<string, InstanceTypeInfo>;
-    regions: Region[];
-  } | null>(null);
   const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
-  // null: not known (yet). The backend then uses its default key.
-  const [sshKeys, setSshKeys] = useState<Awaited<
-    ReturnType<typeof api.sshKeys>
-  > | null>(null);
   const [addingKey, setAddingKey] = useState(false);
   const [keyNote, setKeyNote] = useState("");
   const [instanceType, setInstanceType] = useState("");
@@ -268,7 +268,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     name: string;
   } | null>(null);
   const [extraPicks, setExtraPicks] = useState<string[]>([]);
-  const [sshKey, setSshKey] = useState("");
+  const [keyPick, setKeyPick] = useState("");
   const [mode, setMode] = useState("direct-ssh");
   const [idleTimeout, setIdleTimeout] = useState("");
   const [maxLifetime, setMaxLifetime] = useState("");
@@ -306,31 +306,34 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     of: string;
     quota: GcpQuota | null;
   } | null>(null);
-  const [attempt, setAttempt] = useState(0); // "Try again" asks once more
-  const [loadFailure, setLoadFailure] = useState<{
-    of: string;
-    text: string;
-  } | null>(null);
-
-  const loaded = catalog?.of === provider ? catalog : null;
+  // The form only shows and launches what the chosen cloud answered: Google can
+  // take seconds, and until then Lambda's machines and prices would stand under
+  // its name. Asked until there is an answer: a new user's form is there before
+  // their key is, and it went on saying that there is none.
+  const {
+    data: loaded,
+    error: loadError,
+    refresh: loadAgain,
+  } = usePolling(() => offersOf(provider), ONCE, provider);
+  const [taken, setTaken] = useState<typeof loaded>(null);
+  if (loaded && loaded !== taken) {
+    setTaken(loaded);
+    setFilesystems(loaded.filesystems);
+    setInstanceType(cheapestGpu(loaded.types));
+  }
   const types = loaded?.types ?? NO_TYPES;
   const regions = loaded?.regions ?? NO_REGIONS;
-  const loadError = loadFailure?.of === provider ? loadFailure.text : "";
 
-  const [keysAsked, setKeysAsked] = useState(0);
-  useEffect(() => {
-    api
-      .sshKeys()
-      .then((keys) => {
-        setSshKeys(keys);
-        const defaultKey =
-          keys.default && keys.ssh_keys.includes(keys.default)
-            ? keys.default
-            : (keys.ssh_keys[0] ?? "");
-        setSshKey((v) => v || defaultKey);
-      })
-      .catch(() => {});
-  }, [keysAsked]);
+  // null: not known (yet). The backend then uses its default key.
+  const { data: sshKeys, refresh: askForKeys } = usePolling(
+    () => api.sshKeys(),
+    ONCE,
+  );
+  const sshKey =
+    keyPick ||
+    (sshKeys?.default && sshKeys.ssh_keys.includes(sshKeys.default)
+      ? sshKeys.default
+      : (sshKeys?.ssh_keys[0] ?? ""));
   const noKeyFits =
     sshKeys !== null &&
     sshKeys.ssh_keys.every((k) => sshKeys.opens[k] === false);
@@ -340,8 +343,8 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     setKeyNote("");
     try {
       const { name, made } = await api.addSshKey();
-      setSshKey(name);
-      setKeysAsked((n) => n + 1);
+      setKeyPick(name);
+      askForKeys();
       setKeyNote(
         `Added to your Lambda account as "${name}".` +
           (made ? " It is a new key: ~/.ssh/manifold_ed25519." : ""),
@@ -352,30 +355,6 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
       setAddingKey(false);
     }
   }
-
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([
-      api.instanceTypes(provider),
-      api.regions(provider),
-      // Filesystems are Lambda's. Another cloud's form has no use for them,
-      // and must not wait for Lambda or fail with it.
-      provider === LAMBDA_PROVIDER ? api.filesystems() : [],
-    ])
-      .then(([t, r, fs]) => {
-        if (cancelled) return;
-        setCatalog({ of: provider, types: t, regions: r });
-        setLoadFailure(null);
-        setFilesystems(fs);
-        setInstanceType(cheapestGpu(t));
-      })
-      .catch(
-        (e) => !cancelled && setLoadFailure({ of: provider, text: e.message }),
-      );
-    return () => {
-      cancelled = true;
-    };
-  }, [provider, attempt]);
 
   // The tab opens on the account's default provider (Settings -> Default
   // provider), so the form agrees with what an agent launching right now
@@ -662,7 +641,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     </div>
   );
 
-  if (loadError) {
+  if (loadError && !loaded) {
     return (
       <div className="rounded-lg border border-zinc-200 bg-white p-4">
         {/* The other cloud may well answer. */}
@@ -672,10 +651,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
           <button
             type="button"
             className="mt-2 rounded border border-red-300 px-3 py-1 text-xs font-medium hover:bg-red-100"
-            onClick={() => {
-              setLoadFailure(null);
-              setAttempt((n) => n + 1);
-            }}
+            onClick={loadAgain}
           >
             Try again
           </button>
@@ -831,7 +807,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
           <select
             className={`${field} mt-1`}
             value={sshKey}
-            onChange={(e) => setSshKey(e.target.value)}
+            onChange={(e) => setKeyPick(e.target.value)}
           >
             {!sshKeys?.ssh_keys.length && (
               <option value="">

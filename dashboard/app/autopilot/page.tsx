@@ -387,7 +387,7 @@ export default function AutopilotPage() {
               </span>
             </div>
           ))}
-          {brains.length === 0 && (
+          {brainList && brains.length === 0 && (
             <div className="rounded-lg border border-dashed border-zinc-300 p-6 text-sm text-zinc-500">
               <p className="font-medium text-zinc-600">No brains found yet.</p>
               <ul className="mt-2 list-inside list-disc space-y-1 text-xs">

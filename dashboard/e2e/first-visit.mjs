@@ -147,6 +147,43 @@ const install = async (status) => {
   await page.close();
 }
 {
+  // With a key, step by step. The guide was gone a few seconds after the key was
+  // saved, before the limits were set. The launch form behind it had asked for
+  // the machines and the SSH keys before there was a key, and never again.
+  const status = { demo: false, demo_command: null };
+  const { page, sent, welcome } = await install(status);
+  const missing = "Lambda API: No Lambda API key configured.";
+  await page.route((url) => ["/instance-types", "/filesystems", "/ssh-keys"].includes(url.pathname),
+    (route) => status.lambda_configured ? route.fallback()
+      : route.fulfill({ status: 503, json: { detail: missing } }));
+  await page.route(`${BASE}/settings/lambda-key`, (route) => {
+    status.lambda_configured = true;
+    return route.fulfill({ json: { valid: true, instance_types_visible: 2, applied_live: true } });
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Connect a Lambda account" }).click();
+  await page.getByText(missing).first().waitFor();
+  await page.getByPlaceholder("secret_...").fill("secret_of_the_check");
+  await page.getByRole("button", { name: "Validate and save" }).click();
+  await page.getByText("Set your limits").waitFor();
+  ok(await page.getByText("No cloud provider key yet:").waitFor({ state: "detached", timeout: 3000 })
+       .then(() => true, () => false), "once the key is saved, the page does not say that there is none");
+  await page.waitForTimeout(500);
+  ok(await page.getByText("Set your limits").count() === 1, "and the guide goes on to the limits");
+  const form = page.locator("form", { hasText: "Which GPU do I need?" });
+  ok(await form.waitFor({ timeout: 3000 }).then(() => true, () => false),
+     "the launch form behind it finds the machines by itself");
+  const keys = (await (await fetch(`${BASE}/ssh-keys`)).json()).ssh_keys;
+  ok(await form.locator(`option[value="${keys[0]}"]`).waitFor({ state: "attached", timeout: 3000 })
+       .then(() => true, () => false), "and the SSH keys");
+  await page.getByRole("button", { name: "Save limits" }).click();
+  await page.getByText("You are set up").waitFor();
+  await page.getByRole("button", { name: "Start using Manifold" }).click();
+  await welcome.waitFor({ state: "detached" });
+  ok(sent.at(-1)?.onboarding?.completed === true, "at its end it counts as completed");
+  await page.close();
+}
+{
   const { page, welcome } = await install({ mock: true, demo: true, demo_command: DEMO });
   await page.getByText("This is the demo:").waitFor();
   ok(await welcome.count() === 0, "the demo says that it is one, and has no welcome");

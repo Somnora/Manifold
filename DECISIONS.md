@@ -24093,3 +24093,18 @@ region list".
   holds the regions we know.
 - Existing filesystems with other names stay usable: the rule is only asked for a new one.
 - The audit log names who created or deleted a filesystem. It said "dashboard", also for an agent.
+
+## 2026-12-29 - Phase 436: the pages of a first launch
+
+**Found** by following the setup guide in a browser against the made-up Lambda of Phase 432. The guide's second step saves
+the key. "First run" means that there is no key, so at the next look, ten seconds later at most, the guide was gone: before
+"Set your limits", or while somebody was typing them. It was never shown again, and nobody was told. The launch form
+behind it had asked for the machines once, before there was a key, and went on saying "No Lambda API key configured".
+"Try again" there brought the machines but not the SSH keys, so the button that adds this computer's key (Phase 431)
+was missing too. The check in `first-visit.mjs` had taken "I will add it later", which has none of this.
+
+**Decided**
+- Once shown, the guide stays until it is finished or skipped.
+- `LaunchForm` asks with `usePolling(..., ONCE)`, as the other panels do since Phase 180: until there is an answer. The
+  guide starts it anew when a key was saved, so that nobody waits for the next try.
+- The Autopilot page says "No brains found yet" only when the list was read.

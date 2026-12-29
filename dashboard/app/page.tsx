@@ -75,6 +75,13 @@ export default function InstancesPage() {
     !setup.mock &&
     !anyCloudConfigured &&
     launches.length === 0;
+  // It stays until it is finished or skipped. Its second step saves the key,
+  // and with that this is no first run any more: the guide was gone ten seconds
+  // later, before the limits were set.
+  const [guided, setGuided] = useState(false);
+  if (firstRun && !guided) setGuided(true);
+  // A new form asks at once what the new key gives.
+  const [setupChanges, setSetupChanges] = useState(0);
 
   // Gates for the pure-view panels: only render them when they have something
   // to show, so the default (empty/mock) screen isn't three big empty boxes.
@@ -97,12 +104,15 @@ export default function InstancesPage() {
 
   return (
     <div className="space-y-6">
-      {firstRun && setup && (
+      {guided && onboardingDone === false && setup && (
         <Onboarding
           envPath={setup.env_path}
           demoCommand={setup.demo_command}
           demoUrl={setup.demo_url}
-          onDemoChanged={refreshSetup}
+          onSetupChanged={() => {
+            refreshSetup();
+            setSetupChanges((n) => n + 1);
+          }}
           onFinished={() => setOnboardingDone(true)}
         />
       )}
@@ -159,7 +169,7 @@ export default function InstancesPage() {
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-zinc-500">
           Launch an instance
         </h2>
-        <LaunchForm onLaunched={refresh} />
+        <LaunchForm key={setupChanges} onLaunched={refresh} />
       </section>
 
       {error && (
