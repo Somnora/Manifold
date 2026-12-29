@@ -18,7 +18,7 @@ import {
   type Region,
   type Volume,
 } from "@/lib/api";
-import { formatMoney } from "@/lib/format";
+import { cloudName, formatMoney } from "@/lib/format";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { regionOfZone, volumeBlocker } from "@/lib/volumes";
 import { AddThisKey } from "@/components/AddThisKey";
@@ -48,6 +48,13 @@ import { HardwareGuide } from "@/components/HardwareGuide";
 
 // Sentinel for "launch without a filesystem" ("" = nothing chosen yet).
 const SCRATCH_ONLY = "__scratch_only__";
+
+const CLOUDS = ["lambda", "gcp", "shadeform"];
+
+// Shadeform rents out the machines of many clouds, and the same GPU from several
+// of them at several prices: "hyperstack:A4000" is Hyperstack's.
+const whose = (machine: string) =>
+  machine.includes(":") ? ` · ${machine.split(":")[0]}` : "";
 
 // How many filesystems may ride along beside the primary. The backend owns
 // the real cap and refuses past it; this only keeps the form from offering
@@ -417,6 +424,8 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   );
   const regionOptions = useMemo(() => {
     return regions
+      // The places of the machine's own cloud, of the many behind Shadeform.
+      .filter((r) => whose(r.code) === whose(instanceType))
       .map((r) => ({
         ...r,
         available: availableForType.has(r.code),
@@ -427,7 +436,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
         if (a.available && a.hasFs !== b.hasFs) return a.hasFs ? -1 : 1;
         return a.name.localeCompare(b.name);
       });
-  }, [regions, availableForType, fsRegions]);
+  }, [regions, instanceType, availableForType, fsRegions]);
 
   // What the launch gets. A chosen volume owns the zone: it attaches nowhere
   // else, and if its zone has no capacity the blocker below says so. Then a
@@ -606,26 +615,20 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     <div className="mb-4 flex items-center gap-4 border-b border-zinc-200 pb-4">
       <label className="text-xs font-medium text-zinc-600 mr-2">Provider</label>
       <div className="flex bg-zinc-100 p-1 rounded-md">
-        <button
-          type="button"
-          className={`px-3 py-1 text-xs font-medium rounded-sm ${provider === "lambda" ? "bg-white shadow-sm text-zinc-900" : "text-zinc-500 hover:text-zinc-700"}`}
-          onClick={() => {
-            providerPicked.current = true;
-            setProvider("lambda");
-          }}
-        >
-          Lambda AI
-        </button>
-        <button
-          type="button"
-          className={`px-3 py-1 text-xs font-medium rounded-sm ${provider === "gcp" ? "bg-white shadow-sm text-zinc-900" : "text-zinc-500 hover:text-zinc-700"}`}
-          onClick={() => {
-            providerPicked.current = true;
-            setProvider("gcp");
-          }}
-        >
-          Google Cloud
-        </button>
+        {CLOUDS.map((name) => (
+          <button
+            key={name}
+            type="button"
+            aria-pressed={provider === name}
+            className={`px-3 py-1 text-xs font-medium rounded-sm ${provider === name ? "bg-white shadow-sm text-zinc-900" : "text-zinc-500 hover:text-zinc-700"}`}
+            onClick={() => {
+              providerPicked.current = true;
+              setProvider(name);
+            }}
+          >
+            {cloudName(name)}
+          </button>
+        ))}
       </div>
     </div>
   );
@@ -711,6 +714,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
             <option key={name} value={name} disabled={!available}>
               {formatMoney(priceIn(t, region).usd)}/hr ·{" "}
               {machineName(t)}
+              {whose(name)}
               {available
                 ? ""
                 : reportsCapacity(t)
@@ -743,7 +747,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
             )}
             {regionOptions.map((r) => (
               <option key={r.code} value={r.code} disabled={!r.available}>
-                {r.name} ({r.code})
+                {r.name === r.code ? r.code : `${r.name} (${r.code})`}
                 {r.available
                   ? r.hasFs
                     ? " · has filesystem"
@@ -785,9 +789,11 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
                   : volumes.length === 0 && !volumesFailed
                     ? " (no volumes in this project)"
                     : ""
-                : loaded && filesystemsInRegion.length === 0
-                  ? " (no filesystem in this region)"
-                  : ""}
+                : provider !== LAMBDA_PROVIDER
+                  ? ` (${cloudName(provider)} machines have no filesystem)`
+                  : loaded && filesystemsInRegion.length === 0
+                    ? " (no filesystem in this region)"
+                    : ""}
             </option>
           </select>
         </label>
@@ -1046,7 +1052,10 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
               safety and termination will save them automatically. Models can
               be served on it, but trainings, scripts and most other jobs keep
               their files on a filesystem and do not run there. One cannot be
-              attached later.
+              attached later
+              {provider === LAMBDA_PROVIDER || isGcp
+                ? "."
+                : `; ${cloudName("lambda")} and ${cloudName("gcp")} machines can have one.`}
               {provider === LAMBDA_PROVIDER &&
                 region &&
                 filesystemsInRegion.length === 0 && (

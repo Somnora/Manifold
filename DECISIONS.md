@@ -24222,3 +24222,20 @@ Lambda first each time, and listed the SSH keys of a Lambda account for a machin
 - The SSH key is chosen for Lambda only. The other clouds get this computer's own key.
 - Watches and workspaces were not built for the other clouds here. Google does not publish what is free, so a watch would
   fire at once.
+
+## 2026-12-29 - Phase 443: Shadeform in the launch form
+
+**Found** by walking the pages as somebody with a Shadeform account alone, against a stand-in for its API with today's real
+list of 207 machines. A launch works from end to end there: the key, the login name, the boot script, a command, the files
+that are saved, the end. But the launch form had buttons for two clouds. With Shadeform as the default it launched there
+without saying so, and nobody else could reach it.
+
+**Decided**
+- The form has a button for each cloud, and the machines, their places and the hardware guide say which of the clouds behind
+  Shadeform they belong to. The same GPU is there several times at several prices.
+- The places are those of the chosen machine's own cloud. A code without a name of its own is written once.
+- The hardware guide shows first what can be had when the list is long.
+- The form says that machines at Shadeform have no filesystem, where it said "in this region".
+- The panel for Google's volumes is there when Google Cloud is set up. Everybody with Lambda alone had an error there.
+
+**Not tried:** a real launch at Shadeform.

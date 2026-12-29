@@ -370,6 +370,29 @@ const install = async (status) => {
   name = await proposes(page.locator("label", { hasText: /^GPU/ }));
   ok(cheapest(name), `and a GPU is rented for it (${name})`);
 
+  await visit(page, `${BASE}/storage`, "/filesystems");
+  await page.getByText("Data volumes belong to Google Cloud, which is not set up here").waitFor();
+  ok(await page.getByText("New filebase").count() === 1 &&
+     await page.getByText("New volume").count() === 0,
+     "without Google Cloud there is no form for its volumes");
+
+  // Shadeform could be the default cloud, and the form had no button for it.
+  await visit(page, `${BASE}/`, "/instance-types");
+  const form = page.locator("form", { hasText: "Which GPU do I need?" });
+  await form.getByRole("button", { name: "Shadeform" }).click();
+  await form.getByText("Shadeform machines have no filesystem").waitFor({ state: "attached" });
+  await form.locator("option", { hasText: "vCPUs" }).first().waitFor({ state: "attached" });
+  const machines = await form.locator("select").first().locator("option").allTextContents();
+  ok(machines.length > 1 && machines.every((m) => /vCPUs · [a-z]+( · |$)/.test(m)),
+     `each machine of Shadeform says whose it is (${machines[0]})`);
+  const cloud = (await form.locator("select").first().inputValue()).split(":")[0];
+  const places = await form.locator("select").nth(1).locator("option").allTextContents();
+  ok(places.length > 0 && places.every((p) => p.startsWith(`${cloud}:`) && !p.includes(`(${cloud}:`)),
+     `with the places of that cloud alone, each named once (${places.join(" | ")})`);
+  ok(await form.getByText("SSH key").count() === 0 &&
+     await form.getByText("Create a filesystem in").count() === 0,
+     "and nothing of Lambda is offered with it");
+
   status.lambda_configured = false;
   await visit(page, `${BASE}/settings`, "/preferences");
   const clouds = page.locator("label", { has: page.locator('input[name="default-provider"]') });

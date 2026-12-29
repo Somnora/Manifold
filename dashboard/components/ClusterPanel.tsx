@@ -16,7 +16,7 @@ import {
 import { endAnyway } from "@/lib/endAnyway";
 import { formatBytes } from "@/lib/format";
 import { ask } from "@/components/Ask";
-import { LambdaOnlyNote, NeedsLambda } from "@/components/LambdaOnlyNote";
+import { LambdaOnlyNote, NeedsCloud } from "@/components/LambdaOnlyNote";
 import { ModalPortal } from "@/components/ModalPortal";
 import { useLambda } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
@@ -247,7 +247,7 @@ export function ClusterPanel() {
         )}
       </div>
       {lambda === false && (
-        <NeedsLambda what="A new workspace is launched at" className="mt-4" />
+        <NeedsCloud what="A new workspace is launched at" className="mt-4" />
       )}
 
       {error && (

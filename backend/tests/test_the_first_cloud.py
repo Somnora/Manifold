@@ -3,12 +3,16 @@
 The project was saved and used after a restart only, nothing said whether Google
 let Manifold in, and the default cloud went on being Lambda, which had no key:
 every launch that named no cloud was refused."""
+import json
 import os
+import re
+from pathlib import Path
 
 import google.auth
 import pytest
 from fastapi.testclient import TestClient
 
+from app import templates
 from app.providers.shadeform_provider import MockShadeformProvider
 from tests.test_google_library import ZONE, google_says, listed, no  # noqa: F401
 from tests.test_settings import make_unconfigured_app
@@ -121,3 +125,16 @@ def test_shadeform_first(tmp_path, monkeypatch):
         said = client.post("/settings/shadeform-key", json={"api_key": "sf-12345678"}).json()
         assert said["applied_live"] is True and said["new_default"] == "shadeform"
         assert default(client) == "shadeform"
+
+
+def test_the_launch_form_offers_every_cloud(newcomer):
+    """Shadeform could be the default cloud and had no button (Phase 443)."""
+    form = (Path(__file__).parents[2] / "dashboard" / "components"
+            / "LaunchForm.tsx").read_text(encoding="utf-8")
+    offered = json.loads(re.search(r"const CLOUDS = (\[.*\]);", form)[1])
+    clouds = newcomer.app.state.orchestrator.providers.items()
+    assert sorted(offered) == sorted(name for name, _ in clouds)
+
+
+def test_a_refused_job_does_not_send_anybody_to_shadeform():
+    assert "Shadeform's machines have none" in templates.NO_FILESYSTEM

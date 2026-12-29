@@ -1021,7 +1021,8 @@ def _validate_scratch_behavior(mount: VolumeMount, template_name: str) -> None:
 NO_FILESYSTEM = ("scratch-only (launched without a filesystem under /lambda/nfs), "
                  "and this template mounts persistent storage, so there is "
                  "nowhere to put its files. Launch an instance with a filesystem "
-                 "attached to run it - or use a template that only touches "
+                 "attached to run it (Shadeform's machines have none), or use a "
+                 "template that only touches "
                  "ephemeral scratch.")
 
 

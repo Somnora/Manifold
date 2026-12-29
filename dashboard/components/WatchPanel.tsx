@@ -13,7 +13,7 @@ import {
 } from "@/lib/api";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
-import { LambdaOnlyNote, NeedsLambda } from "@/components/LambdaOnlyNote";
+import { LambdaOnlyNote, NeedsCloud } from "@/components/LambdaOnlyNote";
 import { formatDate } from "@/lib/format";
 import { useLambda } from "@/lib/useClouds";
 
@@ -112,7 +112,7 @@ export function WatchPanel() {
 
   return (
     <div className="rounded-lg border border-zinc-200 bg-white p-4">
-      {lambda === false && <NeedsLambda what="Capacity watches work with" />}
+      {lambda === false && <NeedsCloud what="Capacity watches work with" />}
       <form
         onSubmit={create}
         hidden={lambda === false}

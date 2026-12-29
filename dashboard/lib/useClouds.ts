@@ -3,13 +3,16 @@
 import { api } from "@/lib/api";
 import { ONCE, usePolling } from "@/lib/usePolling";
 
-// Whether there is a Lambda key. Some forms work with Lambda alone; without one
-// they asked it all the same, and somebody with Google Cloud saw its missing key
-// as an error on every page. null while nobody has answered: not guessed.
-export function useLambda(): boolean | null {
+// Whether a cloud is set up here. Some panels work with one cloud alone; without
+// a key for it they asked it all the same, and somebody with another cloud saw
+// the missing key as an error on every page. null while nobody has answered: not
+// guessed.
+function useSetUp(cloud: "lambda" | "gcp"): boolean | null {
   const { data } = usePolling(() => api.settingsStatus(), ONCE);
-  return data && (data.mock || data.lambda_configured);
+  return data && (data.mock || data[`${cloud}_configured`]);
 }
+export const useLambda = () => useSetUp("lambda");
+export const useGoogle = () => useSetUp("gcp");
 
 // The cloud for launches that name none. null while nobody has answered.
 export function useUsualCloud(): string | null {

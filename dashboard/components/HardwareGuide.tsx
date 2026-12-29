@@ -10,6 +10,15 @@ import { formatMoney } from "@/lib/format";
 // labelled arithmetic on it - this component adds no numbers of its own,
 // because a hardcoded price on a spend screen is how this repo's worst UI
 // bug happened.
+
+// Null for a cloud that does not report capacity (GCP). That is not "out of
+// capacity": the rung can be picked wherever the type is offered.
+const canBeHad = (r: GpuRung) =>
+  r.available_now ?? (r.regions_offered ?? []).length > 0;
+
+// Lambda and Google have fewer. Shadeform lists more than 200, most of them gone.
+const MANY = 40;
+
 export function HardwareGuide({
   onPick,
   current,
@@ -25,6 +34,7 @@ export function HardwareGuide({
   provider?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [all, setAll] = useState(false);
   // `of`: whose ladder it is. A stale ladder from the other provider is the
   // bug `provider` exists to prevent, and its answer can come after this one's.
   const [answer, setAnswer] = useState<{
@@ -52,6 +62,10 @@ export function HardwareGuide({
       cancelled = true;
     };
   }, [open, provider]);
+
+  const rungs = guide?.rungs ?? [];
+  const free = rungs.filter(canBeHad);
+  const some = !all && rungs.length > MANY && free.length > 0;
 
   const fitsLine = (r: GpuRung) =>
     r.fits
@@ -83,7 +97,7 @@ export function HardwareGuide({
 
       {open && guide && guide.rungs.length > 0 && (
         <div className="mt-2 space-y-2">
-          {guide.rungs.map((r) => (
+          {(some ? free : rungs).map((r) => (
             <div
               key={r.instance_type}
               className={`rounded border px-3 py-2 ${
@@ -97,6 +111,11 @@ export function HardwareGuide({
                   {r.gpu_count > 1 ? `${r.gpu_count}x ` : ""}
                   {r.family}
                 </span>
+                {r.instance_type.includes(":") && (
+                  <span className="text-zinc-500">
+                    {r.instance_type.split(":")[0]}
+                  </span>
+                )}
                 {r.era && <span className="text-zinc-400">{r.era}</span>}
                 {r.vram_total_gib && (
                   <span className="font-mono text-zinc-600">
@@ -111,10 +130,7 @@ export function HardwareGuide({
                     {formatMoney(r.price_per_gib_hour)}/GB·hr
                   </span>
                 )}
-                {/* available_now is null for a cloud that does not
-                    report capacity (GCP). That is not "out of capacity":
-                    the rung can be picked wherever the type is offered. */}
-                {(r.available_now ?? (r.regions_offered ?? []).length > 0) ? (
+                {canBeHad(r) ? (
                   <button
                     type="button"
                     onClick={() => onPick(r.instance_type)}
@@ -149,6 +165,15 @@ export function HardwareGuide({
               )}
             </div>
           ))}
+          {some && (
+            <button
+              type="button"
+              onClick={() => setAll(true)}
+              className="text-[11px] text-zinc-500 underline underline-offset-2 hover:text-zinc-800"
+            >
+              Show the {rungs.length - free.length} that are out of capacity too
+            </button>
+          )}
           <p className="text-[10px] leading-relaxed text-zinc-400">
             {guide.fits_basis} Prices are the provider&apos;s, live. What a
             run really cost lands in Activity afterwards.

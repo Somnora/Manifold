@@ -40,12 +40,19 @@ export function LambdaOnlyNote({ className = "" }: { className?: string }) {
   );
 }
 
-// In the place of such a form when there is no Lambda key.
-export function NeedsLambda({ what, className = "" }: { what: string; className?: string }) {
+// In the place of such a form when its cloud is not set up.
+export function NeedsCloud({
+  what,
+  cloud = LAMBDA_PROVIDER,
+  className = "",
+}: {
+  what: string;
+  cloud?: string;
+  className?: string;
+}) {
   return (
     <p className={`text-xs text-zinc-500 ${className}`}>
-      {what} {cloudName(LAMBDA_PROVIDER)}, which is not set up here. A key for it
-      goes into{" "}
+      {what} {cloudName(cloud)}, which is not set up here. That is done under{" "}
       <Link href="/settings" className="underline">
         Settings
       </Link>

@@ -275,6 +275,17 @@ async function hardwareGuide() {
   ok((await page.getByText("GOOGLES-GPU").count()) === 1
      && (await page.getByText("LAMBDAS-GPU").count()) === 0,
      "the hardware guide stays with the chosen cloud");
+  const many = [...Array(60).keys()].map((i) => ({
+    ...rung(`GPU${i}`), instance_type: `cloud${i % 3}:GPU${i}`, available_now: i > 57 }));
+  await page.route(asks("/gpu-guide", "shadeform"), (route) =>
+    route.fulfill({ json: { rungs: many, fits_basis: "" } }));
+  await page.getByRole("button", { name: "Shadeform", exact: true }).click();
+  await page.getByText("GPU59", { exact: true }).waitFor();
+  const short = await page.getByText(/^GPU\d+$/).count();
+  await page.getByRole("button", { name: "Show the 58 that are out of capacity too" }).click();
+  ok(short === 2 && (await page.getByText(/^GPU\d+$/).count()) === 60
+     && (await page.getByText("cloud1", { exact: true }).count()) === 20,
+     `of a long list it shows first what can be had, and whose it is (${short})`);
   await page.close();
 }
 

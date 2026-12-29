@@ -10,16 +10,17 @@ import {
 } from "@/lib/api";
 import { formatBytes, formatDate } from "@/lib/format";
 import { ONCE, usePolling } from "@/lib/usePolling";
-import { useLambda } from "@/lib/useClouds";
-import { NeedsLambda } from "@/components/LambdaOnlyNote";
+import { useGoogle, useLambda } from "@/lib/useClouds";
+import { NeedsCloud } from "@/components/LambdaOnlyNote";
 import { VolumesPanel } from "@/components/VolumesPanel";
 
 export default function StoragePage() {
   const lambda = useLambda();
+  const google = useGoogle();
   return (
     <div className="space-y-4">
       {lambda === false && (
-        <NeedsLambda what="Filesystems whose files one can browse here come from" />
+        <NeedsCloud what="Filesystems whose files one can browse here come from" />
       )}
       {lambda === null && <p className="text-xs text-zinc-500">Loading...</p>}
       {lambda && <Filesystems />}
@@ -27,7 +28,8 @@ export default function StoragePage() {
           volume is not a filesystem kind, and the browser above cannot show
           one. Its own panel is what keeps the two from being read as the
           same thing with a different label. */}
-      <VolumesPanel />
+      {google === false && <NeedsCloud what="Data volumes belong to" cloud="gcp" />}
+      {google && <VolumesPanel />}
     </div>
   );
 }
