@@ -371,6 +371,9 @@ async def test_an_empty_reply_is_not_an_answer(tmp_path, repo, runtimes):  # noq
     (note,) = repair_turns(runtime, sid)
     assert note["meta"]["synthetic"] == "empty_reply"
     assert note["content"].startswith("Your last reply was empty.")
+    # Ministral 3 refuses a request with an empty reply in it (Phase 387).
+    assert model.payloads[-1]["messages"][-2] == {
+        "role": "assistant", "content": "(no answer)"}
     assert turns(runtime, sid)[-1]["content"] == "I wrote made.txt."
 
 

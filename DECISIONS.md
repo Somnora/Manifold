@@ -9183,7 +9183,8 @@ minutes.
   the next turn. There is a test for exactly that.
 - **Thinking blocks carry `signature: ""`.** There is nothing to sign.
 - **Mid-conversation `system` messages stay where they are.** Hoisting
-  one to the top would change the cached prefix before it.
+  one to the top would change the cached prefix before it. (Since Phase 387
+  a model server gets them inside the user's turn, at that place.)
 - **Server tools are dropped and named** (`X-Manifold-Dropped-Tools`),
   never silently. Forcing a tool the model cannot be offered is a 400.
 - **PDF documents are a 400**, not a silent drop.
@@ -23156,3 +23157,37 @@ place of its "current flagship" since August.
 - Left out: DeepSeek V4.1 Flash (on eight H100 vLLM's recipe also sets two environment variables, which `vllm-serve` cannot), and models that need the
   code from their repo.
 - Not tried on a GPU.
+
+## 2026-12-28 - Phase 387: what chat templates refuse
+
+Claude Code and Codex send system messages while a conversation goes on, and `/v1` handed them to the model server where they stood. Nobody had tried that
+with a real chat template. I rendered typical conversations with the templates of 114 models, one of each kind on HuggingFace, prepared as vLLM 0.36.0
+prepares them.
+
+Then I did the same with the 96 kinds of requests that our own code sends in the tests.
+
+**What happened there**
+- 11 kinds refuse the request ("System message must be at the beginning."), Qwen3.6 and 3.8 and Ministral 3 among them. The agent gets a 400 in the middle of
+  its work, and every later request of that conversation is refused as well.
+- 12 kinds leave the message out without a word, gpt-oss and MiniMax M2 and M3 among them.
+- vLLM moves such messages to the front by itself only when the request has a `developer` message and the template does not know that role.
+- Ministral 3 and Mistral Large 4 refuse a conversation in which the model once gave an empty reply. An agent session and Autopilot ask again after such a
+  reply, and send it along: from then on every request was refused.
+
+**Decided**
+- `one_system_first` (gateway_middleware.py) makes the messages that open the conversation into one system message, and puts each later one into the user's
+  turn at the place where it stood, between `<system_message>` tags. The answers to a tool call stay together behind it. With this no template refuses or
+  loses one.
+- It happens in the router, for everything that goes to a model server: `/v1`, agent sessions, Autopilot, the token count. The APIs of Anthropic, OpenAI and
+  Google get the conversation as it was sent, and so does everybody with `X-Manifold-Raw: 1`.
+- An empty reply is sent as "(no answer)". Leaving it out would put two user messages behind each other, which Gemma 3 and older Mistral models refuse. The
+  last message is not touched, because a client may ask to have it continued.
+
+**Not done**
+- Moving a later message to the front, as vLLM does it: the text before everything else would change, and the server would read the whole conversation again.
+- Looking at the template of each model first: a template that takes such a message gains nothing over one that gets it from the user, and we would have to be
+  right about 114 of them.
+
+**Seen**
+- DeepSeek R1, V3.1 and V3.2-Exp refuse every conversation with a tool call in it. That is their own template and another matter.
+- Not tried with a real server: the templates were rendered here, without vLLM around them.

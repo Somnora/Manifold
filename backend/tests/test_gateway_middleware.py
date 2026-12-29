@@ -25,7 +25,9 @@ from app.gateway_middleware import (
     declared_tools,
     estimate_tokens,
     missing_required,
+    name_empty_replies,
     normalize_completion,
+    one_system_first,
     parse_leaked_call,
     repair_arguments,
     split_think,
@@ -946,3 +948,81 @@ def test_an_empty_reply_stays_the_empty_string():
     out = apply_to_completion(upstream, normalize_completion(upstream,
                                                              options()))
     assert out["choices"][0]["message"]["content"] == ""
+
+
+# -- one system message, and that one first (Phase 387) -------------------------
+
+def said(role, content, **more):
+    return {"role": role, "content": content, **more}
+
+
+BASE = said("system", "You are an agent.")
+NOTE = "<system_message>\nBe quick.\n</system_message>"
+CALLS = said("assistant", None, tool_calls=[
+    {"id": f"c{i}", "type": "function",
+     "function": {"name": "list_files", "arguments": "{}"}} for i in (1, 2)])
+FIRST, SECOND = (said("tool", f"r{i}", tool_call_id=f"c{i}") for i in (1, 2))
+
+
+@pytest.mark.parametrize("before, after", [
+    # Behind the user's words, and in front of the next ones.
+    ([BASE, said("user", "a"), said("system", "Be quick.")],
+     [BASE, said("user", f"a\n\n{NOTE}")]),
+    ([BASE, said("user", "a"), said("assistant", "b"), said("system", "Be quick."),
+      said("user", "c")],
+     [BASE, said("user", "a"), said("assistant", "b"), said("user", f"{NOTE}\n\nc")]),
+    # The answers to a tool call stay together, right behind it.
+    ([BASE, CALLS, FIRST, said("system", "Be quick."), SECOND],
+     [BASE, CALLS, FIRST, SECOND, said("user", NOTE)]),
+    ([BASE, CALLS, FIRST, SECOND, said("developer", "Be quick."), said("assistant", "b")],
+     [BASE, CALLS, FIRST, SECOND, said("user", NOTE), said("assistant", "b")]),
+    # A message made of parts keeps them: there may be a picture among them.
+    ([said("user", [{"type": "image_url", "image_url": {"url": "u"}}]),
+      said("system", [{"type": "text", "text": "Be quick."}])],
+     [said("user", [{"type": "image_url", "image_url": {"url": "u"}},
+                    {"type": "text", "text": NOTE}])]),
+    # Those that open the conversation become one.
+    ([BASE, said("developer", "Be quick."), said("user", "a")],
+     [said("system", "You are an agent.\n\nBe quick."), said("user", "a")]),
+    ([said("developer", "Be quick."), said("user", "a")],
+     [said("system", "Be quick."), said("user", "a")]),
+    # An empty one says nothing.
+    ([BASE, said("user", "a"), said("system", "")], [BASE, said("user", "a")]),
+])
+def test_a_later_system_message_becomes_part_of_the_users_turn(before, after):
+    copy = json.loads(json.dumps(before))
+    assert one_system_first(before) == after
+    assert before == copy                       # the caller's list is not touched
+
+
+@pytest.mark.parametrize("messages", [
+    [], [said("user", "a")], [BASE, said("user", "a"), CALLS, FIRST, SECOND],
+    # What is no conversation goes on as it is: the model server says what is wrong.
+    None, "hello", [BASE, "hello"], [said("system", 5), said("user", "a")],
+])
+def test_a_conversation_without_a_later_system_message_is_not_changed(messages):
+    assert one_system_first(messages) == messages
+
+
+def test_the_next_request_begins_with_what_the_server_has_cached():
+    """A model server keeps what it has read. It helps only when the next request
+    of the conversation begins with the same messages."""
+    talk = [BASE, said("user", "a"), said("system", "Be quick."), CALLS, FIRST, SECOND,
+            said("system", "Be quick."), said("assistant", "b"), said("user", "c"),
+            said("assistant", "d")]
+    whole = one_system_first(talk)
+    for end in (3, 7, 9):                       # where it is the model's turn
+        part = one_system_first(talk[:end])
+        assert whole[:len(part)] == part
+
+
+@pytest.mark.parametrize("empty", ["", None, []])
+def test_an_earlier_reply_with_nothing_in_it_gets_words(empty):
+    """Ministral 3 refuses every request that has an empty reply in it."""
+    thought = said("assistant", empty, reasoning_content="Hm.")
+    assert name_empty_replies([BASE, said("user", "a"), thought, said("user", "b")]) == [
+        BASE, said("user", "a"), {**thought, "content": "(no answer)"}, said("user", "b")]
+    # A reply that calls a tool is not empty, and the last one may be continued.
+    for untouched in ([CALLS, FIRST, SECOND], [said("user", "a"), said("assistant", empty)],
+                      [], None, ["hello", said("user", "a")]):
+        assert name_empty_replies(untouched) == untouched

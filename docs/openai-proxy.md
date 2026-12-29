@@ -440,6 +440,14 @@ ways. The gateway corrects only what it can correct without guessing:
   trailing comma, in doubled braces (`{{...}}`, which Qwen2.5-Coder's own
   chat template shows), or double-encoded as a string are parsed into the
   JSON they plainly are.
+- **System messages in the middle.** Claude Code and Codex send some while a
+  conversation goes on. Qwen3.6 and 3.8 refuse such a request, and gpt-oss and
+  MiniMax leave the message out. The model gets it inside the user's turn, at
+  the same place, between `<system_message>` tags. A frontier API gets the
+  conversation unchanged.
+- **Empty replies.** An earlier reply of the model without text and without a
+  tool call becomes `(no answer)`. Ministral 3 refuses every request that
+  still has an empty one in it.
 - **Leaked tool calls.** A `<tool_call>{...}</tool_call>` left in the text
   becomes a real tool call only when it is complete, names a tool the
   request declared, carries every field that tool's schema requires,

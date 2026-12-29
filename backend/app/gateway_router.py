@@ -56,7 +56,8 @@ from .gateway_anthropic import (
     context_overflow_message,
     parse_context_overflow,
 )
-from .gateway_middleware import ThinkSplitter, answer_only, sse_data
+from .gateway_middleware import (
+    ThinkSplitter, answer_only, name_empty_replies, one_system_first, sse_data)
 from .gateway_balance import (
     Balance,
     ReplicaLoad,
@@ -818,6 +819,7 @@ class Plan:
     how: str = ""
     # Set when max_tokens was cut to fit the model's context window.
     clamped_max_tokens: int | None = None
+    as_sent: bool = False                # X-Manifold-Raw: the messages stay as they are
 
 
 def _utc_now() -> str:
@@ -1344,13 +1346,23 @@ class Gateway:
                 self._gave_up_on(attempt)
         raise route_error_from_upstream(last)
 
+    @staticmethod
+    def _body(plan: Plan, attempt: Attempt, payload: dict) -> dict:
+        """The request as this server's chat template takes it. The APIs of
+        Anthropic, OpenAI and Google have none, and get what was said."""
+        body = {**payload, "model": attempt.upstream_model}
+        if attempt.kind != "api" and not plan.as_sent and "messages" in body:
+            body["messages"] = name_empty_replies(
+                one_system_first(body["messages"]))
+        return body
+
     async def chat_completion(self, plan: Plan, payload: dict,
                               log: RequestLog | None = None) -> dict:
         """One non-streamed chat completion. A replica that is unreachable
         or says "not now" is skipped for the next one; an answer the model
         server gave on purpose (a 400) is final."""
         async def send(attempt: Attempt) -> dict:
-            body = {**payload, "model": attempt.upstream_model}
+            body = self._body(plan, attempt, payload)
             body.pop("stream", None)
             # vLLM refuses stream_options on a request that does not stream.
             body.pop("stream_options", None)
@@ -1385,7 +1397,7 @@ class Gateway:
                 continue
             try:
                 result = await attempt.client.tokenize(
-                    attempt.port, {**payload, "model": attempt.upstream_model})
+                    attempt.port, self._body(plan, attempt, payload))
             except ModelClientError:
                 continue
             count = result.get("count") if isinstance(result, dict) else None
@@ -1410,8 +1422,7 @@ class Gateway:
             options = payload.get("stream_options")
             options = dict(options) if isinstance(options, dict) else {}
             options["include_usage"] = True
-            body = {**payload, "model": attempt.upstream_model,
-                    "stream_options": options}
+            body = {**self._body(plan, attempt, payload), "stream_options": options}
             body.pop("stream", None)
             stream = attempt.client.chat_stream(attempt.port, body)
             try:

@@ -50,6 +50,7 @@ from typing import Callable, Mapping, NamedTuple
 
 from app.gateway_middleware import (
     ESTIMATE_BYTES_PER_TOKEN,
+    NO_ANSWER,
     _partial_tag_suffix,
     answer_only,
     declared_tools as declared_tools_of,
@@ -861,8 +862,9 @@ def render_turn(turn: dict, *, tool_mode: str, replay_reasoning: bool) -> dict:
     fallback = tool_mode == "fallback"
     reminder = _meta(turn).get("reminder")
     if role == "assistant":
-        content = turn.get("content") or ""
         calls = _calls(turn)
+        # Some chat templates refuse a reply with nothing in it (Phase 387).
+        content = turn.get("content") or ("" if calls else NO_ANSWER)
         if fallback:
             # The request carries no `tools`, so a `tool_calls` field would
             # be dropped or rewritten by the chat template. The model must

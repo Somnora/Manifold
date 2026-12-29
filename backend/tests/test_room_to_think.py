@@ -109,6 +109,8 @@ def test_autopilot_does_not_do_what_was_only_considered(
     assert run["status"] == "succeeded", run["error"]
     assert [step["action"] for step in run["steps"]] == steps
     assert {i.status for i in mock_client.instances.values()} == {"active"}
+    # Some chat templates refuse a reply with nothing in it (Phase 387).
+    assert all(m["content"] for call in model.calls for m in call["messages"])
 
 
 async def test_a_thought_in_the_text_has_the_room_of_a_thought():

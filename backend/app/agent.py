@@ -36,6 +36,7 @@ from .config import Settings
 from .db import LIVE_LAUNCH_STATUSES, Database, utcnow
 from .dispatcher import ParameterError, coerce_parameters
 from .lambda_api import LambdaAPIError
+from .gateway_middleware import NO_ANSWER
 from .gateway_router import (RouteError, ShortAnswer, route_error_from_upstream,
                              short_answer)
 from .model_client import ModelClientError
@@ -449,7 +450,7 @@ class Autopilot:
                     continue
                 patience = Patience()
 
-                messages.append({"role": "assistant", "content": reply.text})
+                messages.append({"role": "assistant", "content": reply.text or NO_ANSWER})
                 parsed, parse_err = parse_action(reply.text)
                 if reply.cut and not reply.text.lstrip().startswith(("{", "`")):
                     # Perhaps the first half of a thought, and the action in it

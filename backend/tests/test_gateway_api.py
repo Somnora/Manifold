@@ -382,6 +382,35 @@ def test_responses_non_streaming_and_previous_response_id(client, mock_model):
     assert len(mock_model.requests[-1]["payload"]["messages"]) == 5
 
 
+def test_a_later_system_message_reaches_the_model_in_the_users_turn(client, mock_model):
+    """Claude Code and Codex say things as the system while a conversation goes on.
+    Qwen3.6 refuses such a request, gpt-oss leaves the message out (Phase 387)."""
+    serve_model(client)
+    note = "<system_message>\nBe quick.\n</system_message>"
+    expected = [{"role": "system", "content": "You are an agent."},
+                {"role": "user", "content": "Hello."},
+                {"role": "assistant", "content": "Hi."},
+                {"role": "user", "content": f"{note}\n\nGo on."}]
+    later = [{"role": "user", "content": "Hello."}, {"role": "assistant", "content": "Hi."},
+             {"role": "system", "content": "Be quick."},
+             {"role": "user", "content": "Go on."}]
+    for path, body in (
+            ("/v1/chat/completions", {"messages": [expected[0], *later]}),
+            ("/v1/messages", {"system": "You are an agent.", "messages": later,
+                              "max_tokens": 50}),
+            ("/v1/responses", {"instructions": "You are an agent.", "input": later})):
+        for stream in (False, True):
+            mock_model.queue_reply(content="Done.")
+            answer = client.post(path, json={"model": MODEL, "stream": stream, **body})
+            assert answer.status_code == 200, answer.text
+            assert mock_model.requests[-1]["payload"]["messages"] == expected, path
+
+    # Who wants the request as it is says so.
+    client.post("/v1/chat/completions", headers={"X-Manifold-Raw": "1"},
+                json={"model": MODEL, "messages": later})
+    assert mock_model.requests[-1]["payload"]["messages"] == later
+
+
 def test_a_streamed_response_can_be_continued(client, mock_model):
     serve_model(client)
     mock_model.queue_reply(content="Sure.", tool_calls=[

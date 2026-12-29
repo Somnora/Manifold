@@ -360,13 +360,17 @@ def _usage_from_body(body) -> Usage:
                              else None)
 
 
+def _says_raw(request: Request) -> bool:
+    return request.headers.get("x-manifold-raw", "").strip() == "1"
+
+
 def _wants_raw(request: Request, body: dict) -> bool:
     """X-Manifold-Raw: 1 turns the reliability middleware off for one
     request. It is also off, without asking, for a request the middleware
     does not understand: several choices at once, or logprobs (rewriting
     the text would leave them describing tokens that are no longer there).
     """
-    if request.headers.get("x-manifold-raw", "").strip() == "1":
+    if _says_raw(request):
         return True
     n = body.get("n")
     if isinstance(n, int) and not isinstance(n, bool) and n > 1:
@@ -633,6 +637,7 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
                 body, explicit=cache_key if isinstance(cache_key, str)
                 else None), principal=principal, wake=True)
             raw = _wants_raw(request, body)
+            plan.as_sent = _says_raw(request)
             options = MiddlewareOptions.for_chat_payload(
                 body, raw=raw, id_seed=request_id)
 
@@ -802,7 +807,7 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
             plan = await gateway.plan(requested, affinity=affinity_key(
                 payload, explicit=translation.session_hint),
                 principal=principal, wake=True)
-            raw = request.headers.get("x-manifold-raw", "").strip() == "1"
+            raw = plan.as_sent = _says_raw(request)
             options = MiddlewareOptions.for_chat_payload(
                 payload, raw=raw, id_seed=request_id)
             headers = {"request-id": request_id, "x-request-id": request_id}
@@ -877,6 +882,7 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
             count = None
             try:
                 plan = await gateway.plan(model_name(body))
+                plan.as_sent = _says_raw(request)
                 count = await gateway.count_tokens(plan, payload)
             except RouteError:
                 count = None        # nothing to ask: estimate, and say so
@@ -928,7 +934,7 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
             plan = await gateway.plan(requested, affinity=affinity_key(
                 payload, explicit=translation.cache_key),
                 principal=principal, wake=True)
-            raw = request.headers.get("x-manifold-raw", "").strip() == "1"
+            raw = plan.as_sent = _says_raw(request)
             options = MiddlewareOptions.for_chat_payload(
                 payload, raw=raw, id_seed=request_id)
             headers = {"x-request-id": request_id}
