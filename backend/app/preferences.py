@@ -36,6 +36,7 @@ NOTIFICATION_KINDS = (
     "approval_requested",   # an agent action is paused, waiting on you
     "job_succeeded",
     "job_failed",
+    "job_waiting",          # a job starts only when you stop a server
     "run_finished",         # an autopilot run ended (any outcome)
     "data_transferred",     # files were rescued off an instance
     "capacity_available",   # a capacity watch found its GPU
@@ -105,6 +106,8 @@ class NotificationPrefs:
     # A machine ended without Manifold: on the cloud's own page, by the cloud,
     # or turned off from the inside (Phase 262).
     instance_gone: bool = True
+    # A job needs GPU memory that a server on its machine keeps (Phase 409).
+    job_waiting: bool = True
     # A machine runs and does not answer. The idle timeout does not end it then
     # (nothing can be saved), so it bills until somebody looks (Phase 263).
     instance_unreachable: bool = True

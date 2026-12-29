@@ -8,9 +8,12 @@ from fastapi.testclient import TestClient
 from app import mcp_server
 from app.lambda_api import MockLambdaClient
 from app.main import create_app
+from app.notifications import NotificationCenter
+from app.preferences import PreferenceStore
 from tests.conftest import make_settings, mock_connect_fn
 from tests.test_premerge_dispatcher import templates  # noqa: F401 - a fixture
-from tests.test_room_on_the_gpu import MODEL, queued, rig, running, why  # noqa: F401
+from tests.test_room_on_the_gpu import (MODEL, machine, queued, rig, running,  # noqa: F401
+                                         why)
 from tests.test_safety_hook import launch_and_wait, wait_connected
 
 
@@ -62,8 +65,8 @@ async def test_the_server_is_stopped_and_the_job_starts(full):
 
 @pytest.mark.parametrize("what", ["not asked for", "loading", "room", "small share"])
 async def test_no_server_is_stopped(full, what):
-    values = {**MODEL, "extra_args": "--gpu-memory-utilization 0.5"} if what == "small share" else MODEL
-    running(full, "vllm-serve", values)
+    share = {"extra_args": "--gpu-memory-utilization 0.5"} if what == "small share" else {}
+    running(full, "vllm-serve", {**MODEL, **share})
     full.ready = what != "loading"
     if what == "room":
         full.conn.script = [(0, "22500", "")]
@@ -133,6 +136,77 @@ async def test_a_stop_that_failed_is_tried_again(full, monkeypatch):
     now[0] += 61
     await tick(full, job)
     assert len(stops(full)) == 2
+
+
+# == who hears about it =======================================================================
+
+
+@pytest.fixture
+def bell(full):
+    """What the bell says after a round of the task loop."""
+    async def ring(job):
+        await tick(full, job)
+        full.dispatcher._say_who_waits()
+        return [(n["title"], n["body"]) for n in full.db.list_notifications()
+                if n["kind"] == "job_waiting" and n["ref"] == job]
+    full.dispatcher.notifier = NotificationCenter(
+        full.db, PreferenceStore(full.db), sender=lambda *_: None)
+    return ring
+
+
+async def test_the_bell_says_once_that_a_job_waits_for_a_person(full, bell):
+    """It failed before Phase 406, and the bell said so. Then it waited in silence."""
+    server = running(full, "vllm-serve", MODEL)
+    job = queued(full, "axolotl-finetune", target_instance_id="i-1")
+    [(title, body)] = await bell(job)
+    assert title == "A job waits for you: axolotl-finetune"
+    assert f"i-1 runs job {server} (vllm-serve)" in body and "costs money" in body
+    assert len(await bell(job)) == 1
+
+
+@pytest.mark.parametrize("what", ["loading", "asked", "stop_server", "another machine"])
+async def test_the_bell_is_silent_while_it_goes_on_by_itself(full, bell, what):
+    running(full, "vllm-serve", MODEL)
+    full.ready = what != "loading"
+    if what == "asked":
+        queued(full, "llm-judge", target_instance_id="i-1")
+    if what == "another machine":
+        machine(full, "i-2")
+        running(full, "whisper-batch", {"input_dir": "a"}, on="i-2")
+    job = queued(full, "axolotl-finetune", stop_server=what == "stop_server",
+                 target_instance_id=None if what == "another machine" else "i-1")
+    assert await bell(job) == []
+
+
+async def test_the_bell_says_when_a_server_could_not_be_stopped(full, bell):
+    server = queued(full, "vllm-serve", MODEL, created_by="ana")
+    full.queue.mark_running(server, "i-1")
+    job = training(full, created_by="ben")
+    assert await bell(job) == []
+    [(_, body)] = await bell(job)
+    assert "could not be stopped for it" in body
+
+
+async def test_the_bell_has_the_whole_sentence_of_a_failed_job(full, bell):
+    """It ended after 200 characters, before what the log named as the reason."""
+    job = running(full, "axolotl-finetune")
+    said = "container exited 1. Its log says: ValueError: " + "x" * 200 + " in config.yaml"
+    full.dispatcher._finish_task(job, exit_code=1, output_paths=[], error=said)
+    [failed] = [n for n in full.db.list_notifications() if n["kind"] == "job_failed"]
+    assert failed["body"].endswith(" in config.yaml")
+
+
+async def test_no_server_is_stopped_on_an_old_answer(full):
+    """A server for embeddings leaves room. Asked while another job used that, the
+    machine said that too little is free, and the answer counted for a minute."""
+    running(full, "vllm-serve", MODEL)
+    before = running(full, "whisper-batch", {"input_dir": "a"})
+    job = training(full)
+    assert f"i-1 runs job {before}" in await tick(full, job)
+    full.conn.script = [(0, "22500", "")]
+    full.dispatcher._finish_task(before, exit_code=0, output_paths=[])
+    assert await tick(full, job) is None
+    assert stops(full) == []
 
 
 # == what may ask for it ======================================================================

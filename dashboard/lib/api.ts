@@ -1100,6 +1100,7 @@ export type NotificationKind =
   | "approval_requested"
   | "job_succeeded"
   | "job_failed"
+  | "job_waiting"
   | "run_finished"
   | "data_transferred"
   | "capacity_available"

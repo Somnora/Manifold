@@ -1414,6 +1414,8 @@ class Dispatcher:
         # and {server: (when it was tried, why it did not work)}.
         self._in_the_way: dict[str, dict] = {}
         self._stops: dict[str, tuple[float, str]] = {}
+        # Jobs that start only when somebody stops a server: {job: why}.
+        self._waits_for_you: dict[str, str] = {}
         # Agent-readiness probe results (Phase 115): task_id -> the probe's
         # verdict, and the probe tasks still in flight. Dropped when the
         # model stops answering (a restarted server is re-verified) and when
@@ -2008,7 +2010,7 @@ class Dispatcher:
         # task reusing the id space never does, but the cache is also what
         # /v1/models reads, and a dead server must drop off it now.
         self._readiness.pop(task_id, None)
-        self._gpu_left.pop(task_id, None)
+        self._gpu_left.clear()      # more may be free now: ask again (Phase 409)
         self._stops.pop(task_id, None)
         self._drop_agent_probe(task_id)
 
@@ -2064,7 +2066,8 @@ class Dispatcher:
                 ref=task_id,
             )
         else:
-            body = f"{task_id}{where}\n{(error or f'exit {exit_code}')[:200]}"
+            # 500: the sentence from its log is the end of it (Phase 405).
+            body = f"{task_id}{where}\n{(error or f'exit {exit_code}')[:500]}"
             if downstream:
                 body += "\nSkipped downstream: " + ", ".join(downstream)
             if stopped:
@@ -2925,8 +2928,20 @@ class Dispatcher:
 
     def _stopped_for(self, task: dict, server: dict, iid: str, queued: list[dict]) -> str:
         """Note that `server` is to be stopped for `task`, which was queued with
-        stop_server, and say how far that is. Not while another job asks it, other
-        than those that come after `task` (Phase 408)."""
+        stop_server, and say how far that is. Not while another job asks it
+        (Phase 408)."""
+        asks = self._who_else_asks(server, task, iid, queued)
+        if asks:
+            return f"{iid} runs {_job(server)}, which is stopped for it after {_job(asks)}"
+        self._in_the_way[server["id"]] = task
+        _, why_not = self._stops.get(server["id"], (0.0, ""))
+        return (f"{iid} runs {_job(server)}, which could not be stopped for it: {why_not}"
+                if why_not else f"{_job(server)} on {iid} is being stopped for it")
+
+    def _who_else_asks(self, server: dict, task: dict, iid: str,
+                       queued: list[dict]) -> dict | None:
+        """A job that asks this server, running or queued. Not `task` or one that
+        comes after it: that one waits for `task`."""
         after = {task["id"]}
         for _ in queued:
             after |= {job["id"] for job in queued if after & set(job["depends_on"])}
@@ -2934,11 +2949,19 @@ class Dispatcher:
         for job in [*self.db.running_tasks(), *queued]:
             if (job["id"] not in after and self._model_slot(job) in slots
                     and iid == (job.get("instance_id") or job.get("target_instance_id") or iid)):
-                return f"{iid} runs {_job(server)}, which is stopped for it after {_job(job)}"
-        self._in_the_way[server["id"]] = task
-        _, why_not = self._stops.get(server["id"], (0.0, ""))
-        return (f"{iid} runs {_job(server)}, which could not be stopped for it: {why_not}"
-                if why_not else f"{_job(server)} on {iid} is being stopped for it")
+                return job
+        return None
+
+    def _say_who_waits(self) -> None:
+        """One notification for a job that starts only when a person stops a server.
+        Before Phase 406 it failed, and the bell said that."""
+        for task_id, why in self._waits_for_you.items():
+            task = self.queue.get(task_id)
+            if self.notifier is not None and task and task["status"] == "queued":
+                self.notifier.notify_once(
+                    "job_waiting", f"A job waits for you: {task['template']}",
+                    f"{task_id}: {why}. The machine costs money meanwhile, and the idle "
+                    f"timeout can end it, and this job with it.", ref=task_id)
 
     def _make_room(self) -> None:
         """Stop the servers that _stopped_for noted, once a minute if need be."""
@@ -3171,7 +3194,7 @@ class Dispatcher:
         here, where it is decided, or the two would drift apart.
         """
         self._waiting = waiting = {}
-        self._in_the_way = {}
+        self._in_the_way, self._waits_for_you = {}, {}
         queued = self.db.queued_tasks()
         if not queued:
             return []
@@ -3187,6 +3210,8 @@ class Dispatcher:
         # Who takes all GPU memory of an instance, and who needs some of it.
         takes: dict[str, dict] = {}
         needs: dict[str, dict] = {}
+        # {job: the instances where only a person can make room for it}
+        needs_you: dict[str, list[str]] = {}
 
         def on_the_gpus(task: dict, iid: str) -> None:
             if self._takes_the_gpus(task, iid):
@@ -3207,7 +3232,12 @@ class Dispatcher:
             if left is not None and left >= 0.9 * needed:
                 return None
             if task["stop_server"] and left is not None:
-                return self._stopped_for(task, takes[iid], iid, queued)
+                said = self._stopped_for(task, takes[iid], iid, queued)
+                if self._stops.get(takes[iid]["id"], (0.0, ""))[1]:
+                    needs_you.setdefault(task["id"], []).append(iid)
+                return said
+            if left is not None and not self._who_else_asks(takes[iid], task, iid, queued):
+                needs_you.setdefault(task["id"], []).append(iid)
             return (f"{iid} runs {_job(takes[iid])}, which takes all GPU memory there, "
                     f"and this job needs {needed:g} GB. It starts when that server is "
                     f"stopped")
@@ -3371,6 +3401,8 @@ class Dispatcher:
                         _some(busy) if target or serving_it else
                         self._no_instance_free(busy, connected, auto_owned,
                                                multi_node))
+                    if busy and len(needs_you.get(task["id"], [])) == len(busy):
+                        self._waits_for_you[task["id"]] = waiting[task["id"]]
         return picks
 
     def _parents_left(self, task: dict) -> str:
@@ -3659,6 +3691,7 @@ class Dispatcher:
                 await self._look_at_the_gpus()
                 self._dispatch_once()
                 self._make_room()
+                self._say_who_waits()
             except asyncio.CancelledError:
                 raise
             except Exception:

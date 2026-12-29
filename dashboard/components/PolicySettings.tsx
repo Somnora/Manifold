@@ -191,6 +191,7 @@ export function PolicySettings() {
               ["approval_requested", "Autopilot needs my approval", "The run is paused until you answer."],
               ["job_succeeded", "A job succeeds", ""],
               ["job_failed", "A job fails", ""],
+              ["job_waiting", "A job waits until you stop a server", "It needs the GPU memory that a model server on its instance keeps. Once per job."],
               ["run_finished", "An Autopilot run ends", ""],
               ["data_transferred", "Files are saved off an instance", "Or could not be saved, which is the one you want to hear about."],
               ["capacity_available", "A capacity watch finds its GPU", "Without auto-launch, this notification IS the watch."],

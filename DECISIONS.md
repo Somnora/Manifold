@@ -23574,3 +23574,15 @@ Since Phase 406 a training waits while a server keeps all GPU memory of its mach
 **Alternatives:** stopping such a server for every job. It may be somebody's only model. A server that stops itself after the jobs that ask it: which jobs those are is only known once all are queued, and a server queued for chatting would need the opposite. The idle timeout does that already, for the whole machine.
 
 `stop_server` is not part of a run capsule: running one again never stops a server.
+
+## 2026-12-29 - Phase 409: the bell says when a job waits for a person
+
+Until Phase 406 a training beside a server that keeps the GPU failed, and the bell said "Job failed". Since then it waits, and only its card said why. Somebody who had gone away heard nothing until the idle timeout ended the machine.
+
+**Decided**
+- A notification of its own, `job_waiting`, once per job, when it can start only after somebody stops a server. Not while it goes on by itself: the server is still loading (it may leave enough memory), another job still asks it, the job may stop it (`stop_server`), or another machine is only busy with a job that ends. When a server could not be stopped for a job, it is said as well.
+- It has a switch of its own under Settings, like every kind.
+- What a machine said about its free memory is forgotten when a job ends. It counted for up to a minute, so a server for embeddings that leaves enough room could be stopped for a job because of memory that the job before had used.
+- A failed job's notification has 500 characters of its error, not 200: since Phase 405 the reason stands at the end.
+
+**Alternatives:** `job_failed` for it. The job has not failed, and whoever switched that off for a noisy project still wants to know what costs money while nothing happens.
