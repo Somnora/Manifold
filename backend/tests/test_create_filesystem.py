@@ -4,6 +4,8 @@ Creation is free (storage bills by GB-month used), so no spend guard
 applies; what IS enforced: a sane name, a known region, and an audit row.
 """
 
+import pytest
+
 
 def test_create_filesystem_appears_in_list(client):
     resp = client.post("/filesystems", json={
@@ -41,6 +43,30 @@ def test_create_filesystem_rejects_bad_name_and_region(client):
     })
     assert bad_region.status_code == 422
     assert "region" in bad_region.json()["detail"].lower()
+
+
+@pytest.mark.parametrize("name", ["my.files", "my_files", "2026-runs", "-a", "a" * 61, "aé"])
+def test_a_name_that_lambda_refuses_is_refused_with_its_rule(client, name):
+    """Dots, underscores and a digit in front went through to Lambda (Phase 435)."""
+    refused = client.post("/filesystems", json={"name": name, "region": "us-east-1"})
+    assert refused.status_code == 422
+    assert "letters, digits and dashes, starting with a letter" in refused.json()["detail"]
+
+
+def test_a_region_that_is_offered_is_taken(client, mock_client):
+    """A new region stood in the list and was refused with "Pick one from the region list"."""
+    mock_client.instance_types["gpu_1x_a10"].regions_with_capacity.append("us-north-9")
+    assert "us-north-9" in [r["code"] for r in client.get("/regions").json()["regions"]]
+    made = client.post("/filesystems", json={"name": "files", "region": "us-north-9"})
+    assert made.status_code == 201, made.text
+
+
+def test_the_audit_log_names_who_did_it(client):
+    """It said "dashboard", also when an agent did it. Without a login it is "api"."""
+    client.post("/filesystems", json={"name": "files", "region": "us-east-1"})
+    client.delete("/filesystems/files", params={"confirm_name": "files"})
+    who = {e["action"]: e["actor"] for e in client.get("/audit").json()["entries"]}
+    assert who["filesystem_created"] == who["filesystem_deleted"] == "api"
 
 
 def test_create_filesystem_duplicate_name_surfaces_api_error(client):

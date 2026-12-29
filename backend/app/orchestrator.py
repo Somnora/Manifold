@@ -53,6 +53,7 @@ import httpx
 from . import cluster_firewall
 from . import cluster_mesh
 from . import engine_options
+from .auth import current_principal
 from .awake import Awake
 from .cloud_listing import ANSWER_SECONDS, CloudListing
 from . import mesh_stage
@@ -103,6 +104,8 @@ from .db import Database, node_status_from_launch, utcnow
 from .disk import disk_is_full, hash_file, keep_room
 from .estimates import free_instead, is_arm
 from .lambda_api import (
+    FILESYSTEM_NAME,
+    KNOWN_REGIONS,
     FilesystemInfo,
     InstanceInfo,
     InstanceTypeInfo,
@@ -2329,6 +2332,18 @@ class Orchestrator:
             parts.append(f"{pending} pending")
         return "; ".join(parts) or "nothing running"
 
+    async def lambda_regions(self) -> list[str]:
+        """The regions we know, from east to west, and any other that Lambda
+        names now. Without its answer, those we know."""
+        codes = list(KNOWN_REGIONS)
+        try:
+            async with asyncio.timeout(5):
+                types = await self.client.list_instance_types()
+        except (LambdaAPIError, ProviderUnreachable, TimeoutError):
+            return codes
+        return list(dict.fromkeys(
+            codes + [r for t in types.values() for r in t.regions_with_capacity]))
+
     async def create_filesystem(self, name: str, region: str) -> dict:
         """Create a persistent filesystem through the guarded gateway.
 
@@ -2337,21 +2352,20 @@ class Orchestrator:
         message instead of a raw API 400, and to audit the action.
         """
         name = (name or "").strip()
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}", name):
+        if len(name) > 60 or not re.fullmatch(FILESYSTEM_NAME, name):
             raise LaunchRejected(
                 422,
-                "Filesystem names are 1-60 characters: letters, digits, "
-                "dots, dashes, underscores; starting with a letter or digit.",
+                "Lambda takes filesystem names of 1-60 characters: letters, "
+                "digits and dashes, starting with a letter.",
             )
-        from .lambda_api import KNOWN_REGIONS
-        if region not in KNOWN_REGIONS:
+        if region not in await self.lambda_regions():
             raise LaunchRejected(
                 422,
                 f"Unknown region '{region}'. Pick one from the region list.",
             )
         fs = await self.client.create_filesystem(name=name, region=region)
         self.db.record_audit(
-            "dashboard", "filesystem_created", f"{fs.name} in {fs.region}",
+            current_principal(), "filesystem_created", f"{fs.name} in {fs.region}",
         )
         return {
             "id": fs.id, "name": fs.name, "mount_point": fs.mount_point,
@@ -4345,7 +4359,7 @@ class Orchestrator:
         await self.client.delete_filesystem(fs.id)
         self.db.forget_saved_copies(name)
         self.db.record_audit(
-            "dashboard", "filesystem_deleted",
+            current_principal(), "filesystem_deleted",
             f"{name} in {fs.region} ({fs.bytes_used} bytes destroyed)",
         )
         return {"deleted": name, "region": fs.region,

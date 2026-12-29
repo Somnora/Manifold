@@ -20,7 +20,8 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 from described_api import Described  # noqa: E402
 
-from app.lambda_api import BASE_URL, INSUFFICIENT_CAPACITY, RealLambdaClient  # noqa: E402
+from app.lambda_api import (BASE_URL, FILESYSTEM_NAME, INSUFFICIENT_CAPACITY,  # noqa: E402
+                            RealLambdaClient)
 
 CALLS = {
     "the machine types": lambda c: c.list_instance_types(),
@@ -67,6 +68,9 @@ async def main() -> int:
     if INSUFFICIENT_CAPACITY not in json.dumps(description):
         failed += 1
         print(f"FAIL  {INSUFFICIENT_CAPACITY} is no error of Lambda's any more")
+    if json.dumps(FILESYSTEM_NAME) not in json.dumps(description):
+        failed += 1
+        print("FAIL  Lambda has another rule for the names of filesystems")
     print("\nall checks passed" if not failed else f"\n{failed} failed")
     return 1 if failed else 0
 

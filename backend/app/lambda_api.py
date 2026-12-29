@@ -618,6 +618,10 @@ REGION_NAMES = {
 }
 KNOWN_REGIONS = list(REGION_NAMES)
 
+# What Lambda takes as the name of a new filesystem, 60 characters at most.
+# scripts/check-lambda-api.py compares it with Lambda's own description.
+FILESYSTEM_NAME = r"^[a-zA-Z]+[0-9a-zA-Z-]*$"
+
 # Mirrors the real Lambda catalog (prices/specs from the console, July 2026)
 # so mock mode looks and costs like production. Types with an empty region
 # list model "out of capacity". Real mode ignores all of this and pulls the

@@ -24079,3 +24079,17 @@ its first command had the same moment to hit.
 - The launch waits for the new session, 30 seconds at most, and is active then. One that does not come back is active
   all the same, as before: the machine is set up, and the card says that the connection is being opened.
 - Not "ask again at the next tick": the box may still refuse Docker then, and one redial is the limit.
+
+## 2026-12-29 - Phase 435: names and regions that Lambda takes
+
+**Found** by comparing what a new user types first with Lambda's description of its API. Our rule for a filesystem's name
+allowed dots, underscores and a digit in front; Lambda takes letters, digits and dashes after a letter. And a region that
+only Lambda's live list knows stood in our region list, but creating a filesystem there was refused with "Pick one from the
+region list".
+
+**Decided**
+- `FILESYSTEM_NAME` is Lambda's own rule, letter for letter. `scripts/check-lambda-api.py` compares the two every Monday.
+- One list of regions, `orchestrator.lambda_regions()`, for the list and for the check. While Lambda does not answer it
+  holds the regions we know.
+- Existing filesystems with other names stay usable: the rule is only asked for a new one.
+- The audit log names who created or deleted a filesystem. It said "dashboard", also for an agent.
