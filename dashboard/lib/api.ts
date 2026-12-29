@@ -1239,6 +1239,7 @@ export type ModelKey = {
   name: string; // as it is called in .env
   title: string;
   configured: boolean;
+  models: Record<string, string>; // what it opens: the model of `api:<name>`
 };
 
 export type CloudSaved = {
@@ -2598,6 +2599,7 @@ export type GatewayAliasesConfig = {
   aliases: Record<string, { targets: string[]; allow_paid: boolean }>;
   include_local_engines: boolean;
   invalid?: Record<string, string>;
+  answering?: string[]; // those with a target that can be used right now
 };
 
 export type AutowakeAlias = {

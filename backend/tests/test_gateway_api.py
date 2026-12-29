@@ -766,10 +766,11 @@ def test_lora_route_refusals(client, mock_model):
 def test_aliases_route_and_validate(client, mock_model):
     serve_model(client)
     assert client.get("/gateway/aliases").json() == {
-        "aliases": {}, "include_local_engines": False}
+        "aliases": {}, "include_local_engines": False, "answering": []}
     saved = client.put("/gateway/aliases", json={"aliases": {
-        "manifold/coder": {"targets": [MODEL]}}})
+        "manifold/coder": {"targets": [MODEL]}, "gone": {"targets": ["org/not-served"]}}})
     assert saved.status_code == 200, saved.text
+    assert client.get("/gateway/aliases").json()["answering"] == ["manifold/coder"]
     assert saved.json()["aliases"]["manifold/coder"] == {
         "targets": [MODEL], "allow_paid": False}
     ids = [m["id"] for m in client.get("/v1/models").json()["data"]]

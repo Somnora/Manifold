@@ -192,6 +192,28 @@ async function modelKeys() {
         "stays valid until you delete it");
   ok(await row.getByText("not set").waitFor().then(() => true, () => false),
      "a yes takes it away");
+
+  // A paid API answers sessions through an alias only, which one click makes.
+  const openai = page.locator("#model-keys li", { hasText: "OpenAI" });
+  await openai.getByRole("button", { name: "Add key" }).click();
+  await openai.getByLabel("OpenAI key").fill("sk-not-a-real-one");
+  await openai.getByRole("button", { name: "Try and save" }).click();
+  const others = openai.getByRole("checkbox", { name: /may use .* too, as the model openai/ });
+  ok(!(await others.isChecked()), "a saved key alone lets no session spend with it");
+  await others.click();
+  ok(await until(() => others.isChecked()), "a click lets them");
+  const workbench = await newPage();
+  await workbench.goto(`${BASE}/workbench?action=new`, { waitUntil: "domcontentloaded" });
+  const pick = workbench.getByRole("dialog").getByRole("button", { name: "openai (api:openai)" });
+  ok(await pick.click().then(() => true, () => false)
+     && await workbench.getByPlaceholder("e.g. coder,").inputValue() === "openai",
+     "and a new session offers it");
+  await workbench.close();
+  await others.click();
+  ok(await until(async () => !(await others.isChecked())), "another click takes that back");
+  await openai.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove it" }).click();
+  await openai.getByText("not set").waitFor();
   await page.close();
 }
 

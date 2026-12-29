@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { ask } from "@/components/Ask";
 import { Badge } from "@/components/Badge";
-import { api, ApiError, type ModelKey } from "@/lib/api";
+import { api, ApiError, type GatewayAliasesConfig, type ModelKey } from "@/lib/api";
+import { usePolling } from "@/lib/usePolling";
 
 // The keys of Hugging Face and of the frontier APIs. Which ones there are says
 // the backend, from config.yaml: one that we do not know here has no link.
@@ -19,6 +20,7 @@ const ABOUT: Record<string, { page: string; use?: string }> = {
 };
 
 export function ModelKeys({ keys, onChanged }: { keys: ModelKey[]; onChanged: () => void }) {
+  const { data: gateway, refresh } = usePolling(() => api.gatewayAliases(), 5000);
   // It is there once the keys are loaded, which is after the browser looked for it.
   const here = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -30,20 +32,110 @@ export function ModelKeys({ keys, onChanged }: { keys: ModelKey[]; onChanged: ()
         Keys for models
       </h2>
       <p className="mt-2 text-xs text-zinc-500">
-        With the key of a company below, its models can be chosen for Autopilot, for
-        agent sessions and for programs that use Manifold&apos;s gateway. That company
-        bills you for each request. A key is tried before it is saved.
+        With the key of a company below, its model can drive Autopilot and, if you allow
+        it, agent sessions and other programs. That company bills you for each request.
+        A key is tried before it is saved.
       </p>
       <ul className="mt-3 divide-y divide-zinc-100">
         {keys.map((k) => (
-          <KeyRow key={k.name} its={k} onChanged={onChanged} />
+          <KeyRow key={k.name} its={k} onChanged={onChanged}>
+            {k.configured &&
+              gateway &&
+              Object.entries(k.models).map(([name, model]) => (
+                <ForOthers
+                  key={name}
+                  name={name}
+                  model={model}
+                  gateway={gateway}
+                  onChanged={refresh}
+                />
+              ))}
+          </KeyRow>
         ))}
       </ul>
     </section>
   );
 }
 
-function KeyRow({ its, onChanged }: { its: ModelKey; onChanged: () => void }) {
+// A paid API answers Autopilot, which names it itself. Everybody else reaches it
+// through an alias that allows it, and this makes one or takes it away.
+function ForOthers({
+  name,
+  model,
+  gateway,
+  onChanged,
+}: {
+  name: string;
+  model: string;
+  gateway: GatewayAliasesConfig;
+  onChanged: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const ref = `api:${name}`;
+  const through = Object.keys(gateway.aliases).filter((alias) =>
+    gateway.aliases[alias].targets.includes(ref),
+  );
+
+  async function allow(yes: boolean) {
+    const aliases = { ...gateway.aliases };
+    if (yes && aliases[name]) {
+      setError(
+        `There is an alias "${name}" for something else. Add ${ref} to it, or make another one, under Gateway Aliases.`,
+      );
+      return;
+    }
+    if (yes) aliases[name] = { targets: [ref], allow_paid: true };
+    for (const alias of yes ? [] : through) {
+      const targets = aliases[alias].targets.filter((target) => target !== ref);
+      if (targets.length) aliases[alias] = { ...aliases[alias], targets };
+      else delete aliases[alias];
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await api.saveGatewayAliases({
+        aliases,
+        include_local_engines: gateway.include_local_engines,
+      });
+      onChanged();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-1 text-xs text-zinc-600">
+      <label className="flex cursor-pointer items-start gap-1.5">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={through.length > 0}
+          disabled={busy}
+          onChange={(e) => allow(e.target.checked)}
+        />
+        <span>
+          Agent sessions and other programs may use {model} too, as the model{" "}
+          <span className="font-mono">{through.join(", ") || name}</span>. Each step of a
+          session sends the whole conversation and is billed.
+        </span>
+      </label>
+      {error && <p className="mt-1 break-words text-red-700">{error}</p>}
+    </div>
+  );
+}
+
+function KeyRow({
+  its,
+  onChanged,
+  children,
+}: {
+  its: ModelKey;
+  onChanged: () => void;
+  children?: React.ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
@@ -122,6 +214,7 @@ function KeyRow({ its, onChanged }: { its: ModelKey; onChanged: () => void }) {
         </span>
       </div>
       {about?.use && <p className="mt-1 text-xs text-zinc-500">{about.use}</p>}
+      {children}
       {open && (
         <form onSubmit={save} className="mt-2">
           <div className="flex gap-2">

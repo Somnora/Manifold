@@ -15,7 +15,7 @@ import { usePolling } from "@/lib/usePolling";
 import { LocalFolderField } from "@/components/LocalFolders";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
-import { harnessModelChoices, requestName } from "@/lib/approvalCard";
+import { useSessionModels } from "@/lib/sessionModels";
 import { formatDate, formatMoney } from "@/lib/format";
 
 function fmtPct(v: number | null | undefined): string {
@@ -610,12 +610,12 @@ function NewShootoutModal({
   const [goal, setGoal] = useState("");
   const [verifyCmd, setVerifyCmd] = useState("pytest -q");
   // What is running is proposed, until something is typed.
-  const { data: brains } = usePolling(() => api.brains(), 15000);
-  const models = harnessModelChoices(brains ?? []);
+  const { models } = useSessionModels();
+  const served = (models ?? []).filter((m) => !m.alias);
   const [typed, setTyped] = useState<Partial<Candidate>[]>([{}, {}]);
   const candidates = typed.map((t, i): Candidate => ({
     label: `candidate-${"ab"[i]}`,
-    model_ref: models[i] ? requestName(models[i]) : "",
+    model_ref: served[i]?.name ?? "",
     lora_name: "",
     ...t,
   }));
@@ -787,13 +787,13 @@ function NewShootoutModal({
             );
           })}
           <datalist id="shootout-models">
-            {models.map((b) => (
-              <option key={b.ref} value={requestName(b)}>
-                {b.label}
+            {(models ?? []).map((m) => (
+              <option key={m.name} value={m.name}>
+                {m.label}
               </option>
             ))}
           </datalist>
-          {brains && models.length === 0 && (
+          {models?.length === 0 && (
             <p className="col-span-2 text-zinc-500">
               No model is being served right now. Start one on the Models page.
             </p>

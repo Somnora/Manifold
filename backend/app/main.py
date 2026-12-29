@@ -2121,7 +2121,10 @@ def create_app(
             "auth_required": bool(settings.api_token),
             "model_keys": [
                 {"name": name, "title": service.title,
-                 "configured": bool(os.environ.get(name))}
+                 "configured": bool(os.environ.get(name)),
+                 "models": {brain.name: brain.model
+                            for brain in settings.hub.api_brains
+                            if brain.api_key_env == name}}
                 for name, service in model_keys.services(settings.hub).items()],
             "env_path": str(env_file),
             # The max-lifetime ceiling's bounds, so the launch form can state
@@ -4498,8 +4501,9 @@ def create_app(
         """Model aliases: a name clients may ask for, and the ordered
         targets that answer to it. An alias that is stored but can no
         longer be used (its API brain was removed from config.yaml, say)
-        is listed under "invalid" with the reason, and is not routed."""
-        return gateway.config()
+        is listed under "invalid" with the reason, and is not routed.
+        "answering" are those with a target that can be used right now."""
+        return {**gateway.config(), "answering": await gateway.answering_aliases()}
 
     def _context_window(known: list, model: str) -> tuple[int | None, str | None]:
         """The smallest window that a server of `model` has (None: not known),

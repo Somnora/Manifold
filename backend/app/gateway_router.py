@@ -1045,6 +1045,28 @@ class Gateway:
             return []
         return [b.ref for b in self._brains.api_brains()]
 
+    def _answering(self, config: Mapping, ready: Sequence[Endpoint],
+                   local_refs: Sequence[str]) -> list[str]:
+        """The aliases with a target that can be used."""
+        names = []
+        for name in config["aliases"]:
+            try:
+                resolve(name, ready, config, local_refs=local_refs,
+                        api_refs=self._api_refs())
+            except RouteError:
+                continue
+            names.append(name)
+        return names
+
+    async def answering_aliases(self) -> list[str]:
+        """The aliases that somebody can use right now (Phase 450)."""
+        config = self.config()
+        if not config["aliases"]:
+            return []
+        return self._answering(
+            config, [ep for ep in await self.endpoints() if ep.ready],
+            await self._local_refs())
+
     async def list_models(self) -> list[dict]:
         """GET /v1/models: every name a client can use right now. Only
         servers that are answering are listed; a model still loading is
@@ -1078,12 +1100,7 @@ class Gateway:
         local_refs = await self._local_refs() \
             if (config["aliases"] or config["include_local_engines"]) \
             else managed_local_refs
-        for name in config["aliases"]:
-            try:
-                resolve(name, ready, config, local_refs=local_refs,
-                        api_refs=self._api_refs())
-            except RouteError:
-                continue                 # no usable target: not offered
+        for name in self._answering(config, ready, local_refs):
             add(name, "manifold:alias")
         if config["include_local_engines"]:
             for ref in local_refs:

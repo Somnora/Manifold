@@ -24364,3 +24364,19 @@ In the app that is a hidden folder, and the file is read at the start only.
 - In mock mode nobody is asked.
 
 **Not tried:** a real key at any of the four. How they answer a wrong one was asked on 2026-12-29.
+
+## 2026-12-29 - Phase 450: a saved API key and who may spend with it
+
+**Found** by reading what the card of Phase 449 promised: "its models can be chosen for Autopilot, for agent sessions and for
+programs that use the gateway". Only the first was true. The gateway sends nothing to a paid API unless an alias allows it, on
+purpose, and to make one somebody had to know that, know the target's name `api:claude`, and type the alias into the Workbench,
+which said "No live model is serving yet".
+
+**Decided**
+- The rule stays: a key alone lets nobody but Autopilot spend with it. Under each saved key there is a switch that makes the
+  alias, or takes it away again, and says what it costs.
+- `GET /gateway/aliases` says in `answering` which aliases have a target that can be used now. The backend decides that; it
+  is what `/v1/models` lists.
+- The Workbench and the model comparison offer these aliases beside the served models. The comparison fills in served ones
+  only: two paid models are chosen by hand.
+- The Workbench says "Looking for models..." until it knows. It said there was none.

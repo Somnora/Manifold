@@ -88,8 +88,15 @@ def test_an_api_key_brings_its_model(client, says, name, ref, asked):
     assert offered() == []
     assert save(client, name).status_code == 200 and says.asked == [asked]
     assert offered() == [ref]
+    # Sessions and other programs reach it through an alias, once that is allowed.
+    [its] = [k for k in client.get("/settings/status").json()["model_keys"] if k["name"] == name]
+    [(brain, model)] = its["models"].items()
+    assert ref == f"api:{brain}" and model
+    client.put("/gateway/aliases", json={"aliases": {
+        brain: {"targets": [ref], "allow_paid": True}}})
+    assert client.get("/gateway/aliases").json()["answering"] == [brain]
     assert client.delete(f"/settings/model-key/{name}").status_code == 200
-    assert offered() == []
+    assert offered() == client.get("/gateway/aliases").json()["answering"] == []
 
 
 @pytest.mark.parametrize("answer, status, words", [

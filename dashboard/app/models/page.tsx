@@ -336,7 +336,7 @@ export default function ModelsHubPage() {
                                 href={`/autopilot?brain=${encodeURIComponent(b.ref)}`}
                                 title={
                                   b.kind === "api"
-                                    ? "It can drive Autopilot. For other agents, give it an alias under Settings that allows paid use."
+                                    ? "It can drive Autopilot. For agent sessions and other programs, allow it under Settings, Keys for models."
                                     : "It can drive Autopilot with your login. It cannot answer other agents."
                                 }
                                 className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100"

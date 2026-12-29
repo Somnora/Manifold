@@ -6,7 +6,6 @@ import {
   api,
   ApiError,
   type Approval,
-  type Brain,
   type HarnessSessionSummary,
   type HarnessSessionView,
   type HarnessTurn,
@@ -35,10 +34,9 @@ import {
 import { formatMoney } from "@/lib/format";
 import {
   describeApproval,
-  harnessModelChoices,
-  requestName,
   SESSION_ALLOW_HINT,
 } from "@/lib/approvalCard";
+import { useSessionModels } from "@/lib/sessionModels";
 import { describeStop } from "@/lib/sessionStatus";
 
 type WorkbenchTab = "cockpit" | "evals";
@@ -197,7 +195,6 @@ export default function WorkbenchPage() {
     refresh: refreshSessions,
   } = usePolling(() => api.harnessSessions(), 3500);
 
-  const { data: brains } = usePolling(() => api.brains(), 8000);
   const { data: instances } = usePolling(() => api.instances(), 8000);
 
   // Nobody chose a session: it is the newest one that is not some
@@ -1407,7 +1404,6 @@ export default function WorkbenchPage() {
 
       {showNewModal && (
         <NewSessionModal
-          brains={brains ?? []}
           instances={instances ?? []}
           initialModel={prefillModel}
           onClose={() => setShowNewModal(false)}
@@ -1441,25 +1437,22 @@ function readLastSessionPref(): {
 }
 
 function NewSessionModal({
-  brains,
   instances,
   initialModel,
   onClose,
   onCreated,
 }: {
-  brains: Brain[];
   instances: Instance[];
   initialModel: string;
   onClose: () => void;
   onCreated: (session: HarnessSessionView) => void;
 }) {
   const saved = readLastSessionPref();
-  // Only brains a harness session can run on (not CLI brains, not paid APIs).
-  const choices = harnessModelChoices(brains);
-  const firstBrain = choices[0] && requestName(choices[0]);
-  const defaultModel = initialModel || firstBrain || saved.model || "";
+  const { models: choices, error: choicesError } = useSessionModels();
   const [title, setTitle] = useState("");
-  const [model, setModel] = useState(defaultModel);
+  // What is running is proposed, until something is typed.
+  const [typedModel, setModel] = useState<string | null>(null);
+  const model = typedModel ?? (initialModel || choices?.[0]?.name || saved.model || "");
   const [workspaceKind, setWorkspaceKind] = useState<
     "none" | "local" | "remote_gpu"
   >(saved.workspaceKind || "none");
@@ -1548,25 +1541,30 @@ function NewSessionModal({
           </p>
         )}
 
-        {choices.length > 0 ? (
+        {choices === null ? (
+          <p className="text-zinc-500">
+            {choicesError
+              ? `The models could not be loaded: ${choicesError}`
+              : "Looking for models..."}
+          </p>
+        ) : choices.length > 0 ? (
           <div className="space-y-1">
             <span className="font-medium text-zinc-500">Quick-pick live model</span>
             <div className="flex flex-wrap gap-1.5">
-              {choices.slice(0, 6).map((b) => {
-                const value = requestName(b);
-                const active = model === value;
+              {choices.slice(0, 6).map((choice) => {
+                const active = model === choice.name;
                 return (
                   <button
-                    key={b.ref}
+                    key={choice.name}
                     type="button"
-                    onClick={() => setModel(value)}
+                    onClick={() => setModel(choice.name)}
                     className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition-colors ${
                       active
                         ? "border-teal-300 bg-teal-100 text-teal-900"
                         : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100"
                     }`}
                   >
-                    {b.label}
+                    {choice.label}
                   </button>
                 );
               })}
@@ -1582,7 +1580,12 @@ function NewSessionModal({
             <Link href="/models?action=deploy" onClick={onClose} className="font-medium underline">
               Deploy a GPU model
             </Link>
-            , or type a gateway alias below.
+            . The models of Anthropic, OpenAI and Google can be used too, with their
+            API key{" "}
+            <Link href="/settings#model-keys" onClick={onClose} className="font-medium underline">
+              under Settings
+            </Link>
+            .
           </div>
         )}
 
@@ -1600,9 +1603,9 @@ function NewSessionModal({
               className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
             />
             <datalist id="workbench-brains">
-              {choices.map((b) => (
-                <option key={b.ref} value={requestName(b)}>
-                  {b.label}
+              {(choices ?? []).map((choice) => (
+                <option key={choice.name} value={choice.name}>
+                  {choice.label}
                 </option>
               ))}
             </datalist>
