@@ -246,6 +246,34 @@ async def test_text_after_a_call_keeps_it_from_running(tmp_path, repo, runtimes)
         "The last one: there is other text after it.")
 
 
+@pytest.mark.parametrize("mode", ["native", "fallback"])
+@pytest.mark.parametrize("considered", [
+    HELLO, '<tool_call>\n{"name": "write_file", "arguments": {"path": "hello.py", "content": "x"}}\n</tool_call>'])
+async def test_a_call_that_was_only_considered_is_none(  # noqa: F811
+        tmp_path, repo, runtimes, considered, mode):
+    """A server without the model's reasoning parser, and a model whose prompt
+    opens the thought: only the closing tag comes. The session told the model
+    that its call was not run, and paused after the third right answer."""
+    thought = f"I could send\n{considered}\nbut they only ask."
+    runtime, sid, model, row = await run(
+        tmp_path, repo, runtimes, [Reply(content=thought + "\n</think>\n\nThere is no hello.py.")] * 3,
+        tool_mode=mode)
+    assert (row["status"], len(model.payloads)) == ("completed", 1), row["last_error"]
+    assert not (repo / "hello.py").exists()
+    answer = turns(runtime, sid)[-1]
+    assert (answer["content"], answer["reasoning_content"]) == ("There is no hello.py.", thought)
+
+
+async def test_a_call_after_such_a_thought_runs(tmp_path, repo, runtimes):  # noqa: F811
+    runtime, sid, _model, row = await run(tmp_path, repo, runtimes, [
+        Reply(content="They want a file.\n</think>\n\n",
+              tool_calls=[call("write_file", {"path": "hello.py", "content": GREET})]),
+        Reply(content="It is there now.\n</think>\n\nCreated.")])
+    assert row["status"] == "completed" and (repo / "hello.py").read_text() == GREET
+    first = next(t for t in turns(runtime, sid) if t["tool_calls"])
+    assert (first["content"], first["reasoning_content"]) == (None, "They want a file.")
+
+
 async def test_a_call_that_is_not_json_is_told_where_it_breaks(tmp_path, repo, runtimes):  # noqa: F811
     broken = 'write_file {"path": "a.py", "content": "print(\\"a" + "b")"}'
     runtime, sid, _, _ = await run(tmp_path, repo, runtimes,

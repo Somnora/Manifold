@@ -91,7 +91,7 @@ npm run dev     # then open http://localhost:3000
     - `stray_calls.py` - pure: finds tool calls a model wrote as plain text, in the forms open models use; the runtime tells the model that nothing ran, then runs a call it sends again (Phase 130)
     - `loose_json.py` - pure: reads such a call when its JSON is broken only by its quotes and there is exactly one way to read it; anything else counts as unclear, never as a guess (Phase 187)
     - `local_folders.py` - the folders local sessions may open: config.yaml's `harness.local_roots` plus the ones an admin allowed from the app (kept in the database, admin-only, added only from this machine; Phase 127)
-    - `context_engine.py` - pure: message building under the KV prefix-cache rule (frozen system prompt and tools, reminders only on the newest turn), token accounting, spill, compaction planning
+    - `context_engine.py` - pure: message building under the KV prefix-cache rule (frozen system prompt and tools, reminders only on the newest turn), token accounting, spill, compaction planning; `unopened_thought` takes a thought that has only its closing tag out of a reply (Phase 377)
     - `prompts.py` - pure: the system prompt, the fallback tool-call protocol, the compaction prompt, the per-turn `<harness_status>` reminder
     - `risk.py` - pure: shell command classifier (read_only is an allowlist of commands and options; everything unknown is at least mutating)
     - `approvals.py` - the approval decision (classes, the host and MCP floors), the "allow this exact command for the session" rule (Phase 126), previews, and `ApprovalGate` over the approvals table

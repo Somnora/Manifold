@@ -1942,6 +1942,25 @@ def _tool_call_opens(content: str) -> list[tuple[int, bool]]:
     return opens
 
 
+_CLOSING_TAG_ALONE = re.compile(r"(?m)^[ \t\r]*</think>[ \t\r]*$")
+
+
+def unopened_thought(content: str) -> tuple[str | None, str]:
+    """(thought, the rest) of a reply whose thought has only its closing tag:
+    some models get the opening one in their prompt (DeepSeek R1, Qwen3.6), and
+    a server without their reasoning parser leaves both in the text. The thought
+    is None when there is none. The tag must stand alone on its line, outside a
+    code block, as these models write it: a session can be about such tags."""
+    fenced = None
+    for tag in _CLOSING_TAG_ALONE.finditer(content):
+        if "<think>" in content[:tag.start()]:
+            break
+        fenced = _fenced_spans(content) if fenced is None else fenced
+        if not any(start <= tag.start() < end for start, end in fenced):
+            return content[:tag.start()].strip(), content[tag.end():].lstrip()
+    return None, content
+
+
 def _has_tag_outside_fences(content) -> bool:
     """DESIGN 20.9's trigger: a <tool_call> outside a fenced code block."""
     # The `in` test first: every plain fallback answer is asked this, and

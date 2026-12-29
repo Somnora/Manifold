@@ -683,6 +683,22 @@ def test_compaction_turn_content_shape():
     assert sneaky.count("</compaction_summary>") == 1
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("I look first.\n</think>\n\nDone.", ("I look first.", "Done.")),
+    ("a\r\n</think>\r\n\r\nDone.", ("a", "Done.")),
+    ("</think>\n\nDone.", ("", "Done.")),
+    ("only a thought\n</think>", ("only a thought", "")),
+    # an answer about such tags
+    ("It ends with `</think>`.\nDone.", None),
+    ("It ends with </think>\nDone.", None),
+    ("The format:\n```\nthought\n</think>\nanswer\n```\nDone.", None),
+    ("The format:\n<think>\nthought\n</think>\nDone.", None),
+    ("Done.", None),
+])
+def test_a_thought_with_only_its_closing_tag(text, expected):
+    assert ce.unopened_thought(text) == (expected or (None, text))
+
+
 def test_summary_failures_are_detected():
     assert ce.summary_from_reply("## Goal\nG\n", "stop") == "## Goal\nG"
     assert ce.summary_from_reply("## Goal\nG", "length") is None

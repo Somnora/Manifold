@@ -175,6 +175,8 @@ def unshown_reply_text(shown: str, content: str | None) -> str:
             return content[len(seen):]
     if plain.rstrip().endswith(_STATUS_AT_END) and plain.startswith(content):
         return ""                       # what else was shown is only the echo
+    if shown.rstrip().endswith(content.rstrip()):
+        return ""                       # the backend took a thought off its front
     return "\n" + content
 
 

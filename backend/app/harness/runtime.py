@@ -4584,6 +4584,13 @@ class HarnessRuntime:
         # Small models copy the status block of the newest turn, or write the
         # next one themselves, which kept the call before it from running.
         reply.content = ce.without_reminders(reply.content or "")
+        if not reply.reasoning:
+            # A call that the model only considered is none, and its thought is
+            # not its answer (Phase 377).
+            thought, reply.content = ce.unopened_thought(reply.content)
+            if thought is not None:
+                reply.reasoning = thought
+                reply.raw_content = ce.unopened_thought(reply.raw_content)[1]
         stray, text_calls = self._take_text_calls(run, reply)
         calls, synthesized = self._stored_calls(sid, reply)
         finish = reply.finish

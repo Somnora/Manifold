@@ -131,6 +131,8 @@ def test_a_reply_read_only_after_it_was_saved_is_printed_once(db):
     ("<harness_status>step 2</harness_status>\n", "Done with it.", "Done with it."),
     # and one at its end
     ("Done with it.\n\n<harness_status>\nstep 3\n</harness_status>\n", "Done with it.", ""),
+    # The backend took a thought off its front (Phase 377).
+    ("Look first.\n</think>\n\nDone with it.\n", "Done with it.", ""),
     # Nothing lines up (a retried request streamed other text first): the
     # whole saved reply, on its own line. Shown twice beats never shown.
     ("first try, abandon", "second try", "\nsecond try"),

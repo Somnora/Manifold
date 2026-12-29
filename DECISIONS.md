@@ -23005,3 +23005,15 @@ first tool named in the thought, and the thought stood in the answer.
 - Without tools the chat's stream goes through the gateway's own `ChatStreamNormalizer`, as `/v1` does: "Thinking…" and then the
   answer. A closing tag alone stays there, because what was sent cannot be taken back; the line above the chat names the cause
   (phase 374).
+
+## 2026-12-28 - Phase 377: in an agent session a thought with only its closing tag is no answer
+
+Phases 372 and 375 did this for Autopilot and the chat. An agent session did not run such a call, because text stood behind it. But it
+told the model that its call was not run and asked again, and after the third right answer it paused with "could not be run".
+
+- `unopened_thought` moves such a thought to the turn's reasoning before anything looks for calls, so it is shown as a thought, is
+  not counted as an answer in every later request, and is exported as one.
+- It is stricter than `answer_only`: the tag must stand alone on its line and outside a code block. A session can be about these tags,
+  and half of an answer that is folded away as a thought is worse than a thought that stays.
+- The text was already streamed as an answer. The Workbench shows the stored turn instead, and `manifold-agent` does not print the
+  answer a second time.
