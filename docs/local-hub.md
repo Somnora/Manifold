@@ -55,7 +55,7 @@ OpenAI-compatible interface:
 | `instance:` | Qwen3.6 on your H100 | queue vllm-serve; appears when running |
 | `local:` | llama3.1 via Ollama on your Mac | start Ollama/LM Studio (auto-detected), or run a model from the Models page |
 | `cli:` | Claude via your Max subscription | log into the claude/codex/gemini CLI once; auto-detected |
-| `api:` | Claude / GPT / Gemini | put the API key in .env; appears instantly |
+| `api:` | Claude / GPT / Gemini | save the API key under Settings, Keys for models |
 
 - Local detection probes `127.0.0.1:11434` (Ollama) and `:1234`
   (LM Studio) for `/v1/models` - nothing to configure, results cached a
@@ -80,8 +80,8 @@ OpenAI-compatible interface:
   No key -> the option simply is not offered.
   Which model of each is asked stands in `config.yaml` under
   `hub.api_brains`: `claude-sonnet-5-6`, `gpt-6-luna` and `gemini-3.8-flash`.
-  For another one, write `api:claude/claude-opus-5-6` wherever a model is
-  chosen, or change the file. A name that Manifold itself wrote there and
+  For another one, write `api:claude/claude-opus-5-6` as the target of an alias
+  (Settings, Gateway Aliases & Auto-Wake), or change the file. A name that Manifold itself wrote there and
   that is no longer offered is replaced by the successor its maker names,
   and the bell says so.
 - These models choose their own `temperature`, so one that you set for an

@@ -407,7 +407,7 @@ parameter (parameters are logged verbatim).
 ### Agent harness sessions
 
 Manifold can run a coding agent of its own, driven by any model the `/v1`
-gateway routes (a served model, a local engine, an api: brain), on a GPU
+gateway routes (a served model, a local engine, an alias), on a GPU
 instance's workspace or with no workspace (local folders are admin-only).
 Use it to hand a long job to an open-weight model on the user's GPU.
 

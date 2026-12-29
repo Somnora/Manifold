@@ -3546,7 +3546,7 @@ async def harness_start_session(model: str, workspace_kind: str = "none",
                                 note: str = "") -> dict:
     """Start an agent harness session: Manifold's own coding agent, driven
     by `model` (any name the /v1 gateway routes: a served model, an alias,
-    a local engine's model, an api: brain).
+    a local engine's model). A paid API needs an alias.
 
     workspace_kind: "none" (talk, manifold_ops and MCP tools only),
     "remote_gpu" (needs instance_id of a CONNECTED instance; workspace_root
