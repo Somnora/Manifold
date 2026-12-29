@@ -109,6 +109,8 @@ class ToolContext:
     local_detail: bool                          # False for LOCAL sessions (20.6)
     swarm: Any | None = None                    # Phase 120: SwarmOrchestrator
     caller_role: str | None = None              # caller role for swarm tool calls
+    # model name -> the RouteError that says why it could not take a turn, or None
+    deep_model_problem: Callable[[str], Awaitable[Any]] | None = None
 
 
 @dataclass

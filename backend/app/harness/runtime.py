@@ -959,6 +959,10 @@ class _Run:
     # The current model call already compacted once after the server said
     # the request was too long; a second overflow pauses (DESIGN 11.3).
     overflow_retried: bool = False
+    # The deeper model that the current model call goes to (None: the session's
+    # own), and whether the request got as far as being sent.
+    deep_model: str | None = None
+    deep_asked: bool = False
     unavailable_noted: bool = False
     # The engine on this computer was asked how much its model reads (once in
     # each run). raise_window: the session's window is what it said, and this
@@ -1455,6 +1459,7 @@ class HarnessRuntime:
                 tier_policy = validate_tier_policy(policy_dict, fast_model=model_ref)
             except TierPolicyError as exc:
                 raise HarnessError(422, str(exc)) from exc
+            await self._check_deep_model(tier_policy["deep_model"], principal, now=False)
 
         sid = new_session_id()
         wanted, image = self._sandbox_request(kind, _field(req, "sandbox"),
@@ -3336,7 +3341,28 @@ class HarnessRuntime:
             "policy": self.db.get_harness_tier_policy(session_id),
         }
 
-    def set_tier_policy(
+    async def _deep_model_problem(self, deep_model: str,
+                                  principal: str | None) -> RouteError | None:
+        """Why a deeper model could not take a turn now. None: it could, or
+        it will in a moment, and the turn waits for that (patience.py)."""
+        try:
+            await self.gateway.plan(deep_model, principal=principal)
+        except RouteError as exc:
+            return exc if exc.retry_after is None else None
+        return None
+
+    async def _check_deep_model(self, deep_model: str, principal: str | None, *,
+                                now: bool) -> None:
+        """Refuse a deeper model that can never answer a session (a signed-in
+        program, a paid API without an alias for it); with `now` also one that
+        is not there at the moment. Without it that is no refusal: its machine
+        may be launched later."""
+        problem = await self._deep_model_problem(deep_model, principal)
+        if problem is not None and (now or problem.status in (400, 403)):
+            raise HarnessError(
+                409, f"deep_model {deep_model!r} is not available: {problem.message}")
+
+    async def set_tier_policy(
         self,
         session_id: str,
         body: dict,
@@ -3344,7 +3370,12 @@ class HarnessRuntime:
         principal: str | None,
         role: str,
     ) -> dict:
+        """`body` holds what was sent. A setting that is left out keeps the
+        value it has: "the next turn on the deeper model" used to put all the
+        others back to their defaults, and with them took away the approval
+        that the session's owner had asked for."""
         from app.harness.escalation import (
+            POLICY_SETTINGS,
             TierPolicyError,
             request_manual_escalation,
             validate_tier_policy,
@@ -3363,10 +3394,16 @@ class HarnessRuntime:
                 "fast_model": session["model_ref"],
                 "policy": None,
             }
+        before = self.db.get_harness_tier_policy(session_id) or {}
+        sent = {k: v for k, v in body.items() if v is not None}
         try:
-            validated = validate_tier_policy(body, fast_model=session["model_ref"])
+            validated = validate_tier_policy(
+                {**{k: before[k] for k in POLICY_SETTINGS if k in before}, **sent},
+                fast_model=session["model_ref"])
         except TierPolicyError as exc:
             raise HarnessError(422, str(exc)) from exc
+        await self._check_deep_model(validated["deep_model"], session.get("created_by"),
+                                     now=bool(body.get("escalate_next_turn")))
         saved = self.db.upsert_harness_tier_policy({"session_id": session_id, **validated})
         if body.get("escalate_next_turn"):
             try:
@@ -3743,7 +3780,9 @@ class HarnessRuntime:
                                                        include_self=False),
             after_rollback=lambda row, result: self._after_tool_rollback(sid, row, result),
             local_detail=session["workspace_kind"] != "local",
-            swarm=self.swarm, caller_role=role)
+            swarm=self.swarm, caller_role=role,
+            deep_model_problem=lambda model: self._deep_model_problem(
+                model, session.get("created_by")))
         run = _Run(sid=sid, run_seq=run_seq, adapter=adapter, registry=registry, ctx=ctx,
                    checkpoints_available=ok, checkpoints_reason=reason, role=role)
         gate_kwargs = {}
@@ -4333,6 +4372,10 @@ class HarnessRuntime:
                 exc = (raw_exc if isinstance(raw_exc, RouteError)
                        else route_error_from_upstream(raw_exc))
                 failed = "model call failed"
+                if run.deep_model and exc.code == "context_length_exceeded":
+                    # Nothing is summarized for a model that takes one turn.
+                    self._back_to_own_model(run, session, exc)
+                    return "continue"
                 if exc.code == "context_length_exceeded":
                     if run.overflow_retried:
                         self._pause_full(run, REFUSED_AS_TOO_LONG)
@@ -4347,7 +4390,8 @@ class HarnessRuntime:
                     run.force_compact = True
                     run.compact_cause = OVERFLOW_CAUSE
                     return "continue"
-                if (session["tool_mode"] == "native" and tools_unsupported(exc)
+                if (session["tool_mode"] == "native" and not run.deep_model
+                        and tools_unsupported(exc)
                         and not any(t["role"] == "assistant" for t in turns)):
                     self._switch_to_fallback(run, session, exc.message)
                     continue
@@ -4360,6 +4404,9 @@ class HarnessRuntime:
                 exc = RouteError(502, reply.error, "upstream_error",
                                  lost=reply.broke_off)
             wait = patience.wait_after(exc)
+            if wait is None and run.deep_model:
+                self._back_to_own_model(run, session, exc)
+                return "continue"
             if wait is None:
                 again = (f" (asked again {patience.tries} "
                          f"time{'' if patience.tries == 1 else 's'})"
@@ -4376,6 +4423,32 @@ class HarnessRuntime:
                 "message": exc.message[:500]})
             await self._sleep(wait)
 
+    def _back_to_own_model(self, run: _Run, session: dict, exc: RouteError) -> None:
+        """The deeper model gave no answer, so the session goes on with its
+        own and is told why. The switch used to stay on: the run failed, and
+        so did every later message, until somebody took the policy away."""
+        from app.harness.escalation import commit_escalation
+        sid, deep, own = run.sid, run.deep_model, session["model_ref"]
+        if run.deep_asked:
+            commit_escalation(self.db, sid)     # it may have been paid for
+        else:
+            self.db.update_harness_tier_policy(sid, next_turn_escalated=False,
+                                               pending_reason=None)
+        run.deep_model = None
+        why = exc.message[:500]
+        self.events.publish(sid, "tier_escalation_failed", {
+            "fast_model": own, "deep_model": deep, "message": why})
+        detail: dict = {"session": sid, "ok": False, "asked": run.deep_asked}
+        if session["workspace_kind"] != "local":
+            detail.update(deep_model=deep, error=why)
+        self.db.record_audit(session.get("created_by") or "harness",
+                             "harness_tier_escalate", json.dumps(detail, sort_keys=True))
+        inbox_id = self.db.add_harness_inbox(
+            sid, ce.display_text(f"[The deeper model {deep} did not take this turn: {why} "
+                                 f"{own} goes on.]"),
+            kind="note", created_by=session.get("created_by"))
+        self.events.publish(sid, "steer_queued", {"inbox_id": inbox_id, "kind": "note"})
+
     async def _call_model(self, run: _Run, session: dict, turns: list[dict]) -> _Reply:
         """Build the request from stored rows, stream the reply, emit its
         deltas. Raises RouteError for the caller's retry rules."""
@@ -4385,9 +4458,12 @@ class HarnessRuntime:
         self._stop_if_asked(sid)        # no model request after a stop
         chosen_model, tier, esc_reason, _policy = peek_turn_tier(
             self.db, sid, session["model_ref"])
+        run.deep_model = chosen_model if tier == "deep" else None
+        run.deep_asked = False
         plan = await self.gateway.plan(chosen_model,
                                        affinity=affinity_key({}, explicit=sid),
                                        principal=session.get("created_by"))
+        run.deep_asked = tier == "deep"
         attempt = plan.attempts[0] if plan.attempts else None
         # Not for a turn that a larger model takes over: the window is this one's.
         if (attempt is not None and chosen_model == session["model_ref"]

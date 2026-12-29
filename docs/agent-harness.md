@@ -1062,6 +1062,22 @@ session's view is the total.
 What a coordinator is told about a helper's checks is what still holds: a
 check that passed counts only until files may have changed after it.
 
+## A deeper model for one turn
+
+A session can work on a small model and give single hard turns to a larger one. Name it when you start the session ("Hybrid
+Deep Escalation Model" in the Workbench, `model_tier_policy.deep_model` in the API). A turn goes there when
+
+- you ask for it: "Boost Next Turn to Deep Model", or `/model <name>` in `manifold-agent`,
+- the model asks for it with its `escalate_turn` tool,
+- `verify_workspace` failed `auto_escalate_after_failures` times in a row (2 unless you say otherwise, 0 switches it off).
+
+The turn after that is on the small model again. `max_escalations` (5) limits how often, and `require_approval` makes the
+tool ask you each time.
+
+The larger model does not have to be there yet: its machine may be launched later. When it gives no answer, the session goes
+on with its own model and is told why. Signed-in programs (`cli:...`) cannot take a turn, and a paid API only through an
+alias that allows it.
+
 ## Comparing models
 
 `POST /harness/evals` (the Workbench's Shootouts tab, or `run_model_shootout`

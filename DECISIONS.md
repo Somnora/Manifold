@@ -23722,3 +23722,27 @@ would have to keep up, and it found nothing that a person could notice.
   worked everywhere else. Helpers made their own way to a model, past the made-up one of mock mode. They now take the
   client that the orchestrator makes for everything else. With a real machine nothing changes.
 - A decision about an approval that never existed was "already decided (or expired)". It is "not found" now.
+
+## 2026-12-29 - Phase 418: a deeper model that is not there
+
+**What happened.** A session can give a hard turn to a larger model ("Boost Next Turn", `/model` in `manifold-agent`, the
+`escalate_turn` tool, or by itself after failed checks). The name was never looked at. When that model could not answer, the
+switch stayed on, so the run failed and so did every message after it. That is what a session finds that works through the
+night while the idle machine with the larger model is ended. `/model` even offered `cli:claude`, which no session can use.
+Found by using `manifold-agent` in a real terminal against a scripted model.
+
+**Decided**
+- The session goes on with its own model. It is told why in a note, and the event `tier_escalation_failed` and the audit log
+  say it too. A moment without an answer is still waited for first (Phase 277).
+- A turn that the larger model was asked for counts towards `max_escalations`, also when no answer came: it may have been
+  paid for, and it ends a model that would try again and again. One that was never sent does not count.
+- A request that is too long for the larger model does not make the session summarize itself.
+- A name that can never work (a signed-in program, a paid API without an alias) is refused when it is chosen. One that is not
+  there *now* may be chosen, because its machine may be launched later. It is refused only for "the next turn".
+- `escalate_turn` asks first, so nobody is asked to approve a turn that cannot happen.
+
+**Found beside it.** The button, `/model` and the MCP tool sent only the switch, and the route filled in defaults for all the
+rest: an owner's `require_approval` was off after one click. A setting that is left out now keeps its value.
+
+**Not chosen:** refusing every larger model that is not there yet. The tool is offered only to sessions that start with one,
+so nobody could have launched its machine afterwards.

@@ -280,6 +280,7 @@ export default function WorkbenchPage() {
         kind === "session_status" ||
         kind === "checkpoint_created" ||
         kind === "tier_escalated" ||
+        kind === "tier_escalation_failed" ||
         kind === "subagent_spawned" ||
         kind === "subagent_integrated" ||
         kind === "subagent_cancelled"
@@ -1267,15 +1268,20 @@ export default function WorkbenchPage() {
                     </p>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        setActionErr("");
                         api
                           .setTierPolicy(session.id, {
-                            deep_model: session.tier_policy!.deep_model,
                             escalate_next_turn: true,
                             reason: "Manual boost from Workbench inspector",
                           })
                           .then(refreshSession)
-                      }
+                          .catch((ex) =>
+                            setActionErr(
+                              ex instanceof ApiError ? ex.message : String(ex),
+                            ),
+                          );
+                      }}
                       className="mt-2 w-full rounded border border-indigo-300 bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-800 hover:bg-indigo-100"
                     >
                       Boost Next Turn to Deep Model

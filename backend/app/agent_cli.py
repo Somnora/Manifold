@@ -1033,6 +1033,9 @@ class AgentCLI:
                 f"Escalated turn to deep model {data.get('deep_model')} "
                 f"({data.get('reason') or 'tier policy'})"
             )
+        elif kind == "tier_escalation_failed":
+            self.ui.warn(f"The deep model {data.get('deep_model')} did not take the turn: "
+                         f"{data.get('message') or ''} {data.get('fast_model')} goes on.")
         elif kind == "tier_escalation_armed":
             self.ui.warn(
                 f"Auto-escalation armed for next turn -> {data.get('deep_model')} "
@@ -1235,12 +1238,18 @@ class AgentCLI:
                 )
                 return "continue"
             brains = await self._req("GET", "/brains")
-            self.ui.line("Available brains:")
-            for b in brains.get("brains") or []:
+            # What a session can run on, by the name it takes. A signed-in program
+            # cannot, and a paid API only through an alias.
+            able = [b for b in brains.get("brains") or []
+                    if b.get("kind") in ("instance", "local")]
+            self.ui.line("Models a session can use:" if able else
+                         "No model is running that a session can use.")
+            for b in able:
                 status = "ready" if b.get("ready") else "loading"
                 rate = f" ${b['hourly_cost_usd']:.2f}/hr" if b.get("hourly_cost_usd") is not None else ""
                 tps = f" {b['observed_tok_per_sec']:.1f} tok/s" if b.get("observed_tok_per_sec") is not None else ""
-                self.ui.line(f"  - {b.get('ref')}  [{status}{rate}{tps}]")
+                name = b.get("ref") if b.get("kind") == "local" else b.get("model")
+                self.ui.line(f"  - {name}  [{status}{rate}{tps}]")
             return "continue"
 
         if cmd == "/gpu":

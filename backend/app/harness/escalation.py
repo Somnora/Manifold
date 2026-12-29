@@ -39,6 +39,11 @@ def _has_surrogate_or_ctrl(text: str) -> bool:
     return False
 
 
+# What a policy holds that somebody chose; the rest are counters.
+POLICY_SETTINGS = ("deep_model", "auto_escalate_after_failures", "max_escalations",
+                   "require_approval")
+
+
 def validate_tier_policy(raw: dict[str, Any], *, fast_model: str) -> dict[str, Any]:
     """Validate and normalize a hybrid tier policy dict."""
     if not isinstance(raw, dict):

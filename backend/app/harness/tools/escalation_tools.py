@@ -47,6 +47,12 @@ async def _prep_escalate(call: ToolCall, ctx: ToolContext) -> Prepared:
     reason = str(args.get("reason") or "").strip()
     if not reason:
         return Prepared(call=call, error="reason must be a non-empty string")
+    if ctx.deep_model_problem is not None:
+        problem = await ctx.deep_model_problem(policy["deep_model"])
+        if problem is not None:
+            return Prepared(call=call, error=(
+                f"{policy['deep_model']} cannot take a turn now: {problem.message} "
+                f"Nothing was escalated. Go on with your own work."))
     approval_class = None
     preview = None
     if policy["require_approval"]:

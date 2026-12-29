@@ -3867,27 +3867,26 @@ async def delete_local_model(name: str, note: str = "") -> dict:
 async def set_harness_tier_policy(
     session_id: str,
     deep_model: str | None = None,
-    auto_escalate_after_failures: int = 2,
-    max_escalations: int = 5,
-    require_approval: bool = False,
+    auto_escalate_after_failures: int | None = None,
+    max_escalations: int | None = None,
+    require_approval: bool | None = None,
     escalate_next_turn: bool = False,
     reason: str | None = None,
     clear: bool = False,
     note: str = "",
 ) -> dict:
     """Configure, clear, or arm explicit hybrid local <-> cloud-GPU escalation
-    for a harness session."""
-    body: dict = {
+    for a harness session. A setting you leave out keeps its value (new policy:
+    after 2 failures, at most 5 times, no approval)."""
+    settings = {
+        "deep_model": deep_model,
         "auto_escalate_after_failures": auto_escalate_after_failures,
         "max_escalations": max_escalations,
         "require_approval": require_approval,
-        "escalate_next_turn": escalate_next_turn,
-        "clear": clear,
+        "reason": reason,
     }
-    if deep_model is not None:
-        body["deep_model"] = deep_model
-    if reason is not None:
-        body["reason"] = reason
+    body: dict = {k: v for k, v in settings.items() if v is not None}
+    body.update(escalate_next_turn=escalate_next_turn, clear=clear)
     return await _call(
         "set_harness_tier_policy", "PUT",
         f"/harness/sessions/{session_id}/tier-policy",

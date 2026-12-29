@@ -7096,11 +7096,12 @@ def create_app(
     @app.put("/harness/sessions/{session_id}/tier-policy")
     async def set_harness_tier_policy_route(session_id: str, req: TierPolicyRequest):
         """Configure, clear, or arm next-turn deep-model escalation on a
-        harness session (Phase 121)."""
+        harness session (Phase 121). A setting that is left out keeps the
+        value it has."""
         try:
-            return harness.set_tier_policy(
+            return await harness.set_tier_policy(
                 session_id,
-                req.model_dump(),
+                req.model_dump(exclude_unset=True),
                 principal=current_principal(),
                 role=current_role(),
             )
