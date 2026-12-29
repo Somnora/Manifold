@@ -47,6 +47,7 @@ from .disk import disk_is_full
 from .image_checker import ImageChecker
 from .lambda_api import LambdaAPIError, LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
+from .model_compiler import cannot_load
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
                            Orchestrator, TerminationBlocked, TerminationRefused,
                            TurnedOff, launch_gone, nodes_are_separate_machines,
@@ -156,6 +157,10 @@ AGENT_PROBE_DEFAULTS = {"agent_ready": False, "tool_calling_verified": None,
                         "reasoning_detected": None, "reasoning_inline": None,
                         "context_window_reported": None, "gives_embeddings": None,
                         "probe_error": None}
+# The engine that a bundled template starts. A copy under another name can have
+# another image, so what that one loads is not judged here (Phase 401).
+SERVER_ENGINES = {"vllm-serve": "vllm", "vllm-cluster": "vllm", "sglang-serve": "sglang",
+                  "sglang-cluster": "sglang", "llamacpp-serve": "llamacpp"}
 # Whoever waits for agent_ready would wait forever (Phase 398).
 EMBEDDINGS_ONLY = ("this is an embedding model: it answers at /v1/embeddings and cannot "
                    "chat, so it never becomes agent ready")
@@ -4403,6 +4408,7 @@ class Dispatcher:
             refs += [serving.task_source_model({"parameters": parameters}),
                      parameters.get("speculative_model")]
         said = (said or await self._refused_model(conn, template, refs, filesystem)
+                or await self._no_model_for_it(template, parameters)
                 or await self._no_room_for(conn, template, refs, filesystem,
                                            parameters.get("revision")))
         for path in needs_files.configs(template, parameters) if filesystem else ():
@@ -4473,6 +4479,23 @@ class Dispatcher:
             except Exception:       # noqa: BLE001 - nobody can tell; the server will
                 logger.debug("model lookup before a job failed", exc_info=True)
         return None
+
+    async def _no_model_for_it(self, template: JobTemplate, parameters: dict
+                               ) -> str | None:
+        """Why this server cannot load its model on any machine, as a plan says it
+        (Phase 401). With the Python from the model's repo nobody can tell."""
+        engine = SERVER_ENGINES.get(template.name)
+        ref = serving.task_source_model({"parameters": parameters})
+        if (engine is None or self._model_lookup is None or not ref
+                or str(ref).startswith("/") or parameters.get("allow_remote_code")):
+            return None
+        try:
+            why = cannot_load(await self._model_lookup(str(ref), self.settings.hf_token),
+                              engine)
+        except Exception:           # noqa: BLE001 - nobody can tell; the server will
+            logger.debug("model lookup before a server failed", exc_info=True)
+            return None
+        return why and f"The job did not run: {why}"
 
     async def _no_room_for(self, conn: ManagedConnection, template: JobTemplate,
                            refs: list, filesystem: str | None,

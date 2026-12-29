@@ -23456,3 +23456,15 @@ Phase 396 refused repos without a config.json. Most models that are no language 
 **Left:** 61 of the 1,000 are neither known to work nor to fail (DistilBERT, ALBERT, Jina's own BERT) and are planned as before. A job that somebody queues by hand is not refused.
 
 Read in the source of vLLM 0.36.0, SGLang 1.0.1 and transformers 5.27.1, not run.
+
+## 2026-12-29 - Phase 401: a server that somebody queues by hand is looked at as well
+
+Phases 396, 397 and 400 taught the plan which models no engine loads. An agent mostly calls `run_job` with `vllm-serve`, and the Jobs page queues the same template, so neither meets the plan: the machine downloaded an image of 10 GB and the model, and the server stopped.
+
+**Decided**
+- The dispatcher asks `cannot_load` right before it sends the job, where it already asks whether HuggingFace gives us the model (Phase 314) and whether there is room (316). The job ends with the plan's words.
+- Only for the bundled servers. A copy of a template under another name can have another image with more models in it, so it is not judged, and that is the way around a wrong refusal.
+- Not with `allow_remote_code`: the repo's own Python can bring the missing code.
+- The draft model of `speculative_model` is not asked about: it is never served by itself.
+
+**Alternatives:** refusing the job when it is queued. It would be sooner, and queueing would then wait for HuggingFace, which today it never does.
