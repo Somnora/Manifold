@@ -23,10 +23,11 @@ export function PolicyCard() {
       </h3>
       {!doc.active ? (
         <p className="mt-2 text-xs text-zinc-500">
-          No policy file. Everything the guardrails allow is allowed. To
-          constrain instance types, regions, rates, or lifetimes per role,
-          create a policy.yaml next to config.yaml; the template in the
-          repo documents every rule.
+          No policy file. Every launch that the guardrails allow is allowed,
+          and no model server may run code from its model&apos;s repo. To
+          constrain instance types, regions, rates, or lifetimes per role, or
+          to permit such code, create a policy.yaml next to config.yaml; the
+          template in the repo documents every rule.
         </p>
       ) : (
         <>
@@ -36,7 +37,13 @@ export function PolicyCard() {
             commit, never a setting.
           </p>
           <div className="mt-3 space-y-3">
-            <RulesBlock label="every launch" rules={doc.launch} />
+            <RulesBlock
+              label="every launch"
+              rules={{
+                ...doc.launch,
+                allow_remote_code: doc.launch.allow_remote_code === true,
+              }}
+            />
             {Object.entries(doc.roles).map(([role, rules]) => (
               <RulesBlock
                 key={role}
@@ -60,6 +67,10 @@ function RulesBlock({ label, rules }: { label: string; rules: PolicyRules }) {
   if (rules.max_hourly_rate_usd)
     lines.push(`rate cap: $${rules.max_hourly_rate_usd.toFixed(2)}/hr per instance`);
   if (rules.require_max_lifetime) lines.push("max lifetime required");
+  if (rules.allow_remote_code !== null)
+    lines.push(
+      `code from a model's repo: ${rules.allow_remote_code ? "permitted" : "refused"}`,
+    );
   if (lines.length === 0) return null;
   return (
     <div className="rounded border border-zinc-200 bg-zinc-50 px-3 py-2">

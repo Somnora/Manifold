@@ -492,6 +492,68 @@ async function modelOnAVolume() {
   await page.close();
 }
 
+// A model that only runs with the Python from its repo (Phase 385): the wizard
+// asks for a yes where the policy permits one, and says why where it does not.
+async function codeFromTheRepo() {
+  const page = await newPage();
+  const planned = [];
+  const deployed = [];
+  let permitted = false;
+  await page.route((url) => url.pathname === "/models/plan", async (route) => {
+    const body = route.request().postDataJSON();
+    planned.push(body);
+    if (!permitted) return route.continue();
+    const machine = { kind: "launch", provider: "lambda", instance_type: "gpu_1x_h100_pcie",
+      verdict: "fits", price_usd_per_hour: 3.29, regions_offered: ["us-east-1"], notes: [] };
+    const needs = body.model_id !== "org/plain";
+    return route.fulfill({ json: { verdict: "fits", engine: "vllm", hourly_cost_usd: 3.29,
+      requires_remote_code: needs, remote_code_refused: null,
+      deployable: !needs || body.allow_remote_code, hardware: machine, candidates: [machine],
+      warnings: [] } });
+  });
+  await page.route((url) => url.pathname === "/models/deploy", (route) => {
+    deployed.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: "The budget is used up." } });
+  });
+  await visit(page, `${BASE}/models`, "/local-runners");
+  await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
+  const model = page.getByPlaceholder("Qwen/Qwen3-32B");
+  const preview = page.getByTestId("compile-plan-btn");
+  const plan = page.getByTestId("serving-plan-preview");
+  const notice = page.getByTestId("repo-code");
+  const yes = notice.getByRole("checkbox");
+  const launch = page.getByRole("button", { name: "Launch & Serve Model" });
+
+  await model.fill("moonshotai/Kimi-K2-Instruct");
+  await preview.click();
+  await notice.waitFor();
+  ok(await notice.getByText("there is no policy.yaml").count() === 1 && await yes.count() === 0,
+     "without a policy that permits it nobody is asked for a yes");
+
+  permitted = true;
+  await model.fill("org/own-code");
+  ok(await notice.count() === 0, "what was said about one model is not said about the next");
+  await preview.click();
+  await plan.waitFor();
+  ok(await launch.isDisabled() && !(await yes.isChecked()), "nothing is launched without a yes");
+  await yes.check();
+  ok(await plan.count() === 0, "a yes asks for a new plan");
+  await preview.click();
+  await plan.waitFor();
+  await launch.click();
+  await until(() => deployed.length === 1);
+  ok(planned.at(-1).allow_remote_code === true && deployed[0].allow_remote_code === true
+     && deployed[0].model_id === "org/own-code", "and it is sent with the launch");
+
+  await page.getByText("The budget is used up.").waitFor();
+  await model.fill("org/plain");
+  await preview.click();
+  await plan.waitFor();
+  ok(planned.at(-1).allow_remote_code === false && await notice.count() === 0,
+     "the yes was for that model alone");
+  await page.close();
+}
+
 // A machine for one job, at the account's default cloud or at the other one.
 async function jobOnItsOwnMachine() {
   const page = await newPage();
@@ -633,7 +695,7 @@ async function presetOfAModel() {
   await page.close();
 }
 
-const checks = [presetOfAModel, deployWizard, modelOnAVolume, jobOnItsOwnMachine, launchForm, launchChoices, regionalPrice, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+const checks = [presetOfAModel, deployWizard, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, launchForm, launchChoices, regionalPrice, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

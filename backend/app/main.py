@@ -8030,6 +8030,16 @@ def create_app(
             plan["warnings"].insert(0, (
                 f"instance {instance_id} cannot take a model server: "
                 f"{skipped[0]['reason']}"))
+        plan["remote_code_refused"] = None
+        if plan["requires_remote_code"] is not False or req.allow_remote_code:
+            # Why the queue would refuse it (Phase 385), so that nobody is
+            # offered a yes that does not count.
+            plan["remote_code_refused"] = refused = (
+                orchestrator.policy.allows_remote_code(orchestrator._role_of(
+                    principal if principal is not None
+                    else current_principal())))
+            if refused and req.allow_remote_code:
+                plan["warnings"].append(refused)
         plan["catalog_errors"] = catalog_errors
         plan["skipped_instances"] = skipped
         if all_clouds:

@@ -425,6 +425,32 @@ def test_deploy_refuses_remote_code_before_any_launch(tmp_path):
         assert "remote_code_refused" in audit_actions(client)
 
 
+@pytest.mark.parametrize("rules, refused", [
+    (None, "no policy.yaml"),
+    ("launch:\n  allow_remote_code: false\n", "does not permit"),
+    ("launch:\n  allow_remote_code: true\n", None),
+])
+def test_a_plan_says_whether_the_policy_permits_the_repos_code(tmp_path, rules, refused):
+    """Phase 385: the wizard asks for a yes only where it would count."""
+    policy = write_policy(tmp_path, rules) if rules else None
+    kimi = {"model_id": "moonshotai/Kimi-K2-Instruct", "provider": "all"}
+    with deploy_client(tmp_path, policy=policy) as client:
+        def plan(**asked):
+            return client.post("/models/plan", json={**kimi, **asked}).json()
+
+        first = plan()
+        assert first["requires_remote_code"] is True and first["deployable"] is False
+        assert (refused in first["remote_code_refused"] if refused
+                else first["remote_code_refused"] is None)
+        # Asked for all the same: the refusal stands among the warnings.
+        said = [w for w in plan(allow_remote_code=True)["warnings"]
+                if refused and refused in w]
+        assert len(said) == bool(refused)
+        qwen = plan(model_id="Qwen/Qwen3-8B")
+        assert qwen["requires_remote_code"] is False
+        assert qwen["remote_code_refused"] is None
+
+
 def test_remote_code_allowed_by_policy_is_audited(tmp_path):
     policy = write_policy(tmp_path, "launch:\n  allow_remote_code: true\n")
     with deploy_client(tmp_path, policy=policy) as client:

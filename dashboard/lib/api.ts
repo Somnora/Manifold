@@ -539,6 +539,8 @@ export type PolicyRules = {
   allowed_regions: string[];
   max_hourly_rate_usd: number;
   require_max_lifetime: boolean;
+  // Refused unless the launch block says true. null: the block says nothing.
+  allow_remote_code: boolean | null;
 };
 
 export type PolicyDoc = {
@@ -2547,6 +2549,7 @@ export type ModelPlanRequest = {
   provider?: string;
   persistent?: boolean;
   enable_lora?: boolean;
+  allow_remote_code?: boolean;
 };
 
 export type ModelPlanCandidate = {
@@ -2584,6 +2587,11 @@ export type ModelPlanResponse = {
   memory?: Record<string, unknown> | null;
   verdict?: string;
   deployable?: boolean;
+  // Whether the server needs the Python from the model's repo. null: the repo
+  // brings some, and Manifold does not know.
+  requires_remote_code?: boolean | null;
+  // Why policy.yaml does not permit that. null: it does, or nobody asks.
+  remote_code_refused?: string | null;
   hourly_cost_usd?: number | null;
   target_context?: number | null;
   prefix_caching?: string;
@@ -2600,6 +2608,7 @@ export type ModelDeployRequest = {
   target_context?: number;
   engine_preference?: "auto" | "vllm" | "sglang" | "llamacpp";
   enable_lora?: boolean;
+  allow_remote_code?: boolean;
   target_instance_id?: string;
   auto_launch?: boolean;
   provider?: string;

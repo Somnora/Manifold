@@ -577,6 +577,9 @@ function DeployModelWizard({
     "all" | "lambda" | "gcp" | "shadeform"
   >("all");
   const [enableLora, setEnableLora] = useState(false);
+  // The model whose own code may run. A yes is for that model, not for the next.
+  const [codeAllowedFor, setCodeAllowedFor] = useState("");
+  const allowCode = codeAllowedFor !== "" && codeAllowedFor === modelId.trim();
   const [purpose, setPurpose] = useState("Interactive coding agent serving");
   // A plan belongs to what it was asked for, and the launch sends the same.
   // It used to stay when the form was changed: 7B and $1.29 were on the page
@@ -588,13 +591,17 @@ function DeployModelWizard({
     engine_preference: enginePref,
     provider: providerFilter,
     enable_lora: enableLora,
+    allow_remote_code: allowCode,
   };
   const askedFor = JSON.stringify(asked);
   const [planned, setPlanned] = useState<{
     askedFor: string;
+    model: string;
     plan: ModelPlanResponse;
   } | null>(null);
   const plan = planned?.askedFor === askedFor ? planned.plan : null;
+  // Said about the model, so it stays while the rest of the form is changed.
+  const repoCode = planned?.model === asked.model_id ? planned.plan : null;
   const [selectedCand, setSelectedCand] = useState<ModelPlanCandidate | null>(
     null,
   );
@@ -655,7 +662,7 @@ function DeployModelWizard({
     setPickedFs(null);
     try {
       const res = await api.planModel(asked);
-      setPlanned({ askedFor, plan: res });
+      setPlanned({ askedFor, model: asked.model_id, plan: res });
       const list = res.candidates ?? [];
       const matched =
         (res.hardware
@@ -694,6 +701,7 @@ function DeployModelWizard({
         target_context: targetCtx,
         engine_preference: enginePref,
         enable_lora: enableLora,
+        allow_remote_code: allowCode,
         ...(runsAlready(hw)
           ? { target_instance_id: hw?.instance_id }
           : {
@@ -847,6 +855,45 @@ function DeployModelWizard({
               {planning ? "Compiling Plan..." : "Preview Serving Plan"}
             </button>
           </div>
+
+          {repoCode &&
+            (repoCode.requires_remote_code === true ||
+              repoCode.requires_remote_code === null) && (
+              <div
+                data-testid="repo-code"
+                className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900"
+              >
+                <p>
+                  {repoCode.requires_remote_code
+                    ? "This model only runs with the Python code from its own repo."
+                    : "This model's repo brings its own Python code. Manifold does not know whether the server can do without it."}{" "}
+                  Whoever can change the repo decides what that code does on the
+                  GPU machine, where it can read your files and your Hugging
+                  Face token.
+                </p>
+                {repoCode.remote_code_refused ? (
+                  <p>
+                    Your launch policy does not permit it:{" "}
+                    {repoCode.remote_code_refused}. The file belongs next to
+                    config.yaml in Manifold&apos;s data folder and is read when
+                    Manifold starts.
+                  </p>
+                ) : (
+                  <label className="flex items-center gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={allowCode}
+                      onChange={(e) =>
+                        setCodeAllowedFor(
+                          e.target.checked ? asked.model_id : "",
+                        )
+                      }
+                    />
+                    <span>Let the server run the code of {asked.model_id}</span>
+                  </label>
+                )}
+              </div>
+            )}
 
           {planned && !plan && !planning && (
             <p className="text-zinc-500">

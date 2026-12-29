@@ -888,7 +888,7 @@ def test_code_that_we_know_nothing_about_is_said_to_be_unknown():
                  repo("llama", files=["tokenizer.py"], tokenizer=OWN_TOKENIZER)):
         assert m["custom_code"] is True
         required, said = code_in_the_plan(m)
-        assert required is False and "does not know whether" in said[0]
+        assert required is None and "does not know whether" in said[0]
     m, _ = repo("kimi_linear", files=["x.py"], tokenizer=OWN_TOKENIZER, **OWN_CONFIG)
     assert m["custom_tokenizer"] is True and code_in_the_plan(m) == (False, [])
 
@@ -896,6 +896,7 @@ def test_code_that_we_know_nothing_about_is_said_to_be_unknown():
 def test_a_copy_of_kimi_k2_that_says_deepseek_needs_the_code_too():
     m, _ = repo("deepseek_v3", files=["tokenization_kimi.py"], tokenizer=OWN_TOKENIZER)
     assert code_in_the_plan(m, name="nvidia/Kimi-K2-Thinking-NVFP4")[0] is True
+    m, _ = repo("deepseek_v3", **OWN_CONFIG)
     assert code_in_the_plan(m, name="deepseek-ai/DeepSeek-V3")[0] is False
 
 

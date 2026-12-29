@@ -2011,13 +2011,12 @@ def compile_serving_plan(model: dict, request: PlanRequest,
 
     repo_code = (needs_repo_code(model, recipe)
                  if engine in ("vllm", "sglang") else False)
-    requires_remote_code = repo_code is True
     # Not on any machine, also one that the caller names (Phase 314).
     deployable = (best is not None and not cluster_refusal
                   and not model.get("refused"))
     if cluster_refusal:
         warnings.append(cluster_refusal)
-    if requires_remote_code and not request.allow_remote_code:
+    if repo_code and not request.allow_remote_code:
         deployable = False
         warnings.append("this model needs --trust-remote-code, because its "
                         "repo brings Python that the engine cannot do "
@@ -2239,7 +2238,8 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         "memory": (best or {}).get("memory"),
         "verdict": verdict,
         "deployable": deployable,
-        "requires_remote_code": requires_remote_code,
+        # None: the repo brings code, and we do not know who can do without.
+        "requires_remote_code": repo_code,
         "revision_pinned": revision_pinned,
         "hourly_cost_usd": (best or {}).get("price_usd_per_hour"),
         "concurrency": concurrency,

@@ -23128,3 +23128,15 @@ Carbon 3B stood on the Jobs page's shelf and could never start.
   that policy.yaml has to permit such code stays as it was.
 - **Every Monday** `scripts/check-repo-code.py` tries it again, with every model on the Jobs page's shelves.
 - Not tried: SGLang, which comes with an older transformers (5.19.0). It has the same classes for Kimi.
+
+## 2026-12-28 - Phase 385: a yes to the code from the model's repo, in the wizard
+
+For a model that needs the Python from its repo the deploy wizard said "re-plan with allow_remote_code=true", and had nothing to click. Only agents and
+the Jobs page's form could ask for it.
+
+- **The policy decides first.** The plan carries `remote_code_refused`, the reason that the queue would give. While there is one, the wizard shows it
+  and offers no checkbox: a yes that does not count would only be found out at the launch.
+- **A yes is for one model.** Another name in the field takes it back.
+- **`requires_remote_code` is null when we do not know** (it was false), and the wizard says so.
+- The policy card in Settings now names this rule. It said that without a policy.yaml everything is allowed, and this never was.
+- Not done: permitting it from the app. The policy is a file on purpose, so that a change of it is reviewed.
