@@ -23696,6 +23696,9 @@ invented plan with the same wrong names, and passed.
 and its test raised one itself. Now each press cancels what is being waited for (`on_ctrl_c`), a turn is interrupted and
 the prompt comes back. While a line is typed, the first press ends the program.
 
+With a closed input (`echo "do it" | manifold-agent`) its questions ended in a traceback too. An approval stays pending
+then, and `--auto-gpu` names `--yes`.
+
 **Both are tested with the real thing now:** the routes of the real app, and a real process that gets a real signal. The
 two invented tests are gone.
 

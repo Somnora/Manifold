@@ -465,6 +465,34 @@ def test_agent_cli_inline_approval_view_and_approve(tmp_path, monkeypatch):
         asyncio.run(_run())
 
 
+def test_agent_cli_with_a_closed_input_leaves_the_approval_pending(tmp_path, monkeypatch):
+    """`echo "do it" | manifold-agent`: the question ended in a traceback."""
+    isolate_home(monkeypatch, tmp_path)
+    repo = make_git_repo(tmp_path / "work" / "repo", {"app.py": "x = 1\n"})
+    model = ScriptedModel([
+        Reply(tool_calls=[call("run_shell", {"command": "touch marker.txt"}, id="s1")])])
+    application = build_harness_app(tmp_path, model, api_token=OWNER)
+
+    async def _run():
+        cli, http, buf = _make_cli(application)
+
+        def closed(_prompt):
+            raise EOFError
+
+        cli._read_line = closed
+        try:
+            await cli.open_or_resume_session(
+                model="scripted", workspace_root=str(repo), initial_message="Create it")
+            view = await cli.follow_until_settled(interactive=True)
+        finally:
+            await http.aclose()
+        assert view["status"] == "waiting_approval" and not (repo / "marker.txt").exists()
+        assert "Pending approval id=" in "".join(buf)
+
+    with TestClient(application):
+        asyncio.run(_run())
+
+
 def test_agent_cli_headless_never_auto_approves_and_exits_2(tmp_path, monkeypatch, capsys):
     isolate_home(monkeypatch, tmp_path)
     repo = make_git_repo(tmp_path / "work" / "repo", {"app.py": "x = 1\n"})

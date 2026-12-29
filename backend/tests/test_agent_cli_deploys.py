@@ -21,11 +21,16 @@ def deploy(client, model=MODEL, answer="y", ctrl_c=False, **kwargs):
     """What the program printed, and what the deploy answered or refused."""
     said: list[str] = []
 
+    def type_it(_: str) -> str:
+        if answer is None:
+            raise EOFError
+        return answer
+
     async def go():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app),
                                      base_url="http://test") as http:
             cli = agent_cli.AgentCLI(api_url="http://test", client=http,
-                                     input_fn=lambda _: answer,
+                                     input_fn=type_it,
                                      output_fn=said.append, use_color=False)
             task = asyncio.current_task()
             if ctrl_c:            # what asyncio makes of the key
@@ -58,6 +63,9 @@ def test_a_new_machine_is_launched_after_a_yes_and_waited_for(tmp_path):
         said, body = deploy(client, answer="n")
         assert "aborted" in body.detail and counts(client) == (0, 0)
         assert "a new gpu_" in said and "/hr" in said and "GB usable (fits)" in said
+
+        _, body = deploy(client, answer=None)       # nobody there: `< /dev/null`
+        assert "--yes" in body.detail and counts(client) == (0, 0)
 
         said, body = deploy(client)
         assert counts(client) == (1, 1) and f"ready: {MODEL}" in said

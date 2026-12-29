@@ -768,7 +768,11 @@ class AgentCLI:
             self.ui.warn(note)
 
         if not assume_yes:
-            ans = self._input("Deploy and serve this model? [y/N]: ").strip().lower()
+            try:
+                ans = self._input("Deploy and serve this model? [y/N]: ").strip().lower()
+            except EOFError:
+                raise CliHttpError(0, "nobody is there to say yes: --yes says it beforehand"
+                                   ) from None
             if ans not in ("y", "yes"):
                 raise CliHttpError(0, "aborted by user before GPU deployment")
 
@@ -927,6 +931,13 @@ class AgentCLI:
         except CliHttpError:
             return None
 
+    def _leave_pending(self, cid: str) -> bool:
+        self.ui.line(
+            f"  Pending approval id={cid}. Approve in the Manifold dashboard "
+            f"or resume interactively (`manifold-agent --resume {self.session_id}`)."
+        )
+        return False
+
     async def handle_pending_approvals(self, *, interactive: bool) -> bool:
         """Process any pending approval cards for this session.
         Returns True if all cards were decided, False if left pending (headless)."""
@@ -953,11 +964,7 @@ class AgentCLI:
             if diff:
                 self.ui.render_diff(diff)
             if not interactive:
-                self.ui.line(
-                    f"  Pending approval id={cid}. Approve in the Manifold dashboard "
-                    f"or resume interactively (`manifold-agent --resume {self.session_id}`)."
-                )
-                return False
+                return self._leave_pending(cid)
             # Phase 126: the backend says on the card whether this command
             # may be allowed for the rest of the session. No field, no offer.
             can_allow = args.get("session_allow") is True
@@ -968,7 +975,10 @@ class AgentCLI:
             prompt = ("[a]pprove once / [s] approve for this session / [d]eny / [v]iew full: "
                       if can_allow else "[a]pprove / [d]eny / [v]iew full: ")
             while True:
-                choice = self._input(prompt).strip().lower()
+                try:
+                    choice = self._input(prompt).strip().lower()
+                except EOFError:            # the input is closed: nobody decides here
+                    return self._leave_pending(cid)
                 if choice in ("v", "view"):
                     self.ui.line(json.dumps(card, indent=2, sort_keys=True))
                     continue
