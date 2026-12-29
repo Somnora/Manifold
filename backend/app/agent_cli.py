@@ -693,6 +693,49 @@ def drop_typed_ahead() -> bool:
     return waiting
 
 
+def use_line_editor() -> Callable[[str], None] | None:
+    """Python's own line editor for every question from here on: the arrow
+    keys, earlier messages with the up key, and lines of more than 1,024
+    characters, which a Mac's terminal does not let through by itself.
+    Returns what adds a line to the earlier ones. None on Windows, whose
+    console has all this already, and where there is no terminal."""
+    if not (sys.stdin and sys.stdin.isatty() and sys.stdout.isatty()):
+        return None
+    try:
+        import readline
+    except ImportError:
+        return None
+    readline.set_auto_history(False)        # not the answers to questions
+    return readline.add_history
+
+
+def rest_of_a_paste() -> str:
+    """The other lines of a text that was pasted, also a last one that has no
+    line end yet. "" when nothing but empty lines is waiting (Enter pressed
+    twice). On Windows it is always "": there each line of a paste is a
+    message of its own."""
+    if not sys.stdin or not sys.stdin.isatty():
+        return ""
+    try:
+        import termios
+        import tty
+    except ImportError:
+        return ""
+    fd, got = sys.stdin.fileno(), b""
+    before = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd, termios.TCSANOW)      # or an unfinished line stays hidden
+        while select.select([fd], [], [], 0.05)[0]:
+            part = os.read(fd, 65536)
+            if not part:
+                break
+            got += part
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, before)
+    text = got.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+    return text if text.strip() else ""
+
+
 class AgentCLI:
     """Thin-client controller for `manifold-agent` (strictly HTTP/SSE)."""
 
@@ -719,6 +762,7 @@ class AgentCLI:
             timeout=httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0),
         )
         self._read_line = input_fn or input
+        self._remember: Callable[[str], None] | None = None
         self.ui = Renderer(output_fn=output_fn, use_color=use_color, json_mode=json_mode)
         self.json_mode = json_mode
         self.use_sse = use_sse
@@ -728,6 +772,27 @@ class AgentCLI:
     def _input(self, prompt: str) -> str:
         with on_ctrl_c(signal.default_int_handler):     # KeyboardInterrupt, here
             return self._read_line(prompt)
+
+    def _next_message(self) -> str:
+        """The next line, or all of a text that was pasted. Each of its lines
+        used to be a message of its own, so the model was asked about the
+        first line of an error, then about the second, and each was paid for."""
+        text = self._input("manifold> ")
+        rest = "" if text.startswith("/") else rest_of_a_paste()
+        if not rest and text.strip() and self._remember:
+            self._remember(text)
+        while rest:
+            self.ui.line(rest.rstrip("\n"))         # the terminal has not shown it
+            text += "\n" + rest
+            self.ui.dim(f"{len(text.strip().splitlines())} lines pasted. Enter sends them, "
+                        "what you type is added, Ctrl-C drops them.")
+            try:
+                text = text.rstrip("\n") + "\n" + self._input("... ")
+            except KeyboardInterrupt:
+                self.ui.line("")
+                return ""
+            rest = rest_of_a_paste()
+        return text.strip()
 
     def _decide(self, question: str) -> str:
         """The answer to a question that spends money or runs something. It
@@ -1632,9 +1697,11 @@ class AgentCLI:
                 self.ui.status_footer(settled)
             except CliHttpError as exc:
                 self.ui.error(exc.detail)
+        if self._read_line is input:
+            self._remember = use_line_editor()
         while True:
             try:
-                user_line = self._input("manifold> ").strip()
+                user_line = self._next_message()
             except (EOFError, KeyboardInterrupt):
                 self.ui.line("")
                 return 0

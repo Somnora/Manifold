@@ -23775,3 +23775,23 @@ pressed twice with two cards in a row, and for "Deploy and serve this model?", w
   line. It may have been the next message. Losing that costs a retype; running an unseen command cannot be taken back.
 - Only in a terminal. What a program sends through a pipe is written before the question on purpose.
 - The test runs the program in a real terminal (a pty). With a made-up input function there is nothing waiting to drop.
+
+## 2026-12-29 - Phase 421: a pasted text is one message
+
+**What happened.** `manifold-agent` read its prompt with Python's bare `input()`. Every line of a pasted text was a message
+of its own: the model was asked about the first line of an error, then about the second, and each was a paid turn. The arrow
+keys wrote `^[[D` into the message, and on a Mac a line stopped at 1,024 characters, after which even Enter did nothing,
+because the terminal itself holds no longer line.
+
+**Decided**
+- Python's own line editor (`readline`) for the prompt. No new package. It gives the arrow keys, earlier messages with the
+  up key, and lines of any length. Answers to questions do not go into the earlier messages.
+- What is waiting right after a line belongs to it, also a last line without a line end. The program shows it, says how many
+  lines there are, and sends nothing before Enter. What is typed there is added; Ctrl-C drops all of it.
+- Empty lines alone are no paste, or Enter pressed twice would ask again.
+- Not `prompt_toolkit`: it would be a new package in the app for one prompt. Not the terminal's own marks around a paste
+  ("bracketed paste") either: the line editor that Python has on a Mac does not know them.
+- Windows: its console has the arrow keys and the earlier lines already. There each line of a paste stays a message of its
+  own. That is the state from before, and it is not tried on a real Windows.
+- The line editor sends a Ctrl-C to its whole process group. In a real terminal, also under `uv run`, exactly one arrives.
+  A test has to start the program in a session of its own, or the signal ends the test run.
