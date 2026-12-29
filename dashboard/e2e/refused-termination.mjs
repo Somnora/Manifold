@@ -107,7 +107,38 @@ ok(text.includes("Could not look at the instance just now") && text.includes(can
 ok(!text.includes("Nowhere to put them"), "and does not blame the settings");
 await shot("known-from-before");
 
-// 4. "Terminate anyway" is still the way out, and leaves the backend clean.
+// 4. Copied to this computer, for this machine alone. It has no filesystem
+// here, and "try again" could never work.
+const tooBig = "larger than the limit of 25 GB";
+await page.unrouteAll();
+await page.route((url) => url.pathname === "/instances", async (route) => {
+  const response = await route.fetch();
+  const json = await response.json();
+  for (const x of json.instances) x.filesystems = [];
+  return route.fulfill({ response, json });
+});
+let rescue = { ...cannotLook, files_found: 1, check_error: "" };
+await page.route(`${BASE}/instances/${box.id}*`, (route) =>
+  route.request().method() !== "DELETE" ? route.continue() : route.fulfill({
+    status: 409, json: { ...known, rescue } }));
+await page.reload({ waitUntil: "domcontentloaded" });
+await page.getByRole("button", { name: "Terminate", exact: true }).first().click();
+await page.getByRole("button", { name: "Save files & terminate" }).click();
+const copy = page.getByRole("button", { name: "Copy them to this computer, then terminate" });
+const again = page.getByRole("button", { name: "Try saving them again, then terminate" });
+await copy.waitFor({ timeout: 30000 });
+ok(await again.count() === 0
+   && await page.getByText("It has no filesystem that they could be copied to.").count() === 1,
+   "without a filesystem the files can go to this computer");
+ok(asked.at(-1).includes("save_here=false"), "which nobody does unasked");
+rescue = { ...rescue, local_dir: "/here", skipped: [{ path: "a", size_bytes: 1, reason: tooBig }] };
+await copy.click();
+await page.getByText(`Not copied to this computer: ${tooBig}`).waitFor({ timeout: 30000 });
+ok(asked.at(-1).includes("save_here=true") && asked.at(-1).includes("force=false")
+   && await copy.count() === 0 && await again.count() === 1,
+   "and one that does not fit is still there, with the reason");
+
+// 5. "Terminate anyway" is still the way out, and leaves the backend clean.
 await page.unrouteAll();
 await page.getByRole("button", { name: /^Terminate anyway/ }).click();
 let gone = false;

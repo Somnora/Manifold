@@ -3255,7 +3255,8 @@ def create_app(
     @app.delete("/instances/{instance_id}")
     async def terminate_instance(instance_id: str, force: bool = False,
                                  confirm_owner: str = "",
-                                 lose_home_files: bool = False):
+                                 lose_home_files: bool = False,
+                                 save_here: bool = False):
         # caller is passed HERE and not read inside the orchestrator, because
         # the background loops that also call terminate() (idle sweep,
         # ceiling) act for the system rather than a principal and must not be
@@ -3263,7 +3264,8 @@ def create_app(
         return await harness_manifold_ops.finish_if_cancelled(
             orchestrator.terminate(
                 instance_id, force=force, caller=current_principal(),
-                confirm_owner=confirm_owner, lose_home_files=lose_home_files))
+                confirm_owner=confirm_owner, lose_home_files=lose_home_files,
+                save_here=save_here))
 
     @app.post("/instances/{instance_id}/restart", status_code=202)
     async def restart_instance(instance_id: str, confirm_owner: str = ""):

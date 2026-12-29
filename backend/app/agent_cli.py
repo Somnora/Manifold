@@ -1398,7 +1398,8 @@ class AgentCLI:
                 "  /compact              show context usage and compaction status\n"
                 "  /cost                 show session token budget, cache %, and live GPU spend\n"
                 "  /allows [revoke N]    list the commands allowed for this session, or take one back\n"
-                "  /teardown             rescue-first guarded terminate of session GPU instance\n"
+                "  /teardown [save-here] saves the files of the session's GPU instance and ends it;\n"
+                "                        save-here copies them to the computer that runs Manifold\n"
                 "                        (add lose-home-files if those may be deleted)\n"
                 "  /clients [name]       print copy-paste wiring for claude-code/codex/opencode/aider/cursor/curl\n"
                 "  /exit                 leave manifold-agent (session remains persisted in SQLite)"
@@ -1559,8 +1560,8 @@ class AgentCLI:
 
         if cmd == "/teardown":
             words = (arg or "").split()
-            lose_home_files = "lose-home-files" in words
-            target_iid: str | None = next((w for w in words if w != "lose-home-files"), None)
+            said = {"lose-home-files": "lose_home_files", "save-here": "save_here"}
+            target_iid: str | None = next((w for w in words if w not in said), None)
             if not target_iid and self.session_id:
                 view = await self._req("GET", f"/harness/sessions/{self.session_id}")
                 target_iid = view.get("instance_id")
@@ -1587,7 +1588,7 @@ class AgentCLI:
                 "DELETE",
                 f"/instances/{target_iid}",
                 params={"force": "false",
-                        **({"lose_home_files": "true"} if lose_home_files else {})},
+                        **{name: "true" for word, name in said.items() if word in words}},
             )
             self.ui.line(f"Guarded teardown requested for {target_iid}: {json.dumps(res)}")
             return "continue"

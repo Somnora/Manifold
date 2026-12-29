@@ -1217,7 +1217,7 @@ async def test_terminate_never_forces(ops, monkeypatch):
     prepared, out = await op(ops, "terminate_instance", {"instance_id": "i-1"})
     assert prepared.approval_class is None and out.ok is True
     assert calls == [("i-1", {"force": False, "caller": "tester",
-                              "lose_home_files": False}, "tester")]
+                              "lose_home_files": False, "save_here": False}, "tester")]
 
 
 @pytest.mark.parametrize("error,expected", [

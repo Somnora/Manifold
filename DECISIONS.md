@@ -24130,3 +24130,23 @@ costs money meanwhile. The page invited a second launch. A launch that failed le
 
 **Also** four tests of `test_restart.py` failed since Phase 433: their made-up machine had no `filesystem`. They use the
 real class now.
+
+## 2026-12-29 - Phase 438: a way out for a machine without a filesystem
+
+**Found** by ending such a machine in the browser. With one result on its scratch disk Manifold refuses, rightly, and said
+"no filesystem recorded for b5f2...; cannot sync". It offered "Try saving them again", which could never work there, and
+"Terminate anyway (lose 1 file)". The way out was a setting on another page that then counts for every machine. An agent
+could download the file and was refused all the same, since it was still only on the scratch disk.
+
+**Decided**
+- `save_here` on the termination copies the files of this one machine to the computer that Manifold runs on, by the
+  code that the setting uses: compared, complete before it gets its name, within the limit on size. What does not fit
+  still stops the termination, with the reason. It counts for this machine until it ends, also for the idle timeout.
+- It copies all results, also when the policy is to save `outputs/` alone: the ones that stopped the termination are
+  meant.
+- The page offers it in the refusal. "Try again" stays only where it can work. MCP, Autopilot, the harness and
+  `/teardown save-here` have it too, and the refusal names it.
+- Not decided: whether copying here should be the default for machines without a filesystem. It can be 25 GB over a
+  home connection while the GPU bills, so somebody has to say yes.
+
+**Also** a test of `test_premerge_routes.py` failed since Phase 432: its machine had no filesystem, and its job needs one.

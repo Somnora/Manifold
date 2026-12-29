@@ -148,8 +148,8 @@ look, and `check_error` says why.
 
 `terminate_instance` with force=false. Manifold rescues unsaved files
 first and refuses if something cannot be saved; that refusal is the
-safety system working. Read the reply, fix what it says (usually
-`sync_outputs`), and retry. Use force=true only when the user explicitly
+safety system working. Read the reply, fix what it says
+(`save_here=true` where there is no filesystem), and retry. Use force=true only when the user explicitly
 accepts losing them. Saving goes on when the call times out
 (`saving_files` in `list_instances`); asking again joins it.
 

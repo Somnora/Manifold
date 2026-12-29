@@ -54,7 +54,7 @@ def test_one_without_any_is_named_as_that(client, machine):
 def test_one_that_is_mounted_elsewhere_is_not_guessed_at(client, machine):
     machine(None)
     assert client.app.state.orchestrator.db.filesystem_of("i-theirs") is None
-    assert "no filesystem recorded" in client.post("/instances/i-theirs/sync").json()["detail"]
+    assert "has no filesystem" in client.post("/instances/i-theirs/sync").json()["detail"]
 
 
 @pytest.mark.parametrize("answer, there", [

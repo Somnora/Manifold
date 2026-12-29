@@ -113,7 +113,7 @@ ACTION_ARGS = {
     "get_job_logs": ("task_id", "tail"),
     "cancel_job": ("task_id",),
     "sync_outputs": ("instance_id",),
-    "terminate_instance": ("instance_id", "force", "lose_home_files"),
+    "terminate_instance": ("instance_id", "force", "lose_home_files", "save_here"),
     "wait": ("seconds",),
     "done": ("summary",),
 }
@@ -266,7 +266,7 @@ Actions:
 - get_job_logs {"task_id": str, "tail": int} -> recent log lines
 - cancel_job {"task_id": str} -> stop a job, queued or running; the instance goes on and bills, unless it was launched only for this job
 - sync_outputs {"instance_id": str} -> save ephemeral scratch to persistent storage
-- terminate_instance {"instance_id": str, "force": bool, "lose_home_files"?: bool} -> stop billing; force=false first RESCUES ephemeral files (saving them to persistent storage), and is blocked only if some file still could not be saved, or if the home folder holds files: those are never saved, so move what matters to /workspace/ephemeral or pass lose_home_files=true
+- terminate_instance {"instance_id": str, "force": bool, "lose_home_files"?: bool, "save_here"?: bool} -> stop billing; force=false first RESCUES ephemeral files (saving them to persistent storage, with save_here=true also to the user's computer: for an instance without a filesystem), and is blocked only if some file still could not be saved, or if the home folder holds files: those are never saved, so move what matters to /workspace/ephemeral or pass lose_home_files=true
 - wait {"seconds": number} -> pause before polling again
 - done {"summary": str} -> finish the run; ALWAYS end with this
 
@@ -939,6 +939,7 @@ class Autopilot:
             str(args["instance_id"]), force=args.get("force") is True,
             caller=current_principal(),
             lose_home_files=args.get("lose_home_files") is True,
+            save_here=args.get("save_here") is True,
         )
 
     async def _act_wait(self, args: dict) -> dict:

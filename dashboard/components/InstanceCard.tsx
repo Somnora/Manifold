@@ -111,12 +111,13 @@ export function InstanceCard({
   // policy in Settings), then stops the billing. It only refuses if a file
   // could NOT be saved — and then it says which, and what it did save. Before
   // any of that it asks about files in the home folder, unless loseHomeFiles.
-  async function terminate(force = false, loseHomeFiles = false) {
-    setBusy("terminating");
+  // saveHere copies them to this computer, whatever the policy says.
+  async function terminate(force = false, loseHomeFiles = false, saveHere = false) {
+    setBusy(saveHere ? "rescuing" : "terminating");
     setError("");
     try {
       const ended = await endAnyway(instance.id, (owner) =>
-        api.terminate(instance.id, force, loseHomeFiles, owner),
+        api.terminate(instance.id, force, loseHomeFiles, owner, saveHere),
       );
       if (ended) onChanged();
       else setConfirming(false);
@@ -138,6 +139,11 @@ export function InstanceCard({
       setBusy("");
     }
   }
+
+  const whyNotHere = blockedRescue?.skipped?.[0]?.reason;
+  // Not when that was tried, nor while nobody can reach the machine.
+  const canCopyHere =
+    blockedRescue?.local_dir == null && blockedRescue?.files_found !== null;
 
   async function restart() {
     const yes = await ask({
@@ -808,16 +814,18 @@ export function InstanceCard({
                   the last look still count:{" "}
                   <span className="font-mono">{blockedRescue.check_error}</span>
                 </>
-              ) : blockedRescue.sync_error ? (
-                <>
-                  Could not copy to your Lambda filesystem:{" "}
-                  <span className="font-mono">{blockedRescue.sync_error}</span>
-                </>
               ) : blockedRescue.downloaded.length > 0 ? (
                 <>
                   Saved {blockedRescue.downloaded.length} file(s) to{" "}
                   <span className="font-mono">{blockedRescue.local_dir}</span>.
-                  These did not fit:
+                  These are not saved:
+                </>
+              ) : !instance.filesystems.length ? (
+                <>It has no filesystem that they could be copied to.</>
+              ) : blockedRescue.sync_error ? (
+                <>
+                  Could not copy to its filesystem:{" "}
+                  <span className="font-mono">{blockedRescue.sync_error}</span>
                 </>
               ) : (
                 <>
@@ -841,17 +849,35 @@ export function InstanceCard({
               </li>
             ))}
           </ul>
+          {whyNotHere && (
+            <p className="mt-1 break-words text-xs text-amber-800">
+              Not copied to this computer: {whyNotHere}
+            </p>
+          )}
 
           <div className="mt-3 flex flex-wrap gap-2">
-            <button
-              onClick={retryRescue}
-              disabled={busy !== ""}
-              className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
-            >
-              {busy === "rescuing"
-                ? "Saving..."
-                : "Try saving them again, then terminate"}
-            </button>
+            {canCopyHere && (
+              <button
+                onClick={() => terminate(false, false, true)}
+                disabled={busy !== ""}
+                className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+              >
+                {busy === "rescuing"
+                  ? "Saving..."
+                  : "Copy them to this computer, then terminate"}
+              </button>
+            )}
+            {(instance.filesystems.length > 0 || !canCopyHere) && (
+              <button
+                onClick={retryRescue}
+                disabled={busy !== ""}
+                className="rounded border border-zinc-300 bg-white px-3 py-1 text-xs font-medium hover:bg-zinc-50 disabled:opacity-50"
+              >
+                {busy === "rescuing"
+                  ? "Saving..."
+                  : "Try saving them again, then terminate"}
+              </button>
+            )}
             <button
               onClick={() => terminate(true)}
               disabled={busy !== ""}

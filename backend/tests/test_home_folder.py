@@ -380,6 +380,7 @@ async def test_autopilot_is_asked_too():
     await act(pilot, {"instance_id": "i", "force": True})
     # "api" is who asks where nobody has a token (Phase 253: it was not said).
     assert [options.pop("caller") for options in asked] == ["api"] * 4
+    assert [options.pop("save_here") for options in asked] == [False] * 4
     assert asked == [{"force": False, "lose_home_files": False},
                      {"force": False, "lose_home_files": True},
                      {"force": False, "lose_home_files": False},
@@ -404,3 +405,39 @@ async def test_the_harness_passes_the_answer_on_and_words_the_question():
     said = manifold_ops._guard_message(HomeFilesAtRisk("i", {
         "count": 1, "size_bytes": 7, "files": [{"path": "~/a.pt", "size_bytes": 7}]}))
     assert "could not be saved" not in said and said.endswith("The biggest: ~/a.pt")
+
+
+async def test_every_agent_can_have_the_files_copied_here(monkeypatch):
+    """The way out for an instance without a filesystem (Phase 438)."""
+    asked = []
+
+    async def terminate(instance_id, **options):
+        asked.append(options["save_here"])
+        return {}
+
+    async def call(name, method, to, **options):
+        asked.append(options["params"])
+        return {}
+
+    orchestrator = SimpleNamespace(terminate=terminate)
+    args = {"instance_id": "i", "save_here": True}
+    await Autopilot._act_terminate_instance(SimpleNamespace(orchestrator=orchestrator), args)
+    ctx = SimpleNamespace(services=SimpleNamespace(orchestrator=orchestrator))
+    await manifold_ops._terminate_instance(ctx, args, "me")
+    monkeypatch.setattr(mcp_server, "_call", call)
+    await mcp_server.terminate_instance("i", save_here=True)
+    assert asked == [True, True, {"force": "false", "save_here": "true"}]
+    assert manifold_ops.check_args({"op": "terminate_instance", "args": args}) == []
+
+
+def test_the_route_takes_it_too(client, monkeypatch):
+    asked = []
+
+    async def terminate(instance_id, **options):
+        asked.append(options["save_here"])
+        return {}
+
+    monkeypatch.setattr(client.app.state.orchestrator, "terminate", terminate)
+    client.delete("/instances/i")
+    client.delete("/instances/i", params={"save_here": "true"})
+    assert asked == [False, True]

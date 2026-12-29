@@ -118,7 +118,7 @@ def test_other_files_stop_nothing_and_are_counted(client, box):
     assert rescue["unsaved"] == [] and rescue["synced_to"] is None
     assert box.status() == "terminated"
     assert ("3 other file(s) (logs, scripts and the like), 4.8 MB, left behind: "
-            "no filesystem recorded") in box.rows("data_rescue")[0]
+            f"{box.id} has no filesystem") in box.rows("data_rescue")[0]
 
 
 def test_other_files_are_not_downloaded_here(client, box):

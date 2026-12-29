@@ -129,6 +129,41 @@ async def test_a_link_that_breaks_in_the_middle_costs_nothing(box):
     assert len(list(box.path(f"{VOLUME}/ephemeral-backup").iterdir())) == 1
 
 
+async def test_a_machine_without_a_filesystem_has_a_way_out(box, tmp_path):
+    """Its files had nowhere to go but away: every try ended at "cannot sync",
+    unless somebody changed the settings for all machines (Phase 438)."""
+    box.orch.prefs.update({"data_safety": {
+        "scope": "outputs", "local_dir": str(tmp_path / "here")}})
+    iid = await box.launch()
+    box.orch.db._execute("UPDATE launches SET filesystem = ''")
+    box.put(f"{SCRATCH}/runs/7/model.safetensors", b"weights")
+    with pytest.raises(TerminationBlocked) as refused:
+        await box.orch.terminate(iid)
+    assert "has no filesystem" in refused.value.report["sync_error"]
+    assert "save_here=true copies them" in str(refused.value)
+    assert not (tmp_path / "here").exists() and box.clouds.instances[iid].status == "active"
+
+    rescue = (await box.orch.terminate(iid, save_here=True))["rescue"]
+    copy = tmp_path / "here" / iid / "runs" / "7" / "model.safetensors"
+    assert copy.read_bytes() == b"weights" and rescue["unsaved"] == []
+    assert box.clouds.instances[iid].status != "active" and not box.orch._save_here
+
+
+async def test_what_does_not_fit_here_still_stops_it(box, tmp_path):
+    box.orch.prefs.update({"data_safety": {
+        "max_local_gib": 0, "local_dir": str(tmp_path / "here")}})
+    iid = await box.launch()
+    box.orch.db._execute("UPDATE launches SET filesystem = ''")
+    box.put(f"{SCRATCH}/model.safetensors")
+    with pytest.raises(TerminationBlocked) as refused:
+        await box.orch.terminate(iid, save_here=True)
+    assert refused.value.report["skipped"][0]["reason"]
+    assert "save_here" not in str(refused.value)        # that was tried
+    assert box.clouds.instances[iid].status == "active"
+    # It was said about this machine. The policy for the others is as it was.
+    assert not box.orch._data_safety().to_local and not box.orch._data_safety("i-2").to_local
+
+
 async def test_a_copy_to_this_computer_goes_on_where_the_link_broke(box, tmp_path):
     """It began anew at every try, while the GPU billed (Phase 164)."""
     box.orch.prefs.update({"data_safety": {

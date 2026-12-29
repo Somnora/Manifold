@@ -606,6 +606,8 @@ def test_unaccounted_gpu_memory_is_never_blamed_on_outside_work(tmp_path):
     was taken. The sample stays fresh for two minutes."""
     with deploy_client(tmp_path) as client:
         iid = connected(client)
+        client.app.state.orchestrator.db._execute(
+            "UPDATE launches SET filesystem = 'manifold-data'")
         resp = client.post("/tasks", json={
             "template": "whisper-batch", "target_instance_id": iid,
             "parameters": {"input_dir": "inbox", "model_size": "small"}})

@@ -1367,9 +1367,16 @@ export const api = {
   // longer leash than an ordinary call - a 30s abort mid-rescue would look
   // like a failure while the transfer was still going fine.
   // loseHomeFiles is the answer to a 409 with `home_files`.
-  terminate: (instanceId: string, force = false, loseHomeFiles = false, confirmOwner = "") =>
+  terminate: (
+    instanceId: string,
+    force = false,
+    loseHomeFiles = false,
+    confirmOwner = "",
+    saveHere = false,
+  ) =>
     request<{ terminated: boolean; rescue: RescueReport | null }>(
       `/instances/${instanceId}?force=${force}&lose_home_files=${loseHomeFiles}` +
+        `&save_here=${saveHere}` +
         `&confirm_owner=${encodeURIComponent(confirmOwner)}`,
       { method: "DELETE", timeoutMs: force ? 30_000 : 15 * 60_000 },
     ),

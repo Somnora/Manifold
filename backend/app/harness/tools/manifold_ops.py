@@ -86,7 +86,7 @@ OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool]] = {
                    ("filesystem", "provider", "purpose", "name"), False),
     "get_launch_status": (("launch_id",), (), True),
     "cancel_launch": (("launch_id",), (), False),
-    "terminate_instance": (("instance_id",), ("lose_home_files",), False),
+    "terminate_instance": (("instance_id",), ("lose_home_files", "save_here"), False),
     "list_templates": ((), (), True),
     "run_job": (("template",), ("parameters", "instance_id", "auto_manage",
                                 *own_machine.MACHINE_ARGS), False),
@@ -115,6 +115,9 @@ ARG_PROPERTIES: dict[str, dict] = {
     "instance_id": {"type": "string", "minLength": 1},
     "lose_home_files": {"type": "boolean",
                         "description": "The files in its home folder may be deleted."},
+    "save_here": {"type": "boolean",
+                  "description": "Copy its files to the user's computer as well: for an "
+                                 "instance without a filesystem."},
     "auto_manage": {"type": "boolean",
                     "description": "Launch a GPU only for this job, save its files and "
                                    "terminate it when the job ends."},
@@ -147,9 +150,9 @@ DESCRIPTION = (
     "refuse to run on it. Exactly that type: with no capacity the launch fails\n"
     "- get_launch_status {launch_id}\n"
     "- cancel_launch {launch_id}: only while it waits for a GPU\n"
-    "- terminate_instance {instance_id, lose_home_files?}: saves the files in "
-    "/workspace/ephemeral first; refused while the home folder, which is never "
-    "saved, holds files\n"
+    "- terminate_instance {instance_id, lose_home_files?, save_here?}: saves the files in "
+    "/workspace/ephemeral first; refused while the home folder, never saved, "
+    "holds files\n"
     "- list_templates {}\n"
     "- run_job {template, parameters?, instance_id?}: queues a job. Best for one "
     "job: {template, parameters?, auto_manage: true, instance_type, region, "
@@ -433,7 +436,8 @@ async def _terminate_instance(ctx, args, principal):
     # force is never passed: termination rescues the instance's files first.
     return await ctx.services.orchestrator.terminate(
         args["instance_id"], force=False, caller=principal,
-        lose_home_files=args.get("lose_home_files", False))
+        lose_home_files=args.get("lose_home_files", False),
+        save_here=args.get("save_here", False))
 
 
 async def _list_templates(ctx, args, principal):
@@ -729,7 +733,7 @@ def _guard_message(exc: Exception) -> str:
         shown = ", ".join(files[:20]) + (f", ... ({len(files)} files)" if len(files) > 20 else "")
         return (f"termination blocked: {len(files)} file(s) on {exc.instance_id} could "
                 f"not be saved, so the instance was NOT terminated. Unsaved: {shown}. "
-                f"Save them (sync_outputs) or ask the user.")
+                f"Save them (sync_outputs, or save_here without a filesystem) or ask the user.")
     return str(exc)
 
 

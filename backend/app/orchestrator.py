@@ -43,7 +43,7 @@ import uuid
 import re
 import sqlite3
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable, Collection
@@ -289,13 +289,14 @@ class TerminationBlocked(Exception):
 
     def __init__(self, instance_id: str, files: list[dict],
                  report: dict | None = None):
-        super().__init__(
-            f"{describe_unsaved(files)} on {instance_id} could not be saved; "
-            f"rescue them or pass force=true to terminate anyway"
-        )
         self.instance_id = instance_id
         self.files = files
         self.report = report or {}
+        super().__init__(
+            f"{describe_unsaved(files)} on {instance_id} could not be saved; "
+            + ("" if self.report.get("local_dir") else
+               "save_here=true copies them to the computer that Manifold runs on, ")
+            + "force=true terminates anyway and loses them")
 
 
 class HomeFilesAtRisk(TerminationBlocked):
@@ -1326,6 +1327,9 @@ class Orchestrator:
         self._blocked_notified: dict[str, frozenset[str]] = {}
         # The files the last look at an instance could not save (Phase 149).
         self._not_saved: dict[str, list[dict]] = {}
+        # Whose files are copied to this computer whatever the settings say,
+        # because somebody who ends them said so (Phase 438).
+        self._save_here: set[str] = set()
         # What the clouds list as turned off and not deleted, by id, and our
         # own machines that ended without us and since when (Phase 262).
         self._turned_off: dict = {}
@@ -4409,15 +4413,19 @@ class Orchestrator:
             return None
         return self.model_client_factory(conn)
 
-    def _data_safety(self) -> "DataSafetyPrefs":
+    def _data_safety(self, instance_id: str = "") -> "DataSafetyPrefs":
+        """The policy, and for one instance what was said about it as well."""
         from .preferences import DataSafetyPrefs
-        return self.prefs.get().data_safety if self.prefs else DataSafetyPrefs()
+        prefs = self.prefs.get().data_safety if self.prefs else DataSafetyPrefs()
+        if instance_id in self._save_here:
+            return replace(prefs, to_local=True, scope="all")
+        return prefs
 
     async def terminate(self, instance_id: str, *, force: bool = False,
                         caller: str | None = None,
                         confirm_owner: str = "",
                         lose_home_files: bool | None = None,
-                        reason: str = "") -> dict:
+                        save_here: bool = False, reason: str = "") -> dict:
         """Terminate an instance, rescuing its data first.
 
         `caller` is the principal asking, and passing it OPTS IN to the
@@ -4460,6 +4468,10 @@ class Orchestrator:
         agreed. None is for the backend's own terminations, where there is
         nobody to ask: they go ahead, and the bell says what was there.
 
+        `save_here` copies the files of this instance to this computer, also
+        when the policy does not: one without a filesystem had no other way
+        out than losing them (Phase 438). It counts until the instance ends.
+
         Asked again while it runs (the page gave up waiting, an agent tries
         again, the idle check comes by), it is the same rescue and the same
         ending, and everyone gets the same answer (Phase 163).
@@ -4486,6 +4498,8 @@ class Orchestrator:
                     f"{instance_id}: launched by {owner}, terminated by "
                     f"{caller} with confirm_owner")
 
+        if save_here and not force:
+            self._save_here.add(instance_id)
         report = home = None
         ended_before = self._ended.get(instance_id)
         if not force:
@@ -4659,6 +4673,7 @@ class Orchestrator:
         # instance id collision (or a re-adopted box) can ping again.
         self._blocked_notified.pop(instance_id, None)
         self._not_saved.pop(instance_id, None)
+        self._save_here.discard(instance_id)
         self._turned_off.pop(instance_id, None)
         self._ended[instance_id] = {
             "instance_id": instance_id, "terminated": True,
@@ -5038,7 +5053,7 @@ class Orchestrator:
         synced = report["synced_to"] and not report["sync_error"]
         works = (synced or tried) and all(
             safe.get(f["path"]) == version(f) for f in files if f not in new)
-        scope = self._data_safety().scope
+        scope = self._data_safety(instance_id).scope
         return files, [f for f in new if works
                        and (f.get("fresh") or took < SHORT_ROUND_SECONDS)
                        and (synced or in_scope(f, scope))]
@@ -5048,7 +5063,7 @@ class Orchestrator:
         """One round of a rescue: copy what the policy says, write into `safe`
         which version of a file is somewhere else now. `leave` names files that
         have a copy which stays as it is."""
-        prefs = self._data_safety()
+        prefs = self._data_safety(instance_id)
         files = [f for f in files if f["path"] not in leave]
         # 1. The persistent volume. An rsync inside the datacenter is fast and
         #    free, and it copies the WHOLE scratch dir - not just the files on
@@ -5228,7 +5243,7 @@ class Orchestrator:
         log says it was rescued.
 
         Before Phase 112 that could not happen on GCP only because this
-        function raised honestly ("no filesystem recorded"). Populating the
+        function raised honestly (no filesystem known). Populating the
         column for GCP volumes removes that accident, so the protection is
         now explicit - and unconditional, Lambda included, where it turns
         "the NFS quietly fell off" from a silent fake-rescue into a loud
@@ -5242,8 +5257,8 @@ class Orchestrator:
         filesystem = self.db.filesystem_of(instance_id)
         if not filesystem:
             raise LaunchRejected(
-                409, f"no filesystem recorded for {instance_id}; cannot sync"
-            )
+                409, f"{instance_id} has no filesystem that Manifold knows of, so "
+                     f"there is none to copy its files to")
         node = self.db.cluster_node_for_launch(launch["id"]) if launch \
             else None
         try:

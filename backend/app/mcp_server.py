@@ -1086,16 +1086,16 @@ async def list_instances(note: str = "") -> dict:
 @mcp.tool()
 async def terminate_instance(
     instance_id: str, force: bool = False, confirm_owner: str = "",
-    lose_home_files: bool = False, note: str = ""
+    lose_home_files: bool = False, save_here: bool = False, note: str = ""
 ) -> dict:
     """Terminate an instance. With force=false Manifold first saves what lies
-    in ephemeral scratch, the way the user's data-safety settings say. If
-    results (weights, data, images; not logs) could not be saved it returns
-    blocked=true with their list INSTEAD of terminating (unless those settings
-    say otherwise). Fix what it says, usually with sync_outputs, and retry.
+    in ephemeral scratch, as the user's data-safety settings say. If results
+    (weights, data, images; not logs) could not be saved it returns blocked=true
+    with their list INSTEAD of terminating. Fix what it says and retry;
+    save_here=true copies them to the user's computer (no filesystem needed).
     force=true saves nothing: only when the user accepts losing the files.
     Saving can take an hour and goes on when this call times out (list_instances:
-    saving_files). Asking again joins it. Never use force to hurry it.
+    saving_files). Asking again joins it.
 
     THE HOME FOLDER ($HOME) IS NEVER SAVED. While it holds results (checkpoints, data,
     images, JSON) the answer is blocked=true with paths that start with ~/, and
@@ -1106,20 +1106,22 @@ async def terminate_instance(
 
     ONLY TERMINATE BOXES YOU LAUNCHED. Check `created_by` and `purpose` in
     list_instances first. Another principal's is refused (refused=true, with
-    its owner); confirm_owner=<that name> overrides, for when you are sure. If
-    you think someone else's instance should die, ask the human.
+    its owner); confirm_owner=<that name> overrides. If you think someone
+    else's instance should die, ask the human.
 
-    Be most careful when a box looks idle. Read `activity` in list_instances: a
-    model server loading its weights looks abandoned for 10+ minutes."""
+    When a box looks idle, read `activity` in list_instances: a model server
+    loading its weights looks abandoned for 10+ minutes."""
     params: dict = {"force": str(force).lower()}
     if confirm_owner:
         params["confirm_owner"] = confirm_owner
     if lose_home_files:
         params["lose_home_files"] = "true"
+    if save_here:
+        params["save_here"] = "true"
     return await _call(
         "terminate_instance", "DELETE", f"/instances/{instance_id}",
         note=note,
-        args={"instance_id": instance_id, "force": force,
+        args={"instance_id": instance_id, "force": force, "save_here": save_here,
               "confirm_owner": confirm_owner, "lose_home_files": lose_home_files},
         params=params,
     )
