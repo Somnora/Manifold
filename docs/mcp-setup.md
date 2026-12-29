@@ -173,7 +173,14 @@ and does the backend accept it (presence and status only; the value is
 never printed)? which agent configs register manifold (Claude Code
 including per-directory scopes, Claude Desktop, Codex, Gemini CLI), and
 at what scope? what is running right now? Each FAIL line carries the
-exact command that fixes it.
+exact command that fixes it. When nothing useful answers, it says which of
+these it is: the app is not running, the backend hangs (do not start a
+second one), or another program has the port.
+
+`uv run manifold-watch` (dev checkout, from `backend/`) keeps looking and
+prints a line whenever that changes, with the number of instances that were
+still running by the last record. It starts and stops nothing. `--once`
+looks once and ends with 1 when Manifold does not answer.
 
 **The breadcrumb.** On every boot the backend writes
 `~/.config/manifold/manifold.json` (all platforms, because that is where agents

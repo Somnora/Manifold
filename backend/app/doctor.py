@@ -32,6 +32,7 @@ Prints a plain checklist; exits nonzero when an agent would be blocked.
 
 from __future__ import annotations
 
+import argparse
 import concurrent.futures
 import json
 import os
@@ -52,13 +53,13 @@ from dotenv import dotenv_values
 from . import address
 from .breadcrumb import BREADCRUMB_DIR, register_command
 from .config import DATA_ROOT
+from .liveness import (APP_GONE, NOT_MANIFOLD, WEDGE_SECONDS, WEDGED, classify,
+                       count_live_launches, describe, last_log_timestamp,
+                       no_answer, shell_running)
 
 
 def default_api_url() -> str:
-    port = os.environ.get("MANIFOLD_PORT")
-    app = "" if port else address.written(DATA_ROOT).get("url")
-    return (os.environ.get("MANIFOLD_API_URL") or app
-            or f"http://127.0.0.1:{port or address.USUAL_PORT}")
+    return address.expected_url(DATA_ROOT)
 
 
 def resolve_token(data_root: Path) -> tuple[str, str]:
@@ -617,7 +618,7 @@ def diagnose(
         backend_up = False
         mock = False
         try:
-            resp = http.get("/health")
+            resp = http.get("/health", timeout=WEDGE_SECONDS)
             try:
                 said = resp.json()
             except ValueError:      # another program's web page
@@ -637,13 +638,10 @@ def diagnose(
             # wedge, so the reader's next step was guesswork. On 2026-08-16
             # that guesswork cost hours. Say WHICH kind of absent, and what
             # is still billing while it is.
-            from .liveness import (APP_GONE, WEDGED, Probe, classify,
-                                   count_live_launches, describe,
-                                   last_log_timestamp, shell_running)
-            state = classify(
-                Probe(False, None, 0.0, "refused"),
-                shell_alive=shell_running())
-            fail(f"no backend at {api_url} ({exc.__class__.__name__}). "
+            state = classify(no_answer(exc), shell_alive=shell_running())
+            there = state in (WEDGED, NOT_MANIFOLD)
+            fail(f"{'no answer from' if there else 'no backend at'} {api_url} "
+                 f"({exc.__class__.__name__}). "
                  + describe(state,
                             since=last_log_timestamp(data_root / "logs"),
                             live_launches=count_live_launches(
@@ -654,7 +652,7 @@ def diagnose(
             elif state == WEDGED:
                 info("it is running, so do NOT kill it blindly: check "
                      "logs/manifold.log for event_loop_blocked first")
-            else:
+            elif state != NOT_MANIFOLD:
                 info("start the Manifold app, or from a dev checkout: "
                      "uv run uvicorn app.main:create_default_app --factory")
 
@@ -743,11 +741,21 @@ def diagnose(
 
 
 def main() -> None:
-    args = sys.argv[1:]
-    if "--handshake" in args:
+    parser = argparse.ArgumentParser(
+        prog="manifold-doctor",
+        description="Check that an agent on this computer can find and use "
+                    "Manifold. Changes nothing; ends with 1 when something is "
+                    "in the way.")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--no-handshake", action="store_true",
+                       help="leave out the slowest check, starting the MCP bridge")
+    which.add_argument("--handshake", action="store_true", help="only that check")
+    parser.add_argument("--doctor", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()      # --doctor is how the app's program gets here
+    if args.handshake:
         lines, ok = handshake_report()
     else:
-        lines, ok = diagnose(handshake="--no-handshake" not in args)
+        lines, ok = diagnose(handshake=not args.no_handshake)
     print("\n".join(lines))
     sys.exit(0 if ok else 1)
 

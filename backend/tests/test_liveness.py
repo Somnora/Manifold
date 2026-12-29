@@ -29,8 +29,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from app.liveness import (APP_GONE, BACKEND_DIED, LAGGING, UNKNOWN, UP,
-                          WEDGED, Probe, classify, describe,
+from app.liveness import (APP_GONE, BACKEND_DIED, LAGGING, NOT_MANIFOLD, UNKNOWN,
+                          UP, WEDGED, Probe, classify, describe,
                           last_log_timestamp, previous_run_ended_cleanly,
                           record_stop, watch)
 
@@ -82,7 +82,9 @@ def test_an_unanswerable_question_is_unknown_not_a_death():
 
 
 def test_something_else_on_the_port_is_not_reported_as_healthy():
-    assert classify(Probe(True, 404, 0.01), shell_alive=True) == WEDGED
+    assert classify(Probe(True, 404, 0.01), shell_alive=True) == NOT_MANIFOLD
+    assert classify(Probe(True, 200, 0.01, "not-manifold"),
+                    shell_alive=True) == NOT_MANIFOLD
 
 
 # -- what it says -------------------------------------------------------------

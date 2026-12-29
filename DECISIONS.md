@@ -23795,3 +23795,20 @@ because the terminal itself holds no longer line.
   own. That is the state from before, and it is not tried on a real Windows.
 - The line editor sends a Ctrl-C to its whole process group. In a real terminal, also under `uv run`, exactly one arrives.
   A test has to start the program in a session of its own, or the signal ends the test run.
+
+## 2026-12-29 - Phase 422: who answers on the port
+
+**What happened.** Both programs that say whether Manifold is there said untrue things, found by asking them about real
+servers. `manifold-doctor` took every failed question for "refused": a backend that hangs was "not running, so the backend
+went down with it - by design, not a fault", and the advice was to start the app again. `manifold-watch` took any answer with
+status 200 for Manifold, so another program on port 8000 was "backend answering" while a GPU cost money. It always looked at
+port 8000, although the app takes the next free one since phase 216. And it said "on Lambda" about machines of every cloud.
+
+**Decided**
+- One more state, `NOT_MANIFOLD`: something answers, but not as Manifold does. An error status is in it too: from outside
+  nobody can tell a failing backend from another program, and the sentence names both.
+- The doctor waits ten seconds for the first answer, as the watch does. The worst stall ever measured was 4.4 seconds.
+- `address.expected_url` is the one place that says where the backend should answer, for both. The watch asks it before
+  every look, because the port can be another one after a restart.
+- A record of running instances that cannot be read is said to be that. It counted as "none".
+- The doctor has a real `--help`, and refuses an option it does not know. Before, both ran every check.

@@ -60,6 +60,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .address import expected_url
+
 logger = logging.getLogger("manifold.liveness")
 
 # States, named once so the log line, the doctor line and the notification
@@ -67,6 +69,7 @@ logger = logging.getLogger("manifold.liveness")
 UP = "up"
 LAGGING = "lagging"
 WEDGED = "wedged"
+NOT_MANIFOLD = "not_manifold"
 APP_GONE = "app_gone"
 BACKEND_DIED = "backend_died"
 UNKNOWN = "unknown"
@@ -88,7 +91,8 @@ class Probe:
     connected: bool
     status: int | None
     elapsed: float
-    error: str | None = None        # "refused" | "timeout" | "os-error"
+    # "refused" | "timeout" | "not-manifold" | "os-error"
+    error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -110,13 +114,28 @@ def probe_health(api_url: str, *, timeout: float = WEDGE_SECONDS,
     started = clock()
     try:
         resp = httpx.get(f"{api_url.rstrip('/')}/health", timeout=timeout)
-        return Probe(True, resp.status_code, clock() - started)
-    except httpx.TimeoutException:
-        return Probe(True, None, clock() - started, "timeout")
-    except httpx.ConnectError:
-        return Probe(False, None, clock() - started, "refused")
-    except Exception:   # noqa: BLE001 - an observer must not crash
-        return Probe(False, None, clock() - started, "os-error")
+    except Exception as exc:   # noqa: BLE001 - an observer must not crash
+        return no_answer(exc, clock() - started)
+    try:
+        said = resp.json()
+    except ValueError:          # another program's web page
+        said = None
+    ours = isinstance(said, dict) and said.get("status") == "ok" and "mock" in said
+    return Probe(True, resp.status_code, clock() - started,
+                 None if ours else "not-manifold")
+
+
+def no_answer(exc: Exception, elapsed: float = 0.0) -> Probe:
+    """What a question to /health that ended in `exc` has seen."""
+    import httpx
+    if isinstance(exc, httpx.TimeoutException):
+        return Probe(True, None, elapsed, "timeout")
+    if isinstance(exc, httpx.ConnectError):
+        return Probe(False, None, elapsed, "refused")
+    if isinstance(exc, (httpx.NetworkError, httpx.RemoteProtocolError)):
+        # It hung up, or speaks no HTTP.
+        return Probe(True, None, elapsed, "not-manifold")
+    return Probe(False, None, elapsed, "os-error")
 
 
 def shell_running(process_name: str = "manifold-desktop") -> bool | None:
@@ -188,27 +207,26 @@ def classify(probe: Probe, *, shell_alive: bool | None,
     whether the SHELL is alive, because that is the only signal that
     separates a quit from a malfunction.
     """
-    if probe.connected and probe.status == 200:
+    if probe.connected and probe.status == 200 and not probe.error:
         return LAGGING if probe.elapsed >= slow_seconds else UP
     if probe.connected and probe.error == "timeout":
         return WEDGED
-    if probe.connected and probe.status is not None:
-        # Something answers on the port and it is not Manifold, or Manifold
-        # is answering errors. Either way it is not healthy and not absent.
-        return WEDGED
-    if shell_alive is None:
+    if probe.connected:
+        return NOT_MANIFOLD
+    if shell_alive is None or probe.error == "os-error":
         return UNKNOWN
     return BACKEND_DIED if shell_alive else APP_GONE
 
 
 def describe(state: str, *, since: datetime | None = None,
-             now: datetime | None = None, live_launches: int = 0) -> str:
+             now: datetime | None = None, live_launches: int | None = 0,
+             url: str = "") -> str:
     """Pure. The one sentence, used byte-identically by the log line, the
     doctor output and the notification body, so the three can never drift
     into telling the user different stories."""
     bits: list[str] = []
     if state == UP:
-        bits.append("backend answering")
+        bits.append("backend answering" + (f" at {url}" if url else ""))
     elif state == LAGGING:
         bits.append("backend answering SLOWLY - it is alive but stalling; "
                     "check the log for event_loop_blocked")
@@ -216,6 +234,9 @@ def describe(state: str, *, since: datetime | None = None,
         bits.append("backend is WEDGED: the port accepts a connection but "
                     "/health does not answer. It is running, so nothing "
                     "here will restart or kill it")
+    elif state == NOT_MANIFOLD:
+        bits.append("something answers there, but not as Manifold does: "
+                    "another program has the port, or the backend is failing")
     elif state == APP_GONE:
         bits.append("the Manifold app is not running, so the backend went "
                     "down with it - by design, not a fault")
@@ -231,12 +252,15 @@ def describe(state: str, *, since: datetime | None = None,
         if gap >= 0:
             bits.append(f"last log line {since.strftime('%H:%M:%S')} "
                         f"({_ago(gap)} ago)")
-    if live_launches and state in (WEDGED, APP_GONE, BACKEND_DIED, UNKNOWN):
+    if live_launches is None and state not in (UP, LAGGING):
+        bits.append("Its record of running instances could not be read, so "
+                    "some may still be billing")
+    elif live_launches and state not in (UP, LAGGING):
         # Never a dollar figure: live_launches() selects no rate column, and
         # inventing one would be the kind of confident-and-wrong number this
         # codebase keeps having to apologise for.
-        bits.append(f"{live_launches} instance(s) still running on Lambda "
-                    f"and still billing")
+        bits.append(f"By its last record {live_launches} instance(s) are "
+                    f"still running and still billing")
     return ". ".join(bits) + "."
 
 
@@ -249,16 +273,16 @@ def _ago(seconds: float) -> str:
     return f"{seconds // 3600}h {(seconds % 3600) // 60}m"
 
 
-def count_live_launches(db_path: Path | str) -> int:
+def count_live_launches(db_path: Path | str) -> int | None:
     """How many launches may still have a real, billing instance behind
-    them. Read-only, via the existing helper - it opens the database
+    them, None when that cannot be read. Read-only, via the existing helper - it opens the database
     `mode=ro` and never constructs Database, so it cannot run a migration
     against a live app's file."""
     try:
         from .db import live_launches
         return len(live_launches(str(db_path)))
     except Exception:   # noqa: BLE001
-        return 0
+        return None
 
 
 def record_stop(db_path: Path | str, reason: str) -> bool:
@@ -323,7 +347,18 @@ def previous_run_ended_cleanly(db_path: Path | str) -> bool | None:
     return row["action"] == "backend_stopped"
 
 
-def watch(*, api_url: str, data_root: Path, notify, interval: float = 30.0,
+def look(api_url: str | None, data_root: Path) -> Verdict:
+    """One look. Without an address it goes where the backend of this folder
+    says it answers, asked anew each time: the app takes another port when
+    8000 is somebody else's, and after a restart maybe another again."""
+    url = api_url or expected_url(data_root)
+    state = classify(probe_health(url), shell_alive=shell_running())
+    return Verdict(state, describe(
+        state, since=last_log_timestamp(data_root / "logs"),
+        live_launches=count_live_launches(data_root / "manifold.db"), url=url))
+
+
+def watch(*, api_url: str | None, data_root: Path, notify, interval: float = 30.0,
           sleep=time.sleep, iterations: int | None = None) -> None:
     """Poll, and speak ONLY when the answer changes.
 
@@ -335,17 +370,10 @@ def watch(*, api_url: str, data_root: Path, notify, interval: float = 30.0,
     count = 0
     while iterations is None or count < iterations:
         count += 1
-        probe = probe_health(api_url)
-        state = classify(probe, shell_alive=shell_running())
-        if state != previous:
-            notify(Verdict(
-                state,
-                describe(state,
-                         since=last_log_timestamp(data_root / "logs"),
-                         live_launches=count_live_launches(
-                             data_root / "manifold.db")),
-            ))
-            previous = state
+        seen = look(api_url, data_root)
+        if seen.state != previous:
+            notify(seen)
+            previous = seen.state
         if iterations is None or count < iterations:
             sleep(interval)
 
@@ -355,8 +383,8 @@ def main() -> None:
         prog="manifold-watch",
         description="Report when Manifold's backend stops answering. "
                     "Reports only; never starts, stops or restarts it.")
-    parser.add_argument("--url", default=os.environ.get(
-        "MANIFOLD_API_URL", "http://127.0.0.1:8000"))
+    parser.add_argument("--url", default=None,
+                        help="default: where the backend says it answers")
     parser.add_argument("--data-dir", default=None)
     parser.add_argument("--interval", type=float, default=30.0)
     parser.add_argument("--once", action="store_true",
@@ -375,15 +403,11 @@ def main() -> None:
               f"{verdict.detail}", flush=True)
 
     if args.once:
-        probe = probe_health(args.url)
-        state = classify(probe, shell_alive=shell_running())
-        say(Verdict(state, describe(
-            state,
-            since=last_log_timestamp(data_root / "logs"),
-            live_launches=count_live_launches(data_root / "manifold.db"))))
-        sys.exit(0 if state in (UP, LAGGING) else 1)
+        seen = look(args.url, data_root)
+        say(seen)
+        sys.exit(0 if seen.state in (UP, LAGGING) else 1)
 
-    print(f"watching {args.url} every {args.interval:.0f}s "
+    print(f"watching {args.url or expected_url(data_root)} every {args.interval:.0f}s "
           f"(reports on change only; never restarts anything)", flush=True)
     try:
         watch(api_url=args.url, data_root=data_root, notify=say,

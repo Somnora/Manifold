@@ -84,6 +84,15 @@ def written(data_root: Path) -> dict:
         return {}
 
 
+def expected_url(data_root: Path) -> str:
+    """Where the backend of this data folder should answer: what the
+    environment says, else what it wrote down, else the usual port."""
+    port = os.environ.get("MANIFOLD_PORT")
+    app = "" if port else written(data_root).get("url")
+    return (os.environ.get("MANIFOLD_API_URL") or app
+            or f"http://{HOST}:{port or USUAL_PORT}")
+
+
 def is_manifold(port: int, seconds: float = 3.0) -> bool:
     """Whether Manifold answers there. Asked without the token."""
     asked = http.client.HTTPConnection(HOST, port, timeout=seconds)
