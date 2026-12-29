@@ -231,7 +231,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
       <div className="mt-3 rounded border border-zinc-100 bg-zinc-50 p-4 text-sm text-zinc-500">
         No model is being served here yet. Deploy any model from the{" "}
         <Link href="/models" className="font-medium text-teal-600 hover:underline">
-          Model Hub
+          Models page
         </Link>{" "}
         or queue a <span className="font-mono text-xs">vllm-serve</span> job on
         the Jobs page; once it is ready, the chat opens automatically. (First

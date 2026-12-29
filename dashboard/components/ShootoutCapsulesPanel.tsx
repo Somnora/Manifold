@@ -127,7 +127,7 @@ function CapsuleWindow({
               id="inspect-capsule-title"
               className="font-mono text-sm font-semibold text-zinc-900"
             >
-              Capsule {id}
+              Run record {id}
             </h3>
             <p className="font-mono text-[11px] text-zinc-500">
               sha256: {verified.capsule_sha256}
@@ -716,7 +716,7 @@ function NewShootoutModal({
 
         {selectedCaps.length > 0 && (
           <p className="rounded bg-teal-50 px-2.5 py-1.5 text-xs text-teal-800">
-            Replaying {selectedCaps.length} selected capsule(s) + any inline
+            Replaying {selectedCaps.length} selected run record(s) + any inline
             task below.
           </p>
         )}
@@ -876,7 +876,7 @@ function ExportDatasetModal({
       <div className="relative z-10 max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl">
         <div className="flex items-center justify-between">
           <h3 id="export-dataset-title" className="text-sm font-semibold">
-            Export {capsuleIds.length} Capsule(s) to Distillation Dataset
+            Make a training file from {capsuleIds.length} run record(s)
           </h3>
           <button
             type="button"

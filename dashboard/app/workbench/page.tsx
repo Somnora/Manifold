@@ -582,7 +582,7 @@ export default function WorkbenchPage() {
 
                 {sessions !== null && sessions.length === 0 && (
                   <p className="rounded border border-dashed border-zinc-200 p-4 text-center text-xs text-zinc-500">
-                    No harness sessions yet. Click &ldquo;+ New Session&rdquo;
+                    No sessions yet. Click &ldquo;+ New Session&rdquo;
                     to start coding on any local or cloud model.
                   </p>
                 )}

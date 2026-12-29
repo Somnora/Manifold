@@ -985,7 +985,7 @@ function CapsulePanel({
           </button>
           {exportError && <p className="w-full text-xs text-red-700">{exportError}</p>}
           <p className="w-full text-[11px] text-zinc-400">
-            Replay creates a parent-linked capsule and repeats the frozen workload; it does not reattach the old dependency wait graph.
+            Replay runs the same job once more, as it was sent then, and keeps a record of its own. It does not wait for the jobs that the first one waited for.
           </p>
         </div>
       </div>
