@@ -1106,7 +1106,8 @@ class Gateway:
     async def list_models(self) -> list[dict]:
         """GET /v1/models: every name a client can use right now. Only
         servers that are answering are listed; a model still loading is
-        simply not there yet."""
+        simply not there yet. `paid_api` marks an alias that can send to a
+        paid API: whoever picks a model for somebody leaves it out."""
         config = self.config()
         endpoints = await self.endpoints()
         seen: set[str] = set()
@@ -1137,7 +1138,9 @@ class Gateway:
             if (config["aliases"] or config["include_local_engines"]) \
             else managed_local_refs
         for name in self._answering(config, ready, local_refs):
-            add(name, "manifold:alias")
+            paid = any(target.startswith("api:")
+                       for target in config["aliases"][name]["targets"])
+            add(name, "manifold:alias", **({"paid_api": True} if paid else {}))
         if config["include_local_engines"]:
             for ref in local_refs:
                 add(ref, "manifold:local")

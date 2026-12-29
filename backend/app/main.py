@@ -4540,6 +4540,7 @@ def create_app(
             else "open"
         )
         known = []          # what the picker shows, with each context window
+        paid: list[str] = []
         ready_models: list[str] | None = []
         try:
             known = await brains.list_brains()
@@ -4548,14 +4549,14 @@ def create_app(
             ready_models = None         # not known, which is not "none"
         if not (model and model.strip()):
             try:
-                listed = [
-                    m["id"] for m in await gateway.list_models()
-                    if isinstance(m, dict) and isinstance(m.get("id"), str)
-                ]
+                listed = await gateway.list_models()
+                paid = [m["id"] for m in listed if m.get("paid_api")]
                 # /v1/models leaves the engines of this computer out unless
                 # they are switched on there; by their full name they answer.
-                listed += [b.ref for b in known if b.kind == "local" and b.ready]
-                ready_models = listed or ready_models
+                # A model that costs nothing for each request goes first.
+                ready_models = [m["id"] for m in listed if m["id"] not in paid] + [
+                    b.ref for b in known if b.kind == "local" and b.ready
+                ] + paid or ready_models
             except Exception:
                 logger.exception("could not list the gateway's models")
                 ready_models = None
@@ -4570,6 +4571,7 @@ def create_app(
                 ready_models=ready_models,
                 context_tokens=context_tokens,
                 raise_context=raise_context,
+                paid_api=wanted in paid,
             )
         except client_configs.ClientConfigError as exc:
             raise HTTPException(422, str(exc))

@@ -24423,3 +24423,18 @@ machines. Nothing bounded the bill of the model, and nothing showed how many tok
 - "Unlimited" stays possible on a paid API without a limit: it is a choice that somebody makes, and the page now says what it
   means there.
 - Runs from before have no count, and show none.
+
+## 2026-12-29 - Phase 454: nothing picks a paid API by itself
+
+**Found** in the same row as 451 and 453. Since Phase 450 a switch under a saved key makes an alias for the paid API. An
+alias is on `/v1/models`, and `manifold-agent` without `--model` takes the first name there before it looks at the engines
+of this computer. Somebody with Ollama and that switch got the paid API without a word. Its own comment said "a paid
+frontier API is never chosen for the user". The commands for other agents (Connect Any Agent) took it first as well.
+
+**Decided**
+- `GET /v1/models` says `"paid_api": true` for an alias with a target `api:...`, also when it is only the last one of
+  several: whether a request comes there is known only when it is sent. It is a field of our own, like `parent`.
+- `manifold-agent` never picks one. When nothing else is ready it names them and says how to ask for one.
+- Connect Any Agent puts them last and says so when it takes one: it shows a command and sends nothing.
+- The Workbench puts them last in its list. The form shows the choice with its target before anything starts.
+- `/model` in `manifold-agent` listed no aliases at all. It does now, since a session can run on them.

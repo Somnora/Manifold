@@ -882,12 +882,14 @@ class AgentCLI:
 
     async def pick_default_model(self) -> str:
         """The first ready model: /v1/models, then /brains (which also has
-        the local engines the gateway does not list unless asked to).
+        the local engines the gateway does not list unless asked to). Never
+        one that a paid API may answer: that takes `--model`.
 
         A backend that cannot be reached, or that refuses the token, is
         reported as that. "No ready model" would send the reader off to
         start a model server when what is missing is Manifold or its token."""
         failures: list[CliHttpError] = []
+        paid: list[str] = []
         for path in ("/v1/models", "/brains"):
             try:
                 body = await self._req("GET", path)
@@ -896,11 +898,21 @@ class AgentCLI:
                     raise
                 failures.append(exc)
                 continue
-            chosen = self._first_listed(body) if path == "/v1/models" else self._first_ready_brain(body)
+            if path == "/v1/models":
+                paid = [str(m["id"]) for m in body.get("data") or [] if m.get("paid_api")]
+                chosen = self._first_listed(body)
+            else:
+                chosen = self._first_ready_brain(body)
             if chosen:
                 return chosen
         if len(failures) == 2:
             raise failures[0]          # neither list could be read: say why
+        if paid:
+            raise CliHttpError(
+                404,
+                f"Every model that is ready can be billed by a paid API: {', '.join(paid)}. "
+                f"To use one, name it: `--model {paid[0]}`.",
+            )
         raise CliHttpError(
             404,
             "No model is ready. Start a local model (Ollama, LM Studio, or a local runner "
@@ -911,7 +923,7 @@ class AgentCLI:
     @staticmethod
     def _first_listed(body: dict) -> str | None:
         for item in body.get("data") or []:
-            if isinstance(item, dict) and item.get("id"):
+            if isinstance(item, dict) and item.get("id") and not item.get("paid_api"):
                 return str(item["id"])
         return None
 
@@ -1446,11 +1458,14 @@ class AgentCLI:
                 )
                 return "continue"
             brains = await self._req("GET", "/brains")
+            listed = await self._req("GET", "/v1/models")
             # What a session can run on, by the name it takes. A signed-in program
             # cannot, and a paid API only through an alias.
             able = [b for b in brains.get("brains") or []
                     if b.get("kind") in ("instance", "local")]
-            self.ui.line("Models a session can use:" if able else
+            aliases = [m for m in listed.get("data") or []
+                       if m.get("owned_by") == "manifold:alias"]
+            self.ui.line("Models a session can use:" if able or aliases else
                          "No model is running that a session can use.")
             for b in able:
                 status = "ready" if b.get("ready") else "loading"
@@ -1458,6 +1473,8 @@ class AgentCLI:
                 tps = f" {b['observed_tok_per_sec']:.1f} tok/s" if b.get("observed_tok_per_sec") is not None else ""
                 name = b.get("ref") if b.get("kind") == "local" else b.get("model")
                 self.ui.line(f"  - {name}  [{status}{rate}{tps}]")
+            for m in aliases:
+                self.ui.line(f"  - {m['id']}  [alias{', can use a paid API' if m.get('paid_api') else ''}]")
             return "continue"
 
         if cmd == "/gpu":

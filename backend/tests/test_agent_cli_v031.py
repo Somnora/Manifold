@@ -307,6 +307,37 @@ def test_the_default_model_is_never_a_cli_brain_or_a_paid_api():
     assert _pick(serve) == "local:ollama/qwen3:8b"
 
 
+def _listed(*brains):
+    """A paid API behind an alias, as the switch under Settings makes it."""
+    def serve(request):
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"object": "list", "data": [
+                {"id": "claude", "owned_by": "manifold:alias", "paid_api": True}]})
+        return httpx.Response(200, json={"brains": [
+            {"ref": ref, "kind": "local", "ready": True} for ref in brains]})
+    return serve
+
+
+def test_an_alias_that_can_use_a_paid_api_is_never_picked_either():
+    """It is on /v1/models, which was asked first (Phase 454)."""
+    assert _pick(_listed("local:ollama/qwen3:8b")) == "local:ollama/qwen3:8b"
+    with pytest.raises(agent_cli.CliHttpError) as caught:
+        _pick(_listed())
+    assert "paid API: claude." in caught.value.detail
+    assert "`--model claude`" in caught.value.detail
+
+
+def test_the_model_list_names_the_aliases():
+    async def run():
+        cli, http, out = _cli(_listed("local:ollama/qwen3:8b"))
+        async with http:
+            await cli.handle_slash_command("/model")
+        return "\n".join(out)
+    said = asyncio.run(run())
+    assert "- local:ollama/qwen3:8b  [ready]" in said
+    assert "- claude  [alias, can use a paid API]" in said
+
+
 def test_no_model_at_all_says_how_to_get_one():
     def serve(request):
         if request.url.path == "/v1/models":

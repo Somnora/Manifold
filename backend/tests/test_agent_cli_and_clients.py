@@ -232,6 +232,24 @@ def test_a_model_of_this_computer_is_offered_by_the_name_that_answers(
     assert "model_context_window=40960" in body["command"]
 
 
+@pytest.mark.parametrize("local", [True, False])
+def test_a_paid_api_is_only_offered_when_there_is_nothing_else(tmp_path, monkeypatch, local):
+    async def known(self):
+        return [BrainInfo(ref="local:ollama/qwen3:8b", kind="local", label="",
+                          model="qwen3:8b")] if local else []
+
+    async def listed(self):
+        return [{"id": "claude", "owned_by": "manifold:alias", "paid_api": True}]
+
+    monkeypatch.setattr(BrainRegistry, "list_brains", known)
+    monkeypatch.setattr(Gateway, "list_models", listed)
+    application, _ = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]))
+    with TestClient(application) as client:
+        body = client.get("/gateway/client-config", params={"client": "codex"}).json()
+    assert body["model"] == ("local:ollama/qwen3:8b" if local else "claude")
+    assert any("paid API" in note for note in body["notes"]) is not local
+
+
 def test_client_config_open_mode_uses_unused_placeholder(tmp_path, monkeypatch):
     settings = dataclasses.replace(_fast(tmp_path), proxy_api_key="", api_token="")
     application, _ = _app(settings, sidecar=MockSidecarClient(unpersisted=[]))

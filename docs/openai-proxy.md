@@ -153,7 +153,9 @@ frontier API configured under `hub.api_brains`.
 target must also set `"allow_paid": true`, or the save is refused. The
 switch under a saved key (Settings, Keys for models) makes such an alias.
 `api:<name>` cannot be requested directly, and an unknown model name never
-falls through to one. Changing aliases needs the admin role and is
+falls through to one. Such an alias has `"paid_api": true` in `GET /v1/models`,
+and nothing picks it by itself while another model is ready: `manifold-agent`
+wants it named with `--model`. Changing aliases needs the admin role and is
 audited.
 
 If something an alias points at is later removed (an API entry deleted

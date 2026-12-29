@@ -674,6 +674,16 @@ async def test_list_models_shows_only_what_answers_including_adapters():
     assert ids == [BASE, "coder", "local:ollama/qwen3:8b"]
 
 
+async def test_list_models_marks_what_can_use_a_paid_api():
+    """Whoever picks a model for somebody has to be able to tell (Phase 454)."""
+    fleet = Fleet({}, brains=FakeBrains(api=["api:claude"]))
+    fleet.gateway.save_config({"aliases": {
+        "smart": {"targets": [BASE, "api:claude"], "allow_paid": True},
+        "allowed": {"targets": [BASE], "allow_paid": True}}})
+    assert {m["id"]: m.get("paid_api") for m in await fleet.gateway.list_models()} == {
+        BASE: None, "smart": True, "allowed": None}
+
+
 @pytest.mark.asyncio
 async def test_count_tokens_uses_the_server_tokenizer_or_says_unknown():
     fleet = Fleet({})

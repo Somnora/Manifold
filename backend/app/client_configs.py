@@ -149,6 +149,7 @@ def generate_client_config(
     ready_models: Sequence[str] | None = (),
     context_tokens: int | None = None,
     raise_context: str | None = None,
+    paid_api: bool = False,
 ) -> dict[str, Any]:
     """Generate truthful, copy-paste-ready wiring for one external coding client.
 
@@ -174,6 +175,9 @@ def generate_client_config(
     elif ready_models:
         chosen = _validate_model(ready_models[0])
         notes.append(f"Auto-selected currently ready model '{chosen}'.")
+        if paid_api:
+            notes.append(f"'{chosen}' can send to a paid API, which bills for every "
+                         f"request.")
     else:
         chosen = "<your-model-id>"
         model_resolved = False

@@ -17,11 +17,16 @@ export function useSessionModels(): { models: SessionModel[] | null; error: stri
     label: b.label,
     alias: false,
   }));
-  const aliases = (gateway?.answering ?? []).map((name) => ({
-    name,
-    label: `${name} (${gateway?.aliases[name]?.targets.join(", ") ?? "alias"})`,
-    alias: true,
-  }));
+  // The first one is filled in: what can use a paid API stands last.
+  const paid = (name: string) =>
+    !!gateway?.aliases[name]?.targets.some((target) => target.startsWith("api:"));
+  const aliases = [...(gateway?.answering ?? [])]
+    .sort((a, b) => Number(paid(a)) - Number(paid(b)))
+    .map((name) => ({
+      name,
+      label: `${name} (${gateway?.aliases[name]?.targets.join(", ") ?? "alias"})`,
+      alias: true,
+    }));
   // Without the aliases an empty list is not known to be all.
   if (!served.length && !gateway) return { models: null, error };
   return { models: [...served, ...aliases], error };
