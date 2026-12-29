@@ -1752,6 +1752,7 @@ def _segment(segment: _Segment, depth: int, run: _Run) -> _SegmentResult:
         else:
             verdict = _build_test(name, args)
             found.append(verdict if verdict is not None else ("mutating", _unknown_reason(name, base)))
+    found.extend(_handed_on(name, args, depth, run))
     found.extend(_argument_findings(args))
     return _SegmentResult(_worst(found), found)
 
@@ -2478,8 +2479,7 @@ def _escalate(base: str, args: list[_Word], depth: int, run: _Run) -> list[tuple
         return _wrapper_findings(base, args, depth, run)
     if base in SHELLS:
         found = [("mutating", f"'{base}' is a shell: it can run anything")]
-        script = _shell_script(args)
-        if script is not None:
+        for script in _shell_scripts(args):
             found.extend(_analyse(script, depth + 1, run)[0])
         return found
     if base == "eval":
@@ -2613,19 +2613,26 @@ def _escalate_words(words: list[_Word], depth: int, run: _Run) -> list[tuple[str
         found.append(("mutating", "the wrapped command's name is only known at run time"))
         return found
     found.extend(_escalate(posixpath.basename(cmd.text) or cmd.text, words[1:], depth, run))
+    found.extend(_handed_on(cmd.text, words[1:], depth, run))
     return found
 
 
-def _shell_script(args: list[_Word]) -> str | None:
-    """The script of `sh -c SCRIPT` (any shell, -c possibly combined: -lc, -ec)."""
+def _shell_scripts(args: list[_Word]) -> list[str]:
+    """The script of `sh -c SCRIPT` (any shell, -c possibly combined: -lc, -ec).
+
+    An `o` takes the next word, also when it is combined: `bash -euo pipefail
+    -c SCRIPT`. In zsh its value can be attached (-opipefail), and then the
+    next word is the script. So a word that was taken for a value and is more
+    than a name is given back as well."""
     saw_c = False
+    values: list[str] = []
     i = 0
     while i < len(args):
         text = args[i].text
         if text == "--":
             i += 1
             break
-        if text in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+        if text in ("--rcfile", "--init-file"):
             i += 2
             continue
         if text.startswith("--"):
@@ -2634,11 +2641,41 @@ def _shell_script(args: list[_Word]) -> str | None:
         if text[:1] in ("-", "+") and len(text) > 1:
             saw_c = saw_c or "c" in text[1:]
             i += 1
+            for _ in range(text.lower().count("o")):
+                if i < len(args) and args[i].text[:1] not in ("-", "+"):
+                    values.append(args[i].text)
+                    i += 1
             continue
         break
-    if saw_c and i < len(args):
-        return args[i].text
-    return None
+    if not saw_c:
+        return []
+    return [v for v in values if not v.isidentifier()] + [word.text for word in args[i : i + 1]]
+
+
+# These read the commands they are given themselves.
+_READS_ITS_COMMAND = frozenset({"eval", "ssh", "find", *WRAPPERS, *SHELLS})
+
+
+def _handed_on(name: str, args: list[_Word], depth: int, run: _Run) -> list[tuple[str, str]]:
+    """What a program is told to run, when it is worse than changing files:
+    `docker exec box rm -rf /data`, `caffeinate bash -c '...'`. Which words of
+    an unknown program are a command nobody can tell, so an `rm` or a shell
+    among them is read as one."""
+    base = posixpath.basename(name) or name
+    if name in READ_ONLY or base in _READS_ITS_COMMAND:
+        return []
+    texts = [word.text for word in args]
+    start = 0
+    if base == "git":  # `git rm` is git's own, and what it removes is in the history
+        start = next((i for i, t in enumerate(texts) if t in ("foreach", "run")), len(texts))
+    found: list[tuple[str, str]] = []
+    for i in range(start, len(args)):
+        inner = posixpath.basename(texts[i])
+        if inner == "rm" or inner in SHELLS:
+            found.extend(_escalate(inner, args[i + 1 :], depth + 1, run))
+        elif base in ("flock", "script") and texts[i] in ("-c", "--command") and i + 1 < len(args):
+            found.extend(_analyse(texts[i + 1], depth + 1, run)[0])
+    return [finding for finding in found if _RANK[finding[0]] > _RANK["mutating"]]
 
 
 def _short_letters(texts: list[str]) -> set[str]:
@@ -2791,6 +2828,8 @@ def _git_findings(texts: list[str]) -> list[tuple[str, str]]:
         destructive = f"git {sub} rewrites history"
     elif sub == "rm" and ("--force" in rest or "f" in letters):
         destructive = "git rm -f discards uncommitted changes"
+    elif sub == "worktree" and "remove" in positionals and ("--force" in rest or "f" in letters):
+        destructive = "git worktree remove -f discards uncommitted changes"
     if destructive:
         found.append(("destructive", destructive))
     return found
