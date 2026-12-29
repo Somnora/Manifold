@@ -823,8 +823,10 @@ async function presetOfAModel() {
   is = await shows("32768 hermes ");
   ok(is === true, `another model does not keep it (${is})`);
   const more = page.getByText(/^More options/);
-  ok(/1 set|2 set|3 set/.test(await page.getByRole("button", { name: /^Qwen3.8 27B \(FP8\)/ }).click()
-    .then(() => more.innerText())), "what a preset set is counted while it is folded");
+  await page.getByRole("button", { name: /^Qwen3.8 27B \(FP8\)/ }).click();
+  is = await shows("16384 qwen3_coder qwen3");
+  ok(is === true && await until(async () => /\d set/.test(await more.innerText())),
+     `a preset that is clicked again is filled in again, and counted while it is folded (${is}, ${await more.innerText()})`);
   await field("model_id").fill("Qwen/Qwen2.5-7B-Instruct");
   await more.click();
   await field("tool_call_parser").fill("mistral");

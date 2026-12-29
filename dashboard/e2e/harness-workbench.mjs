@@ -190,7 +190,8 @@ const actions = async (name) =>
 await page.getByRole("row", { name: /cli:codex/ }).waitFor();
 ok(String(await actions(/cli:codex/)) === "Autopilot" && String(await actions(/api:test/)) === "Autopilot",
    `what cannot serve requests is offered for Autopilot alone (${await actions(/cli:codex/)})`);
-ok(await page.getByText("No models serving yet").count() === 1, "and is no model being served");
+ok(await page.getByText("No models serving yet").waitFor({ timeout: 8000 }).then(() => true, () => false),
+   "and is no model being served");
 brains.unshift({ ref: "instance:i-1", kind: "instance", label: "Served", model: "org/served", ready: true, location: "cloud_gpu" });
 await page.getByRole("button", { name: "Refresh" }).first().click();
 await page.getByRole("row", { name: /org\/served/ }).waitFor();

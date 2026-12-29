@@ -64,7 +64,8 @@ export default function JobsPage() {
   const [templateErrors, setTemplateErrors] = useState<Record<string, string>>({});
   const [presets, setPresets] = useState<ModelPreset[]>([]);
   const [selected, setSelected] = useState("");
-  const [seed, setSeed] = useState<{ model_id: string; parameters?: Record<string, unknown> } | null>(null);
+  // `at`: a preset that is clicked a second time is filled in again.
+  const [seed, setSeed] = useState<{ model_id: string; parameters?: Record<string, unknown>; at: number } | null>(null);
   // What a saved training config fills into the form of axolotl-finetune.
   const [training, setTraining] = useState<Record<string, string> | null>(null);
   const formRef = useRef<HTMLHeadingElement>(null);
@@ -645,7 +646,8 @@ export default function JobsPage() {
                         key={p.model_id}
                         type="button"
                         title={`${p.model_id}: ${p.note}`}
-                        onClick={() => setSeed({ model_id: p.model_id, parameters: p.parameters })}
+                        onClick={() =>
+                          setSeed((s) => ({ model_id: p.model_id, parameters: p.parameters, at: (s?.at ?? 0) + 1 }))}
                         className={`rounded border px-2 py-1 text-left text-xs hover:bg-white ${
                           seed?.model_id === p.model_id
                             ? "border-zinc-900 bg-white"
@@ -676,7 +678,7 @@ export default function JobsPage() {
               )}
 
               <ParameterForm
-                key={`${template.name}:${seed?.model_id ?? ""}:${JSON.stringify(training)}`}
+                key={`${template.name}:${seed?.at ?? ""}:${JSON.stringify(training)}`}
                 template={template}
                 onSubmit={enqueue}
                 submitting={submitting}

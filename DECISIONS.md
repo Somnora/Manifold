@@ -24543,3 +24543,5 @@ The form opened on `axolotl-finetune`, the first of 21 names in the alphabet, wi
 - More than four optional fields are folded behind "More options", which counts what was set in there. A field that the
   chosen model needs stands outside. The fold opens when a value in it is refused: a browser cannot point at a field in a
   closed one, and the button would do nothing.
+- Found by the new check: a preset that was clicked again after another model had been typed did nothing, because the form
+  was filled in anew only for another model. Every click fills it in now.
