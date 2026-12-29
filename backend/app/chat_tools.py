@@ -135,7 +135,7 @@ class ChatToolExecutor:
     async def _act_list_files(self, args: dict) -> dict:
         sidecar = self.orchestrator.sidecar_for(self.instance_id)
         if sidecar is None:
-            return {"error": f"no managed connection to {self.instance_id}"}
+            return {"error": self.orchestrator.no_connection(self.instance_id)}
         root = str(args.get("root", "persistent"))
         path = str(args.get("path", ""))
         return await sidecar.list_dir(root, path)
@@ -161,7 +161,7 @@ class ChatToolExecutor:
     async def _act_read_file(self, args: dict) -> dict:
         conn = self.orchestrator.connections.get(self.instance_id)
         if conn is None:
-            return {"error": f"no managed connection to {self.instance_id}"}
+            return {"error": self.orchestrator.no_connection(self.instance_id)}
         resolved = self._resolve_path(str(args["path"]))
         if resolved is None:
             return {"error": "path must stay under "

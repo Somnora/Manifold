@@ -147,6 +147,10 @@ for (let i = 0; i < 40 && !gone; i++) {
   if (!gone) await sleep(250);
 }
 ok(gone, "terminate anyway ends it");
+const said = page.getByTestId("just-ended");
+await said.waitFor({ timeout: 10000 }).catch(() => {});
+ok((await said.allInnerTexts()).join().includes("has ended. Nothing was saved from its disk."),
+   "and the page says what became of its files");
 await call("PUT", "/preferences", { data_safety: policy });
 
 await browser.close();

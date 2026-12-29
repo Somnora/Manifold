@@ -4374,6 +4374,31 @@ class Orchestrator:
         return {"deleted": name, "region": fs.region,
                 "bytes_destroyed": fs.bytes_used}
 
+    def no_connection(self, instance_id: str) -> str:
+        """Why nothing can be asked of an instance that `connections` has no
+        open connection for, in words for whoever asked (Phase 440)."""
+        launch = self.db.find_launch_by_instance(instance_id)
+        if self._has_ended(instance_id, launch):
+            return f"instance {instance_id} has ended"
+        if launch and launch["status"] not in SETTLED_LAUNCH_STATUSES:
+            how_far = launch_progress(
+                launch, self.settings.launch.boot_timeout_seconds, utcnow(),
+                self.settings.launch.provisioning_timeout_seconds)
+            return (f"instance {instance_id} is not connected yet: "
+                    f"{how_far['phase_detail'] or how_far['phase']}")
+        conn = self.connections.get(instance_id)
+        if conn is None:
+            return f"Manifold has no connection to {instance_id}"
+        return (f"the connection to {instance_id} is {conn.state.value}"
+                + (f" ({conn.last_error[:200]})" if conn.last_error else ""))
+
+    def _has_ended(self, instance_id: str, launch: dict | None) -> bool:
+        """`launch` is the newest with this id: a name that Google lets one
+        use again belongs to the machine that runs now."""
+        if launch is not None:
+            return launch["status"] == "terminated"
+        return instance_id in self._ended
+
     def sidecar_for(self, instance_id: str) -> SidecarClient | None:
         conn = self.connections.get(instance_id)
         if conn is None:
@@ -4634,7 +4659,7 @@ class Orchestrator:
         finally:
             self._ending.discard(instance_id)
         launch = self.db.find_launch_by_instance(instance_id)
-        if instance_id not in self._ended:      # asked for twice, ended once
+        if not self._has_ended(instance_id, launch):    # asked for twice, ended once
             self.db.note(caller or "backend", "instance_terminated", "; ".join(filter(None, (
                 instance_id, reason, "with force=true, nothing was saved"
                 if report is None else summarize(report)))))
@@ -5187,7 +5212,7 @@ class Orchestrator:
         """
         conn = self.connections.get(instance_id)
         if conn is None:
-            raise ConnectionError(f"no managed connection to {instance_id}")
+            raise ConnectionError(self.no_connection(instance_id))
         remote = remote_path(rel_path)
         target = local_path(local_dir, instance_id, rel_path)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -5261,7 +5286,7 @@ class Orchestrator:
         """
         conn = self.connections.get(instance_id)
         if conn is None:
-            raise LaunchRejected(409, f"no managed connection to {instance_id}")
+            raise LaunchRejected(409, self.no_connection(instance_id))
         launch = self.db.find_launch_by_instance(instance_id)
         filesystem = self.db.filesystem_of(instance_id)
         if not filesystem:

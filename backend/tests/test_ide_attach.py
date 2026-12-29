@@ -134,7 +134,7 @@ def test_attach_on_non_active_instance(tmp_path):
 
     res = client.post("/instances/inst-unknown/ide-attach")
     assert res.status_code == 409
-    assert "no connected instance" in res.text
+    assert "Manifold has no connection to" in res.text
 
 
 def test_attach_happy_path_writes_config(tmp_path):

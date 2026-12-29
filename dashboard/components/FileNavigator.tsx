@@ -195,7 +195,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
             }}
           >
             <option value="persistent">persistent (/lambda/nfs)</option>
-            <option value="ephemeral">ephemeral (/workspace)</option>
+            <option value="ephemeral">ephemeral (/workspace/ephemeral)</option>
           </select>
           <button
             onClick={() => go(crumbs.slice(0, -1).join("/"))}
@@ -364,7 +364,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
                     <td className="whitespace-nowrap px-3 py-1.5 text-right font-mono text-zinc-500">
                       {u
                         ? `${formatBytes(u.total_bytes)}${
-                            entry.is_dir ? ` · ${u.file_count} files` : ""
+                            entry.is_dir ? ` · ${u.file_count} ${u.file_count === 1 ? "file" : "files"}` : ""
                           }`
                         : entry.is_dir
                           ? ""

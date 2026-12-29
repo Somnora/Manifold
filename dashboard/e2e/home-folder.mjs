@@ -102,6 +102,12 @@ await yes.click({ timeout: 30000 });
 await until("the end of the box", async () => !(await running(box.id)));
 ok(asked.length === 3 && asked.every((p) => p.get("force") === "false"),
    "a yes ends it, and its scratch disk is still saved first");
+const where = page.getByTestId("just-ended");
+await where.waitFor({ timeout: 10000 }).catch(() => {});
+ok(/has ended\. The files of its scratch disk are in \/lambda\/nfs\/manifold-data\/ephemeral-backup\/\S+, which/
+  .test((await where.allInnerTexts()).join()), "and the page says where they are");
+await page.getByRole("button", { name: "Dismiss" }).click();
+ok((await where.count()) === 0, "until somebody has read it");
 
 // 2. A GPU workspace.
 asked.length = 0;

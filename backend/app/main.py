@@ -3297,7 +3297,7 @@ def create_app(
                      "and your ~/.ssh/config was not changed.")
         conn = orchestrator.connections.get(instance_id)
         if conn is None or conn.ssh_connection() is None:
-            raise HTTPException(409, f"no connected instance {instance_id}")
+            raise HTTPException(409, orchestrator.no_connection(instance_id))
 
         # The same keys as Manifold's own connection. The IDE's ssh verifies
         # the host against the key that Manifold already pinned.
@@ -3401,7 +3401,7 @@ def create_app(
         from . import detached as det
         conn = orchestrator.connections.get(instance_id)
         if conn is None or conn.ssh_connection() is None:
-            raise HTTPException(409, f"no connected instance {instance_id}")
+            raise HTTPException(409, orchestrator.no_connection(instance_id))
         # Before the start: when its answer is lost, the work may be running
         # with nothing registered to protect the box.
         dispatcher.touch_activity(instance_id)
@@ -3524,7 +3524,7 @@ def create_app(
         proxy traffic counts as activity for the idle sweep."""
         conn = orchestrator.connections.get(instance_id)
         if conn is None or conn.ssh_connection() is None:
-            raise HTTPException(409, f"no connected instance {instance_id}")
+            raise HTTPException(409, orchestrator.no_connection(instance_id))
         # A port a running TEMPLATE server already publishes is not a
         # hand-started server to adopt; registering it would advertise the
         # same socket twice under two names. (Re-registering a port that is
@@ -3582,7 +3582,7 @@ def create_app(
     async def instance_metrics(instance_id: str):
         sidecar = orchestrator.sidecar_for(instance_id)
         if sidecar is None:
-            raise HTTPException(409, f"no managed connection to {instance_id}")
+            raise HTTPException(409, orchestrator.no_connection(instance_id))
         try:
             return await sidecar.metrics()
         except SidecarError as exc:
@@ -4043,7 +4043,7 @@ def create_app(
             )
         model_client = orchestrator.model_client_for(instance_id)
         if model_client is None:
-            raise HTTPException(409, f"no managed connection to {instance_id}")
+            raise HTTPException(409, orchestrator.no_connection(instance_id))
         readiness = await dispatcher.model_ready(
             instance_id, task["id"], task["port"]
         )
@@ -4841,7 +4841,7 @@ def create_app(
     def _sidecar_or_409(instance_id: str):
         sidecar = orchestrator.sidecar_for(instance_id)
         if sidecar is None:
-            raise HTTPException(409, f"no managed connection to {instance_id}")
+            raise HTTPException(409, orchestrator.no_connection(instance_id))
         return sidecar
 
     def _sidecar_error_to_http(exc: SidecarError):
@@ -5057,7 +5057,7 @@ def create_app(
         await ws.accept()
         sidecar = orchestrator.sidecar_for(instance_id)
         if sidecar is None:
-            await ws.send_json({"error": f"no managed connection to {instance_id}"})
+            await ws.send_json({"error": orchestrator.no_connection(instance_id)})
             await ws.close()
             return
         try:
@@ -5437,7 +5437,8 @@ def create_app(
             conn = orchestrator.connections.get(target)
             if conn is None or conn.state != ConnectionState.CONNECTED:
                 raise HTTPException(
-                    409, f"Original target instance {target} is not connected")
+                    409, f"The job ran on one instance, and it can only run there "
+                         f"again: {orchestrator.no_connection(target)}")
             pinned_instance = target
         if target_launch_id:
             bound = db.get_launch(target_launch_id)
@@ -6497,9 +6498,7 @@ def create_app(
                     f"start the run.",
                 )
             if orchestrator.model_client_for(instance_id) is None:
-                raise HTTPException(
-                    409, f"no managed connection to {instance_id}"
-                )
+                raise HTTPException(409, orchestrator.no_connection(instance_id))
             brain_model, brain_port = serving["model_id"], serving["port"]
             client_fn = None      # per-turn resolution via the orchestrator
         else:
@@ -7832,8 +7831,7 @@ def create_app(
                      if conn.state == ConnectionState.CONNECTED]
         if only:
             if only not in connected:
-                raise HTTPException(
-                    409, f"instance {only} is not connected to Manifold")
+                raise HTTPException(409, orchestrator.no_connection(only))
             connected = [only]
         auto_owned = db.auto_managed_instance_ids()
         cluster_nodes = {} if only else dispatcher.multi_node_cluster_of()
@@ -8382,8 +8380,7 @@ def create_app(
                          + hint)
             conn = orchestrator.connections.get(target_instance)
             if conn is None or conn.state != ConnectionState.CONNECTED:
-                raise HTTPException(
-                    409, f"instance {target_instance} is not connected")
+                raise HTTPException(409, orchestrator.no_connection(target_instance))
             if target_instance in db.auto_managed_instance_ids():
                 raise HTTPException(
                     409, f"instance {target_instance} belongs to an "

@@ -201,4 +201,4 @@ def test_chat_no_connection_409(client):
         "messages": [{"role": "user", "content": "hi"}],
     })
     assert resp.status_code == 409
-    assert "no managed connection" in resp.json()["detail"]
+    assert resp.json()["detail"] == "Manifold has no connection to i-gone"

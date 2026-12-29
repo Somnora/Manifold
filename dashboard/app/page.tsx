@@ -8,6 +8,7 @@ import { usePolling } from "@/lib/usePolling";
 import { LaunchForm } from "@/components/LaunchForm";
 import { InstanceCard } from "@/components/InstanceCard";
 import { SilentClouds } from "@/components/SilentClouds";
+import { JustEnded, type Ended } from "@/components/JustEnded";
 import { TurnedOff } from "@/components/TurnedOff";
 import { StatusBadge } from "@/components/Badge";
 import { WatchPanel } from "@/components/WatchPanel";
@@ -28,6 +29,7 @@ const RECENT_FAILURE_WINDOW_MS = 15 * 60 * 1000;
 
 export default function InstancesPage() {
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const [ended, setEnded] = useState<Ended[]>([]);
 
   const { data, error, stale, lastSuccess, refresh } = usePolling(async () => {
     const [fleet, launches] = await Promise.all([api.fleet(), api.launches()]);
@@ -210,6 +212,10 @@ export default function InstancesPage() {
         </h2>
         {data && <SilentClouds fleet={data} />}
         {data && <TurnedOff fleet={data} onChanged={refresh} />}
+        <JustEnded
+          ended={ended}
+          onDismiss={(id) => setEnded((all) => all.filter((x) => x.id !== id))}
+        />
         {instances.length === 0 ? (
           <p className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-sm text-zinc-500">
             {/* "Nothing is billing" only when every cloud has said so. */}
@@ -230,7 +236,17 @@ export default function InstancesPage() {
             className={`space-y-3 ${stale ? "pointer-events-none opacity-40" : ""}`}
           >
             {instances.map((i) => (
-              <InstanceCard key={i.id} instance={i} onChanged={refresh} />
+              <InstanceCard
+                key={i.id}
+                instance={i}
+                onChanged={refresh}
+                onEnded={(rescue) =>
+                  setEnded((all) => [
+                    { id: i.id, name: i.name || i.id, rescue },
+                    ...all.filter((x) => x.id !== i.id),
+                  ])
+                }
+              />
             ))}
           </div>
         )}

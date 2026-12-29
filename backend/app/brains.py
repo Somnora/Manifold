@@ -853,7 +853,7 @@ class BrainRegistry:
                     + (f" port {port}" if port is not None else ""))
             client = self.orchestrator.model_client_for(instance_id)
             if client is None:
-                raise ValueError(f"no managed connection to {instance_id}")
+                raise ValueError(self.orchestrator.no_connection(instance_id))
             return client, ep.model_id, ep.port
         if kind == "local":
             name, _, model = rest.partition("/")

@@ -24167,3 +24167,20 @@ termination from the dashboard, Autopilot, a watch or a queued job left a row on
 - `launch_requested` is written by `note`, which goes on when the disk is full. The machine is already on its way then.
 
 **Not covered**: clearing finished jobs from the list, reading the bell, and the demo.
+
+## 2026-12-29 - Phase 440: what a page says after a machine has ended
+
+**Found** in the same walk. Terminate saved the scratch disk to the filesystem, the card disappeared, and the page said
+"No instances running". Where the results are stood in the bell alone. The Files and Browse tabs of that machine stayed
+open and said "no managed connection to 03d4f00d...", as they did for a machine that was still booting.
+
+**Decided**
+- The page keeps one line for each machine that was ended on it: where its files are, how many were not saved, or that
+  nothing was saved because somebody chose that. Until it is dismissed or the page is left; the bell and the audit log
+  have it for good.
+- `orchestrator.no_connection` says why there is none, for every route, for the chat's tools and for a brain on an
+  instance: it has ended, it is not connected yet and how far it is, the connection is down and why, or Manifold has
+  none. The dispatcher keeps `_not_usable`, which knows more about a machine that is being set up.
+- The tabs stay open. Somebody may be reading what stands there.
+
+**Also** the file browser called the scratch disk `/workspace`; it shows `/workspace/ephemeral`.

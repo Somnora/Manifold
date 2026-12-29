@@ -45,3 +45,44 @@ def test_a_cancelled_watch_is_there_too(client):
                                           "region": "us-east-1"}).json()["watch"]
     client.delete(f"/watches/{watch['id']}")
     assert rows(client, "watch_cancelled") == [("api", "watch_cancelled", watch["id"])]
+
+
+def test_a_name_that_is_used_again_has_an_end_of_its_own(client):
+    """Google takes the name of an instance again once that one is deleted."""
+    orch = client.app.state.orchestrator
+    iid = launch_and_wait(client)
+    wait_connected(client, iid)
+    client.delete(f"/instances/{iid}", params={"force": "true"})
+    again = launch_and_wait(client)
+    wait_connected(client, again)
+    orch._ended[again] = orch._ended[iid]
+    client.delete(f"/instances/{again}", params={"force": "true"})
+    assert len(rows(client, "instance_terminated")) == 2
+
+
+# -- and whoever asks for it afterwards is told so (Phase 440) ----------------------------
+
+
+def test_an_instance_that_ended_is_not_a_connection_problem(client):
+    """The page showed "no managed connection to 03d4..." in the tabs of a
+    machine that it had just ended."""
+    iid = launch_and_wait(client)
+    wait_connected(client, iid)
+    client.delete(f"/instances/{iid}", params={"force": "true"})
+    for path in ("files/list", "files/recent", "metrics"):
+        answer = client.get(f"/instances/{iid}/{path}")
+        assert (answer.status_code, answer.json()["detail"]) == (
+            409, f"instance {iid} has ended"), path
+
+
+def test_one_that_is_not_there_yet_says_how_far_it_is(client):
+    orch = client.app.state.orchestrator
+    iid = launch_and_wait(client)
+    wait_connected(client, iid)
+    orch.db._execute("UPDATE launches SET status = 'booting'")
+    said = orch.no_connection(iid)
+    assert said.startswith(f"instance {iid} is not connected yet: ") and "None" not in said
+    orch.db._execute("UPDATE launches SET status = 'active'")
+    orch.connections[iid].last_error = "timed out"
+    assert "timed out" in orch.no_connection(iid)
+    assert orch.no_connection("i-other") == "Manifold has no connection to i-other"

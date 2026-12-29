@@ -27,9 +27,11 @@ import { Terminal, MessageSquare, FolderOpen, Globe } from "lucide-react";
 export function InstanceCard({
   instance,
   onChanged,
+  onEnded,
 }: {
   instance: Instance;
   onChanged: () => void;
+  onEnded: (rescue: RescueReport | null) => void;
 }) {
   const [confirming, setConfirming] = useState(false);
   // When the dock (or a narrow window) squeezes the card, the action row
@@ -119,8 +121,10 @@ export function InstanceCard({
       const ended = await endAnyway(instance.id, (owner) =>
         api.terminate(instance.id, force, loseHomeFiles, owner, saveHere),
       );
-      if (ended) onChanged();
-      else setConfirming(false);
+      if (ended) {
+        onEnded(ended.rescue);
+        onChanged();
+      } else setConfirming(false);
     } catch (err) {
       setHomeFiles(null);
       if (err instanceof ApiError && err.status === 409 && err.body?.home_files) {
