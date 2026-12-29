@@ -10,7 +10,8 @@ December 2026 that was the case for 125 of the 357 models in these recipes
 asks whether they are the right ones.
 
 It also asks the newest vLLM and SGLang which of these models they have code
-for, and compares that with NOT_IN_ENGINE, which decides the engine (Phase 380).
+for, and compares that with NOT_IN_ENGINE, which decides the engine (Phase 380),
+and whether vLLM still leaves n-gram tables in ordinary memory (Phase 382).
 
 Reads the recipes, the config.json of each model and the two engines' source
 (SGLang's is an archive of 53 MB). Costs nothing.
@@ -117,6 +118,23 @@ def released_parsers() -> set[str]:
         f"{newest('vllm-project/vllm')}/vllm/tool_parsers/__init__.py").decode(), re.M))
 
 
+def check_tables() -> int:
+    """Whether the newest vLLM still does what _tables_in_ram counts on, and
+    names the tables' layers as _ngram_tables_gb reads them."""
+    release = newest("vllm-project/vllm")
+    source = get("https://raw.githubusercontent.com/vllm-project/vllm/"
+                 f"{release}/vllm/config/engram.py").decode()
+    names = set(re.findall(r'^\s+"\w+": "(\w+)",$', source, re.M))
+    if "cpu_offload: bool = True" in source and names == {
+            "ple_layer_ids", "engram_layer_ids"}:
+        print(f"      vllm {release}: leaves n-gram tables in ordinary memory")
+        return 0
+    print(f"FAIL  vllm {release} stores n-gram tables in another way, or for other "
+          f"models ({', '.join(sorted(names)) or 'no names found'}): correct "
+          "_tables_in_ram and _ngram_tables_gb")
+    return 1
+
+
 def architectures() -> dict[str, tuple[str, set[str]]]:
     """For each engine its newest release and the models it has code for."""
     vllm = newest("vllm-project/vllm")
@@ -216,7 +234,7 @@ def main() -> int:
           f"named there; {meant} differ on purpose, {unread} could not be read")
     if ahead:
         print(f"      their parser comes with the next vLLM: {', '.join(ahead)}")
-    failed += check_engines(kinds)
+    failed += check_engines(kinds) + check_tables()
     print("\nall checks passed" if not failed else f"\n{failed} failed")
     return 1 if failed else 0
 

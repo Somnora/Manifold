@@ -1285,6 +1285,8 @@ class HardwareOption:
     storage: str = ""
     disk_gb: float | None = None
     only_its_disk: bool = False
+    # The machine's ordinary memory, None when the cloud does not say.
+    ram_gb: float | None = None
     # Phase 118: a multi-node cluster planned as ONE machine of `nodes`
     # identical nodes; gpus and vram_per_gpu_gb are PER NODE, and
     # price_usd_per_hour is per node too (the plan multiplies it).
@@ -1319,6 +1321,8 @@ MAX_CANDIDATES = 12
 # The images of vLLM and SGLang are 10 to 15 GB to download (December 2026) and
 # about twice that on the disk, beside the system and the GPU driver.
 ROOM_BESIDE_THE_MODEL_GB = 50
+# What the system and the server's own processes take of the ordinary memory.
+RAM_BESIDE_THE_TABLES_GB = 8
 
 
 def engine_has(engine: str, model_type: str | None) -> bool | None:
@@ -1551,11 +1555,37 @@ def _disk(download_gb: float | None, option: HardwareOption) -> tuple[str, str]:
     return "", f"{too_large}: launch it with a filesystem that has room for it"
 
 
+def _tables_in_ram(model: dict, engine: str) -> float:
+    """GB of the weights that `engine` leaves in the machine's ordinary memory:
+    the n-gram tables of some models (Phase 382). Read in vLLM 0.36.0
+    (EngramConfig.cpu_offload) and SGLang 1.0.1 (--ple-offload-embedding)."""
+    tables = model.get("ngram_tables_gb") or 0.0
+    if engine == "sglang" and (model.get("model_type") != "qwen4_exp"
+                               or model.get("quantization_config")):
+        return 0.0          # SGLang does it for 16-bit Qwen4-Exp only
+    return tables if engine in ("vllm", "sglang") else 0.0
+
+
+def _ram(tables_gb: float, option: HardwareOption) -> tuple[str, str]:
+    """(why the tables cannot be there, a note) for the ordinary memory."""
+    if not tables_gb:
+        return "", ""
+    note = (f"{tables_gb:.0f} GB of the model, its n-gram tables, stay in the "
+            f"machine's ordinary memory and not on the GPU")
+    if option.ram_gb and option.ram_gb < tables_gb + RAM_BESIDE_THE_TABLES_GB:
+        return f"{note}, and it has {option.ram_gb:.0f} GB", ""
+    return "", note
+
+
 def _fit_option(model: dict, request: PlanRequest, engine: str,
                 recipe: AgentRecipe, option: HardwareOption,
                 weights_gb: float | None, target: int,
                 concurrency: int, download_gb: float | None = None) -> dict:
     notes: list[str] = []
+    tables_gb = _tables_in_ram(model, engine)
+    ram_block, ram_note = _ram(tables_gb, option)
+    if ram_note:
+        notes.append(ram_note)
     disk_block, disk_note = _disk(download_gb, option)
     if disk_note:
         notes.append(disk_note)
@@ -1589,7 +1619,7 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
         notes.append(f"{gpus} GPUs, tensor_parallel={tp}: the other "
                      f"{gpus - tp} serve as {dp - 1} more data-parallel "
                      f"replica{'s' if dp > 2 else ''}")
-    w = weights_gb
+    w = None if weights_gb is None else round(weights_gb - tables_gb, 2)
     online_fp8 = _online_fp8_applies(model, request, engine, arch) \
         and nodes == 1
     if nodes > 1 and request.quant_preference == "fp8":
@@ -1699,7 +1729,8 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
         "regions_with_capacity": list(option.regions_with_capacity),
         "regions_offered": list(option.regions_offered),
         "blocked": "; ".join(
-            b for b in (option.blocked, quant_block, disk_block) if b),
+            b for b in (option.blocked, quant_block, disk_block, ram_block)
+            if b),
         "disk_gb": option.disk_gb,
         "port": option.port,
         "tensor_parallel": tp,

@@ -193,6 +193,7 @@ def empty_metadata(model_id: str, source: str, *,
         "sliding_window": None,
         "kv_layers": None,
         "kv_caches": None,
+        "ngram_tables_gb": None,
         "torch_dtype": None,
         "quantization_config": None,
         "is_gguf": None,
@@ -269,6 +270,39 @@ def _layer_kinds(sources: list[dict], layers: int) -> list[str] | None:
     if interval:                        # Qwen3-Next names no layer
         return ["linear_attention" if (i + 1) % interval else "full_attention"
                 for i in range(layers)]
+    return None
+
+
+def _ngram_tables_gb(sources: list[dict], per_dtype: dict) -> float | None:
+    """The size of the tables in which a model looks up what usually follows
+    the last two or three tokens (Phase 382). They are a third of Qwen4-35B-A3B,
+    and vLLM leaves them in the machine's ordinary memory. None without such
+    tables, and when the config does not say how their numbers are stored."""
+    for src in sources:
+        layers = src.get("ple_layer_ids") or src.get("engram_layer_ids")
+        if not isinstance(layers, list):
+            continue
+        rows, width = _int_field([src], "ngram_vocab_size_base"), \
+            _int_field([src], "ple_embed_dim")
+        if rows and width:                      # Qwen3.8-Flash-Next, Qwen4
+            numbers = rows * width * len(layers)
+        elif isinstance(src.get("engram_num_embeddings"), list):
+            numbers = (sum(src["engram_num_embeddings"])        # DeepSeek V4.1
+                       * (_int_field([src], "engram_head_dim") or 0))
+        elif isinstance(src.get("engram_layer_head_vocab_sizes"), dict):
+            heads = _int_field([src], "engram_n_head_per_ngram") or 1
+            numbers = sum(                                      # Hy4-flash
+                size for groups in src["engram_layer_head_vocab_sizes"].values()
+                for group in groups for size in group) * (
+                    _int_field([src], "engram_n_embed_per_ngram") or 0) // heads
+        else:
+            continue
+        # The tables are one kind of number, so that kind has as many at least.
+        sizes = [_DTYPE_BYTES[dtype] for dtype in ("F8_E4M3", "BF16")
+                 if per_dtype.get(dtype, 0) >= numbers > 0]
+        if src.get("engram_fp8_embedding") is False:
+            sizes = [size for size in sizes if size == 2.0]
+        return round(numbers * min(sizes) / 1e9, 2) if sizes else None
     return None
 
 
@@ -575,6 +609,8 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
             meta["notes"].append(
                 f"weights size withheld: unrecognised safetensors dtype(s) "
                 f"{', '.join(map(str, unknown))}")
+    if cfg is not None and meta["weights_gb"]:
+        meta["ngram_tables_gb"] = _ngram_tables_gb(srcs, per_dtype)
     if isinstance(total, int) and total > 0:
         counts_parameters = published and nbytes > 1.05 * published
         if method in _PACKED_METHODS and not counts_parameters:

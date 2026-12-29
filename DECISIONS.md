@@ -23078,3 +23078,19 @@ into vLLM's. 29 recipes stand only in the new place, and among them are the newe
   every tool call would have arrived as text. The other models that stand only in the new place already got the right parsers.
 - **A parser that no released vLLM has is named, not counted as a fault.** INTELLECT-4's comes with vLLM 0.37, and a server stops at an
   option value that it does not know. Once 0.37 is out, the check fails until our table has it.
+
+## 2026-12-28 - Phase 382: tables that stay in ordinary memory
+
+Four new model types look up what usually follows the last two or three tokens in large tables: Qwen4, Qwen3.8-Flash-Next, Hy4-flash and
+DeepSeek V4.1. The tables are a quarter to more than half of the download, and vLLM leaves them in the machine's ordinary memory. We counted them on
+the GPU: Qwen4-35B-A3B-FP8, one of the most used models of the month, was planned on 80 GB where vLLM's recipe names 48.
+
+- **The size comes from the config** (`_ngram_tables_gb` in hf_lookup.py) and from how many numbers of each kind HuggingFace counted. If two kinds
+  are possible, the smaller size counts, so rather too much is planned on the GPU than too little.
+- **Compared with what vLLM's recipes say**: 39.7 GB on the GPU for Qwen4 FP8 (39.7), 72.7 for 16 bit (72.7), 313.8 for Hy4.1-flash (314), 88.7 for its
+  INT4 version (88), and tables of 196.6 GB for DeepSeek V4.1 (196.5).
+- **Which engine does it** was read in their code: vLLM 0.36.0 always (`EngramConfig.cpu_offload`), SGLang 1.0.1 only for the 16-bit Qwen3.8-Flash-Next.
+- **A machine needs the ordinary memory for it**, the tables and 8 GB for everything else. One that has less is refused in the plan; one whose cloud
+  does not say how much it has is not.
+- The size of the download, and so the check of the disk, stays the whole model.
+- Not counted: several copies of the server on one machine. vLLM shares the tables between them, except for Hy4-flash.

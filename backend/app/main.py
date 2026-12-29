@@ -7833,7 +7833,8 @@ def create_app(
                 capacity="available",
                 description=getattr(spec, "description", "") or "",
                 instance_id=iid, free_vram_gb=free, busy=busy,
-                busy_note=busy_note, port=port))
+                busy_note=busy_note, port=port,
+                ram_gb=getattr(spec, "ram_gb", None) or None))
         return options, skipped
 
     def _launch_options(specs: dict, only_type: str | None = None,
@@ -7897,6 +7898,7 @@ def create_app(
                     regions_offered=regions,
                     description=spec.description,
                     blocked=blocked, storage=near, disk_gb=spec.disk_gb,
+                    ram_gb=spec.ram_gb or None,
                     only_its_disk=not orchestrator.providers.get_provider(
                         provider).filesystem_supported))
         return options
@@ -8836,6 +8838,7 @@ def create_app(
             capacity="available",
             description=getattr(spec, "description", "") or "",
             instance_id=head["instance_id"], port=port,
+            ram_gb=getattr(spec, "ram_gb", None) or None,
             nodes=len(nodes_plan["members"]))
 
     def _cluster_memory_held(nodes_plan: dict) -> list[str]:
