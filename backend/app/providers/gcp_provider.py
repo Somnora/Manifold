@@ -103,7 +103,25 @@ def _is_full(text: str) -> bool:
 
 class GCPProvider(CloudProvider):
     # This serves as the base for Real/Mock GCP providers
-    pass
+    default_zone = ""
+
+    def place_for(self, region: str, spec: CloudInstanceTypeSpec) -> str:
+        """Google makes a machine in a zone. Of a region without one ("us-east1",
+        as Google's own pages say it), the default zone when it is there, or the
+        first that offers the machine. It was the default zone always, also when
+        that is on another continent (Phase 447)."""
+        if region in spec.regions_available or region.count("-") >= 2:
+            return region       # a zone; Google itself says when it is a wrong one
+        from . import gcp_catalog
+        zones = sorted(zone for zone in spec.regions_available
+                       if gcp_catalog.zone_to_region(zone) == region)
+        if not zones:
+            offered = sorted({gcp_catalog.zone_to_region(zone)
+                              for zone in spec.regions_available})
+            raise ProviderError(
+                f"Google does not offer {spec.name} in '{region}'. It does in: "
+                f"{', '.join(offered) or '(nowhere)'}.")
+        return self.default_zone if self.default_zone in zones else zones[0]
 
 
 BOOT_DISK_GB = 200
@@ -636,7 +654,9 @@ class RealGCPProvider(GCPProvider):
             raise ProviderError(
                 f"'{instance_type}' is not on the GCP shelf. Types: "
                 f"{', '.join(sorted(gcp_catalog.BY_NAME))}")
-        zone = region if region.count("-") >= 2 else self.default_zone
+        if region.count("-") < 2:       # place_for chose one: never guess here
+            raise ProviderError(f"'{region}' is not a Google zone.")
+        zone = region
         public_key = (self._public_key_fn() if self._public_key_fn else "")
         if not public_key:
             raise ProviderError(

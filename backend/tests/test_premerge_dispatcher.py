@@ -10,6 +10,7 @@ import asyncio
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import asyncssh
 import pytest
@@ -827,10 +828,28 @@ def test_a_gcp_launch_that_finds_no_capacity_fails_with_a_true_reason(client):
     assert launch["status"] == "failed"
     error = launch["error"]
     assert "No capacity after 5 attempts across g2-standard-4" in error
-    assert "Try again later" in error
+    assert "try again later" in error
     assert "Available right now" not in error
     assert "have capacity in any region" not in error
+    # Where else it is offered is known, and said as that (Phase 447).
+    zones = gcp._types["g2-standard-4"].regions_available
+    assert launch["region"] == "us-central1-a" and len(zones) > 1
+    said = error.partition("does not say what is free. It also offers g2-standard-4 in ")[2]
+    assert said.startswith("us-central1-b") and "us-central1-a" not in said
     assert gcp.instances == {}
+
+
+@pytest.mark.parametrize("volume, zones, said", [
+    ("", ["z-a", "y-b", "x-a", "x-c", "x-b", "w-a", "w-b", "v-a"],
+     "It also offers t in x-b, x-c, v-a, w-a, w-b and 2 more: one of them"),
+    ("", ["x-a"], ""),
+    ("", ["x-1-a", "w-1-b"], "It also offers t in w-1-b, x-1-a: one"),
+    ("crops", ["x-a", "x-b"], "'crops' can only be attached in x-a")])
+def test_where_else_a_type_is_offered(volume, zones, said):
+    plan = SimpleNamespace(types_to_try=["t"], region="x-a", filesystem=volume)
+    hint = Orchestrator._offered_elsewhere(
+        plan, {"t": SimpleNamespace(regions_available=zones)})
+    assert said in hint and bool(hint) == bool(said)
 
 
 def test_autopilot_is_not_told_gcp_has_capacity_nobody_checked(

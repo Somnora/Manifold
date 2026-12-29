@@ -251,6 +251,12 @@ class CloudProvider(ABC):
     # and by its sweep, which takes no recorded end back there.
     instance_id_is_name: bool = False
 
+    def place_for(self, region: str, spec: CloudInstanceTypeSpec) -> str:
+        """Where a machine is made for a launch that says `region`. There, by
+        default. Raises ProviderError when this cloud has no such place for
+        `spec`, in words for whoever asked."""
+        return region
+
     def create_name(self, name: str) -> str:
         """The instance name ONE create call sends for a launch named
         `name`. Unchanged by default (Lambda, GCP).

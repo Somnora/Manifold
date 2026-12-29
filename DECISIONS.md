@@ -24308,3 +24308,24 @@ money where nobody looked.
 - Nobody else lists what is in the account before: Manifold's own machines are the ones it is responsible for.
 
 **Not tried:** two real accounts.
+
+## 2026-12-29 - Phase 447: which Google zone a machine is made in, and where else it could be
+
+**Found** while looking at what a launch says when its zone is full. Google makes a machine in a zone, "us-east1-c". A launch
+that named a region, "us-east1", as Google's own pages and any agent would say it, was taken, and so was "mars". The machine
+was made in the default zone, us-central1-a. The launch row, its price and the policy's `allowed_regions` were all about the
+place that was asked for. The launch form and our own lists name zones, so only agents and scripts could do it.
+
+**Decided**
+- A cloud says where a launch for a region is made (`place_for`). Google: in the default zone when that lies in the region,
+  or in the first zone there that offers the machine. A region that has none is refused with those that do. The launch row
+  has the zone from then on.
+- It is chosen after the policy was asked, because a policy file may name regions, and the zone lies in the region it allowed.
+- The provider itself refuses anything that is not a zone. It guessed there.
+- With a data volume nothing is chosen: the volume's zone is the only one, and that refusal names it already.
+- A launch that found no machine at Google says where else that machine is offered, the same region first. Google does not
+  publish what is free, so it says that too. It said "launch in another region, or add fallback types in config.yaml".
+
+- *Trying the other zones by itself*: a price can be another one there, and somebody chose this one. Not without being asked.
+
+**Not tried:** a real launch at Google.

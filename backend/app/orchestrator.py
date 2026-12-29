@@ -123,6 +123,7 @@ from .providers import ProviderRegistry
 from .providers.base import ProviderCapacityError, ProviderError
 from .providers.base import ProviderCreateUnconfirmed
 from .providers.base import ProviderUnavailable, ProviderUnreachable
+from .providers.gcp_catalog import zone_to_region
 
 logger = logging.getLogger("manifold.orchestrator")
 
@@ -1717,6 +1718,12 @@ class Orchestrator:
                      f"is {self.policy.source}; changing it is a reviewed "
                      f"edit, not a setting.",
                 reason_code="policy")
+        # After the policy, whose file may name regions, and before anything is
+        # counted or written: the row says where the machine really is.
+        try:
+            region = cloud_provider.place_for(region, types[instance_type])
+        except ProviderError as exc:
+            raise LaunchRejected(400, str(exc)) from exc
         # The LAST await of the admission (Phase 118). Everything after it
         # up to the caller's commit is synchronous, so the pending rows
         # this guard counted are still the only ones when the commit
@@ -6575,16 +6582,13 @@ class Orchestrator:
             info = types.get(name)
             with_capacity = info.regions_with_capacity if info else []
             if with_capacity is None:
-                # This cloud does not report capacity (GCP lists where a
-                # type is sold). There is nothing truthful to say about
-                # where it is in stock, in either direction.
-                continue
+                continue        # GCP lists where a type is sold, not what is free
             reported = True
             regions = [r for r in with_capacity if r != plan.region]
             if regions:
                 elsewhere.append(f"{name} in {', '.join(sorted(regions))}")
         if not reported:
-            return ""
+            return self._offered_elsewhere(plan, types)
         if not elsewhere:
             free = self._free_instead(plan, list(types.values()))
             return ("None of those types have capacity in any region right "
@@ -6602,6 +6606,30 @@ class Orchestrator:
                   "targets."
                 + (f" Free in {plan.region}, with at least as much GPU memory: "
                    f"{free}." if free else ""))
+
+    @staticmethod
+    def _offered_elsewhere(plan: "LaunchPlan", types: dict) -> str:
+        """For a cloud that does not say what is free: where else it offers
+        these types, the zones of the same region first. One zone can be full
+        while the next one is not (Phase 447)."""
+        if plan.filesystem:
+            return (f"Try again later. '{plan.filesystem}' can only be attached "
+                    f"in {plan.region}, so another zone needs a volume of its own.")
+
+        def far(zone: str) -> tuple:
+            return zone_to_region(zone) != zone_to_region(plan.region), zone
+
+        offers = []
+        for name in plan.types_to_try:
+            zones = sorted((zone for zone in types[name].regions_available
+                            if zone != plan.region), key=far) if name in types else []
+            if zones:
+                more = f" and {len(zones) - 5} more" if len(zones) > 5 else ""
+                offers.append(f"{name} in {', '.join(zones[:5])}{more}")
+        return offers and (
+            f"This cloud does not say what is free. It also offers "
+            f"{'; '.join(offers)}: one of them can have it while this one is "
+            f"full. Launch there, or try again later.") or ""
 
     def _free_instead(self, plan: "LaunchPlan", types: list, *,
                       only_region: bool = False) -> str:
