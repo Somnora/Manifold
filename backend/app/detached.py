@@ -47,6 +47,8 @@ import shlex
 import uuid
 from typing import NamedTuple
 
+from .job_errors import what_the_log_says
+
 # Everything lives under this directory on the instance. $HOME because the
 # wrapper runs as the login user; ephemeral by design - a terminated box
 # takes its detached state with it, and the SQLite row remains as history.
@@ -360,6 +362,24 @@ def log_end(text: str, left_out: int | None = None) -> str:
         shown = (f"[about {left_out + cut:,} bytes of new output before this are "
                  f"left out; the whole log is on the instance]\n{shown}")
     return shown
+
+
+async def why_it_failed(conn, handle: str, exit_code: int | None) -> str | None:
+    """What the end of its log says about a command that ended with this code, as
+    one sentence without the secrets in it (Phase 411). None: it did not fail, or
+    nobody can tell. Asked once, when it ended: the log goes with the machine."""
+    if not exit_code:
+        return None
+    try:
+        _code, stdout, _err = await conn.run(probe_line(handle), timeout=START_TIMEOUT_SECONDS)
+    except ConnectionError:
+        return None
+    probe = parse_probe(stdout)
+    lines = [*probe.log.splitlines(), *probe.errors.splitlines()]
+    for line in lines:
+        if line.startswith(MEMORY_WAS_FULL):
+            return line.removeprefix("[manifold] ")
+    return what_the_log_says(lines, exit_code).removeprefix(". ") or None
 
 
 async def wait_until_ended(connection, handle: str, pid: int,

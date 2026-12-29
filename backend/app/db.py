@@ -474,7 +474,10 @@ CREATE TABLE IF NOT EXISTS detached_commands (
     -- 0: a run_command that took longer than somebody waited for it (Phase
     -- 141). It is not evidence of work: a forgotten `tail -f` must not keep a
     -- paid box from its idle timeout for good.
-    keeps_awake  INTEGER NOT NULL DEFAULT 1
+    keeps_awake  INTEGER NOT NULL DEFAULT 1,
+    -- Phase 411: what the end of its log says about why it failed. NULL: it did
+    -- not fail, or nobody could read it. The log goes with the machine.
+    reason       TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_detached_instance
     ON detached_commands(instance_id);
@@ -1047,6 +1050,7 @@ class Database:
         self._ensure_column("harness_sessions", "git_pin_json", "TEXT")
         self._ensure_column("detached_commands", "keeps_awake",
                             "INTEGER NOT NULL DEFAULT 1")
+        self._ensure_column("detached_commands", "reason", "TEXT")
         # Phase 129: the image a docker session was given (see the schema).
         self._ensure_column("harness_sessions", "sandbox_image", "TEXT")
         # Phase 134: a helper's copy, as it was last merged, and the work a
@@ -1886,15 +1890,16 @@ class Database:
              int(keeps_awake)),
         )
 
-    def finish_detached(self, handle: str, exit_code: int | None) -> None:
+    def finish_detached(self, handle: str, exit_code: int | None,
+                        reason: str | None = None) -> None:
         """Settle a handle. exit_code None means VANISHED - it ended and how
         is not knowable. Idempotent-by-guard: the first settle wins, so a
         late probe cannot overwrite a recorded exit with a vanish."""
         self._execute(
             """UPDATE detached_commands
-                  SET exit_code = ?, exited_at = ?
+                  SET exit_code = ?, exited_at = ?, reason = ?
                 WHERE handle = ? AND exited_at IS NULL""",
-            (exit_code, utcnow(), handle),
+            (exit_code, utcnow(), reason, handle),
         )
 
     def open_detached(self, instance_id: str, *, every: bool = False) -> list[dict]:
@@ -1932,6 +1937,15 @@ class Database:
             (note,),
         ).fetchone()
         return dict(row) if row else None
+
+    def launch_scripts(self) -> dict[str, dict]:
+        """{note: how it stands} for the setup scripts of all launches, without
+        what they say. The oldest row counts, as in find_detached_by_note."""
+        rows = self._execute(
+            """SELECT note, handle, exit_code, exited_at, reason
+                 FROM detached_commands WHERE note LIKE 'bootstrap:%'
+                ORDER BY started_at DESC""").fetchall()
+        return {row["note"]: dict(row) for row in rows}
 
     def list_detached(self, instance_id: str, limit: int = 20) -> list[dict]:
         rows = self._execute(

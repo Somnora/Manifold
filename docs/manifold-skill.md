@@ -96,9 +96,9 @@ that safe, each learned from a real incident:
    Manifold keeps them: while it is closed, the box runs on.
 4. If the box needs setup (a clone, a pip install), hand it over in the same
    call as `bootstrap`: a bash script it runs ONCE when it comes up, detached.
-   `list_instances` says how it ended (`bootstrap`), and `detached_status`
-   with the `handle` given there has the end of its log. A nonzero exit does
-   NOT terminate the box. A bootstrap that HANGS (a prompt waiting on stdin)
+   `list_instances` says how it ended (`bootstrap`) and, when it failed, its
+   `reason`; `detached_status` with the `handle` has more of its log. A nonzero
+   exit does NOT terminate the box. A bootstrap that HANGS (a prompt waiting on stdin)
    counts as activity, so the idle timeout never fires on that box: only a
    ceiling stops it. And nothing waits for a bootstrap: a job or command of
    yours can start while it is still installing, so if both touch the same

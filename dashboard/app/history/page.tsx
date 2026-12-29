@@ -199,6 +199,8 @@ function LaunchRow({ launch: l }: { launch: Launch }) {
         )
       : null;
   const fellBack = l.launched_type && l.launched_type !== l.requested_type;
+  const script = l.bootstrap?.state === "exited" && l.bootstrap.exit_code !== 0
+    ? l.bootstrap : null;
 
   function toggle() {
     const next = !open;
@@ -246,6 +248,11 @@ function LaunchRow({ launch: l }: { launch: Launch }) {
         <td className="px-4 py-2 text-zinc-600">{l.connection_mode}</td>
         <td className="px-4 py-2">
           <StatusBadge status={l.status} />
+          {script && (
+            <span className="ml-1.5 whitespace-nowrap text-[11px] text-red-700">
+              script failed
+            </span>
+          )}
         </td>
         <td className="px-4 py-2 text-right text-zinc-600">{l.attempts}</td>
         <td className="px-4 py-2 text-right text-zinc-600">
@@ -275,6 +282,12 @@ function LaunchRow({ launch: l }: { launch: Launch }) {
       {open && (
         <tr className="bg-zinc-50/60">
           <td colSpan={8} className="px-4 py-3">
+            {script && (
+              <p className="mb-1.5 break-words text-xs text-red-700">
+                Bootstrap script failed (exit {script.exit_code}).{" "}
+                {script.reason ?? "Its log gave no reason, or could not be read."}
+              </p>
+            )}
             <UtilizationDetail loading={loading} util={util} />
           </td>
         </tr>

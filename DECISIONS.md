@@ -23600,3 +23600,20 @@ Two things go through `redact_secrets`: the datasets made from agent sessions (P
 **What it costs:** code such as `api_key=settings.api_key` loses its right side, as before. On all of Manifold's own code and docs 13 lines more are changed than by the old filter.
 
 **Alternatives:** taking out everything that looks random. Commit hashes, checksums and ids are most of what looks like that in a session, and a model that learns from it needs them.
+
+## 2026-12-29 - Phase 411: why a launch's script failed, and who reads the script
+
+Five of the owner's 19 launch scripts failed. Manifold kept "exit 1" and a pointer to a log on the machine, which was gone when somebody asked. Phase 233 had to look through the logs of old agent sessions to learn the reasons.
+
+**Decided: the reason is kept**
+- When a detached command ends with an error, Manifold reads the end of its log once and keeps one sentence of it (`reason`), with the rules of Phase 405 and the secrets taken out (Phase 410). apt, bash and curl have their own forms of an error now, and pip's remark about packages that do not fit together, after which it goes on, is not one.
+- It stands on the instance's card, in Detached Runs, in the launch's record, and in the History page when the machine is gone. So an agent has it with `list_instances` or `get_launch_status`.
+- The notification still quotes no log (Phase 233). It says that the reason is on the card.
+- A log that cannot be read at that moment leaves the reason empty. The end of the command is recorded all the same.
+
+**Decided: the script is not part of a launch's record**
+- The audit log has only the size and the hash of a script, because a token can stand in it. `/launches`, which every viewer reads and which answers an agent's `get_launch_status` and `wait_for_launch`, had the whole script. It has how the script stands under that name (`bootstrap`) now, as `/instances` does.
+- Detached Runs still shows the command of such a script to those who can run commands on the machine, and no longer to a viewer.
+- A script that had not ended when its machine did is `vanished`: that it ended is known, and how is not.
+
+**Alternatives:** the whole log kept with the launch. It is what has the secrets that no filter knows, and nobody needs most of it.

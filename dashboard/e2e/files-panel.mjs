@@ -122,27 +122,42 @@ await withSshBackend("files-panel", async ({ page, folder, base, tell, shot }) =
   await later.close();
 
   // A launch's script failed: the card leads to the end of its log, and to that
-  // of no other command (Phase 233).
+  // of no other command (Phase 233). The reason stands there, and stays in the
+  // history when the machine is gone (Phase 411).
   const failed = await page.context().browser().newPage();
   const runs = ["d00000000001", "d00000000002"].map((handle) => ({
     handle, command: "true", note: "a run", started_at: "2026-12-26T00:00:00Z",
     exited_at: "2026-12-26T00:00:01Z", exit_code: 1 }));
+  const script = { state: "exited", exit_code: 1, handle: runs[1].handle,
+    reason: "Its log says: E: Unable to locate package nobody" };
   await failed.route(/\/instances$/, async (route) => {
     const answer = await route.fetch();
     const fleet = await answer.json();
-    fleet.instances[0].bootstrap = { state: "exited", exit_code: 1, handle: runs[1].handle };
+    fleet.instances[0].bootstrap = script;
     await route.fulfill({ response: answer, json: fleet });
+  });
+  await failed.route((url) => url.pathname === "/launches", async (route) => {
+    const answer = await route.fetch();
+    const { launches } = await answer.json();
+    await route.fulfill({ response: answer, json: { launches: [
+      { ...launches[0], id: "gone", status: "terminated", bootstrap: script }] } });
   });
   await failed.route(/\/detached$/, (route) => route.fulfill({ json: { detached: runs } }));
   await failed.route(/\/detached\/d0/, (route) => route.fulfill({ json: {
     ...runs[0], handle: route.request().url().slice(-12), state: "exited",
     log_tail: `the log of ${route.request().url().slice(-12)}` } }));
   await failed.goto(base, { waitUntil: "domcontentloaded" });
-  await failed.getByRole("button", { name: "See why in its log" }).click();
+  ok(await failed.getByText(script.reason).waitFor().then(() => true, () => false),
+     "the card says why a launch script failed");
+  await failed.getByRole("button", { name: "See its log" }).click();
   await failed.getByText(`the log of ${runs[1].handle}`).waitFor();
   ok(!(await failed.getByText(`the log of ${runs[0].handle}`).count()),
      "a launch script that failed leads to its own log");
   if (process.env.SHOTS) await failed.screenshot({ path: path.join(process.env.SHOTS, "files-panel-script.png") });
+  await failed.goto(`${base}/history`, { waitUntil: "domcontentloaded" });
+  await failed.getByText("script failed").click();
+  ok(await failed.getByText(script.reason).waitFor().then(() => true, () => false),
+     "and so does the history, for a machine that is gone");
   await failed.close();
 
   // The machine stops answering. Rows of one folder must not stand under

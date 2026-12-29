@@ -19,16 +19,21 @@ LONGEST = 400           # characters
 _COLOURS = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _IN_FRONT = re.compile(
     r"^(?:\([^()]* pid=\d+[^()]*\) ?|\[rank\d+\]: ?|\[\d{4}-\d\d-\d\d[^\]]*\] ?"
+    r"|\S*/\.manifold/detached/\w+\.sh: "
     r"|(?:DEBUG|INFO|WARNING|ERROR|CRITICAL) \d\d-\d\d [\d:.]+ (?:\[[^\]]*\] ?)?)+")
 _LLAMA = re.compile(r"^[\d.]+ E +(.+)$")
 _EXCEPTION = re.compile(r"^(?:[A-Za-z_]\w*\.)*([A-Z]\w*(?:Error|Exception|Expired))(?:: ?(.*))?$")
+# The rest is of apt, of bash and of curl.
 _OTHER = re.compile(r"^(?:docker|error|ERROR|Error|fatal|FATAL|manifold(?: error)?"
-                    r"|[\w./-]+(?: [\w-]+)?: error): \S")
+                    r"|[\w./-]+(?: [\w-]+)?: error|E|(?:\S+: )?line \d+|curl: \(\d+\)):? \S")
 # These only say that something above them failed,
-_SEE_ABOVE = re.compile(r"root cause|CalledProcessError|ChildFailedError", re.I)
+# or, from pip, that packages which are there already do not fit: it goes on.
+_SEE_ABOVE = re.compile(r"root cause|CalledProcessError|ChildFailedError"
+                        r"|pip's dependency resolver", re.I)
 # and these are what the other processes of a job say when one of them has ended.
 _FOLLOWS = re.compile(r"^(?:Connection\w*|BrokenPipe|EOF|Dist\w+|Cancelled)Error|aborted", re.I)
-_NO_REASON = re.compile(r"\d+%\||docker run --help|resource_tracker|destroy_process_group")
+# "+ ": a script that shows each of its commands (set -x).
+_NO_REASON = re.compile(r"^\++ |\d+%\||docker run --help|resource_tracker|destroy_process_group")
 
 
 def _error_at(lines: list[str], at: int) -> str | None:

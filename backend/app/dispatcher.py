@@ -1592,7 +1592,8 @@ class Dispatcher:
             det.pids_alive_line(pid_by_handle), timeout=20.0)
         alive, settled = det.parse_pids_alive(stdout)
         for handle, exit_code in settled.items():
-            self.db.finish_detached(handle, exit_code)
+            self.db.finish_detached(
+                handle, exit_code, await det.why_it_failed(conn, handle, exit_code))
             self.db.record_audit(
                 "backend", "detached_finished",
                 f"{instance_id}: {handle} "

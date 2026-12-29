@@ -121,6 +121,8 @@ def report(row: dict | None, *, connected: bool) -> dict | None:
       open, connected -> running.
 
     `handle` is what detached_status takes: its answer has the end of the log.
+    `reason` is what that said when the script failed (Phase 411), and is kept
+    when the instance is gone.
 
     None when there is no row yet - the launch carries a script and the
     sweep has not reached it. That is none of the four states and is not
@@ -133,10 +135,23 @@ def report(row: dict | None, *, connected: bool) -> dict | None:
         exit_code = row.get("exit_code")
         if exit_code is None:
             return {"state": "vanished", **handle}
-        return {"state": "exited", "exit_code": exit_code, **handle}
+        reason = {"reason": row["reason"]} if row.get("reason") else {}
+        return {"state": "exited", "exit_code": exit_code, **handle, **reason}
     if not connected:
         return {"state": "unreachable", **handle}
     return {"state": "running", **handle}
+
+
+def for_reading(launch: dict, row: dict | None = None, *,
+                connected: bool = False) -> dict:
+    """A launch's record as it leaves the backend: how its script stands in the
+    place of the script. Every viewer and every agent reads these records, and a
+    script is where a token stands (Phase 411; see fingerprint)."""
+    shown = {key: value for key, value in launch.items() if key != "bootstrap"}
+    said = report(row, connected=connected)
+    if said and launch.get("status") in ("terminated", "failed") and not row["exited_at"]:
+        said = {"state": "vanished", "handle": row["handle"]}   # it went with its machine
+    return {**shown, "bootstrap": said} if said else shown
 
 
 def announce_exit(notifier, *, instance_id: str, handle: str,
@@ -169,9 +184,10 @@ def announce_exit(notifier, *, instance_id: str, handle: str,
             f"Bootstrap script failed on {instance_id} (exit {exit_code})",
             f"The instance is still running and was NOT terminated: work "
             f"already on its disk is safe, and so is anything else you "
-            f"started. Why it failed is at the end of its log: Detached Runs "
-            f"on the instance's card, or ~/.manifold/detached/{handle}.log on "
-            f"the instance. Fix the script, and run the rest by hand.",
+            f"started. Why it failed is on the instance's card, and at the end "
+            f"of its log: Detached Runs there, or ~/.manifold/detached/"
+            f"{handle}.log on the instance. Fix the script, and run the rest "
+            f"by hand.",
             ref=f"{NOTE_PREFIX}{handle}",
         )
     except Exception:   # noqa: BLE001 - a ping must never break the work

@@ -832,8 +832,8 @@ async def launch_gpu(
         "A bash script the box runs ONCE when it comes up: the clone, the pip "
         "install, the model pull. It runs detached and survives a backend restart, "
         "and the box counts as busy meanwhile. A NONZERO EXIT DOES NOT TERMINATE THE "
-        "BOX. list_instances shows how it ended (`bootstrap`); for the end of its "
-        "log, call detached_status with the handle given there."))] = "",
+        "BOX. list_instances and get_launch_status show how it ended and why "
+        "(`bootstrap`); detached_status with its handle has the log."))] = "",
     note: str = "",
 ) -> dict:
     """Launch a GPU instance, through ALL backend guards (budget,

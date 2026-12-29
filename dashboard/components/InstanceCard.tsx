@@ -557,8 +557,13 @@ export function InstanceCard({
                 onClick={() => setDetachedOpen(instance.bootstrap?.handle ?? "")}
                 className="underline"
               >
-                See why in its log
+                {instance.bootstrap.reason ? "See its log" : "See why in its log"}
               </button>
+              {instance.bootstrap.reason ? (
+                <span className="mt-0.5 block break-words font-normal">
+                  {instance.bootstrap.reason}
+                </span>
+              ) : null}
             </>
           ) : null}
         </p>
@@ -1024,8 +1029,11 @@ function DetachedCommandsModal({
                       </div>
                     </div>
                     <p className="mt-1.5 truncate font-mono text-[11px] text-zinc-600" title={row.command}>
-                      $ {row.command}
+                      {row.command ? `$ ${row.command}` : "The launch's script. A viewer does not see what it says."}
                     </p>
+                    {row.reason ? (
+                      <p className="mt-1 break-words text-[11px] text-red-700">{row.reason}</p>
+                    ) : null}
                     {active && (
                       <DetachedCommandTail
                         instanceId={instanceId}

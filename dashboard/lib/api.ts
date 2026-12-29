@@ -476,13 +476,17 @@ export type Instance = {
   // Absent means either no script or not started yet - the field appears
   // the moment there is something real to say, and never guesses a state.
   // A nonzero exit never terminates the box; it is reported and left alone.
-  bootstrap?: {
-    state: "running" | "exited" | "vanished" | "unreachable";
-    // Present only for "exited". Absent is not zero.
-    exit_code?: number;
-    // Which of the detached commands it is.
-    handle: string;
-  };
+  bootstrap?: ScriptState;
+};
+
+export type ScriptState = {
+  state: "running" | "exited" | "vanished" | "unreachable";
+  // Present only for "exited". Absent is not zero.
+  exit_code?: number;
+  // Which of the detached commands it is.
+  handle: string;
+  // What the end of its log said, when it failed and somebody could read it.
+  reason?: string;
 };
 
 export type Launch = {
@@ -511,6 +515,9 @@ export type Launch = {
   connected_at?: string | null;
   active_at: string | null;
   terminated_at: string | null;
+  // How the launch's script stands, also when its machine is gone. Never the
+  // script itself. Absent: there was none, or it never started.
+  bootstrap?: ScriptState;
   // Structured progress (backend-computed; see launch_progress).
   phase?: string;
   phase_detail?: string;
@@ -3110,7 +3117,10 @@ export type DatasetExportResponse = {
 export type DetachedCommandRow = {
   handle: string;
   instance_id: string;
-  command: string;
+  // Absent: a launch's script, which a viewer does not get to read.
+  command?: string;
+  // What the end of its log said, when it failed and somebody could read it.
+  reason?: string | null;
   note?: string;
   created_by?: string;
   started_at: string;
@@ -3124,7 +3134,8 @@ export type DetachedCommandStatus = {
   state: "running" | "exited" | "vanished" | "unreachable" | "unknown";
   exit_code: number | null;
   started_at: string;
-  command: string;
+  command?: string;
+  reason?: string;
   note?: string;
   created_by?: string;
   log_tail: string | null;

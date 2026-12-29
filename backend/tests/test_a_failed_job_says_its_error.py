@@ -79,7 +79,10 @@ Run 'docker run --help' for more information"""
     ("judged 0 rows\nno row scored >= 7: nothing to train on.\n[manifold] exited 1; log archived",
      "ends with: no row scored >= 7: nothing to train on."),
     ("bash: line 1: nvcc: command not found\n 80%|████  | 8/10 [00:01<00:00]",
-     "ends with: bash: line 1: nvcc: command not found")])
+     "says: bash: line 1: nvcc: command not found"),
+    ("ERROR: pip's dependency resolver does not currently take into account all the packages\n"
+     "Successfully installed a-1\ncp: cannot stat 'x': No such file or directory",
+     "ends with: cp: cannot stat 'x': No such file or directory")])
 def test_what_the_log_says(log, says):
     assert what_the_log_says(log.split("\n"), 1) == f". Its log {says}"
 

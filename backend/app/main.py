@@ -79,6 +79,7 @@ from .lambda_api import (
     capacity_error,
 )
 from .agent import Autopilot
+from . import bootstrap as boot
 from . import own_machine
 from . import serving
 from .request_check import nothing_is_dropped
@@ -3077,7 +3078,7 @@ def create_app(
             purpose=req.purpose,
             bootstrap=req.bootstrap,
         )
-        return {"launch": launch}
+        return {"launch": boot.for_reading(launch)}
 
     @app.post("/instances/{instance_id}/idle-timeout")
     async def set_idle_timeout(instance_id: str, req: IdleTimeoutRequest):
@@ -3128,7 +3129,6 @@ def create_app(
 
     @app.get("/instances")
     async def list_instances():
-        from . import bootstrap as boot
         fleet = await orchestrator.fleet()
         instances = fleet["instances"]
         # Hoisted: ONE query for the whole fleet, not one per instance inside
@@ -3377,6 +3377,13 @@ def create_app(
         return {"handle": handle, "instance_id": instance_id, "pid": pid,
                 "log_path": f"~/.manifold/detached/{handle}.log"}
 
+    def _detached_for_reading(row: dict) -> dict:
+        """A detached command as the caller may see it. What a launch's script says
+        is for those who can run commands there: it is where a token stands."""
+        if boot.is_bootstrap_note(row["note"]) and not role_allows(current_role(), "operator"):
+            return {key: value for key, value in row.items() if key != "command"}
+        return row
+
     @app.get("/instances/{instance_id}/detached/{handle}")
     async def detached_status(instance_id: str, handle: str,
                               wait_seconds: FiniteFloat = 0.0,
@@ -3404,10 +3411,12 @@ def create_app(
             row = db.get_detached(handle) or row
 
         def payload(state: str, exit_code, log_tail, log_bytes=None, errors=""):
+            shown = _detached_for_reading(row)
             return {
                 "handle": handle, "instance_id": instance_id, "state": state,
                 "exit_code": exit_code, "started_at": row["started_at"],
-                "command": row["command"], "note": row["note"],
+                **{key: shown[key] for key in ("command", "reason") if shown.get(key)},
+                "note": row["note"],
                 "created_by": row["created_by"], "log_tail": log_tail,
                 # Where the next call goes on reading: where this one did, as
                 # long as the log cannot be read.
@@ -3433,14 +3442,14 @@ def create_app(
         if state == "running":
             dispatcher.touch_activity(instance_id)
         elif state in ("exited", "vanished") and row["exited_at"] is None:
-            db.finish_detached(handle,
-                               exit_code if state == "exited" else None)
+            row["reason"] = await det.why_it_failed(conn, handle, exit_code)
+            db.finish_detached(handle, exit_code if state == "exited" else None,
+                               row["reason"])
             # This poll may be the FIRST place a bootstrap's failure is
             # seen - the telemetry probe is the other, and which one wins
             # depends on whether anybody happened to be looking. Both call
             # the same helper; notify_once keyed on the handle means one
             # ping either way (see bootstrap.announce_exit).
-            from . import bootstrap as boot
             boot.announce_exit(
                 notifier, instance_id=instance_id, handle=handle,
                 note=row["note"],
@@ -3454,7 +3463,8 @@ def create_app(
 
     @app.get("/instances/{instance_id}/detached")
     async def list_detached_commands(instance_id: str):
-        return {"detached": db.list_detached(instance_id)}
+        return {"detached": [_detached_for_reading(row)
+                             for row in db.list_detached(instance_id)]}
 
     @app.post("/instances/{instance_id}/endpoints", status_code=201)
     async def register_model_endpoint(instance_id: str,
@@ -7416,22 +7426,27 @@ def create_app(
     @app.get("/launches")
     async def list_launches():
         now = utcnow()
-        boot_timeout = settings.launch.boot_timeout_seconds
-        provisioning = settings.launch.provisioning_timeout_seconds
+        scripts = db.launch_scripts()
         return {"launches": [
-            launch_progress(l, boot_timeout, now, provisioning)
-            for l in db.list_launches()
+            _launch_record(launch, scripts.get(boot.note_for(launch["id"])), now)
+            for launch in db.list_launches()
         ]}
+
+    def _launch_record(launch: dict, script: dict | None, now: str) -> dict:
+        connected = (orchestrator.connection_state(launch["lambda_instance_id"])
+                     == ConnectionState.CONNECTED)
+        return launch_progress(
+            boot.for_reading(launch, script, connected=connected),
+            settings.launch.boot_timeout_seconds, now,
+            settings.launch.provisioning_timeout_seconds)
 
     @app.get("/launches/{launch_id}")
     async def get_launch(launch_id: str):
         launch = db.get_launch(launch_id)
         if launch is None:
             raise HTTPException(404, f"launch {launch_id} not found")
-        return launch_progress(
-            launch, settings.launch.boot_timeout_seconds, utcnow(),
-            settings.launch.provisioning_timeout_seconds,
-        )
+        return _launch_record(
+            launch, db.find_detached_by_note(boot.note_for(launch_id)), utcnow())
 
     @app.post("/launches/{launch_id}/cancel")
     async def cancel_launch(launch_id: str, confirm_owner: str = ""):
@@ -7451,10 +7466,8 @@ def create_app(
         launch = await orchestrator.wait_until_settled(launch_id, timeout)
         if launch is None:
             raise HTTPException(404, f"launch {launch_id} not found")
-        return launch_progress(
-            launch, settings.launch.boot_timeout_seconds, utcnow(),
-            settings.launch.provisioning_timeout_seconds,
-        )
+        return _launch_record(
+            launch, db.find_detached_by_note(boot.note_for(launch_id)), utcnow())
 
     # -- model serving compiler (Phase 115) ----------------------------------
 
@@ -8349,7 +8362,7 @@ def create_app(
         task = queue.get(task_id)
         return {
             "task": task,
-            "launch": launch,
+            "launch": launch and boot.for_reading(launch),
             "instance_id": target_instance,
             "plan": plan,
             "next": ("poll GET /instances/{id}/model (agent_ready turns "
