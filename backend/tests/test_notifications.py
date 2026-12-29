@@ -1,6 +1,7 @@
 """Sending an OS notification. What gets one is tested where it happens."""
 
 import asyncio
+import sqlite3
 import subprocess
 import threading
 
@@ -45,3 +46,39 @@ async def test_a_notification_is_sent_from_a_thread(tmp_path):
     center = NotificationCenter(db, PreferenceStore(db, Preferences()), sender=sender)
     assert center.notify("instance_idle", "title")
     assert await asyncio.wait_for(sent, 120) is not threading.current_thread()
+
+
+def test_a_full_disk_does_not_keep_a_warning_quiet(tmp_path, monkeypatch):
+    """The GPU that was left running to protect files goes on billing, and the
+    database could not write that down. Nobody was told."""
+    rang: list[str] = []
+    db = Database(str(tmp_path / "m.db"))
+    center = NotificationCenter(db, PreferenceStore(db, Preferences()),
+                                sender=lambda title, body: rang.append(title))
+    written = db.create_notification
+
+    def full(**_row):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(db, "create_notification", full)
+    for _ in range(3):              # the loops come back every few seconds
+        assert center.notify("data_transferred", "left running", ref="i-1") is None
+        assert center.notify_once("instance_idle", "idle", ref="i-1") is None
+    assert rang == ["left running", "idle"]
+    assert center.notify("data_transferred", "left running", ref="i-2") is None
+    assert rang == ["left running", "idle", "left running"]
+
+    # With room again it is in the bell too.
+    monkeypatch.setattr(db, "create_notification", written)
+    assert center.notify_once("instance_idle", "idle", ref="i-1")
+    assert [row["title"] for row in center.list()] == ["idle"]
+
+
+def test_a_kind_that_is_switched_off_stays_quiet_on_a_full_disk(tmp_path, monkeypatch):
+    rang: list[str] = []
+    db = Database(str(tmp_path / "m.db"))
+    prefs = PreferenceStore(db, Preferences())
+    prefs.update({"notifications": {"instance_idle": False}})
+    center = NotificationCenter(db, prefs, sender=lambda title, body: rang.append(title))
+    monkeypatch.setattr(db, "create_notification", lambda **_row: 1 / 0)
+    assert center.notify("instance_idle", "idle", ref="i-1") is None and rang == []

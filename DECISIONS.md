@@ -23849,3 +23849,18 @@ one is a second machine.
 - `manifold-agent` and the dashboard say the same. A browser does not say whether a request was sent, so the page says "if
   it has just stopped".
 - In the terminal a notice begins on a line of its own, also behind half a sentence of a reply that broke off.
+
+## 2026-12-29 - Phase 425: a warning on a full disk, and the end of a quarantine
+
+**A warning.** `notify` wrote the row for the bell first and pinged the system after it. When the database could not take
+the row (the disk of this computer is full), the ping was left out as well. So "left running to protect data, the GPU is
+still billing" reached nobody. Now it pings without the row. Once for each (kind, ref, title): the loops that call it look
+into the bell whether they have said it, find nothing, and come back every few seconds. When there is room again the next
+call writes the row and pings once more.
+
+**The quarantine of 2026-08-14 is lifted** (`test_blocked_termination_notifies_once_until_the_files_change`). The app sends
+a ping from a thread, and the test counted right after the answer, so it could count before the thread had run. Since
+3d79bd5 (12-23) the tests send in the call itself, but the mark had stayed. Tried again with the old way of sending: with
+other work in the process 1 of 12 runs failed, then 0 of 80. With today's way 0 of 92. The failing run said "0 == 1"; the
+"1 == 2" of August did not come back, so that this was its cause is a conclusion and not a measurement. The other suspect
+of August, an error swallowed in `notify`, no longer loses the ping either.

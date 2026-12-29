@@ -86,12 +86,16 @@ class NotificationCenter:
         self._db = db
         self._prefs = prefs           # PreferenceStore
         self._sender = sender
+        # What rang although the database could not take it (a full disk).
+        self._rang_unrecorded: set[tuple[str, str | None, str]] = set()
 
     def notify(self, kind: str, title: str, body: str = "",
                ref: str | None = None) -> str | None:
         """Record an event and ping if this kind is switched on.
 
-        Returns the notification id, or None if the kind is switched off.
+        Returns the notification id, or None if the kind is switched off or
+        the database could not take it. Then it still pings, but only once:
+        a loop that finds nothing written comes back every few seconds.
         Callers do not check the toggles themselves — they just report what
         happened and let the policy decide.
         """
@@ -99,13 +103,20 @@ class NotificationCenter:
             prefs = self._prefs.get().notifications
             if not prefs.wants(kind):
                 return None
-            notification_id = self._db.create_notification(
-                kind=kind, title=title, body=body, ref=ref)
+            try:
+                notification_id = self._db.create_notification(
+                    kind=kind, title=title, body=body, ref=ref)
+            except Exception:   # noqa: BLE001
+                logger.exception("failed to record notification %s", kind)
+                notification_id = None
+                if (kind, ref, title) in self._rang_unrecorded:
+                    return None
+                self._rang_unrecorded.add((kind, ref, title))
             if prefs.desktop:
                 self._ping(title, body)
             return notification_id
-        except Exception:   # noqa: BLE001
-            logger.exception("failed to record notification %s", kind)
+        except Exception:   # noqa: BLE001 - a ping must never break the work
+            logger.exception("failed to send notification %s", kind)
             return None
 
     def notify_once(self, kind: str, title: str, body: str = "",
