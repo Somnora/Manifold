@@ -378,8 +378,9 @@ await money.locator("summary").click();
 await money.getByLabel("An instance is billing while idle").waitFor({ timeout: 5000 });
 // A link to another part, from Settings itself.
 await page.keyboard.press("ControlOrMeta+k");
-await page.keyboard.type("spending guardrails");
-await page.keyboard.press("Enter");
+const looked = page.getByRole("dialog").getByRole("textbox");
+await looked.fill("spending guardrails");
+await looked.press("Enter");
 await title("Spending guardrails").waitFor({ timeout: 10000 });
 ok(await title(/Ping me when/).count() === 0, "the command palette finds a part by what is in it");
 await parts.getByRole("button", { name: "All settings" }).click();
