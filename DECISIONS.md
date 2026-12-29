@@ -23667,3 +23667,16 @@ and nothing else.
 **Rejected:** ruff and ty as a step on GitHub. Three of ty's 612 findings and one of the seven unknown names in ruff's
 stood for these two faults. The test finds the unknown names without the false ones. A property that is called as a
 function it does not find; only a test that uses the route does.
+
+## 2026-12-29 - Phase 415: why vLLM gets a number on a GPU that is in use
+
+A plan for a machine where other work holds GPU memory said that vLLM without `--gpu-memory-utilization` "asks for 0.90 of
+the whole card and refuses to start". That was so before vLLM 0.34 (Phase 404). Now it starts and takes all that is free,
+and the other program ends when it needs more. The number stays in the command, and the plan gives the right reason.
+
+**Kept:** plans count an empty GPU at 90 percent. The rest is room for what our arithmetic does not know.
+
+**A test of Phase 413 no longer looks at the clock.** It failed once on a busy computer. It now asks which thread looks
+through a large answer. Measured on this occasion: while 600 KB in 9,000 values are filtered, nobody waits longer than 30
+ms. One single text of 2.5 MB holds everybody up for 0.6 s, because Python does nothing else during one search. That is a
+viewer who opens one very long text, and it stays so: cut into pieces, a key could stand across a cut.

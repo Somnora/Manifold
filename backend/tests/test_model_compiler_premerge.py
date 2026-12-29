@@ -262,8 +262,8 @@ def test_an_mla_plan_never_promises_more_context_than_one_rank_holds():
 
 def test_vllm_on_a_busy_box_is_told_how_much_of_the_card_it_may_claim(
         templates):
-    # 30 GB of the card is held by another task. vLLM's default asks for
-    # 0.90 x 85.52 = 77 GB and refuses to start with 55.52 GB free.
+    # 30 GB of the card is held by another task. Without a number vLLM takes
+    # the other 55.52 GB, all of them (since 0.34).
     plan = compile_serving_plan(
         meta("Qwen/Qwen3-8B"), PlanRequest(model_id="Qwen/Qwen3-8B"),
         [busy_h100(55.52)])
@@ -277,7 +277,9 @@ def test_vllm_on_a_busy_box_is_told_how_much_of_the_card_it_may_claim(
     assert mem["capacity_gb"] == round(85.52 * 0.58, 2)
     # The basis names the fraction the budget really used, not 0.90.
     assert "at 0.58" in mem["basis"] and "at 0.90" not in mem["basis"]
-    assert any("--gpu-memory-utilization 0.58" in n for n in mem["notes"])
+    (note,) = [n for n in mem["notes"] if "--gpu-memory-utilization 0.58" in n]
+    assert "takes all the memory that is free" in note
+    assert "refuses to start" not in note
     # And the flag is one the template accepts.
     coerced = coerce_parameters(templates["vllm-serve"], plan["parameters"])
     assert "--gpu-memory-utilization 0.58" in coerced["extra_args"]

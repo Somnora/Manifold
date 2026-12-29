@@ -127,7 +127,7 @@ class EngineMemory:
 
 
 ENGINE_MEMORY: dict[str, EngineMemory] = {
-    "vllm": EngineMemory(0.90, 2.5),       # --gpu-memory-utilization default
+    "vllm": EngineMemory(0.90, 2.5),       # its rule before 0.34, kept as headroom
     "sglang": EngineMemory(0.88, 2.5),     # the template's mem_fraction_static
     "llamacpp": EngineMemory(0.95, 1.5),   # no cap; compute buffers only
 }
@@ -1286,7 +1286,7 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
             sized = f"{span} x {free:.1f} GB free at {utilization:.2f}"
         else:
             # Rounded DOWN to the two decimals the flag carries, and never
-            # above the engine's own default. The same haircut an empty
+            # above what an empty GPU is counted with. The same haircut an empty
             # GPU gets (0.90) is taken off what is free, as headroom for
             # the other work growing after the sample.
             utilization = min(utilization, math.floor(round(
@@ -1296,8 +1296,8 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
             if utilization < em.utilization:
                 note += (f"; vLLM must be started with "
                          f"--gpu-memory-utilization {utilization:.2f}, or "
-                         f"it asks for {em.utilization:.2f} of the whole "
-                         f"card and refuses to start")
+                         f"it takes all the memory that is free and leaves "
+                         f"none for the other work to grow")
         notes.append(note)
         out["free_vram_per_gpu_gb"] = round(free, 2)
         out["utilization"] = utilization
@@ -2193,9 +2193,9 @@ def _parameters(engine: str, model: dict, request: PlanRequest,
             # we do. One token more than that, and it does not start.
             common["max_context"] = -1
         if fit["gpu_memory_utilization"] is not None:
-            # A busy box: vLLM's default 0.90 of the WHOLE card is more
-            # than is free, and it refuses to start. On the template's
-            # extra_args allowlist.
+            # A busy box: without the flag vLLM takes everything that is
+            # free (since 0.34), and the other work cannot grow. On the
+            # template's extra_args allowlist.
             extra.append(f"--gpu-memory-utilization "
                          f"{fit['gpu_memory_utilization']:.2f}")
         return {
