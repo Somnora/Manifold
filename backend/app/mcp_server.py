@@ -1970,8 +1970,8 @@ async def list_volumes(note: str = "") -> dict:
         GPU you want is unavailable - that is a real trap, not a hint.
       - it attaches to ONE instance at a time. `attached_to` names the
         holder; a launch naming a held volume is refused, not queued.
-      - it has NO bytes_used, on purpose. Nothing outside the instance can
-        read a detached disk, and a 0 there would claim it is empty.
+      - it has NO bytes_used: nothing outside the instance can read a
+        detached disk. `last_known_contents` is what was last seen on it;
         `size_gb` is what was provisioned, which is also what bills.
 
     To use one, pass its name as launch_gpu's `filesystem` with

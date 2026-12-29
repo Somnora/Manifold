@@ -70,6 +70,7 @@ from .data_safety import (
     copy_command,
     describe_home,
     describe_others,
+    describe_size,
     describe_unsaved,
     in_scope,
     local_path,
@@ -81,6 +82,7 @@ from .data_safety import (
     readable,
     real_name,
     read_copies_size,
+    read_use,
     remote_path,
     saved_as,
     split_declared_cache,
@@ -2638,8 +2640,43 @@ class Orchestrator:
             return {"filesystems_unknown": str(exc)}
         return {}
 
-    @staticmethod
-    def _volume_payload(disk: dict, row: dict | None) -> dict:
+    def note_volume_use(self, instance_id: str, disks: list[dict]) -> None:
+        """Keep how full a data volume is while a machine has it. Afterwards
+        nobody can look (Phase 445)."""
+        launch = self.db.find_launch_by_instance(instance_id) or {}
+        name = launch.get("filesystem")
+        if launch.get("provider") != "gcp" or not name:
+            return
+        for disk in disks:
+            if (disk["path"] == vol.mount_path(name)
+                    and disk.get("used_bytes") is not None):
+                self.db.record_volume_use(name, disk["used_bytes"])
+
+    def _what_is_on(self, name: str, row: dict | None) -> str | None:
+        """What Manifold itself knows about the files on a data volume, for
+        whoever is about to delete it. None: nothing."""
+        if row is None:
+            return None
+        said = []
+        if row["used_at"]:
+            said.append(f"{describe_size(row['used_bytes'])} were in use "
+                        f"when a machine last looked ({row['used_at'][:10]}).")
+        said.append(self._copies_on(name))
+        # Not "so it is empty": somebody may have formatted and mounted it by
+        # hand, and then our jobs wrote to it.
+        if not any(said) and row["formatted_at"] is None:
+            return "Manifold never formatted it, and no machine was seen using it."
+        return " ".join(filter(None, said)) or None
+
+    def _copies_on(self, name: str) -> str:
+        copies = self.db.saved_copies().get(name)
+        if not copies or not copies["size_bytes"]:
+            return ""
+        return (f"Files saved from machines that have ended are on it: "
+                f"{describe_size(copies['size_bytes'])} "
+                f"(measured {copies['measured_at'][:10]}).")
+
+    def _volume_payload(self, disk: dict, row: dict | None) -> dict:
         """One volume as a client sees it: Google's facts plus our overlay.
 
         No bytes_used and no "is it empty": a Persistent Disk cannot report
@@ -2662,6 +2699,7 @@ class Orchestrator:
             # "this disk was never formatted" are different facts, and the
             # first one is what makes a volume unusable rather than fresh.
             "known_to_manifold": row is not None,
+            "last_known_contents": self._what_is_on(disk["name"], row),
         }
         if row is not None:
             payload["created_at"] = row["created_at"]
@@ -2709,13 +2747,14 @@ class Orchestrator:
                 f"will not delete an attached disk; terminate that instance "
                 f"first (Manifold saves its files before it does).")
         if confirm_name != name:
+            known = self._what_is_on(name, self.db.get_volume(name))
             raise LaunchRejected(
                 428,
                 f"Deleting '{name}' permanently destroys the whole "
                 f"{disk['size_gb']} GiB disk in {disk['zone']}. There is no "
-                f"undo and no rescue - Manifold cannot read a detached disk, "
-                f"so it cannot tell you what is on it. To proceed, repeat "
-                f"the exact volume name in confirm_name.")
+                f"undo and no rescue, and Manifold cannot read a detached "
+                f"disk. {known or 'What is on it is not known.'} To proceed, "
+                f"repeat the exact volume name in confirm_name.")
         try:
             await provider.delete_volume(name, zone=disk["zone"])
         except ProviderUnavailable as exc:
@@ -2725,6 +2764,7 @@ class Orchestrator:
             # would have said nothing about which.
             raise LaunchRejected(502, str(exc), reason_code="provider") from exc
         self.db.delete_volume(name)
+        self.db.forget_saved_copies(name)
         self.db.record_audit(
             caller, "volume_deleted",
             f"{name}: {disk['size_gb']} GiB in {disk['zone']} destroyed")
@@ -4358,21 +4398,29 @@ class Orchestrator:
                 f"attached filesystem.",
             )
         if confirm_name != name:
-            gib = fs.bytes_used / (1024 ** 3)
+            copies = self._copies_on(name)
             raise LaunchRejected(
                 428,
-                f"Deleting '{name}' permanently destroys {gib:.1f} GiB in "
-                f"{fs.region}. There is no undo and no rescue. To proceed, "
-                f"repeat the exact filesystem name in confirm_name.",
+                f"Deleting '{name}' permanently destroys everything on it "
+                f"({self._lambda_counts(fs)}, in {fs.region}). "
+                f"{copies}{' ' * bool(copies)}There is no undo and no rescue. "
+                f"To proceed, repeat the exact filesystem name in confirm_name.",
             )
         await self.client.delete_filesystem(fs.id)
         self.db.forget_saved_copies(name)
         self.db.record_audit(
             current_principal(), "filesystem_deleted",
-            f"{name} in {fs.region} ({fs.bytes_used} bytes destroyed)",
+            f"{name} in {fs.region} ({self._lambda_counts(fs)})",
         )
-        return {"deleted": name, "region": fs.region,
-                "bytes_destroyed": fs.bytes_used}
+        return {"deleted": name, "region": fs.region}
+
+    @staticmethod
+    def _lambda_counts(fs) -> str:
+        """Its number can say 0 hours after a job wrote 50 GB."""
+        if fs.bytes_used is None:
+            return "Lambda does not say how much that is"
+        return (f"{describe_size(fs.bytes_used)} by Lambda's count, "
+                f"which is updated every few hours")
 
     def no_connection(self, instance_id: str) -> str:
         """Why nothing can be asked of an instance that `connections` has no
@@ -5180,6 +5228,8 @@ class Orchestrator:
             return None
         with going_on("keep the size of the saved copies"):
             self.db.record_saved_copies(filesystem, size)
+            self.note_volume_use(instance_id, [
+                {"path": vol.mount_path(filesystem), "used_bytes": read_use(out)}])
         return {"filesystem": filesystem, "size_bytes": size}
 
     def _declared_cache_dirs(self, instance_id: str) -> list[str]:

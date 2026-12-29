@@ -8826,8 +8826,9 @@ def create_app(
                 # The dollars are computed FROM the displayed GB, so the
                 # block can never contradict itself - a reader multiplying
                 # the two shown numbers must land on the shown estimate.
-                gb = round(
-                    sum((f.bytes_used or 0) for f in fs_list) / 1e9, 3)
+                # A filesystem that Lambda gives no number for: the sum is not
+                # known, and this ends as unreadable.
+                gb = round(sum(f.bytes_used for f in fs_list) / 1e9, 3)
                 storage_estimate = {
                     "filesystems": len(fs_list),
                     "gb_used": gb,

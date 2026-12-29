@@ -230,7 +230,7 @@ def disks(roots, others=("~", "/var/lib/docker")):
         if disk not in seen:
             seen.add(disk)
             said.append({"path": str(place), "total_bytes": space.total,
-                         "free_bytes": space.free})
+                         "used_bytes": space.used, "free_bytes": space.free})
     return {"disks": said}
 
 

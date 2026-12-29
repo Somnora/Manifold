@@ -24257,3 +24257,31 @@ was queued and ended with the same sentence as its error.
   somebody without Lambda it asked every ten seconds and got an error each time.
 
 **Tried:** the walk again, with Shadeform alone: from its key to a served model.
+
+## 2026-12-29 - Phase 445: what is on it is said before it is deleted
+
+**Found** on a walk of somebody with Google Cloud alone (a stand-in for its Compute API). A machine was ended, its unsaved
+file was copied to the data volume, and the volume was deleted a minute later. The question said that Manifold "cannot tell
+you what is on it", though it had put the file there itself and had measured what it took (Phase 157). For a filesystem at
+Lambda the question named "0 B": Lambda's description calls its count approximate and "updated every few hours", so it says
+that about 50 GB written an hour ago. A count that Lambda left out was made into 0 as well.
+
+**Decided**
+- A machine that has a data volume is asked how full it is, with the look at its disks every two minutes and once more after
+  a termination copied its files there. The volume's row keeps the number with its time (`used_bytes`, `used_at`).
+- `/volumes` has `last_known_contents`: one sentence with that number and with what was saved from ended machines, or null
+  when nothing is known. It is a sentence and not a `bytes_used`, because it is as old as the day it names. The Storage page
+  shows it in the row and in the question, and the refusal without a confirmed name has it too, so there is one wording.
+- A filesystem's number is called Lambda's count, with how old it can be, and the copies are named beside it. The answer to a
+  deletion no longer has `bytes_destroyed`: nobody knows that. A count that is not there is null, and the storage estimate
+  then stays away.
+- The record of the copies goes with a deleted volume, as it does with a filesystem. A new one of that name inherited it.
+
+- A volume that Manifold never formatted is not called empty. My first wording did, and the walk showed it beside a file
+  that had just been saved there: somebody can format and mount a disk by hand, and jobs then write to it.
+
+**Not decided:** the deletion is not refused. The name has to be typed, and whoever types it has read the sentence above.
+
+**Also:** `files-panel.mjs` still waited for "1 files", which Phase 440 had corrected on the page, and failed since then.
+
+**Not tried:** a real volume at Google and a real filesystem at Lambda.

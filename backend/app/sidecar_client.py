@@ -68,7 +68,8 @@ class SidecarClient(abc.ABC):
         raise SidecarError("this machine does not say what is running")
 
     async def disks(self) -> dict:
-        """How full its disks are: {disks: [{path, total_bytes, free_bytes}]}.
+        """How full its disks are:
+        {disks: [{path, total_bytes, used_bytes, free_bytes}]}.
         Raises where that cannot be told."""
         raise SidecarError("this machine does not say how full its disks are")
 

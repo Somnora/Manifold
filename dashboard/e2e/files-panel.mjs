@@ -65,7 +65,7 @@ await withSshBackend("files-panel", async ({ page, folder, base, tell, shot }) =
   fs.renameSync(path.join(volume, "gone"), path.join(volume, strange));
 
   await page.getByRole("button", { name: "Sizes", exact: true }).click();
-  await page.getByText("3.0 MB · 1 files").waitFor();
+  await page.getByText("3.0 MB · 1 file").waitFor();
   ok(true, "a folder has the size of all that is in it");
 
   await row("latest").hover();

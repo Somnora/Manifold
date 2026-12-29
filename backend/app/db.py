@@ -521,7 +521,9 @@ CREATE TABLE IF NOT EXISTS volumes (
     size_gb         INTEGER NOT NULL,
     created_at      TEXT NOT NULL,
     formatted_at    TEXT,
-    fstype          TEXT
+    fstype          TEXT,
+    used_bytes      INTEGER,    -- as a machine that had it last saw it
+    used_at         TEXT
 );
 
 -- What the copies of ended machines (<filesystem>/ephemeral-backup/) took when
@@ -1249,6 +1251,9 @@ class Database:
         # Phase 144: where to go on reading a job's log after the link broke.
         self._ensure_column("task_logs", "box_line", "INTEGER")
         self._ensure_column("notifications", "cleared", "INTEGER NOT NULL DEFAULT 0")
+        # Phase 445: how full a volume was when a machine could last look.
+        self._ensure_column("volumes", "used_bytes", "INTEGER")
+        self._ensure_column("volumes", "used_at", "TEXT")
         self._migrate_clusters_phase118()
         self._summarize_unsummarized_capsule_results()
         self._lock = threading.Lock()
@@ -2146,6 +2151,10 @@ class Database:
             (utcnow(), fstype, name),
         )
         return cur.rowcount > 0
+
+    def record_volume_use(self, name: str, used_bytes: int) -> None:
+        self._execute("UPDATE volumes SET used_bytes = ?, used_at = ? WHERE name = ?",
+                      (used_bytes, utcnow(), name))
 
     def delete_volume(self, name: str) -> bool:
         cur = self._execute("DELETE FROM volumes WHERE name = ?", (name,))

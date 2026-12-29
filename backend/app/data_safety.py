@@ -590,14 +590,23 @@ def backup_destination(filesystem: str, launch: dict | None = None, *,
 
 
 def measure_copies_command(filesystem: str) -> str:
-    """How much storage all saved copies on this filesystem take, in KB."""
-    return f"du -sk {shlex.quote(f'/lambda/nfs/{filesystem}/{BACKUP_DIR}')}"
+    """How much storage all saved copies on this filesystem take, in KB, and on
+    a second line how full it is."""
+    there = f"/lambda/nfs/{filesystem}"
+    return (f"du -sk {shlex.quote(f'{there}/{BACKUP_DIR}')} && "
+            f"df -Pk {shlex.quote(there)} | tail -n 1")
 
 
 def read_copies_size(stdout: str) -> int | None:
     """Bytes, from what `du -sk` printed. None when that is not a number."""
     first = stdout.split(maxsplit=1)[:1]
     return int(first[0]) * 1024 if first and first[0].isdecimal() else None
+
+
+def read_use(stdout: str) -> int | None:
+    """Bytes in use, from the line of `df -Pk` below that. None without one."""
+    fields = stdout.strip().partition("\n")[2].split()
+    return int(fields[2]) * 1024 if len(fields) > 2 and fields[2].isdecimal() else None
 
 
 def summarize(report: dict) -> str:

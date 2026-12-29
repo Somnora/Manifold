@@ -1763,8 +1763,9 @@ class Dispatcher:
         if at is not None and now - at < DISK_LOOK_SECONDS:
             return
         try:
-            low = [d for d in (await sidecar.disks())["disks"]
-                   if instance_disks.is_nearly_full(d)]
+            disks = (await sidecar.disks())["disks"]
+            self.orchestrator.note_volume_use(instance_id, disks)
+            low = [d for d in disks if instance_disks.is_nearly_full(d)]
         except Exception:   # noqa: BLE001 - not known; asked again next time
             return
         self._low_disks[instance_id] = (now, low)

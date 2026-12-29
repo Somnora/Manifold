@@ -345,7 +345,7 @@ export type Filesystem = {
   region: string;
   mount_point: string;
   is_in_use: boolean;
-  bytes_used: number;
+  bytes_used: number | null; // Lambda's count, hours behind. null: it gave none
   // Files of ended machines, in ephemeral-backup/ on it. null: never measured.
   saved_copies: { size_bytes: number; measured_at: string } | null;
 };
@@ -373,6 +373,9 @@ export type Volume = {
   // formatted and will not be mounted, because neither is safe on a disk
   // whose history is unknown.
   known_to_manifold: boolean;
+  // A sentence: how full it was when a machine last looked, and what of ended
+  // machines was saved there. null: nothing is known.
+  last_known_contents: string | null;
   // Present only when known_to_manifold. formatted_at null = never
   // formatted, which is what permits exactly one format.
   created_at?: string;
@@ -1334,7 +1337,7 @@ export const api = {
     ),
 
   deleteFilesystem: (name: string, confirmName: string) =>
-    request<{ deleted: string; region: string; bytes_destroyed: number }>(
+    request<{ deleted: string; region: string; }>(
       `/filesystems/${encodeURIComponent(name)}?confirm_name=${encodeURIComponent(confirmName)}`,
       { method: "DELETE" },
     ),

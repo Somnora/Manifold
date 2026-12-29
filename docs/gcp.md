@@ -96,8 +96,10 @@ delete it.
 
 Manifold never reports a `bytes_used` for a volume, anywhere. Nothing
 outside the instance can read a detached disk, and a `0` there would claim
-it is empty. To see what is on one, launch a box with it attached and use
-the Files panel.
+it is empty. What it does say, on the Storage page and before you delete one,
+is what it saw while a machine had the volume: how much was in use, and what it
+saved there from machines that have ended, each with its day. To see the files
+themselves, launch a box with it attached and use the Files panel.
 
 ### A machine that was turned off
 

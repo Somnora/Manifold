@@ -454,7 +454,7 @@ class RealLambdaClient(LambdaClient):
                 mount_point=fs["mount_point"],
                 region=fs["region"]["name"],
                 is_in_use=fs["is_in_use"],
-                bytes_used=fs.get("bytes_used", 0),
+                bytes_used=fs.get("bytes_used"),    # Lambda may leave it out
             )
             for fs in data
         ]

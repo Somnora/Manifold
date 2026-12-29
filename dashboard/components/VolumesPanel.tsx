@@ -11,7 +11,8 @@ import { ONCE, usePolling } from "@/lib/usePolling";
 // outside the instance can read it, which is also why there is no
 // bytes_used column here and never a "0 GiB used". What a detached disk CAN
 // tell you is its provisioned size, its zone, and who is holding it - and
-// those are exactly the three things that decide a launch.
+// those are exactly the three things that decide a launch. What a machine that
+// had it last saw on it comes from Manifold's own notes, with the day.
 //
 // Three facts this panel exists to put in front of someone before they
 // create one: a volume is zonal (so it pins where you can launch), it
@@ -157,7 +158,14 @@ export function VolumesPanel() {
                 <td className="px-3 py-2 whitespace-nowrap text-zinc-600">
                   ${v.list_price_usd_per_month.toFixed(2)}/mo
                 </td>
-                <td className="px-3 py-2 text-zinc-600">{volumeState(v)}</td>
+                <td className="px-3 py-2 text-zinc-600">
+                  {volumeState(v)}
+                  {v.last_known_contents && (
+                    <span className="block text-xs text-zinc-500">
+                      {v.last_known_contents}
+                    </span>
+                  )}
+                </td>
                 <td className="px-3 py-2 text-right">
                   <button
                     onClick={() => {
@@ -201,9 +209,10 @@ export function VolumesPanel() {
       {deleteTarget ? (
         <div className="flex flex-wrap items-end gap-3 rounded border border-red-200 bg-red-50 p-3">
           <label className="block text-xs font-medium text-red-700">
-            Type {deleteTarget} to confirm. This destroys the whole disk;
-            Manifold cannot read a detached disk, so it cannot tell you what
-            is on it first.
+            Type {deleteTarget} to confirm. This destroys the whole disk, and
+            Manifold cannot read a detached one.{" "}
+            {volumes.find((v) => v.name === deleteTarget)
+              ?.last_known_contents ?? "What is on it is not known."}
             <input
               autoFocus
               className="mt-1 block w-64 rounded border border-red-300 bg-white px-2.5 py-1.5 font-mono text-sm"

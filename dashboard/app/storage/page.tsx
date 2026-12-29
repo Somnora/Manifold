@@ -325,8 +325,13 @@ function Filesystems() {
           ) : (
             <div className="flex flex-wrap items-end gap-3">
               <label className="block text-xs font-medium text-red-700">
-                Type {fs.name} to confirm permanent deletion of{" "}
-                {formatBytes(fs.bytes_used ?? 0)} in {fs.region}
+                Type {fs.name} to confirm. This deletes everything on it for
+                good.{" "}
+                {fs.bytes_used === null
+                  ? "Lambda does not say how much that is."
+                  : `Lambda counts ${formatBytes(fs.bytes_used)}, and updates that only every few hours.`}
+                {!!fs.saved_copies?.size_bytes &&
+                  ` Files saved from ended machines took ${formatBytes(fs.saved_copies.size_bytes)} here on ${formatDate(fs.saved_copies.measured_at)}.`}
                 <input
                   autoFocus
                   className="mt-1 block w-64 rounded border border-red-300 bg-white px-2.5 py-1.5 font-mono text-sm"

@@ -244,7 +244,46 @@ async function endedByName(page, box, fleet, launched) {
   await only("a job", () => page.getByRole("button", { name: "Cancel", exact: true }).first().click(), job);
 }
 
-const checks = [jobs, settings, workspace, somebodyElses];
+// Nobody can look into a filesystem or a volume that no machine has. What is
+// known of it was not said: "deletion of 0 B" for 50 GB written an hour ago.
+async function storage() {
+  const page = await newPage();
+  const crops = { name: "crops", region: "us-east-1", mount_point: "/lambda/nfs/crops", is_in_use: false,
+                  bytes_used: 0, saved_copies: { size_bytes: 3 * 2 ** 30, measured_at: "2026-12-01T00:00:00+00:00" } };
+  await answer(page, "/filesystems", { filesystems: [
+    crops, { ...crops, name: "silent", bytes_used: null, saved_copies: null }] });
+  const volume = { name: "seeds", zone: "us-x1-a", size_gb: 200, status: "READY", attached_to: [],
+                   mount_point: "/lambda/nfs/seeds", list_price_usd_per_month: 20, known_to_manifold: true,
+                   formatted_at: "2026-12-01T00:00:00+00:00", fstype: "ext4",
+                   last_known_contents: "12.0 GB were in use when a machine last looked (2026-12-01)." };
+  await answer(page, "/volumes", { price_basis: "", volumes: [
+    volume, { ...volume, name: "blank", last_known_contents: null }] });
+  await page.goto(`${BASE}/storage`, { waitUntil: "domcontentloaded" });
+  const question = async (name, open) => {
+    await open();
+    const text = await page.locator("label", { hasText: `Type ${name} to confirm.` }).innerText();
+    await page.getByRole("button", { name: "Cancel", exact: true }).last().click();
+    return text.replace(/\s+/g, " ");
+  };
+  const filesystem = (name) => question(name, async () => {
+    await page.locator("select", { has: page.locator(`option[value="${name}"]`) }).first().selectOption(name);
+    await page.getByRole("button", { name: `Delete ${name}...` }).click();
+  });
+  const said = await filesystem("crops");
+  ok(/Lambda counts 0 B, and updates that only every few hours\. Files saved from ended machines took 3\.0 GB here on /
+       .test(said), `a filesystem: whose count it is, and what was saved there (${said})`);
+  const silent = await filesystem("silent");
+  ok(/Lambda does not say how much that is\./.test(silent) && !/ended machines|0 B/.test(silent),
+     `a filesystem without a count is not called empty (${silent})`);
+  const disk = (name) => question(name, () => page.getByRole("row", { name: new RegExp(`^${name}`) })
+    .getByRole("button", { name: "Delete" }).click());
+  const known = await disk("seeds");
+  ok(known.includes(volume.last_known_contents), `a volume: what a machine last saw on it (${known})`);
+  const unknown = await disk("blank");
+  ok(/What is on it is not known\./.test(unknown), `and a volume that nobody looked at (${unknown})`);
+}
+
+const checks = [jobs, settings, workspace, somebodyElses, storage];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();
