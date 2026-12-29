@@ -12,6 +12,7 @@ import time
 
 import pytest
 
+from app import hf_lookup
 from app.hf_lookup import _group_gguf, gguf_of_tag, least_download_gb, parse_model_metadata
 from app.model_compiler import PlanRequest, _gguf_choice, compile_serving_plan
 from tests.test_model_compiler import option
@@ -157,3 +158,62 @@ def test_a_repo_with_thousands_of_files_is_read_quickly():
     started = time.process_time()
     assert len(_group_gguf(many)) == 3_000
     assert time.process_time() - started < 5
+
+
+# -- a GGUF repo that holds other files as well (Phase 394) ------------------
+
+def beside(*names, **sizes_gb):
+    """The metadata of a repo with these files beside its GGUF ones."""
+    meta = parse_model_metadata("org/m-GGUF", {
+        "siblings": siblings(**sizes_gb) + [{"rfilename": n, "size": 60_000_000} for n in names],
+        "safetensors": {"parameters": {"BF16": 30_000_000}, "total": 30_000_000},
+        "gguf": {"architecture": "qwen4exp", "total": 56_000_000_000, "context_length": 262_144}},
+        None)
+    return meta, lambda **asked: compile_serving_plan(
+        meta, PlanRequest(**{"model_id": "org/m-GGUF", **asked}),
+        [option("gpu_1x_h100_pcie", vram=80.0, price=3.29)])
+
+
+@pytest.mark.parametrize("name", [
+    "adapter_model.safetensors", "bf16/model-00001-of-00033.safetensors",
+    "dflash2/model.safetensors", "default-voice.safetensors"])
+def test_a_safetensors_file_beside_the_model_does_not_make_it_one_for_vllm(name):
+    """The second most downloaded GGUF repo holds a LoRA. The plan was a vLLM server
+    with 0.06 GB of weights, and vLLM finds no config.json there and ends."""
+    meta, plan = beside(name, "README.md", **{"M-Q4_K_M": 38.58})
+    assert meta["is_gguf"] is True
+    assert (meta["weights_gb"], meta["params_b"]) == (None, 56.0)    # and not the LoRA's
+    got = plan()
+    assert (got["engine"], got["weights_gb"]) == ("llamacpp", 38.58)
+    assert got["parameters"]["model"] == "org/m-GGUF:Q4_K_M"
+
+
+@pytest.mark.parametrize("config", ["config.json", "params.json"])
+def test_a_repo_with_both_forms_is_served_by_vllm_unless_the_gguf_is_asked_for(config):
+    meta, plan = beside(config, "model.safetensors", **{"M-Q4_K_M": 38.58})
+    assert meta["is_gguf"] is False
+    assert plan()["engine"] == "vllm"
+    for asked in ({"model_id": "org/m-GGUF:Q4_K_M"}, {"engine_preference": "llamacpp"}):
+        got = plan(**asked)
+        assert (got["engine"], got["weights_gb"]) == ("llamacpp", 38.58)
+        assert got["parameters"]["model"] == "org/m-GGUF:Q4_K_M"
+        assert not any("has none" in w for w in got["warnings"])
+
+
+@pytest.mark.parametrize("extra, gb", [([], None), (["config.json"], 0.1)])
+async def test_the_size_in_the_launch_form_is_not_that_of_a_lora(extra, gb, monkeypatch):
+    names = ["M-Q4_K_M.gguf", "adapter_model.safetensors", *extra]
+
+    async def fetch(url, headers):
+        return 200, {"siblings": [{"rfilename": n, "size": 100_000_000} for n in names],
+                     "safetensors": {"parameters": {"BF16": 50_000_000}, "total": 50_000_000}}
+    monkeypatch.setattr(hf_lookup, "_httpx_fetch", fetch)
+    found = await hf_lookup.lookup_weights_gb("org/m-GGUF")
+    assert (found and found["weights_gb"]) == gb
+
+
+def test_a_repo_without_any_gguf_stays_what_it_was():
+    meta, plan = beside("config.json", "model.safetensors")
+    assert meta["is_gguf"] is False and plan()["engine"] == "vllm"
+    got = plan(engine_preference="llamacpp")
+    assert got["engine"] == "vllm" and any("has none" in w for w in got["warnings"])

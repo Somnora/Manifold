@@ -92,6 +92,17 @@ def _has_python(api: dict) -> bool:
                for sibling in api.get("siblings") or [])
 
 
+def _is_gguf(names: list[str]) -> bool:
+    """Whether the model in a repo with these files is there for llama.cpp only.
+
+    vLLM and SGLang read a config beside the safetensors. Without one those are a
+    LoRA, a voice, a copy in a folder: 35 of the 400 most downloaded GGUF repos
+    hold such files (Phase 394)."""
+    loads = (any(name.endswith(".safetensors") for name in names)
+             and ("config.json" in names or "params.json" in names))
+    return not loads and any(name.lower().endswith(".gguf") for name in names)
+
+
 def _published_bytes(api: dict) -> int | None:
     """The size of the weight files that vLLM loads (Phase 383): Mistral's
     consolidated ones where there are any, else those that the index names, and
@@ -128,6 +139,8 @@ async def lookup_weights_gb(model_id: str, token: str = "") -> dict | None:
             f"{HF_BASE}/api/models/{model_id}?blobs=true", headers)
         if status >= 400 or not isinstance(data, dict):
             return None      # missing, private without token, rate-limited
+        if _is_gguf([str(s.get("rfilename") or "") for s in data.get("siblings") or []]):
+            return None      # the quant decides, and what is stated is not the model
         await _read_index(_httpx_fetch, HF_BASE, model_id, data, headers)
     except Exception:
         logger.debug("HF lookup for %s failed", model_id, exc_info=True)
@@ -722,11 +735,9 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
     # -- files: safetensors vs GGUF --
     siblings = [s for s in (api.get("siblings") or []) if isinstance(s, dict)]
     names = [str(s.get("rfilename") or "") for s in siblings]
-    has_safetensors = any(n.endswith(".safetensors") for n in names)
     meta["gguf_files"] = _group_gguf(siblings)
     if siblings:
-        meta["is_gguf"] = (any(n.lower().endswith(".gguf") for n in names)
-                           and not has_safetensors)
+        meta["is_gguf"] = _is_gguf(names)
     elif "gguf" in tags or api.get("gguf"):
         meta["is_gguf"] = True
     # else: no file list in the answer -> stays None (unknown)
@@ -813,6 +824,8 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
 
     # -- size --
     method = (meta["quantization_config"] or {}).get("method")
+    if meta["is_gguf"]:         # what is counted there is not the model
+        api = {**api, "safetensors": None, "siblings": []}
     st = api.get("safetensors") if isinstance(api.get("safetensors"),
                                               dict) else {}
     per_dtype = st.get("parameters") if isinstance(st.get("parameters"),

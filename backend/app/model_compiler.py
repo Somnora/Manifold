@@ -1447,9 +1447,15 @@ def select_engine(model: dict, request: PlanRequest
     architecture and for what vLLM cannot serve, vLLM for everything else."""
     warnings: list[str] = []
     model_id = request.model_id
-    is_gguf = bool(model.get("is_gguf")) or model_id.lower().endswith(
-        ".gguf")
+    from .hf_lookup import gguf_of_tag, split_model_ref
     pref = request.engine_preference
+    files, quant = model.get("gguf_files") or [], split_model_ref(model_id)[1]
+    # A repo that holds the model in both forms: the reference or the preference
+    # says that the GGUF file is meant.
+    named = bool(files) and (gguf_of_tag(files, quant) is not None if quant
+                             else pref == "llamacpp")
+    is_gguf = bool(model.get("is_gguf")) or named or model_id.lower().endswith(
+        ".gguf")
     if is_gguf:
         if pref in ("vllm", "sglang"):
             warnings.append(f"{pref} does not serve GGUF repos here; "

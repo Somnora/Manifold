@@ -23336,3 +23336,19 @@ ends at once, on a machine that costs money.
 model, and a job that somebody writes by hand would still go by the tag.
 
 **Not tried** with a real machine.
+
+## 2026-12-28 - Phase 394: a GGUF repo that holds a LoRA is still a GGUF repo
+
+One `.safetensors` file anywhere in a repo made it a model for vLLM. AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF, the second most downloaded GGUF repo, holds a LoRA and a copy in
+a folder: the plan was a vLLM server with 0.06 GB of weights on the smallest machine, and vLLM ends there at once, because it finds no config.json. 35 of the 400 most
+downloaded GGUF repos are like that.
+
+**Decided**
+- A repo is for vLLM when it has safetensors and, in its first folder, the config that vLLM reads (`config.json`, or `params.json` for Mistral's own form). Every other repo with a
+  `.gguf` file is for llama.cpp, and what HuggingFace counts in the safetensors there is not taken for the size of the model, also not in the launch form's hint.
+- A repo that holds the model in both forms goes to vLLM as before. The GGUF file is served when the reference names a quant that is there (`owner/repo:Q4_K_M`) or llama.cpp is
+  chosen. Both were ignored: the first one ended in a vLLM server with a name that HuggingFace does not know, the second in "this model has none".
+
+**Alternative:** leaving out safetensors in folders and those called adapter. Six of the 35 have others in the first folder, under names of their own.
+
+**Not tried** with a real machine.
