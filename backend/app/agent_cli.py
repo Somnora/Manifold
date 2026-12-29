@@ -814,7 +814,7 @@ class AgentCLI:
                 # Asked without the token: when Manifold does not run, another
                 # program may have its port.
                 try:
-                    health = (await self._client.get("/health")).json()
+                    health = (await self._client.get("/health", timeout=10.0)).json()
                 except ValueError:
                     health = None
                 if not isinstance(health, dict) or "mock" not in health:
@@ -825,6 +825,15 @@ class AgentCLI:
             resp = await self._client.request(
                 method, path, json=json_body, params=params, headers=self._headers
             )
+        except (httpx.ReadTimeout, httpx.WriteTimeout) as exc:
+            sent = self._is_manifold    # else it hung at the question who is there
+            raise CliHttpError(
+                0,
+                f"Manifold at {self.api_url} is there but does not answer. "
+                + ("What you asked for may still happen: look before you ask again. "
+                   if sent else "Nothing was sent. ")
+                + "Do not start a second one; `manifold-doctor` says more.",
+            ) from exc
         except httpx.HTTPError as exc:
             raise CliHttpError(
                 0,

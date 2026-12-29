@@ -274,6 +274,7 @@ class _TokenForManifold(httpx.Auth):
     with the token. So who answers is asked first, without it, and again when
     nothing was heard for a while."""
     QUIET_SECONDS = 10.0
+    ANSWER_SECONDS = 10.0       # the longest stall ever measured was 4.4
 
     def __init__(self, api_url: str, token: str):
         self._health = f"{api_url.rstrip('/')}/health"
@@ -282,8 +283,11 @@ class _TokenForManifold(httpx.Auth):
 
     async def async_auth_flow(self, request):
         if time.monotonic() - self._heard >= self.QUIET_SECONDS:
-            answer = yield httpx.Request(
-                "GET", self._health, extensions=request.extensions)     # its timeouts
+            limits = request.extensions.get("timeout") or {}
+            limits = {**limits, "read": min(limits.get("read") or self.ANSWER_SECONDS,
+                                            self.ANSWER_SECONDS)}
+            answer = yield httpx.Request("GET", self._health,
+                                         extensions={"timeout": limits})
             await answer.aread()
             try:
                 known = "mock" in answer.json()
@@ -344,23 +348,27 @@ async def _version_drift() -> str:
 # takes to start.
 RESTART_SECONDS = 40.0
 START_SECONDS = 9.0
+_late_rows: set[asyncio.Task] = set()
 REFUSED_AGAIN_SECONDS = 3.0
 _app_answered = False
 
 
 async def _ask(method: str, path: str, *, wait_at_most: float | None = None,
-               **options) -> httpx.Response:
-    """One request to the backend. A REFUSED CONNECTION IS TRIED AGAIN: the
+               timeout: float | None = None, **options) -> httpx.Response:
+    """One request to the backend, with an answer within `timeout` seconds or
+    none. A REFUSED CONNECTION IS TRIED AGAIN: the
     request never arrived, so repeating anything - including a launch - cannot
     double an effect. TIMEOUTS ARE NEVER RETRIED: a timed-out request may have
     landed, and replaying it could launch twice."""
     global _app_answered
     usual = RESTART_SECONDS if _app_answered else START_SECONDS
     patience = usual if wait_at_most is None else min(usual, wait_at_most)
+    timeout = timeout or _in_time(60.0)
     waited = 0.0
     while True:
         try:
-            resp = await _http().request(method, path, **options)
+            resp = await _http().request(
+                method, path, timeout=max(timeout - waited, min(timeout, 5.0)), **options)
             _app_answered = True
             return resp
         except httpx.ConnectError:
@@ -408,6 +416,13 @@ def _call_seconds() -> float:
     return max(min(allowed, limit), 1.0)
 
 
+def _in_time(seconds: float) -> float:
+    """`seconds`, or less, so that the client still hears what we have to say
+    when no answer comes: "the request may have landed" keeps an agent from
+    launching a second machine, and after 60 seconds nobody read it."""
+    return min(seconds, _call_seconds() + 5.0)
+
+
 def _seconds(asked: float | None, least: float = 0.0) -> float:
     """How long to wait when an agent asked for `asked` seconds, or did not
     say: as long as its client lets it."""
@@ -439,7 +454,7 @@ async def _wait(tool: str, path: str, over, *, note: str, args: dict,
             tool, "GET", path, note=note, args=args, audit_to=said,
             params={**(params or {}), called: part},
             # Room past that, so that a wait is not taken for a dead backend.
-            request_timeout=part + 15.0, refused_at_most=part)
+            request_timeout=_in_time(part + 15.0), refused_at_most=part)
         left = deadline - loop.time()
         # Not `"error" in answer`: a launch has a field of that name.
         done = (not _app_answered if answer.get("unreachable")
@@ -520,7 +535,7 @@ async def _call(
     `audit_to` gets the text of the audit row, which is then not written:
     _wait writes one for all its requests.
 
-    `request_timeout` overrides the client's default 60s ceiling for calls
+    `request_timeout` overrides the usual limit (_in_time) for calls
     that legitimately hold the socket longer (the wait_for_launch long-poll
     parks server-side for up to 300s).
 
@@ -546,7 +561,7 @@ async def _call(
     try:
         resp = await _ask(
             method, path, json=body, params=params, wait_at_most=refused_at_most,
-            **({"timeout": request_timeout} if request_timeout else {}))
+            timeout=request_timeout)
         # A healthy backend answers JSON. A 500 that escaped the route,
         # though, is a Starlette plain-text "Internal Server Error" page —
         # calling .json() on that raises a cryptic "Expecting value" decode
@@ -565,7 +580,22 @@ async def _call(
         except ValueError:
             payload = {"detail": (resp.text or "").strip()[:300]
                        or f"HTTP {resp.status_code} (non-JSON response)"}
-    except (httpx.ReadTimeout, httpx.WriteTimeout):
+    except (httpx.ReadTimeout, httpx.WriteTimeout) as exc:
+        asked = getattr(exc, "_request", None)
+        if asked is not None and asked.url.path.endswith("/health"):
+            # It hung at the question who is there (_TokenForManifold), so the
+            # call itself was never sent. Nor would its audit row arrive.
+            if audit_to is not None:
+                audit_to.append("not sent: the backend does not answer")
+            return {
+                "error": f"The Manifold backend at {API_URL} is there but does "
+                         f"not answer. {tool} was NOT sent, so nothing happened: "
+                         f"wait a minute, then make this call again. Do not "
+                         f"start a second Manifold. GPU instances are unaffected "
+                         f"and still billing. If it goes on, tell the user that "
+                         f"Manifold hangs and has to be quit and opened again.",
+                "unreachable": True,
+            }
         # The request was SENT and no answer came back in time. That is
         # not "the app is not running": the backend may still be working
         # on it, and a launch or deploy may already exist. Saying
@@ -584,7 +614,11 @@ async def _call(
             "unreachable": True,
             "timed_out": True,
         }
-        await record(result["error"])
+        # The row for the audit log is not waited for: the client leaves soon.
+        writing = asyncio.create_task(record(result["error"]))
+        _late_rows.add(writing)         # or nothing holds it until it is done
+        writing.add_done_callback(_late_rows.discard)
+        await asyncio.wait({writing}, timeout=1.0)
         return result
     except httpx.HTTPError as exc:
         result = {
@@ -1731,7 +1765,7 @@ async def run_command(instance_id: str, command: str, timeout: float = 45,
         note=note, args={"instance_id": instance_id, "command": command[:200]},
         body={"command": command, "timeout": timeout,
               "max_output_chars": max(200, min(int(max_output_chars), 65_536))},
-        request_timeout=timeout + 10.0,
+        request_timeout=_in_time(timeout + 10.0),
     )
 
 

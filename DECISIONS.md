@@ -23812,3 +23812,22 @@ port 8000, although the app takes the next free one since phase 216. And it said
   every look, because the port can be another one after a restart.
 - A record of running instances that cannot be read is said to be that. It counted as "none".
 - The doctor has a real `--help`, and refuses an option it does not know. Before, both ran every check.
+
+## 2026-12-29 - Phase 423: an answer before the client leaves
+
+**What happened.** When the backend hangs, the MCP bridge waited 60 seconds for it and 5 more for the row in the audit log.
+Codex and the Claude desktop app give up on a call after about 60. So "The request MAY HAVE LANDED: look for it before you
+launch again", which is there to keep an agent from paying for a second machine, was written for nobody: measured with the
+real bridge, it came after 65 seconds. The same text also came when nothing had been sent at all, because the backend hung
+at the question who answers there (phase 216).
+
+**Decided**
+- `_in_time`: no request waits longer than the client's own patience plus five seconds, so 55 for most clients. Claude Code
+  waits longer and keeps the 60 seconds, and the long limits of its waiting calls.
+- The question who answers has ten seconds of its own. The worst stall ever measured was 4.4. When it is not answered the
+  agent hears that nothing was sent, and that the call can be made again.
+- Neither text says "not running": an agent that starts a second Manifold helps nobody.
+- The row in the audit log is written on the side in that case, and the answer waits one second for it.
+- `generate_training_config` keeps its 900 seconds. Its model may write for minutes, and the clients that wait that long
+  should get the answer.
+- `manifold-agent` says the same two things. It said "cannot reach Manifold, start the backend".
