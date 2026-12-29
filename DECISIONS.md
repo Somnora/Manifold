@@ -24545,3 +24545,16 @@ The form opened on `axolotl-finetune`, the first of 21 names in the alphabet, wi
   closed one, and the button would do nothing.
 - Found by the new check: a preset that was clicked again after another model had been typed did nothing, because the form
   was filled in anew only for another model. Every click fills it in now.
+
+## 2026-12-29 - Phase 466: a shell with joined options, and commands handed to other programs
+
+`bash -euo pipefail -c 'rm -rf x'`, which agents write all the time, counted as an ordinary change and not as destructive:
+the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the script. So did `docker exec box rm -rf
+/data` and `caffeinate -i rm -rf x`, because nobody knows which words of an unknown program are a command.
+
+- An `o` or `O` takes the next word in a joined option as well. In zsh its value can be attached, and then the next word is
+  the script: what was taken for a value and is more than a name is read as a script too.
+- An `rm` or a shell among the arguments of a program that is not on the read-only list is read as a command, and counts
+  when it is worse than a change. A list of all programs that start others would never be complete.
+- `git rm -r` stays what it was: what it removes is in the history. `git worktree remove --force` is destructive now.
+- Too careful in rare cases (`npm rm -r x`): it asks once more. The other way round it would not have asked.
