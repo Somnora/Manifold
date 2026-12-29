@@ -22,6 +22,7 @@ on:
       - .github/workflows/outside.yml
       - scripts/check-engine-names.py
       - scripts/check-model-families.py
+      - scripts/check-repo-code.py
       - scripts/check-agent-commands.py
       - scripts/check-lambda-api.py
       - scripts/check-shadeform-api.py
@@ -59,6 +60,10 @@ jobs:
         if: always()
         working-directory: backend
         run: uv run python ../scripts/check-model-families.py
+      - name: Try which models need the code from their repo
+        if: always()
+        working-directory: backend
+        run: uv run python ../scripts/check-repo-code.py
 
   lambda:
     name: Lambda takes what we send, and sends what we read

@@ -23108,3 +23108,23 @@ and Mistral Large 3 and 4 and some 4-bit Mistral models had no size at all.
 - **The number of parameters is left out** when HuggingFace counted less than 95 percent of the files. The launch form's hint then speaks of the size alone.
 - **Tried with the real repos** in vLLM's recipes and the most used models of the month.
 - The invented repos of mock mode have an index now, as real ones in several files do.
+
+## 2026-12-28 - Phase 384: who needs the code from the model's repo
+
+Some repos bring a config or a tokenizer as Python. The engines run it only with `--trust-remote-code`, which Manifold refuses unless policy.yaml permits
+it. Our table named the families by hand, and it was wrong both ways: Kimi K2.5, K2.6 and K2.7 could not be deployed although they start without it, and
+Qwen4, MiMo V2.5 and about 30 more were planned as if nothing was missing. Such a server stops as soon as it starts, on a machine that costs money.
+Carbon 3B stood on the Jobs page's shelf and could never start.
+
+- **Tried instead of read.** The transformers that vLLM accepts (5.27.1) loaded the tokenizer of 573 real repos without their code, on this computer and
+  without weights. For a config it is enough to know whether transformers or vLLM has a class for its type.
+- **Two sets by model type** (`NEEDS_REPO_CODE`, `IGNORES_REPO_CODE` in model_compiler.py) instead of a mark on each recipe: many of these types have no
+  recipe. For everything else that brings such code the plan says that we do not know.
+- **The repo decides too**: a copy that was made without the code does not need it. For that `tokenizer_config.json` is read as well, but only where
+  Python lies in the repo.
+- **llama.cpp never needs it.** A GGUF of a Kimi was refused for nothing.
+- **Said at the queue as well**, going by the name, beside the advice about parsers (`parser_advice`).
+- **Qwen4 stays refused by default**, also Red Hat's copy, whose tokenizer does load: vLLM's chat for Qwen4 asks for the encoder from the repo. The rule
+  that policy.yaml has to permit such code stays as it was.
+- **Every Monday** `scripts/check-repo-code.py` tries it again, with every model on the Jobs page's shelves.
+- Not tried: SGLang, which comes with an older transformers (5.19.0). It has the same classes for Kimi.

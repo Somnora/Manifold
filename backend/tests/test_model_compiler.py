@@ -839,6 +839,88 @@ def test_a_model_no_single_machine_fits_says_so():
     assert plan["deployable"] is False and plan["verdict"] == "no"
 
 
+def repo(model_type, *, files=(), tokenizer=None, tokenizer_status=200, **config):
+    """The metadata of a repo with these further files, and what was asked."""
+    fetch = FakeFetch({
+        "/api/models/": (200, {"sha": "a" * 40, "siblings": [
+            {"rfilename": name} for name in ("config.json", *files)]}),
+        "tokenizer_config.json": (tokenizer_status, tokenizer),
+        "/config.json": (200, {"model_type": model_type, **config})})
+    m = asyncio.run(ModelInspector(fetch=fetch).inspect("someone/model"))
+    return m, sum("tokenizer_config.json" in url for url, _ in fetch.calls)
+
+
+OWN_TOKENIZER = {"auto_map": {"AutoTokenizer": ["tokenization_x.XTokenizer", None]}}
+OWN_CONFIG = {"auto_map": {"AutoConfig": "configuration_x.XConfig"}}
+
+
+def code_in_the_plan(m, engine="vllm", name="someone/model", allow=False):
+    plan = compile_serving_plan(
+        m, PlanRequest(model_id=name, engine_preference=engine, allow_remote_code=allow),
+        [option("gpu_8x_b200_sxm6", gpus=8, vram=180.0, arch="blackwell", price=53.52)])
+    return plan["requires_remote_code"], [
+        w for w in plan["warnings"] if "remote_code" in w]
+
+
+@pytest.mark.parametrize("model_type, code, needs", [
+    ("qwen4_moe", {"files": ["tokenization_x.py"], "tokenizer": OWN_TOKENIZER}, True),
+    ("mimo_v2", OWN_CONFIG, True),
+    ("NemotronH_Nano_VL_V2", OWN_CONFIG, True),
+    # Kimi K2.5 to K2.7: transformers has a class for its config and its tokenizer.
+    ("kimi_k25", OWN_CONFIG, False),
+    ("minimax_m3_vl", OWN_CONFIG, False),
+    # A copy that was made without the code does not need it.
+    ("qwen4_moe", {}, False),
+    ("qwen3", {}, False),
+])
+def test_who_needs_the_code_from_the_repo(model_type, code, needs):
+    """Phase 384. Kimi K2.5 to K2.7 could not be deployed although they start
+    without it, and Qwen4 was deployed and stopped at once."""
+    m, _ = repo(model_type, **code)
+    required, said = code_in_the_plan(m)
+    assert required is needs and len(said) == needs
+    assert code_in_the_plan(m, allow=True) == (needs, [])
+
+
+def test_code_that_we_know_nothing_about_is_said_to_be_unknown():
+    # HuggingFaceBio/Carbon-3B is a Llama with a tokenizer of its own.
+    for m, _ in (repo("something_new", **OWN_CONFIG),
+                 repo("llama", files=["tokenizer.py"], tokenizer=OWN_TOKENIZER)):
+        assert m["custom_code"] is True
+        required, said = code_in_the_plan(m)
+        assert required is False and "does not know whether" in said[0]
+    m, _ = repo("kimi_linear", files=["x.py"], tokenizer=OWN_TOKENIZER, **OWN_CONFIG)
+    assert m["custom_tokenizer"] is True and code_in_the_plan(m) == (False, [])
+
+
+def test_a_copy_of_kimi_k2_that_says_deepseek_needs_the_code_too():
+    m, _ = repo("deepseek_v3", files=["tokenization_kimi.py"], tokenizer=OWN_TOKENIZER)
+    assert code_in_the_plan(m, name="nvidia/Kimi-K2-Thinking-NVFP4")[0] is True
+    assert code_in_the_plan(m, name="deepseek-ai/DeepSeek-V3")[0] is False
+
+
+def test_the_tokenizer_is_looked_at_only_where_the_repo_has_python():
+    assert repo("qwen3")[1] == 0
+    assert repo("qwen3", files=["other/x.py"])[1] == 0
+    m, asked = repo("qwen3", files=["x.py"], tokenizer={})
+    assert asked == 1 and m["custom_code"] is False
+    assert repo("qwen4_moe", files=["x.py"], tokenizer_status=404)[0]["custom_code"] is False
+
+
+def test_a_tokenizer_that_could_not_be_read_is_unknown_and_not_harmless():
+    m, _ = repo("qwen4_moe", files=["x.py"], tokenizer_status=503)
+    assert m["custom_code"] is None
+    assert code_in_the_plan(m)[0] is True
+
+
+def test_llama_cpp_never_needs_the_code_from_the_repo():
+    m = meta("bartowski/Qwen_Qwen3-8B-GGUF")
+    m = {**m, "model_type": "kimi_k3", "custom_code": True}
+    plan = compile_serving_plan(m, PlanRequest(model_id="someone/Kimi-K3-GGUF"), [
+        option("gpu_1x_a10", vram=24.0, arch="ampere", price=1.29)])
+    assert plan["engine"] == "llamacpp" and plan["requires_remote_code"] is False
+
+
 def test_remote_code_models_are_not_deployable_without_the_opt_in():
     m = meta("moonshotai/Kimi-K2-Instruct")
     b200 = option("gpu_8x_b200_sxm6", gpus=8, vram=180.0, arch="blackwell",

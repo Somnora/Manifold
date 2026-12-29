@@ -42,6 +42,20 @@ def test_what_a_server_lacks_is_named():
     assert "tool_call_parser=qwen," in advice("sglang-serve", **QWEN)
 
 
+def test_a_server_that_needs_the_code_from_the_repo_is_named():
+    """Phase 384: it stops while it starts."""
+    qwen4 = {"model_id": "Qwen/Qwen4-35B-A3B-FP8", "tool_call_parser": "qwen4",
+             "reasoning_parser": "qwen4"}
+    said = advice("vllm-serve", **qwen4)
+    assert "needs allow_remote_code=true" in said and "policy.yaml" in said
+    assert "tool_call_parser" not in said
+    assert advice("vllm-serve", **qwen4, allow_remote_code=True) is None
+    kimi = {"tool_call_parser": "kimi_k2", "reasoning_parser": "kimi_k2"}
+    assert advice("vllm-serve", model_id="moonshotai/Kimi-K2.7-Code", **kimi) is None
+    assert "allow_remote_code" in advice(
+        "vllm-serve", model_id="moonshotai/Kimi-K2-Thinking", **kimi)
+
+
 @pytest.mark.parametrize("template, parameters", [
     ("vllm-serve", {**QWEN, "reasoning_parser": "qwen3"}),
     ("vllm-serve", {**QWEN, "reasoning_parser": "deepseek_r1"}),    # a choice

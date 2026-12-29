@@ -147,6 +147,20 @@ NOT_IN_ENGINE = {
         "deepseek_v41", "glm", "glm_loop", "hy_v4_vl", "minicpm5_moe",
         "mistral_large5", "olmo3", "qwen4_moe", "ricursive", "seed_oss"}),
 }
+# The model types that vLLM and SGLang can only read with the Python that lies in
+# the model's repo: a config or a tokenizer that neither they nor transformers
+# has. Tried on 2026-12-28 with transformers 5.27.1;
+# scripts/check-repo-code.py tries it again every Monday (Phase 384).
+NEEDS_REPO_CODE = frozenset({
+    "ernie4_5_moe_vl", "ernie5_5_moe", "hunyuan", "intern_s2_preview", "interns1",
+    "internvl_chat", "jina_embeddings_v5", "k2_horizon", "kimi_k2", "kimi_k3",
+    "kimi_k31", "mimo_v2", "ming_v3_asr", "moondream1", "nemotron_parse",
+    "nemotronh_nano_omni_reasoning_v3", "nemotronh_nano_vl_v2", "phi4mm",
+    "qwen4_moe"})
+# And those that bring such code and do without it.
+IGNORES_REPO_CODE = frozenset({
+    "bailing_hybrid", "deepseek_vl_v2", "kimi_k25", "kimi_linear", "nemotron_h",
+    "nemotron_h_omni", "paddleocr_vl", "phi3", "qwen3_5_moe"})
 # Types that both engines have and that need no recipe.
 _PLAIN_TYPES = frozenset({"gemma2", "gemma3", "phi3", "olmo2", "mixtral",
                           "qwen2_moe", "deepseek_v2"})
@@ -187,13 +201,8 @@ class AgentRecipe:
     reasoning_model_types: tuple[str, ...] = ()
     prefer_expert_parallel: bool = False
     gated_hint: bool = False
-    needs_remote_code: bool = False
     note: str = ""
 
-
-_KIMI_NOTE = ("Kimi ships its tokenizer as repo code: serving it needs "
-              "--trust-remote-code, which policy.yaml must permit")
-_INTERN_NOTE = _KIMI_NOTE.replace("Kimi", "Intern")
 
 # Where the names come from (Phases 221 and 378): vLLM 0.36's docs/features/
 # tool_calling.md and reasoning_outputs.md, vLLM's recipes (its
@@ -216,29 +225,25 @@ RECIPES: tuple[AgentRecipe, ...] = (
         name_aliases=("kimi-k3", "kimi-k3.1"),
         vllm_tool_parser="kimi_k3", sglang_tool_parser="kimi_k3",
         vllm_reasoning_parser="kimi_k3", sglang_reasoning_parser="kimi_k3",
-        reasoning="always", needs_remote_code=True,
-        note=_KIMI_NOTE),
+        reasoning="always"),
     AgentRecipe(
         "kimi_k2.5", model_types=("kimi_k25",),
         name_aliases=("kimi-k2.5", "kimi-k2.6", "kimi-k2.7"),
         vllm_tool_parser="kimi_k2", sglang_tool_parser="kimi_k2",
         vllm_reasoning_parser="kimi_k2", sglang_reasoning_parser="kimi_k2",
-        reasoning="always", prefer_expert_parallel=True,
-        needs_remote_code=True, note=_KIMI_NOTE),
+        reasoning="always", prefer_expert_parallel=True),
     AgentRecipe(
         "kimi_k2", model_types=("kimi_k2",), name_aliases=("kimi-k2",),
         vllm_tool_parser="kimi_k2", sglang_tool_parser="kimi_k2",
         vllm_reasoning_parser="kimi_k2", sglang_reasoning_parser="kimi_k2",
         reasoning="markers", thinking_markers=("thinking",),
-        prefer_expert_parallel=True, needs_remote_code=True,
-        note=_KIMI_NOTE),
+        prefer_expert_parallel=True),
     AgentRecipe(       # copies of Kimi K2 that say they are a DeepSeek V3
         "kimi_k2", model_types=("deepseek_v3",), require_markers=("kimi-k2",),
         vllm_tool_parser="kimi_k2", sglang_tool_parser="kimi_k2",
         vllm_reasoning_parser="kimi_k2", sglang_reasoning_parser="kimi_k2",
         reasoning="markers", thinking_markers=("thinking",),
-        prefer_expert_parallel=True, needs_remote_code=True,
-        note=_KIMI_NOTE),
+        prefer_expert_parallel=True),
     AgentRecipe(       # its config says deepseek_v3 as well
         "gigachat3", model_types=("deepseek_v3",),
         name_aliases=("gigachat3",), require_markers=("gigachat3",),
@@ -511,13 +516,13 @@ RECIPES: tuple[AgentRecipe, ...] = (
         name_aliases=("intern-s2",),
         vllm_tool_parser="qwen3_coder", sglang_tool_parser="qwen3_coder",
         vllm_reasoning_parser="qwen3", sglang_reasoning_parser="qwen3",
-        reasoning="always", needs_remote_code=True, note=_INTERN_NOTE),
+        reasoning="always"),
     AgentRecipe(
         "intern-s1", model_types=("interns1",), name_aliases=("intern-s1",),
         vllm_tool_parser="internlm", sglang_tool_parser="interns1",
         vllm_reasoning_parser="deepseek_r1",
         sglang_reasoning_parser="interns1",
-        reasoning="always", needs_remote_code=True, note=_INTERN_NOTE),
+        reasoning="always"),
     AgentRecipe(
         "trinity-large", model_types=("afmoe",),
         name_aliases=("trinity-large-thinking",),
@@ -661,6 +666,21 @@ def match_recipe(model_id: str, model_type: str | None
     return FALLBACK_RECIPE, "fallback"
 
 
+def needs_repo_code(model: dict, recipe: AgentRecipe) -> bool | None:
+    """Whether vLLM and SGLang need the Python from the model's repo. None when
+    the repo has some and we do not know whether they have it themselves."""
+    if model.get("custom_code") is False:
+        return False                        # a copy that was made without it
+    kind = (model.get("model_type") or "").lower()
+    # Copies of Kimi K2 say that they are a DeepSeek V3.
+    if (kind in NEEDS_REPO_CODE or recipe.family == "kimi_k2"
+            or not kind and NEEDS_REPO_CODE.intersection(recipe.model_types)):
+        return True
+    unknown = model.get("custom_tokenizer") or (
+        model.get("custom_code") and recipe is FALLBACK_RECIPE)
+    return None if unknown and kind not in IGNORES_REPO_CODE else False
+
+
 def _reasoning_on(recipe: AgentRecipe, model_id: str,
                   model_type: str | None) -> bool:
     name = (model_id or "").lower()
@@ -705,8 +725,9 @@ def parsers_by_name(model_id: str) -> dict | None:
 
 def parser_advice(template, parameters: dict) -> dict:
     """{"advice": ...} for a server that is started without a parser of its
-    model's family, else {}. Said to whoever queues it and whoever looks at it
-    (Phase 374). Another parser that somebody chose is left alone."""
+    model's family, or without the repo code that it needs (Phase 384), else
+    {}. Said to whoever queues it and whoever looks at it (Phase 374). Another
+    parser that somebody chose is left alone."""
     engine = {"vllm-serve": "vllm", "sglang-serve": "sglang"}.get(template.name)
     model = str(parameters.get("model_id") or "")
     needs = (parsers_by_name(model) or {}).get(engine) or {}
@@ -721,12 +742,20 @@ def parser_advice(template, parameters: dict) -> dict:
                 and flag not in flags:
             lacks.append(f"{name}={needs[name]}")
             so.append(effect)
-    if not lacks:
-        return {}
-    return {"advice": (
-        f"Going by its name, {model} needs {' and '.join(lacks)}, and this job was "
-        f"queued without: {' and '.join(so)}. To change that, end the job and "
-        f"queue it again with {'both' if len(lacks) > 1 else 'this parser'}.")}
+    said = []
+    if needs and parameters.get("allow_remote_code") in (None, False, "", "false") \
+            and needs_repo_code({}, match_recipe(model, None)[0]):
+        said.append(
+            f"Going by its name, {model} needs allow_remote_code=true, and this job "
+            f"was queued without: its server stops while it starts, because it needs "
+            f"the Python from the model's repo. policy.yaml has to permit that "
+            f"(launch: allow_remote_code: true).")
+    if lacks:
+        said.append(
+            f"Going by its name, {model} needs {' and '.join(lacks)}, and this job was "
+            f"queued without: {' and '.join(so)}. To change that, end the job and "
+            f"queue it again with {'both' if len(lacks) > 1 else 'this parser'}.")
+    return {"advice": " ".join(said)} if said else {}
 
 
 # -- memory arithmetic ------------------------------------------------------------
@@ -1943,10 +1972,6 @@ def compile_serving_plan(model: dict, request: PlanRequest,
                                       model.get("model_type"))
     if parser_confidence == "fallback":
         warnings.append(FALLBACK_RECIPE.note)
-        if model.get("custom_code"):
-            warnings.append("the repo ships its own modeling code "
-                            "(auto_map): the engine may need "
-                            "--trust-remote-code for this unknown family")
     elif recipe.note:
         warnings.append(recipe.note)
     if model.get("refused"):
@@ -1984,7 +2009,9 @@ def compile_serving_plan(model: dict, request: PlanRequest,
     best = next((c for c in ranked if c["verdict"] in usable
                  and c["capacity"] != "none" and not c["blocked"]), None)
 
-    requires_remote_code = recipe.needs_remote_code
+    repo_code = (needs_repo_code(model, recipe)
+                 if engine in ("vllm", "sglang") else False)
+    requires_remote_code = repo_code is True
     # Not on any machine, also one that the caller names (Phase 314).
     deployable = (best is not None and not cluster_refusal
                   and not model.get("refused"))
@@ -1992,8 +2019,15 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         warnings.append(cluster_refusal)
     if requires_remote_code and not request.allow_remote_code:
         deployable = False
-        warnings.append("this model needs --trust-remote-code: re-plan "
-                        "with allow_remote_code=true (refused unless "
+        warnings.append("this model needs --trust-remote-code, because its "
+                        "repo brings Python that the engine cannot do "
+                        "without: re-plan with allow_remote_code=true (refused "
+                        "unless policy.yaml permits it)")
+    elif repo_code is None and not request.allow_remote_code:
+        warnings.append("this model's repo brings its own Python, and Manifold "
+                        "does not know whether the engine can do without it. "
+                        "If the server stops and names trust_remote_code, it "
+                        "needs allow_remote_code=true (refused unless "
                         "policy.yaml permits it)")
     if (best is not None and best["kind"] == "launch" and require_fit
             and weights_from_name):

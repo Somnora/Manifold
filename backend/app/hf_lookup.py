@@ -85,6 +85,13 @@ async def _read_index(fetch: Fetch, base: str, repo: str, api: dict,
         logger.debug("index of %s not read", repo, exc_info=True)
 
 
+def _has_python(api: dict) -> bool:
+    """Whether Python lies in the repo's first folder."""
+    return any(str(sibling.get("rfilename") or "").endswith(".py")
+               and "/" not in sibling["rfilename"]
+               for sibling in api.get("siblings") or [])
+
+
 def _published_bytes(api: dict) -> int | None:
     """The size of the weight files that vLLM loads (Phase 383): Mistral's
     consolidated ones where there are any, else those that the index names, and
@@ -265,7 +272,8 @@ def empty_metadata(model_id: str, source: str, *,
         "is_gguf": None,
         "gguf_files": [],
         "hf_commit_sha": None,
-        "custom_code": None,
+        "custom_code": None,          # the repo brings Python for its model
+        "custom_tokenizer": None,     # and for its tokenizer
         "config_available": False,
         "derived": [],
         "notes": [],
@@ -542,9 +550,11 @@ def _group_gguf(siblings: list[dict]) -> list[dict]:
 
 def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
                          source: str = "huggingface",
-                         config_note: str | None = None) -> dict:
-    """Pure: the HF model API payload (+ config.json when readable) ->
-    the metadata dict. No I/O, so every branch is a unit test."""
+                         config_note: str | None = None,
+                         tokenizer: dict | None = None) -> dict:
+    """Pure: the HF model API payload (+ config.json when readable, and
+    tokenizer_config.json where it was read) -> the metadata dict. No I/O, so
+    every branch is a unit test."""
     meta = empty_metadata(model_id, source)
     meta["reachable"] = True
     sha = api.get("sha")
@@ -628,7 +638,11 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
         meta["quantization_config"] = normalize_quantization(
             cfg.get("quantization_config")
             or text.get("quantization_config"))
-        meta["custom_code"] = "auto_map" in cfg or "custom_code" in tags
+        meta["custom_tokenizer"] = (
+            bool(tokenizer.get("auto_map")) if tokenizer is not None
+            else None if _has_python(api) else False)
+        meta["custom_code"] = (True if "auto_map" in cfg or "custom_code" in tags
+                               else meta["custom_tokenizer"])
     elif "custom_code" in tags:
         meta["custom_code"] = True
 
@@ -864,8 +878,21 @@ class ModelInspector:
             note = f"config.json not fetched ({type(exc).__name__})"
             config = None
             retry_soon = True
+        tokenizer = None
+        if config and _has_python(api):
+            # Qwen4 and Carbon bring a tokenizer only (Phase 384).
+            try:
+                tstatus, tokenizer = await self._fetch(
+                    f"{self._base}/{repo}/resolve/{revision}/tokenizer_config.json",
+                    headers)
+                if tstatus == 404:
+                    tokenizer = {}
+                elif tstatus >= 400:
+                    tokenizer, retry_soon = None, True
+            except Exception:   # noqa: BLE001 - custom_code stays unknown
+                retry_soon = True
         meta = parse_model_metadata(repo, api, config, source="huggingface",
-                                    config_note=note)
+                                    config_note=note, tokenizer=tokenizer)
         meta["refused"] = refused
         return meta, retry_soon
 

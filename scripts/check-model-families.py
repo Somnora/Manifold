@@ -75,15 +75,27 @@ def named(args: list, option: str) -> str:
     return ""
 
 
-def recipes() -> dict[str, tuple[str, str]]:
-    """Each model in their recipes that has a tool parser: (tool, reasoning)."""
-    found = {}
+def recipe_files():
+    """Every recipe as it stands in its file."""
     for address in ARCHIVES:
         with tarfile.open(fileobj=io.BytesIO(get(address))) as archive:
             for member in archive:
                 if re.search(r"^[^/]+/(recipes/)?models/.+\.ya?ml$", member.name):
-                    found |= parsers_in(
-                        yaml.safe_load(archive.extractfile(member).read()))
+                    yield yaml.safe_load(archive.extractfile(member).read())
+
+
+def models_in(recipe: dict) -> list[str]:
+    """The model of a recipe and its variants on HuggingFace."""
+    variants = (recipe.get("variants") or {}).values()
+    return [recipe["model"]["model_id"], *(
+        v["model_id"] for v in variants if (v or {}).get("model_id"))]
+
+
+def recipes() -> dict[str, tuple[str, str]]:
+    """Each model in their recipes that has a tool parser: (tool, reasoning)."""
+    found = {}
+    for recipe in recipe_files():
+        found |= parsers_in(recipe)
     return found
 
 
@@ -95,10 +107,8 @@ def parsers_in(recipe: dict) -> dict[str, tuple[str, str]]:
     tool = named(args, "--tool-call-parser")
     if not tool:
         return {}
-    variants = (recipe.get("variants") or {}).values()
     return {model_id: (tool, named(args, "--reasoning-parser"))
-            for model_id in (model["model_id"], *(
-                v["model_id"] for v in variants if (v or {}).get("model_id")))}
+            for model_id in models_in(recipe)}
 
 
 def newest(repo: str) -> str:

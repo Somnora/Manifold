@@ -22,6 +22,10 @@ default 0.9 memory utilisation), not a theoretical minimum. Multi-GPU
 presets carry `parameters` (e.g. tensor_parallel) that the Jobs page seeds
 into the vllm-serve form alongside the model id.
 
+No preset may need the Python from its model's repo either, which Manifold
+refuses by default (Phase 384). HuggingFaceBio/Carbon-3B stood here and never
+started. scripts/check-repo-code.py tries every model on both shelves on Mondays.
+
 A preset whose model fills its tier's card carries `max_context` too.
 vllm-serve defaults to 32768 tokens (Phase 115), and vLLM refuses to start
 when one sequence of --max-model-len does not fit in the memory left after
@@ -67,15 +71,6 @@ MODEL_PRESETS = [
         "vram_gib": 24,
         "tier": "A10 24GB",
         "note": "OpenAI's open-weight reasoner (MoE, MXFP4); strong for the tier.",
-    },
-    {
-        "label": "Carbon 3B (DNA)",
-        "model_id": "HuggingFaceBio/Carbon-3B",
-        "vram_gib": 24,
-        "tier": "A10 24GB",
-        "note": "DNA language model (genomic sequences, not chat): "
-                "variant-effect prediction and sequence analysis. Lambda "
-                "benchmarks it on a single A10.",
     },
     # -- A100 40GB -----------------------------------------------------------
     {
