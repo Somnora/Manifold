@@ -166,6 +166,7 @@ async function launchChoices() {
   ok(await until(async () => (await shown()) === "r2 two"),
      `a GPU that is not there moves the region (${await shown()})`);
 
+  await form.getByText("More options").click();
   await form.locator("select", { hasText: "+ attach another filesystem" }).selectOption("also-two");
   body = await launched();
   ok(JSON.stringify(body.extra_filesystems) === '["also-two"]', "a second filesystem is attached");
@@ -205,6 +206,8 @@ async function capacityWatch() {
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
   const button = page.getByRole("button", { name: "Watch", exact: true });
   const form = page.locator("form", { has: button });
+  const opens = page.getByRole("button", { name: "Watch for a GPU" });
+  await until(async () => { await opens.click({ timeout: 500 }).catch(() => {}); return button.isVisible(); });
   await until(() => button.isEnabled());
   await form.getByLabel("auto-launch").check();
   const [region, storage] = [1, 2].map((i) => form.locator("select").nth(i));

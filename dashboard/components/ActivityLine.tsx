@@ -24,10 +24,10 @@ const STATES: Record<string, StateStyle> = {
   idle_countdown: { label: "idle", dot: "bg-zinc-400", text: "text-zinc-500" },
   unreachable: { label: "unreachable", dot: "bg-amber-500", text: "text-amber-700" },
   never_answered: { label: "never answered", dot: "bg-amber-500", text: "text-amber-700" },
-  // "unknown" covers both "the sweep has not judged it yet" and "the sweep
-  // could not tell" (for example the harness could not be asked); the
-  // sweep's own reason is shown under it and on hover (review round 21).
-  unknown: { label: "unknown", dot: "bg-zinc-400", text: "text-zinc-500" },
+  // "unknown" covers both "nobody has looked yet", which says nothing here (it
+  // has no age), and "could not tell" (for example the harness could not be
+  // asked), which is said with the reason (review round 21).
+  unknown: { label: "cannot tell what it is doing", dot: "bg-zinc-400", text: "text-zinc-500" },
 };
 
 export function ActivityLine({ instance }: { instance: Instance }) {
@@ -36,15 +36,16 @@ export function ActivityLine({ instance }: { instance: Instance }) {
   const known = style !== STATES.unknown;
   return (
     <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-zinc-500">
-      <span
-        className={`flex items-center gap-1.5 ${style.text}`}
-        title={activity?.reason || undefined}
-      >
-        <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
-        {known ? style.label : "not known what it is doing"}
-      </span>
-      {/* "Not judged yet" and "could not tell" look the same as a label. */}
-      {!known && activity?.reason && <span>({activity.reason})</span>}
+      {activity && (known || activity.age_seconds !== null) && (
+        <span
+          className={`flex items-center gap-1.5 ${style.text}`}
+          title={activity.reason || undefined}
+        >
+          <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
+          {style.label}
+          {!known && activity.reason && ` (${activity.reason})`}
+        </span>
+      )}
       <span>
         {purpose ? `for: ${purpose}` : "no purpose given"}
         {created_by ? ` · launched by ${created_by}` : ""}

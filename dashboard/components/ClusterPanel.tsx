@@ -225,7 +225,7 @@ export function ClusterPanel() {
     <div className="relative overflow-hidden rounded-lg border border-zinc-200 bg-white/80 p-4 backdrop-blur-md">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <h2 className="text-sm font-medium text-zinc-900">GPU Workspaces</h2>
+          <h3 className="text-sm font-medium text-zinc-900">GPU Workspaces</h3>
           <p className="text-xs text-zinc-500 mt-0.5">
             For a model or a training that needs several GPUs: one machine, or
             several that work together.

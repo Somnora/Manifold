@@ -307,9 +307,20 @@ const lists = page.locator("form", { hasText: "Which GPU do I need?" });
 await lists.locator("option", { hasText: "manifold-data" }).first().waitFor({ state: "attached" });
 ok(!await lists.getByText("Max lifetime", { exact: true }).isVisible(), "what most launches leave alone is folded away");
 await lists.getByText("More options").click();
-await lists.getByLabel("Max lifetime").selectOption("7200");
+await lists.locator("label", { hasText: /^Max lifetime/ }).locator("select").selectOption("7200");
 await lists.getByText("More options").click();
 ok(await lists.getByText("1 set").isVisible(), "and what is set in there is counted while it is folded");
+
+// Nobody has looked yet, or nobody could tell: only the second is worth a word.
+const cannot = "the instance did not answer";
+for (const age of [null, 3]) {
+  answer = { instances: [{ ...box, purpose: `aged ${age}`, activity: { state: "unknown", busy: null, reason: cannot, age_seconds: age } }],
+    clouds_not_answering: [], turned_off: [] };
+  await open();
+  await page.getByText(`for: aged ${age}`).waitFor({ timeout: 10000 });
+  ok(await page.getByText(`cannot tell what it is doing (${cannot})`).count() === (age === null ? 0 : 1),
+     age === null ? "a machine that nobody has looked at yet is not called anything" : "and one that nobody could judge is, with the reason");
+}
 
 // 8e. A launch that found no GPU offers to wait for one. Six did, and nobody knew
 // that Manifold can.
