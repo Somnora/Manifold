@@ -834,7 +834,7 @@ export function InstanceCard({
               ) : (
                 <>
                   Nowhere to put them: turn on a destination in{" "}
-                  <a href="/settings" className="underline">
+                  <a href="/settings?tab=limits" className="underline">
                     Settings
                   </a>
                   .

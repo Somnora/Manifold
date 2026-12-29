@@ -41,7 +41,7 @@ export function BudgetBurndown({ budget }: { budget: BudgetStatus }) {
     return (
       <div className="rounded-lg border border-dashed border-zinc-300 px-4 py-3 text-xs text-zinc-500">
         No monthly budget set. Add one under{" "}
-        <a href="/settings" className="underline hover:text-zinc-900">
+        <a href="/settings?tab=limits" className="underline hover:text-zinc-900">
           Settings
         </a>{" "}
         to see a burn-down here. It reports only, and never blocks a launch.

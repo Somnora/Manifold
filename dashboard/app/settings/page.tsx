@@ -1,7 +1,9 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { Suspense, useState, useSyncExternalStore } from "react";
+import { useSearchParams } from "next/navigation";
 import { api, ApiError, type AutowakeAlias } from "@/lib/api";
+import { SETTINGS_TABS, type SettingsTab } from "@/lib/settingsTabs";
 import { usePolling } from "@/lib/usePolling";
 import { Badge } from "@/components/Badge";
 import { CloudKeyForm, GoogleForm } from "@/components/CloudLogin";
@@ -19,32 +21,32 @@ import { PolicySettings } from "@/components/PolicySettings";
 import { PrincipalsPanel } from "@/components/PrincipalsPanel";
 import { ResearchKeysPanel } from "@/components/ResearchKeysPanel";
 
-type SettingsSection = "all" | "cloud" | "models" | "agents" | "guardrails";
-
-const SETTINGS_TABS: { id: SettingsSection; label: string }[] = [
-  { id: "all", label: "All settings" },
-  { id: "cloud", label: "Cloud & Storage" },
-  { id: "models", label: "Models & Gateway" },
-  { id: "agents", label: "Agent & MCP" },
-  { id: "guardrails", label: "Guardrails & Team" },
-];
-
 // First-run setup. Secrets are pasted here once, validated against Lambda,
 // and written to .env on the machine running the backend. They are never
 // displayed again, never logged, and never leave that machine.
 export default function SettingsPage() {
+  // Which part is open stands in the address, which only the browser knows.
+  return (
+    <Suspense>
+      <SettingsTabs />
+    </Suspense>
+  );
+}
+
+function SettingsTabs() {
   const { data: status, error, refresh } = usePolling(
     () => api.settingsStatus(),
     5000,
   );
-  const [section, setSection] = useState<SettingsSection>("all");
+  const asked = useSearchParams().get("tab");
+  const tab: SettingsTab =
+    SETTINGS_TABS.find((t) => t.id === asked)?.id ?? "cloud";
   const [changes, setChanges] = useState(0);
   const saved = () => {
     refresh();
     setChanges((n) => n + 1);
   };
-  const show = (s: Exclude<SettingsSection, "all">) =>
-    section === "all" || section === s;
+  const show = (t: SettingsTab) => tab === "all" || tab === t;
 
   return (
     /* The full centered container, in two columns at lg. This page lived in
@@ -59,7 +61,33 @@ export default function SettingsPage() {
         </p>
       )}
 
-      {status && (
+      <nav
+        aria-label="Settings"
+        className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:col-span-2 lg:grid-cols-6"
+      >
+        {SETTINGS_TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            aria-current={tab === t.id ? "page" : undefined}
+            // The address alone changes: nothing is loaded for it, and a
+            // reload or a bookmark comes back to the same part.
+            onClick={() => window.history.replaceState(null, "", `?tab=${t.id}`)}
+            className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+              tab === t.id
+                ? "border-teal-400 bg-teal-50"
+                : "border-zinc-200 bg-white hover:border-zinc-400"
+            }`}
+          >
+            <span className="block text-sm font-medium text-zinc-900">{t.label}</span>
+            <span className="mt-0.5 block text-[11px] leading-snug text-zinc-500">
+              {t.holds}
+            </span>
+          </button>
+        ))}
+      </nav>
+
+      {show("cloud") && status && (
         <section className="rounded-lg border border-zinc-200 bg-white p-4 lg:col-span-2">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
             Status
@@ -137,26 +165,6 @@ export default function SettingsPage() {
         </section>
       )}
 
-      {/* Category filter bar: defaults to "All settings" so deep links
-          (/settings#connect-agent), browser Cmd+F, and first-time scanning all
-          work immediately, while letting users focus on one topic in one click. */}
-      <div className="flex flex-wrap items-center gap-1.5 lg:col-span-2">
-        {SETTINGS_TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setSection(t.id)}
-            className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-              section === t.id
-                ? "border-zinc-900 bg-zinc-900 text-white"
-                : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-900"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-
       {/* Two PACKED column stacks, not grid auto-placement: placement
           pairs cards by row, so a short card beside a tall one left a hole
           beneath it. Each stack flows tightly; reading order is the left
@@ -182,9 +190,10 @@ export default function SettingsPage() {
           <ModelKeys keys={status.model_keys} onChanged={refresh} />
         )}
         {show("models") && <ResearchKeysPanel />}
-        {show("guardrails") && <PrincipalsPanel />}
-        {show("guardrails") && <PolicySettings />}
-        {show("agents") && <InterfacePreferencesCard />}
+        {show("agents") && <ConnectAgentPanel status={status} />}
+        {show("agents") && <LocalFoldersCard />}
+        {show("limits") && <PolicySettings part="limits" />}
+        {show("notifications") && <PolicySettings part="notifications" />}
         {show("cloud") && (
           <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-600">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
@@ -222,11 +231,11 @@ export default function SettingsPage() {
             shadeformConfigured={status?.mock ? undefined : status?.shadeform_configured}
           />
         )}
-        {show("agents") && <ConnectAgentPanel status={status} />}
         {show("models") && <GatewayAliasesCard />}
-        {show("agents") && <LocalFoldersCard />}
         {show("agents") && <ExternalMcpServersCard />}
-        {show("guardrails") && <PolicyCard />}
+        {show("limits") && <PrincipalsPanel />}
+        {show("limits") && <PolicyCard />}
+        {show("notifications") && <InterfacePreferencesCard />}
         {show("cloud") && (
           <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-600">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">

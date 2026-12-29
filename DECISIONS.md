@@ -24500,3 +24500,16 @@ The Workbench did the same to a message that somebody wrote on while the one bef
 - Autopilot: the goal box is locked until the answer is there. It is a form, and the next goal is a new one.
 - Workbench: only what was sent goes. People write on while they wait, so a lock would swallow their keys.
 - Not done: letting the check wait longer. It had waited ten seconds for a button that would never have come back.
+
+## 2026-12-29 - Phase 461: Settings opens one topic at a time
+
+Settings showed everything at once: 5.6 screens and 22 cards at 1280 x 800, 20 of its checkboxes about notifications. A row of
+filters stood above, with "All settings" chosen.
+
+- It opens on the clouds, which is what a newcomer needs. The other parts are one click away, and each says which cards are
+  in it, by their titles: messages of the backend say "Settings, Gateway Aliases" (`lib/settingsTabs.ts`).
+- Each part has an address (`/settings?tab=limits`). Links in the app go to the part they mean, the command palette finds
+  a part by what is in it, and a reload stays there. "All settings" is still there, to search in.
+- The notifications are in four groups that say how many are on. A new kind without a group does not build.
+- "Guardrails & Team" is "Limits & team" now, and notifications have a part of their own.
+- Nothing was removed. The recording cursor and the research keys have no use so far, and that is the owner's decision.

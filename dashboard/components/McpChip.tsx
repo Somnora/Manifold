@@ -39,7 +39,7 @@ export function McpChip() {
     // to showing nothing - staleness is noise, absence is a trap.)
     return (
       <Link
-        href="/settings#connect-agent"
+        href="/settings?tab=agents#connect-agent"
         title="No MCP call has ever reached this backend. Click for the one-line command that connects Claude Code (or any MCP client)."
         className="flex h-8 items-center gap-1.5 rounded border border-dashed border-zinc-300 px-2.5 font-mono text-xs text-zinc-400 transition-colors hover:border-zinc-400 hover:text-zinc-600"
       >

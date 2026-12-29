@@ -15,10 +15,118 @@ import { AmountField } from "@/components/AmountField";
 const ZERO_IS_NO_LIMIT =
   "0 does not stop launches. Leave it empty for the default.";
 
-// The three policies that decide how Manifold behaves when nobody is
-// watching: what pauses for you, what pings you, and what happens to your
-// files when a GPU is torn down.
-export function PolicySettings() {
+// Everything that can ring the bell, by what it is about. A kind that is missing
+// here is an error when the pages are built.
+const PINGS: Record<NotificationKind, { about: string; label: string; hint: string }> = {
+  budget_threshold: {
+    about: "Money",
+    label: "Month-to-date spend crosses a share of the budget",
+    hint: "Advisory only: the monthly budget never blocks a launch, so this notification is the whole feature.",
+  },
+  instance_idle: {
+    about: "Money",
+    label: "An instance is billing while idle",
+    hint: "Once per instance, with what the idle time has cost so far. It never terminates anything.",
+  },
+  ran_unwatched: {
+    about: "Money",
+    label: "Instances run on while nobody watches",
+    hint: "Manifold ends idle instances only while it is open and this computer is awake. Says so when you quit it, and afterwards how long it was and about what it cost.",
+  },
+  instance_ceiling: {
+    about: "Money",
+    label: "An instance is near, or past, its max lifetime",
+    hint: "The heads-up before Manifold terminates on a lifetime ceiling, and the cases where it hit the ceiling and deliberately did not destroy the box.",
+  },
+  instance_unreachable: {
+    about: "Money",
+    label: "A running instance cannot be reached",
+    hint: "It costs money, and the idle timeout does not end it while Manifold has no connection to it, unless it has never answered at all. Said after 10 minutes.",
+  },
+  approval_requested: {
+    about: "Jobs and agents",
+    label: "Autopilot needs my approval",
+    hint: "The run is paused until you answer.",
+  },
+  job_succeeded: {
+    about: "Jobs and agents",
+    label: "A job succeeds",
+    hint: "",
+  },
+  job_failed: {
+    about: "Jobs and agents",
+    label: "A job fails",
+    hint: "",
+  },
+  job_waiting: {
+    about: "Jobs and agents",
+    label: "A job waits until you stop a server",
+    hint: "It needs the GPU memory that a model server on its instance keeps. Once per job.",
+  },
+  run_finished: {
+    about: "Jobs and agents",
+    label: "An Autopilot run ends",
+    hint: "",
+  },
+  data_transferred: {
+    about: "Jobs and agents",
+    label: "Files are saved off an instance",
+    hint: "Or could not be saved, which is the one you want to hear about.",
+  },
+  terminal_reaped: {
+    about: "Jobs and agents",
+    label: "A terminal shell is closed after being left detached",
+    hint: "Its grace period ran out and Manifold ended it, stopping anything running inside - an agent session included.",
+  },
+  capacity_available: {
+    about: "Machines",
+    label: "A capacity watch finds its GPU",
+    hint: "Without auto-launch, this notification IS the watch.",
+  },
+  setup_incomplete: {
+    about: "Machines",
+    label: "A new instance does not finish its setup",
+    hint: "It costs money, and jobs may fail there. Manifold does not end it by itself.",
+  },
+  bootstrap_failed: {
+    about: "Machines",
+    label: "A launch's bootstrap script fails",
+    hint: "The instance is left running either way: nothing is destroyed because a setup script exited nonzero, so this notification is how you find out.",
+  },
+  disk_nearly_full: {
+    about: "Machines",
+    label: "A disk of an instance is nearly full",
+    hint: "A job that cannot write fails, for example when it saves a checkpoint. At most once a day for each disk.",
+  },
+  instance_gone: {
+    about: "Machines",
+    label: "An instance ended without Manifold",
+    hint: "It was ended on the cloud's own page, by the cloud, or turned off from the inside. Nothing could be saved first.",
+  },
+  update_available: {
+    about: "Manifold itself",
+    label: "There is a newer version of Manifold",
+    hint: "Asks GitHub for the newest version once a day. The request says nothing about you. Off means that nothing is asked.",
+  },
+  setting_ignored: {
+    about: "Manifold itself",
+    label: "A line in config.yaml or .env has no effect",
+    hint: "A misspelled setting, or a value that makes no sense, leaves the default in force. A spend limit can be one.",
+  },
+  other_port: {
+    about: "Manifold itself",
+    label: "Manifold answers on another port than 8000",
+    hint: "Another program had port 8000 when the app started. A program that you pointed to localhost:8000 yourself does not reach Manifold then.",
+  },
+};
+const PING_KINDS = Object.keys(PINGS) as NotificationKind[];
+const PING_GROUPS = [...new Set(PING_KINDS.map((kind) => PINGS[kind].about))];
+
+// The policies that decide how Manifold behaves when nobody is watching. Two
+// parts of the Settings page show them: the limits (what is refused, what pauses
+// for you, what happens to your files when a GPU is torn down, the worklog) and
+// what pings you.
+export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
   const { data: loaded, error: loadError } = usePolling(
     () => api.preferences(),
     ONCE,
@@ -71,13 +179,67 @@ export function PolicySettings() {
 
   const ds = prefs.data_safety;
 
+  const refused = error && (
+    <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+      {error}
+    </p>
+  );
+
+  if (part === "notifications")
+    return (
+      <>
+        {refused}
+        <section className="rounded-lg border border-zinc-200 bg-white p-4">
+          <SectionHead title="Ping me when..." note={saved ? "saved" : ""} />
+          <p className="mt-1 text-xs text-zinc-500">
+            A notification appears in the bell, and (unless you switch it off
+            below) as a real system notification so it reaches you in another
+            app.
+          </p>
+
+          <div className="mt-3 space-y-2.5">
+            {PING_GROUPS.map((about) => {
+              const kinds = PING_KINDS.filter((kind) => PINGS[kind].about === about);
+              const on = kinds.filter((kind) => prefs.notifications[kind]).length;
+              return (
+                <details key={about} className="rounded border border-zinc-200 px-3 py-2">
+                  <summary className="cursor-pointer text-sm text-zinc-800">
+                    {about}
+                    <span className="ml-2 text-xs text-zinc-500">
+                      {on} of {kinds.length} on
+                    </span>
+                  </summary>
+                  <div className="mt-2.5 space-y-2.5">
+                    {kinds.map((kind) => (
+                      <Toggle
+                        key={kind}
+                        checked={prefs.notifications[kind]}
+                        onChange={(v) => save({ notifications: { [kind]: v } })}
+                        label={PINGS[kind].label}
+                        hint={PINGS[kind].hint}
+                      />
+                    ))}
+                  </div>
+                </details>
+              );
+            })}
+          </div>
+
+          <div className="mt-3 border-t border-zinc-100 pt-3">
+            <Toggle
+              checked={prefs.notifications.desktop}
+              onChange={(v) => save({ notifications: { desktop: v } })}
+              label="Use system notifications"
+              hint="Off means the bell only. The bell keeps the history either way."
+            />
+          </div>
+        </section>
+      </>
+    );
+
   return (
     <>
-      {error && (
-        <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-          {error}
-        </p>
-      )}
+      {refused}
 
       {/* -- spending guardrails --------------------------------------------- */}
       <section className="rounded-lg border border-zinc-200 bg-white p-4">
@@ -174,60 +336,6 @@ export function PolicySettings() {
           auto-denies. Refusing a launch costs nothing. Refusing a shutdown
           keeps the meter running.
         </p>
-      </section>
-
-      {/* -- notifications -------------------------------------------------- */}
-      <section className="rounded-lg border border-zinc-200 bg-white p-4">
-        <SectionHead title="Ping me when..." note={saved ? "saved" : ""} />
-        <p className="mt-1 text-xs text-zinc-500">
-          A notification appears in the bell, and (unless you switch it off
-          below) as a real system notification so it reaches you in another
-          app.
-        </p>
-
-        <div className="mt-3 space-y-2.5">
-          {(
-            [
-              ["approval_requested", "Autopilot needs my approval", "The run is paused until you answer."],
-              ["job_succeeded", "A job succeeds", ""],
-              ["job_failed", "A job fails", ""],
-              ["job_waiting", "A job waits until you stop a server", "It needs the GPU memory that a model server on its instance keeps. Once per job."],
-              ["run_finished", "An Autopilot run ends", ""],
-              ["data_transferred", "Files are saved off an instance", "Or could not be saved, which is the one you want to hear about."],
-              ["capacity_available", "A capacity watch finds its GPU", "Without auto-launch, this notification IS the watch."],
-              ["instance_idle", "An instance is billing while idle", "Once per instance, with what the idle time has cost so far. It never terminates anything."],
-              ["disk_nearly_full", "A disk of an instance is nearly full", "A job that cannot write fails, for example when it saves a checkpoint. At most once a day for each disk."],
-              ["ran_unwatched", "Instances run on while nobody watches", "Manifold ends idle instances only while it is open and this computer is awake. Says so when you quit it, and afterwards how long it was and about what it cost."],
-              ["instance_gone", "An instance ended without Manifold", "It was ended on the cloud's own page, by the cloud, or turned off from the inside. Nothing could be saved first."],
-              ["instance_unreachable", "A running instance cannot be reached", "It costs money, and the idle timeout does not end it while Manifold has no connection to it, unless it has never answered at all. Said after 10 minutes."],
-              ["instance_ceiling", "An instance is near, or past, its max lifetime", "The heads-up before Manifold terminates on a lifetime ceiling, and the cases where it hit the ceiling and deliberately did not destroy the box."],
-              ["budget_threshold", "Month-to-date spend crosses a share of the budget", "Advisory only: the monthly budget never blocks a launch, so this notification is the whole feature."],
-              ["terminal_reaped", "A terminal shell is closed after being left detached", "Its grace period ran out and Manifold ended it, stopping anything running inside - an agent session included."],
-              ["setup_incomplete", "A new instance does not finish its setup", "It costs money, and jobs may fail there. Manifold does not end it by itself."],
-              ["bootstrap_failed", "A launch's bootstrap script fails", "The instance is left running either way: nothing is destroyed because a setup script exited nonzero, so this notification is how you find out."],
-              ["update_available", "There is a newer version of Manifold", "Asks GitHub for the newest version once a day. The request says nothing about you. Off means that nothing is asked."],
-              ["setting_ignored", "A line in config.yaml or .env has no effect", "A misspelled setting, or a value that makes no sense, leaves the default in force. A spend limit can be one."],
-              ["other_port", "Manifold answers on another port than 8000", "Another program had port 8000 when the app started. A program that you pointed to localhost:8000 yourself does not reach Manifold then."],
-            ] as [NotificationKind, string, string][]
-          ).map(([kind, label, hint]) => (
-            <Toggle
-              key={kind}
-              checked={prefs.notifications[kind]}
-              onChange={(v) => save({ notifications: { [kind]: v } })}
-              label={label}
-              hint={hint}
-            />
-          ))}
-        </div>
-
-        <div className="mt-3 border-t border-zinc-100 pt-3">
-          <Toggle
-            checked={prefs.notifications.desktop}
-            onChange={(v) => save({ notifications: { desktop: v } })}
-            label="Use system notifications"
-            hint="Off means the bell only. The bell keeps the history either way."
-          />
-        </div>
       </section>
 
       {/* -- data safety ---------------------------------------------------- */}

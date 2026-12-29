@@ -62,7 +62,8 @@ for (const [name, path, asksFor, ...opened] of [
   ["Autopilot", "/autopilot", "/autopilot/runs"],
   ["Activity: spend", "/history", "/launches"],
   ["Activity: audit", "/history?tab=audit", "/audit"],
-  ["Settings", "/settings", "/settings/status"],
+  ["Settings", "/settings?tab=all", "/settings/status",
+    ["the notifications", () => page.locator("summary", { hasText: "Machines" }).click()]],
 ]) {
   await visit(page, `${BASE}${path}`, asksFor);
   await readable(name);
