@@ -2,7 +2,9 @@
 
 Most clients give up on a call after about 60 seconds, and the bridge had its
 answer after 65. "The request may have landed, look before you launch again"
-was written for nobody. The servers here are real ones."""
+was written for nobody. The servers here are real ones.
+Phase 424: a connection that broke after a launch was sent, as when the app is
+updated just then, was "not running, start it and make this call again"."""
 import asyncio
 import json
 
@@ -10,7 +12,7 @@ import httpx
 import pytest
 
 from app import mcp_server
-from app.agent_cli import AgentCLI, CliHttpError
+from app.agent_cli import AgentCLI, CliHttpError, Renderer
 
 HEALTH = json.dumps({"status": "ok", "mock": False}).encode()
 
@@ -18,10 +20,11 @@ HEALTH = json.dumps({"status": "ok", "mock": False}).encode()
 @pytest.fixture
 async def hangs(monkeypatch):
     """`await hangs(health=...)`: the address of a server that takes every
-    question and answers none, or only the one who it is."""
+    question and answers none, or only the one who it is. With `hang_up` it
+    does not hang there, but ends the connection."""
     servers, asked = [], []
 
-    async def start(health: bool) -> str:
+    async def start(health: bool, hang_up: bool = False) -> str:
         async def one(reader, writer):
             try:
                 while line := await reader.readline():
@@ -30,6 +33,8 @@ async def hangs(monkeypatch):
                         pass
                     asked.append(path)
                     if path != "/health" or not health:
+                        if hang_up:
+                            break
                         await asyncio.sleep(30)
                     writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: %d\r\n\r\n%s"
                                  % (len(HEALTH), HEALTH))
@@ -114,3 +119,38 @@ async def test_the_terminal_agent_says_it_too(hangs, health, says):
         await cli._req("GET", "/harness/sessions")
     await cli.aclose()
     assert says in str(refused.value) and "Do not start a second one" in str(refused.value)
+
+
+async def test_a_launch_that_was_sent_when_the_connection_broke(hangs):
+    await hangs(health=True, hang_up=True)
+    answer = await mcp_server.launch_gpu("gpu_1x_a10", "us-east-1", "disk", "a test")
+    assert "/instances" in hangs.asked
+    assert "MAY HAVE LANDED" in answer["error"] and "make this call again" not in answer["error"]
+    assert answer["unreachable"] is True and "timed_out" not in answer
+
+
+@pytest.mark.parametrize("health", [True, False])
+async def test_what_changed_nothing_can_be_asked_again(hangs, health):
+    """A question, and a launch that broke off before it was sent."""
+    await hangs(health=health, hang_up=True)
+    answer = await (mcp_server.list_instances() if health else
+                    mcp_server.launch_gpu("gpu_1x_a10", "us-east-1", "disk", "a test"))
+    assert "make this call again" in answer["error"] and "MAY HAVE" not in answer["error"]
+
+
+async def test_the_terminal_agent_tells_a_broken_message_from_a_broken_question(hangs):
+    cli = AgentCLI(api_url=await hangs(health=True, hang_up=True), output_fn=lambda line: None)
+    with pytest.raises(CliHttpError, match="gone before it answered.*may still happen"):
+        await cli._req("POST", "/harness/sessions/s/messages", json_body={"content": "x"})
+    with pytest.raises(CliHttpError, match="cannot reach"):
+        await cli._req("GET", "/harness/sessions/s")
+    await cli.aclose()
+
+
+def test_a_notice_begins_on_a_line_of_its_own():
+    shown: list[str] = []
+    ui = Renderer(output_fn=shown.append, use_color=False)
+    ui.text_delta("I begin and")
+    ui.warn("The connection broke.")
+    ui.warn("Trying again.")
+    assert "".join(shown) == "I begin and\nNote: The connection broke.\nNote: Trying again.\n"

@@ -485,6 +485,7 @@ class Renderer:
         self.use_color = use_color
         self.json_mode = json_mode
         self._in_thinking = False
+        self._unfinished = False        # what was written last ended no line
         # The text deltas printed for the reply now streaming.
         self._shown: list[str] = []
         # Calls whose "-> tool" line is printed and whose result is not.
@@ -496,11 +497,13 @@ class Renderer:
         return f"\033[{code}m{text}\033[0m"
 
     def write(self, text: str) -> None:
-        if not self.json_mode:
+        if text and not self.json_mode:
             self._out(text)
+            self._unfinished = not text.endswith("\n")
 
     def line(self, text: str = "") -> None:
-        self.write(text + "\n")
+        """One line of its own, also after a reply that broke off."""
+        self.write("\n" * self._unfinished + text + "\n")
 
     def banner(self, title: str, detail: str = "") -> None:
         head = self._c("1;36", f"[manifold-agent] {title}")
@@ -736,6 +739,9 @@ def rest_of_a_paste() -> str:
     return text if text.strip() else ""
 
 
+_MAY_HAPPEN = "What you asked for may still happen: look before you ask again. "
+
+
 class AgentCLI:
     """Thin-client controller for `manifold-agent` (strictly HTTP/SSE)."""
 
@@ -807,6 +813,11 @@ class AgentCLI:
         if self._owns_client:
             await self._client.aclose()
 
+    def _unreachable(self, exc: httpx.HTTPError) -> str:
+        return (f"cannot reach Manifold backend at {self.api_url} "
+                f"({exc.__class__.__name__}: {exc}). "
+                f"Start the backend or run `manifold-doctor`.")
+
     async def _req(self, method: str, path: str, *, json_body: dict | None = None,
                    params: dict | None = None) -> dict:
         try:
@@ -826,20 +837,21 @@ class AgentCLI:
                 method, path, json=json_body, params=params, headers=self._headers
             )
         except (httpx.ReadTimeout, httpx.WriteTimeout) as exc:
-            sent = self._is_manifold    # else it hung at the question who is there
+            # Not sent when it hung at the question who is there.
             raise CliHttpError(
                 0,
                 f"Manifold at {self.api_url} is there but does not answer. "
-                + ("What you asked for may still happen: look before you ask again. "
-                   if sent else "Nothing was sent. ")
+                + (_MAY_HAPPEN if self._is_manifold else "Nothing was sent. ")
                 + "Do not start a second one; `manifold-doctor` says more.",
             ) from exc
-        except httpx.HTTPError as exc:
+        except (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError) as exc:
+            if method == "GET" or not self._is_manifold:
+                raise CliHttpError(0, self._unreachable(exc)) from exc
             raise CliHttpError(
-                0,
-                f"cannot reach Manifold backend at {self.api_url} ({exc.__class__.__name__}: {exc}). "
-                f"Start the backend or run `manifold-doctor`.",
+                0, f"Manifold at {self.api_url} was gone before it answered. {_MAY_HAPPEN}"
             ) from exc
+        except httpx.HTTPError as exc:
+            raise CliHttpError(0, self._unreachable(exc)) from exc
         if resp.status_code >= 400:
             raise CliHttpError(resp.status_code, _extract_error(resp))
         try:

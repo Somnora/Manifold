@@ -505,6 +505,18 @@ async def _audit(tool: str, args: dict, note: str, result: str) -> None:
         pass
 
 
+def _was_sent(exc: httpx.HTTPError) -> bool:
+    """Whether Manifold may have got the request that ended in `exc`. Not when
+    nobody took the connection, nor when it ended at the question who is
+    there, which comes first (_TokenForManifold)."""
+    asked = getattr(exc, "_request", None)
+    if asked is not None and asked.url.path.endswith("/health"):
+        return False
+    return isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout, httpx.ReadError,
+                            httpx.WriteError, httpx.CloseError,
+                            httpx.RemoteProtocolError))
+
+
 async def _call(
     tool: str,
     method: str,
@@ -580,9 +592,10 @@ async def _call(
         except ValueError:
             payload = {"detail": (resp.text or "").strip()[:300]
                        or f"HTTP {resp.status_code} (non-JSON response)"}
-    except (httpx.ReadTimeout, httpx.WriteTimeout) as exc:
-        asked = getattr(exc, "_request", None)
-        if asked is not None and asked.url.path.endswith("/health"):
+    except httpx.HTTPError as exc:
+        no_answer = isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout))
+        sent = _was_sent(exc)
+        if no_answer and not sent:
             # It hung at the question who is there (_TokenForManifold), so the
             # call itself was never sent. Nor would its audit row arrive.
             if audit_to is not None:
@@ -596,7 +609,17 @@ async def _call(
                          f"Manifold hangs and has to be quit and opened again.",
                 "unreachable": True,
             }
-        # The request was SENT and no answer came back in time. That is
+        if not no_answer and not (sent and method != "GET"):
+            # Never sent, or only a question: it can be asked again.
+            result = {
+                "error": f"Manifold backend unreachable at {API_URL}: {exc}. "
+                         f"{_unreachable_hint()}",
+                "unreachable": True,
+            }
+            await record(result["error"])
+            return result
+        # The request was SENT and no answer came back, in time or before
+        # the connection broke (the app was updated just then). That is
         # not "the app is not running": the backend may still be working
         # on it, and a launch or deploy may already exist. Saying
         # "relaunch Manifold" here invited the retry that buys a second
@@ -605,28 +628,23 @@ async def _call(
         # A CONNECT timeout is not this case: nothing was sent, and it
         # falls through to the plain "unreachable" below.
         result = {
-            "error": f"Manifold backend at {API_URL} did not answer "
-                     f"{tool} in time. The request MAY HAVE LANDED: before "
+            "error": f"Manifold backend at {API_URL} "
+                     + (f"did not answer {tool} in time. " if no_answer else
+                        f"was gone before it answered {tool}, as when the "
+                        f"app is quit or updated. ") +
+                     f"The request MAY HAVE LANDED: before "
                      f"repeating anything that launches, deploys, queues "
                      f"or terminates, look for it first (list_instances, "
                      f"get_launch_status, get_job_status). Do not assume "
                      f"it failed, and do not assume it worked.",
             "unreachable": True,
-            "timed_out": True,
+            **({"timed_out": True} if no_answer else {}),
         }
         # The row for the audit log is not waited for: the client leaves soon.
         writing = asyncio.create_task(record(result["error"]))
         _late_rows.add(writing)         # or nothing holds it until it is done
         writing.add_done_callback(_late_rows.discard)
         await asyncio.wait({writing}, timeout=1.0)
-        return result
-    except httpx.HTTPError as exc:
-        result = {
-            "error": f"Manifold backend unreachable at {API_URL}: {exc}. "
-                     f"{_unreachable_hint()}",
-            "unreachable": True,
-        }
-        await record(result["error"])
         return result
     drift = await _version_drift()
     if resp.status_code >= 400:

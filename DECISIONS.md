@@ -23833,3 +23833,19 @@ at the question who answers there (phase 216).
 - `manifold-agent` says the same two things. It said "cannot reach Manifold, start the backend".
 - The dashboard says after a launch or a job without an answer that it may still happen. It said that "the instance is slow",
   also where there was no instance yet.
+
+## 2026-12-29 - Phase 424: a launch is not asked for twice
+
+**What happened.** The MCP bridge told apart "no answer in time" and everything else, and everything else was "The app is
+probably not running. Start it, then make this call again". A connection that breaks after the request was sent is in that
+second group: the app is quit or updated while it works on a launch. Tried with the real bridge: `POST /instances` had
+arrived, and the agent was told to make the call again. The first launch goes on after a restart (phase 298), so the second
+one is a second machine.
+
+**Decided**
+- `_was_sent` asks what the error was and at which question it came. No connection, or a break at the question who answers
+  there: nothing was sent, ask again. Anything after that: it may have landed, look first.
+- A question (GET) that broke off can always be asked again and says so, as before.
+- `manifold-agent` and the dashboard say the same. A browser does not say whether a request was sent, so the page says "if
+  it has just stopped".
+- In the terminal a notice begins on a line of its own, also behind half a sentence of a reply that broke off.

@@ -77,7 +77,11 @@ async function request<T>(
       throw new ApiError(
         0,
         `Backend unreachable at ${API_BASE || window.location.origin}. ` +
-          "Is the Manifold app running?",
+          "Is the Manifold app running?" +
+          (method === "GET"
+            ? ""
+            : " If it has just stopped, what you asked for may have happened: " +
+              "look before you try again."),
       );
     } finally {
       clearTimeout(timer);
