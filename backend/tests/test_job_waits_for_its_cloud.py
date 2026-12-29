@@ -26,7 +26,7 @@ def rig(tmp_path, db, templates, monkeypatch):  # noqa: F811
             raise rig.error
         return await real()
 
-    async def image_is_there(_template):
+    async def image_is_there(_template, **_):
         return None
 
     class Bell:
