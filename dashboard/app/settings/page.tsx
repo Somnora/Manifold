@@ -220,8 +220,9 @@ export default function SettingsPage() {
                 page needs them, and Lambda offers it in some regions only.
               </li>
               <li>
-                Register an SSH key in the Lambda console. Persistent
-                filesystems can be created right on the Storage page here.
+                The launch form adds this computer&rsquo;s SSH key to your
+                account when none of its keys fits. Persistent filesystems can
+                be created right on the Storage page here.
               </li>
             </ol>
           </section>

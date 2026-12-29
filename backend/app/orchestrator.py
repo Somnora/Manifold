@@ -246,6 +246,10 @@ RESTART_AFTER_SECONDS = 120.0
 MEASURE_COPIES_SECONDS = 20.0
 
 
+ADD_THIS_KEY = ("The launch form on the Fleet page can add this computer's key to your "
+                "Lambda account.")
+
+
 class LaunchRejected(Exception):
     """A launch request refused before any Lambda API launch call.
 
@@ -422,6 +426,7 @@ class LaunchAdmission:
     connection_mode: str
     provider: str
     ssh_key_name: str
+    ssh_key_file: str | None         # the private half here (Phase 431)
     price_cents: int
     candidates: list[str]            # requested type first, then fallbacks
     prices: dict[str, int]
@@ -1204,9 +1209,11 @@ class Orchestrator:
         prefs=None,          # PreferenceStore: the data-safety policy
         notifier=None,       # NotificationCenter: pings on rescue/blocked
         policy=None,         # policy.Policy: the reviewable launch policy
+        local_keys=None,     # () -> LocalKeys: this computer's SSH keys
     ):
         from .policy import PERMISSIVE
         self.policy = policy or PERMISSIVE
+        self.local_keys = local_keys
         self.settings = settings
         if not isinstance(providers, ProviderRegistry):
             from .providers import CloudProvider, LambdaProvider
@@ -1669,24 +1676,10 @@ class Orchestrator:
         # SSH key: per-launch choice wins, config.yaml is the fallback. The
         # name must be registered with Lambda or the launch call would fail
         # minutes later — catch typos now.
-        resolved_key = ssh_key_name or self.settings.ssh.key_name
-        if provider == 'lambda':
-            registered = [k.name for k in await self.client.list_ssh_keys()]
-        else:
-            registered = [resolved_key]
-        if not resolved_key:
-            raise LaunchRejected(
-                400,
-                "No SSH key selected. Pick one of your Lambda SSH keys "
-                f"({', '.join(registered) or 'none registered yet'}) or set "
-                "ssh.key_name in config.yaml.",
-            )
-        if resolved_key not in registered:
-            raise LaunchRejected(
-                400,
-                f"SSH key '{resolved_key}' is not registered with Lambda. "
-                f"Registered keys: {', '.join(registered) or '(none)'}.",
-            )
+        # And its private half must be on this computer, or the machine that
+        # boots is one that Manifold cannot log in to.
+        resolved_key, key_file = await self._key_for_launch(
+            provider, ssh_key_name, mode)
 
         price = types[instance_type].price_in(region)
         # Phase 82: the reviewable policy, checked before any money-side
@@ -1747,6 +1740,7 @@ class Orchestrator:
             connection_mode=mode,
             provider=provider,
             ssh_key_name=resolved_key,
+            ssh_key_file=key_file,
             price_cents=price,
             candidates=candidates,
             prices={t: types[t].price_in(region) for t in candidates},
@@ -1785,7 +1779,60 @@ class Orchestrator:
             purpose=admission.purpose,
             extra_filesystems=admission.extra_filesystems,
             bootstrap=admission.bootstrap,
+            ssh_key_file=admission.ssh_key_file,
         )
+
+    async def _key_for_launch(self, provider: str, asked: str | None,
+                              mode: str) -> tuple[str, str | None]:
+        """(the key's name for the cloud, the file here that opens the machine)."""
+        local = await asyncio.to_thread(self.local_keys) if self.local_keys else None
+        if provider != "lambda":
+            # These take the key itself, and get this computer's.
+            own = local.own() if local else None
+            return (asked or self.settings.ssh.key_name or "manifold",
+                    str(own.path) if own and not own.locked else None)
+        registered = await self.client.list_ssh_keys()
+        names = ", ".join(k.name for k in registered)
+        name = asked or self.default_key(registered, local)
+        if not name:
+            unusable = local and registered and not any(
+                local.opens(k.public_key) is None for k in registered)
+            raise LaunchRejected(400, (
+                f"None of the SSH keys in your Lambda account ({names}) has its private "
+                f"half on this computer, so Manifold could not log in to the machine. "
+                f"{ADD_THIS_KEY}" if unusable else
+                f"No SSH key selected. Pick one of your Lambda SSH keys "
+                f"({names or 'none registered yet'}). {ADD_THIS_KEY}"))
+        key = next((k for k in registered if k.name == name), None)
+        if key is None:
+            raise LaunchRejected(400, (
+                f"SSH key '{name}' is not registered with Lambda. "
+                f"Registered keys: {names or '(none)'}. {ADD_THIS_KEY}"))
+        if local is None:
+            return name, None
+        # Over Tailscale the tailnet lets us in, not the key.
+        if mode == "direct-ssh" and local.opens(key.public_key) is False:
+            locked = local.locked_file(key.public_key)
+            fits = [k.name for k in registered if local.opens(k.public_key)]
+            raise LaunchRejected(400, (
+                f"Manifold could not log in to a machine with the SSH key '{name}': "
+                + (f"{locked} wants a passphrase, which Manifold cannot type. Put the key "
+                   f"into your ssh-agent (ssh-add {locked}). " if locked else
+                   "its private half is not in ~/.ssh on this computer. ")
+                + (f"This computer has the one for: {', '.join(fits)}." if fits
+                   else ADD_THIS_KEY)))
+        return name, local.file_for(key.public_key)
+
+    def default_key(self, registered: list, local) -> str:
+        """The name for a launch that names none: the one of config.yaml, or
+        the first that this computer has the private half of."""
+        configured = self.settings.ssh.key_name
+        if local is None:
+            return configured
+        opens = {k.name: local.opens(k.public_key) for k in registered}
+        if opens.get(configured):
+            return configured
+        return next((name for name, fits in opens.items() if fits), configured)
 
     @staticmethod
     def _plan_for(admission: "LaunchAdmission", launch_id: str,
@@ -7211,6 +7258,7 @@ class Orchestrator:
             host_keys=self.host_keys,
             username=username,
             port=port,
+            key_file=self.db.launch_key_file(instance.id),
         )
         conn.on_connect(lambda: self._note_ssh_answered(instance.id))
         conn.start()

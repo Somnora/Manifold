@@ -85,6 +85,7 @@ class FilesystemInfo:
 class SSHKeyInfo:
     id: str
     name: str
+    public_key: str | None = None       # None: the cloud did not send it
 
 
 @dataclass
@@ -130,6 +131,9 @@ class LambdaClient(abc.ABC):
 
     @abc.abstractmethod
     async def list_ssh_keys(self) -> list[SSHKeyInfo]: ...
+
+    @abc.abstractmethod
+    async def add_ssh_key(self, name: str, public_key: str) -> SSHKeyInfo: ...
 
     @abc.abstractmethod
     async def list_instances(self, *, fresh: bool = False) -> list[InstanceInfo]:
@@ -192,6 +196,9 @@ class UnconfiguredLambdaClient(LambdaClient):
         raise self._err()
 
     async def list_ssh_keys(self):
+        raise self._err()
+
+    async def add_ssh_key(self, name: str, public_key: str):
         raise self._err()
 
     async def list_instances(self, *, fresh: bool = False):
@@ -262,6 +269,9 @@ class SwappableLambdaClient(LambdaClient):
 
     async def list_ssh_keys(self):
         return await self._inner.list_ssh_keys()
+
+    async def add_ssh_key(self, name, public_key):
+        return await self._inner.add_ssh_key(name, public_key)
 
     async def list_instances(self, *, fresh: bool = False):
         now = self._clock()
@@ -470,7 +480,16 @@ class RealLambdaClient(LambdaClient):
 
     async def list_ssh_keys(self) -> list[SSHKeyInfo]:
         data = await self._read("/ssh-keys", "the SSH keys")
-        return [SSHKeyInfo(id=k["id"], name=k["name"]) for k in data]
+        return [SSHKeyInfo(id=k["id"], name=k["name"],
+                           public_key=k.get("public_key")) for k in data]
+
+    async def add_ssh_key(self, name: str, public_key: str) -> SSHKeyInfo:
+        data = await self._change(
+            "POST", "/ssh-keys", json={"name": name, "public_key": public_key},
+            doubt="Whether the key was added is not known. Look at the list "
+                  "before you add it again.")
+        return SSHKeyInfo(id=data.get("id", ""), name=data.get("name", name),
+                          public_key=data.get("public_key", public_key))
 
     @staticmethod
     def _instance_from_api(inst: dict) -> InstanceInfo:
@@ -709,6 +728,10 @@ class MockLambdaClient(LambdaClient):
 
     async def list_ssh_keys(self) -> list[SSHKeyInfo]:
         return list(self.ssh_keys)
+
+    async def add_ssh_key(self, name: str, public_key: str) -> SSHKeyInfo:
+        self.ssh_keys.append(SSHKeyInfo(f"key{len(self.ssh_keys) + 1}", name, public_key))
+        return self.ssh_keys[-1]
 
     async def list_instances(self, *, fresh: bool = False) -> list[InstanceInfo]:
         return [i for i in self.instances.values() if i.status != "terminated"]

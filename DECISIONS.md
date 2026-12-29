@@ -23994,3 +23994,32 @@ and says that a key pair is made for one region.
 
 **Not done:** a key pair for each region. `.env` holds one, so of filesystems in two of those regions one can be listed
 without a machine. **Not tried:** real keys.
+
+## 2026-12-29 - Phase 431: a key that opens it
+
+**Found** while looking at a method that nothing calls (`ensure_ssh_key` of the Lambda provider). `config.yaml` has named the
+owner's key and key file since Phase 8, and the app copies that file into every fresh install. So on any other computer:
+- a launch from the form took the first key of the account, whether or not its private half was there. The machine booted,
+  was billed, and never let Manifold in, until the time limits of Phase 270 ended it;
+- a launch that names no key (every one by an agent, a job or a deployment) was refused, because no key of that name is
+  registered;
+- a launch on Google was refused for want of a public key.
+Nobody noticed because the only computer where a real launch was ever tried is the one with that key.
+
+**Decided**
+- Lambda promises the public half of each registered key. It is compared with the private keys in ~/.ssh and with what the
+  ssh-agent holds. A key that is not here is refused before the launch, except over Tailscale, where the tailnet lets us in.
+- What cannot be told (a cloud that does not send its keys, an agent that does not answer) stops no launch.
+- A launch that names no key takes the one of config.yaml if it fits, otherwise the first that does. The shipped
+  config.yaml names none. An install that has the old one works too, because a name that does not fit is passed over.
+- Which file opens the machine is written into the launch row. A machine without such a note is tried with up to four keys:
+  an sshd hangs up after six.
+- "Add this computer's key" is a click, never something that a launch does by itself: it changes the user's account. A
+  computer without a key gets a pair of its own, `~/.ssh/manifold_ed25519`; a file that is there is never written over.
+  For Google and Shadeform that pair is made at the launch, as `gcloud compute ssh` does it, because nothing is registered.
+- The public key goes to Lambda without its comment, which is often a person's name and computer.
+- A key with a passphrase counts as here only while the ssh-agent holds it: Manifold logs in by itself, at any hour.
+
+**Not chosen:** letting Lambda make the pair. The private key would come over the network, and there is nothing to gain.
+
+**Not tried:** a real launch.

@@ -31,7 +31,8 @@ def _path(path: str) -> str:
     return '"' + path.replace("%", "%%") + '"'
 
 
-def write_ssh_config_block(instance_id: str, host_ip: str, ssh_key_path: str, known_hosts_path: str,
+def write_ssh_config_block(instance_id: str, host_ip: str, ssh_key_path: str | list[str],
+                           known_hosts_path: str,
                            ssh_user: str = "ubuntu", ssh_port: int | None = None):
     # ssh_user and ssh_port are the managed connection's own dial target
     # (Phase 117): an IDE has to log in the way Manifold does, and not every
@@ -46,12 +47,14 @@ def write_ssh_config_block(instance_id: str, host_ip: str, ssh_key_path: str, kn
                 f"{value!r} is not a plain {what}")
     start, end = _get_block_delimiters(instance_id)
     port_line = f"    Port {int(ssh_port)}\n" if ssh_port else ""
+    # Several where nobody wrote down which one opens the machine: ssh tries each.
+    files = [ssh_key_path] if isinstance(ssh_key_path, str) else ssh_key_path
+    key_lines = "".join(f"    IdentityFile {_path(file)}\n" for file in files)
     block = f"""{start}
 Host manifold-{instance_id}
     HostName {host_ip}
     User {ssh_user}
-{port_line}    IdentityFile {_path(ssh_key_path)}
-    IdentitiesOnly yes
+{port_line}{key_lines}    IdentitiesOnly yes
     StrictHostKeyChecking yes
     UserKnownHostsFile {_path(known_hosts_path)}
 {end}

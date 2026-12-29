@@ -140,6 +140,7 @@ from .preferences import (GATEABLE_ACTIONS, PreferenceStore,
 from . import spend
 from .sidecar_client import MockSidecarClient
 from .image_checker import MockImageChecker, RealImageChecker
+from .ssh_keys import LocalKeys, make_key
 from .storage import (LIST_LIMIT, MockStorage, S3AdapterStorage, StorageClient,
                       StorageError)
 from .strict_yaml import yes_or_no
@@ -1439,21 +1440,15 @@ def create_app(
         def _local_public_key(_settings=settings) -> str:
             """The local SSH public key, for GCE instance metadata.
 
-            <private_key_path>.pub when it exists; otherwise derived from
-            the private key itself (asyncssh is already a dependency). GCE
-            takes key MATERIAL, not a registered name like Lambda - and it
-            is the same key pair ManagedConnection dials with, so a GCP box
-            is reachable the moment it boots."""
-            from pathlib import Path
-            priv = Path(_settings.ssh.private_key_path).expanduser()
-            pub = priv.with_name(priv.name + ".pub")
+            GCE takes key MATERIAL, not a registered name like Lambda - and
+            it is a key pair that ManagedConnection dials with, so a GCP box
+            is reachable the moment it boots. A computer without one gets
+            one: this is asked for a launch only."""
+            own = LocalKeys(_settings.ssh.private_key_path).own()
             try:
-                if pub.exists():
-                    return pub.read_text(encoding="utf-8").strip()
-                import asyncssh
-                key = asyncssh.read_private_key(str(priv))
-                return key.export_public_key().decode().strip()
-            except Exception:
+                return (own or make_key()).public_key
+            except OSError:
+                logger.exception("no SSH key could be made in ~/.ssh")
                 return ""
 
         providers.register('gcp', RealGCPProvider(
@@ -1498,6 +1493,7 @@ def create_app(
         connect_fn=connect_fn, sidecar_factory=sidecar_factory,
         model_client_factory=model_client_factory,
         prefs=prefs, notifier=notifier, policy=policy,
+        local_keys=None if mock else lambda: LocalKeys(settings.ssh.private_key_path),
     )
     storage_cache: dict[str, StorageClient] = {}
 
@@ -3139,11 +3135,50 @@ def create_app(
 
     @app.get("/ssh-keys")
     async def list_ssh_keys():
+        """The keys in the Lambda account. `opens` says of each whether its
+        private half is on this computer (null: that cannot be told), and
+        `default` is the one that a launch takes which names none."""
         keys = await lambda_client.list_ssh_keys()
+        local = None if mock else await run_in_threadpool(orchestrator.local_keys)
         return {
             "ssh_keys": [k.name for k in keys],
-            "default": settings.ssh.key_name,
+            "opens": {k.name: local.opens(k.public_key) if local else None
+                      for k in keys},
+            "default": orchestrator.default_key(keys, local),
         }
+
+    @app.post("/ssh-keys", status_code=201)
+    async def add_this_computers_ssh_key():
+        """Put the public half of this computer's SSH key into the Lambda
+        account. A computer without a usable key gets one first, in ~/.ssh."""
+        if mock:
+            raise HTTPException(409, "This is the demo: it has no Lambda account.")
+        registered = await lambda_client.list_ssh_keys()
+        local = await run_in_threadpool(orchestrator.local_keys)
+        fits = next((k for k in registered if local.opens(k.public_key)), None)
+        if fits:
+            return {"name": fits.name, "added": False, "made": False}
+        own = local.own()
+        made = own is None
+        if made:
+            try:
+                own = await run_in_threadpool(make_key)
+            except FileExistsError as exc:
+                raise HTTPException(409, (
+                    f"{exc.filename} exists, and Manifold cannot use it. Move it away "
+                    f"and try again.")) from exc
+            except OSError as exc:
+                raise HTTPException(
+                    500, f"No key could be made in ~/.ssh: {exc.strerror}") from exc
+        names = {k.name for k in registered}
+        name = next(n for n in ("manifold", *(f"manifold-{i}" for i in range(2, 1000)))
+                    if n not in names)
+        # Without its comment, which is often this person's name and computer.
+        await lambda_client.add_ssh_key(name, " ".join(own.public_key.split()[:2]))
+        db.record_audit(current_principal(), "ssh_key_added",
+                        f"'{name}' at Lambda, from {own.path}"
+                        + (" (made for it)" if made else ""))
+        return {"name": name, "added": True, "made": made}
 
     @app.get("/instances")
     async def list_instances():
@@ -3271,15 +3306,15 @@ def create_app(
         if conn is None or conn.ssh_connection() is None:
             raise HTTPException(409, f"no connected instance {instance_id}")
 
-        # The IdentityFile is the configured SSH private key (config.yaml
-        # ssh.private_key_path, default ~/.ssh/id_ed25519). The IDE's ssh
-        # verifies the host against the key that Manifold already pinned.
-        key_path = os.path.expanduser(settings.ssh.private_key_path)
+        # The same keys as Manifold's own connection. The IDE's ssh verifies
+        # the host against the key that Manifold already pinned.
+        key_files = (await run_in_threadpool(conn.key_files)
+                     or [os.path.expanduser(settings.ssh.private_key_path)])
         try:
             write_ssh_config_block(
                 instance_id=instance_id,
                 host_ip=conn.host,
-                ssh_key_path=key_path,
+                ssh_key_path=key_files,
                 known_hosts_path=str(orchestrator.host_keys.known_hosts()),
                 # The user and port the managed connection itself dialled.
                 ssh_user=conn.username,

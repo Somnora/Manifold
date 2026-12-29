@@ -1216,6 +1216,9 @@ class Database:
         # ran nothing (safe to take down unreachable) from one that may
         # hold files (wait for it).
         self._ensure_column("launches", "ssh_unanswered_at", "TEXT")
+        # Phase 431: the private key file on this computer that opens the
+        # machine. NULL: nobody compared. It is read by launch_key_file only.
+        self._ensure_column("launches", "ssh_key_file", "TEXT")
         # Phase 273: what makes an alias stop waking after wakes in vain.
         self._ensure_column("autowake_aliases", "failed_wakes",
                             "INTEGER NOT NULL DEFAULT 0")
@@ -1442,6 +1445,7 @@ class Database:
         purpose: str | None = None,
         extra_filesystems: list[str] | None = None,
         bootstrap: str | None = None,
+        ssh_key_file: str | None = None,
     ) -> str:
         """Insert a launch row and return its id.
 
@@ -1464,7 +1468,8 @@ class Database:
             max_lifetime_seconds=max_lifetime_seconds,
             max_active_seconds=max_active_seconds, provider=provider,
             created_at=created_at, created_by=created_by, purpose=purpose,
-            extra_filesystems=extra_filesystems, bootstrap=bootstrap))
+            extra_filesystems=extra_filesystems, bootstrap=bootstrap,
+            ssh_key_file=ssh_key_file))
         return launch_id
 
     @staticmethod
@@ -1485,6 +1490,7 @@ class Database:
         purpose: str | None = None,
         extra_filesystems: list[str] | None = None,
         bootstrap: str | None = None,
+        ssh_key_file: str | None = None,
     ) -> tuple[str, tuple]:
         """The one INSERT that writes a launch row, as (sql, params).
 
@@ -1498,8 +1504,8 @@ class Database:
                 connection_mode, hourly_rate_cents, status,
                 idle_timeout_seconds, max_lifetime_seconds,
                 max_active_seconds, created_by, purpose, extra_filesystems,
-                bootstrap)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'launching', ?, ?, ?, ?, ?, ?, ?)""",
+                bootstrap, ssh_key_file)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'launching', ?, ?, ?, ?, ?, ?, ?, ?)""",
             (launch_id, provider, created_at or utcnow(), requested_type,
              region, filesystem, connection_mode, hourly_rate_cents,
              idle_timeout_seconds, max_lifetime_seconds, max_active_seconds,
@@ -1508,7 +1514,7 @@ class Database:
              # The script is stored VERBATIM (it is a file the box will run;
              # stripping it would edit the user's code), but a blank one is
              # NULL: "no bootstrap" has exactly one spelling.
-             bootstrap if (bootstrap or "").strip() else None),
+             bootstrap if (bootstrap or "").strip() else None, ssh_key_file),
         )
 
     @staticmethod
@@ -1523,6 +1529,7 @@ class Database:
         extra mounts, which for an old row is a guess.
         """
         launch = dict(row)
+        launch.pop("ssh_key_file", None)    # a path on this computer: no client's
         raw = launch.pop("extra_filesystems", None)
         if raw:
             launch["extra_filesystems"] = json.loads(raw)
@@ -1553,6 +1560,12 @@ class Database:
             "SELECT * FROM launches WHERE id = ?", (launch_id,)
         ).fetchone()
         return self._launch_dict(row) if row else None
+
+    def launch_key_file(self, instance_id: str) -> str | None:
+        row = self._execute(
+            "SELECT ssh_key_file FROM launches WHERE lambda_instance_id = ? "
+            "ORDER BY created_at DESC LIMIT 1", (instance_id,)).fetchone()
+        return row["ssh_key_file"] if row else None
 
     def list_launches(self) -> list[dict]:
         rows = self._execute(

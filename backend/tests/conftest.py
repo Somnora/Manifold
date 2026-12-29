@@ -32,6 +32,7 @@ def make_settings(tmp_path, **overrides) -> Settings:
         ),
         ssh=SSHSettings(
             key_name="test-ssh-key",
+            private_key_path=str(tmp_path / "no-such-key"),
             reconnect_base_seconds=0.01,
             reconnect_max_seconds=0.05,
         ),
@@ -56,6 +57,9 @@ def _programs_work_elsewhere(tmp_path_factory):
     what the test had put in its place."""
     with pytest.MonkeyPatch.context() as ours:
         ours.setattr("app.brains.WORK_FOLDER", tmp_path_factory.getbasetemp() / "scratch")
+        # The SSH keys of whoever runs the tests are none of their business.
+        ours.setattr("app.ssh_keys.FOLDER", str(tmp_path_factory.getbasetemp() / "no-keys"))
+        ours.delenv("SSH_AUTH_SOCK", raising=False)
         yield
 
 

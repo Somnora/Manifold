@@ -28,6 +28,7 @@ CALLS = {
     "a new filesystem": lambda c: c.create_filesystem(name="a", region="us-east-1"),
     "deleting a filesystem": lambda c: c.delete_filesystem("abc"),
     "the SSH keys": lambda c: c.list_ssh_keys(),
+    "a new SSH key": lambda c: c.add_ssh_key("manifold", "ssh-ed25519 AAAA"),
     "the machines": lambda c: c.list_instances(),
     "one machine": lambda c: c.get_instance("abc"),
     "a launch": lambda c: c.launch_instance(

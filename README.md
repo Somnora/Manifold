@@ -26,7 +26,9 @@ in your browser beside the app and deletes its files when you end it or quit
 the app. Look at the jobs, open the chat on the running machine, or launch
 another one and queue a `vllm-serve` job.
 
-For real work, add your Lambda API key in the welcome or under Settings. The
+For real work, add your Lambda API key in the welcome or under Settings.
+Manifold logs in to machines with your own SSH key; when none of the keys in
+your Lambda account fits this computer, the launch form adds one. The
 app checks it and stores it on your computer.
 
 ## What it does

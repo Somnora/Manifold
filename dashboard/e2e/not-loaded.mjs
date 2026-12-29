@@ -350,7 +350,34 @@ async function storage() {
   await page.close();
 }
 
-const checks = [approvals, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage];
+// Which key opens a machine is known before one is paid for.
+async function sshKey() {
+  const page = await newPage();
+  let keys = { ssh_keys: ["old laptop"], default: "", opens: { "old laptop": false } };
+  let added = 0;
+  await page.route((url) => url.pathname === "/ssh-keys", (route) => {
+    if (route.request().method() === "POST") {
+      added += 1;
+      keys = { ssh_keys: ["old laptop", "manifold"], default: "manifold",
+               opens: { "old laptop": false, manifold: true } };
+      return route.fulfill({ status: 201, json: { name: "manifold", added: true, made: true } });
+    }
+    return route.fulfill({ json: keys });
+  });
+  await visit(page, BASE, "/ssh-keys");
+  const choice = page.locator('select:has(option[value="old laptop"])');
+  ok(await says(page, /None of the SSH keys in your Lambda account belongs to this computer/)
+     && (await choice.innerText()).includes("old laptop (not on this computer)"),
+     "the launch form says when no key fits this computer");
+  await page.getByRole("button", { name: "Add this computer\u2019s key" }).click();
+  ok(await says(page, /Added to your Lambda account as "manifold"/)
+     && await until(async () => await choice.inputValue() === "manifold") && added === 1
+     && !(await page.getByText(/None of the SSH keys/).count()),
+     "one click adds it, and the launch takes it");
+  await page.close();
+}
+
+const checks = [sshKey, approvals, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

@@ -46,6 +46,7 @@ from .data_safety import (
 )
 from .disk import replace_file
 from .lambda_api import InstanceInfo
+from .ssh_keys import files_to_try
 
 CONNECTION_MODES = ("direct-ssh", "tailscale")
 
@@ -445,12 +446,14 @@ class ManagedConnection:
         tunnel_client_factory: Callable | None = None,
         username: str | None = None,
         port: int | None = None,
+        key_file: str | None = None,
     ):
         self.host = host
         self._ssh = ssh
         # Dial-target data from ConnectionManager.dial_login (Phase 117).
         # None = the configured default: ssh.username, and SSH's own port.
         self.username = username or ssh.username
+        self.key_file = key_file
         self.port = port
         # The name this host's key is pinned under; the orchestrator
         # forgets the pin by this name when the instance goes away.
@@ -515,6 +518,19 @@ class ManagedConnection:
                 logger.exception("disconnect callback failed for %s",
                                  self.host)
 
+    def key_files(self) -> list[str]:
+        """The private keys to log in with: the one that the launch wrote
+        down, or those of this computer in turn (Phase 431)."""
+        if self.key_file and os.path.isfile(self.key_file):
+            return [self.key_file]
+        return files_to_try(self._ssh.private_key_path)
+
+    def _login_keys(self) -> dict:
+        files = self.key_files()
+        # With the right one known, the ssh-agent's are not tried before it.
+        return {"client_keys": files,
+                **({"agent_path": None} if files == [self.key_file] else {})}
+
     async def _default_connect(self):
         # TOFU pinning: the first connect to a host trusts and records the
         # key it presents; every later connect must match that pin.
@@ -527,7 +543,7 @@ class ManagedConnection:
             conn = await asyncssh.connect(
                 self.host,
                 username=self.username,
-                client_keys=[os.path.expanduser(self._ssh.private_key_path)],
+                **await asyncio.to_thread(self._login_keys),
                 known_hosts=(
                     asyncssh.import_known_hosts(f"{pin_name} {pinned}\n")
                     if pinned else None
@@ -545,6 +561,10 @@ class ManagedConnection:
                 errors="replace",
             )
             say_that_the_link_is_gone(conn)
+        except asyncssh.PermissionDenied as exc:
+            raise ConnectionError(
+                f"{self.host} did not accept an SSH key of this computer ({exc})"
+            ) from exc
         except asyncssh.HostKeyNotVerifiable as exc:
             raise ConnectionError(
                 f"host key for {self.host} does not match the key pinned on "

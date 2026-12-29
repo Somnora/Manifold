@@ -1325,7 +1325,16 @@ export const api = {
     ),
 
   sshKeys: () =>
-    request<{ ssh_keys: string[]; default: string }>("/ssh-keys"),
+    // opens: is the private half on the backend's computer? null: nobody can tell.
+    request<{
+      ssh_keys: string[];
+      default: string;
+      opens: Record<string, boolean | null>;
+    }>("/ssh-keys"),
+  addSshKey: () =>
+    request<{ name: string; added: boolean; made: boolean }>("/ssh-keys", {
+      method: "POST",
+    }),
 
   fleet: () => request<Fleet>("/instances"),
 

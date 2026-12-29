@@ -46,10 +46,11 @@ launch:
   adopt_poll_seconds: 30
 
 ssh:
-  # Name of the SSH key as registered with Lambda (GET /ssh-keys),
-  # and the matching private key on this machine.
-  key_name: "lambda-burst-ed25519"
-  private_key_path: ~/.ssh/lambda_burst_ed25519
+  # The SSH key for a launch that names none, as registered with Lambda.
+  # Empty: the first one whose private half is in ~/.ssh on this machine.
+  key_name: ""
+  # The private key that is tried first. Those in ~/.ssh follow.
+  private_key_path: ~/.ssh/id_ed25519
   username: ubuntu
   connect_timeout_seconds: 15
   # Managed-connection reconnect backoff (base * 2^n, capped).

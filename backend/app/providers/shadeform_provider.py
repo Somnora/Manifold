@@ -89,6 +89,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
+from app.ssh_keys import key_identity
 from app.providers.base import (
     CloudInstanceInfo,
     CloudInstanceTypeSpec,
@@ -490,21 +491,6 @@ def info_from_instance(row: Any) -> CloudInstanceInfo:
 
 
 # -- SSH keys (pure) ---------------------------------------------------------------
-
-
-def key_identity(public_key: Any) -> Optional[Tuple[str, str]]:
-    """(key type, base64 blob) of an OpenSSH public key line, or None.
-
-    Keys are matched on this and never on their name or their trailing
-    comment: names are not documented as unique, and a same-named stale
-    key would launch a paid machine that Manifold's key cannot open.
-    """
-    if not isinstance(public_key, str):
-        return None
-    parts = public_key.split()
-    if len(parts) < 2:
-        return None
-    return parts[0], parts[1]
 
 
 # -- launch planning (pure; shared by the real and the mock provider) --------------
