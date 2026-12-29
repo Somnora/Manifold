@@ -23140,3 +23140,19 @@ the Jobs page's form could ask for it.
 - **`requires_remote_code` is null when we do not know** (it was false), and the wizard says so.
 - The policy card in Settings now names this rule. It said that without a policy.yaml everything is allowed, and this never was.
 - Not done: permitting it from the app. The policy is a file on purpose, so that a change of it is reviewed.
+
+## 2026-12-28 - Phase 386: the models on the shelf
+
+The shelf of the Jobs page was last looked at in July. All its models were still there, but one never started (Phase 384), and a newer one had taken the
+place of its "current flagship" since August.
+
+- **Qwen3.8 27B instead of Qwen3.6 27B**, in both sizes. It has the same architecture, the same FP8 format and the same size, so nothing else changes.
+- **MiniCPM5 2B is new**: a plain Llama that calls tools, 5 GB to download.
+- **16,384 tokens instead of 8,192** for the two on a 40 GB card. By their real configs they hold 23,552 and 32,768. Qwen3 8B stays at 8,192: 18,432
+  is too close to 16,384 for something that nobody has measured.
+- **Every Monday** `scripts/check-shelf.py` asks HuggingFace about each model and lets our planner judge it on the card of its tier.
+- **GLM-5.3 Flash is new** on eight H100, where vLLM has tried it. Its recipe passes `--tokenizer-mode glm5_next`, which only vLLM's Rust frontend needs:
+  in the Python one, which we start, it stands for the same classes as no option at all (vLLM 0.36.0, tokenizers/registry.py and renderers/registry.py).
+- Left out: DeepSeek V4.1 Flash (on eight H100 vLLM's recipe also sets two environment variables, which `vllm-serve` cannot), and models that need the
+  code from their repo.
+- Not tried on a GPU.

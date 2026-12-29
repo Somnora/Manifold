@@ -2,10 +2,10 @@
 
 Only ungated models that load in vllm/vllm-openai with no HuggingFace token
 are listed, so clicking a preset and serving it "just works" on a first run.
-Every repo id below was verified against the HF API (exists, gated=False),
-last checked 2026-07-17. Gated models (Llama, Gemma) need a token Manifold
-does not pass yet — noted in DECISIONS.md rather than offered as a preset
-that fails.
+scripts/check-shelf.py asks HuggingFace about each of them every Monday: whether
+it is still there and not gated, and whether it fits its tier's card at the
+context that the preset fills in (Phase 386). Gated models (Llama) need a token
+that not everybody has, so they are left to the form.
 
 Hardware tiers for the large MoE presets follow Lambda's own per-model
 benchmark pages (lambda.ai/inference-models/<repo>), constrained to the
@@ -29,23 +29,17 @@ started. scripts/check-repo-code.py tries every model on both shelves on Mondays
 A preset whose model fills its tier's card carries `max_context` too.
 vllm-serve defaults to 32768 tokens (Phase 115), and vLLM refuses to start
 when one sequence of --max-model-len does not fit in the memory left after
-the weights. Three presets are that tight, so each pins the ~8k context its
-floor was sized for (PRESET_TIGHT_CONTEXT):
+the weights. Three presets are that tight, so each names a smaller one:
 - Qwen3-8B on a 24 GB A10 holds about 18k tokens by the serving compiler's
   own arithmetic (model_compiler.compute_memory_budget over the bundled
   fixture), short of 32768.
-- Qwen3-14B and Qwen3.6-27B-FP8 on a 40 GB A100 leave about as little room
-  (roughly 29.5 GB and 27 GB of weights against 36 GB usable). Estimated
-  the same way from their weight sizes; no fixture backs those two.
+- Qwen3-14B holds about 23k tokens on a 40 GB A100 and Qwen3.8-27B-FP8 about
+  32k, computed from their real configs on 2026-12-28. Both get 16384.
 All of it is arithmetic, not a measurement. Raise max_context in the form
 on a bigger card, or ask POST /models/plan what fits.
 """
 
 from .model_compiler import parsers_by_name
-
-# The context the tight presets serve at: what vllm-serve defaulted to when
-# these floors were sized, and what the same click got before Phase 115.
-PRESET_TIGHT_CONTEXT = 8192
 
 MODEL_PRESETS = [
     # -- A10 24GB ------------------------------------------------------------
@@ -56,7 +50,15 @@ MODEL_PRESETS = [
         "tier": "A10 24GB",
         "note": "Solid general-purpose default; fits a single A10 at 8k "
                 "context (16-bit weights leave no room for 32k there).",
-        "parameters": {"max_context": PRESET_TIGHT_CONTEXT},
+        "parameters": {"max_context": 8192},
+    },
+    {
+        "label": "MiniCPM5 2B",
+        "model_id": "openbmb/MiniCPM5-2B",
+        "vram_gib": 12,
+        "tier": "A10 24GB",
+        "note": "The smallest here that calls tools: quick to download, and "
+                "room for its whole 128K context on an A10.",
     },
     {
         "label": "Qwen3 4B Instruct",
@@ -79,17 +81,17 @@ MODEL_PRESETS = [
         "vram_gib": 40,
         "tier": "A100 40GB",
         "note": "More capable dense model; needs more than an A10. Serves "
-                "at 8k context on a 40GB card.",
-        "parameters": {"max_context": PRESET_TIGHT_CONTEXT},
+                "at 16k context on a 40GB card.",
+        "parameters": {"max_context": 16384},
     },
     {
-        "label": "Qwen3.6 27B (FP8)",
-        "model_id": "Qwen/Qwen3.6-27B-FP8",
+        "label": "Qwen3.8 27B (FP8)",
+        "model_id": "Qwen/Qwen3.8-27B-FP8",
         "vram_gib": 40,
         "tier": "A100 40GB",
-        "note": "Current Qwen flagship dense, FP8-quantized to fit a 40GB "
-                "card at 8k context.",
-        "parameters": {"max_context": PRESET_TIGHT_CONTEXT},
+        "note": "Qwen's newest dense model of this size, with vision input. "
+                "FP8 weights fit a 40GB card at 16k context.",
+        "parameters": {"max_context": 16384},
     },
     {
         "label": "LFM2.5 8B-A1B",
@@ -102,11 +104,11 @@ MODEL_PRESETS = [
     },
     # -- H100 80GB -----------------------------------------------------------
     {
-        "label": "Qwen3.6 27B",
-        "model_id": "Qwen/Qwen3.6-27B",
+        "label": "Qwen3.8 27B",
+        "model_id": "Qwen/Qwen3.8-27B",
         "vram_gib": 80,
         "tier": "H100 80GB",
-        "note": "Full-precision Qwen flagship dense; comfortable on an H100.",
+        "note": "The same model at full precision; comfortable on an H100.",
     },
     {
         "label": "Qwen3.6 35B-A3B (FP8)",
@@ -123,6 +125,16 @@ MODEL_PRESETS = [
         "note": "OpenAI's large open-weight reasoner, sized for a single H100.",
     },
     # -- single-node, multi-GPU systems ---------------------------------------
+    {
+        "label": "GLM-5.3 Flash",
+        "model_id": "zai-org/GLM-5.3-Flash",
+        "vram_gib": 640,
+        "tier": "8x H100 640GB",
+        "note": "Z.ai's 320B multimodal MoE (18B active), FP8 weights, 1M "
+                "context. vLLM's own recipe names 8x H100 as tried, with "
+                "tensor parallel 8.",
+        "parameters": {"tensor_parallel": 8},
+    },
     {
         "label": "Hunyuan Hy3 (FP8)",
         "model_id": "tencent/Hy3-FP8",

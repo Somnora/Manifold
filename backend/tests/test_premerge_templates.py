@@ -773,7 +773,8 @@ def test_every_preset_seeds_parameters_vllm_serve_accepts(templates):
     ("Qwen/Qwen3-8B", "hermes", "qwen3"),
     ("Qwen/Qwen3-4B-Instruct-2507", "hermes", None),
     ("openai/gpt-oss-20b", "openai", "openai_gptoss"),
-    ("Qwen/Qwen3.6-27B-FP8", "qwen3_coder", "qwen3"),
+    ("Qwen/Qwen3.8-27B-FP8", "qwen3_coder", "qwen3"),
+    ("openbmb/MiniCPM5-2B", "minicpm5", None),
 ])
 def test_a_preset_is_served_with_the_parsers_of_its_family(templates, model, tool, reasoning):
     """Phase 373: with vllm-serve's own values the thoughts of a model stand in

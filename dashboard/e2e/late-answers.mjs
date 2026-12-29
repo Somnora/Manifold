@@ -666,15 +666,15 @@ async function presetOfAModel() {
   const shown = async () => (await Promise.all(["max_context", "tool_call_parser", "reasoning_parser"]
     .map((name) => field(name).inputValue()))).join(" ");
   const shows = async (what) => (await until(async () => (await shown()) === what)) || (await shown());
-  await page.getByRole("button", { name: /^Qwen3.6 27B \(FP8\)/ }).click();
-  let is = await shows("8192 qwen3_coder qwen3");
+  await page.getByRole("button", { name: /^Qwen3.8 27B \(FP8\)/ }).click();
+  let is = await shows("16384 qwen3_coder qwen3");
   ok(is === true, `a preset fills in what its model needs (${is})`);
   await field("model_id").fill("Qwen/Qwen2.5-7B-Instruct");
   is = await shows("32768 hermes ");
   ok(is === true, `another model does not keep it (${is})`);
   await field("tool_call_parser").fill("mistral");
-  await field("model_id").fill("Qwen/Qwen3.6-27B-FP8");
-  is = await shows("8192 mistral qwen3");
+  await field("model_id").fill("Qwen/Qwen3.8-27B-FP8");
+  is = await shows("16384 mistral qwen3");
   ok(is === true, `the first one gets it back, but for what was changed by hand (${is})`);
   // With a machine to run on the page asks about the model.
   await page.getByLabel("Auto-manage the instance for this job").check();

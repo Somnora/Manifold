@@ -23,6 +23,7 @@ on:
       - scripts/check-engine-names.py
       - scripts/check-model-families.py
       - scripts/check-repo-code.py
+      - scripts/check-shelf.py
       - scripts/check-agent-commands.py
       - scripts/check-lambda-api.py
       - scripts/check-shadeform-api.py
@@ -32,6 +33,7 @@ on:
       - scripts/check-google-machine.py
       - backend/app/brains.py
       - backend/app/model_compiler.py
+      - backend/app/model_catalog.py
       - backend/app/providers/gcp_catalog.py
       - backend/app/providers/gcp_provider.py
       - backend/app/cloud_init.py
@@ -64,6 +66,10 @@ jobs:
         if: always()
         working-directory: backend
         run: uv run python ../scripts/check-repo-code.py
+      - name: Look at the models on the Jobs page's shelves
+        if: always()
+        working-directory: backend
+        run: uv run python ../scripts/check-shelf.py
 
   lambda:
     name: Lambda takes what we send, and sends what we read
