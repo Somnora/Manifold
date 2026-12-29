@@ -377,7 +377,39 @@ async function sshKey() {
   await page.close();
 }
 
-const checks = [sshKey, approvals, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage];
+// A machine without a filesystem runs few jobs, and none can be attached later.
+async function noFilesystem() {
+  const page = await newPage();
+  const asked = [];
+  await page.route((url) => url.pathname === "/filesystems", (route) => {
+    if (route.request().method() === "POST") {
+      const { name, region } = route.request().postDataJSON();
+      asked.push([name, region]);
+      return asked.length === 1
+        ? route.fulfill({ status: 400, json: { detail: "Lambda has no filesystems there" } })
+        : route.fulfill({ status: 201, json: { id: "1", name, region, mount_point: `/lambda/nfs/${name}`,
+                                               is_in_use: false, bytes_used: 0 } });
+    }
+    return route.fulfill({ json: { filesystems: [], mock: false } });
+  });
+  await visit(page, BASE, "/filesystems");
+  const make = page.getByRole("button", { name: /^Create a filesystem in / });
+  ok(await says(page, /most other jobs keep their files on a filesystem and do not run there/)
+     && await make.isVisible(), "a machine without a filesystem: the form says what does not run there");
+  const region = (await make.innerText()).split(" ").pop();
+  await make.click();
+  ok(await says(page, /Lambda has no filesystems there/), "why none could be made");
+  await make.click();
+  const choice = page.locator(`select:has(option[value="manifold-${region}"])`);
+  ok(await until(async () => await choice.count() === 1
+                 && await choice.inputValue() === `manifold-${region}`)
+     && asked.every(([name, where]) => name === `manifold-${region}` && where === region)
+     && !(await page.getByText(/Scratch only: everything/).count()),
+     "one click makes a filesystem, and the launch takes it");
+  await page.close();
+}
+
+const checks = [noFilesystem, sshKey, approvals, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

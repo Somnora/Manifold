@@ -24023,3 +24023,26 @@ Nobody noticed because the only computer where a real launch was ever tried is t
 **Not chosen:** letting Lambda make the pair. The private key would come over the network, and there is nothing to gain.
 
 **Not tried:** a real launch.
+
+## 2026-12-29 - Phase 432: a stranger's first launch
+
+**Tried:** the whole way of somebody who has just installed Manifold, in real mode: the shipped config.yaml, an empty home
+folder, the real Lambda client against a stand-in that answers as Lambda's published description says, and a real SSH
+server as the machine (`~/repo-backups/manifold-tools/first-launch/`). Until now no test had put these together, which is
+why the key of Phase 431 went unnoticed for so long.
+
+**Found:** a new account has no filesystem, so the form takes "None - scratch only". Its note said only that the files go
+with the machine. Fifteen of the 21 bundled templates keep their files on a filesystem and are refused there, `gpu-smoke`
+among them, which is what most people try first. None can be attached to a running machine, so the way out was to end a
+paid machine and boot another.
+
+**Decided**
+- The note says which jobs do not run there, and creates a filesystem in the chosen region with one click
+  (`manifold-<region>`). Lambda charges for what is stored, not for the filesystem. It is a click and no default: it
+  makes something in the person's account.
+- A job that names such a machine is refused when it is sent, as one for the wrong processor is. It used to be queued,
+  and failed a second later together with every job that waited for it.
+- A job that names no machine passes one without a filesystem by, as long as another one with a filesystem runs or is
+  starting. It used to be given to the first free one and failed there, while the right one was busy. When there is no
+  other, it still fails at once and says why: waiting would have no end.
+- The rule that a job's results never go to scratch by themselves stays (Phase 114).

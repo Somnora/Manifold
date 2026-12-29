@@ -524,9 +524,10 @@ def test_vllm_serves_on_a_scratch_only_instance_and_says_so(tmp_path):
 def test_a_persistent_template_is_still_refused_on_scratch(tmp_path):
     with app_client(tmp_path) as client:
         iid = scratch_instance(client)
-        task = client.post("/tasks", json={
-            "template": "whisper-batch", "target_instance_id": iid,
-            "parameters": {}}).json()["task"]
+        job = {"template": "whisper-batch", "parameters": {}}
+        named = client.post("/tasks", json={**job, "target_instance_id": iid})
+        assert named.status_code == 409 and "scratch-only" in named.json()["detail"]
+        task = client.post("/tasks", json=job).json()["task"]
         failed = wait_task(client, task["id"], ("failed", "succeeded"))
         assert failed["status"] == "failed"
         assert "scratch-only" in failed["error"]

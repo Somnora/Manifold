@@ -63,7 +63,7 @@ from .task_queue import TaskQueue
 from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
                         effective_parameters, gpu_memory_needed, model_port,
                         resolve_ports,
-                        runs_without_filesystem)
+                        runs_without_filesystem, NO_FILESYSTEM)
 from . import volumes
 from .templates import (PLAIN_VALUE_HINT, is_plain_value, mount_escape,
                         parameter_value_problems, quoted_placeholders,
@@ -569,12 +569,7 @@ def storage_plan(template: JobTemplate, filesystem: str | None) -> tuple[str, st
     if filesystem:
         return "persistent", None
     if not runs_without_filesystem(template):
-        return "scratch", (
-            "scratch-only (launched without a filesystem), "
-            "and this template mounts persistent storage, so there is "
-            "nowhere to put its files. Launch an instance with a filesystem "
-            "attached to run it - or use a template that only touches "
-            "ephemeral scratch.")
+        return "scratch", NO_FILESYSTEM
     if any(v.fallback_ephemeral for v in template.volumes):
         return "ephemeral_cache", None
     return "scratch", None
@@ -3181,6 +3176,8 @@ class Dispatcher:
           so itself after a few minutes;
         - a job that names no machine goes to none whose setup is known not to
           have finished, unless that one serves the model it asks;
+        - nor to one without a filesystem, when it keeps its files on one and
+          another machine has one or is coming up with one (Phase 432);
         - per instance: one batch task at a time; servers coexist when
           their ports differ; server+batch coexist (see _busy_map);
         - and never an instance whose launch is still 'booting' (see
@@ -3302,6 +3299,9 @@ class Dispatcher:
         cluster_of, cluster_nodes = self._cluster_members()
         multi_node = self._multi_node(cluster_of, cluster_nodes)
         unfinished = self.db.unfinished_instance_ids()
+        # Machines that a job without a name can wait for, for their filesystem.
+        with_files = [launch for launch in self.db.launches_with_filesystem()
+                      if launch["lambda_instance_id"] not in {*auto_owned, *multi_node}]
         groups: dict[str, list[dict]] = {}
         for task in queued:
             if task.get("group_id"):
@@ -3396,6 +3396,12 @@ class Dispatcher:
                         # with it the jobs that wait for it (Phase 269).
                         busy.append(f"the setup of {iid} did not finish, so only "
                                     f"jobs that name it run there")
+                        continue
+                    if with_files and not target and not serving_it and \
+                            self.orchestrator.no_place_for_files(
+                                self.templates.get(task["template"]), iid):
+                        busy.append(f"{iid} has no filesystem, and this job "
+                                    f"keeps its files on one")
                         continue
                     why = held(iid, task, server)
                     if why is None:

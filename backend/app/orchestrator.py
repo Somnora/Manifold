@@ -1948,6 +1948,16 @@ class Orchestrator:
                 f"is to use {needed} (tensor_parallel says how many the model is "
                 f"shared out over)")
 
+    def no_place_for_files(self, template, instance_id: str) -> str | None:
+        """Why a job cannot keep its files on this machine: it was launched
+        without a filesystem, and none can be attached later (Phase 432).
+        None also when nobody knows (one that Manifold did not launch)."""
+        launch = self.db.find_launch_by_instance(instance_id)
+        if (template is None or launch is None or launch.get("filesystem")
+                or templates_mod.runs_without_filesystem(template)):
+            return None
+        return f"instance {instance_id} is {templates_mod.NO_FILESYSTEM}"
+
     def guard_job_target(self, instance_id: str, template=None,
                          parameters: dict | None = None) -> None:
         """Refuse a job for one instance that can never run there: it waited
@@ -1955,7 +1965,8 @@ class Orchestrator:
         is down just now, is fine: the job waits for it."""
         launch = self.db.find_launch_by_instance(instance_id)
         why = (self.wrong_processor(template, instance_id=instance_id)
-               or self.too_few_gpus(template, parameters or {}, instance_id))
+               or self.too_few_gpus(template, parameters or {}, instance_id)
+               or self.no_place_for_files(template, instance_id))
         if why:
             raise LaunchRejected(409, why)
         if instance_id in self.db.auto_managed_instance_ids():

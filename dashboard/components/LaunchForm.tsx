@@ -525,6 +525,23 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
       ? picked
       : ((isGcp ? undefined : filesystemsInRegion[0]?.name) ?? SCRATCH_ONLY);
 
+  // Without one, few jobs run on the machine, and none can be attached later.
+  const [makingFs, setMakingFs] = useState(false);
+  const [fsNote, setFsNote] = useState("");
+  async function makeFilesystem() {
+    setMakingFs(true);
+    setFsNote("");
+    try {
+      const made = await api.createFilesystem(`manifold-${region}`, region);
+      setFilesystems((prev) => [...prev, { ...made, saved_copies: null }]);
+      setStoragePick({ of: provider, name: made.name });
+    } catch (err) {
+      setFsNote(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setMakingFs(false);
+    }
+  }
+
   // Extras are region-locked too, and an extra can never be the primary. The
   // ones that make no sense now are left out rather than sent and refused.
   const extraFilesystems = useMemo(
@@ -1072,7 +1089,30 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
               Scratch only: everything on this instance is deleted when it
               terminates. Transfer your files first, or turn on
               &ldquo;Download to this machine&rdquo; under Settings &gt; data
-              safety and termination will save them automatically.
+              safety and termination will save them automatically. Models can
+              be served on it, but trainings, scripts and most other jobs keep
+              their files on a filesystem and do not run there. One cannot be
+              attached later.
+              {provider === LAMBDA_PROVIDER &&
+                region &&
+                filesystemsInRegion.length === 0 && (
+                  <span className="mt-1 block">
+                    <button
+                      type="button"
+                      onClick={makeFilesystem}
+                      disabled={makingFs}
+                      className="mr-1 rounded border border-amber-300 bg-white px-2 py-0.5 font-medium hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      {makingFs
+                        ? "Creating..."
+                        : `Create a filesystem in ${region}`}
+                    </button>
+                    It costs nothing until files are on it.
+                  </span>
+                )}
+              {fsNote && (
+                <span className="mt-1 block text-red-700">{fsNote}</span>
+              )}
             </span>
           ) : selectedType ? (
             <span>

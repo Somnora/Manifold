@@ -1580,6 +1580,14 @@ class Database:
             f"SELECT 1 FROM launches WHERE status IN ({marks}) LIMIT 1",
             LIVE_LAUNCH_STATUSES).fetchone() is not None
 
+    def launches_with_filesystem(self) -> list[dict]:
+        """The machines that run or are coming up with a filesystem."""
+        marks = ",".join("?" for _ in LIVE_LAUNCH_STATUSES)
+        rows = self._execute(
+            f"SELECT * FROM launches WHERE status IN ({marks}) "
+            f"AND COALESCE(filesystem, '') != ''", LIVE_LAUNCH_STATUSES).fetchall()
+        return [self._launch_dict(r) for r in rows]
+
     def pending_launch_count(self) -> int:
         """How MANY launches are admitted but not yet visible on the cloud.
 

@@ -1017,6 +1017,14 @@ def _validate_scratch_behavior(mount: VolumeMount, template_name: str) -> None:
             f"outputs into the container, where they die with it")
 
 
+# Completes "instance <id> is ...".
+NO_FILESYSTEM = ("scratch-only (launched without a filesystem), "
+                 "and this template mounts persistent storage, so there is "
+                 "nowhere to put its files. Launch an instance with a filesystem "
+                 "attached to run it - or use a template that only touches "
+                 "ephemeral scratch.")
+
+
 def runs_without_filesystem(template: JobTemplate) -> bool:
     """Can this template run on an instance with no persistent filesystem?
     True when every {persistent} mount declares a scratch behavior."""
