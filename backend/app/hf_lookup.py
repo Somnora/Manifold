@@ -36,16 +36,80 @@ _DTYPE_BYTES = {
 _MAY_BE_PACKED = frozenset({"I32", "U32", "U8"})
 
 
-def _published_bytes(safetensors: dict) -> int | None:
-    """The size of the repo's weight files, as HuggingFace states it."""
-    size = safetensors.get("totalFileSize")
+def _revision(api: dict) -> str:
+    """The commit that `api` describes, for reading its files."""
+    sha = api.get("sha")
+    return sha if isinstance(sha, str) and _SHA_RE.match(sha) else "main"
+
+
+def _stated_bytes(api: dict) -> int | None:
+    """The size of the weights as HuggingFace states it: of the files that the
+    repo's index names, or of model.safetensors when it has none."""
+    size = (api.get("safetensors") or {}).get("totalFileSize")
     return size if type(size) is int and size > 0 else None
+
+
+def _weight_files(api: dict) -> dict[str, int | None]:
+    """The .safetensors in the repo's first folder with their sizes. Those in
+    other folders are copies or draft models."""
+    return {name: sibling.get("size") for sibling in api.get("siblings") or []
+            if (name := str(sibling.get("rfilename") or "")).endswith(".safetensors")
+            and "/" not in name}
+
+
+def _has_index(api: dict) -> bool:
+    return any(sibling.get("rfilename") == INDEX_FILE
+               for sibling in api.get("siblings") or [])
+
+
+def _index_decides(api: dict) -> bool:
+    """Whether only the index says which files are loaded: vLLM takes those it
+    names, and HuggingFace states the size of model.safetensors alone when
+    there is one. The others can be the rest of the model or a copy of it."""
+    files = _weight_files(api)
+    return ("model.safetensors" in files and len(files) > 1 and _has_index(api)
+            and not any(name.startswith("consolidated") for name in files))
+
+
+async def _read_index(fetch: Fetch, base: str, repo: str, api: dict,
+                      headers: dict) -> None:
+    """Put the files that the index names into `api`, where it decides."""
+    if not _index_decides(api):
+        return
+    try:
+        status, index = await fetch(
+            f"{base}/{repo}/resolve/{_revision(api)}/{INDEX_FILE}", headers)
+        if status < 400:
+            api["indexed_files"] = sorted(set(index["weight_map"].values()))
+    except Exception:   # noqa: BLE001 - the size is unknown then
+        logger.debug("index of %s not read", repo, exc_info=True)
+
+
+def _published_bytes(api: dict) -> int | None:
+    """The size of the weight files that vLLM loads (Phase 383): Mistral's
+    consolidated ones where there are any, else those that the index names, and
+    without an index all of them. None when we cannot tell."""
+    stated, files = _stated_bytes(api), _weight_files(api)
+    if _index_decides(api):
+        if not api.get("indexed_files"):
+            return None
+        loaded = [files.get(name) for name in api["indexed_files"]]
+        stated = None                       # of model.safetensors alone
+    else:
+        loaded = [size for name, size in files.items()
+                  if name.startswith("consolidated")]
+        if not loaded and not (stated and _has_index(api)):
+            loaded = list(files.values())
+    if not loaded or any(type(size) is not int for size in loaded):
+        return stated
+    return max(sum(loaded), stated or 0) or None
 
 
 async def lookup_weights_gb(model_id: str, token: str = "") -> dict | None:
     """Exact weight footprint for an HF repo, or None (unknown/unreachable).
 
-    Returns {"params_b", "weights_gb", "gated"} on success. `gated` is True
+    Returns {"params_b", "weights_gb", "gated"} on success; params_b is None
+    when HuggingFace did not count all of them. `gated` is True
     when the repo needs a license acceptance - useful for the note when the
     lookup succeeds via token but a later download on the instance would
     still need HF_TOKEN in the job environment."""
@@ -53,24 +117,23 @@ async def lookup_weights_gb(model_id: str, token: str = "") -> dict | None:
         return None          # local paths and bare names have no HF repo
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
-        async with httpx.AsyncClient(timeout=10.0) as http:
-            resp = await http.get(
-                f"https://huggingface.co/api/models/{model_id}",
-                headers=headers, follow_redirects=True,
-            )
-        if resp.status_code >= 400:
+        status, data = await _httpx_fetch(
+            f"{HF_BASE}/api/models/{model_id}?blobs=true", headers)
+        if status >= 400 or not isinstance(data, dict):
             return None      # missing, private without token, rate-limited
-        data = resp.json()
+        await _read_index(_httpx_fetch, HF_BASE, model_id, data, headers)
     except Exception:
         logger.debug("HF lookup for %s failed", model_id, exc_info=True)
         return None
     st = data.get("safetensors") or {}
     per_dtype = st.get("parameters") or {}
     total = st.get("total")
-    if not total or not isinstance(per_dtype, dict):
-        return None          # no safetensors metadata (e.g. GGUF-only repo)
-    bytes_total = _published_bytes(st)
+    stated, bytes_total = _stated_bytes(data), _published_bytes(data)
     if bytes_total is None:
+        if _index_decides(data):
+            return None      # we could not read which files are loaded
+        if not total or not isinstance(per_dtype, dict):
+            return None      # no safetensors metadata (e.g. GGUF-only repo)
         if _MAY_BE_PACKED & {str(dtype).upper() for dtype in per_dtype}:
             return None      # several times too much is worse than unknown
         try:
@@ -79,8 +142,10 @@ async def lookup_weights_gb(model_id: str, token: str = "") -> dict | None:
                 for dtype, count in per_dtype.items())
         except (TypeError, ValueError):
             return None
+    if stated and bytes_total > 1.05 * stated:
+        total = None         # counted in some of the files only
     return {
-        "params_b": round(total / 1e9, 2),
+        "params_b": round(total / 1e9, 2) if total else None,
         "weights_gb": round(bytes_total / 1e9, 1),
         "gated": bool(data.get("gated")),
     }
@@ -116,6 +181,7 @@ _CACHE_MAX_ENTRIES = 256
 # path: "a/../../x" or "a/b?c=d" must never become a request.
 _REPO_ID_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+INDEX_FILE = "model.safetensors.index.json"
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 # Quantization schemes whose safetensors store several parameters per
@@ -582,8 +648,11 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
     per_dtype = st.get("parameters") if isinstance(st.get("parameters"),
                                                    dict) else {}
     total = st.get("total")
-    published = _published_bytes(st)
+    stated, published = _stated_bytes(api), _published_bytes(api)
     nbytes = 0.0
+    if published and not per_dtype:         # Mistral's own files, for example
+        meta["weights_gb"] = round(published / 1e9, 2)
+        meta["weights_basis"] = "exact: size of the safetensors files"
     if per_dtype:
         try:
             nbytes = sum(_DTYPE_BYTES.get(str(d).upper(), 0.0) * int(n)
@@ -596,6 +665,10 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
             meta["weights_gb"] = round(published / 1e9, 2)
             meta["weights_basis"] = (
                 "exact: size of the safetensors files reported by HuggingFace")
+        elif _index_decides(api):
+            meta["notes"].append(
+                f"weights size withheld: {INDEX_FILE}, which says what files "
+                f"are loaded, could not be read")
         elif method in _PACKED_METHODS or (
                 _MAY_BE_PACKED & {str(d).upper() for d in per_dtype}):
             meta["notes"].append(
@@ -611,7 +684,13 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
                 f"{', '.join(map(str, unknown))}")
     if cfg is not None and meta["weights_gb"]:
         meta["ngram_tables_gb"] = _ngram_tables_gb(srcs, per_dtype)
-    if isinstance(total, int) and total > 0:
+    if stated and published and published > 1.05 * stated:
+        meta["notes"].append(
+            f"parameter count withheld: HuggingFace counted {stated / 1e9:.1f} "
+            f"of the {published / 1e9:.1f} GB of weight files")
+    elif published is None and _index_decides(api):
+        pass                                # counted in one file of several
+    elif isinstance(total, int) and total > 0:
         counts_parameters = published and nbytes > 1.05 * published
         if method in _PACKED_METHODS and not counts_parameters:
             meta["notes"].append(
@@ -762,11 +841,10 @@ class ModelInspector:
             if status in (401, 403, 404):
                 unknown["refused"] = f"{repo} cannot be downloaded. {unknown['error']}"
             return unknown, True
-        sha = api.get("sha")
-        revision = sha if isinstance(sha, str) and _SHA_RE.match(sha) \
-            else "main"
+        revision = _revision(api)
+        await _read_index(self._fetch, self._base, repo, api, headers)
         config, note, refused = None, None, None
-        retry_soon = False
+        retry_soon = _index_decides(api) and not api.get("indexed_files")
         try:
             # At the pinned sha, not main: the architecture read must be
             # the same commit the plan records and the server will load.
@@ -778,7 +856,7 @@ class ModelInspector:
                                      gated=bool(api.get("gated")),
                                      has_token=bool(token))
                 config = None
-                retry_soon = cstatus == 429 or cstatus >= 500
+                retry_soon = retry_soon or cstatus == 429 or cstatus >= 500
                 if cstatus in (401, 403):
                     refused = _no_files(repo, gated=bool(api.get("gated")),
                                         has_token=bool(token))

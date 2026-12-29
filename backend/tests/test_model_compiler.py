@@ -116,11 +116,88 @@ def inspected(monkeypatch, model_id, **safetensors):
 
 
 def test_the_size_of_packed_weights_is_not_guessed_from_their_count(monkeypatch):
+    from app import hf_fixtures
+    monkeypatch.setitem(hf_fixtures.FIXTURES["Qwen/Qwen2.5-7B-Instruct-AWQ"]["api"],
+                        "siblings", [{"rfilename": "model.safetensors"}])
     m = inspected(monkeypatch, "Qwen/Qwen2.5-7B-Instruct-AWQ",
                   parameters={"I32": 6_525_288_448, "F16": 1_090_328_064},
                   total=7_615_616_512)
     assert m["weights_gb"] is None and m["params_b"] is None
     assert any("weights size withheld" in n for n in m["notes"])
+
+
+INDEX = {"model.safetensors.index.json": 60_000}
+
+
+def sized(files, stated, indexed=None):
+    """The metadata of a repo with these files, whose model.safetensors or
+    index HuggingFace counted as `stated` bytes; `indexed` is what the index
+    names, or None when it cannot be read."""
+    from app.hf_lookup import ModelInspector
+    api = {"sha": "a" * 40, "siblings": [
+        {"rfilename": name, "size": size} for name, size in files.items()]}
+    if stated:
+        api["safetensors"] = {"parameters": {"BF16": 6_030_574_592},
+                              "total": 6_030_574_592, "totalFileSize": stated}
+    fetch = FakeFetch({"/api/models/": (200, api), "index.json": (
+        (200, {"weight_map": dict(enumerate(indexed))}) if indexed else (503, None))})
+    return asyncio.run(ModelInspector(fetch=fetch).inspect("someone/model")), [
+        url for url, _ in fetch.calls if "index.json" in url]
+
+
+@pytest.mark.parametrize("files, stated, weights_gb, params_b", [
+    # Mistral Large 4 has Mistral's own files only, and HuggingFace says nothing.
+    ({"consolidated-00001-of-00002.safetensors": 20_000_000_000,
+      "consolidated-00002-of-00002.safetensors": 10_000_000_000}, None, 30.0, None),
+    # The same weights in both ways: vLLM takes Mistral's.
+    ({"model-00001-of-00001.safetensors": 30_000_000_000, **INDEX,
+      "consolidated.safetensors": 30_000_000_000}, 30_000_060_000, 30.0, 6.03),
+    # HuggingFace went by the index, and so does vLLM.
+    ({"model-00001-of-00001.safetensors": 30_000_000_000, **INDEX,
+      "mtp.safetensors": 5_000_000_000}, 30_000_060_000, 30.0, 6.03),
+    # Without an index every file is loaded.
+    ({"model.safetensors": 12_061_281_600, "dense.safetensors": 13_357_000_000},
+     12_061_281_600, 25.42, None),
+    # A draft model or a copy in a folder of its own is not.
+    ({"model.safetensors": 30_000_000_000, "draft/model.safetensors": 9_000_000_000},
+     30_000_000_000, 30.0, 6.03),
+    # A file whose size nobody says: what HuggingFace states stays.
+    ({"model.safetensors": 30_000_000_000, "second.safetensors": None},
+     30_000_000_000, 30.0, 6.03),
+])
+def test_the_size_is_that_of_the_files_that_are_loaded(files, stated, weights_gb, params_b):
+    m, asked = sized(files, stated)
+    assert m["weights_gb"] == weights_gb and m["params_b"] == params_b
+    assert m["weights_basis"].startswith("exact") and asked == []
+    assert (params_b is None and stated is not None) == any(
+        "parameter count withheld: HuggingFace counted 12.1 of the 25.4 GB" in n
+        for n in m["notes"])
+
+
+def two(other):
+    return {"model.safetensors": 12_061_281_600, **INDEX, "other.safetensors": other}
+
+
+@pytest.mark.parametrize("other, indexed, weights_gb, params_b", [
+    # Inferact/Muse-Glimmer-30B-NVFP4-W4A4: the rest of the model.
+    (13_357_338_376, ["model.safetensors", "other.safetensors"], 25.42, None),
+    # baidu/Unlimited-OCR: the same weights once more.
+    (12_061_300_000, ["other.safetensors"], 12.06, 6.03)])
+def test_the_index_says_which_of_two_files_are_loaded(other, indexed, weights_gb, params_b):
+    """HuggingFace states the size of model.safetensors when there is one,
+    whatever the index names."""
+    m, asked = sized(two(other), 12_061_281_600, indexed)
+    assert m["weights_gb"] == weights_gb and m["params_b"] == params_b
+    assert asked == [f"https://huggingface.co/someone/model/resolve/{'a' * 40}"
+                     "/model.safetensors.index.json"]
+    assert m["weights_basis"].startswith("exact")
+
+
+def test_no_size_is_given_when_the_index_cannot_be_read():
+    m, _ = sized(two(13_357_338_376), 12_061_281_600)
+    assert m["weights_gb"] is None and m["params_b"] is None
+    assert any(n.startswith("weights size withheld: model.safetensors.index.json")
+               for n in m["notes"])
 
 
 def test_a_count_of_elements_is_not_given_out_as_the_parameters(monkeypatch):

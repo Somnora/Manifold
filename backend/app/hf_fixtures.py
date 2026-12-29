@@ -22,7 +22,8 @@ def _sha(n: int) -> str:
 def _shards(prefix: str, count: int, total_bytes: int) -> list[dict]:
     per = total_bytes // count
     return [{"rfilename": f"{prefix}-{i:05d}-of-{count:05d}.safetensors",
-             "size": per} for i in range(1, count + 1)]
+             "size": per} for i in range(1, count + 1)] + [
+                 {"rfilename": f"{prefix}.safetensors.index.json", "size": 62_662}]
 
 
 _QWEN3_8B = {
@@ -213,7 +214,7 @@ FIXTURES: dict[str, dict] = {
                             "total": 7_615_616_512,
                             "totalFileSize": 5_570_892_422},
             "siblings": [{"rfilename": "config.json", "size": 912}]
-            + _shards("model", 2, 5_728_370_688),
+            + _shards("model", 2, 5_570_829_760),
         },
         "config": {
             "architectures": ["Qwen2ForCausalLM"], "model_type": "qwen2",

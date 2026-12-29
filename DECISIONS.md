@@ -23094,3 +23094,17 @@ the GPU: Qwen4-35B-A3B-FP8, one of the most used models of the month, was planne
   does not say how much it has is not.
 - The size of the download, and so the check of the disk, stays the whole model.
 - Not counted: several copies of the server on one machine. vLLM shares the tables between them, except for Hy4-flash.
+
+## 2026-12-28 - Phase 383: the size of the files that are loaded
+
+HuggingFace states the size of `model.safetensors` when a repo has one, else of the files that its index names, and nothing for Mistral's own
+format. vLLM always goes by the index. So `Inferact/Muse-Glimmer-30B-NVFP4-W4A4` counted as 12 GB of its 25, enough to rent a GPU that is too small,
+and Mistral Large 3 and 4 and some 4-bit Mistral models had no size at all.
+
+- **We count what vLLM loads** (`_published_bytes` in hf_lookup.py; its `_prepare_weights` was the model): Mistral's `consolidated` files where there
+  are any, else what the index names, else every .safetensors in the repo's first folder. Files in other folders are copies or draft models.
+- **The index is read only where it decides**: when `model.safetensors` stands beside other files. They can be the rest of the model or the same
+  weights once more (`baidu/Unlimited-OCR`). That is 8 of 371 repos. If it cannot be read, no size is given, and the next question asks again.
+- **The number of parameters is left out** when HuggingFace counted less than 95 percent of the files. The launch form's hint then speaks of the size alone.
+- **Tried with the real repos** in vLLM's recipes and the most used models of the month.
+- The invented repos of mock mode have an index now, as real ones in several files do.

@@ -441,7 +441,7 @@ def model_fit(model_id: str, instance_type_name: str,
         "vram_gb": vram_gb,
         "basis": basis,
     }
-    if params_b is None or not vram_gb:
+    if (params_b is None and not exact) or not vram_gb:
         return {**base, "verdict": "unknown", "est_weights_gb": None,
                 "note": ""}
     if exact:
@@ -449,6 +449,7 @@ def model_fit(model_id: str, instance_type_name: str,
     else:
         bytes_pp, quant = parse_quant_bytes(model_id)
         est_weights_gb = round(params_b * bytes_pp, 1)
+    count = "" if params_b is None else f"(~{params_b:g}B params) "
     ratio = est_weights_gb / vram_gb
     if ratio <= FIT_RATIO:
         verdict, note = "fits", ""
@@ -456,7 +457,7 @@ def model_fit(model_id: str, instance_type_name: str,
         verdict = "tight"
         note = (
             f"Tight fit: ~{est_weights_gb:.0f} GB of {quant} weights "
-            f"(~{params_b:g}B params) in {vram_gb:.0f} GB VRAM leaves little "
+            f"{count}in {vram_gb:.0f} GB VRAM leaves little "
             f"room for KV cache. Expect a small context window or an OOM; "
             f"a bigger GPU is safer."
         )
@@ -464,7 +465,7 @@ def model_fit(model_id: str, instance_type_name: str,
         verdict = "no"
         note = (
             f"Unlikely to fit: ~{est_weights_gb:.0f} GB of {quant} weights "
-            f"(~{params_b:g}B params) will not load into {vram_gb:.0f} GB "
+            f"{count}will not load into {vram_gb:.0f} GB "
             f"VRAM. Pick a bigger GPU or a smaller/more quantized model."
         )
     return {**base, "verdict": verdict, "est_weights_gb": est_weights_gb,

@@ -154,6 +154,14 @@ def test_exact_override_beats_the_name_parse():
     assert "exact" in fit["basis"]
 
 
+def test_a_size_without_a_parameter_count_is_enough():
+    from app.estimates import model_fit
+    fit = model_fit("acme/two-files", "gpu_1x_a10", "A10 (24 GB PCIe)", gpus=1,
+                    exact={"params_b": None, "weights_gb": 25.4, "gated": False})
+    assert fit["verdict"] == "no" and fit["params_b"] is None
+    assert fit["note"].startswith("Unlikely to fit: ~25 GB of stored-dtype weights will not")
+
+
 def test_no_exact_falls_back_to_name_parse():
     from app.estimates import model_fit
     fit = model_fit("Qwen/Qwen3-4B", "gpu_1x_a10", "A10 (24 GB PCIe)",
@@ -169,7 +177,20 @@ def test_no_exact_falls_back_to_name_parse():
     ({"parameters": {"I32": 31_205_621_760, "BF16": 1_556_501_504},
       "total": 32_762_123_264, "totalFileSize": 19_325_613_342},
      {"params_b": 32.76, "weights_gb": 19.3, "gated": True}),
-    ({"parameters": {"I32": 31_205_621_760}, "total": 31_205_621_760}, None)])
+    ({"parameters": {"I32": 31_205_621_760}, "total": 31_205_621_760}, None),
+    # Two files and no index: HuggingFace looks at the first only (Phase 383).
+    ({"parameters": {"BF16": 6_030_574_592}, "total": 6_030_574_592,
+      "totalFileSize": 12_061_281_600, "files": {
+          "model.safetensors": 12_061_281_600, "dense.safetensors": 13_357_000_000}},
+     {"params_b": None, "weights_gb": 25.4, "gated": True}),
+    # The index would say which of them are loaded, and it cannot be read.
+    ({"parameters": {"BF16": 6_030_574_592}, "total": 6_030_574_592,
+      "totalFileSize": 12_061_281_600, "files": {
+          "model.safetensors": 12_061_281_600, "dense.safetensors": 13_357_000_000,
+          "model.safetensors.index.json": 215_459}}, None),
+    # Mistral's own files only: HuggingFace states no size.
+    ({"files": {"consolidated.safetensors": 48_000_000_000}},
+     {"params_b": None, "weights_gb": 48.0, "gated": True})])
 def test_hf_dtype_math(safetensors, expected):
     """The lookup takes the size of the files, or counts bytes where a count
     means something."""
@@ -177,7 +198,9 @@ def test_hf_dtype_math(safetensors, expected):
     import httpx
     from app import hf_lookup
 
-    payload = {"gated": "auto", "safetensors": safetensors}
+    payload = {"gated": "auto", "safetensors": safetensors, "siblings": [
+        {"rfilename": name, "size": size}
+        for name, size in safetensors.get("files", {}).items()]}
 
     class FakeClient:
         def __init__(self, *a, **k): ...
