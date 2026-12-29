@@ -85,7 +85,10 @@ class ClampingGateway(FakeGateway):
     exactly as in production (plan.clamped_max_tokens)."""
 
     chat_stream = Gateway.chat_stream
+    _until_taken = Gateway._until_taken
     _first_event = staticmethod(Gateway._first_event)
+    _body = staticmethod(Gateway._body)
+    _again = staticmethod(Gateway._again)
 
     def _using(self, log, attempt):
         pass
