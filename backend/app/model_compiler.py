@@ -161,6 +161,10 @@ NEEDS_REPO_CODE = frozenset({
 IGNORES_REPO_CODE = frozenset({
     "bailing_hybrid", "deepseek_vl_v2", "kimi_k25", "kimi_linear", "nemotron_h",
     "nemotron_h_omni", "paddleocr_vl", "phi3", "qwen3_5_moe"})
+# Types whose prompt vLLM and SGLang write themselves, whatever the template in the
+# repo says (Phase 388): vLLM's tokenizer_mode "auto", vllm/config/model.py.
+_OWN_PROMPT = frozenset({"deepseek_v32", "deepseek_v4", "deepseek_v41", "kimi_k3",
+                         "qwen4", "qwen4_moe", "hy_v4", "hy_v4_vl"})
 # Types that both engines have and that need no recipe.
 _PLAIN_TYPES = frozenset({"gemma2", "gemma3", "phi3", "olmo2", "mixtral",
                           "qwen2_moe", "deepseek_v2"})
@@ -679,6 +683,17 @@ def needs_repo_code(model: dict, recipe: AgentRecipe) -> bool | None:
     unknown = model.get("custom_tokenizer") or (
         model.get("custom_code") and recipe is FALLBACK_RECIPE)
     return None if unknown and kind not in IGNORES_REPO_CODE else False
+
+
+def sees_tools(model: dict, recipe: AgentRecipe, engine: str) -> bool | None:
+    """Whether the model gets to see the tools of a request. None when the engine
+    does not go by the template in the repo: llama.cpp writes the tools into the
+    prompt of a model whose template lacks them, and Mistral's own models are
+    served with Mistral's tokenizer."""
+    if (engine == "llamacpp" or recipe.family == "mistral"
+            or (model.get("model_type") or "").lower() in _OWN_PROMPT):
+        return None
+    return model.get("template_shows_tools")
 
 
 def _reasoning_on(recipe: AgentRecipe, model_id: str,
@@ -1974,6 +1989,12 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         warnings.append(FALLBACK_RECIPE.note)
     elif recipe.note:
         warnings.append(recipe.note)
+    shown = sees_tools(model, recipe, engine)
+    if shown is False and request.workload != "chat":
+        warnings.append(
+            "this model never sees the tools of a request, because its chat template "
+            "leaves them out: Claude Code, Codex and other agents cannot work with it. "
+            "An agent session in Manifold can, with calls that the model writes as text")
     if model.get("refused"):
         if not model.get("error"):          # said above, in the same words
             warnings.append(model["refused"])
@@ -2228,6 +2249,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
             "tool_call_parser": tool,
             "reasoning_parser": reasoning,
             "parser_confidence": parser_confidence,
+            "sees_tools": shown,
             "prefer_expert_parallel": recipe.prefer_expert_parallel,
         },
         "weights_gb": weights_gb,

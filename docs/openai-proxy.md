@@ -428,6 +428,15 @@ vectors = client.embeddings.create(model="BAAI/bge-m3", input=["hello"])
 
 Every standard parameter is passed through to the model server.
 
+## Models that agents cannot use
+
+A model calls a tool only when it knows that there is one. Some chat templates
+never show it the tools of a request: DeepSeek R1 Distill, Phi-4, Gemma 3 and
+Qwen2.5-VL are among them. Claude Code and Codex then get text and nothing
+happens. The deploy plan says so before you pay for a machine (`sees_tools`
+in its `recipe`). An agent session in Manifold still works with such a model,
+because it writes its calls as text there.
+
 ## Reliability middleware
 
 Local models get agent protocols slightly wrong in a few predictable

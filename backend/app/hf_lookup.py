@@ -235,6 +235,48 @@ def least_download_gb(meta: dict, model_ref: str) -> float | None:
     return min(sizes) if sizes and None not in sizes else None
 
 
+_TAG = re.compile(r"\{[%{#]")
+_STRING_OR_END = re.compile(
+    r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[%}]\}""", re.DOTALL)
+_TOOLS = re.compile(r"(?<![.\w])tools\b")
+
+
+def _code_in(template: str) -> str:
+    """What stands in the tags of a Jinja template, without strings and comments."""
+    code, at = [], 0
+    while tag := _TAG.search(template, at):
+        at = tag.end()
+        if tag.group() == "{#":
+            at = template.find("#}", at)
+            if at < 0:
+                break
+            continue
+        while part := _STRING_OR_END.search(template, at):
+            code.append(template[at:part.start()])
+            at = part.end()
+            if part.group() in ("%}", "}}"):
+                break
+        else:
+            break
+    return " ".join(code)
+
+
+def _template_shows_tools(api: dict) -> bool | None:
+    """Whether the chat template tells the model which tools a request offers
+    (Phase 388). HuggingFace sends the template along with the model's page.
+    None when it has none there."""
+    config = api.get("config") if isinstance(api.get("config"), dict) else {}
+    tokenizer = config.get("tokenizer_config")
+    template = config.get("chat_template_jinja") or (
+        tokenizer.get("chat_template") if isinstance(tokenizer, dict) else None)
+    if isinstance(template, list):              # one for tools and one for the rest
+        template = "".join(str(one.get("template") or "") for one in template
+                           if isinstance(one, dict))
+    if not isinstance(template, str) or not template:
+        return None
+    return bool(_TOOLS.search(_code_in(template)))
+
+
 def empty_metadata(model_id: str, source: str, *,
                    error: str | None = None) -> dict:
     """The full key set with nothing known. `reachable` says whether any
@@ -274,6 +316,7 @@ def empty_metadata(model_id: str, source: str, *,
         "hf_commit_sha": None,
         "custom_code": None,          # the repo brings Python for its model
         "custom_tokenizer": None,     # and for its tokenizer
+        "template_shows_tools": None,  # the model gets to see a request's tools
         "config_available": False,
         "derived": [],
         "notes": [],
@@ -563,6 +606,7 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
     if "gated" in api:
         meta["gated"] = bool(api.get("gated"))
     tags = [str(t).lower() for t in (api.get("tags") or [])]
+    meta["template_shows_tools"] = _template_shows_tools(api)
 
     # -- files: safetensors vs GGUF --
     siblings = [s for s in (api.get("siblings") or []) if isinstance(s, dict)]

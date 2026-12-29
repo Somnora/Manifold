@@ -839,10 +839,10 @@ def test_a_model_no_single_machine_fits_says_so():
     assert plan["deployable"] is False and plan["verdict"] == "no"
 
 
-def repo(model_type, *, files=(), tokenizer=None, tokenizer_status=200, **config):
+def repo(model_type, *, files=(), tokenizer=None, tokenizer_status=200, page=None, **config):
     """The metadata of a repo with these further files, and what was asked."""
     fetch = FakeFetch({
-        "/api/models/": (200, {"sha": "a" * 40, "siblings": [
+        "/api/models/": (200, {"sha": "a" * 40, "config": page or {}, "siblings": [
             {"rfilename": name} for name in ("config.json", *files)]}),
         "tokenizer_config.json": (tokenizer_status, tokenizer),
         "/config.json": (200, {"model_type": model_type, **config})})
@@ -912,6 +912,55 @@ def test_a_tokenizer_that_could_not_be_read_is_unknown_and_not_harmless():
     m, _ = repo("qwen4_moe", files=["x.py"], tokenizer_status=503)
     assert m["custom_code"] is None
     assert code_in_the_plan(m)[0] is True
+
+
+SHOWS = "{% if tools %}{% for tool in tools %}{{ tool | tojson }}{% endfor %}{% endif %}"
+# Phi-4-mini looks for them in a message, where no client puts them, and DeepSeek R1
+# only knows the calls that were made.
+HIDES = ("{# the tools of a request #}Your tools: {% if 'tools' in message and "
+         "message.tools %}{{ message['tools'] }}{% endif %}{{ '}} tools' }}"
+         "{% for tool in message['tool_calls'] %}{{ tool }}{% endfor %}")
+
+
+@pytest.mark.parametrize("page, shown", [
+    ({"chat_template_jinja": SHOWS}, True),
+    ({"chat_template_jinja": "{%- set tools = none if x else tools -%}"}, True),
+    ({"tokenizer_config": {"chat_template": HIDES}}, False),
+    ({"tokenizer_config": {"chat_template": HIDES + SHOWS}}, True),
+    # The file is the one that counts when a repo has both.
+    ({"tokenizer_config": {"chat_template": SHOWS}, "chat_template_jinja": HIDES}, False),
+    # Command R has one template for tools and one for the rest.
+    ({"tokenizer_config": {"chat_template": [
+        {"name": "default", "template": HIDES}, {"name": "tool_use", "template": SHOWS}]}},
+     True),
+    ({"tokenizer_config": {"chat_template": "{% if 'broken"}}, False),
+    ({"tokenizer_config": {}}, None), ({}, None),
+])
+def test_whether_a_chat_template_shows_the_tools(page, shown):
+    m, asked = repo("qwen2", page=page)
+    assert m["template_shows_tools"] is shown
+    assert asked == 0                           # it comes with the model's page
+
+
+def test_a_model_that_never_sees_the_tools_is_named_before_it_is_paid_for():
+    """DeepSeek-R1-Distill-Qwen-32B was planned like a Qwen2.5, for agents and with
+    its parser. Nobody ever told the model that there are tools (Phase 388)."""
+    def told(model_type, engine="vllm", workload="agent", page=None, name="someone/model"):
+        m, _ = repo(model_type, page=page or {"chat_template_jinja": HIDES})
+        plan = compile_serving_plan(
+            m, PlanRequest(model_id=name, engine_preference=engine, workload=workload),
+            [option()])
+        return plan["recipe"]["sees_tools"], sum(
+            "never sees the tools" in w for w in plan["warnings"])
+
+    assert told("qwen2") == told("qwen2", "sglang") == told("phi3") == (False, 1)
+    assert told("qwen2", workload="chat") == (False, 0)
+    assert told("qwen2", page={"chat_template_jinja": SHOWS}) == (True, 0)
+    # The engine writes these prompts itself, whatever the template says.
+    assert told("deepseek_v32") == told("mistral") == (None, 0)
+    gguf = {**meta("bartowski/Qwen_Qwen3-8B-GGUF"), "template_shows_tools": False}
+    plan = compile_serving_plan(gguf, PlanRequest(model_id="someone/x-GGUF"), [option()])
+    assert (plan["engine"], plan["recipe"]["sees_tools"]) == ("llamacpp", None)
 
 
 def test_llama_cpp_never_needs_the_code_from_the_repo():

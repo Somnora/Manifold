@@ -23191,3 +23191,24 @@ Then I did the same with the 96 kinds of requests that our own code sends in the
 **Seen**
 - DeepSeek R1, V3.1 and V3.2-Exp refuse every conversation with a tool call in it. That is their own template and another matter.
 - Not tried with a real server: the templates were rendered here, without vLLM around them.
+
+## 2026-12-28 - Phase 388: models that never see a tool
+
+The plan gives each model the parser of its family and calls it a plan for agents. A parser only reads the calls that a model writes. Of the 114 chat templates
+from Phase 387, 20 never show the model the tools of a request. Most belong to speech or OCR models, but Phi-4-mini, Qwen2.5-VL, ERNIE 4.5, Hunyuan A13B and
+DeepSeek R1 and V3.1 are among them, and so are DeepSeek R1 Distill, Phi-4 and Gemma 3 27B, which I looked at afterwards. On such a server Claude Code gets
+friendly text and nothing ever happens. That was found out after the launch, by the readiness probe.
+
+**Decided**
+- `inspect_model` says whether the template shows the tools. HuggingFace sends the template along with the model's page, which we ask for anyway, so this costs
+  no further request. We have no Jinja and need none: the word `tools` outside of strings and comments is enough. It gave the same answer as a real rendering for
+  all 113 templates that could be rendered.
+- The plan says it in `recipe.sees_tools` and, unless it is a plan for chatting, in a warning. It stays deployable: an agent session in Manifold notices it from
+  the probe and has the model write its calls as text, and people deploy these models to talk to them.
+- Nothing is said (null) where the engine does not go by the repo's template: llama.cpp, Mistral's own tokenizer, and the types for which vLLM writes the prompt
+  itself.
+
+**Not done**
+- vLLM's image holds templates with tools for some of these (Gemma 3, Phi-4-mini, DeepSeek R1 and V3.1, Hunyuan A13B). Passing one would let agents work with
+  them. That needs a new option with a fixed list of files and a look at each of them with the real engine.
+- The Jobs page goes by the model's name alone and says nothing about this.
