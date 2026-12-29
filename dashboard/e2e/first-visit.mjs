@@ -390,6 +390,7 @@ const install = async (status) => {
   ok(await page.locator("option", { hasText: "N/A" }).count() === 0 &&
      await page.locator("option", { hasText: "CPU General" }).count() > 0,
      "a machine without a GPU has a name");
+  await page.getByRole("button", { name: "Watch for a GPU" }).click();
   name = await proposes(page.locator("form", { hasText: "GPU to watch for" }));
   ok(types[name].specs.gpus > 0 && types[name].regions_with_capacity.length === 0,
      `one watches for a GPU that is not free (${name})`);

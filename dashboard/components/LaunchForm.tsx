@@ -262,7 +262,15 @@ async function offersOf(provider: string) {
   return { types, regions, filesystems };
 }
 
-export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
+export function LaunchForm({
+  onLaunched,
+  onWatch,
+}: {
+  onLaunched: () => void;
+  // Somebody wants a GPU that is not free: which one is not known here,
+  // because the list does not let them choose it.
+  onWatch: () => void;
+}) {
   const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
   const [instanceType, setInstanceType] = useState("");
   // The region a human picked, and on which cloud ("": nobody has).
@@ -553,6 +561,15 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     !!selectedVolume &&
     !!selectedType &&
     !launchRegions(selectedType).includes(selectedVolume.zone);
+  const setInMore = [
+    namesAKey && keyPick,
+    mode !== "direct-ssh",
+    idleTimeout,
+    maxLifetime,
+    maxActive,
+    extraFilesystems.length > 0,
+    bootstrap.trim(),
+  ].filter(Boolean).length;
   const canLaunch =
     !!selectedType &&
     !!region &&
@@ -715,8 +732,18 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
           provider={provider}
         />
       </label>
+      {provider === LAMBDA_PROVIDER &&
+        typeOptions.some(({ available }) => !available) && (
+          <button
+            type="button"
+            onClick={onWatch}
+            className="mt-1 text-[11px] text-zinc-500 underline decoration-dotted underline-offset-2 hover:text-zinc-900"
+          >
+            The one I need is out of capacity: tell me when it is free
+          </button>
+        )}
 
-      <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3">
         <label className="block text-xs font-medium text-zinc-600">
           2. Region
           <select
@@ -783,97 +810,6 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
             </option>
           </select>
         </label>
-        {provider === LAMBDA_PROVIDER && (
-          <label className="block text-xs font-medium text-zinc-600">
-            SSH key
-            <select
-              className={`${field} mt-1`}
-              value={sshKey}
-              onChange={(e) => setKeyPick(e.target.value)}
-            >
-              {!sshKeys?.ssh_keys.length && (
-                <option value="">
-                  {sshKeys ? "No keys registered" : "The default key"}
-                </option>
-              )}
-              {sshKeys?.ssh_keys.map((k) => (
-                <option key={k} value={k}>
-                  {k}
-                  {sshKeys.opens[k] === false && " (not on this computer)"}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {provider === LAMBDA_PROVIDER && (
-          <AddThisKey
-            sshKeys={sshKeys}
-            onAdded={(name) => {
-              setKeyPick(name);
-              askForKeys();
-            }}
-          />
-        )}
-        <label className="block text-xs font-medium text-zinc-600">
-          Connection
-          <select
-            className={`${field} mt-1`}
-            value={mode}
-            onChange={(e) => setMode(e.target.value)}
-          >
-            <option value="direct-ssh">direct-ssh</option>
-            <option value="tailscale">tailscale</option>
-          </select>
-        </label>
-        <label className="block text-xs font-medium text-zinc-600">
-          Idle Timeout
-          <select
-            className={`${field} mt-1`}
-            value={idleTimeout}
-            onChange={(e) => setIdleTimeout(e.target.value)}
-          >
-            <option value="">Default</option>
-            <option value="1800">30 min</option>
-            <option value="3600">1 hour</option>
-            <option value="7200">2 hours</option>
-            <option value="14400">4 hours</option>
-            <option value="28800">8 hours</option>
-          </select>
-        </label>
-        <label className="block text-xs font-medium text-zinc-600">
-          Max lifetime
-          <select
-            className={`${field} mt-1`}
-            value={maxLifetime}
-            onChange={(e) => setMaxLifetime(e.target.value)}
-          >
-            <option value="">None</option>
-            <option value="7200">2 hours</option>
-            <option value="14400">4 hours</option>
-            <option value="28800">8 hours</option>
-            <option value="86400">24 hours</option>
-            <option value="259200">3 days</option>
-          </select>
-        </label>
-        <label className="block text-xs font-medium text-zinc-600">
-          Max active time
-          <select
-            className={`${field} mt-1`}
-            value={maxActive}
-            onChange={(e) => setMaxActive(e.target.value)}
-          >
-            <option value="">None</option>
-            <option value="3600">1 hour</option>
-            <option value="7200">2 hours</option>
-            <option value="14400">4 hours</option>
-            <option value="28800">8 hours</option>
-            <option value="86400">24 hours</option>
-          </select>
-          <span className="mt-1 block text-[11px] font-normal text-zinc-400">
-            Counted from when the instance becomes active; boot never
-            spends it. Max lifetime above stays the outer bound.
-          </span>
-        </label>
         <label className="block text-xs font-medium text-zinc-600">
           Purpose
           <input
@@ -907,86 +843,195 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
         </p>
       ) : null}
 
-      {/* Extra filesystems: deliberately quiet and below the main grid. One
-          filesystem is the normal launch; this row exists for the run that
-          reads one dataset and writes another. */}
-      {filesystem &&
-      !scratchOnly &&
-      (extraFilesystems.length > 0 || attachableFilesystems.length > 0) ? (
-        <div className="mt-3 border-t border-zinc-100 pt-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-zinc-600">
-              Also mounted
-            </span>
-            {extraFilesystems.map((name) => (
-              <span
-                key={name}
-                className="flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-100 px-2 py-0.5 text-[11px] text-zinc-700"
-              >
-                {name}
-                <button
-                  type="button"
-                  className="text-zinc-400 hover:text-zinc-700"
-                  aria-label={`Do not attach ${name}`}
-                  onClick={() =>
-                    setExtraPicks(extraFilesystems.filter((n) => n !== name))
-                  }
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-            {extraFilesystems.length === 0 && (
-              <span className="text-[11px] text-zinc-400">
-                just {filesystem}
-              </span>
-            )}
-            {attachableFilesystems.length > 0 &&
-            extraFilesystems.length < MAX_EXTRA_FILESYSTEMS ? (
+      {provider === LAMBDA_PROVIDER && (
+        <AddThisKey
+          sshKeys={sshKeys}
+          onAdded={(name) => {
+            setKeyPick(name);
+            askForKeys();
+          }}
+        />
+      )}
+
+      {/* What most launches leave as it is. Something set in here is counted
+          in the title, so that it is not sent unseen. */}
+      <details className="mt-3">
+        <summary className="cursor-pointer text-xs font-medium text-zinc-600">
+          More options
+          <span className="ml-2 font-normal text-zinc-400">
+            {setInMore
+              ? `${setInMore} set`
+              : `${namesAKey ? "SSH key, " : ""}connection, time limits, setup script`}
+          </span>
+        </summary>
+        <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3">
+          {provider === LAMBDA_PROVIDER && (
+            <label className="block text-xs font-medium text-zinc-600">
+              SSH key
               <select
-                className="rounded border border-zinc-300 bg-white px-2 py-1 text-[11px] text-zinc-600"
-                value=""
-                onChange={(e) => {
-                  const picked = e.target.value;
-                  if (!picked) return;
-                  setExtraPicks([...extraFilesystems, picked]);
-                }}
+                className={`${field} mt-1`}
+                value={sshKey}
+                onChange={(e) => setKeyPick(e.target.value)}
               >
-                <option value="">+ attach another filesystem</option>
-                {attachableFilesystems.map((f) => (
-                  <option key={f.name} value={f.name}>
-                    {f.name}
+                {!sshKeys?.ssh_keys.length && (
+                  <option value="">
+                    {sshKeys ? "No keys registered" : "The default key"}
+                  </option>
+                )}
+                {sshKeys?.ssh_keys.map((k) => (
+                  <option key={k} value={k}>
+                    {k}
+                    {sshKeys.opens[k] === false && " (not on this computer)"}
                   </option>
                 ))}
               </select>
-            ) : null}
-          </div>
-          <p className="mt-1 text-[11px] text-zinc-400">
-            {extraFilesystems.length >= MAX_EXTRA_FILESYSTEMS
-              ? `${MAX_EXTRA_FILESYSTEMS} extra filesystems is the limit. `
-              : ""}
-            Extras mount at /lambda/nfs/&lt;name&gt; and are yours to read and
-            write from the terminal, a command, or the Files browser. Jobs
-            still use {filesystem}, the filesystem chosen above. Filesystems
-            attach only at launch, so pick them now.
-          </p>
+            </label>
+          )}
+          <label className="block text-xs font-medium text-zinc-600">
+            Connection
+            <select
+              className={`${field} mt-1`}
+              value={mode}
+              onChange={(e) => setMode(e.target.value)}
+            >
+              <option value="direct-ssh">direct-ssh</option>
+              <option value="tailscale">tailscale</option>
+            </select>
+          </label>
+          <label className="block text-xs font-medium text-zinc-600">
+            Idle Timeout
+            <select
+              className={`${field} mt-1`}
+              value={idleTimeout}
+              onChange={(e) => setIdleTimeout(e.target.value)}
+            >
+              <option value="">Default</option>
+              <option value="1800">30 min</option>
+              <option value="3600">1 hour</option>
+              <option value="7200">2 hours</option>
+              <option value="14400">4 hours</option>
+              <option value="28800">8 hours</option>
+            </select>
+          </label>
+          <label className="block text-xs font-medium text-zinc-600">
+            Max lifetime
+            <select
+              className={`${field} mt-1`}
+              value={maxLifetime}
+              onChange={(e) => setMaxLifetime(e.target.value)}
+            >
+              <option value="">None</option>
+              <option value="7200">2 hours</option>
+              <option value="14400">4 hours</option>
+              <option value="28800">8 hours</option>
+              <option value="86400">24 hours</option>
+              <option value="259200">3 days</option>
+            </select>
+          </label>
+          <label className="block text-xs font-medium text-zinc-600">
+            Max active time
+            <select
+              className={`${field} mt-1`}
+              value={maxActive}
+              onChange={(e) => setMaxActive(e.target.value)}
+            >
+              <option value="">None</option>
+              <option value="3600">1 hour</option>
+              <option value="7200">2 hours</option>
+              <option value="14400">4 hours</option>
+              <option value="28800">8 hours</option>
+              <option value="86400">24 hours</option>
+            </select>
+            <span className="mt-1 block text-[11px] font-normal text-zinc-400">
+              Counted from when the instance becomes active; boot never
+              spends it. Max lifetime above stays the outer bound.
+            </span>
+          </label>
         </div>
-      ) : null}
-      {/* Collapsed by default: an empty bootstrap is the normal case, and a
-          textarea sitting open above the Launch button would read as
-          something you are meant to fill in. */}
-      <details className="mt-3" open={!!bootstrap}>
-        <summary className="cursor-pointer text-xs font-medium text-zinc-600">
-          Bootstrap script (optional)
-        </summary>
-        <textarea
-          className={`${field} mt-2 font-mono`}
-          rows={6}
-          maxLength={16384}
-          placeholder={"git clone https://github.com/me/project ~/project\ncd ~/project && pip install -r requirements.txt"}
-          value={bootstrap}
-          onChange={(e) => setBootstrap(e.target.value)}
-        />
+        {maxLifetime ? (
+          <p className="mt-2 text-xs text-zinc-500">
+            Maximum total lifetime, from launch acceptance - includes boot (5-40
+            min). Unlike the idle timeout, nothing on the instance can push this
+            out, not even a model that it serves. Manifold terminates the
+            instance at that point if it can reach it and save its files first.
+          </p>
+        ) : null}
+        {/* Extra filesystems: deliberately quiet and below the main grid. One
+            filesystem is the normal launch; this row exists for the run that
+            reads one dataset and writes another. */}
+        {filesystem &&
+        !scratchOnly &&
+        (extraFilesystems.length > 0 || attachableFilesystems.length > 0) ? (
+          <div className="mt-3 border-t border-zinc-100 pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-zinc-600">
+                Also mounted
+              </span>
+              {extraFilesystems.map((name) => (
+                <span
+                  key={name}
+                  className="flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-100 px-2 py-0.5 text-[11px] text-zinc-700"
+                >
+                  {name}
+                  <button
+                    type="button"
+                    className="text-zinc-400 hover:text-zinc-700"
+                    aria-label={`Do not attach ${name}`}
+                    onClick={() =>
+                      setExtraPicks(extraFilesystems.filter((n) => n !== name))
+                    }
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+              {extraFilesystems.length === 0 && (
+                <span className="text-[11px] text-zinc-400">
+                  just {filesystem}
+                </span>
+              )}
+              {attachableFilesystems.length > 0 &&
+              extraFilesystems.length < MAX_EXTRA_FILESYSTEMS ? (
+                <select
+                  className="rounded border border-zinc-300 bg-white px-2 py-1 text-[11px] text-zinc-600"
+                  value=""
+                  onChange={(e) => {
+                    const picked = e.target.value;
+                    if (!picked) return;
+                    setExtraPicks([...extraFilesystems, picked]);
+                  }}
+                >
+                  <option value="">+ attach another filesystem</option>
+                  {attachableFilesystems.map((f) => (
+                    <option key={f.name} value={f.name}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+            </div>
+            <p className="mt-1 text-[11px] text-zinc-400">
+              {extraFilesystems.length >= MAX_EXTRA_FILESYSTEMS
+                ? `${MAX_EXTRA_FILESYSTEMS} extra filesystems is the limit. `
+                : ""}
+              Extras mount at /lambda/nfs/&lt;name&gt; and are yours to read and
+              write from the terminal, a command, or the Files browser. Jobs
+              still use {filesystem}, the filesystem chosen above. Filesystems
+              attach only at launch, so pick them now.
+            </p>
+          </div>
+        ) : null}
+        <label className="mt-3 block text-xs font-medium text-zinc-600">
+          Bootstrap script
+          <textarea
+            className={`${field} mt-2 font-mono`}
+            rows={6}
+            maxLength={16384}
+            placeholder={"git clone https://github.com/me/project ~/project\ncd ~/project && pip install -r requirements.txt"}
+            value={bootstrap}
+            onChange={(e) => setBootstrap(e.target.value)}
+          />
+        </label>
         <p className="mt-1 text-[11px] text-zinc-500">
           Bash, run once on the instance when it comes up. It keeps running
           if you close this page or restart Manifold, and the instance
@@ -997,14 +1042,6 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
         </p>
       </details>
 
-      {maxLifetime ? (
-        <p className="mt-2 text-xs text-zinc-500">
-          Maximum total lifetime, from launch acceptance - includes boot (5-40
-          min). Unlike the idle timeout, nothing on the instance can push this
-          out, not even a model that it serves. Manifold terminates the
-          instance at that point if it can reach it and save its files first.
-        </p>
-      ) : null}
       <p className="mt-2 text-xs text-zinc-500">
         Manifold keeps the idle timeout and both maximum times, not the cloud.
         While it is closed or its computer sleeps, the instance runs on.
@@ -1015,7 +1052,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
           {outOfCapacity && capacityKnown ? (
             <span className="text-amber-700">
               {selectedType.description} is out of capacity everywhere right
-              now. Pick another GPU, or set a capacity watch below.
+              now. Pick another GPU, or be told when one is free.
             </span>
           ) : outOfCapacity ? (
             <span className="text-amber-700">

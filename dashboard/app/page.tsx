@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { api, type Launch } from "@/lib/api";
+import { api, LAMBDA_PROVIDER, type Launch } from "@/lib/api";
 import { endAnyway } from "@/lib/endAnyway";
 import { usePolling } from "@/lib/usePolling";
 import { LaunchForm } from "@/components/LaunchForm";
@@ -11,10 +11,8 @@ import { SilentClouds } from "@/components/SilentClouds";
 import { JustEnded, type Ended } from "@/components/JustEnded";
 import { TurnedOff } from "@/components/TurnedOff";
 import { StatusBadge } from "@/components/Badge";
-import { WatchPanel } from "@/components/WatchPanel";
+import { WatchPanel, type Wanted } from "@/components/WatchPanel";
 import { ClusterPanel } from "@/components/ClusterPanel";
-import { VisualTaskGraph } from "@/components/VisualTaskGraph";
-import { FleetPanel } from "@/components/FleetPanel";
 import { Onboarding } from "@/components/Onboarding";
 import {
   useSpendSummary,
@@ -42,11 +40,6 @@ export default function InstancesPage() {
   );
   // Spend is the backend's number, polled slowly (see SpendSummary).
   const { data: spend } = useSpendSummary();
-  // Cheap polls that only decide whether the view-only panels below are worth
-  // mounting (see the gating note near the render). The panels do their own
-  // finer-grained polling once they mount.
-  const { data: taskList } = usePolling(api.tasks, 8000);
-
   const instances = data?.instances ?? [];
   const silentClouds = data?.clouds_not_answering ?? [];
   const launches = data?.launches ?? [];
@@ -85,13 +78,6 @@ export default function InstancesPage() {
   // A new form asks at once what the new key gives.
   const [setupChanges, setSetupChanges] = useState(0);
 
-  // Gates for the pure-view panels: only render them when they have something
-  // to show, so the default (empty/mock) screen isn't three big empty boxes.
-  const hasTasks = (taskList?.length ?? 0) > 0;
-  // The fleet panel keys off INSTANCES, not launches: it reports on boxes that
-  // exist, and a launch is only a request for one.
-  const hasFleet = instances.some((i) => i.status === "active");
-
   // Launches still working their way toward an instance card.
   const inFlight = launches.filter((l) => IN_FLIGHT.includes(l.status));
   // Recent failures stay visible until dismissed: never fail silently.
@@ -103,6 +89,20 @@ export default function InstancesPage() {
       !dismissed.has(l.id) &&
       readAt - new Date(l.created_at).getTime() < RECENT_FAILURE_WINDOW_MS,
   );
+
+  // The GPU somebody wants to be told about; with empty names when they said
+  // only that theirs is not free.
+  const [wanted, setWanted] = useState<Wanted | null>(null);
+
+  // What comes of a launch stands above the form that started it, where
+  // somebody at the form may not see it.
+  const pending = useRef<HTMLElement>(null);
+  const [launched, setLaunched] = useState(0);
+  const somethingPending = inFlight.length + failed.length > 0;
+  useEffect(() => {
+    if (launched && somethingPending)
+      pending.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [launched, somethingPending]);
 
   return (
     <div className="space-y-6">
@@ -153,27 +153,6 @@ export default function InstancesPage() {
         </div>
       )}
       {spend && <OrphanedSpendAlert summary={spend} linkToInstances={false} />}
-      <div className="flex flex-wrap items-start justify-end gap-x-6 gap-y-2 text-sm">
-        <span className="text-zinc-500">
-          {/* The historical total beside it is NOT derived here: it comes
-              from /spend/summary, the only place the cost formula lives. */}
-          {silentClouds.length > 0 ? "Known burn" : "Current burn"}:{" "}
-          <span className="font-medium tabular-nums text-zinc-900">
-            {data ? `${formatMoney(knownBurn(data))}/hr` : ""}
-          </span>
-        </span>
-        {/* Nothing while the backend has not answered: a reassuring $0 that
-            turns out to be $400 is worse than a blank. */}
-        {spend && <SpendTotalLink summary={spend} />}
-      </div>
-
-      <section>
-        <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-zinc-500">
-          Launch an instance
-        </h2>
-        <LaunchForm key={setupChanges} onLaunched={refresh} />
-      </section>
-
       {error && (
         <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
           {error}
@@ -188,28 +167,25 @@ export default function InstancesPage() {
         </p>
       )}
 
-      {(inFlight.length > 0 || failed.length > 0) && (
-        <section className="space-y-3">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-            Pending launches
-          </h2>
-          {inFlight.map((l) => (
-            <PendingLaunchCard key={l.id} launch={l} onChanged={refresh} />
-          ))}
-          {failed.map((l) => (
-            <FailedLaunchCard
-              key={l.id}
-              launch={l}
-              onDismiss={() => setDismissed((prev) => new Set(prev).add(l.id))}
-            />
-          ))}
-        </section>
-      )}
-
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-          Running instances
-        </h2>
+        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+            Running instances
+          </h2>
+          <div className="flex flex-wrap items-start justify-end gap-x-6 gap-y-2 text-sm">
+            <span className="text-zinc-500">
+              {/* The historical total beside it is NOT derived here: it comes
+                  from /spend/summary, the only place the cost formula lives. */}
+              {silentClouds.length > 0 ? "Known burn" : "Current burn"}:{" "}
+              <span className="font-medium tabular-nums text-zinc-900">
+                {data ? `${formatMoney(knownBurn(data))}/hr` : ""}
+              </span>
+            </span>
+            {/* Nothing while the backend has not answered: a reassuring $0 that
+                turns out to be $400 is worse than a blank. */}
+            {spend && <SpendTotalLink summary={spend} />}
+          </div>
+        </div>
         {data && <SilentClouds fleet={data} />}
         {data && <TurnedOff fleet={data} onChanged={refresh} />}
         <JustEnded
@@ -252,41 +228,48 @@ export default function InstancesPage() {
         )}
       </section>
 
-      {/* GPU workspaces — always shown: the legacy cluster-shaped API now
-          launches one instance whose GPUs can work together locally. */}
-      <section>
-        <ClusterPanel key={`w${setupChanges}`} />
-      </section>
-
-      {/* The task graph and live telemetry are pure views. Mount each only
-          when it has data; otherwise show a compact single-line placeholder so
-          the empty/mock screen reads as intentional, not broken. */}
-      {/* items-start, not the default stretch: these two are independent
-          panels, and letting the shorter one inherit the taller one's height
-          is what left the telemetry panel as one small tile floating in a
-          column of dead space. */}
-      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
-        {hasTasks ? (
-          <VisualTaskGraph />
-        ) : (
-          <p className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50 px-4 py-3 text-xs text-zinc-500">
-            Agent task graph appears here when jobs or workspace tasks run.
-          </p>
-        )}
-        {hasFleet ? (
-          <FleetPanel instances={instances} />
-        ) : (
-          <p className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50 px-4 py-3 text-xs text-zinc-500">
-            Running instances and their GPU load appear here.
-          </p>
-        )}
-      </div>
+      {(inFlight.length > 0 || failed.length > 0) && (
+        <section ref={pending} className="space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+            Pending launches
+          </h2>
+          {inFlight.map((l) => (
+            <PendingLaunchCard key={l.id} launch={l} onChanged={refresh} />
+          ))}
+          {failed.map((l) => (
+            <FailedLaunchCard
+              key={l.id}
+              launch={l}
+              onWatch={setWanted}
+              onDismiss={() => setDismissed((prev) => new Set(prev).add(l.id))}
+            />
+          ))}
+        </section>
+      )}
 
       <section>
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-zinc-500">
-          Capacity watches
+          Launch an instance
         </h2>
-        <WatchPanel key={setupChanges} />
+        <LaunchForm
+          key={setupChanges}
+          onLaunched={() => {
+            setLaunched((n) => n + 1);
+            refresh();
+          }}
+          onWatch={() => setWanted({ type: "", region: "" })}
+        />
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+          More ways to get a GPU
+        </h2>
+        <WatchPanel
+          key={`${setupChanges} ${wanted?.type} ${wanted?.region}`}
+          want={wanted}
+        />
+        <ClusterPanel key={`w${setupChanges}`} />
       </section>
     </div>
   );
@@ -387,9 +370,11 @@ function PendingLaunchCard({
 function FailedLaunchCard({
   launch,
   onDismiss,
+  onWatch,
 }: {
   launch: Launch;
   onDismiss: () => void;
+  onWatch: (wanted: Wanted) => void;
 }) {
   return (
     <div className="rounded-lg border border-red-200 bg-red-50 p-4">
@@ -412,6 +397,16 @@ function FailedLaunchCard({
       </div>
       {launch.error && (
         <p className="mt-2 text-xs text-red-800">{launch.error}</p>
+      )}
+      {launch.found_no_gpu && (launch.provider ?? LAMBDA_PROVIDER) === LAMBDA_PROVIDER && (
+        <button
+          onClick={() =>
+            onWatch({ type: launch.requested_type, region: launch.region })
+          }
+          className="mt-2 rounded border border-red-300 bg-white px-3 py-1 text-xs font-medium text-red-800 hover:bg-red-100"
+        >
+          Tell me when one is free
+        </button>
       )}
     </div>
   );

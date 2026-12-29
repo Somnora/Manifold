@@ -21,7 +21,8 @@ const p = await b.newPage({ viewport: { width: 1440, height: 1000 } });
 // token; seed it the way TokenGate does so the panel gets real data.
 const tok = process.env.TOK;
 await p.addInitScript((t) => localStorage.setItem("manifold-api-token:http://localhost:8000", t), tok);
-await p.goto("http://localhost:3000/", { waitUntil: "networkidle" });
+await p.goto("http://localhost:3000/jobs", { waitUntil: "networkidle" });
+await p.getByRole("button", { name: "Show as a graph" }).click();
 await p.waitForTimeout(4000);
 
 // What the backend says exists - the check measures the UI against the

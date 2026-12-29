@@ -51,7 +51,7 @@ export default function SettingsPage() {
        a 672px column with no mx-auto - left-hugging inside the 1104px
        layout, with the dead space growing as the window did. items-start,
        not the default stretch: unequal cards must not inherit each other's
-       height (the same grid lesson as the home page's fleet panel). */
+       height (a grid stretches its columns to one height). */
     <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
       {error && (
         <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 lg:col-span-2">

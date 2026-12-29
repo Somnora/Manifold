@@ -397,7 +397,7 @@ async function sshKey() {
   await visit(page, BASE, "/ssh-keys");
   const choice = page.locator('select:has(option[value="old laptop"])');
   ok(await says(page, /None of the SSH keys in your Lambda account belongs to this computer/)
-     && (await choice.innerText()).includes("old laptop (not on this computer)"),
+     && (await choice.textContent()).includes("old laptop (not on this computer)"),
      "the launch form says when no key fits this computer");
   await page.getByRole("button", { name: "Add this computer\u2019s key" }).click();
   ok(await says(page, /Added to your Lambda account as "manifold"/)
