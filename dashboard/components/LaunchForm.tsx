@@ -298,16 +298,16 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   // Whether that default was read, or could not be. Until then no cloud is
   // asked: it was always Lambda first, also for somebody without a key for it.
   const [settled, setSettled] = useState(false);
-  // null: Google has not answered yet. "failed" is not an empty list either:
-  // the picker says "could not ask Google", never "you have none".
-  const [volumeAnswer, setVolumeAnswer] = useState<Volume[] | "failed" | null>(
-    null,
+  // null: Google has not answered yet. An error is not an empty list either:
+  // the picker says "could not ask Google", never "you have none". A request of
+  // its own, so that a slow or unconfigured project cannot take the form down.
+  const { data: volumeAnswer, error: volumesError } = usePolling(
+    async () => (provider === "gcp" ? (await api.volumes()).volumes : NO_VOLUMES),
+    ONCE,
+    provider === "gcp" ? "gcp" : "",
   );
-  const volumesFailed = volumeAnswer === "failed";
-  const volumes =
-    volumeAnswer === null || volumeAnswer === "failed"
-      ? NO_VOLUMES
-      : volumeAnswer;
+  const volumesFailed = volumeAnswer === null && volumesError !== "";
+  const volumes = volumeAnswer ?? NO_VOLUMES;
   // What Google said about one region. A failed read (quota: null) is its OWN
   // state, never silent and never zero: "nobody could ask Google" and "Google
   // said none" are different answers and the form must tell them apart.
@@ -374,20 +374,6 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
       cancelled = true;
     };
   }, []);
-
-  // Volumes are GCP-only and, like the quota read, kept off the catalog
-  // load so a slow or unconfigured project cannot take the form down.
-  useEffect(() => {
-    if (provider !== "gcp") return;
-    let cancelled = false;
-    api.volumes().then(
-      (r) => !cancelled && setVolumeAnswer(r.volumes),
-      () => !cancelled && setVolumeAnswer("failed"),
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [provider]);
 
   const selectedType = types[instanceType];
   const fsRegions = useMemo(
@@ -1048,8 +1034,9 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
             <span className="text-amber-700">
               Scratch only: everything on this instance is deleted when it
               terminates. Transfer your files first, or turn on
-              &ldquo;Download to this machine&rdquo; under Settings &gt; data
-              safety and termination will save them automatically. Models can
+              &ldquo;Download to this machine&rdquo; under Settings,
+              &ldquo;When an instance shuts down&rdquo;, and termination will
+              save them automatically. Models can
               be served on it, but trainings, scripts and most other jobs keep
               their files on a filesystem and do not run there. One cannot be
               attached later

@@ -24450,3 +24450,12 @@ author's Mac. The product was right each time.
 - Whether an `<option>` is disabled is read from the element. Playwright 1.62, which GitHub installs, answers `false` for
   every option with `isDisabled()`; 1.66, which ran here, does not. Local runs take 1.62 as well now, as CLAUDE.md says.
 - A check that waits for a button to go waits for what replaces it too: "Adding..." had already taken its name away.
+
+## 2026-12-29 - Phase 456: three places where a newcomer was sent the wrong way
+
+- The guide's last page told somebody whose Google project had just been saved, but could not be logged in to, to "add a
+  cloud key". It says now that the project is saved and where it can be tried again. A cloud that works stays one that
+  works when a second one is saved and does not. It names the keys for models as well.
+- The launch form asked Google for the data volumes once. After a failure it said "could not ask" until the cloud was
+  changed. It asks until there is an answer, as every other list there does (`usePolling` with `ONCE`).
+- The form sent people to "Settings > data safety". That section is called "When an instance shuts down".

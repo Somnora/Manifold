@@ -187,6 +187,24 @@ const install = async (status) => {
   await page.close();
 }
 {
+  // A project that Manifold cannot log in to yet. The last page said to add a key.
+  const { page } = await install({ demo: false, demo_command: null });
+  await page.route(`${BASE}/settings/gcp-config`, (route) => route.fulfill({ json: {
+    valid: true, applied_live: true, problem: "No Google credentials found.", new_default: null } }));
+  await page.getByRole("button", { name: "Connect a cloud" }).click();
+  await page.getByText("Whose GPUs do you rent?").locator("xpath=..")
+    .getByRole("button", { name: "Google Cloud" }).click();
+  await page.getByPlaceholder("Project ID").fill("crop-models");
+  await page.getByRole("button", { name: "Save project" }).click();
+  await page.getByRole("button", { name: "Go on without it for now" }).click();
+  await page.getByRole("button", { name: "Save limits" }).click();
+  await page.getByText("Your limits are saved").waitFor();
+  ok(await page.getByText("Your Google project is saved, but").count() === 1 &&
+     await page.getByText("add a cloud key").count() === 0,
+     "a project without a login: the guide's last page knows that it is saved");
+  await page.close();
+}
+{
   // Somebody with Google Cloud alone. The guide knew Lambda only, the form
   // under Settings had no word about the login that it needs, and launches
   // went on going to Lambda.

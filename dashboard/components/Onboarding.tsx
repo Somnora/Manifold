@@ -35,7 +35,8 @@ export function Onboarding({
   const [step, setStep] = useState<Step>("welcome");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [connected, setConnected] = useState(false);
+  // null: no cloud was saved here. false: one was, and it does not work yet.
+  const [works, setWorks] = useState<boolean | null>(null);
 
   async function finish(completed: boolean) {
     setBusy(true);
@@ -81,9 +82,9 @@ export function Onboarding({
         )}
         {step === "key" && (
           <KeyStep
-            connected={connected}
-            onSaved={(works) => {
-              setConnected(works);
+            works={works}
+            onSaved={(answer) => {
+              setWorks((before) => before || answer);
               onSetupChanged();
             }}
             onNext={() => setStep("guardrails")}
@@ -102,7 +103,7 @@ export function Onboarding({
           <Done
             onClose={() => finish(true)}
             busy={busy}
-            connected={connected}
+            works={works}
           />
         )}
 
@@ -204,11 +205,11 @@ const CLOUDS = ["lambda", "gcp", "shadeform"] as const;
 function KeyStep({
   onSaved,
   onNext,
-  connected,
+  works,
 }: {
   onSaved: (works: boolean) => void;
   onNext: () => void;
-  connected: boolean;
+  works: boolean | null;
 }) {
   const [cloud, setCloud] = useState<(typeof CLOUDS)[number]>("lambda");
   return (
@@ -242,12 +243,12 @@ function KeyStep({
       <button
         onClick={onNext}
         className={
-          connected
+          works
             ? "mt-4 rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700"
             : "mt-4 text-xs text-zinc-500 underline hover:text-zinc-900"
         }
       >
-        {connected ? "Continue" : "I will add it later"}
+        {works ? "Continue" : works === null ? "I will add it later" : "Go on without it for now"}
       </button>
     </>
   );
@@ -353,21 +354,23 @@ function GuardrailStep({
 function Done({
   onClose,
   busy,
-  connected,
+  works,
 }: {
   onClose: () => void;
   busy: boolean;
-  connected: boolean;
+  works: boolean | null;
 }) {
   return (
     <>
       <h2 className="text-lg font-medium text-zinc-900">
-        {connected ? "You are set up" : "Your limits are saved"}
+        {works ? "You are set up" : "Your limits are saved"}
       </h2>
       <p className="mt-2 text-sm text-zinc-600">
-        {connected
+        {works
           ? "Launch a GPU from the form on the Instances page."
-          : "To rent GPUs, add a cloud key under Settings. Models on this computer need none: see Models."}{" "}
+          : works === false
+            ? "Your Google project is saved, but Manifold cannot rent GPUs there yet. Under Settings, Google Cloud Configuration, it can be tried again. Models on this computer need no cloud: see Models."
+            : "To rent GPUs, add a cloud key under Settings. Models on this computer need none: see Models."}{" "}
         A few things worth knowing on the first run:
       </p>
       <ul className="mt-3 space-y-2 text-sm text-zinc-600">
@@ -382,6 +385,10 @@ function Done({
         <li>
           You can set a maximum lifetime on a launch. Nothing running on the
           box can extend it.
+        </li>
+        <li>
+          Models of Anthropic, OpenAI and Google can be used too, with their API
+          key: Settings, Keys for models.
         </li>
       </ul>
       <button
