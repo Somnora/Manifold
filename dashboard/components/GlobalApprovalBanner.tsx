@@ -70,8 +70,8 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
       try {
         await api.decideGlobalApproval(id, approve, allowForSession);
       } catch (e) {
-        if (e instanceof ApiError && e.status === 409) {
-          /* already decided or expired; refresh below clears it */
+        if (e instanceof ApiError && (e.status === 409 || e.status === 404)) {
+          /* already decided, expired or gone; refresh below clears it */
         } else if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
           // Refused before it was decided (the caller's role, or a card
           // that cannot be allowed for the session). The card stays

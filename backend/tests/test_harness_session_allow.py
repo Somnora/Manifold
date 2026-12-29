@@ -384,10 +384,10 @@ def test_an_autopilot_card_cannot_be_allowed_for_a_session(owner):
     assert refused.status_code == 422
     assert "only for an agent-harness shell command" in refused.json()["detail"]
     assert db.get_approval(approval_id)["status"] == "pending"
-    # and an approval that does not exist is still the old 409
+    # and one that does not exist says so (Phase 417), not "already decided"
     missing = owner.post("/approvals/000000000000",
                          json={"approve": True, "allow_for_session": True})
-    assert missing.status_code == 409
+    assert missing.status_code == 404
 
 
 def test_a_card_decided_meanwhile_grants_nothing(owner, model, tmp_path):
