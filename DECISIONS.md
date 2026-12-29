@@ -23746,3 +23746,19 @@ rest: an owner's `require_approval` was off after one click. A setting that is l
 
 **Not chosen:** refusing every larger model that is not there yet. The tool is offered only to sessions that start with one,
 so nobody could have launched its machine afterwards.
+
+## 2026-12-29 - Phase 419: undo goes further back
+
+**What happened.** `/undo` in `manifold-agent` went to the newest checkpoint. A rollback saves the state that it leaves as
+a new checkpoint, so the second `/undo` brought the undone change back, and nobody could go back two steps without looking
+for an id. The answer was printed as JSON, and so was `/swarm`.
+
+**Decided**
+- `POST .../rollback` without a `checkpoint_id` undoes the newest change that is not undone yet. The backend decides which
+  (`one_step_back` in checkpoints.py), so every client gets the same undo, also after a restart.
+- Each rollback now notes where it went (`rolled_back_to`). A rollback from before this has no note: the next undo then
+  goes to the newest checkpoint of a change, which may be the one that is there already. It says so and goes on from there.
+- A rollback that got only part of the way notes nothing, so that the next undo goes to the same place again.
+- Taking an undo back (`/undo <id>`, named in the answer) makes its change count again.
+- A fork takes these notes along, and what each checkpoint knew about merged helpers. It lost the second until now, so work
+  that was in the folder could be offered for merging once more.

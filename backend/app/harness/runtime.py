@@ -127,6 +127,7 @@ from app.harness.checkpoints import (
     git_diff,
     git_status,
     interrupted_rollback_result,
+    one_step_back,
     rollback_outcome,
     rollback_to,
 )
@@ -2769,10 +2770,12 @@ class HarnessRuntime:
                 f"programs. Files git ignores, files too large to checkpoint and files "
                 f"this user may not read are never saved or restored.")
 
-    async def rollback(self, session_id: str, checkpoint_id: str, *,
+    async def rollback(self, session_id: str, checkpoint_id: str | None = None, *,
                        principal: str | None, role: str) -> dict:
         """Restore the workspace to a checkpoint (the current state is saved
-        first) and tell every session sharing the workspace."""
+        first) and tell every session sharing the workspace. Without a
+        checkpoint_id it goes one step back, and each time one step further
+        (checkpoints.one_step_back)."""
         session = self._control_session(session_id, principal, role)
         _refuse_lone_surrogates(checkpoint_id=checkpoint_id)   # sqlite cannot look it up
         # A rollback writes files in the workspace: its root must still be
@@ -2785,7 +2788,13 @@ class HarnessRuntime:
             raise HarnessError(409, f"session {session_id} is running; interrupt it first")
         claim = self._claim_rollback(session, include_self=False)
         try:
-            row = self.db.get_harness_checkpoint(checkpoint_id)
+            if checkpoint_id is None:
+                row = one_step_back(self.db.list_harness_checkpoints(session_id))
+                if row is None:
+                    raise HarnessError(409, "There is nothing left to undo in this session: "
+                                            "no earlier checkpoint.")
+            else:
+                row = self.db.get_harness_checkpoint(checkpoint_id)
             if row is None or row["session_id"] != session_id:
                 raise HarnessError(404, f"checkpoint {checkpoint_id} not found in session "
                                         f"{session_id}")
@@ -3036,9 +3045,12 @@ class HarnessRuntime:
         note to every session sharing the workspace (DESIGN 20.12), publish
         the rollback event. Returns the safety checkpoint's id."""
         sid = session["id"]
-        safety_id = self.record_safety_checkpoint(
-            sid, step, result.get("safety_checkpoint"), kind="pre_rollback")
         outcome = rollback_outcome(result)
+        # After one that got only part of the way, the next goes there again.
+        there = result["ok"] and not result.get("incomplete")
+        safety_id = self.record_safety_checkpoint(
+            sid, step, result.get("safety_checkpoint"), kind="pre_rollback",
+            rolled_back_to=row["id"] if there else None)
         if outcome != "unchanged":
             self._restore_merged(session, row, whole=outcome == "done")
         self._note_sharers(session, self._rollback_note(row, result, who),
@@ -3053,7 +3065,7 @@ class HarnessRuntime:
         return safety_id
 
     def record_safety_checkpoint(self, sid: str, step: int, safety: dict | None, *,
-                                 kind: str) -> str | None:
+                                 kind: str, rolled_back_to: str | None = None) -> str | None:
         """Record the state saved before a rollback (kind pre_rollback) or a
         merge (pre_integrate): how it is undone. Returns its id."""
         if not safety:
@@ -3065,7 +3077,8 @@ class HarnessRuntime:
             "commit_sha": safety["commit_sha"],
             # Shown only (see _checkpoint_before): each name as listed.
             "files_changed": _listed_names(safety.get("files_changed")),
-            "kind": kind, "merged": self._merged_here(self._session_or_404(sid))})
+            "kind": kind, "rolled_back_to": rolled_back_to,
+            "merged": self._merged_here(self._session_or_404(sid))})
         return safety_id
 
     # -- which helpers' work the folder holds (phase 134) -----------------------------

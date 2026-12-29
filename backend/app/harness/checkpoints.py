@@ -915,6 +915,29 @@ def _stopped_text(exc: BaseException, progress: RollbackProgress) -> str:
     return f"the {progress.action} stopped part way ({exc}): {_stopped_known(progress)}"
 
 
+def one_step_back(checkpoints: list[dict]) -> dict | None:
+    """The checkpoint that the next "undo" goes back to, of a session's rows
+    from the oldest to the newest. None: nothing is left to undo.
+
+    A rollback saves the state it leaves as the newest checkpoint. Going back
+    to the newest one again would only bring that state back, so what a
+    rollback has undone counts no more, unless somebody took it back."""
+    line: list[dict] = []               # what can be undone, the newest last
+    before: dict[str, list[dict]] = {}  # the same at the time of each rollback
+    for row in checkpoints:
+        if row["kind"] != "pre_rollback":
+            line = [*line, row]
+            continue
+        before[row["id"]] = line
+        target = row.get("rolled_back_to")
+        if target in before:
+            line = before[target]
+        else:
+            ids = [earlier["id"] for earlier in line]
+            line = line[:ids.index(target)] if target in ids else line
+    return line[-1] if line else None
+
+
 async def rollback_to(adapter: WorkspaceAdapter, target_commit: str,
                       session_id: str, step_index: int, *,
                       max_file_bytes: int = DEFAULT_CHECKPOINT_MAX_FILE_BYTES,

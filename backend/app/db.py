@@ -1060,6 +1060,8 @@ class Database:
         self._ensure_column("harness_subagents", "integrated_commit", "TEXT")
         self._ensure_column("harness_subagents", "saved_commit", "TEXT")
         self._ensure_column("harness_checkpoints", "merged_json", "TEXT")
+        # Phase 419: where a rollback went, so that the next one can go further.
+        self._ensure_column("harness_checkpoints", "rolled_back_to", "TEXT")
         for column in ("base_commit", "not_copied_json", "baselines_json"):
             self._ensure_column("harness_evals", column, "TEXT")
         self._ensure_column("harness_eval_runs", "check_output", "TEXT")
@@ -3964,7 +3966,8 @@ class Database:
     )
     HARNESS_CHECKPOINT_FIELDS = (
         "id", "session_id", "step_index", "git_ref", "base_commit",
-        "commit_sha", "files_changed", "kind", "merged", "created_at",
+        "commit_sha", "files_changed", "kind", "merged", "rolled_back_to",
+        "created_at",
     )
 
     # One INSERT allocates the step index inside the statement itself, so
@@ -4335,13 +4338,14 @@ class Database:
         self._execute(
             """INSERT INTO harness_checkpoints
                    (id, session_id, step_index, git_ref, base_commit,
-                    commit_sha, files_changed_json, kind, merged_json, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    commit_sha, files_changed_json, kind, merged_json,
+                    rolled_back_to, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (row["id"], row["session_id"], row["step_index"], row["git_ref"],
              row.get("base_commit"), row["commit_sha"],
              json.dumps(files) if files is not None else None,
              row["kind"], json.dumps(row.get("merged") or {}, sort_keys=True),
-             row.get("created_at") or utcnow()),
+             row.get("rolled_back_to"), row.get("created_at") or utcnow()),
         )
 
     def list_harness_checkpoints(self, session_id: str) -> list[dict]:
@@ -4488,17 +4492,19 @@ class Database:
                         ORDER BY step_index, created_at, rowid""",
                     (src_id, through_step),
                 ).fetchall()
+                named = {c["id"]: f"ckpt_{uuid.uuid4().hex[:12]}" for c in checkpoints}
                 for ckpt in checkpoints:
                     self._conn.execute(
                         """INSERT INTO harness_checkpoints
                                (id, session_id, step_index, git_ref,
                                 base_commit, commit_sha, files_changed_json,
-                                kind, created_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                        (f"ckpt_{uuid.uuid4().hex[:12]}", new_id,
+                                kind, merged_json, rolled_back_to, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (named[ckpt["id"]], new_id,
                          ckpt["step_index"], ckpt["git_ref"],
                          ckpt["base_commit"], ckpt["commit_sha"],
                          ckpt["files_changed_json"], ckpt["kind"],
+                         ckpt["merged_json"], named.get(ckpt["rolled_back_to"]),
                          ckpt["created_at"]),
                     )
                 self._conn.commit()

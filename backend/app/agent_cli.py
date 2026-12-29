@@ -298,6 +298,73 @@ def describe_context(ctx: dict) -> str:
     return f"Context: {count} tokens. The model's window is not known."
 
 
+def _names(files: list, most: int = 6) -> str:
+    """File names, or rows that name a file under "path", in one line."""
+    names = [str(f.get("path")) if isinstance(f, dict) else str(f) for f in files]
+    more = f" and {len(names) - most} more" if len(names) > most else ""
+    return ", ".join(names[:most]) + more
+
+
+def describe_checkpoint(cp: dict) -> str:
+    """When a checkpoint was saved, and what had changed by then."""
+    if cp.get("kind") == "pre_rollback":
+        return "saved before an undo"
+    when = ("before a helper's work was merged" if cp.get("kind") == "pre_integrate"
+            else f"before step {cp.get('step_index')}")
+    files = cp.get("files_changed") or []
+    return f"{when}, changed by then: {_names(files)}" if files else when
+
+
+def describe_rollback(res: dict) -> list[str]:
+    """The answer of POST .../rollback in words."""
+    checkpoint, whole = res.get("checkpoint_id"), res.get("ok") and not res.get("incomplete")
+    if not res.get("performed") and whole:
+        lines = [f"Nothing to put back: the files are as they were at {checkpoint}. "
+                 "/undo goes one step further."]
+    else:
+        lines = [f"Went back to checkpoint {checkpoint}." if whole else
+                 f"Only a part went back to checkpoint {checkpoint}."]
+    for label, key in (("Put back", "restored_files"), ("Removed", "removed_files"),
+                       ("Not known whether changed", "uncertain_files"),
+                       ("Left alone, ignored by git", "kept_ignored"),
+                       ("Left alone, a git repository of its own", "skipped_nested")):
+        if res.get(key):
+            lines.append(f"  {label}: {_names(res[key])}")
+    for error in (res.get("errors") or [])[:6]:
+        where = f"{error['path']}: " if error.get("path") else ""
+        lines.append(f"  Failed: {where}{error.get('error')}")
+    if res.get("performed") and res.get("safety_checkpoint_id"):
+        lines.append(f"  To take this back: /undo {res['safety_checkpoint_id']}")
+    return lines
+
+
+def describe_swarm(swarm: dict) -> list[str]:
+    """The session and its helpers, one line each, helpers below their own."""
+    lines: list[str] = []
+
+    def add(node: dict, depth: int) -> None:
+        said = [f"{node.get('role')}, {node.get('model_ref')}: {node.get('status')}"]
+        if node.get("tokens_used") is not None:
+            said.append(f"{node['tokens_used']} tokens")
+        if node.get("unmerged_files"):
+            said.append(f"{node['unmerged_files']} file(s) not merged yet")
+        # A later run that went well does not clear last_error.
+        if node.get("last_error") and node.get("status") in ("failed", "paused"):
+            said.append(str(node["last_error"]))
+        if node.get("diff_error"):
+            said.append(str(node["diff_error"]))
+        lines.append(f"{'  ' * depth}- {node.get('session_id')}  {'; '.join(said)}")
+        if depth and node.get("title"):
+            lines.append(f"{'  ' * depth}    {str(node['title'])[:100]}")
+        for child in node.get("children") or []:
+            add(child, depth + 1)
+
+    add(swarm.get("tree") or {}, 0)
+    if not swarm.get("total_subagents"):
+        lines.append("No helpers. /swarm <goal> starts one.")
+    return lines
+
+
 def describe_allows(view: dict) -> list[str]:
     """One line per command this session may run without asking (the
     session view's `command_allows`), or one line saying there are none.
@@ -1212,7 +1279,7 @@ class AgentCLI:
                 "  /gpu                  show live GPU instances, $/hr, and local runners\n"
                 "  /swarm [goal]         show live swarm tree, or spawn a parallel coder subagent\n"
                 "  /diff                 show files changed across session checkpoints\n"
-                "  /undo [checkpoint_id] roll workspace back to the latest (or named) git checkpoint\n"
+                "  /undo [checkpoint_id] undo the last change (again: the one before), or go to a checkpoint\n"
                 "  /compact              show context usage and compaction status\n"
                 "  /cost                 show session token budget, cache %, and live GPU spend\n"
                 "  /allows [revoke N]    list the commands allowed for this session, or take one back\n"
@@ -1284,8 +1351,9 @@ class AgentCLI:
                 self.ui.error("no active session")
                 return "continue"
             if not arg:
-                tree = await self._req("GET", f"/harness/sessions/{self.session_id}/swarm")
-                self.ui.line(json.dumps(tree, indent=2))
+                swarm = await self._req("GET", f"/harness/sessions/{self.session_id}/swarm")
+                for line in describe_swarm(swarm):
+                    self.ui.line(line)
             else:
                 res = await self._req(
                     "POST",
@@ -1309,31 +1377,20 @@ class AgentCLI:
             else:
                 self.ui.line(f"Checkpoints ({len(cps)}):")
                 for cp in cps[-10:]:
-                    files = cp.get("files_changed") or []
-                    self.ui.line(
-                        f"  - {cp.get('id')} (step {cp.get('step_index')}, "
-                        f"{cp.get('kind')}): {len(files)} file(s)"
-                    )
+                    self.ui.line(f"  - {cp.get('id')}  {describe_checkpoint(cp)}")
             return "continue"
 
         if cmd == "/undo":
             if not self.session_id:
                 self.ui.error("no active session")
                 return "continue"
-            cp_id = arg
-            if not cp_id:
-                view = await self._req("GET", f"/harness/sessions/{self.session_id}")
-                cps = view.get("checkpoints") or []
-                if not cps:
-                    self.ui.warn("No git checkpoint available to roll back to.")
-                    return "continue"
-                cp_id = cps[-1]["id"]
             res = await self._req(
                 "POST",
                 f"/harness/sessions/{self.session_id}/rollback",
-                json_body={"checkpoint_id": cp_id},
+                json_body={"checkpoint_id": arg} if arg else {},
             )
-            self.ui.line(f"Rolled back workspace to checkpoint {cp_id}: {json.dumps(res)}")
+            for line in describe_rollback(res):
+                self.ui.line(line)
             return "continue"
 
         if cmd == "/compact":

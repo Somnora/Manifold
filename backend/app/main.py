@@ -1144,7 +1144,8 @@ class HarnessForkRequest(RequestModel):
 
 
 class HarnessRollbackRequest(RequestModel):
-    checkpoint_id: str = Field(min_length=1, max_length=64)
+    # None: one step back, and each time one step further.
+    checkpoint_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class SwarmSpawnRequest(RequestModel):
@@ -6813,9 +6814,10 @@ def create_app(
 
     @app.post("/harness/sessions/{session_id}/rollback")
     async def rollback_harness_session(session_id: str, req: HarnessRollbackRequest):
-        """Restore the workspace to one of this session's checkpoints. The
-        current state is checkpointed first (so this is undoable), ignored
-        files are never deleted, and every session sharing the workspace is
+        """Restore the workspace to one of this session's checkpoints, or,
+        without a checkpoint_id, undo the newest change that is not undone
+        yet (409 when none is left). The current state is checkpointed first
+        (so this is undoable), ignored files are never deleted, and every session sharing the workspace is
         told. Refused while any of them is running or waiting for approval,
         and when the current config no longer allows the session's local
         root or sandbox. A revoked MCP server does not refuse it: a
