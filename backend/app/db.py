@@ -2381,6 +2381,12 @@ class Database:
             (group_id,)).fetchall()
         return [self._task_row(r) for r in rows]
 
+    def set_task_parameters(self, task_id: str, parameters: dict) -> None:
+        """What a job is really started with, when that is not what was asked for
+        (Phase 403). Its log says so."""
+        self._execute("UPDATE tasks SET parameters = ? WHERE id = ?",
+                      (json.dumps(parameters), task_id))
+
     def set_task_storage_mode(self, task_id: str, mode: str) -> None:
         """Record where a dispatched task's files went (Phase 114)."""
         if mode not in ("persistent", "ephemeral_cache", "scratch"):

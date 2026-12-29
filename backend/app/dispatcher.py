@@ -47,7 +47,8 @@ from .disk import disk_is_full
 from .image_checker import ImageChecker
 from .lambda_api import LambdaAPIError, LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
-from .model_compiler import cannot_load, least_on_gpu_gb
+from .model_compiler import (cannot_load, has_to_start_with, least_on_gpu_gb,
+                             longest_text)
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
                            Orchestrator, TerminationBlocked, TerminationRefused,
                            TurnedOff, launch_gone, nodes_are_separate_machines,
@@ -3974,6 +3975,8 @@ class Dispatcher:
                               error=exc.detail)
             return
 
+        parameters = await self._as_the_model_needs(task, template, parameters)
+
         # Image preflight: a definitively-missing image fails the job here,
         # before any docker pull ever runs on the instance.
         image_error = await self._image_preflight(template)
@@ -4528,6 +4531,32 @@ class Dispatcher:
             except Exception:       # noqa: BLE001 - nobody can tell; the job will
                 logger.debug("looking for a model's room failed", exc_info=True)
         return None
+
+    async def _as_the_model_needs(self, task: dict, template: JobTemplate,
+                                  parameters: dict) -> dict:
+        """The parameters that this server is started with: what was asked for, with
+        no more context than its model reads (Phase 403)."""
+        ref = str(parameters.get("model_id") or "")
+        if (template.name not in ("vllm-serve", "sglang-serve") or not ref
+                or ref.startswith("/") or self._model_lookup is None):
+            return parameters
+        try:
+            model = await self._model_lookup(ref, self.settings.hf_token)
+            other = has_to_start_with(model, SERVER_ENGINES[template.name],
+                                      effective_parameters(template, parameters))
+        except Exception:           # noqa: BLE001 - nobody can tell; the server will
+            logger.debug("model lookup before a server failed", exc_info=True)
+            return parameters
+        if other:
+            before = effective_parameters(template, parameters)
+            why = ("is an embedding or scoring model"
+                   if model.get("gives") in ("embeddings", "scores") else
+                   f"reads at most {longest_text(model)} tokens")
+            self.queue.append_log(task["id"], f"[manifold] {ref} {why}: started with "
+                                  + " and ".join(f"{name}={value} instead of {before[name]}"
+                                                 for name, value in other.items()))
+            self.db.set_task_parameters(task["id"], {**task["parameters"], **other})
+        return {**parameters, **other}
 
     async def _larger_than_its_gpus(self, conn: ManagedConnection, template: JobTemplate,
                                     parameters: dict) -> str | None:

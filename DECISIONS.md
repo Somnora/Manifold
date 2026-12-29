@@ -23481,3 +23481,18 @@ A plan never chooses a machine that is too small. `run_job` with `vllm-serve` ha
 - Only `vllm-serve` and `sglang-serve`: llama.cpp leaves in ordinary memory what does not fit, and a cluster has more GPUs than one machine shows.
 
 **Alternatives:** keeping the job in the queue until a larger machine is there, as for too few GPUs (Phase 312). HuggingFace would have to be asked while the queue is looked through, every few seconds and for every job.
+
+## 2026-12-29 - Phase 403: a server is not started with more context than its model reads
+
+`vllm-serve` and `sglang-serve` ask for 32,768 tokens unless somebody says otherwise. Both engines end at their start when that is more than the model reads. So `run_job` with nothing but the name of the model failed for Phi-4 (16,384), Gemma 2, Llama 3 8B and SmolLM2 (8,192), Phi-3 mini 4k, Whisper (448) and `BAAI/bge-m3`, after the download. A plan has always lowered the number.
+
+**Decided**
+- The dispatcher lowers `max_context` to what the model reads, says so in the job's log, and writes the number into the job, because the lists of models read the context from there.
+- Also when the larger number was asked for and not only the default: a plan does the same, and the only other outcome is a server that ends.
+- The length is read as vLLM does it (`reads_at_most`): the smallest of nine names in the config, `model_max_length` before all of them (Command R reads 131,072 and has 8,192 positions), times the factor of a linear rope (DeepSeek Coder). A plan goes by it too; it had kept Command R at 8,192.
+- vLLM starts an embedding or scoring model as a plan would (Phase 397): as long as the model takes, without prefix caching.
+- When the config names no length, nothing is changed.
+
+**Alternatives:** `-1` as the default of `vllm-serve`, which is "as long as the model reads and the memory allows". SGLang has nothing like it, and on a model that reads a million tokens nobody could say before the start what comes out.
+
+Read in the source of vLLM 0.36.0 and SGLang 1.0.1, and tried on the configs of 20 real models; no engine was started.

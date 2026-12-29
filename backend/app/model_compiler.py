@@ -1320,7 +1320,7 @@ def compute_memory_budget(*, weights_gb: float | None, model: dict,
                         f"the KV cache cannot be sized: {kv_basis}")
         return out
     single = need.tokens_in(room * 1e9)
-    max_pos = model.get("max_position_embeddings")
+    max_pos = longest_text(model)
     max_safe = min(single, max_pos) if max_pos else single
     out["max_safe_context"] = (max_safe // 1024) * 1024 \
         if max_safe >= 1024 else 0
@@ -1844,6 +1844,27 @@ def _tables_in_ram(model: dict, engine: str) -> float:
     return tables if engine in ("vllm", "sglang") else 0.0
 
 
+def longest_text(model: dict) -> int | None:
+    """How many tokens a server can be told to read at most; None when nobody says."""
+    return model.get("reads_at_most") or model.get("max_position_embeddings")
+
+
+def has_to_start_with(model: dict, engine: str, values: dict) -> dict:
+    """What a server of this model needs instead of these `values`, or {} (Phase 403).
+    With more context than the model reads, vLLM and SGLang end at their start, and
+    the templates ask for 32,768."""
+    asked, longest = values.get("max_context"), longest_text(model)
+    if type(asked) is not int or asked < 1:
+        return {}
+    fits = longest is None or asked <= longest
+    if engine == "vllm" and model.get("gives") in ("embeddings", "scores"):
+        # As a plan starts one (Phase 397).
+        return {**({} if fits and longest else {"max_context": -1}),
+                **({"enable_prefix_caching": False}
+                   if values.get("enable_prefix_caching") else {})}
+    return {} if fits else {"max_context": longest}
+
+
 def least_on_gpu_gb(model: dict, engine: str) -> float | None:
     """What the weights take on the GPUs at least, in GB; None when nobody can tell
     (Phase 402). Lower than what a plan counts with, because a job is refused by
@@ -2297,13 +2318,13 @@ def compile_serving_plan(model: dict, request: PlanRequest,
                         "from .env, and the license must be accepted on "
                         "HuggingFace first")
 
-    max_pos = model.get("max_position_embeddings")
+    max_pos = longest_text(model)
     target = int(request.target_context or (
         WORKLOADS["chat"] if vectors else profile).target_context)
     if max_pos and target > max_pos:
         if not vectors:                     # hardly one of those takes 8,192
-            warnings.append(f"target context {target} exceeds the model's "
-                            f"max_position_embeddings ({max_pos}); capped")
+            warnings.append(f"target context {target} is more than the model "
+                            f"reads ({max_pos}); capped")
         target = max_pos
 
     weights_gb, weights_basis, gguf, weights_warnings, weights_from_name = \

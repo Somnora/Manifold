@@ -454,6 +454,7 @@ def empty_metadata(model_id: str, source: str, *,
         "head_dim": None,
         "hidden_size": None,
         "max_position_embeddings": None,
+        "reads_at_most": None,        # tokens, as the servers count: _reads_at_most
         "num_local_experts": None,
         "num_experts_per_tok": None,
         "kv_lora_rank": None,
@@ -505,6 +506,34 @@ def _int_field(sources: list[dict], *keys: str) -> int | None:
             if isinstance(value, float) and value.is_integer():
                 return int(value)
     return None
+
+
+# Where vLLM looks for the longest text that a model reads.
+_LENGTHS = ("max_position_embeddings", "n_positions", "max_seq_len", "seq_length",
+            "model_max_length", "max_target_positions", "max_sequence_length",
+            "max_seq_length", "seq_len")
+# With these the length in the config is the final one; with any other kind of rope
+# it is multiplied by its factor.
+_LENGTH_IS_FINAL = ("su", "longrope", "llama3", "yarn", "deepseek_yarn",
+                    "deepseek_llama_scaling", "proportional")
+
+
+def _reads_at_most(sources: list[dict]) -> int | None:
+    """How many tokens vLLM and SGLang take for this model; with more they do not
+    start (Phase 403). None when the config does not say. Read on 2026-12-29 in vLLM
+    0.36.0, _get_and_verify_max_len; SGLang 1.0.1 differs in rare configs only."""
+    config = next((s for s in sources if _int_field([s], *_LENGTHS)), {})
+    lengths = [n for key in _LENGTHS if (n := _int_field([config], key)) and n > 0]
+    if not lengths:
+        return None
+    longest, factor = _int_field([config], "model_max_length") or min(lengths), 1.0
+    rope = config.get("rope_scaling") or config.get("rope_parameters") or {}
+    if isinstance(rope, dict) and "gemma3" not in str(config.get("model_type")):
+        for one in [rope, *(v for v in rope.values() if isinstance(v, dict))]:
+            kind, by = one.get("rope_type") or one.get("type"), one.get("factor")
+            if kind and kind not in _LENGTH_IS_FINAL and isinstance(by, (int, float)):
+                factor = max(factor, float(by))
+    return int(longest * factor)
 
 
 def _mamba_state_bytes(sources: list[dict]) -> int | None:
@@ -892,6 +921,7 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
         meta["max_position_embeddings"] = _int_field(
             srcs, "max_position_embeddings", "n_positions",
             "max_sequence_length", "seq_length", "model_max_length")
+        meta["reads_at_most"] = _reads_at_most(srcs)
         meta["num_local_experts"] = _int_field(
             srcs, "num_local_experts", "num_experts", "n_routed_experts",
             "moe_num_experts")
@@ -929,10 +959,11 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
         if ((meta["max_position_embeddings"] is None or made_from)
                 and isinstance(gguf.get("context_length"), int)):
             meta["max_position_embeddings"] = gguf["context_length"]
+            meta["reads_at_most"] = gguf["context_length"]
 
     meta["gives"] = _gives(model_id, api, names, (meta["architectures"] or [""])[0])
     if api.get("text_limit"):
-        meta["max_position_embeddings"] = api["text_limit"]
+        meta["max_position_embeddings"] = meta["reads_at_most"] = api["text_limit"]
 
     # -- size --
     method = (meta["quantization_config"] or {}).get("method")
