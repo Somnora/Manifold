@@ -753,9 +753,12 @@ class AutopilotRequest(RequestModel):
     brain_instance_id: str | None = None
     max_steps: int | None = Field(default=None, ge=1)
     # True removes the step cap entirely (stored as max_steps=0): the run
-    # ends only via done/cancel/failure. Spend stays bounded by the guards
-    # and any approval gates; this only unbounds the TURN count.
+    # ends only via done/cancel/failure. What it spends on machines stays
+    # bounded by the guards and any approval gates.
     unlimited_steps: bool = False
+    # The run ends ("exhausted") once its model calls used this many tokens.
+    # Nothing else bounds what a paid API bills for them (Phase 453).
+    token_budget: int | None = Field(default=None, ge=1, le=SQLITE_MAX_INTEGER)
     # Which actions pause for a human Approve/Deny. None = use the saved
     # policy from Settings (launch-only by default). An explicit list is a
     # per-run override; [] means fully autonomous within the guards.
@@ -6709,6 +6712,7 @@ def create_app(
             client_fn=client_fn,
             gated_actions=gated,
             created_by=current_principal(),
+            token_budget=req.token_budget,
         )
         return {"run": db.get_agent_run(run_id)}
 

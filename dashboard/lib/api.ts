@@ -1122,6 +1122,9 @@ export type AgentRun = {
   status: "running" | "succeeded" | "failed" | "cancelled" | "exhausted";
   max_steps: number;
   steps_taken: number;
+  token_budget: number | null;
+  tokens_used: number | null; // null: a run from before they were counted
+  tokens_estimated: boolean;
   summary: string | null;
   error: string | null;
   finished_at: string | null;
@@ -1781,6 +1784,7 @@ export const api = {
     // No step cap (stored as max_steps 0): the run ends only via
     // done/cancel/failure. Guards and approval gates still bound the spend.
     unlimited_steps?: boolean;
+    token_budget?: number; // ends the run once its model calls used this many
     // Which actions pause for approval. Omit to inherit the Settings policy.
     approve_actions?: GateableAction[];
   }) =>

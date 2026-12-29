@@ -99,6 +99,11 @@ async function approvals() {
      `then a run asks as they say (${JSON.stringify(known?.approve_actions)})`);
   await boxes.last().click();
   ok((await start()).approve_actions.length !== gated.length, "and a choice for this run counts");
+  // The brain is a paid API: the page says so, and a run can have a limit.
+  await page.getByLabel("Token limit").fill("50000");
+  ok(!("token_budget" in known) && (await start()).token_budget === 50000 &&
+     await says(page, /billed there. A token limit ends the run/),
+     "a run on a paid API can have a token limit");
   await page.close();
 }
 

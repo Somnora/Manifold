@@ -57,7 +57,8 @@ from .gateway_anthropic import (
     context_overflow_message,
     parse_context_overflow,
 )
-from .gateway_middleware import ThinkSplitter, answer_only, sse_data
+from .gateway_middleware import (ThinkSplitter, Usage, answer_only, estimate_tokens,
+                                 sse_data)
 from .gateway_balance import (
     Balance,
     ReplicaLoad,
@@ -701,6 +702,8 @@ class ShortAnswer:
     text: str
     cut: bool                # it ended at a limit and not by itself
     window_full: bool = False       # and that limit was what the window had left
+    tokens: int = 0                 # the request and all that came back
+    estimated: bool = False         # the server did not say how many
 
 
 def cured(exc: ModelClientError, payload: dict) -> dict | None:
@@ -728,7 +731,8 @@ async def short_answer(client, port: int, payload: dict, tokens: int,
     considered there (Phase 372).
     TimeoutError when nothing came from it for `silence` seconds, however long
     the whole answer takes: a slow model that thinks is at work (Phase 350)."""
-    body = {**payload, "max_tokens": tokens + ROOM_TO_THINK}
+    body = {**payload, "max_tokens": tokens + ROOM_TO_THINK,
+            "stream_options": {"include_usage": True}}
     smaller = False
     while True:
         try:
@@ -748,6 +752,14 @@ async def _read_short(client, port: int, body: dict, tokens: int,
     text, cut, odd, thought = "", False, None, Circles(IN_THOUGHT)
     splitter = ThinkSplitter()
     clock = asyncio.get_running_loop().time
+    written, usage = "", Usage()
+
+    def answer(cut: bool) -> ShortAnswer:
+        if usage.prompt_tokens and usage.completion_tokens:
+            return ShortAnswer(text, cut, tokens=usage.prompt_tokens + usage.completion_tokens)
+        return ShortAnswer(text, cut, estimated=True, tokens=estimate_tokens(
+            {"messages": [*body["messages"], {"role": "assistant", "content": written}]}))
+
     async with (asyncio.timeout(silence) as limit,
                 contextlib.aclosing(client.chat_stream(port, body)) as events):
         async for event in events:
@@ -762,6 +774,8 @@ async def _read_short(client, port: int, body: dict, tokens: int,
                 continue
             if not isinstance(chunk, dict):
                 continue
+            if chunk.get("usage"):
+                usage = Usage.from_openai(chunk["usage"])
             choices = chunk.get("choices")
             if not choices:
                 if chunk.get("error"):
@@ -774,23 +788,24 @@ async def _read_short(client, port: int, body: dict, tokens: int,
             delta = choices[0].get("delta") or {}
             thinks = delta.get("reasoning_content") or delta.get("reasoning")
             pieces = [("reasoning", thinks)] if isinstance(thinks, str) else []
+            written += "".join(piece for _, piece in pieces) + (delta.get("content") or "")
             for kind, piece in pieces + splitter.feed(delta.get("content") or ""):
                 if kind == "text":
                     text += piece
                 elif thought.add(piece):
-                    return ShortAnswer(text, True)
+                    return answer(cut=True)
             cut = cut or choices[0].get("finish_reason") == "length"
             # The room is for thoughts. A small model that repeats itself
             # would fill it with its answer.
             if len(text) > tokens * 5:
-                return ShortAnswer(text, True)
+                return answer(cut=True)
     text += "".join(piece for kind, piece in splitter.finish() if kind == "text")
     if not splitter.split:
         text = answer_only(text)        # perhaps with a closing tag alone
     if odd is not None and not text:
         raise ModelClientError(
             f"it answered in an unexpected shape: {str(odd)[:200]}")
-    return ShortAnswer(text, cut)
+    return answer(cut)
 
 
 def _route_missing(exc: ModelClientError) -> bool:

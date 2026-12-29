@@ -24407,3 +24407,19 @@ deleted them without a word.
 
 **Decided**: `PATCH /gateway/aliases` changes only what is named, `null` takes one away, and the pages use it. `PUT` stays as
 it is for programs that write the whole list. An alias that cannot be used now has a Remove button.
+
+## 2026-12-29 - Phase 453: an Autopilot run counts its tokens and can have a limit
+
+**Found** by asking the question of Phase 451 about Autopilot. A saved API key lets it use a paid model at once. The page
+offered "unlimited" steps with the words "Spend is still bounded by your guardrails and approval gates", which count
+machines. Nothing bounded the bill of the model, and nothing showed how many tokens a run had used.
+
+**Decided**
+- `token_budget` for a run, named as for sessions. It is looked at before each step, so a run can go over it by one answer.
+  The run then ends as "exhausted", like at its step limit: an Autopilot run cannot be continued.
+- The server's own count is used; `short_answer` asks for it with `stream_options`, as the gateway does for every stream. A
+  server that does not say is estimated, and so is an answer that broke off or that a person stopped: it was begun, and is
+  billed. One that the server refused is not counted. The page marks an estimate with "~".
+- "Unlimited" stays possible on a paid API without a limit: it is a choice that somebody makes, and the page now says what it
+  means there.
+- Runs from before have no count, and show none.

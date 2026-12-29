@@ -1174,6 +1174,10 @@ class Database:
         self._ensure_column("watches", "launch_id", "TEXT")     # Phase 274
         self._ensure_column("watches", "detail", "TEXT")
         self._ensure_column("agent_runs", "created_by", "TEXT")
+        # Phase 453. NULL on the runs before: nobody counted.
+        self._ensure_column("agent_runs", "token_budget", "INTEGER")
+        self._ensure_column("agent_runs", "tokens_used", "INTEGER")
+        self._ensure_column("agent_runs", "tokens_estimated", "INTEGER")
         # Phase 94: what this box is FOR, in the launcher's own words. Free
         # text, carried into the instances payload so a reader who did not
         # launch it can tell work from waste. NULL on historical rows and
@@ -3075,19 +3079,26 @@ class Database:
     def create_agent_run(self, *, goal: str, brain_instance_id: str,
                          brain_model: str, max_steps: int,
                          gated_actions: tuple[str, ...] = (),
-                         created_by: str | None = None) -> str:
+                         created_by: str | None = None,
+                         token_budget: int | None = None) -> str:
         run_id = uuid.uuid4().hex[:12]
         self._execute(
             """INSERT INTO agent_runs
                (id, created_at, goal, brain_instance_id, brain_model,
                 status, max_steps, require_approval, approval_policy,
-                created_by)
-               VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)""",
+                created_by, token_budget, tokens_used, tokens_estimated)
+               VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, 0, 0)""",
             (run_id, utcnow(), goal, brain_instance_id, brain_model,
              max_steps, 1 if gated_actions else 0,
-             json.dumps(sorted(gated_actions)), created_by),
+             json.dumps(sorted(gated_actions)), created_by, token_budget),
         )
         return run_id
+
+    def add_agent_run_tokens(self, run_id: str, tokens: int, *, estimated: bool) -> None:
+        self._execute(
+            """UPDATE agent_runs SET tokens_used = COALESCE(tokens_used, 0) + ?,
+               tokens_estimated = MAX(COALESCE(tokens_estimated, 0), ?) WHERE id = ?""",
+            (tokens, int(estimated), run_id))
 
     # -- approvals (Phase 36) -----------------------------------------------------
 
@@ -3162,6 +3173,7 @@ class Database:
         raw = run.get("approval_policy")
         run["approval_policy"] = json.loads(raw) if raw else []
         run["require_approval"] = bool(run.get("require_approval"))
+        run["tokens_estimated"] = bool(run["tokens_estimated"])
         return run
 
     def get_agent_run(self, run_id: str) -> dict | None:

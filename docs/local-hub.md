@@ -88,8 +88,14 @@ OpenAI-compatible interface:
   agent session is left out for them. An agent session keeps up to 200,000
   tokens of a conversation there before it sums up; `context_window` takes
   another number. Each step sends the whole conversation and is paid for.
+  A token limit bounds that, on an agent session and on an Autopilot run. The
+  limits in dollars count GPU machines only.
 - The Autopilot page lists everything currently available (the Brains
   section) and its run form picks from the same list.
+
+The page shows how many tokens each run used, with a "~" when the model did not
+say and it is an estimate. A run that reaches its token limit (`token_budget` in
+`POST /autopilot/runs`) ends as "exhausted", as at its step limit.
 
 The safety model does not change with the brain: same fixed action
 allowlist, same budget/concurrency/region guards, same step caps, same

@@ -37,6 +37,7 @@ from .config import Settings
 from .db import LIVE_LAUNCH_STATUSES, Database, utcnow
 from .dispatcher import ParameterError, coerce_parameters
 from .lambda_api import LambdaAPIError
+from .gateway_middleware import estimate_tokens
 from .gateway_router import (RouteError, ShortAnswer, route_error_from_upstream,
                              short_answer)
 from .model_client import ModelClientError
@@ -324,7 +325,8 @@ class Autopilot:
                   brain_model: str, brain_port: int, max_steps: int,
                   client_fn=None,
                   gated_actions: frozenset[str] = frozenset(),
-                  created_by: str | None = None) -> str:
+                  created_by: str | None = None,
+                  token_budget: int | None = None) -> str:
         """client_fn() -> chat client for the brain, resolved per turn (an
         instance brain's connection can be replaced mid-run). None keeps
         the legacy instance resolution via the orchestrator.
@@ -340,6 +342,7 @@ class Autopilot:
             brain_model=brain_model, max_steps=max_steps,
             gated_actions=tuple(gated),
             created_by=created_by,
+            token_budget=token_budget,
         )
         self.db.record_audit(
             "autopilot", "run_start",
@@ -347,6 +350,7 @@ class Autopilot:
             f"via {brain_ref} "
             + ("(UNLIMITED steps" if max_steps == 0
                else f"(max {max_steps} steps")
+            + ("" if token_budget is None else f", max {token_budget} tokens")
             + (f", approval required for: {', '.join(sorted(gated))}"
                if gated else ", no approval gates") + ")",
         )
@@ -423,13 +427,18 @@ class Autopilot:
         failures = 0
         patience = Patience()
         # max_steps == 0 means UNLIMITED (an explicit user choice): the run
-        # ends only via done/cancel/failure. Still bounded in every way that
-        # matters - the money is behind approval gates and the launch guards,
-        # each wait is capped, and consecutive failures kill the loop.
+        # ends only via done/cancel/failure. The money for machines is behind
+        # approval gates and the launch guards, each wait is capped, and
+        # consecutive failures kill the loop. What a paid API bills for the
+        # turns is bounded by token_budget alone (Phase 453).
         steps = (itertools.count(1) if max_steps == 0
                  else range(1, max_steps + 1))
         try:
             for seq in steps:
+                used_up = self._tokens_used_up(run_id)
+                if used_up:
+                    self._finish(run_id, seq - 1, "exhausted", error=used_up)
+                    return
                 try:
                     reply = await self._reply(run_id, patience, client_fn, brain_model,
                                               brain_port, messages)
@@ -593,7 +602,7 @@ class Autopilot:
         A conversation that is too long for it loses its older results first."""
         while True:
             try:
-                reply = await self._chat(client_fn, model, port, messages)
+                reply = await self._chat(run_id, client_fn, model, port, messages)
             except (ModelClientError, asyncio.TimeoutError) as exc:
                 error = (route_error_from_upstream(exc) if isinstance(exc, ModelClientError)
                          else RouteError(504, "", "timeout", lost=True))
@@ -613,17 +622,34 @@ class Autopilot:
                 continue
             return reply
 
-    async def _chat(self, client_fn, model: str, port: int,
+    def _tokens_used_up(self, run_id: str) -> str:
+        run = self.db.get_agent_run(run_id) or {}
+        budget, used = run.get("token_budget"), run.get("tokens_used") or 0
+        if budget is None or used < budget:
+            return ""
+        return f"token limit ({budget:,}) reached before done: {used:,} used"
+
+    async def _chat(self, run_id: str, client_fn, model: str, port: int,
                     messages: list[dict]) -> ShortAnswer:
         client = client_fn()
         if client is None:
             raise ModelClientError("brain unreachable: no connection/client",
                                    unreachable=True)
-        return await short_answer(client, port, {
-            "model": model,
-            "messages": messages,
-            "temperature": 0.0,   # agent turns want determinism, not flair
-        }, tokens=2048, silence=self.settings.autopilot.chat_timeout_seconds)
+        try:
+            reply = await short_answer(client, port, {
+                "model": model,
+                "messages": messages,
+                "temperature": 0.0,   # agent turns want determinism, not flair
+            }, tokens=2048, silence=self.settings.autopilot.chat_timeout_seconds)
+        except BaseException as exc:
+            # An answer that broke off, or that a person did, was begun and is
+            # billed. One that the server refused is not.
+            if getattr(exc, "status", None) is None and not getattr(exc, "unreachable", False):
+                self.db.add_agent_run_tokens(
+                    run_id, estimate_tokens({"messages": messages}), estimated=True)
+            raise
+        self.db.add_agent_run_tokens(run_id, reply.tokens, estimated=reply.estimated)
+        return reply
 
     # -- the action surface ---------------------------------------------------------------
 

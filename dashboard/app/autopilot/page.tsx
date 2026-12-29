@@ -49,6 +49,7 @@ export default function AutopilotPage() {
   }, []);
   const [goal, setGoal] = useState("");
   const [maxSteps, setMaxSteps] = useState(20);
+  const [tokenCap, setTokenCap] = useState("");
   const [unlimited, setUnlimited] = useState(false);
   // Which actions pause for approval: as Settings say, unless they are chosen
   // for this one run. null while Settings have not answered: then the run is
@@ -131,6 +132,7 @@ export default function AutopilotPage() {
         brain,
         max_steps: unlimited ? undefined : maxSteps,
         unlimited_steps: unlimited,
+        token_budget: tokenCap ? Number(tokenCap) : undefined,
         approve_actions: gates ?? undefined,
       });
       setGoal("");
@@ -202,7 +204,7 @@ export default function AutopilotPage() {
                   />
                   <label
                     className="flex cursor-pointer items-center gap-1.5 text-xs font-normal text-zinc-600"
-                    title="The run ends only when the agent finishes, fails, or you cancel it. Spend is still bounded by your guardrails and approval gates - this only unbounds the number of turns."
+                    title="The run ends only when the agent finishes, fails, or you cancel it. What it spends on machines is still bounded by your guardrails and approval gates. What a paid API bills is bounded by a token limit alone."
                   >
                     <input
                       type="checkbox"
@@ -214,7 +216,24 @@ export default function AutopilotPage() {
                   </label>
                 </span>
               </label>
+              <label className="block text-xs font-medium text-zinc-600">
+                Token limit (optional)
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  className="mt-1 block w-32 rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
+                  value={tokenCap}
+                  onChange={(e) => setTokenCap(e.target.value)}
+                />
+              </label>
             </div>
+            {brain.startsWith("api:") && (
+              <p className="text-xs text-zinc-500">
+                Each step sends the conversation so far to this company&apos;s API and is
+                billed there. A token limit ends the run before that costs more than you want.
+              </p>
+            )}
             <textarea
               className="w-full rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
               rows={3}
@@ -479,6 +498,19 @@ function RunCard({ run, onChanged }: { run: AgentRun; onChanged: () => void }) {
             {run.steps_taken}/{run.max_steps === 0 ? "∞" : run.max_steps}{" "}
             steps
           </span>
+          {run.tokens_used != null && (
+            <span
+              title={
+                run.tokens_estimated
+                  ? "Partly estimated: the model did not say how many it used."
+                  : undefined
+              }
+            >
+              {run.tokens_estimated && "~"}
+              {run.tokens_used.toLocaleString()}
+              {run.token_budget != null && ` of ${run.token_budget.toLocaleString()}`} tokens
+            </span>
+          )}
           <span>{formatDate(run.created_at)}</span>
           {run.status === "running" && (
             <button
