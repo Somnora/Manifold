@@ -209,8 +209,18 @@ async function modelKeys() {
      && await workbench.getByPlaceholder("e.g. coder,").inputValue() === "openai",
      "and a new session offers it");
   await workbench.close();
+  // Somebody else saves an alias. The page has not read it yet when it saves its own.
+  const change = (spec) => fetch(`${BASE}/gateway/aliases`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ aliases: { "from-elsewhere": spec } }),
+  });
+  await change({ targets: ["org/model"] });
   await others.click();
   ok(await until(async () => !(await others.isChecked())), "another click takes that back");
+  const kept = Object.keys((await (await fetch(`${BASE}/gateway/aliases`)).json()).aliases);
+  ok(kept.join() === "from-elsewhere", "and keeps an alias saved elsewhere meanwhile");
+  await change(null);
   await openai.getByRole("button", { name: "Remove" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Remove it" }).click();
   await openai.getByText("not set").waitFor();

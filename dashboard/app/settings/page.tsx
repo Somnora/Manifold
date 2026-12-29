@@ -407,12 +407,8 @@ function GatewayAliasesCard() {
     setError("");
     setNotice("");
     try {
-      await api.saveGatewayAliases({
-        aliases: {
-          ...cfg.aliases,
-          [name]: { targets, allow_paid: allowPaid },
-        },
-        include_local_engines: cfg.include_local_engines,
+      await api.changeGatewayAliases({
+        aliases: { [name]: { targets, allow_paid: allowPaid } },
       });
       setAliasName("");
       setTargetsRaw("");
@@ -427,17 +423,11 @@ function GatewayAliasesCard() {
   }
 
   async function removeAlias(name: string) {
-    if (!cfg) return;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const next = { ...cfg.aliases };
-      delete next[name];
-      await api.saveGatewayAliases({
-        aliases: next,
-        include_local_engines: cfg.include_local_engines,
-      });
+      await api.changeGatewayAliases({ aliases: { [name]: null } });
       setNotice(`Removed alias "${name}".`);
       refreshAliases();
     } catch (err) {
@@ -448,14 +438,10 @@ function GatewayAliasesCard() {
   }
 
   async function toggleLocalEngines(nextVal: boolean) {
-    if (!cfg) return;
     setBusy(true);
     setError("");
     try {
-      await api.saveGatewayAliases({
-        aliases: cfg.aliases,
-        include_local_engines: nextVal,
-      });
+      await api.changeGatewayAliases({ include_local_engines: nextVal });
       refreshAliases();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -578,7 +564,16 @@ function GatewayAliasesCard() {
 
           {invalidEntries.map(([name, reason]) => (
             <p key={name} className="text-xs text-amber-700">
-              Invalid alias <span className="font-mono">{name}</span>: {reason}
+              Invalid alias <span className="font-mono">{name}</span>: {reason}{" "}
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={`Remove ${name}`}
+                onClick={() => void removeAlias(name)}
+                className="text-red-600 hover:underline disabled:opacity-50"
+              >
+                Remove
+              </button>
             </p>
           ))}
         </div>

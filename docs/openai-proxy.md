@@ -132,7 +132,7 @@ targets. The first target that is usable answers; the next one is the
 fallback when it is not.
 
 ```bash
-curl -X PUT http://localhost:8000/gateway/aliases \
+curl -X PATCH http://localhost:8000/gateway/aliases \
   -H "Authorization: Bearer $MANIFOLD_API_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"aliases": {
@@ -142,11 +142,16 @@ curl -X PUT http://localhost:8000/gateway/aliases \
       }}'
 ```
 
+`PATCH` changes the aliases it names and keeps the others; `"name": null`
+takes one away. `PUT` replaces the whole list. The same is under Settings,
+Gateway Aliases.
+
 A target is a served model name, a `local:` engine, or `api:<name>` for a
 frontier API configured under `hub.api_brains`.
 
 **A paid API is never a silent fallback.** An alias that lists an `api:`
-target must also set `"allow_paid": true`, or the save is refused.
+target must also set `"allow_paid": true`, or the save is refused. The
+switch under a saved key (Settings, Keys for models) makes such an alias.
 `api:<name>` cannot be requested directly, and an unknown model name never
 falls through to one. Changing aliases needs the admin role and is
 audited.

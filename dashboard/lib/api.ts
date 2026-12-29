@@ -2082,12 +2082,13 @@ export const api = {
 
   gatewayAliases: () => request<GatewayAliasesConfig>("/gateway/aliases"),
 
-  saveGatewayAliases: (body: {
-    aliases: Record<string, { targets: string[]; allow_paid?: boolean }>;
+  // Only what is named changes; null takes an alias away.
+  changeGatewayAliases: (body: {
+    aliases?: Record<string, { targets: string[]; allow_paid?: boolean } | null>;
     include_local_engines?: boolean;
   }) =>
     request<GatewayAliasesConfig>("/gateway/aliases", {
-      method: "PUT",
+      method: "PATCH",
       body: JSON.stringify(body),
     }),
 

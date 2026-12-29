@@ -78,8 +78,8 @@ function ForOthers({
   );
 
   async function allow(yes: boolean) {
-    const aliases = { ...gateway.aliases };
-    if (yes && aliases[name]) {
+    const aliases: Parameters<typeof api.changeGatewayAliases>[0]["aliases"] = {};
+    if (yes && gateway.aliases[name]) {
       setError(
         `There is an alias "${name}" for something else. Add ${ref} to it, or make another one, under Gateway Aliases.`,
       );
@@ -87,17 +87,13 @@ function ForOthers({
     }
     if (yes) aliases[name] = { targets: [ref], allow_paid: true };
     for (const alias of yes ? [] : through) {
-      const targets = aliases[alias].targets.filter((target) => target !== ref);
-      if (targets.length) aliases[alias] = { ...aliases[alias], targets };
-      else delete aliases[alias];
+      const targets = gateway.aliases[alias].targets.filter((target) => target !== ref);
+      aliases[alias] = targets.length ? { ...gateway.aliases[alias], targets } : null;
     }
     setBusy(true);
     setError("");
     try {
-      await api.saveGatewayAliases({
-        aliases,
-        include_local_engines: gateway.include_local_engines,
-      });
+      await api.changeGatewayAliases({ aliases });
       onChanged();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));

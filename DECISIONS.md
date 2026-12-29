@@ -24396,3 +24396,14 @@ counts only the GPU machines that a session launches, and did not say so. A toke
 - The Workbench has both limits in the form and beside the conversation; `manifold-agent` has `--token-limit`, `--gpu-limit`
   and `/limit`. All of them say that the dollars are for GPUs.
 - No dollar limit for a paid API. Manifold has no prices for them, and one that is made up or old would be a wrong limit.
+
+## 2026-12-29 - Phase 452: changing one alias keeps the others
+
+**Found** while Phase 450 wrote a second place that saves aliases. `PUT /gateway/aliases` replaces the whole list, and the
+Settings page sent back what it had read up to five seconds before. An alias that somebody else, or the other card of the same
+page, had saved meanwhile was gone. So was every alias that cannot be used right now, such as one whose API left config.yaml:
+`config()` promises that those are not forgotten, but the page does not get them among the usable ones, and any change
+deleted them without a word.
+
+**Decided**: `PATCH /gateway/aliases` changes only what is named, `null` takes one away, and the pages use it. `PUT` stays as
+it is for programs that write the whole list. An alias that cannot be used now has a Remove button.

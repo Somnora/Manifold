@@ -386,6 +386,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     # Aliases decide where requests go, including whether a paid frontier
     # API may ever answer one (allow_paid): that is governing.
     ("PUT", "/gateway/aliases"): "admin",
+    ("PATCH", "/gateway/aliases"): "admin",
     ("POST", "/settings/lambda-key"): "admin",
     ("POST", "/demo"): "admin",
     ("DELETE", "/demo"): "admin",

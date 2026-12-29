@@ -4577,6 +4577,16 @@ def create_app(
         frontier API ("api:<name>") is refused unless its alias sets
         allow_paid: true - the gateway never sends a request to a paid API
         any other way."""
+        return await _save_aliases(request, gateway.save_config)
+
+    @app.patch("/gateway/aliases")
+    async def patch_gateway_aliases(request: Request):
+        """Change only what is named: {"aliases": {"coder": {...}, "old": null}}
+        writes one alias and takes another away, and keeps all others, those
+        that somebody else saved a moment ago as well."""
+        return await _save_aliases(request, gateway.change_config)
+
+    async def _save_aliases(request: Request, save):
         try:
             body = await request.json()
         except Exception:
@@ -4584,14 +4594,15 @@ def create_app(
         # One name, one meaning: an autowake alias (Phase 117) and a plain
         # alias may not share a name.
         if isinstance(body, dict) and isinstance(body.get("aliases"), dict):
-            clash = sorted(set(body["aliases"]) & {
+            clash = sorted({name for name, spec in body["aliases"].items()
+                            if spec is not None} & {
                 row["name"] for row in db.list_autowake_aliases()})
             if clash:
                 raise HTTPException(
                     422, f"{', '.join(clash)}: already an autowake alias "
                          f"(DELETE /gateway/autowake-aliases/<name> first)")
         try:
-            saved = gateway.save_config(body)
+            saved = save(body)
         except AliasConfigError as exc:
             raise HTTPException(422, str(exc))
         paid = sorted(name for name, alias in saved["aliases"].items()

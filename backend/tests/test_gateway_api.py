@@ -1342,6 +1342,38 @@ def test_an_unusable_stored_alias_is_shown_and_refused(client, mock_model):
         "messages": [{"role": "user", "content": "x"}]}).status_code == 200
 
 
+def test_changing_one_alias_keeps_the_others(client, mock_model):
+    """The Settings page sent back all it had read: an alias saved meanwhile was
+    gone, and so was every one that cannot be used right now (Phase 452)."""
+    serve_model(client)
+    gone = {"targets": ["api:gone"], "allow_paid": True}
+    client.app.state.gateway._db.set_preferences("gateway", {
+        "include_local_engines": True,
+        "aliases": {"smart": gone, "old": {"targets": [MODEL], "allow_paid": False}}})
+
+    def change(**body):
+        return client.patch("/gateway/aliases", json=body)
+
+    made = change(aliases={"manifold/new": {"targets": [MODEL]}})
+    assert made.status_code == 200, made.text
+    assert sorted(made.json()["aliases"]) == ["manifold/new", "old"]
+    assert list(made.json()["invalid"]) == ["smart"] and made.json()["include_local_engines"]
+    assert change(include_local_engines=False).json()["include_local_engines"] is False
+    after = change(aliases={"old": None, "never-there": None}).json()
+    assert (list(after["aliases"]), list(after["invalid"])) == (["manifold/new"], ["smart"])
+
+    # What makes no sense changes nothing: not what is sent, nor together with the rest.
+    for wrong in ({"aliases": {"a": {"targets": ["manifold/new"]}}}, {"aliases": []}, {"x": 1},
+                  {"aliases": {MODEL: {"targets": [MODEL]}}}, {"include_local_engines": "no"}):
+        assert change(**wrong).status_code == 422, wrong
+    assert list(client.get("/gateway/aliases").json()["aliases"]) == ["manifold/new"]
+
+    # One that cannot be used is put right, or taken away.
+    assert "invalid" not in change(aliases={"smart": {"targets": [MODEL]}}).json()
+    client.app.state.gateway._db.set_preferences("gateway", {"aliases": {"smart": gone}})
+    assert change(aliases={"smart": None}).json() == {"aliases": {}, "include_local_engines": False}
+
+
 def test_keepalives_can_be_turned_off_and_never_flood(
         tmp_path, mock_client, mock_storage, mock_sidecar, mock_model):
     """gateway.ping_seconds: 0 means no keep-alives, not one per event-loop

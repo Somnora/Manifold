@@ -1094,6 +1094,7 @@ BASE_BODIES = {
     ("POST", "/notifications/read"): {"ids": []},
     ("PUT", "/project-brief"): {"content": "x"},
     ("PUT", "/gateway/aliases"): {"aliases": {"fast": {"targets": ["instance:x"]}}},
+    ("PATCH", "/gateway/aliases"): {"aliases": {"fast": {"targets": ["instance:x"]}}},
     ("POST", "/gateway/autowake-aliases"): AUTOWAKE,
     ("POST", "/v1/chat/completions"): CHAT,
     ("POST", "/v1/messages"): CHAT,

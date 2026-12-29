@@ -386,7 +386,8 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
     if broken is not None:
         raise RouteError(
             503, f"Alias '{requested}' is configured but cannot be used: "
-                 f"{broken} Fix it with PUT /gateway/aliases.",
+                 f"{broken} Fix it in Manifold under Settings, Gateway Aliases, "
+                 f"or with PATCH /gateway/aliases.",
             "alias_misconfigured", "api_error")
     alias = (config.get("aliases") or {}).get(requested)      # rule 3
     if alias is not None:
@@ -434,7 +435,7 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
         raise RouteError(
             403, f"'{requested}' is a paid frontier API. The gateway only "
                  f"sends a request to one through an alias that sets "
-                 f"allow_paid: true (PUT /gateway/aliases).",
+                 f"allow_paid: true. In Manifold: Settings, Keys for models.",
             "paid_api_not_allowed", "permission_error")
     if requested.startswith("cli:"):
         raise RouteError(
@@ -940,6 +941,26 @@ class Gateway:
         clean = validate_gateway_config(raw, api_names=self._api_names)
         self._db.set_preferences(PREFS_KEY, clean)
         return clean
+
+    def change_config(self, raw) -> dict:
+        """Change only the aliases that `raw` names (None takes one away) and
+        the setting for local engines when it is there (Phase 452). What it
+        does not name stays, an alias that cannot be used right now as well."""
+        if not isinstance(raw, dict) or not isinstance(raw.get("aliases", {}), dict):
+            raise AliasConfigError("expected an object with an 'aliases' map")
+        now = self.config()
+        named = raw.get("aliases", {})
+        usable = {name: spec for name, spec in {**now["aliases"], **named}.items()
+                  if spec is not None}
+        clean = validate_gateway_config({
+            "include_local_engines": now["include_local_engines"], **raw,
+            "aliases": usable}, api_names=self._api_names)
+        stored = (self._db.get_preferences(PREFS_KEY) or {}).get("aliases") or {}
+        unusable = {name: stored[name] for name in now.get("invalid", {})
+                    if name in stored and name not in named}
+        self._db.set_preferences(
+            PREFS_KEY, {**clean, "aliases": {**unusable, **clean["aliases"]}})
+        return self.config()
 
     # -- what is served ----------------------------------------------------------
 
