@@ -563,6 +563,8 @@ def launch_progress(launch: dict, boot_timeout_seconds: float,
     elif status == "terminated" and not (launch.get("lambda_instance_id")
                                          or launch.get("create_unconfirmed_at")):
         detail = "Cancelled before a machine was started"
+    if found_no_gpu(launch):
+        enriched["found_no_gpu"] = True
     enriched["phase_detail"] = detail
     return enriched
 
@@ -801,6 +803,15 @@ def going_on(what: str):
         logger.warning("could not %s: %s", what, exc)
 
 
+def found_no_gpu(launch: dict) -> bool:
+    """Did this launch end because no such machine was free (Phase 459)? Then
+    one can wait for it with a capacity watch."""
+    return (launch.get("status") == "failed"
+            and not launch.get("lambda_instance_id")
+            and not launch.get("create_unconfirmed_at")
+            and (launch.get("error") or "").startswith("No capacity"))
+
+
 def nothing_came_of(launch: dict) -> str | None:
     """Why a failed launch got no machine though nothing is wrong with it, for
     who may ask again without a person: a queued job, a capacity watch (Phase
@@ -811,7 +822,7 @@ def nothing_came_of(launch: dict) -> str | None:
         return ("the cloud did not say whether it started one, and has none"
                 if launch.get("resolved_at") else None)
     error = launch.get("error") or ""
-    if error.startswith("No capacity"):
+    if found_no_gpu(launch):
         return "somebody else was faster"
     if "interrupted by a backend restart" in error:
         return "Manifold was restarted during the launch"

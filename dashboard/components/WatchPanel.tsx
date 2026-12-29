@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   ApiError,
@@ -23,9 +23,18 @@ const NOTHING: [Record<string, InstanceTypeInfo>, Filesystem[], Region[]] = [{},
 // The backend polls the catalog; a watch flips to `available` (and, if
 // enabled in config.yaml AND requested on the watch, auto-launches through
 // the same guarded pipeline as every other launch).
-export function WatchPanel() {
-  const [pickedType, setPickedType] = useState("");
-  const [pickedRegion, setPickedRegion] = useState("");
+// The form opens when somebody asks for it: here, or where a GPU was not free.
+// `want` is that GPU and its region, when they are known.
+export type Wanted = { type: string; region: string };
+
+export function WatchPanel({ want }: { want?: Wanted | null }) {
+  const [open, setOpen] = useState(!!want);
+  const [pickedType, setPickedType] = useState(want?.type ?? "");
+  const [pickedRegion, setPickedRegion] = useState(want?.region ?? "");
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (want) panel.current?.scrollIntoView({ block: "center" });
+  }, [want]);
   const [autoLaunch, setAutoLaunch] = useState(false);
   const [pickedStorage, setPickedStorage] = useState("");
   const [error, setError] = useState("");
@@ -41,9 +50,10 @@ export function WatchPanel() {
   // disagree (catalog routes: Lambda; POST /watches: the account default)
   // and a GCP-default account had every option here refused.
   const lambda = useLambda();
+  const asks = !!lambda && (open || watches.length > 0);
   const { data: offer, error: offerError } = usePolling(
     async () =>
-      lambda
+      asks
         ? await Promise.all([
             api.instanceTypes(LAMBDA_PROVIDER),
             api.filesystems(),
@@ -51,7 +61,7 @@ export function WatchPanel() {
           ])
         : null,
     ONCE,
-    String(lambda),
+    String(asks),
   );
   const [types, filesystems, regions] = offer ?? NOTHING;
   const machines = useMemo(() => machinesByPrice(types), [types]);
@@ -111,12 +121,32 @@ export function WatchPanel() {
     "rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm";
 
   return (
-    <div className="rounded-lg border border-zinc-200 bg-white p-4">
-      {lambda === false && <NeedsCloud what="Capacity watches work with" />}
+    <div ref={panel} className="rounded-lg border border-zinc-200 bg-white p-4">
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <h3 className="text-sm font-medium text-zinc-900">Capacity watches</h3>
+          <p className="mt-0.5 text-xs text-zinc-500">
+            Be told when a GPU that is not free now becomes free, or have it
+            launched at once.
+          </p>
+        </div>
+        {lambda !== false && !open && (
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            className="shrink-0 rounded border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+          >
+            Watch for a GPU
+          </button>
+        )}
+      </div>
+      {lambda === false && (
+        <NeedsCloud what="Capacity watches work with" className="mt-2" />
+      )}
       <form
         onSubmit={create}
-        hidden={lambda === false}
-        className="flex flex-wrap items-end gap-3"
+        hidden={lambda === false || !open}
+        className="mt-4 flex flex-wrap items-end gap-3"
       >
         <label className="block text-xs font-medium text-zinc-600">
           GPU to watch for
@@ -184,7 +214,7 @@ export function WatchPanel() {
           Watch
         </button>
       </form>
-      {lambda !== false && <LambdaOnlyNote className="mt-2" />}
+      {lambda !== false && open && <LambdaOnlyNote className="mt-2" />}
       {offer && autoLaunch && !filesystem && (
         <p className="mt-2 text-xs text-amber-700">
           Auto-launch attaches a filesystem, and you have none in {region}.

@@ -558,6 +558,8 @@ export type Launch = {
   phase?: string;
   phase_detail?: string;
   settled?: boolean;
+  // Only when it failed because no such machine was free.
+  found_no_gpu?: true;
   // The boot countdown, present only while the instance is still coming up
   // on the provider. Once connected_at is set that deadline is past and
   // these stop being sent; phase_detail carries the setup step instead.

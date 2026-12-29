@@ -222,32 +222,26 @@ export function ClusterPanel() {
   const current = clusters?.filter((c) => !isOver(c)) ?? [];
 
   return (
-    <div className="relative overflow-hidden rounded-xl border border-zinc-200 bg-white/80 p-6 shadow-sm backdrop-blur-md">
-      <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-emerald-500/40 to-transparent" />
-      <div className="flex items-center justify-between border-b border-zinc-200 pb-4">
+    <div className="relative overflow-hidden rounded-lg border border-zinc-200 bg-white/80 p-4 backdrop-blur-md">
+      <div className="flex items-center justify-between gap-4">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight text-zinc-900 flex items-center gap-2">
-            <span className="relative flex h-3 w-3">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
-            </span>
-            GPU Workspaces
-          </h2>
+          <h2 className="text-sm font-medium text-zinc-900">GPU Workspaces</h2>
           <p className="text-xs text-zinc-500 mt-0.5">
-            One guarded instance; multi-GPU shapes work inside that machine
+            For a model or a training that needs several GPUs: one machine, or
+            several that work together.
           </p>
         </div>
         {lambda !== false && (
           <button
             onClick={() => setShowLaunchModal(true)}
-            className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 transition-colors"
+            className="shrink-0 rounded border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
           >
             + Launch Workspace
           </button>
         )}
       </div>
       {lambda === false && (
-        <NeedsCloud what="A new workspace is launched at" className="mt-4" />
+        <NeedsCloud what="A new workspace is launched at" className="mt-2" />
       )}
 
       {error && (
@@ -285,261 +279,254 @@ export function ClusterPanel() {
 
       {/* Workspace list. Existing multi-node rows remain visible so their
           cost and safe termination controls do not disappear. */}
-      <div className="mt-4 space-y-4">
-        {current.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-4 py-3 text-xs text-zinc-500">
-            {clusters
-              ? (clusters.length ? "No GPU workspace is running. " : "No GPU workspaces yet. ") +
-                (lambda === false
-                  ? ""
-                  : "Launch one instance for tensor-parallel serving or " +
-                    "single-node multi-GPU training.")
-              : error
-                ? "Not known: the workspaces could not be loaded."
-                : "Loading the workspaces..."}
-          </p>
-        ) : (
-          current.map((c) => {
-            const burn = c.burn_usd_per_hour;
-            return (
-            <motion.div
-              key={c.id}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="rounded-xl border border-zinc-200 bg-zinc-50 p-5 transition-all hover:border-zinc-300 hover:shadow-md"
-            >
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="space-y-2">
-                  <div className="flex items-center gap-3">
-                    <span className="font-semibold text-base text-zinc-900 flex items-center gap-2">
-                      <Layers className="w-4 h-4 text-emerald-400" />
-                      {c.name || c.id}
-                    </span>
-                    <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-medium border flex items-center gap-1.5 ${
-                      c.status === "active" ? "bg-emerald-100 text-emerald-800 border-emerald-200" :
-                      c.status === "provisioning" ? "bg-amber-100 text-amber-800 border-amber-200" :
-                      "bg-zinc-100 text-zinc-600 border-zinc-200"
-                    }`}>
-                      {c.status === "active" && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
-                      {c.status === "provisioning" && <RefreshCw className="w-3 h-3 animate-spin" />}
-                      {c.status.toUpperCase()}
+      {!clusters && (
+        <p className="mt-2 text-xs text-zinc-500">
+          {error
+            ? "Not known: the workspaces could not be loaded."
+            : "Loading the workspaces..."}
+        </p>
+      )}
+      <div className={current.length ? "mt-4 space-y-4" : "hidden"}>
+        {current.map((c) => {
+          const burn = c.burn_usd_per_hour;
+          return (
+          <motion.div
+            key={c.id}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="rounded-xl border border-zinc-200 bg-zinc-50 p-5 transition-all hover:border-zinc-300 hover:shadow-md"
+          >
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="space-y-2">
+                <div className="flex items-center gap-3">
+                  <span className="font-semibold text-base text-zinc-900 flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-emerald-400" />
+                    {c.name || c.id}
+                  </span>
+                  <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-medium border flex items-center gap-1.5 ${
+                    c.status === "active" ? "bg-emerald-100 text-emerald-800 border-emerald-200" :
+                    c.status === "provisioning" ? "bg-amber-100 text-amber-800 border-amber-200" :
+                    "bg-zinc-100 text-zinc-600 border-zinc-200"
+                  }`}>
+                    {c.status === "active" && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
+                    {c.status === "provisioning" && <RefreshCw className="w-3 h-3 animate-spin" />}
+                    {c.status.toUpperCase()}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 text-xs text-zinc-500">
+                  <div className="flex items-center gap-1.5 bg-white px-2 py-1 rounded-md border border-zinc-200">
+                    <Cpu className="w-3.5 h-3.5 text-zinc-400" />
+                    <span>
+                      {c.node_count === 1 ? "1 node" : `${c.node_count} nodes`}
+                      {" · "}<strong className="text-zinc-700">{c.gpu_type}</strong>
                     </span>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-4 text-xs text-zinc-500">
-                    <div className="flex items-center gap-1.5 bg-white px-2 py-1 rounded-md border border-zinc-200">
-                      <Cpu className="w-3.5 h-3.5 text-zinc-400" />
-                      <span>
-                        {c.node_count === 1 ? "1 node" : `${c.node_count} nodes`}
-                        {" · "}<strong className="text-zinc-700">{c.gpu_type}</strong>
+                  <div className="flex items-center gap-1.5">
+                    <Server className="w-3.5 h-3.5 text-zinc-400" />
+                    <span><strong className="text-zinc-700">{c.region}</strong></span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Database className="w-3.5 h-3.5 text-zinc-400" />
+                    <span><strong className="text-zinc-700">{c.filesystem}</strong></span>
+                  </div>
+                  {c.head_ip && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-emerald-700 font-mono bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
+                        {c.head_ip}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <Server className="w-3.5 h-3.5 text-zinc-400" />
-                      <span><strong className="text-zinc-700">{c.region}</strong></span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <Database className="w-3.5 h-3.5 text-zinc-400" />
-                      <span><strong className="text-zinc-700">{c.filesystem}</strong></span>
-                    </div>
-                    {c.head_ip && (
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-emerald-700 font-mono bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-                          {c.head_ip}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                  {/* The backend's own reason for the status: what is not
-                      well, or what is still to happen. */}
-                  {c.status_detail && (
-                    <p className="max-w-xl text-xs text-zinc-500">{c.status_detail}</p>
                   )}
                 </div>
-
-                <div className="flex flex-col items-end gap-2">
-                  <div className="text-xs font-mono bg-white px-2.5 py-1 rounded-md border border-zinc-200 text-zinc-700 flex items-center gap-2">
-                    {burn === 0 ? (
-                      <span className="text-zinc-500">Not billing</span>
-                    ) : (
-                      <>
-                        <span className="text-zinc-500">Burn Rate:</span>
-                        {burn != null ? (
-                          <span className="text-amber-700 font-semibold">${burn.toFixed(2)}/hr</span>
-                        ) : (
-                          <span className="text-zinc-400">rate unavailable</span>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {/* The persisted head opens a dock terminal to the node's
-                        REAL cloud instance id. While it is still booting there
-                        is nothing to dial, so show a provisioning chip instead
-                        of docking a dead terminal. */}
-                    {c.status === "active" && headRealId(c) && (
-                      <button
-                        onClick={() => dockInstance(headRealId(c)!, c.name || c.id)}
-                        className="flex items-center gap-1.5 rounded border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 transition-colors"
-                        title="Open SSH terminal to the workspace node"
-                      >
-                        <Terminal className="w-3.5 h-3.5" />
-                        SSH Node
-                      </button>
-                    )}
-                    {c.status === "provisioning" && !headRealId(c) && (
-                      <span
-                        className="flex items-center gap-1.5 rounded border border-zinc-200 px-2.5 py-1 text-xs text-zinc-400"
-                        title="The workspace node is still booting; SSH will be available once it comes online"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        Node provisioning...
-                      </span>
-                    )}
-                    {c.status === "active" && c.node_count > 1 && (
-                      <button
-                        onClick={() => setServeTarget(c)}
-                        className="flex items-center gap-1.5 rounded border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-800 hover:bg-teal-100 transition-colors"
-                        title="Serve one model across every node of this mesh-ready cluster"
-                      >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        Serve Model
-                      </button>
-                    )}
-                    <button
-                      onClick={() => setSelectedCluster(selectedCluster?.id === c.id ? null : c)}
-                      className={`flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs transition-colors ${
-                        selectedCluster?.id === c.id
-                          ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                          : "border-zinc-300 text-zinc-700 hover:bg-zinc-100"
-                      }`}
-                    >
-                      <Network className="w-3.5 h-3.5" />
-                      {selectedCluster?.id === c.id ? "Hide Nodes" : "Nodes"}
-                    </button>
-                    {c.status !== "terminated" && (
-                      <button
-                        onClick={() => handleTerminate(c)}
-                        disabled={termBusy === c.id}
-                        className="flex items-center gap-1.5 rounded border border-red-200 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 transition-colors"
-                      >
-                        <Power className="w-3.5 h-3.5" />
-                        {termBusy === c.id ? "Stopping..." : "Terminate"}
-                      </button>
-                    )}
-                  </div>
-                </div>
+                {/* The backend's own reason for the status: what is not
+                    well, or what is still to happen. */}
+                {c.status_detail && (
+                  <p className="max-w-xl text-xs text-zinc-500">{c.status_detail}</p>
+                )}
               </div>
 
-              {termError?.clusterId === c.id && (
-                <p className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-                  The termination is not confirmed: {termError.text}
-                </p>
-              )}
-
-              {/* Blocked termination: the data-rescue refused, so nothing was
-                  destroyed. Same language as InstanceCard's blocked panel. */}
-              {termBlocked?.clusterId === c.id && (
-                <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3">
-                  <p className="text-sm font-medium text-amber-900">
-                    {termBlocked.filesUnsaved
-                      ? "Kept running: some files could not be saved"
-                      : termBlocked.homeFiles
-                      ? "Still running: files in the home folder would be deleted"
-                      : "Not finished: some nodes are not known to be down"}
-                  </p>
-                  <p className="mt-1 text-xs text-amber-800">
-                    {termBlocked.filesUnsaved ? (
-                      <>
-                        Manifold tried to save each workspace node&apos;s scratch files
-                        before shutting it down and could not. It is still billing,
-                        because losing these files is permanent and an extra billing
-                        hour is not.
-                      </>
-                    ) : termBlocked.homeFiles ? (
-                      <>
-                        Manifold does not save the home folder. To keep something,
-                        move it to /workspace/ephemeral on the same node and
-                        terminate again. Every node is still running and billing.
-                      </>
-                    ) : (
-                      <>
-                        Manifold could not confirm that every node is down. Each line
-                        below says why and what to do next. No node was held back by
-                        unsaved files, so forcing would change nothing.
-                      </>
-                    )}
-                  </p>
-                  <ul className="mt-2 max-h-40 overflow-y-auto font-mono text-xs text-amber-900 space-y-0.5">
-                    {termBlocked.errors.map((e) => (
-                      <li key={e}>{e}</li>
-                    ))}
-                  </ul>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {termBlocked.homeFiles ? (
-                      <button
-                        onClick={() => handleTerminate(c, false, true)}
-                        disabled={termBusy === c.id}
-                        className="rounded border border-red-300 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 transition-colors"
-                      >
-                        {termBusy === c.id ? "Stopping..." : "Delete them and terminate"}
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => handleTerminate(c)}
-                        disabled={termBusy === c.id}
-                        className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50 transition-colors"
-                      >
-                        {termBusy === c.id
-                          ? (termBlocked.filesUnsaved ? "Saving..." : "Stopping...")
-                          : (termBlocked.filesUnsaved
-                            ? "Try saving them again, then terminate"
-                            : "Run the teardown again")}
-                      </button>
-                    )}
-                    {termBlocked.filesUnsaved && (
-                      <button
-                        onClick={() => handleTerminate(c, true)}
-                        disabled={termBusy === c.id}
-                        className="rounded border border-red-300 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 transition-colors"
-                      >
-                        Terminate anyway (lose unsaved files)
-                      </button>
-                    )}
-                    <button
-                      onClick={() => setTermBlocked(null)}
-                      disabled={termBusy === c.id}
-                      className="rounded border border-zinc-300 px-3 py-1 text-xs text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 transition-colors"
-                    >
-                      {termBlocked.filesUnsaved || termBlocked.homeFiles ? "Keep running" : "Dismiss"}
-                    </button>
-                  </div>
+              <div className="flex flex-col items-end gap-2">
+                <div className="text-xs font-mono bg-white px-2.5 py-1 rounded-md border border-zinc-200 text-zinc-700 flex items-center gap-2">
+                  {burn === 0 ? (
+                    <span className="text-zinc-500">Not billing</span>
+                  ) : (
+                    <>
+                      <span className="text-zinc-500">Burn Rate:</span>
+                      {burn != null ? (
+                        <span className="text-amber-700 font-semibold">${burn.toFixed(2)}/hr</span>
+                      ) : (
+                        <span className="text-zinc-400">rate unavailable</span>
+                      )}
+                    </>
+                  )}
                 </div>
-              )}
-
-              {/* Node details + live mesh inspection (Phase 118 / 124). */}
-              <AnimatePresence>
-                {selectedCluster?.id === c.id && c.nodes && (
-                  <motion.div
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: "auto", opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    className="mt-5 border-t border-zinc-200 pt-4 overflow-hidden"
+                <div className="flex items-center gap-2">
+                  {/* The persisted head opens a dock terminal to the node's
+                      REAL cloud instance id. While it is still booting there
+                      is nothing to dial, so show a provisioning chip instead
+                      of docking a dead terminal. */}
+                  {c.status === "active" && headRealId(c) && (
+                    <button
+                      onClick={() => dockInstance(headRealId(c)!, c.name || c.id)}
+                      className="flex items-center gap-1.5 rounded border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 transition-colors"
+                      title="Open SSH terminal to the workspace node"
+                    >
+                      <Terminal className="w-3.5 h-3.5" />
+                      SSH Node
+                    </button>
+                  )}
+                  {c.status === "provisioning" && !headRealId(c) && (
+                    <span
+                      className="flex items-center gap-1.5 rounded border border-zinc-200 px-2.5 py-1 text-xs text-zinc-400"
+                      title="The workspace node is still booting; SSH will be available once it comes online"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      Node provisioning...
+                    </span>
+                  )}
+                  {c.status === "active" && c.node_count > 1 && (
+                    <button
+                      onClick={() => setServeTarget(c)}
+                      className="flex items-center gap-1.5 rounded border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-800 hover:bg-teal-100 transition-colors"
+                      title="Serve one model across every node of this mesh-ready cluster"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Serve Model
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setSelectedCluster(selectedCluster?.id === c.id ? null : c)}
+                    className={`flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs transition-colors ${
+                      selectedCluster?.id === c.id
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                        : "border-zinc-300 text-zinc-700 hover:bg-zinc-100"
+                    }`}
                   >
-                    <ClusterMeshDetail
-                      clusterId={c.id}
-                      nodes={c.nodes}
-                      nodeComingUp={nodeComingUp}
-                    />
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </motion.div>
-            );
-          })
-        )}
-        <EndedWorkspaces clusters={clusters?.filter(isOver) ?? []} />
+                    <Network className="w-3.5 h-3.5" />
+                    {selectedCluster?.id === c.id ? "Hide Nodes" : "Nodes"}
+                  </button>
+                  {c.status !== "terminated" && (
+                    <button
+                      onClick={() => handleTerminate(c)}
+                      disabled={termBusy === c.id}
+                      className="flex items-center gap-1.5 rounded border border-red-200 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 transition-colors"
+                    >
+                      <Power className="w-3.5 h-3.5" />
+                      {termBusy === c.id ? "Stopping..." : "Terminate"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {termError?.clusterId === c.id && (
+              <p className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+                The termination is not confirmed: {termError.text}
+              </p>
+            )}
+
+            {/* Blocked termination: the data-rescue refused, so nothing was
+                destroyed. Same language as InstanceCard's blocked panel. */}
+            {termBlocked?.clusterId === c.id && (
+              <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3">
+                <p className="text-sm font-medium text-amber-900">
+                  {termBlocked.filesUnsaved
+                    ? "Kept running: some files could not be saved"
+                    : termBlocked.homeFiles
+                    ? "Still running: files in the home folder would be deleted"
+                    : "Not finished: some nodes are not known to be down"}
+                </p>
+                <p className="mt-1 text-xs text-amber-800">
+                  {termBlocked.filesUnsaved ? (
+                    <>
+                      Manifold tried to save each workspace node&apos;s scratch files
+                      before shutting it down and could not. It is still billing,
+                      because losing these files is permanent and an extra billing
+                      hour is not.
+                    </>
+                  ) : termBlocked.homeFiles ? (
+                    <>
+                      Manifold does not save the home folder. To keep something,
+                      move it to /workspace/ephemeral on the same node and
+                      terminate again. Every node is still running and billing.
+                    </>
+                  ) : (
+                    <>
+                      Manifold could not confirm that every node is down. Each line
+                      below says why and what to do next. No node was held back by
+                      unsaved files, so forcing would change nothing.
+                    </>
+                  )}
+                </p>
+                <ul className="mt-2 max-h-40 overflow-y-auto font-mono text-xs text-amber-900 space-y-0.5">
+                  {termBlocked.errors.map((e) => (
+                    <li key={e}>{e}</li>
+                  ))}
+                </ul>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {termBlocked.homeFiles ? (
+                    <button
+                      onClick={() => handleTerminate(c, false, true)}
+                      disabled={termBusy === c.id}
+                      className="rounded border border-red-300 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 transition-colors"
+                    >
+                      {termBusy === c.id ? "Stopping..." : "Delete them and terminate"}
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => handleTerminate(c)}
+                      disabled={termBusy === c.id}
+                      className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50 transition-colors"
+                    >
+                      {termBusy === c.id
+                        ? (termBlocked.filesUnsaved ? "Saving..." : "Stopping...")
+                        : (termBlocked.filesUnsaved
+                          ? "Try saving them again, then terminate"
+                          : "Run the teardown again")}
+                    </button>
+                  )}
+                  {termBlocked.filesUnsaved && (
+                    <button
+                      onClick={() => handleTerminate(c, true)}
+                      disabled={termBusy === c.id}
+                      className="rounded border border-red-300 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 transition-colors"
+                    >
+                      Terminate anyway (lose unsaved files)
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setTermBlocked(null)}
+                    disabled={termBusy === c.id}
+                    className="rounded border border-zinc-300 px-3 py-1 text-xs text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 transition-colors"
+                  >
+                    {termBlocked.filesUnsaved || termBlocked.homeFiles ? "Keep running" : "Dismiss"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Node details + live mesh inspection (Phase 118 / 124). */}
+            <AnimatePresence>
+              {selectedCluster?.id === c.id && c.nodes && (
+                <motion.div
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: "auto", opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  className="mt-5 border-t border-zinc-200 pt-4 overflow-hidden"
+                >
+                  <ClusterMeshDetail
+                    clusterId={c.id}
+                    nodes={c.nodes}
+                    nodeComingUp={nodeComingUp}
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </motion.div>
+          );
+        })}
       </div>
+      <EndedWorkspaces clusters={clusters?.filter(isOver) ?? []} />
 
       {/* Launch Modal */}
       <AnimatePresence>
@@ -754,7 +741,7 @@ export function ClusterPanel() {
 function EndedWorkspaces({ clusters }: { clusters: Cluster[] }) {
   if (clusters.length === 0) return null;
   return (
-    <details className="text-xs text-zinc-500">
+    <details className="mt-2 text-xs text-zinc-500">
       <summary className="cursor-pointer">
         {clusters.length === 1 ? "1 ended workspace" : `${clusters.length} ended workspaces`}
       </summary>

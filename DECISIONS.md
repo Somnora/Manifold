@@ -24500,3 +24500,23 @@ The Workbench did the same to a message that somebody wrote on while the one bef
 - Autopilot: the goal box is locked until the answer is there. It is a form, and the next goal is a new one.
 - Workbench: only what was sent goes. People write on while they wait, so a lock would swallow their keys.
 - Not done: letting the check wait longer. It had waited ten seconds for a button that would never have come back.
+
+## 2026-12-29 - Phase 459: what runs comes first
+
+The owner asked what would make Manifold easier to find one's way in. At 1280 x 800 the home page was 2.8 screens long with
+51 controls; the launch form filled the first screen and the machine that cost money began at its lower edge.
+
+- Order: what runs and what it costs, launches on their way, the launch form, then "More ways to get a GPU". After a launch
+  the page brings the pending one into view, because it now stands above the form.
+- The launch form asks for the GPU, the region, the filesystem and the purpose. SSH key, connection, the three time limits,
+  more filesystems and the bootstrap script are under "More options", and what is set in there is counted in its title:
+  nothing is sent unseen. The hint about a missing SSH key stays outside, because without it no launch works.
+- The Fleet panel is gone. It repeated the cards; what only it said (what a machine is doing, whose it is and what for) is
+  a line on the card now (`ActivityLine.tsx`). The form had promised that the purpose stands wherever the machine is listed.
+- The job graph moved to the Jobs page, behind "Show as a graph". Each job there says after which one it runs.
+- Capacity watches: the form opens when somebody asks for it, and a launch that found no GPU offers it with that GPU and
+  region filled in. Six of the owner's launches had ended that way, and no watch had ever been set.
+  `found_no_gpu` comes from the backend, which knows the reason; the page does not read error texts.
+- GPU Workspaces take one line until there is one.
+- Not done: removing watches, workspaces or their routes. One installation's use says what to fold away, not what to delete.
+- The README's pictures show the old page: take them again (`e2e/support/readme-pictures.mjs`) before a release.

@@ -11,6 +11,7 @@ import {
   type HomeFiles,
   type UnpersistedFile,
 } from "@/lib/api";
+import { ActivityLine } from "@/components/ActivityLine";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { CopyButton } from "@/components/CopyButton";
 import { ModalPortal } from "@/components/ModalPortal";
@@ -302,6 +303,7 @@ export function InstanceCard({
               </span>
             )}
           </p>
+          <ActivityLine instance={instance} />
         </div>
         <div
           ref={actionsRef}

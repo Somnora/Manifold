@@ -25,6 +25,7 @@ import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ParameterForm } from "@/components/ParameterForm";
 import { EstimateWidget } from "@/components/EstimateWidget";
 import { TemplateEditor } from "@/components/TemplateEditor";
+import { VisualTaskGraph } from "@/components/VisualTaskGraph";
 import { DistillConfigPanel } from "@/components/DistillConfigPanel";
 import { OwnItLocallyPanel } from "@/components/OwnItLocallyPanel";
 import {
@@ -69,6 +70,7 @@ export default function JobsPage() {
   const formRef = useRef<HTMLHeadingElement>(null);
   const [submitting, setSubmitting] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [showGraph, setShowGraph] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [capsule, setCapsule] = useState<RunCapsule | null>(null);
@@ -744,10 +746,21 @@ export default function JobsPage() {
         <div
           className={`space-y-6 ${tasksStale ? "pointer-events-none opacity-40" : ""}`}
         >
+        {showGraph && <VisualTaskGraph />}
         <div>
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-zinc-500">
-            Active {active.length > 0 && `(${active.length})`}
-          </h2>
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+              Active {active.length > 0 && `(${active.length})`}
+            </h2>
+            {active.length + history.length > 0 && (
+              <button
+                onClick={() => setShowGraph((shown) => !shown)}
+                className="rounded border border-zinc-300 px-2 py-1 text-xs text-zinc-600 hover:bg-zinc-50"
+              >
+                {showGraph ? "Hide the graph" : "Show as a graph"}
+              </button>
+            )}
+          </div>
           <div className="space-y-3">
             {active.map((t) => (
               <TaskCard

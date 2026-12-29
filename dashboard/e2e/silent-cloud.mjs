@@ -292,6 +292,51 @@ await page.waitForTimeout(200);
 ok(removed === "w-2", "and can be removed from the list");
 await page.unroute(`${BASE}/watches**`);
 
+// 8d. What runs comes first, and its card says whose it is, what for and what it
+// does (Phase 459).
+const reason = "42 % of the GPU in use";
+answer = { instances: [{ ...box, purpose: "crop set", created_by: "alice",
+  activity: { state: "gpu_busy", busy: true, reason, age_seconds: 3 } }],
+  clouds_not_answering: [], turned_off: [] };
+await open();
+await page.getByText("for: crop set · launched by alice").waitFor({ timeout: 10000 });
+ok(await page.getByTitle(reason).innerText() === "working", "the card says whose it is and what it does");
+const top = async (name) => (await page.getByRole("heading", { name, exact: true }).boundingBox()).y;
+ok(await top("Running instances") < await top("Launch an instance"), "what runs is above the launch form");
+const lists = page.locator("form", { hasText: "Which GPU do I need?" });
+await lists.locator("option", { hasText: "manifold-data" }).first().waitFor({ state: "attached" });
+ok(!await lists.getByText("Max lifetime", { exact: true }).isVisible(), "what most launches leave alone is folded away");
+await lists.getByText("More options").click();
+await lists.getByLabel("Max lifetime").selectOption("7200");
+await lists.getByText("More options").click();
+ok(await lists.getByText("1 set").isVisible(), "and what is set in there is counted while it is folded");
+
+// 8e. A launch that found no GPU offers to wait for one. Six did, and nobody knew
+// that Manifold can.
+let asked = null;
+await page.route(`${BASE}/watches`, (route) => {
+  if (route.request().method() !== "POST") return route.fulfill({ json: { auto_launch_enabled: true, watches: [] } });
+  asked = route.request().postDataJSON();
+  return route.fulfill({ status: 201, json: { watch } });
+});
+const gone = { id: "l-1", created_at: new Date().toISOString(), requested_type: "gpu_1x_a100_pcie", region: "us-west-2",
+  provider: "lambda", status: "failed", attempts: 3, error: "No capacity after 3 attempts", lambda_instance_id: null };
+let launches = [{ ...gone, found_no_gpu: true }, { ...gone, id: "l-2", error: "Your key was refused." }];
+await page.route(`${BASE}/launches`, (route) => route.request().method() === "GET"
+  ? route.fulfill({ json: { launches } }) : route.continue());
+await open();
+await page.getByText("Your key was refused.").waitFor({ timeout: 10000 });
+ok(await page.getByText("GPU to watch for").isHidden(), "nobody has asked for a watch yet");
+await page.getByRole("button", { name: "Tell me when one is free" }).click();
+await page.getByRole("button", { name: "Watch", exact: true }).click();
+for (let i = 0; i < 40 && !asked; i++) await sleep(100);
+ok(asked?.instance_type === "gpu_1x_a100_pcie" && asked?.region === "us-west-2" && asked?.provider === "lambda",
+   `a launch that found no GPU can be waited for (${JSON.stringify(asked)})`);
+await shot("no-gpu");
+await page.unroute(`${BASE}/launches`);
+await page.unroute(`${BASE}/watches`);
+answer = { instances: [box], clouds_not_answering: [], turned_off: [] };
+
 // 9. A job on such a machine (Phase 265). It only said "running".
 const { task } = await (await fetch(`${BASE}/tasks`, { method: "POST",
   headers: { "content-type": "application/json" },
