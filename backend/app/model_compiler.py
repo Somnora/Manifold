@@ -144,8 +144,8 @@ CLUSTER_TEMPLATES = {"vllm": "vllm-cluster", "sglang": "sglang-cluster"}
 NOT_IN_ENGINE = {
     "vllm": frozenset({"glm_loop", "hy_v4_flash", "mistral_large5"}),
     "sglang": frozenset({
-        "deepseek_v41", "glm", "glm_loop", "minicpm5_moe", "mistral_large5",
-        "olmo3", "qwen4_moe", "ricursive", "seed_oss"}),
+        "deepseek_v41", "glm", "glm_loop", "hy_v4_vl", "minicpm5_moe",
+        "mistral_large5", "olmo3", "qwen4_moe", "ricursive", "seed_oss"}),
 }
 # Types that both engines have and that need no recipe.
 _PLAIN_TYPES = frozenset({"gemma2", "gemma3", "phi3", "olmo2", "mixtral",
@@ -196,8 +196,8 @@ _KIMI_NOTE = ("Kimi ships its tokenizer as repo code: serving it needs "
 _INTERN_NOTE = _KIMI_NOTE.replace("Kimi", "Intern")
 
 # Where the names come from (Phases 221 and 378): vLLM 0.36's docs/features/
-# tool_calling.md and reasoning_outputs.md, vLLM's recipes (github.com/
-# vllm-project/recipes), SGLang 1.0.1's docs/cookbook, and each model's own
+# tool_calling.md and reasoning_outputs.md, vLLM's recipes (its
+# recipes/ and github.com/vllm-project/recipes), SGLang 1.0.1's docs/cookbook, and each model's own
 # card, config.json and chat template. A wrong name is worse than it looks: the
 # engine starts, and every tool call arrives as plain text.
 # `scripts/check-engine-names.py` asks the newest versions whether they still
@@ -443,6 +443,11 @@ RECIPES: tuple[AgentRecipe, ...] = (
         vllm_tool_parser="poolside_v1", sglang_tool_parser="poolside_v1",
         vllm_reasoning_parser="poolside_v1",
         sglang_reasoning_parser="poolside_v1", reasoning="always"),
+    AgentRecipe(       # writes its calls as GLM-4.7 does
+        "flint", model_types=("flint",), name_aliases=("flint",),
+        vllm_tool_parser="glm47", sglang_tool_parser="flint",
+        vllm_reasoning_parser="glm47", sglang_reasoning_parser="flint",
+        reasoning="always"),
     AgentRecipe(
         "k2_horizon", model_types=("k2_horizon",),
         name_aliases=("k2-horizon", "jais-3"),
@@ -455,7 +460,7 @@ RECIPES: tuple[AgentRecipe, ...] = (
         vllm_reasoning_parser="hy_v3", sglang_reasoning_parser="hunyuan",
         reasoning="always"),
     AgentRecipe(
-        "hy4", model_types=("hy_v4", "hy_v4_flash"),
+        "hy4", model_types=("hy_v4", "hy_v4_vl", "hy_v4_flash"),
         name_aliases=("hy4", "hy4.1"),
         vllm_tool_parser="hy_v4", sglang_tool_parser="hunyuan",
         vllm_reasoning_parser="hy_v4", sglang_reasoning_parser="hunyuan",

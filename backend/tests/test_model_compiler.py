@@ -455,6 +455,10 @@ def test_models_of_2026_get_their_own_parsers(model_id, model_type, vllm, sglang
     ("IFM/K2-Horizon-7B", "k2_horizon", ("k2_horizon", "k2_horizon"),
      ("k2_horizon", "k2_horizon")),
     ("tencent/Hy3", "hy_v3", ("hy_v3", "hy_v3"), ("hunyuan", "hunyuan")),
+    ("tencent/Hy4-FP8", "hy_v4_vl", ("hy_v4", "hy_v4"),
+     ("hunyuan", "hunyuan")),
+    ("RecursiveSI/flint-v1.1", "flint", ("glm47", "glm47"),
+     ("flint", "flint")),
     ("tencent/Hy4.1-flash", "hy_v4_flash", ("hy_v4", "hy_v4"),
      ("hunyuan", "hunyuan")),
     ("LiquidAI/LFM2.5-1.2B-Instruct", "lfm2", ("lfm2", ""), ("lfm2", "")),
@@ -657,6 +661,7 @@ def test_the_engine_is_one_that_has_the_model(model_type, workload, engine, warn
 @pytest.mark.parametrize("model_type, wanted, warned", [
     ("olmo3", "sglang", "SGLang has no code"), ("olmo3", "vllm", ""),
     ("hy_v4_flash", "vllm", "vLLM has no code"), ("hy_v4_flash", "sglang", ""),
+    ("hy_v4_vl", "vllm", ""), ("hy_v4_vl", "sglang", "SGLang has no code"),
     ("something_new", "sglang", "not in Manifold's known list"),
     ("something_new", "vllm", "")])
 def test_an_engine_that_was_asked_for_is_kept_and_doubts_are_said(

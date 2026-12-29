@@ -23067,3 +23067,14 @@ direction nothing said that vLLM cannot serve a model: Hy4-flash was planned the
 - **GLM-5.4 is in neither.** Its maker names an image of its own for SGLang. The plan says so and does not refuse, because our template takes
   the newest image, which may have the model before this list does.
 - The weekly check reads both engines' newest source. Mistral's models are left out there: their own files name another architecture than config.json.
+
+## 2026-12-28 - Phase 381: the recipes have moved
+
+The weekly check of Phase 378 compares our table of model families with vLLM's recipes. They had a repository of their own and are moving
+into vLLM's. 29 recipes stand only in the new place, and among them are the newest models: Qwen4, Muse Glimmer 1.5, Hy4, GLM-5.4, Inkling 2, Flint.
+
+- **Both places are read**, and vLLM's wins where they differ. The old one still has 30 that the new one lacks.
+- **Two families joined the table**: Flint, and Hy4 with images (`hy_v4_vl`, which SGLang 1.0.1 has no code for). Both got `hermes` before, so
+  every tool call would have arrived as text. The other models that stand only in the new place already got the right parsers.
+- **A parser that no released vLLM has is named, not counted as a fault.** INTELLECT-4's comes with vLLM 0.37, and a server stops at an
+  option value that it does not know. Once 0.37 is out, the check fails until our table has it.

@@ -35,7 +35,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 from app.model_compiler import (  # noqa: E402
     engine_has, match_recipe, resolve_parsers)
 
-ARCHIVE = "https://codeload.github.com/vllm-project/recipes/tar.gz/refs/heads/main"
+# The recipes had a repository of their own and are moving into vLLM's. Each has
+# some that the other lacks; vLLM's is read last, so it wins (Phase 381).
+ARCHIVES = [f"https://codeload.github.com/vllm-project/{repo}/tar.gz/refs/heads/main"
+            for repo in ("recipes", "vllm")]
 
 # Their name on the left does what our name on the right does.
 SAME_TOOL = {"qwen3_xml": "qwen3_coder"}
@@ -74,23 +77,27 @@ def named(args: list, option: str) -> str:
 def recipes() -> dict[str, tuple[str, str]]:
     """Each model in their recipes that has a tool parser: (tool, reasoning)."""
     found = {}
-    with tarfile.open(fileobj=io.BytesIO(get(ARCHIVE))) as archive:
-        for member in archive:
-            if not re.search(r"/models/.+\.ya?ml$", member.name):
-                continue
-            recipe = yaml.safe_load(archive.extractfile(member).read())
-            model = recipe["model"]
-            args = list(model.get("base_args") or [])
-            for feature in (recipe.get("features") or {}).values():
-                args += (feature or {}).get("args") or []
-            tool = named(args, "--tool-call-parser")
-            if not tool:
-                continue
-            variants = (recipe.get("variants") or {}).values()
-            for model_id in (model["model_id"], *(
-                    v["model_id"] for v in variants if (v or {}).get("model_id"))):
-                found[model_id] = (tool, named(args, "--reasoning-parser"))
+    for address in ARCHIVES:
+        with tarfile.open(fileobj=io.BytesIO(get(address))) as archive:
+            for member in archive:
+                if re.search(r"^[^/]+/(recipes/)?models/.+\.ya?ml$", member.name):
+                    found |= parsers_in(
+                        yaml.safe_load(archive.extractfile(member).read()))
     return found
+
+
+def parsers_in(recipe: dict) -> dict[str, tuple[str, str]]:
+    model = recipe["model"]
+    args = list(model.get("base_args") or [])
+    for feature in (recipe.get("features") or {}).values():
+        args += (feature or {}).get("args") or []
+    tool = named(args, "--tool-call-parser")
+    if not tool:
+        return {}
+    variants = (recipe.get("variants") or {}).values()
+    return {model_id: (tool, named(args, "--reasoning-parser"))
+            for model_id in (model["model_id"], *(
+                v["model_id"] for v in variants if (v or {}).get("model_id")))}
 
 
 def newest(repo: str) -> str:
@@ -100,6 +107,14 @@ def newest(repo: str) -> str:
         headers={"User-Agent": "check-model-families"})
     with urllib.request.urlopen(request, timeout=60) as answer:
         return answer.url.rpartition("/tag/")[2]
+
+
+def released_parsers() -> set[str]:
+    """The tool parsers of the newest vLLM that is out. A recipe can be ahead
+    of it, and a server stops at a parser that it does not have."""
+    return set(re.findall(r'^\s+"([\w.-]+)":\s*\(', get(
+        "https://raw.githubusercontent.com/vllm-project/vllm/"
+        f"{newest('vllm-project/vllm')}/vllm/tool_parsers/__init__.py").decode(), re.M))
 
 
 def architectures() -> dict[str, tuple[str, set[str]]]:
@@ -171,7 +186,13 @@ def main() -> int:
     with ThreadPoolExecutor(8) as pool:
         kinds = dict(zip(theirs, pool.map(model_type, theirs)))
     types = {model_id: kind for model_id, (kind, _) in kinds.items()}
+    released = released_parsers()
+    if len(released) < 20:
+        print(f"FAIL  only {len(released)} tool parsers found in vLLM: its list has "
+              "moved. Correct this script.")
+        return 1
     failed = meant = unread = 0
+    ahead = []
     for model_id, (tool, reasoning) in sorted(theirs.items()):
         recipe, known = match_recipe(model_id, types[model_id])
         ours = resolve_parsers(recipe, "vllm", model_id, types[model_id])
@@ -182,15 +203,19 @@ def main() -> int:
             meant += 1
         elif known != "known" and types[model_id] is None:
             unread += 1     # no config, no name we know: nothing to go by
+        elif tool not in released:
+            ahead.append(model_id)
         else:
             failed += 1
             print(f"FAIL  {model_id} (type {types[model_id]}, our family "
                   f"{recipe.family}): vLLM's recipe has {tool!r} and "
                   f"{reasoning or 'no reasoning parser'!r}, we have {ours[0]!r} and "
                   f"{ours[1] or 'no reasoning parser'!r}")
-    print(f"      {len(theirs) - failed - meant - unread} of {len(theirs)} models in "
-          f"vLLM's recipes get the parsers named there; {meant} differ on "
-          f"purpose, {unread} could not be read")
+    same = len(theirs) - failed - meant - unread - len(ahead)
+    print(f"      {same} of {len(theirs)} models in vLLM's recipes get the parsers "
+          f"named there; {meant} differ on purpose, {unread} could not be read")
+    if ahead:
+        print(f"      their parser comes with the next vLLM: {', '.join(ahead)}")
     failed += check_engines(kinds)
     print("\nall checks passed" if not failed else f"\n{failed} failed")
     return 1 if failed else 0
