@@ -663,16 +663,19 @@ function DeployModelWizard({
   const [pickedRegion, setPickedRegion] = useState("");
   // null: nothing chosen, so one of the region is used if there is one.
   const [pickedFs, setPickedFs] = useState<string | null>(null);
-  const { data: filesystems, error: filesystemsError } = usePolling(
-    () => api.filesystems(),
-    ONCE,
-  );
-  // Google's are asked for only when one of its machines is chosen: without a
-  // Google account that is an error.
+  // A cloud is asked only when one of its machines is chosen: for somebody
+  // without an account there that is an error, and it was asked again and again.
+  const lambda = selectedCand?.provider === "lambda";
   const google = selectedCand?.provider === "gcp";
-  const { data: sshKeys, refresh: askForKeys } = usePolling(
-    () => api.sshKeys(),
+  const { data: filesystems, error: filesystemsError } = usePolling(
+    async () => (lambda ? api.filesystems() : []),
     ONCE,
+    lambda ? "lambda" : "",
+  );
+  const { data: sshKeys, refresh: askForKeys } = usePolling(
+    async () => (lambda ? api.sshKeys() : null),
+    ONCE,
+    lambda ? "lambda" : "",
   );
   const { data: volumes, error: volumesError } = usePolling(
     async () => (google ? (await api.volumes()).volumes : []),
@@ -685,7 +688,7 @@ function DeployModelWizard({
       ? null
       : "this machine is not offered there");
   const storageHere =
-    selectedCand?.provider === "lambda"
+    lambda
       ? (filesystems ?? []).filter(
           (fs) => !pickedRegion || fs.region === pickedRegion,
         )
@@ -1171,7 +1174,7 @@ function DeployModelWizard({
                   </div>
                 )}
 
-              {selectedCand?.provider === "lambda" &&
+              {lambda &&
                 !runsAlready(selectedCand) && (
                   <AddThisKey sshKeys={sshKeys} onAdded={askForKeys} />
                 )}

@@ -259,6 +259,12 @@ const install = async (status) => {
   await main.getByText("A new workspace is launched at Lambda AI").waitFor();
   ok(await page.getByRole("button", { name: "+ Launch Workspace" }).count() === 0,
      "nor is a form offered that could launch nothing");
+  atLambda = 0;
+  await page.goto(`${BASE}/models`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: /Deploy Any Model/ }).first().click();
+  await page.getByRole("button", { name: "Preview Serving Plan" }).waitFor();
+  await page.waitForTimeout(700);
+  ok(atLambda === 0, `nor does a deployment ask Lambda (${atLambda})`);
   await page.close();
 }
 {

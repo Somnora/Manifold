@@ -24253,3 +24253,7 @@ was queued and ended with the same sentence as its error.
 - The page marks the templates when no connected machine can take them, does not offer such a machine for them, and says
   below what will happen. It does not keep anybody from queueing: a machine with a filesystem may be starting, and the
   refusal is the backend's.
+- The deploy wizard asks Lambda for its filesystems and keys once one of its machines is chosen, as it did with Google. For
+  somebody without Lambda it asked every ten seconds and got an error each time.
+
+**Tried:** the walk again, with Shadeform alone: from its key to a served model.
