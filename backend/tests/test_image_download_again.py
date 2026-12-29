@@ -66,7 +66,8 @@ async def test_what_does_not_pass_is_asked_for_once(rig, machine, said):   # noq
 
 async def test_a_job_that_ends_with_125_itself_runs_once(rig, machine):   # noqa: F811
     row, _ = await run_job(rig, machine, "echo hello; exit 125")
-    assert (row["error"], runs(machine)) == ("container exited 125", 1)
+    assert (row["error"], runs(machine)) == (
+        "container exited 125. Its log ends with: hello", 1)
 
 
 async def test_it_counts_as_starting_while_it_waits(rig, machine, monkeypatch):   # noqa: F811

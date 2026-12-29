@@ -47,6 +47,7 @@ from .disk import disk_is_full
 from .image_checker import ImageChecker
 from .lambda_api import LambdaAPIError, LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
+from .job_errors import LOOK_AT, what_the_log_says
 from .model_compiler import (cannot_load, has_to_start_with, least_on_gpu_gb,
                              longest_text, too_much_context)
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
@@ -4325,14 +4326,17 @@ class Dispatcher:
 
     def _how_it_ended(self, task_id: str, exit_code: int) -> str:
         """The error of a job whose container ended with this code, with the
-        reason when the end of its log names one (after_docker_run)."""
+        reason when the end of its log names one (after_docker_run), or else what
+        the program itself said last (Phase 405)."""
         if exit_code == 0:
             return ""
-        end = {row["line"] for row in self.queue.get_logs(task_id, tail=20)}
+        lines = [row["line"] for row in self.queue.get_logs(task_id, tail=LOOK_AT)]
+        end = set(lines[-20:])
         why = [f": {reason}" for reason in (
             MEMORY_FULL, STOPPED_THERE, DOCKER_RESTARTED, NO_IMAGE)
                if f"[manifold] {reason}" in end]
-        return f"container exited {exit_code}" + "".join(why)
+        return f"container exited {exit_code}" + (
+            "".join(why) or what_the_log_says(lines, exit_code))
 
     async def _ensure_gpu_ready(self, conn: ManagedConnection,
                                 instance_id: str, task_id: str) -> None:

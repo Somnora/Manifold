@@ -219,7 +219,7 @@ async def test_a_job_goes_on_without_the_program_that_waits_for_it(rig, machine,
     row, lines = await run_job(rig, machine, f"{COUNT}{code}", kill)
     assert row["exit_code"] == code
     assert row["status"] == ("failed" if code else "succeeded")
-    assert row["error"] == ("container exited 3" if code else None)
+    assert row["error"] == ("container exited 3. Its log ends with: line 6" if code else None)
     # Nothing is missing. What came in the second of the break may come twice.
     assert {f"line {i}" for i in range(1, 7)} <= set(lines)
 
@@ -230,7 +230,8 @@ async def test_a_job_whose_shells_were_all_killed_is_followed_again(
     monkeypatch.setattr(disp, "LOOK_AGAIN_SECONDS", 0.5)
     row, lines = await run_job(rig, machine, f"{COUNT}4",
                                lambda task_id: kill_every_shell(machine, task_id))
-    assert (row["status"], row["error"]) == ("failed", "container exited 4")
+    assert (row["status"], row["error"]) == (
+        "failed", "container exited 4. Its log ends with: line 6")
     assert "[manifold] a signal ended the job's shell; reattached" in lines
     assert {f"line {i}" for i in range(1, 7)} <= set(lines)
 

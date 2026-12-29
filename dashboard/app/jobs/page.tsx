@@ -1171,7 +1171,7 @@ function TaskCard({
            job: render it calm, not red. The red belongs on the parent.
            Same for a cancel: the user did it; red would call it a fault. */
         <p
-          className={`mt-2 text-xs ${
+          className={`mt-2 break-words text-xs ${
             task.status === "skipped" || wasCancelled
               ? "text-zinc-500"
               : "text-red-700"

@@ -23512,3 +23512,18 @@ vLLM needs room for one whole conversation beside the model and ends at its star
 **Alternatives:** always `-1`. Then nobody could say before the start how long the context will be, also where 32,768 tokens fit (Phase 403). Our own number, lowered to what we count: wrong by the 2.5 GB in either direction, and too high a guess ends the server again.
 
 Read in the source of vLLM 0.36.0 (`kv_cache_planning.py`, `config/cache.py`) and SGLang 1.0.1 (`get_request_length_limits`); no engine was started.
+
+## 2026-12-29 - Phase 405: a failed job says what its log names as the reason
+
+A job whose container ended with an error said "container exited 1", on its card, in the bell, in the worklog and to an agent that asked. The reason stood somewhere in the last hundred lines of its log. Five of the nine failed jobs on the owner's Mac say no more than that; three of them had ended with "RuntimeError: No CUDA GPUs are available".
+
+**Decided**
+- The error gets one sentence more: "container exited 1. Its log says: ValueError: To serve at least one request ...". Without an error in the log it is the last line, as "Its log ends with: ...". Both say where the words come from, because nobody checked whether they are the cause.
+- Of a Python program it is the last error, not counting those that only point to one above ("See root cause above", `CalledProcessError`, `ChildFailedError`) and those of processes that lost their partner. Memory that ran out goes before the rest. llama.cpp names the cause first.
+- Only the last 60 lines count, unless vLLM points to a root cause further up: a program can go on after an error.
+- What Docker knows about the end (Phase 230) still goes first. A job that was ended from outside (137, 143) gets an error of its log but not its last line, which is about its work.
+- Keys and tokens are taken out, because an error goes to more places than a log: the notification, the worklog and its copy in a notes folder. `redact_secrets` moved from the harness to `redact.py` for this.
+
+**Alternatives:** the last ten lines of the log. That is what everybody already gets from the log, and vLLM's last ten lines do not have the reason.
+
+Tried on the logs of four failed jobs and a real `llama-server`; the texts of vLLM 0.36.0 and SGLang 1.0.1 are written after their source.

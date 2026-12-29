@@ -93,7 +93,7 @@ async def test_a_container_may_exit_with_these_numbers_too(rig, tmp_path, code):
             job(tmp_path, f"echo '{CANNOT_LOG}'; exit {code}"), None, "t.log", [])
     finally:
         node.cleanup()
-    assert queue.get(task_id)["error"] == f"container exited {code}"
+    assert queue.get(task_id)["error"].startswith(f"container exited {code}. Its log ")
 
 
 async def test_the_same_for_commands(tmp_path):
