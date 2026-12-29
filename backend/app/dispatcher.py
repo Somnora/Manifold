@@ -50,7 +50,7 @@ from .model_client import ModelClientError, engine_hint, served_models
 from .job_errors import LOOK_AT, what_the_log_says
 from .model_compiler import (cannot_load, has_to_start_with, least_on_gpu_gb,
                              longest_text, too_much_context)
-from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
+from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected, launch_progress,
                            Orchestrator, TerminationBlocked, TerminationRefused,
                            TurnedOff, launch_gone, nodes_are_separate_machines,
                            nothing_came_of)
@@ -3366,9 +3366,7 @@ class Dispatcher:
                     # launch's machine once it is active, never elsewhere.
                     target = self._launch_bound_target(task)
                     if target is None:
-                        waiting[task["id"]] = (
-                            f"its launch {task['target_launch_id']} is not "
-                            f"active yet")
+                        waiting[task["id"]] = self._machine_to_come(task)
                         continue
                 if target and target not in connected:
                     waiting[task["id"]] = self._not_usable(target)
@@ -3671,6 +3669,15 @@ class Dispatcher:
         Its jobs failed at once, and that machine then ran for nobody."""
         return (create_unconfirmed(launch)
                 and self.orchestrator.why_unsettled(launch["id"]) is None)
+
+    def _machine_to_come(self, task: dict) -> str:
+        """How far the machine is that a launch-bound task waits for."""
+        launch = launch_progress(
+            self.db.get_launch(task["target_launch_id"]) or {},
+            self.settings.launch.boot_timeout_seconds, utcnow(),
+            self.settings.launch.provisioning_timeout_seconds)
+        return (f"its machine is not ready yet (launch {task['target_launch_id']}): "
+                f"{launch['phase_detail'] or launch['phase']}")
 
     def _launch_bound_target(self, task: dict) -> str | None:
         """The instance a launch-bound task runs on, or None while its

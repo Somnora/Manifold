@@ -5581,7 +5581,15 @@ def create_app(
             t["actual_cost_cents"] = c["actual_cost_cents"] if c else None
             t["deps"] = _resolve_deps(t, by_id)
             t["waiting_reason"] = dispatcher.waiting_reason(t)
+            t["serves"] = _serves(t)
         return {"tasks": tasks}
+
+    def _serves(task: dict) -> str | None:
+        """The name that the model of a server job answers to. None: the job
+        is no server, or one without an API to ask."""
+        endpoint = serving.task_endpoint(
+            task, serving.template_for_task(task, templates, db))
+        return endpoint[0] if endpoint else None
 
     def _resolve_deps(task: dict, by_id: dict | None = None) -> list[dict]:
         """depends_on resolved to live rows, so clients render dependency
@@ -5604,6 +5612,7 @@ def create_app(
             raise HTTPException(404, f"task {task_id} not found")
         task["deps"] = _resolve_deps(task)
         task["waiting_reason"] = dispatcher.waiting_reason(task)
+        task["serves"] = _serves(task)
         return task
 
     @app.get("/tasks/{task_id}/logs")
@@ -8130,11 +8139,14 @@ def create_app(
             plan["providers"] = sorted(specs)
             plan["unavailable_providers"] = {
                 e["provider"]: e["error"] for e in catalog_errors}
-            if plan["unavailable_providers"]:
+            # One that nobody set up is no fault to warn about (Phase 437).
+            silent = [name for name in sorted(plan["unavailable_providers"])
+                      if not orchestrator.providers.get_provider(
+                          name).unconfigured_reason()]
+            if silent:
                 plan["warnings"].append(
                     "not every cloud could be read, so a cheaper or "
-                    "better machine may exist on: "
-                    + ", ".join(sorted(plan["unavailable_providers"])))
+                    "better machine may exist on: " + ", ".join(silent))
             plan["storage_notes"] = {}
             for name in sorted(storage):
                 beside = placement.storage_beside(storage[name])

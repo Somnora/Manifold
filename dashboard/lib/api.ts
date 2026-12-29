@@ -729,6 +729,8 @@ export type Task = {
   // than the list call) - treat undefined as [].
   depends_on: string[];
   deps?: TaskDep[];
+  // The name that the model of a server job answers to. null: no such server.
+  serves: string | null;
   // Why a queued job has not started, or that the machine of a running one
   // does not answer. null: neither, or the queue has not looked at it yet.
   waiting_reason?: string | null;

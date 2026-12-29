@@ -21,6 +21,7 @@ import {
 import { formatMoney } from "@/lib/format";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { regionOfZone, volumeBlocker } from "@/lib/volumes";
+import { AddThisKey } from "@/components/AddThisKey";
 import { HardwareGuide } from "@/components/HardwareGuide";
 
 // Guided order of operations, mirroring Lambda's own console:
@@ -256,8 +257,6 @@ async function offersOf(provider: string) {
 
 export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
-  const [addingKey, setAddingKey] = useState(false);
-  const [keyNote, setKeyNote] = useState("");
   const [instanceType, setInstanceType] = useState("");
   // The region a human picked, and on which cloud ("": nobody has).
   const [regionPick, setRegionPick] = useState({ of: "", code: "" });
@@ -334,28 +333,6 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     (sshKeys?.default && sshKeys.ssh_keys.includes(sshKeys.default)
       ? sshKeys.default
       : (sshKeys?.ssh_keys[0] ?? ""));
-  const noKeyFits =
-    sshKeys !== null &&
-    sshKeys.ssh_keys.every((k) => sshKeys.opens[k] === false);
-
-  async function addThisKey() {
-    setAddingKey(true);
-    setKeyNote("");
-    try {
-      const { name, made } = await api.addSshKey();
-      setKeyPick(name);
-      askForKeys();
-      setKeyNote(
-        `Added to your Lambda account as "${name}".` +
-          (made ? " It is a new key: ~/.ssh/manifold_ed25519." : ""),
-      );
-    } catch (err) {
-      setKeyNote(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setAddingKey(false);
-    }
-  }
-
   // The tab opens on the account's default provider (Settings -> Default
   // provider), so the form agrees with what an agent launching right now
   // would get. The form always SENDS the provider explicitly, so what is
@@ -824,25 +801,14 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
         </label>
         {/* Lambda takes the name of a key. The other clouds get this
             computer's own, and make no use of this choice. */}
-        {provider === LAMBDA_PROVIDER && (noKeyFits || keyNote) && (
-          <div className="col-span-full rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-            {noKeyFits && (
-              <>
-                {sshKeys.ssh_keys.length
-                  ? "None of the SSH keys in your Lambda account belongs to this computer, so Manifold could not log in to a machine. "
-                  : "Your Lambda account has no SSH key yet, and Manifold needs one to log in to a machine. "}
-                <button
-                  type="button"
-                  onClick={addThisKey}
-                  disabled={addingKey}
-                  className="ml-1 rounded border border-amber-300 bg-white px-2 py-0.5 font-medium hover:bg-amber-100 disabled:opacity-50"
-                >
-                  {addingKey ? "Adding..." : "Add this computer\u2019s key"}
-                </button>
-              </>
-            )}
-            {keyNote && <p className={noKeyFits ? "mt-1" : ""}>{keyNote}</p>}
-          </div>
+        {provider === LAMBDA_PROVIDER && (
+          <AddThisKey
+            sshKeys={sshKeys}
+            onAdded={(name) => {
+              setKeyPick(name);
+              askForKeys();
+            }}
+          />
         )}
         <label className="block text-xs font-medium text-zinc-600">
           Connection

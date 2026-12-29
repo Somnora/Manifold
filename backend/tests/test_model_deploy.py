@@ -251,6 +251,7 @@ def test_auto_launch_goes_through_request_launch_and_binds_the_task(tmp_path):
         assert launch["purpose"] == "swarm trial"
         assert task["target_launch_id"] == launch["id"]
         assert task["target_instance_id"] is None
+        assert client.get(f"/tasks/{task['id']}").json()["serves"] == "Qwen/Qwen3-8B"
         settled = wait_for_launch_status(client, launch["id"])
         assert settled["status"] == "active"
         running = wait_task(client, task["id"], ("running", "failed"))

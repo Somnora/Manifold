@@ -18,6 +18,8 @@ import {
 } from "@/lib/api";
 import { regionOfZone, volumeBlocker } from "@/lib/volumes";
 import { ONCE, usePolling } from "@/lib/usePolling";
+import { isListed, serversNow } from "@/lib/modelServers";
+import { AddThisKey } from "@/components/AddThisKey";
 import { CopyButton } from "@/components/CopyButton";
 import { ModalPortal } from "@/components/ModalPortal";
 import { ModelServersDialog } from "@/components/ModelServersDialog";
@@ -71,6 +73,10 @@ export default function ModelsHubPage() {
     lastSuccess: brainsLast,
     refresh: refreshBrains,
   } = usePolling(() => api.brains(), 4000);
+  const { data: servers, refresh: refreshServers } = usePolling(
+    async () => serversNow(await api.tasks(), Date.now()),
+    4000,
+  );
   const { data: gwMetrics } = usePolling(() => api.gatewayMetrics(100), 6000);
   const { data: instances } = usePolling(() => api.instances(), 6000);
   const {
@@ -87,6 +93,8 @@ export default function ModelsHubPage() {
   const connectedInstances: Instance[] = (instances ?? []).filter(
     (i) => i.connection_state === "connected",
   );
+
+  const notYet = (servers ?? []).filter((t) => !isListed(t, brains ?? []));
 
   const metricsByModel: Record<string, GatewaySummaryRow> = {};
   for (const row of gwMetrics?.summary ?? []) {
@@ -350,7 +358,52 @@ export default function ModelsHubPage() {
                       </tr>
                     );
                   })}
-                  {brains !== null && !brains.some(servesRequests) && (
+                  {notYet.map((t) => (
+                    <tr key={t.id} data-testid="server-not-yet">
+                      <td className="px-4 py-2.5">
+                        <div className="font-mono font-medium text-zinc-900">
+                          {t.serves}
+                        </div>
+                        <div className="font-mono text-[10px] text-zinc-400">
+                          {t.template}
+                        </div>
+                      </td>
+                      <td
+                        colSpan={5}
+                        className={`break-words px-3 py-2.5 ${t.status === "failed" ? "text-red-700" : "text-zinc-600"}`}
+                      >
+                        {(t.status === "failed" ? t.error : t.waiting_reason) ??
+                          "—"}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                            t.status === "failed"
+                              ? "bg-red-100 text-red-800"
+                              : "bg-amber-100 text-amber-800"
+                          }`}
+                        >
+                          {t.status === "failed"
+                            ? "ended"
+                            : t.status === "queued"
+                              ? "waiting"
+                              : "running"}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <Link
+                          href="/jobs"
+                          className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100"
+                        >
+                          Its job
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                  {brains !== null &&
+                    servers !== null &&
+                    !notYet.length &&
+                    !brains.some(servesRequests) && (
                     <tr>
                       <td
                         colSpan={8}
@@ -513,6 +566,8 @@ export default function ModelsHubPage() {
           onClose={() => setShowDeploy(false)}
           onDeployed={() => {
             setShowDeploy(false);
+            setTab("models");
+            refreshServers();
             refreshBrains();
           }}
         />
@@ -615,6 +670,10 @@ function DeployModelWizard({
   // Google's are asked for only when one of its machines is chosen: without a
   // Google account that is an error.
   const google = selectedCand?.provider === "gcp";
+  const { data: sshKeys, refresh: askForKeys } = usePolling(
+    () => api.sshKeys(),
+    ONCE,
+  );
   const { data: volumes, error: volumesError } = usePolling(
     async () => (google ? (await api.volumes()).volumes : []),
     ONCE,
@@ -1110,6 +1169,11 @@ function DeployModelWizard({
                       </label>
                     )}
                   </div>
+                )}
+
+              {selectedCand?.provider === "lambda" &&
+                !runsAlready(selectedCand) && (
+                  <AddThisKey sshKeys={sshKeys} onAdded={askForKeys} />
                 )}
 
               <div className="flex flex-wrap items-end gap-3 pt-1">

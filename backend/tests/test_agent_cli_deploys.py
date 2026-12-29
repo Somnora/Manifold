@@ -132,4 +132,4 @@ def test_whoever_stops_waiting_hears_what_goes_on_and_what_it_costs(tmp_path):
         said, _ = deploy(client, ctrl_c=True)
         [launch] = client.app.state.orchestrator.db._execute("SELECT id FROM launches").fetchall()
         assert "No longer waiting. It goes on loading, on a machine at $" in said
-        assert f"(launch {launch['id']})" in said and "Fleet page" in said
+        assert f"(launch {launch['id']})" in said and "Instances page" in said

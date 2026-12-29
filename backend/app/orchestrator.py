@@ -251,7 +251,7 @@ MEASURE_COPIES_SECONDS = 20.0
 REDIAL_SECONDS = 30
 
 
-ADD_THIS_KEY = ("The launch form on the Fleet page can add this computer's key to your "
+ADD_THIS_KEY = ("The launch form on the Instances page can add this computer's key to your "
                 "Lambda account.")
 
 

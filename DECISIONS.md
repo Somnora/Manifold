@@ -24108,3 +24108,25 @@ was missing too. The check in `first-visit.mjs` had taken "I will add it later",
 - `LaunchForm` asks with `usePolling(..., ONCE)`, as the other panels do since Phase 180: until there is an answer. The
   guide starts it anew when a key was saved, so that nobody waits for the next try.
 - The Autopilot page says "No brains found yet" only when the list was read.
+
+## 2026-12-29 - Phase 437: a model on its way
+
+**Found** by deploying a model from the Models page against the made-up Lambda. After "Launch & Serve Model" the wizard
+closed and the page said "No models serving yet. Click + Deploy Any Model". The list of models begins when a server's
+container runs. Before that comes the machine: 13 minutes in the median of this account, up to 40 by the limit, and it
+costs money meanwhile. The page invited a second launch. A launch that failed left nothing there either.
+
+**Decided**
+- The page lists the servers that wait, with their reason, and for an hour the ones that ended badly, with theirs. A model
+  that was started again since is not listed twice, and one that a person stopped is not listed.
+- `/tasks` says what a server job `serves`, by the same function that the gateway goes by, so that the page does not
+  guess it from the parameters.
+- The reason of a job that is bound to a launch says how far the machine is, for agents too. It was "its launch
+  66bc8c80c0d3 is not active yet".
+- The wizard has the button that adds this computer's SSH key (Phase 431), from the same component as the launch form.
+  It only named the page that has it, and called it "Fleet", which the menu calls "Instances".
+- A plan warned that "not every cloud could be read" and named clouds that nobody had set up. It now names only those
+  that should have answered. `unavailable_providers` still has all of them, each with its reason.
+
+**Also** four tests of `test_restart.py` failed since Phase 433: their made-up machine had no `filesystem`. They use the
+real class now.

@@ -554,6 +554,60 @@ async function codeFromTheRepo() {
   await page.close();
 }
 
+// After the wizard: a machine takes up to 40 minutes, and the page said "No
+// models serving yet. Click + Deploy Any Model" while it already cost money.
+async function deployedModel() {
+  const page = await newPage();
+  const MODEL = "org/on-its-way";
+  const machine = { kind: "launch", provider: "lambda", instance_type: "gpu_1x_a10",
+    verdict: "fits", price_usd_per_hour: 1.29, regions_with_capacity: ["us-east-1"], notes: [] };
+  const job = { id: "t-1", created_at: "", template: "vllm-serve", parameters: {}, serves: MODEL,
+    status: "queued", instance_id: null, finished_at: null, error: null,
+    waiting_reason: "its machine is not ready yet: booting" };
+  let jobs = [], brains = [], keys = [], deployed = 0;
+  const answer = (path, json) => page.route((url) => url.pathname === path,
+    (route) => route.fulfill({ json: json(route.request()) }));
+  await answer("/models/plan", () => ({ verdict: "fits", engine: "vllm", deployable: true,
+    hourly_cost_usd: 1.29, hardware: machine, candidates: [machine], warnings: [] }));
+  await answer("/tasks", () => ({ tasks: jobs }));
+  await answer("/brains", () => ({ brains }));
+  await answer("/ssh-keys", (request) => {
+    if (request.method() === "POST") keys = ["mine"];
+    return { ssh_keys: keys, default: "", opens: { mine: true }, name: "mine", added: true, made: false };
+  });
+  await answer("/models/deploy", () => { deployed += 1; jobs = [job]; return {}; });
+  await visit(page, `${BASE}/models`, "/local-runners");
+  const none = page.getByText("No models serving yet.");
+  ok(await none.waitFor().then(() => true, () => false), "without a model the page says how to get one");
+  await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
+  await page.getByPlaceholder("Qwen/Qwen3-32B").fill(MODEL);
+  await page.getByTestId("compile-plan-btn").click();
+  const add = page.getByRole("button", { name: /^Add this computer/ });
+  await add.click();
+  ok(await until(async () => !(await add.count()))
+     && await page.getByText('Added to your Lambda account as "mine".').count() === 1,
+     "a missing SSH key can be added where the model is deployed");
+  await page.getByRole("button", { name: "Launch & Serve Model" }).click();
+  const row = page.getByTestId("server-not-yet");
+  const says = async (...words) => (await until(async () => {
+    const text = await row.count() === 1 ? await row.innerText() : "";
+    return words.every((word) => text.includes(word));
+  }, 9000)) || (await row.allInnerTexts()).join();
+  let is = await says(MODEL, "its machine is not ready yet: booting", "waiting");
+  ok(is === true && deployed === 1 && await none.count() === 0,
+     `then the page shows the model and what it waits for (${is})`);
+  jobs = [{ ...job, status: "failed", error: "its launch ended: no capacity", finished_at: new Date().toISOString() }];
+  is = await says(MODEL, "its launch ended: no capacity", "ended");
+  ok(is === true, `one that did not come up stays with its reason (${is})`);
+  jobs = [{ ...job, status: "running", instance_id: "i-1", waiting_reason: null }];
+  brains = [{ ref: "instance:i-1:8000", kind: "instance", label: MODEL, model: MODEL, detail: "",
+    ready: true, engine: "vllm", location: "cloud_gpu" }];
+  ok(await until(async () => await row.count() === 0
+     && await page.getByText("instance:i-1:8000", { exact: true }).count() === 1, 9000),
+     "and one that answers is listed once");
+  await page.close();
+}
+
 // A machine for one job, at the account's default cloud or at the other one.
 async function jobOnItsOwnMachine() {
   const page = await newPage();
@@ -762,7 +816,7 @@ async function launchedTwice() {
   await page.close();
 }
 
-const checks = [launchedTwice, presetOfAModel, deployWizard, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, launchForm, launchChoices, regionalPrice, stopTheServer, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+const checks = [launchedTwice, presetOfAModel, deployWizard, deployedModel, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, launchForm, launchChoices, regionalPrice, stopTheServer, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();
