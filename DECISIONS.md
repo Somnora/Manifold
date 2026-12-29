@@ -23544,3 +23544,16 @@ A server and a batch job may share a machine since the first phases: the job usu
 **Alternatives:** refusing such a job when it is queued. The server may be stopped by the time it is its turn, and a chain of jobs is queued in one go. Stopping the server for the job: somebody may be using it.
 
 Not tried with a real vLLM on a GPU.
+
+## 2026-12-29 - Phase 407: llm-eval takes the GPU only when the student has room there
+
+`student_device: auto` was described as "GPU when one is free, else CPU", but the script asked only whether there is a GPU. The judge is a server on the same machine unless `judge_base_url` names another, and vLLM keeps all memory of the GPU. So the scorecard ended with "CUDA out of memory" with the settings it starts with.
+
+**Decided**
+- The student is loaded into ordinary memory first, as before. Then its real size is known: a fifth more for the work and 1 GB for the text is what it needs, and `auto` takes the GPU with the most free memory if that is there. Otherwise it answers on the CPU, and the log says how much was free, how much it needs and what to do for the GPU.
+- `cuda` and `cpu` stay what they are: whoever names one gets it.
+- With a judge elsewhere, `llm-eval` still waits for a server that keeps the whole GPU (Phase 406). Hours on the CPU cost more than stopping a teacher that nobody asks any more.
+
+**Alternatives:** refusing the job beside such a server. A small scorecard on the CPU is what people had to ask for by hand. All answers of the student first and the judge afterwards: the judge would have to be served in between.
+
+Checked against the source of transformers 5.27.1 and PyTorch; not tried with a real model or a GPU.

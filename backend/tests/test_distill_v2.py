@@ -798,17 +798,30 @@ def test_judge_remote_key_rides_env_file_only(tmp_path):
 
 STUB_TORCH = '''
 """A torch that is enough for llm-eval's control flow, and nothing more."""
+import os
+
 float32, float16, bfloat16 = "float32", "float16", "bfloat16"
+FREE = os.environ.get("STUB_GPU_FREE_GB", "").split()      # of each GPU
 
 
 class cuda:
     @staticmethod
     def is_available():
-        return False
+        return bool(FREE)
 
     @staticmethod
     def is_bf16_supported():
-        return False
+        return True
+
+    @staticmethod
+    def device_count():
+        return len(FREE)
+
+    @staticmethod
+    def mem_get_info(gpu):
+        if FREE[gpu] == "full":
+            raise RuntimeError("CUDA error: out of memory")
+        return int(float(FREE[gpu]) * 1e9), 24 * 10**9
 
 
 class no_grad:
@@ -875,12 +888,20 @@ class AutoModelForCausalLM:
     def eval(self):
         return self
 
+    def float(self):
+        self.kwargs["dtype"] = "float32"
+        return self
+
+    def get_memory_footprint(self):
+        return 5 * 10**9
+
     def generate(self, input_ids=None, **kwargs):
         with open(os.environ["STUB_GEN_LOG"], "a") as log:
             log.write(json.dumps({
                 "max_new_tokens": kwargs.get("max_new_tokens"),
                 "do_sample": kwargs.get("do_sample"),
                 "device": getattr(self, "device", None),
+                "dtype": self.kwargs["dtype"],
                 "prompt": "".join(chr(i) for i in input_ids[0]),
             }) + "\\n")
         answer = os.environ.get("STUB_STUDENT_ANSWER", "STUDENT_ANSWER")
@@ -1135,9 +1156,8 @@ def test_eval_missing_student_names_the_directory(tmp_path):
 
 
 def test_eval_cpu_escape_hatch_and_limit(tmp_path):
-    """student_device=cpu is the documented way to run beside a live
-    teacher that is holding 90% of the card; limit is how you smoke-test
-    it for pennies."""
+    """student_device=cpu runs beside a live teacher that is holding the
+    card; limit is how you smoke-test it for pennies."""
     result, card, _, gen_log = _eval(
         tmp_path, held(10),
         {"student_device": "cpu", "limit": 3, "max_new_tokens": 64,
@@ -1148,6 +1168,26 @@ def test_eval_cpu_escape_hatch_and_limit(tmp_path):
     logged = [json.loads(l) for l in gen_log.read_text().splitlines()]
     assert {e["max_new_tokens"] for e in logged} == {64}
     assert {e["device"] for e in logged} == {"cpu"}
+
+
+@pytest.mark.parametrize("free, asked, device, dtype", [
+    ("", "auto", "cpu", "float32"), ("23.4", "auto", "cuda:0", "bfloat16"),
+    ("0.9", "auto", "cpu", "float32"), ("full", "auto", "cpu", "float32"),
+    ("6.9", "auto", "cpu", "float32"), ("7.1", "auto", "cuda:0", "bfloat16"),
+    ("0.9 23.4 23.4", "auto", "cuda:1", "bfloat16"),
+    ("0.9", "cuda", "cuda", "bfloat16"), ("23.4", "cpu", "cpu", "float32")])
+def test_the_student_takes_a_gpu_only_when_it_has_room(tmp_path, free, asked, device, dtype):
+    """`auto` took any GPU there is. With the settings that llm-eval starts with, the
+    judge is a server on the same machine that keeps all of its memory (Phase 407)."""
+    result, card, _, gen_log = _eval(tmp_path, held(2), {"student_device": asked},
+                                     pick=lambda a, b: "TIE",
+                                     env_extra={"STUB_GPU_FREE_GB": free})
+    assert result.returncode == 0, result.stderr
+    assert card["student_device"] == device
+    logged = [json.loads(line) for line in gen_log.read_text().splitlines()]
+    assert {(e["device"], e["dtype"]) for e in logged} == {(device, dtype)}
+    full = asked == "auto" and free and device == "cpu"
+    assert ("the student needs about 7.0 GB, so it answers on the CPU" in result.stdout) == bool(full)
 
 
 def test_a_student_may_write_as_much_as_its_teacher(tmp_path):

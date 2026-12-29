@@ -5,20 +5,17 @@
 #
 # The student is loaded IN-PROCESS with transformers from merged weights on
 # the filesystem (the lora-merge output). It is deliberately not a second
-# server: one server per instance is a house rule, and a scorecard run is a
-# batch job, not a service.
+# server: a scorecard run is a batch job, not a service.
 #
-# VRAM ARITHMETIC, read this before you queue it. vLLM takes 90% of the card
-# by default, so on a 24GB A10 a live vllm-serve teacher holds about 21.6GB
-# and loading a 3B student beside it is a guaranteed CUDA OOM. Three ways
-# through, pick one:
-#   1. (recommended) Run this AFTER the teacher is stopped. Teacher answers
-#      are already stored in the holdout file that llm-synthesize wrote, so
-#      no teacher needs to be running at all. Point judge_base_url at an API.
-#   2. Keep the teacher and the judge on APIs (env_file carries the key).
-#      Nothing else wants the card and the student gets all of it.
-#   3. student_device=cpu, which fits beside anything and is slow. Use it for
-#      a 20-row smoke test, not for a 500-row scorecard.
+# GPU MEMORY, read this before you queue it. vLLM keeps all of it by default,
+# so beside a judge that is served on this machine there is none left for the
+# student, and it answers on the CPU, which is slow (Phase 407). For more than
+# a few dozen rows, pick one of these:
+#   1. Point judge_base_url at an API (env_file carries the key) and run this
+#      AFTER the teacher is stopped. Its answers are already stored in the
+#      holdout file that llm-synthesize wrote.
+#   2. Serve the judge with a share of the GPU that leaves the student room,
+#      e.g. extra_args "--gpu-memory-utilization 0.6".
 #
 # WHAT THE NUMBER IS. A judge model picks blind between two answers, with the
 # student placed at position A on even item indexes and position B on odd ones
@@ -86,7 +83,7 @@ parameters:
     type: string
     choices: [auto, cpu, cuda]
     default: auto
-    description: auto = GPU when one is free, else CPU. cpu = force CPU, the escape hatch for running beside a live teacher (slow).
+    description: auto = the GPU when it has room for the student, else the CPU (slow), as beside a vLLM server that keeps the whole GPU. cpu and cuda force one.
   - name: judge_base_url
     type: string
     default: ""
@@ -427,11 +424,33 @@ env:
     dtype = torch.float32
     if device == "cuda":
         dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-    print(f"loading student {student_dir} on {device} ...", flush=True)
+    print(f"loading student {student_dir} ...", flush=True)
     tokenizer = AutoTokenizer.from_pretrained(student_dir,
                                               trust_remote_code=True)
     student = AutoModelForCausalLM.from_pretrained(
-        student_dir, dtype=dtype, trust_remote_code=True).to(device)
+        student_dir, dtype=dtype, trust_remote_code=True)
+    if student_device == "auto" and device == "cuda":
+        # A GPU that is there can still be full: a server on this machine, the
+        # judge for one, keeps its memory. Its weights, a fifth more to work
+        # with, and 1 GB for the text.
+        def free_gb(gpu):
+            try:
+                return torch.cuda.mem_get_info(gpu)[0] / 1e9
+            except RuntimeError:
+                return 0.0      # no room even for CUDA itself
+        needs = 1.2 * student.get_memory_footprint() / 1e9 + 1
+        free, gpu = max((free_gb(gpu), -gpu)
+                        for gpu in range(torch.cuda.device_count()))
+        device = f"cuda:{-gpu}"
+        if free < needs:
+            print(f"The GPU has {free:.1f} GB free and the student needs about "
+                  f"{needs:.1f} GB, so it answers on the CPU, which is slow. For "
+                  f"the GPU, give the server on it a smaller share "
+                  f"(--gpu-memory-utilization), or stop it and name a judge "
+                  f"elsewhere (judge_base_url).", flush=True)
+            device, student = "cpu", student.float()
+    print(f"the student answers on {device}", flush=True)
+    student = student.to(device)
     student.eval()
 
     def student_answer(task, beside):

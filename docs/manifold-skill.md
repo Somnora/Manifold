@@ -392,7 +392,11 @@ held-out rows. All are templates on one instance. Chain the batch ones
 up front with `depends_on`: each holds until its parent succeeds and is
 skipped if it fails. The teacher is NOT a valid parent (a server never
 exits); start it first and point the batch jobs at that box with
-`target_instance_id` instead. `generate_training_config` asks a brain
+`target_instance_id` instead. Stop it when `llm-judge` is done: it keeps
+the whole GPU, and the fine-tune waits for that. `llm-eval` asks a served
+model to judge unless `judge_base_url` names an API; beside a server that
+keeps the whole GPU the student answers on the CPU, which is slow.
+`generate_training_config` asks a brain
 for the axolotl YAML and validates it, but returns it for the user to
 review: it saves nothing and starts nothing. Teacher/judge API keys ride
 a `.env` on the persistent filesystem named in `env_file`, never a

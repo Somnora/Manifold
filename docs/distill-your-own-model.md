@@ -383,17 +383,17 @@ deliberately not a second server: a scorecard run is a batch job, not a
 service.
 
 That means it wants the card. vLLM takes what is free on the GPU by default, so
-a live `vllm-serve` teacher leaves next to nothing, and loading a 3B student
-beside it is a guaranteed CUDA out-of-memory. Three ways through:
+a live `vllm-serve` judge leaves next to nothing. The student then answers on
+the CPU, and the log says so. That is slow: good for a 20-row smoke test, not for
+a 500-row scorecard. Two ways to the GPU:
 
-1. **Recommended: run it after the teacher is stopped.** Cancel the
-   `vllm-serve` job from its job card (Manifold can stop a running server),
-   then queue `llm-eval` with an API judge. The teacher's answers are
-   already in the holdout file, so nothing is lost.
-2. **Keep both judge and teacher on APIs.** Then nothing else wants the card
-   and the student gets all of it.
-3. **`student_device: cpu`.** Fits beside anything, and is slow. Good for a
-   20-row smoke test, not a 500-row scorecard.
+1. **Recommended: run it after the teacher is stopped, with an API judge.**
+   Cancel the `vllm-serve` job from its job card (Manifold can stop a running
+   server), then queue `llm-eval` with `judge_base_url`. The teacher's answers
+   are already in the holdout file, so nothing is lost.
+2. **Give the judge a smaller share.** On a card with room for both, serve it
+   with `extra_args` `--gpu-memory-utilization 0.6`, and the student takes what
+   is left.
 
 ## 9. Own it locally
 
