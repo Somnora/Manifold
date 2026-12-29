@@ -1,13 +1,30 @@
-"""Takes secrets out of a text: the datasets made from agent sessions (Phase 123)
-and the errors of jobs (Phase 405). Pure. It knows the forms below, so a text that
-went through it can still hold a secret of another form."""
+"""Takes secrets out of a text: the datasets made from agent sessions (Phase 123), the
+errors of jobs (Phase 405) and what a viewer reads (Phase 413). It knows the forms
+below, so a text that went through it can still hold a secret of another form."""
 
 from __future__ import annotations
 
+import os
 import re
-from typing import Sequence
+from typing import Any, Sequence
 
 GONE = "[REDACTED]"
+
+# Our own ones from .env. Their values are looked for word for word, whatever they look
+# like.
+OWN_SECRETS = (
+    "MANIFOLD_API_TOKEN",
+    "MANIFOLD_PROXY_KEY",
+    "HF_TOKEN",
+    "LAMBDA_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "SHADEFORM_API_KEY",
+    "S3_ACCESS_KEY_ID",
+    "S3_SECRET_ACCESS_KEY",
+    "TAILSCALE_AUTHKEY",
+)
 
 # Texts that are a secret from their first to their last character.
 _KEYS = re.compile("|".join((
@@ -52,9 +69,9 @@ _PART = r"(?:[^\s'\",;\\]|\\(?!\\{0,8}['\"]))"
 _PLACE = "(?:" + "|".join((
     r"\$(?-i:[A-Z_][A-Z0-9_]*|[a-z_]+)", r"\$env:\w+", r"%\w+%",        # $HF_TOKEN
     r"\$\{\w+(?::?[-?+=])?\}", r"\$?\{\{?[\w. ]+\}\}?",               # ${HF_TOKEN}, {token}
-    r"\$\([^()\n]{0,300}\)",                                         # $(cat file)
+    r"\{env:\w+\}", r"\$\([^()\n]{0,300}\)",                         # $(cat file)
     r"<[^<>\n]{1,60}>", r"\[[A-Z_]{2,12}\]",                          # <your key>, [MASK]
-    r"(?-i:your[-_][a-z_-]+|YOUR[-_][A-Z_-]+|not[-_]needed)",
+    r"(?-i:your[-_][a-z_-]+|YOUR[-_][A-Z_-]+|not[-_]needed|unused)",
 )) + ")"
 _IDENT = r"[A-Za-z_]\w*"
 _PATH = rf"(?:{_IDENT}\.)*{_IDENT}"
@@ -136,3 +153,40 @@ def redact_secrets(
     for pattern in _AFTER_A_NAME:
         text = pattern.sub(take_out, text)
     return text, total
+
+
+def live_env_secrets() -> tuple[str, ...]:
+    vals: list[str] = []
+    for k in OWN_SECRETS:
+        v = os.environ.get(k, "").strip()
+        if len(v) >= 8:
+            vals.append(v)
+    return tuple(vals)
+
+
+def redact_value(
+    value: Any, *, extra_secrets: Sequence[str] = ()
+) -> tuple[Any, int]:
+    """Recursively redact every string inside a JSON-serializable structure."""
+    if isinstance(value, str):
+        return redact_secrets(value, extra_secrets=extra_secrets)
+    if isinstance(value, list):
+        total = 0
+        out = []
+        for item in value:
+            c, n = redact_value(item, extra_secrets=extra_secrets)
+            out.append(c)
+            total += n
+        return out, total
+    if isinstance(value, dict):
+        total = 0
+        out_d = {}
+        for k, v in value.items():
+            ck, nk = redact_secrets(str(k), extra_secrets=extra_secrets)
+            cv, nv = redact_value(v, extra_secrets=extra_secrets)
+            if isinstance(v, str) and not nv and is_secret(str(k), v):
+                cv, nv = GONE, 1
+            out_d[ck] = cv
+            total += nk + nv
+        return out_d, total
+    return value, 0

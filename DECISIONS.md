@@ -23632,3 +23632,19 @@ The filter of Phases 123 and 410 took everything behind a name such as `token =`
 **Decided: no key enters the audit log.** An agent's command stands in it with its first 200 characters, every viewer reads it, and nothing is ever deleted from it. Texts that are a key by their own form (`hf_...`, `sk-...`, a private key) are replaced before they are written. Phase 100 decided against guessing there, because the log has to say what was done. That stays: `PASSWORD=...` in a command is written down as it was. Rows from before are not changed. In the owner's 4,179 there is none.
 
 **Alternatives:** the whole filter on what a viewer reads. A viewer reads commands in many places (jobs, run records, logs), so this needs one rule for all of them and is not decided here.
+
+## 2026-12-29 - Phase 413: a viewer reads no keys
+
+A viewer may look at everything and act on nothing. The commands of jobs, their logs, agent sessions, run records and the audit log can hold a key, and whoever reads it can act. Phases 411 and 412 closed two of these places.
+
+**Decided: one filter on every answer that a viewer gets.** It sits where the role is checked (`viewer.py`, used by the middleware in `auth.py`), so a new route cannot forget it. JSON is filtered value by value and stays JSON. A stream is filtered event by event and arrives as before. An answer without a key goes out as it is, byte for byte. The header `x-manifold-redacted` says how much was taken out.
+
+**What it does not do**
+- A secret of a form that the filter does not know stays. The docs say so, and where to keep keys instead.
+- A key that a model writes in several pieces stays in the live view of a session. The finished text is filtered.
+- A run record that a viewer exports does not fit its own hash any more when something was taken out of it. An operator's export does.
+- An operator reads everything. They can run a command on the machine and read the key there.
+
+**Measured:** 1.2 MB in 0.35 s, so answers above 100 KB are filtered in a thread. Of 95 different answers from a filled demo one was changed: the instructions for connecting an agent, where `unused` stands for a key. That form and OpenCode's `{env:NAME}` count as a placeholder now.
+
+**Alternatives:** a rule in each route. There are about 90 that a viewer reads, and the last three phases found a forgotten one each. Hiding commands from viewers altogether: then a viewer could not tell what a job does.

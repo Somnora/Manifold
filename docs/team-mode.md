@@ -63,6 +63,11 @@ hourly ceiling:
   nothing), `operator` works (launches, jobs, terminals, files),
   `admin` governs (secrets, policy, credentials). Admin tokens can only
   be minted by the owner token (the one in `.env`).
+- **What a viewer does not read** - keys. Where a command or a log holds
+  one, a viewer sees `[REDACTED]`. Manifold finds the usual forms: its own
+  keys, those of Hugging Face, OpenAI, GitHub and others, and what follows a
+  name like `PASSWORD=`. A secret of another form stays, so keep secrets in a
+  `.env` on the filesystem and not in a command.
 - **$/hr cap** - an ENFORCED ceiling on that principal's attributed
   hourly burn. A launch that would cross it is refused with the numbers
   in the message. Jobs and capacity watches count against whoever

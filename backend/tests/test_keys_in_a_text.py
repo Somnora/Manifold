@@ -9,9 +9,8 @@ from pathlib import Path
 import pytest
 
 from app.db import Database
-from app.harness.distill_export import _ENV_SECRET_NAMES, redact_value
 from app.job_errors import what_the_log_says
-from app.redact import GONE, redact_secrets
+from app.redact import GONE, OWN_SECRETS, redact_secrets, redact_value
 
 KEY = "Ab3dE6gH9jK2mN5pQ8sT1vW4xY7zA0cD3fG6"
 HEX = "0123456789abcdef" * 2
@@ -63,7 +62,7 @@ REFERENCES = [
     'token = line.split("=")[1]', "curl x?token=$TOKEN&n=1", "TOKEN=$TOKEN; ls",
     "if x: f(api_key=os.environ.get('A_KEY', '').strip())",
     '--api-key "$OPENAI_KEY"', 'token: "your-token-here"', "API_KEY=<your-key>",
-    'api_key="not-needed"', "tokenizer.pad_token = tokenizer.eos_token",
+    'api_key="not-needed"', 'api_key="unused"', '"apiKey": "{env:MY_KEY}"', "tokenizer.pad_token = tokenizer.eos_token",
     '{"pad_token": "<|endoftext|>"}', 'mask_token = "[MASK_ME]"', 'eos_token="im_end_of_it"',
     "next_token = logits.argmax(-1)", "uses Bearer authentication for it",
 ]
@@ -134,7 +133,7 @@ def test_every_secret_of_our_own_is_looked_for_word_for_word():
     """Two of S3 and Tailscale's were missing, and those of S3 have no form of their own."""
     example = Path(__file__).parents[2] / ".env.example"
     names = re.findall(r"^#? ?(\w*(?:KEY|TOKEN|SECRET)\w*)=", example.read_text(encoding="utf-8"), re.M)
-    assert len(names) > 5 and not set(names) - set(_ENV_SECRET_NAMES)
+    assert len(names) > 5 and not set(names) - set(OWN_SECRETS)
 
 
 def test_each_key_counts_once():

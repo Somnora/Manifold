@@ -30,6 +30,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 from .config import update_env_file
+from .viewer import ForAViewer
 
 logger = logging.getLogger("manifold.auth")
 
@@ -809,6 +810,8 @@ class TokenAuthMiddleware:
             if needed and not role_allows(role, needed):
                 await self._reject_role_http(send, name, role, needed)
                 return
+            if role == "viewer":
+                send = ForAViewer(send)
             await self._run_as(name, role, scope, receive, send)
             return
         if scope["type"] == "websocket":

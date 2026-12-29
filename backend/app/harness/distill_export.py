@@ -20,7 +20,6 @@ Security & safety invariants:
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -32,26 +31,10 @@ from app.agent_capsules import (
 )
 from app.harness.context_engine import estimate_tokens_text
 from app.harness.prompts import without_tool_protocol
-from app.redact import GONE, is_secret, redact_secrets
+from app.redact import live_env_secrets, redact_secrets, redact_value
 
 SUPPORTED_FORMATS = ("sharegpt_tools", "openai_messages", "dpo_pairs")
 _DATASET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.jsonl$")
-
-# Env vars whose live values (when >= 8 chars) are ALWAYS redacted verbatim in
-# addition to regex pattern scanning.
-_ENV_SECRET_NAMES = (
-    "MANIFOLD_API_TOKEN",
-    "MANIFOLD_PROXY_KEY",
-    "HF_TOKEN",
-    "LAMBDA_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "OPENAI_API_KEY",
-    "GEMINI_API_KEY",
-    "SHADEFORM_API_KEY",
-    "S3_ACCESS_KEY_ID",
-    "S3_SECRET_ACCESS_KEY",
-    "TAILSCALE_AUTHKEY",
-)
 
 
 class DistillExportError(Exception):
@@ -72,43 +55,6 @@ def validate_export_filename(name: str) -> str:
             f"(e.g. coding-trajectories.jsonl)",
         )
     return val
-
-
-def live_env_secrets() -> tuple[str, ...]:
-    vals: list[str] = []
-    for k in _ENV_SECRET_NAMES:
-        v = os.environ.get(k, "").strip()
-        if len(v) >= 8:
-            vals.append(v)
-    return tuple(vals)
-
-
-def redact_value(
-    value: Any, *, extra_secrets: Sequence[str] = ()
-) -> tuple[Any, int]:
-    """Recursively redact every string inside a JSON-serializable structure."""
-    if isinstance(value, str):
-        return redact_secrets(value, extra_secrets=extra_secrets)
-    if isinstance(value, list):
-        total = 0
-        out = []
-        for item in value:
-            c, n = redact_value(item, extra_secrets=extra_secrets)
-            out.append(c)
-            total += n
-        return out, total
-    if isinstance(value, dict):
-        total = 0
-        out_d = {}
-        for k, v in value.items():
-            ck, nk = redact_secrets(str(k), extra_secrets=extra_secrets)
-            cv, nv = redact_value(v, extra_secrets=extra_secrets)
-            if isinstance(v, str) and not nv and is_secret(str(k), v):
-                cv, nv = GONE, 1
-            out_d[ck] = cv
-            total += nk + nv
-        return out_d, total
-    return value, 0
 
 
 # -- trajectory formatters -----------------------------------------------------
