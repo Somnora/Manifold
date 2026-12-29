@@ -171,6 +171,8 @@ async def test_redial_also_ends_the_tunnels():
     try:
         await mc.tunnels.client(8000)
         mc.redial()
+        # Nobody sends a command into the session that is being closed.
+        assert mc.state == ConnectionState.RECONNECTING
         await until(lambda: len(sessions) == 2)
         assert sessions[0].listeners[0].closed
         assert mc.tunnels.open_ports == []

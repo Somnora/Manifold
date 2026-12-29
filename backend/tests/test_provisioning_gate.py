@@ -557,6 +557,43 @@ async def test_a_session_locked_out_of_docker_is_redialled_exactly_once(
     assert len(gate.audits("connection_redialled")) == 1
 
 
+async def test_a_launch_is_active_when_its_new_session_is_there(tmp_path, db):
+    """Whoever waited for "active" sends the first command at once. It went
+    into the closed session, and the audit log said that the new machine does
+    not answer, which was not so (Phase 434)."""
+    gate = await open_gate(tmp_path, db, Box(
+        init_done=True, docker_ok=False, boot_times=BOOTED))
+    states = []
+    write = db.update_launch
+
+    def watched(launch_id, **fields):
+        if fields.get("status") == "active":
+            states.append((len(gate.sessions), gate.conn.state))
+        return write(launch_id, **fields)
+    db.update_launch = watched
+
+    await gate.sweep()
+
+    assert states == [(2, ConnectionState.CONNECTED)]
+    assert gate.audits("sidecar_silent") == []
+    assert len(gate.audits("boot_times")) == 1
+
+
+async def test_a_session_that_does_not_come_back_does_not_hold_the_launch(
+        tmp_path, db, monkeypatch):
+    monkeypatch.setattr("app.orchestrator.REDIAL_SECONDS", 1)
+    gate = await open_gate(tmp_path, db, Box(init_done=True, docker_ok=False))
+
+    async def gone():
+        raise OSError("no route to host")
+    gate.conn._connect_fn = gone
+
+    await gate.sweep()
+
+    assert gate.launch()["status"] == "active"
+    assert gate.conn.state == ConnectionState.RECONNECTING
+
+
 async def test_a_session_that_can_reach_docker_is_left_alone(tmp_path, db):
     """A redial destroys every channel on the connection - an open terminal,
     a streaming job. It is paid for on evidence only."""

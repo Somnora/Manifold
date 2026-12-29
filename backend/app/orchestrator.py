@@ -244,6 +244,8 @@ RESTART_AFTER_SECONDS = 120.0
 
 # To add up what the saved copies take. A GPU bills meanwhile, so not for long.
 MEASURE_COPIES_SECONDS = 20.0
+# How long a launch waits for the SSH session that it asked to be opened again.
+REDIAL_SECONDS = 30
 
 
 ADD_THIS_KEY = ("The launch form on the Fleet page can add this computer's key to your "
@@ -6817,6 +6819,12 @@ class Orchestrator:
                 f"{instance_id}: this SSH session could not use the docker "
                 f"socket (it was opened before cloud-init added the group), "
                 f"so it was dropped for a fresh one")
+            # "Active" is what a job, an agent and the two notes below wait
+            # for, and they use the connection at once (Phase 434).
+            for _ in range(REDIAL_SECONDS * 5):
+                if conn.state == ConnectionState.CONNECTED:
+                    break
+                await asyncio.sleep(0.2)
         # Re-read before writing: a terminate that landed while we were
         # asking must not be overwritten back to active.
         current = self.db.get_launch(launch_id)

@@ -24063,3 +24063,19 @@ scratch files before a termination: it was blocked, and the way out it offered w
 - Lambda only. Google lists the disks of a machine, and nobody but Manifold mounts them.
 - Its copies go to `ephemeral-backup/undated-<instance id>/`: Lambda does not say when a machine was started.
 - The check that the filesystem is really mounted stays in front of every job and every copy.
+
+## 2026-12-29 - Phase 434: active means it answers
+
+**Found** by an agent's first job in the trial of Phase 432. The audit log said "the machine is ready and does not answer
+Manifold's questions, so there is no file browser", about a machine whose job then ran to its end. A new machine's first SSH
+session was opened before the boot script let its user use Docker, so the launch closes that session for a fresh one.
+In the same moment it called the launch active, and asked the closed session for the two notes that it takes of every new
+machine. The boot times were lost without a word, and the other note was untrue. An agent that waits for "active" and sends
+its first command had the same moment to hit.
+
+**Decided**
+- `redial()` says "reconnecting" at once. It said "connected" until the supervisor noticed, so the job queue and
+  everybody else took a closed session for a working one.
+- The launch waits for the new session, 30 seconds at most, and is active then. One that does not come back is active
+  all the same, as before: the machine is set up, and the card says that the connection is being opened.
+- Not "ask again at the next tick": the box may still refuse Docker then, and one redial is the limit.

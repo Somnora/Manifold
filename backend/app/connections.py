@@ -909,6 +909,9 @@ class ManagedConnection:
         the provisioning gate's docker-access check), never on a schedule.
         """
         if self._conn is not None:
+            # At once, not when the supervisor notices: until then everybody
+            # else would send commands into a session that is closed.
+            self.state = ConnectionState.RECONNECTING
             self._conn.close()
 
     async def close(self) -> None:
