@@ -31,8 +31,8 @@ export function OwnItLocallyPanel({
             Own it locally
           </h3>
           <p className="mt-0.5 text-xs text-zinc-500">
-            The models on this computer. They run here for $0 and can be used
-            as a brain.
+            The models on this computer. They run here for $0 and can be picked
+            wherever Manifold asks for a model.
           </p>
         </div>
         <button
@@ -113,7 +113,7 @@ function Library({
     act(name, async () => {
       const r = await api.installModel({ name });
       return (
-        `${r.ollama_name} is installed. It appears in the brain picker as ` +
+        `${r.ollama_name} is installed. It appears in the lists of models as ` +
         `"${r.brain_ref}" within about ten seconds.`
       );
     });
@@ -225,7 +225,7 @@ function Library({
                 {llama?.available &&
                   "Run starts it with llama-server, reachable from this computer only. "}
                 {library.ollama_available && "Installing hands it to Ollama. "}
-                It then is a brain you can pick anywhere in Manifold.
+                You can then pick it wherever Manifold asks for a model.
               </>
             )}
             {llama && !llama.available && !library.ollama_available && (

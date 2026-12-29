@@ -158,12 +158,12 @@ class ExternalBrainClient:
 
     def _refused(self, status: int, body: str) -> ModelClientError:
         return ModelClientError(
-            f"brain at {self.base_url} answered {status}: {body[:200]}",
+            f"the model at {self.base_url} answered {status}: {body[:200]}",
             status=status, body=body)
 
     def _unreachable(self, exc: Exception) -> ModelClientError:
         return ModelClientError(
-            f"brain unreachable at {self.base_url}: "
+            f"the model at {self.base_url} could not be reached: "
             f"{type(exc).__name__}: {exc}".rstrip(": "),
             unreachable=never_reached(exc))
 
@@ -184,7 +184,7 @@ class ExternalBrainClient:
             body = None
         if not isinstance(body, dict):
             raise ModelClientError(
-                f"brain at {self.base_url} did not answer with a JSON "
+                f"the model at {self.base_url} did not answer with a JSON "
                 f"object", status=resp.status_code, body=resp.text)
         return body
 
@@ -242,7 +242,7 @@ class ExternalBrainClient:
             body = None
         if not isinstance(body, dict):
             raise ModelClientError(
-                f"brain at {self.base_url} did not answer /models with a "
+                f"the model at {self.base_url} did not answer /models with a "
                 f"JSON object", status=resp.status_code, body=resp.text)
         return body
 
@@ -894,7 +894,7 @@ class BrainRegistry:
                     if not key:
                         raise ValueError(
                             f"{brain.api_key_env} is not set - add it under "
-                            f"Settings to use the {brain.name} brain")
+                            f"Settings to use {brain.name}")
                     chosen_model = model_override if sep else brain.model
                     return (self._external_client(brain.base_url, api_key=key),
                             chosen_model, 0)

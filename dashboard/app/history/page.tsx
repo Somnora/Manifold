@@ -238,7 +238,7 @@ function LaunchRow({ launch: l }: { launch: Launch }) {
           {l.created_by && (
             <span
               className="ml-1.5 rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-500"
-              title="The API principal this launch is attributed to. A job's launch carries the job creator's name; a watch's launch the watch creator's. Older rows predate attribution."
+              title="Whose token caused this launch. A job's launch counts for whoever queued the job, a watch's for whoever set the watch. Older rows do not say."
             >
               by {l.created_by}
             </span>

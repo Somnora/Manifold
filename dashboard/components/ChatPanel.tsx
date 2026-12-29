@@ -283,7 +283,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
             <Link
               href={`/workbench?model=${encodeURIComponent(model.model_id)}`}
               className="rounded border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-700 hover:bg-teal-100"
-              title="Open an interactive agent harness session using this model"
+              title="Start an agent session with this model"
             >
               Open in Workbench →
             </Link>

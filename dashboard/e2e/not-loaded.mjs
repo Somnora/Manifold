@@ -321,8 +321,8 @@ async function trainingConfig() {
   const brains = await refuse(page, "/brains");
   await visit(page, `${BASE}/jobs`, "/templates");
   await page.getByRole("button", { name: "Draft a config" }).click();
-  ok(await says(page, /The brains could not be loaded: The cloud did not answer/)
-     && await page.getByText("No brain available").count() === 0,
+  ok(await says(page, /The models could not be loaded: The cloud did not answer/)
+     && await page.getByText("No model available").count() === 0,
      "brains that could not be loaded are not \"none\"");
   await page.route((url) => url.pathname === "/brains", (route) => route.fulfill({ json: { brains: [
     { ref: "api:test", kind: "api", label: "Test brain", model: "test", ready: true }] } }));

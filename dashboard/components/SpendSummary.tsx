@@ -288,7 +288,7 @@ function SpendTrend({ tzOffsetMinutes }: { tzOffsetMinutes: number }) {
               {(
                 [
                   ["instance_type", "by hardware"],
-                  ["created_by", "by principal"],
+                  ["created_by", "by who"],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -334,7 +334,7 @@ function SpendTrend({ tzOffsetMinutes }: { tzOffsetMinutes: number }) {
             Grouped by{" "}
             {groupBy === "instance_type"
               ? "instance type"
-              : "the principal whose token caused the launch (jobs and watches count against whoever created them; older launches predate attribution and read as unattributed)"}{" "}
+              : "whose token caused the launch (jobs and watches count for whoever created them; older launches do not say)"}{" "}
             over the last {days} days. Launches whose cost is unknown are
             counted here but contribute nothing to the money, so a row can
             honestly read $0.00.

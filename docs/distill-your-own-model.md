@@ -207,7 +207,7 @@ directory `axolotl-finetune` mounts. Nothing needs moving between steps.
 ## 5. Write the training config (a brain writes it, you review it)
 
 Jobs page -> the **Training config** panel. Describe what you want in plain
-words, pick a brain, and read what comes back:
+words, pick the model that writes it, and read what comes back:
 
 > distill film-shot tagging into a 3B LoRA that fits an A10, dataset
 > kept-distill.jsonl
@@ -426,7 +426,7 @@ slightly better and slightly bigger; Q8_0 is near-lossless at about twice
 Q4; F16 skips quantization entirely. An earlier file of the same name stays, as
 `<name>-before-<time>.gguf`.
 
-**Pull it home.** Jobs page, or Models page -> **Own It Locally & Pulls** ->
+**Pull it home.** Jobs page, or Models page -> **On this computer** ->
 **Own it locally** -> name the .gguf -> Pull.
 It comes down the managed SSH connection into your library at
 `<data dir>/models`, written to a `.partial` and renamed only when the last

@@ -206,7 +206,7 @@ export function StartRunner({
             disabled={busy}
             className="rounded bg-zinc-900 px-3.5 py-1.5 font-medium text-white disabled:opacity-50"
           >
-            {busy ? "Starting..." : "Start Runner"}
+            {busy ? "Starting..." : "Start model"}
           </button>
         </div>
       </form>

@@ -120,7 +120,7 @@ export function VolumesPanel() {
           /lambda/nfs/&lt;name&gt; and surviving the box it is attached to.
           Zonal: it can only attach in its own zone, and GPU capacity varies
           by zone, so pick the zone you actually launch in. One volume per
-          instance. Unlike a Lambda filebase it cannot be browsed from here -
+          instance. Unlike a Lambda filesystem it cannot be browsed from here -
           nothing outside the instance can read a detached disk.
         </p>
       </div>

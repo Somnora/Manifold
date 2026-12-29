@@ -127,7 +127,7 @@ export default function InstancesPage() {
           </Link>{" "}
           to launch cloud GPUs, or open{" "}
           <Link href="/models?action=runner" className="font-medium underline">
-            Model Hub
+            Models page
           </Link>{" "}
           to serve local MLX / llama.cpp models on this machine at $0/hr.
         </div>

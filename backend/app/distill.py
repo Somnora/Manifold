@@ -320,27 +320,27 @@ def validate_config(text: str, *, dataset: str,
     raw_text = text or ""
     if len(raw_text) > MAX_CONFIG_CHARS:
         raise ConfigRejected(
-            f"the brain returned {len(raw_text)} characters; a training "
+            f"the model returned {len(raw_text)} characters; a training "
             f"config is a page of settings, not a document. Refused before "
             f"parsing (limit {MAX_CONFIG_CHARS})."
         )
     cleaned = strip_code_fence(raw_text)
     if not cleaned.strip():
         raise ConfigRejected(
-            "the brain returned nothing. Try again, or pick a different "
-            "brain in the picker."
+            "the model returned nothing. Try again, or pick another "
+            "one."
         )
 
     try:
         parsed = yaml.load(cleaned, Loader=_NoAliasLoader)
     except yaml.YAMLError as exc:
         raise ConfigRejected(
-            f"the brain did not return YAML ({exc.__class__.__name__}). It "
+            f"the model did not return YAML ({exc.__class__.__name__}). It "
             f"answered: {_excerpt(cleaned)}"
         )
     if not isinstance(parsed, dict):
         raise ConfigRejected(
-            f"the brain returned {type(parsed).__name__}, not a YAML "
+            f"the model returned {type(parsed).__name__}, not a YAML "
             f"mapping of settings. It answered: {_excerpt(cleaned)}"
         )
 

@@ -107,9 +107,9 @@ templates go beside the bundled ones:
 [docs/custom-templates.md](docs/custom-templates.md).
 
 Persistent filesystems are first-class: browse, upload, download, and create
-new filebases in any region from the Storage page.
+new ones in any region from the Storage page.
 
-![The Storage page in the demo: browse the persistent filesystem, create a filebase in any region](docs/images/storage.png)
+![The Storage page in the demo: browse the persistent filesystem, create a new one in any region](docs/images/storage.png)
 
 ## Any model, on a GPU or on this computer
 

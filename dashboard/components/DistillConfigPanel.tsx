@@ -133,7 +133,7 @@ export function DistillConfigPanel({
       <p className="mt-2 text-xs text-zinc-500">
         A training config is the YAML settings file a fine-tune reads: which
         base model to start from, which dataset file to train on, and how long
-        to run. Describe the job in plain words and a brain drafts one for you
+        to run. Describe the job in plain words and a model drafts one for you
         to review.
       </p>
 
@@ -144,13 +144,13 @@ export function DistillConfigPanel({
             // what may be there.
             <p className="text-xs text-zinc-500">
               {offerError
-                ? `The brains could not be loaded: ${offerError}`
-                : "Checking for available brains..."}
+                ? `The models could not be loaded: ${offerError}`
+                : "Looking for models..."}
             </p>
           ) : offer.brains.length === 0 ? (
             <p className="rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-500">
-              No brain available to write it. A brain can be a model served on
-              a running instance (queue{" "}
+              No model available to write it. It can be one served on a
+              running instance (queue{" "}
               <span className="font-mono">vllm-serve</span> above), a local
               model server on this machine (Ollama or LM Studio, detected
               automatically), or the model of a company whose API key is saved{" "}
@@ -162,7 +162,7 @@ export function DistillConfigPanel({
           ) : (
             <>
               <label className="block text-xs font-medium text-zinc-600">
-                Brain
+                Model that writes it
                 <select
                   className="mt-1 block w-full min-w-0 max-w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
                   value={brain}
@@ -208,9 +208,9 @@ export function DistillConfigPanel({
                     className="mt-1 block w-full min-w-0 max-w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
                     value={student}
                     onChange={(e) => setStudent(e.target.value)}
-                    title="The small open base model the LoRA trains on top of. Left empty, the brain recommends one that fits the GPU you described."
+                    title="The small open base model the LoRA trains on top of. Left empty, the model that writes the config recommends one that fits the GPU you described."
                   >
-                    <option value="">Let the brain pick</option>
+                    <option value="">Let that model pick</option>
                     {offer.presets.map((p) => (
                       <option key={p.model_id} value={p.model_id}>
                         {p.label} - {p.vram_gib} GB
@@ -236,7 +236,7 @@ export function DistillConfigPanel({
                   className="shrink-0 rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
                 >
                   {busy
-                    ? `Asking ${chosen?.label ?? "the brain"}...`
+                    ? `Asking ${chosen?.label ?? "the model"}...`
                     : "Draft config"}
                 </button>
               </div>

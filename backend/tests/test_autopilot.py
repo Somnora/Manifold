@@ -313,7 +313,7 @@ def test_persistent_garbage_fails_run(tmp_path, mock_client, mock_storage,
         }).json()["run"]["id"]
         run = wait_run(client, run_id)
         assert run["status"] == "failed"
-        assert "unparseable" in run["error"]
+        assert "without an action that can be read" in run["error"]
         assert run["steps_taken"] == 3          # MAX_CONSECUTIVE_FAILURES
 
 

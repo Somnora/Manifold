@@ -266,7 +266,7 @@ function ApprovalCard({ card }: { card: Approval }) {
               {card.action}
             </span>
             <span className="rounded bg-zinc-200 px-1.5 py-0.5 font-mono text-[10px] text-zinc-700">
-              {isHarness ? "Agent Harness" : "Autopilot"}
+              {isHarness ? "Agent session" : "Autopilot"}
             </span>
             <span className="font-mono text-[11px] text-zinc-500">
               {card.run_id}

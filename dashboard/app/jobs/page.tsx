@@ -298,9 +298,8 @@ export default function JobsPage() {
         title: `Clear up to ${history.length} finished job(s)?`,
         text:
           `This removes operational task history and the rows that make cost ` +
-          `estimates "measured" rather than "rough". Capsule snapshots, ` +
-          `terminal logs, hashes, and lineage (for capsule-era jobs) remain ` +
-          `in the archive.`,
+          `estimates "measured" rather than "rough". Run records stay, with their ` +
+          `logs; jobs from before there were records have none.`,
         action: "Clear",
       }))
     )
@@ -309,7 +308,7 @@ export default function JobsPage() {
     setError("");
     try {
       const { cleared } = await api.clearFinishedTasks();
-      setNotice(`Cleared ${cleared} finished job(s); run capsules retained`);
+      setNotice(`Cleared ${cleared} finished job(s); their run records stay`);
       refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -324,8 +323,8 @@ export default function JobsPage() {
         title: `Remove job ${id}?`,
         text:
           `Its operational logs are removed, and if it succeeded it no ` +
-          `longer feeds the cost estimate for its template. Its immutable ` +
-          `run capsule, if present, remains in the archive.`,
+          `longer feeds the cost estimate for its template. Its run ` +
+          `record, if there is one, stays.`,
         action: "Remove",
       }))
     )
@@ -576,7 +575,7 @@ export default function JobsPage() {
                   No instance is connected: this job will wait in the queue
                   until one is running (launch one on Instances)
                   {serverTemplates.has(selected)
-                    ? ". Or deploy the model from the Model Hub, which can rent the GPU too."
+                    ? ". Or deploy the model from the Models page, which can rent the GPU too."
                     : ", or turn on auto-manage above to rent a GPU just for it."}
                 </p>
               )}
@@ -716,12 +715,12 @@ export default function JobsPage() {
             }}
           />
           <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
-            <span>Manage local MLX / llama.cpp runners, HuggingFace pulls &amp; cloud deployments</span>
+            <span>Models on this computer and downloads from Hugging Face</span>
             <Link
               href="/models?tab=local"
               className="shrink-0 font-medium text-teal-600 hover:underline"
             >
-              Open Model Hub →
+              Open Models →
             </Link>
           </div>
           <OwnItLocallyPanel
@@ -804,7 +803,7 @@ export default function JobsPage() {
         </div>
         <div>
           <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-zinc-500">
-            Run capsule archive {capsules && `(${capsules.length})`}
+            Run records {capsules && `(${capsules.length})`}
           </h2>
           <div className="space-y-2">
             {(capsules ?? []).map((c) => (
@@ -827,7 +826,7 @@ export default function JobsPage() {
                     list does not: the capsule panel does, one at a time. */}
                 <span
                   className="font-mono text-zinc-400"
-                  title="Open the capsule to check the result against its own hash."
+                  title="Open the record to check the result against its own hash."
                 >
                   {c.integrity_verified
                     ? "submission sha256 verified"
@@ -883,7 +882,7 @@ function CapsulePanel({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-xs font-medium uppercase tracking-wide text-violet-600">
-              Immutable run capsule
+              Run record
             </p>
             <h2 id="capsule-title" className="mt-1 text-lg font-semibold text-zinc-900">
               {capsule.snapshot.template.name}
@@ -1094,7 +1093,7 @@ function TaskCard({
           {task.created_by && (
             <span
               className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-500"
-              title="The API principal that enqueued this job (Phase 79). Older jobs predate attribution and show nothing."
+              title="Whose token queued this job. Older jobs do not say."
             >
               by {task.created_by}
             </span>
@@ -1148,7 +1147,7 @@ function TaskCard({
               title="Open the immutable execution record"
               className="rounded border border-violet-200 px-2 py-0.5 text-violet-700 hover:bg-violet-50"
             >
-              Capsule
+              Record
             </button>
           )}
           {canCancel && (

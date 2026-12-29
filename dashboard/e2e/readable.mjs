@@ -1,4 +1,5 @@
-// Can everything on the pages be read, and is the spend chart as wide as its card?
+// Can everything on the pages be read, in words that somebody new knows, and is the
+// spend chart as wide as its card?
 //
 // Same setup as harness-workbench.mjs (a mock backend that serves the static
 // export, zero spend):
@@ -41,6 +42,10 @@ const readable = async (what) => {
   await page.waitForTimeout(700);
   const low = await unreadable(page.locator("body"));
   ok(low.length === 0, `${what}${low.length ? `:\n        ${low.join("\n        ")}` : ""}`);
+  // Our own names for things. The audit log keeps them: it shows what was recorded.
+  const ours = what.endsWith("audit") ? [] : (await page.locator("body").innerText())
+    .match(/[^\n]*\b(brains?|shootouts?|capsules?|cockpit|filebases?|swarm|principals?|harness|model hub)\b[^\n]*/gi) ?? [];
+  if (ours.length) ok(false, `${what} has words of ours:\n        ${ours.join("\n        ")}`);
 };
 
 for (const [name, path, asksFor, ...opened] of [
@@ -53,6 +58,9 @@ for (const [name, path, asksFor, ...opened] of [
   ["Models", "/models", "/local-runners",
     ["how an agent connects", () => press("Connect Any Agent")]],
   ["Models: this computer", "/models?tab=local", "/local-runners"],
+  ["Models: comparisons", "/models?tab=evals", "/harness/evals",
+    ["the run records", () => page.getByRole("button", { name: /^Run records \(/ }).click()],
+    ["a new comparison", () => press("+ Compare models")]],
   ["Jobs", "/jobs", "/templates",
     ["a template that is written", () => press("New template")],
     ["a config that is drafted", () => press("Draft a config")]],

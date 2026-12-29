@@ -74,7 +74,7 @@ hourly ceiling:
   created them, so an auto-managed job cannot outspend its author.
 
 Every launch, job, and audit row carries the principal's name, and the
-Activity page's "Where it went" groups spend **by principal**.
+Activity page's "Where it went" groups spend **by who** caused it.
 
 ## What stays local-only
 

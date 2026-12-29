@@ -396,7 +396,7 @@ const install = async (status) => {
 
   await visit(page, `${BASE}/storage`, "/filesystems");
   await page.getByText("Data volumes belong to Google Cloud, which is not set up here").waitFor();
-  ok(await page.getByText("New filebase").count() === 1 &&
+  ok(await page.getByText("New filesystem").count() === 1 &&
      await page.getByText("New volume").count() === 0,
      "without Google Cloud there is no form for its volumes");
 

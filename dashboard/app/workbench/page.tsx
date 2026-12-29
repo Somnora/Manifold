@@ -438,7 +438,7 @@ export default function WorkbenchPage() {
     setActionMsg("");
     try {
       const cap = await api.sealAgentCapsule(activeId);
-      setActionMsg(`Sealed immutable Agent Run Capsule ${cap.id} (SHA-256 verified).`);
+      setActionMsg(`Saved as run record ${cap.id}. Its checksum shows any later change.`);
     } catch (ex) {
       setActionErr(ex instanceof ApiError ? ex.message : String(ex));
     }
@@ -497,7 +497,7 @@ export default function WorkbenchPage() {
                   : "text-zinc-600 hover:bg-zinc-50"
               }`}
             >
-              3-Pane Cockpit
+              Sessions
             </button>
             <button
               type="button"
@@ -508,7 +508,7 @@ export default function WorkbenchPage() {
                   : "text-zinc-600 hover:bg-zinc-50"
               }`}
             >
-              Shootouts & Capsules
+              Comparisons & run records
             </button>
           </div>
         </div>
@@ -716,7 +716,7 @@ export default function WorkbenchPage() {
                         onClick={sealCapsule}
                         className="rounded border border-zinc-300 bg-white px-2 py-1 text-[11px] hover:bg-zinc-100"
                       >
-                        Seal Capsule
+                        Save run record
                       </button>
                       {session.running ? (
                         <button
@@ -1272,7 +1272,7 @@ export default function WorkbenchPage() {
                 {session?.tier_policy && (
                   <div className="border-t border-zinc-100 pt-3">
                     <h2 className="font-semibold uppercase tracking-wide text-zinc-500">
-                      Hybrid Escalation
+                      Deeper model
                     </h2>
                     <p className="mt-1 font-mono text-[11px] text-zinc-700">
                       fast: {session.tier_policy.fast_model}
@@ -1300,14 +1300,14 @@ export default function WorkbenchPage() {
                       }}
                       className="mt-2 w-full rounded border border-indigo-300 bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-800 hover:bg-indigo-100"
                     >
-                      Boost Next Turn to Deep Model
+                      Use the deeper model for the next turn
                     </button>
                   </div>
                 )}
 
                 <div className="border-t border-zinc-100 pt-3">
                   <h2 className="font-semibold uppercase tracking-wide text-zinc-500">
-                    Swarm Topology
+                    Helpers
                   </h2>
                   {!swarmTree?.tree ? (
                     <p
@@ -1595,7 +1595,7 @@ function NewSessionModal({
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">
             No live model is serving yet.{" "}
             <Link href="/models?action=runner" onClick={onClose} className="font-medium underline">
-              Start a local MLX / llama.cpp runner ($0/hr)
+              Start one on this computer ($0/hr)
             </Link>{" "}
             or{" "}
             <Link href="/models?action=deploy" onClick={onClose} className="font-medium underline">

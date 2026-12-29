@@ -165,19 +165,19 @@ export default function AutopilotPage() {
              may be configured perfectly. */
           <p className="mt-3 text-sm text-zinc-500">
             {brainsError
-              ? `Brain list unavailable (${brainsError}). Runs cannot start until the backend answers.`
-              : "Checking for available brains..."}
+              ? `The models could not be loaded: ${brainsError}. Runs cannot start until the backend answers.`
+              : "Looking for models..."}
           </p>
         ) : brains.length === 0 ? (
           <p className="mt-3 text-sm text-zinc-500">
-            No brain available. A run needs a model that decides what to do. The
-            ways to get one are listed under Brains, below.
+            No model available. A run needs one that decides what to do. The ways
+            to get one are listed below.
           </p>
         ) : (
           <form onSubmit={start} className="mt-3 space-y-3">
             <div className="flex flex-wrap gap-3">
               <label className="block min-w-0 text-xs font-medium text-zinc-600">
-                Brain
+                Model
                 <select
                   className="mt-1 block w-full min-w-0 max-w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
                   value={brain}
@@ -384,7 +384,7 @@ export default function AutopilotPage() {
 
       <section>
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-zinc-500">
-          Brains
+          Models that can run it
         </h2>
         <div className="space-y-2">
           {brains.map((b: Brain) => (
@@ -407,7 +407,7 @@ export default function AutopilotPage() {
           ))}
           {brainList && brains.length === 0 && (
             <div className="rounded-lg border border-dashed border-zinc-300 p-6 text-sm text-zinc-500">
-              <p className="font-medium text-zinc-600">No brains found yet.</p>
+              <p className="font-medium text-zinc-600">No models found yet.</p>
               <ul className="mt-2 list-inside list-disc space-y-1 text-xs">
                 <li>
                   Save the API key of Anthropic, OpenAI or Google{" "}
@@ -438,9 +438,8 @@ export default function AutopilotPage() {
           )}
         </div>
         <p className="mt-2 text-xs text-zinc-400">
-          Any brain here can drive a run or be the reasoning end of a
-          pipeline: a local model orchestrating cloud GPUs, a frontier model
-          reviewing a fine-tune, one instance directing another.
+          Any of them can drive a run: one on this computer, one on a GPU
+          machine, or one of a company whose key you saved.
         </p>
       </section>
     </div>

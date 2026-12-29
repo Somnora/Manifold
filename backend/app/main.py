@@ -6063,7 +6063,7 @@ def create_app(
                 422,
                 f"'{req.student_model}' is not on the student shelf. Pick "
                 f"one from GET /student-presets, or leave it empty and let "
-                f"the brain choose.")
+                f"the model that writes the config choose.")
 
         try:
             client, brain_model, brain_port = brains.resolve(req.brain)
@@ -6082,14 +6082,14 @@ def create_app(
                 "temperature": 0.2,
             }, tokens=2048)
         except ModelClientError as exc:
-            raise HTTPException(502, f"the {req.brain} brain failed: {exc}")
+            raise HTTPException(502, f"{req.brain} failed: {exc}")
         if answer.cut:
             # The first half of a config can pass every check below.
             raise HTTPException(
                 502,
-                f"the answer of the {req.brain} brain was cut off at its token "
+                f"the answer of {req.brain} was cut off at its token "
                 f"limit, so the config is not whole. Try again, or pick "
-                f"another brain.")
+                f"another model.")
 
         try:
             config = distill.validate_config(
@@ -6649,7 +6649,8 @@ def create_app(
         ref = req.brain or (f"instance:{req.brain_instance_id}"
                             if req.brain_instance_id else None)
         if not ref:
-            raise HTTPException(422, "pick a brain (instance/local/api)")
+            raise HTTPException(422, "pick a model for the run: `brain` is instance:<id>, "
+                                     "local:<name>, cli:<name> or api:<name>")
 
         if ref.startswith("instance:"):
             instance_id = ref.partition(":")[2]
@@ -6659,7 +6660,7 @@ def create_app(
                     409,
                     f"No model is being served on {instance_id}. "
                     "Queue a vllm-serve job there first; the running model "
-                    "becomes the run's brain.",
+                    "is then the one that drives the run.",
                 )
             readiness = await dispatcher.model_ready(
                 instance_id, serving["id"], serving["port"]
@@ -6667,7 +6668,7 @@ def create_app(
             if not readiness["ready"]:
                 raise HTTPException(
                     409,
-                    f"The brain model {serving['model_id']} is still loading "
+                    f"The model {serving['model_id']} is still loading "
                     f"({readiness['error']}). Wait until it is ready, then "
                     f"start the run.",
                 )

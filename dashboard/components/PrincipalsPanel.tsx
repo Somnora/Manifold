@@ -106,7 +106,7 @@ export function PrincipalsPanel() {
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. claude-mcp, ci-runner"
+              placeholder="e.g. claude-mcp, night-job"
               aria-label="Name of the token"
               className="w-56 rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
             />
@@ -125,7 +125,7 @@ export function PrincipalsPanel() {
               onChange={(e) => setCeiling(e.target.value)}
               placeholder="$/hr cap"
               aria-label="Hourly cap in USD"
-              title="Enforced hourly ceiling on this principal's attributed spend. A launch that would exceed it is refused. Leave empty for no ceiling."
+              title="The most that the machines launched with this token may cost per hour. A launch above it is refused. Empty: no limit."
               className="w-20 rounded border border-zinc-300 px-2 py-1.5 text-sm"
             />
             <button
@@ -185,7 +185,7 @@ export function PrincipalsPanel() {
               {p.max_hourly_spend_usd != null && (
                 <span
                   className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-600"
-                  title="Enforced ceiling: launches pushing this principal's attributed burn past it are refused."
+                  title="The most that the machines launched with this token may cost per hour. A launch above it is refused."
                 >
                   ≤ ${p.max_hourly_spend_usd.toFixed(2)}/hr
                 </span>

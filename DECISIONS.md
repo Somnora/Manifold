@@ -24500,3 +24500,20 @@ The Workbench did the same to a message that somebody wrote on while the one bef
 - Autopilot: the goal box is locked until the answer is there. It is a form, and the next goal is a new one.
 - Workbench: only what was sent goes. People write on while they wait, so a lock would swallow their keys.
 - Not done: letting the check wait longer. It had waited ten seconds for a button that would never have come back.
+
+## 2026-12-29 - Phase 463: plain words on the pages
+
+The pages used names that only we know. Somebody new had to learn that a "brain" is a model, a "shootout" a comparison,
+a "capsule" the record of a run, a "filebase" a filesystem, "swarm topology" the list of an agent's helpers and a
+"principal" whoever a token belongs to.
+
+- The pages say model, comparison, run record, filesystem, helpers, deeper model and token. Models is called what the menu
+  calls it, and its columns say "First word" and "Tokens/s", with what that means under the pointer.
+- Routes, fields, MCP tools and their arguments keep their names (`brain`, `run_model_shootout`, `seal_agent_capsule`):
+  agents and scripts are written against them. The docs name both where somebody meets both.
+- What the backend says to whoever uses Autopilot or drafts a config speaks of the model too. An error for a run without
+  one names the argument `brain` and its four forms, because the caller of a route reads it as well.
+- A run record is described by what it has, a checksum that shows a later change. "Immutable" promised more: whoever can
+  write the database file can change a row.
+- The command palette still finds a page by its old name.
+- `readable.mjs` reads every page for the old words. The audit log is left out: it shows what was recorded.

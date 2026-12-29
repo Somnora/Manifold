@@ -126,11 +126,11 @@ export default function ModelsHubPage() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
-            Model Hub
+            Models
           </h1>
           <p className="mt-0.5 text-sm text-zinc-500">
-            Unified cloud GPUs, Apple Silicon MLX, llama-server, Ollama, and
-            frontier models behind one /v1 gateway.
+            Every model you can use: on GPU machines, on this computer, or from a
+            company&rsquo;s API.
           </p>
         </div>
 
@@ -163,9 +163,9 @@ export default function ModelsHubPage() {
       <div className="flex w-fit overflow-hidden rounded border border-zinc-300 bg-white text-xs">
         {(
           [
-            ["models", "Live Models & Runners"],
-            ["local", "Own It Locally & Pulls"],
-            ["evals", "Shootouts & Capsules"],
+            ["models", "All models"],
+            ["local", "On this computer"],
+            ["evals", "Comparisons & run records"],
           ] as [HubTab, string][]
         ).map(([key, label]) => (
           <button
@@ -201,7 +201,7 @@ export default function ModelsHubPage() {
           <section className="overflow-hidden rounded-lg border border-zinc-200 bg-white">
             <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-4 py-2.5">
               <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-600">
-                Unified Live Models {brains ? `(${brains.length})` : "(—)"}
+                Models you can use now {brains ? `(${brains.length})` : "(—)"}
               </h2>
               <button
                 type="button"
@@ -216,11 +216,11 @@ export default function ModelsHubPage() {
               <table className="w-full text-xs">
                 <thead className="border-b border-zinc-100 bg-zinc-50/50 text-left uppercase tracking-wide text-zinc-500">
                   <tr>
-                    <th className="px-4 py-2 font-medium">Model / Ref</th>
-                    <th className="px-3 py-2 font-medium">Engine / Location</th>
-                    <th className="px-3 py-2 text-right font-medium">Ctx</th>
-                    <th className="px-3 py-2 text-right font-medium">TTFT</th>
-                    <th className="px-3 py-2 text-right font-medium">Tok/s</th>
+                    <th className="px-4 py-2 font-medium">Model</th>
+                    <th className="px-3 py-2 font-medium">Runs on</th>
+                    <th className="px-3 py-2 text-right font-medium" title="How many tokens it can read at once">Context</th>
+                    <th className="px-3 py-2 text-right font-medium" title="Time until the first word of an answer">First word</th>
+                    <th className="px-3 py-2 text-right font-medium" title="Tokens written per second">Tokens/s</th>
                     <th className="px-3 py-2 text-right font-medium">$/hr</th>
                     <th className="px-3 py-2 font-medium">Status</th>
                     <th className="px-4 py-2 text-right font-medium">
@@ -410,7 +410,7 @@ export default function ModelsHubPage() {
                         className="px-4 py-8 text-center text-sm text-zinc-500"
                       >
                         No models serving yet. Click &ldquo;+ Deploy Any
-                        Model&rdquo; or start a local MLX / llama-server runner.
+                        Model&rdquo; or start one on this computer.
                       </td>
                     </tr>
                   )}
@@ -423,11 +423,10 @@ export default function ModelsHubPage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-zinc-900">
-                  Managed Local Workstation Runners (127.0.0.1)
+                  Models Manifold runs on this computer
                 </h2>
                 <p className="text-xs text-zinc-500">
-                  Apple Silicon MLX and llama.cpp servers supervised directly by
-                  Manifold.
+                  Free, with MLX or llama.cpp. Only this computer can reach them.
                 </p>
               </div>
               <div className="flex items-center gap-2 text-xs">
@@ -458,8 +457,8 @@ export default function ModelsHubPage() {
 
             {localRunners && localRunners.runners.length === 0 ? (
               <p className="mt-3 text-xs text-zinc-500">
-                No managed local runners active. Click &ldquo;+ Local MLX /
-                llama.cpp&rdquo; to launch one on loopback.
+                None is running. Start one with &ldquo;+ Local MLX /
+                llama.cpp&rdquo;.
               </p>
             ) : (
               <div className="mt-3 space-y-2">
@@ -758,7 +757,7 @@ function DeployModelWizard({
         pickedRegion || candidateRegions(hw)[0] || undefined;
       await api.deployModel({
         model_id: asked.model_id,
-        purpose: purpose.trim() || "Model Hub deploy",
+        purpose: purpose.trim() || "Models page deploy",
         workload,
         target_context: targetCtx,
         engine_preference: enginePref,
@@ -846,7 +845,7 @@ function DeployModelWizard({
                 className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
               >
                 <option value="agent">Agent (tool + reasoning)</option>
-                <option value="swarm">Swarm (high concurrency)</option>
+                <option value="swarm">Many agents at once</option>
                 <option value="chat">Interactive Chat</option>
               </select>
             </label>

@@ -106,7 +106,7 @@ const runner = { id: "lr_1", engine: "llamacpp", model: FILE, served_model: FILE
 const brain = { ref: "local:x/m", kind: "local", label: FILE, model: FILE, detail: "", ready: false };
 runners = [runner];
 brains = [brain];
-await form.getByRole("button", { name: "Start Runner" }).click();
+await form.getByRole("button", { name: "Start model" }).click();
 await form.waitFor({ state: "detached" });
 ok(sent.at(-1)[1] === "/local-runners/start" && sent.at(-1)[2].model === FILE,
    "the server is started with it");
@@ -124,7 +124,7 @@ ok((await form.getByLabel(/^Model/).inputValue()) === FILE, "and can be tried ag
 await page.keyboard.press("Escape");
 
 // 5. Delete it.
-await page.getByRole("button", { name: "Own It Locally & Pulls" }).click();
+await page.getByRole("button", { name: "On this computer" }).click();
 await mine.getByRole("button", { name: "Delete" }).click();
 ok((await form.innerText()).includes(FILE) && sent.at(-1)[0] !== "DELETE",
    "deleting asks first");

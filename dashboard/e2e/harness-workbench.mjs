@@ -172,8 +172,8 @@ await page.unroute(/\/approvals\/[^/]+$/);
 
 // 2. Model Hub (/models): Deploy Any Model + Connect Any Agent + Tabs
 await page.goto(`${BASE}/models`, { waitUntil: "networkidle" });
-await page.getByRole("heading", { name: /Model Hub/i }).waitFor({ timeout: 15000 });
-ok(true, "/models Model Hub heading renders");
+await page.getByRole("heading", { name: "Models", exact: true }).waitFor({ timeout: 15000 });
+ok(true, "/models has its heading");
 
 // A signed-in program and a paid API cannot be asked through /v1. Their
 // Workbench, Connect and Terminal all ended in a refusal, and for somebody who
@@ -302,10 +302,10 @@ await page.keyboard.press("Escape");
 await connectHeading.waitFor({ state: "detached", timeout: 5000 });
 
 // Shootouts & Capsules tab on /models
-await page.getByRole("button", { name: /Shootouts & Capsules/i }).click();
-await page.getByRole("button", { name: /Model Shootouts/i }).waitFor({ timeout: 10000 });
+await page.getByRole("button", { name: "Comparisons & run records" }).click();
+await page.getByRole("button", { name: /^Comparisons \(/ }).waitFor({ timeout: 10000 });
 await page.route(`${BASE}/brains`, onlyThese);
-await page.getByRole("button", { name: /\+ Launch Model Shootout/i }).click();
+await page.getByRole("button", { name: "+ Compare models" }).click();
 await page.locator("#new-shootout-title").waitFor({ state: "visible", timeout: 10000 });
 // Its two models had to be typed from memory.
 const model = (which) => page.getByLabel(`Model of candidate ${which}`);
@@ -325,8 +325,8 @@ ok(await takes(page.getByLabel(/Stop at this cost/), "0.25") &&
 await page.keyboard.press("Escape");
 await page.locator("#new-shootout-title").waitFor({ state: "detached", timeout: 5000 });
 await page.unroute(`${BASE}/brains`, onlyThese);
-await page.getByRole("button", { name: /Agent Capsules/i }).click();
-ok(true, "/models Shootouts & Capsules tab + Launch Shootout modal work cleanly");
+await page.getByRole("button", { name: /^Run records \(/ }).click();
+ok(true, "/models: comparisons, run records and the form for a new comparison open");
 
 // 3. Agent Workbench (/workbench)
 await page.goto(`${BASE}/workbench`, { waitUntil: "networkidle" });

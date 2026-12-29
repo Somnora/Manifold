@@ -160,16 +160,16 @@ await check({
 
   // 6. A comparison: one model solves the task, the other never answers.
   await page.goto(`${base}/workbench/?tab=evals`, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "+ Launch Model Shootout" }).click();
+  await page.getByRole("button", { name: "+ Compare models" }).click();
   const form = page.getByRole("dialog");
-  await form.getByLabel("Shootout name").fill("sum");
+  await form.getByLabel("Name of the comparison").fill("sum");
   await form.getByLabel("Folder on this machine").fill(repo);
   await form.getByLabel(/^Inline Task Goal/).fill("Correct the sum in calc.py");
   await form.getByLabel(/^Check Command/).fill(`grep "${FIX}" calc.py`);
   await form.getByLabel("Model of candidate A").fill(`local:e2e/${MODEL}`);
   await form.getByLabel("Model of candidate B").fill(`local:e2e/${DEAD}`);
   await shot("6-comparison-form");
-  await form.getByRole("button", { name: "Start Shootout" }).click();
+  await form.getByRole("button", { name: "Start comparison" }).click();
   await form.waitFor({ state: "detached" });
   const board = page.locator("section", { hasText: "sum" });
   await board.getByText("completed", { exact: true }).waitFor({ timeout: 60000 });
@@ -186,7 +186,7 @@ await check({
 
   // 7. What the winner did is read when somebody opens its capsule: the list
   // the page asks for every few seconds has no turns and no patch.
-  await page.getByRole("button", { name: /^Agent Capsules/ }).click();
+  await page.getByRole("button", { name: /^Run records \(/ }).click();
   const solved = page.locator("tr", { hasText: "Correct the sum in calc.py" })
     .filter({ hasText: `local:e2e/${MODEL}` });
   await solved.getByText("PASSED", { exact: true }).waitFor();
@@ -198,7 +198,7 @@ await check({
   await shot("8-capsule");
   await capsule.getByRole("button", { name: "Close" }).click();
   await capsule.waitFor({ state: "detached" });
-  await page.getByRole("button", { name: /^Model Shootouts/ }).click();
+  await page.getByRole("button", { name: /^Comparisons \(/ }).click();
 
   // 8. A check that passes before any work proves nothing.
   const trivial = await post("/harness/evals", {

@@ -30,7 +30,7 @@ async def check(orchestrator, template, parameters: dict, *, provider: str,
             422, f"Nothing was queued: {template.name} is a server and "
                  f"never ends by itself, so a machine launched only for it "
                  f"would cost money until you cancel the job, without the "
-                 f"idle timeout. Deploy the model from the Model Hub "
+                 f"idle timeout. Deploy the model from the Models page "
                  f"(POST /models/deploy with auto_launch), or launch an "
                  f"instance and run {template.name} there without "
                  f"auto_manage.")

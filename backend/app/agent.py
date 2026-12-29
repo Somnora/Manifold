@@ -452,7 +452,7 @@ class Autopilot:
                                 route_error_from_upstream(exc).code == "context_length_exceeded")
                     if too_long or patience.tries or failures >= MAX_CONSECUTIVE_FAILURES:
                         what = ("the model reads too little for this run" if too_long
-                                else "brain unreachable")
+                                else "the model gave no answer")
                         self._finish(run_id, seq, "failed", error=f"{what}: {said}")
                         return
                     await self._sleep(2)
@@ -476,8 +476,8 @@ class Autopilot:
                                      error="the model's replies kept reaching "
                                            "their token limit before an action"
                                            if reply.cut else
-                                           "brain kept producing unparseable "
-                                           "output")
+                                           "the model kept giving answers without "
+                                           "an action that can be read")
                         return
                     messages.append({"role": "user",
                                      "content": json.dumps(observation)})
@@ -633,7 +633,7 @@ class Autopilot:
                     messages: list[dict]) -> ShortAnswer:
         client = client_fn()
         if client is None:
-            raise ModelClientError("brain unreachable: no connection/client",
+            raise ModelClientError("no connection to the model",
                                    unreachable=True)
         try:
             reply = await short_answer(client, port, {

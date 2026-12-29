@@ -1003,7 +1003,7 @@ own that work at the same time, each with a role, a goal and, if you like,
 another model or a LoRA adapter. The model gets the tools `spawn_subagent`,
 `message_subagent`, `wait_subagents`, `integrate_subagent_diff` and
 `cancel_subagent`. An outside agent has the same over the MCP bridge, and a
-person under Swarm Topology in the Workbench.
+person under Helpers in the Workbench.
 
 The role decides where a helper works: a `coder` in a private copy of the
 folder, a `verifier` in the coordinator's folder itself, a `planner`,
@@ -1083,7 +1083,7 @@ alias that allows it.
 
 ## Comparing models
 
-`POST /harness/evals` (the Workbench's Shootouts tab, or `run_model_shootout`
+`POST /harness/evals` (Compare models in the Workbench, or `run_model_shootout`
 over MCP; admins only) gives several models the same tasks and scores them.
 Each run is a session on its own copy of the folder.
 

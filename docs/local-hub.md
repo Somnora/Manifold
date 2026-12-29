@@ -12,7 +12,7 @@ No cloud account is needed for this.
 
 1. **Install a program that runs models.** On a Mac: `brew install llama.cpp`.
    Ollama and LM Studio work as well.
-2. **Find a model.** Models page -> **Own It Locally & Pulls**. Type a Hugging
+2. **Find a model.** Models page -> **On this computer**. Type a Hugging
    Face repository, or paste a link to it or to one of its files, and choose
    **Show files**. Look for repositories whose name ends in GGUF.
 3. **Download one file.** The list shows the size of each and marks those that
@@ -45,9 +45,9 @@ A runner started with the name of a repository instead of a file downloads the
 model itself, without showing how far it is, and keeps it in `~/.cache`, not in
 Manifold's library.
 
-## Brains
+## Models that can drive a run
 
-A *brain* is any model that can drive an Autopilot run. Three kinds, one
+The API and the MCP tools call such a model a *brain*. Four kinds, one
 OpenAI-compatible interface:
 
 | Kind | Example | How it appears |
@@ -90,8 +90,8 @@ OpenAI-compatible interface:
   another number. Each step sends the whole conversation and is paid for.
   A token limit bounds that, on an agent session and on an Autopilot run. The
   limits in dollars count GPU machines only.
-- The Autopilot page lists everything currently available (the Brains
-  section) and its run form picks from the same list.
+- The Autopilot page lists everything currently available (Models that
+  can run it) and its run form picks from the same list.
 
 The page shows how many tokens each run used, with a "~" when the model did not
 say and it is an estimate. A run that reaches its token limit (`token_budget` in

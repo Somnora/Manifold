@@ -245,7 +245,7 @@ export function ShootoutCapsulesPanel() {
                 : "text-zinc-600 hover:bg-zinc-50"
             }`}
           >
-            Model Shootouts {evals ? `(${evals.length})` : "(—)"}
+            Comparisons {evals ? `(${evals.length})` : "(—)"}
           </button>
           <button
             type="button"
@@ -256,7 +256,7 @@ export function ShootoutCapsulesPanel() {
                 : "text-zinc-600 hover:bg-zinc-50"
             }`}
           >
-            Agent Capsules {capsules ? `(${capsules.length})` : "(—)"}
+            Run records {capsules ? `(${capsules.length})` : "(—)"}
           </button>
         </div>
 
@@ -267,7 +267,7 @@ export function ShootoutCapsulesPanel() {
               onClick={() => setShowExportModal(true)}
               className="rounded border border-teal-600 bg-teal-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-500"
             >
-              Export {selectedCaps.length} to Distillation Dataset
+              Make a training file ({selectedCaps.length} selected)
             </button>
           )}
           <button
@@ -275,7 +275,7 @@ export function ShootoutCapsulesPanel() {
             onClick={() => setShowShootoutModal(true)}
             className="rounded bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800"
           >
-            + Launch Model Shootout
+            + Compare models
           </button>
         </div>
       </div>
@@ -292,12 +292,12 @@ export function ShootoutCapsulesPanel() {
             error={evalsErr}
             stale={evalsStale}
             lastSuccess={evalsLast}
-            what="model shootouts"
+            what="comparisons"
           />
           {evals !== null && evals.length === 0 && (
             <div className="rounded-lg border border-dashed border-zinc-200 bg-white p-8 text-center">
               <p className="text-sm font-medium text-zinc-700">
-                No model shootouts yet
+                No comparisons yet
               </p>
               <p className="mt-1 text-xs text-zinc-500">
                 Give two or more local or cloud models the same tasks, each on
@@ -357,7 +357,7 @@ export function ShootoutCapsulesPanel() {
                     onClick={() => cancelEval(ev.id)}
                     className="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50"
                   >
-                    Cancel Shootout
+                    Cancel comparison
                   </button>
                 )}
               </div>
@@ -449,16 +449,16 @@ export function ShootoutCapsulesPanel() {
             error={capsErr}
             stale={capsStale}
             lastSuccess={capsLast}
-            what="agent run capsules"
+            what="run records"
           />
           {capsules !== null && capsules.length === 0 && (
             <div className="rounded-lg border border-dashed border-zinc-200 bg-white p-8 text-center">
               <p className="text-sm font-medium text-zinc-700">
-                No sealed Agent Run Capsules yet
+                No run records yet
               </p>
               <p className="mt-1 text-xs text-zinc-500">
-                Completed Agent Workbench sessions and Model Shootouts
-                automatically seal immutable SHA-256 capsules here.
+                What an agent did, step by step, with a checksum that shows any
+                later change. Finished sessions and comparisons put theirs here by themselves.
               </p>
             </div>
           )}
@@ -469,7 +469,7 @@ export function ShootoutCapsulesPanel() {
                 <thead className="bg-zinc-50 text-left uppercase tracking-wide text-zinc-500">
                   <tr>
                     <th className="px-3 py-2">Sel</th>
-                    <th className="px-3 py-2">Capsule</th>
+                    <th className="px-3 py-2">Record</th>
                     <th className="px-3 py-2">Goal</th>
                     <th className="px-3 py-2">Model</th>
                     <th className="px-3 py-2">Verify</th>
@@ -487,7 +487,7 @@ export function ShootoutCapsulesPanel() {
                           type="checkbox"
                           checked={selectedCaps.includes(c.id)}
                           onChange={() => toggleSelect(c.id)}
-                          aria-label={`Select capsule ${c.id}`}
+                          aria-label={`Select run record ${c.id}`}
                         />
                       </td>
                       <td className="px-3 py-2 font-mono text-zinc-700">
@@ -605,7 +605,7 @@ function NewShootoutModal({
   onClose: () => void;
   onCreated: () => void;
 }) {
-  const [name, setName] = useState("Model Shootout");
+  const [name, setName] = useState("Comparison");
   const [workspaceRoot, setWorkspaceRoot] = useState("");
   const [goal, setGoal] = useState("");
   const [verifyCmd, setVerifyCmd] = useState("pytest -q");
@@ -664,7 +664,7 @@ function NewShootoutModal({
       >
         <div className="flex items-center justify-between">
           <h3 id="new-shootout-title" className="text-sm font-semibold">
-            Launch Head-to-Head Model Shootout
+            Compare models
           </h3>
           <button
             type="button"
@@ -683,7 +683,7 @@ function NewShootoutModal({
 
         <div className="grid grid-cols-2 gap-3 text-xs">
           <label className="space-y-1">
-            <span className="font-medium text-zinc-700">Shootout name</span>
+            <span className="font-medium text-zinc-700">Name of the comparison</span>
             <input
               required
               value={name}
@@ -813,7 +813,7 @@ function NewShootoutModal({
             disabled={busy}
             className="rounded bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
           >
-            {busy ? "Launching..." : "Start Shootout"}
+            {busy ? "Launching..." : "Start comparison"}
           </button>
         </div>
       </form>

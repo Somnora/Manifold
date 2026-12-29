@@ -251,7 +251,7 @@ function Filesystems() {
         className="flex flex-wrap items-end gap-3 rounded-lg border border-zinc-200 bg-white p-4"
       >
         <label className="block text-xs font-medium text-zinc-600">
-          New filebase
+          New filesystem
           <input
             className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
             placeholder="e.g. training-data"
