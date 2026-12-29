@@ -34,6 +34,7 @@ import {
 import { LifecyclePipeline } from "@/components/LifecyclePipeline";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatDate, formatDuration } from "@/lib/format";
+import { jobsByGoal, jobTitle } from "@/lib/jobGoals";
 
 // Accept a pasted HuggingFace URL or a bare id, and trim stray whitespace /
 // trailing punctuation (a trailing ";" once caused a serve failure).
@@ -162,7 +163,9 @@ export default function JobsPage() {
       .then((r) => {
         setTemplates(r.templates);
         setTemplateErrors(r.errors);
-        if (r.templates.length > 0) setSelected((v) => v || r.templates[0].name);
+        // The pinned ones come first. Without one, nobody has said what they want.
+        const first = r.templates[0];
+        if (first?.favorite) setSelected((v) => v || first.name);
       })
       .catch((e) => setError(e.message));
   }
@@ -180,7 +183,12 @@ export default function JobsPage() {
     connected.length > 0 && connected.every((i) => noPlaceFor(t, i));
   const target = connected.find((i) => i.id === targetInstance);
   const label = (t: Template) =>
-    nowhere(t) ? `${t.name} (needs a filesystem)` : t.name;
+    nowhere(t) ? `${jobTitle(t.name)} (needs a filesystem)` : jobTitle(t.name);
+  function choose(name: string) {
+    setSelected(name);
+    setSeed(null);
+    setTraining(null);
+  }
   const offersToStop =
     !auto.enabled &&
     targetInstance !== "" &&
@@ -416,7 +424,7 @@ export default function JobsPage() {
         <div className="space-y-4 rounded-lg border border-zinc-200 bg-white p-5">
           <div className="block text-xs font-medium text-zinc-600">
             <div className="flex items-center justify-between">
-              <span>Template</span>
+              <span>What do you want to do?</span>
               {/* One star, acting on the SELECTED template. The backend
                   sorts favorites first, so the reward for starring is
                   immediate: your job stops hiding in a 20-entry list. */}
@@ -443,42 +451,40 @@ export default function JobsPage() {
               aria-label="Template"
               className="mt-1 w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
               value={selected}
-              onChange={(e) => {
-                setSelected(e.target.value);
-                setSeed(null);
-                setTraining(null);
-              }}
+              onChange={(e) => choose(e.target.value)}
             >
-              {templates.some((t) => t.favorite) ? (
-                <>
-                  <optgroup label="Favorites">
-                    {templates
-                      .filter((t) => t.favorite)
-                      .map((t) => (
-                        <option key={t.name} value={t.name}>
-                          {label(t)}
-                        </option>
-                      ))}
-                  </optgroup>
-                  <optgroup label="All templates">
-                    {templates
-                      .filter((t) => !t.favorite)
-                      .map((t) => (
-                        <option key={t.name} value={t.name}>
-                          {label(t)}
-                        </option>
-                      ))}
-                  </optgroup>
-                </>
-              ) : (
-                templates.map((t) => (
-                  <option key={t.name} value={t.name}>
-                    {label(t)}
-                  </option>
-                ))
-              )}
+              <option value="">Choose one</option>
+              {jobsByGoal(templates).map(([goal, jobs]) => (
+                <optgroup key={goal} label={goal}>
+                  {jobs.map((t) => (
+                    <option key={t.name} value={t.name}>
+                      {label(t)}
+                      {jobTitle(t.name) !== t.name && ` · ${t.name}`}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
             </select>
           </div>
+          {!template &&
+            jobsByGoal(templates).map(([goal, jobs]) => (
+              <div key={goal}>
+                <p className="text-xs font-medium text-zinc-500">{goal}</p>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {jobs.map((t) => (
+                    <button
+                      key={t.name}
+                      type="button"
+                      onClick={() => choose(t.name)}
+                      title={`${t.name}: ${t.description}`}
+                      className="rounded border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-left text-xs font-medium text-zinc-800 hover:border-zinc-900"
+                    >
+                      {label(t)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
           {template && (
             <>
               {/* The launch decision is made here: what this job does and
@@ -1088,7 +1094,10 @@ function TaskCard({
               auto-manage
             </span>
           )}
-          <span className="text-sm font-medium">{task.template}</span>
+          <span className="text-sm font-medium">{jobTitle(task.template)}</span>
+          {jobTitle(task.template) !== task.template && (
+            <span className="font-mono text-xs text-zinc-500">{task.template}</span>
+          )}
           <span className="font-mono text-xs text-zinc-400">{task.id}</span>
           {task.created_by && (
             <span

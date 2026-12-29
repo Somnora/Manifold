@@ -24527,3 +24527,19 @@ a "capsule" the record of a run, a "filebase" a filesystem, "swarm topology" the
   write the database file can change a row.
 - The command palette still finds a page by its old name.
 - `readable.mjs` reads every page for the old words. The audit log is left out: it shows what was recorded.
+
+## 2026-12-29 - Phase 464: the Jobs page starts from what somebody wants
+
+The form opened on `axolotl-finetune`, the first of 21 names in the alphabet, with fields called `config_path` and
+`output_dir`. A model server showed 21 fields, of which one has to be filled in.
+
+- The page asks "What do you want to do?" and lists the jobs by goal, in words. The template's own name stands beside the
+  title in the list and on the job's card: the API, the agents and the docs know it by that one. Nothing is chosen for
+  somebody who has not said what they want; a pinned job is, as before.
+- The titles live in the dashboard (`lib/jobGoals.ts`), not in the templates. A new template key would change every run
+  record's frozen template and needs four places in the backend, for words that only this page shows. A test compares the
+  list with `templates/`, and one that somebody wrote stands under "Your own templates" with its own name.
+- A field has a title, and its name at the right, where the type stood: the control shows the type already.
+- More than four optional fields are folded behind "More options", which counts what was set in there. A field that the
+  chosen model needs stands outside. The fold opens when a value in it is refused: a browser cannot point at a field in a
+  closed one, and the button would do nothing.

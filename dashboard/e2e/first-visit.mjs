@@ -299,14 +299,19 @@ const install = async (status) => {
   const refused = [];
   page.on("response", (r) => r.status() >= 400 && refused.push(r.url().replace(BASE, "")));
   await visit(page, `${BASE}/jobs`, "/templates");
-  await page.getByText(/is shown here once .+ is filled in/).waitFor();
+  const template = page.locator("select").first();
+  ok(await template.inputValue() === "", "nothing is chosen for somebody who has not said what they want");
+  await page.getByRole("button", { name: /^Teach a language model with your data/ }).click();
+  ok(await template.inputValue() === "axolotl-finetune", "a job is chosen by what it is for");
+  await page.getByText("is shown here once this is filled in: Training config file").waitFor();
   await page.waitForTimeout(600);
   ok(refused.length === 0 && await page.getByRole("button", { name: "Edit as config" }).isDisabled(),
      `the job form says what the config still needs (${refused})`);
-  const template = page.locator("select").first();
   await template.locator('option[value="vllm-serve"]').waitFor({ state: "attached" });
   await template.selectOption("vllm-serve");
-  await page.getByLabel(/^model_id/).waitFor();
+  const named = (name) => page.locator(`[name="${name}"]`);
+  await named("model_id").waitFor();
+  ok(!await named("max_context").isVisible(), "what a model can run without is folded away");
   await page.getByRole("button", { name: "Queue job" }).click();
   await page.waitForTimeout(500);
   const [top, bar] = await page.evaluate(() => [
@@ -314,27 +319,32 @@ const install = async (status) => {
       ? document.activeElement.getBoundingClientRect().top : -1,
     document.querySelector("header, nav").getBoundingClientRect().bottom]);
   ok(top >= bar, `a job without its model: the empty field is in view (${top} >= ${bar})`);
-  await page.getByLabel(/^model_id/).fill("org/model");
+  await named("model_id").fill("org/model");
   ok(await page.locator("pre").getByText("org/model").first().waitFor().then(() => true, () => false),
      "and with it the config is there");
 
   // Which values a parameter takes was found out by the job's own script, on a
   // machine that had been launched for it.
   await template.selectOption("llm-synthesize");
-  const format = page.getByLabel(/^output_format/);
+  await page.getByText(/^More options/).click();
+  const format = named("output_format");
   ok((await format.locator("option").allTextContents()).join() === "records,alpaca",
      "a parameter with two values is a choice of two");
-  await page.getByLabel(/^input_path/).fill("rows.csv");
-  await page.getByLabel(/^instruction/).fill("Summarize");
+  await named("input_path").fill("rows.csv");
+  await named("instruction").fill("Summarize");
   await format.selectOption("alpaca");
   ok(await page.locator("pre").getByText("alpaca").first().waitFor().then(() => true, () => false),
      "and what is chosen is in the config");
-  const share = page.getByLabel(/^holdout_pct/);
+  const share = named("holdout_pct");
   await share.fill("60");
   ok(await page.getByText("'holdout_pct' takes 0 to 50, not 60").waitFor().then(() => true, () => false) &&
-     await page.getByText("integer, 0 to 50").count() === 1 &&
+     await page.getByText("holdout_pct, 0 to 50").count() === 1 &&
      await share.evaluate((e) => !e.checkValidity()),
      "a number outside of its range is refused, and the range stands there");
+  await page.getByText(/^More options/).click();
+  const closed = !await share.isVisible();
+  await page.getByRole("button", { name: "Queue job" }).click();
+  ok(closed && await share.waitFor().then(() => true, () => false), "a closed fold opens for the field that is wrong");
   await page.close();
 }
 {
@@ -387,6 +397,7 @@ const install = async (status) => {
   ok(cheapest(name), `the workspace form proposes the cheapest GPU (${name})`);
 
   await visit(page, `${BASE}/jobs`, "/templates");
+  await page.getByRole("button", { name: "Check that the GPU works" }).click();
   name = await proposes(page.locator("div", { hasText: "Estimated cost" }).last()
     .locator("xpath=.."));
   ok(cheapest(name), `a job's cost is estimated for a GPU (${name})`);
@@ -469,7 +480,7 @@ const install = async (status) => {
   await page.getByRole("button", { name: /^Save to configs\/distill-kept-tags\.yaml/ }).click();
   await page.getByRole("button", { name: "Fill in the training job" }).click();
   const form = [await page.getByLabel("Template", { exact: true }).inputValue(),
-    await page.getByLabel(/^config_path/).inputValue(), await page.getByLabel(/^output_dir/).inputValue()];
+    ...await Promise.all(["config_path", "output_dir"].map((name) => page.locator(`[name="${name}"]`).inputValue()))];
   ok(String(form) === "axolotl-finetune,distill-kept-tags.yaml,kept-tags-lora",
      `what was saved is filled into the training job (${form})`);
   await page.getByRole("button", { name: "Queue job" }).click();

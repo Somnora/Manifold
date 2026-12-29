@@ -62,6 +62,8 @@ for (const [name, path, asksFor, ...opened] of [
     ["the run records", () => page.getByRole("button", { name: /^Run records \(/ }).click()],
     ["a new comparison", () => press("+ Compare models")]],
   ["Jobs", "/jobs", "/templates",
+    ["a job that is chosen", () => press("Run a model on a GPU (vLLM)")],
+    ["its rare options", () => page.getByText(/^More options/).click()],
     ["a template that is written", () => press("New template")],
     ["a config that is drafted", () => press("Draft a config")]],
   ["Storage", "/storage", "/filesystems"],

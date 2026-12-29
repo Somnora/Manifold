@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, type Template, type TemplateParameter } from "@/lib/api";
+import { fieldTitle } from "@/lib/jobGoals";
 
 // What was typed, or the template's default.
 function valueOf(p: TemplateParameter, values: Record<string, string>): string {
@@ -15,6 +16,9 @@ function rangeOf({ min, max }: TemplateParameter): string {
   if (min != null) return `, ${min} or more`;
   return max != null ? `, ${max} or less` : "";
 }
+
+// So many optional fields are shown without being asked for.
+const FEW = 4;
 
 // The whole point of this component: it renders ANY template's parameter
 // schema. Adding a new template YAML requires zero frontend changes.
@@ -47,6 +51,7 @@ export function ParameterForm({
   const [renderedYaml, setRenderedYaml] = useState("");
   const [renderError, setRenderError] = useState("");
   const [paramLineMapping, setParamLineMapping] = useState<Record<string, number[]>>({});
+  const [more, setMore] = useState(false);
   const [focusedField, setFocusedField] = useState<string | null>(null);
 
   const currentValue = (p: TemplateParameter) => valueOf(p, values);
@@ -76,7 +81,7 @@ export function ParameterForm({
   // There is no config without these, so none is asked for.
   const missing = template.parameters
     .filter((p) => p.required && currentValue(p) === "")
-    .map((p) => p.name)
+    .map((p) => fieldTitle(p.name))
     .join(", ");
 
   // Debounced live render
@@ -137,6 +142,96 @@ export function ParameterForm({
   const field =
     "w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm transition-colors focus:border-teal-500 focus:ring-1 focus:ring-teal-500";
 
+  // What has to be filled in stands first, and so does what the chosen model
+  // needs. The rest is folded away when it is much: a model server has 20 of them.
+  const optional = template.parameters.filter((p) => !p.required && !suggested?.[p.name]);
+  const folded = optional.length > FEW ? optional : [];
+  const changed = folded.filter(
+    (p) => values[p.name] && values[p.name] !== String(p.default ?? ""),
+  ).length;
+
+  const fieldFor = (p: TemplateParameter) => (
+      <label key={p.name} className="block text-xs font-medium text-zinc-600">
+        <span className="flex items-baseline justify-between mb-1.5">
+          <span>
+            {fieldTitle(p.name)}
+            {p.required && <span className="ml-1 text-red-500">*</span>}
+          </span>
+          <span className="font-normal text-zinc-400">
+            <span className="font-mono">{p.name}</span>
+            {rangeOf(p)}
+          </span>
+        </span>
+        {p.type === "boolean" ? (
+          <select
+            name={p.name}
+            className={field}
+            value={currentValue(p) || "false"}
+            onFocus={() => setFocusedField(p.name)}
+            onBlur={() => setFocusedField(null)}
+            onChange={(e) => change(p.name, e.target.value)}
+          >
+            <option value="true">true</option>
+            <option value="false">false</option>
+          </select>
+        ) : p.choices && !p.or_repo ? (
+          <select
+            name={p.name}
+            className={field}
+            value={currentValue(p)}
+            required={p.required}
+            onFocus={() => setFocusedField(p.name)}
+            onBlur={() => setFocusedField(null)}
+            onChange={(e) => change(p.name, e.target.value)}
+          >
+            {/* What is chosen is shown even when it is none of them. */}
+            {[...new Set([currentValue(p), ...p.choices.map(String)])].map((c) => (
+              <option key={c} value={c}>
+                {c || (p.choices?.includes("") ? "(empty)" : "Choose one")}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <>
+          <input
+            name={p.name}
+            className={field}
+            // A value it cannot take is no help in a closed fold.
+            onInvalid={() => setMore(true)}
+            list={p.choices ? `${p.name}-choices` : undefined}
+            type={p.type === "string" ? "text" : "number"}
+            step={p.type === "number" ? "any" : undefined}
+            min={p.min}
+            max={p.max}
+            value={currentValue(p)}
+            placeholder={p.default != null ? String(p.default) : ""}
+            required={p.required}
+            onFocus={() => setFocusedField(p.name)}
+            onBlur={() => setFocusedField(null)}
+            onChange={(e) => change(p.name, e.target.value)}
+          />
+          {p.choices && (
+            <datalist id={`${p.name}-choices`}>
+              {p.choices.map((c) => <option key={c} value={c} />)}
+            </datalist>
+          )}
+          </>
+        )}
+        <span className="mt-1 block font-normal text-zinc-400">
+          {p.description}
+        </span>
+        {suggested?.[p.name] && suggested[p.name] !== currentValue(p) && (
+          <button
+            type="button"
+            onClick={() => change(p.name, suggested[p.name])}
+            className="mt-1 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-normal text-amber-800 hover:bg-amber-100"
+          >
+            Models of this family need {suggested[p.name]} here. Fill it in
+          </button>
+        )}
+      </label>
+  );
+
   return (
     /* Single column on purpose. This form lives in the Jobs page's 460px
        left track; lg:grid-cols-2 split that into two ~197px halves, leaving
@@ -146,82 +241,22 @@ export function ParameterForm({
        money is spent, and it was unreadable at every real window size. */
     <div className="grid gap-6">
       <form onSubmit={handleSubmit} className="space-y-4">
-        {template.parameters.map((p) => (
-          <label key={p.name} className="block text-xs font-medium text-zinc-600">
-            <span className="flex items-baseline justify-between mb-1.5">
-              <span>
-                {p.name}
-                {p.required && <span className="ml-1 text-red-500">*</span>}
-              </span>
-              <span className="font-normal text-zinc-400">
-                {p.type}
-                {rangeOf(p)}
-              </span>
-            </span>
-            {p.type === "boolean" ? (
-              <select
-                className={field}
-                value={currentValue(p) || "false"}
-                onFocus={() => setFocusedField(p.name)}
-                onBlur={() => setFocusedField(null)}
-                onChange={(e) => change(p.name, e.target.value)}
-              >
-                <option value="true">true</option>
-                <option value="false">false</option>
-              </select>
-            ) : p.choices && !p.or_repo ? (
-              <select
-                className={field}
-                value={currentValue(p)}
-                required={p.required}
-                onFocus={() => setFocusedField(p.name)}
-                onBlur={() => setFocusedField(null)}
-                onChange={(e) => change(p.name, e.target.value)}
-              >
-                {/* What is chosen is shown even when it is none of them. */}
-                {[...new Set([currentValue(p), ...p.choices.map(String)])].map((c) => (
-                  <option key={c} value={c}>
-                    {c || (p.choices?.includes("") ? "(empty)" : "Choose one")}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <>
-              <input
-                className={field}
-                list={p.choices ? `${p.name}-choices` : undefined}
-                type={p.type === "string" ? "text" : "number"}
-                step={p.type === "number" ? "any" : undefined}
-                min={p.min}
-                max={p.max}
-                value={currentValue(p)}
-                placeholder={p.default != null ? String(p.default) : ""}
-                required={p.required}
-                onFocus={() => setFocusedField(p.name)}
-                onBlur={() => setFocusedField(null)}
-                onChange={(e) => change(p.name, e.target.value)}
-              />
-              {p.choices && (
-                <datalist id={`${p.name}-choices`}>
-                  {p.choices.map((c) => <option key={c} value={c} />)}
-                </datalist>
+        {template.parameters.filter((p) => !folded.includes(p)).map(fieldFor)}
+        {folded.length > 0 && (
+          <details
+            open={more}
+            onToggle={(e) => setMore(e.currentTarget.open)}
+            className="rounded border border-zinc-200 p-3"
+          >
+            <summary className="cursor-pointer text-xs font-medium text-zinc-600">
+              More options ({folded.length})
+              {changed > 0 && (
+                <span className="ml-2 font-normal text-teal-700">{changed} set</span>
               )}
-              </>
-            )}
-            <span className="mt-1 block font-normal text-zinc-400">
-              {p.description}
-            </span>
-            {suggested?.[p.name] && suggested[p.name] !== currentValue(p) && (
-              <button
-                type="button"
-                onClick={() => change(p.name, suggested[p.name])}
-                className="mt-1 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-normal text-amber-800 hover:bg-amber-100"
-              >
-                Models of this family need {suggested[p.name]} here. Fill it in
-              </button>
-            )}
-          </label>
-        ))}
+            </summary>
+            <div className="mt-3 space-y-4">{folded.map(fieldFor)}</div>
+          </details>
+        )}
         <div className="pt-2">
           <button
             type="submit"
@@ -251,7 +286,7 @@ export function ParameterForm({
         <div className="relative flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed">
           {missing ? (
             <p className="text-zinc-500">
-              The config is shown here once {missing} is filled in.
+              The config is shown here once this is filled in: {missing}.
             </p>
           ) : renderError ? (
             <p className="whitespace-pre-wrap text-amber-700">

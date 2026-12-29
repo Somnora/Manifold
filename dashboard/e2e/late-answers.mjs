@@ -341,7 +341,7 @@ async function modelFit() {
   await page.locator("select", { has: page.locator('option[value="vllm-serve"]') })
     .first().selectOption("vllm-serve");
   await page.getByLabel("Auto-manage the instance for this job").check();
-  const model = page.getByLabel(/^model_id/).first();
+  const model = page.locator('[name="model_id"]');
   const note = (name) => page.getByText(`${name} will not fit.`).count();
   await model.fill("org/big");
   ok(await until(() => big.asked() > 0), "the Jobs page asks whether the model fits");
@@ -375,7 +375,7 @@ async function jobPreview() {
   await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
   await page.locator("select", { has: page.locator('option[value="vllm-serve"]') })
     .first().selectOption("vllm-serve");
-  const model = page.getByLabel(/^model_id/).first();
+  const model = page.locator('[name="model_id"]');
   const shows = (name) => page.getByText(`serve: ${name}`, { exact: true }).count();
   await model.fill("org/late");
   await until(() => asked);
@@ -640,7 +640,7 @@ async function jobWithoutAFilesystem() {
   const named = (name) => templates.locator(`option[value="${name}"]`);
   const warning = page.getByText("so this job cannot run");
   await until(async () => /needs a filesystem/.test(await named("script-run").textContent()));
-  ok(await named("vllm-serve").textContent() === "vllm-serve",
+  ok(await named("vllm-serve").textContent() === "Run a model on a GPU (vLLM) · vllm-serve",
      "a job that needs no filesystem is not marked");
   await templates.selectOption("script-run");
   await warning.waitFor();
@@ -759,7 +759,7 @@ async function stopTheServer() {
   await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
   const template = page.locator("select", { has: page.locator('option[value="gpu-smoke"]') }).first();
   await template.selectOption("axolotl-finetune");
-  await page.getByLabel(/^config_path/).first().fill("c.yaml");
+  await page.locator('[name="config_path"]').fill("c.yaml");
   const box = page.getByLabel(/^Stop a model server there/);
   const runOn = page.locator("label", { hasText: /^Run on/ }).locator("select");
   await runOn.waitFor();
@@ -812,7 +812,7 @@ async function presetOfAModel() {
   await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
   await page.locator("select", { has: page.locator('option[value="vllm-serve"]') })
     .first().selectOption("vllm-serve");
-  const field = (name) => page.locator("label", { hasText: new RegExp(`^${name}`) }).locator("input").first();
+  const field = (name) => page.locator(`[name="${name}"]`);
   const shown = async () => (await Promise.all(["max_context", "tool_call_parser", "reasoning_parser"]
     .map((name) => field(name).inputValue()))).join(" ");
   const shows = async (what) => (await until(async () => (await shown()) === what)) || (await shown());
@@ -822,6 +822,11 @@ async function presetOfAModel() {
   await field("model_id").fill("Qwen/Qwen2.5-7B-Instruct");
   is = await shows("32768 hermes ");
   ok(is === true, `another model does not keep it (${is})`);
+  const more = page.getByText(/^More options/);
+  ok(/1 set|2 set|3 set/.test(await page.getByRole("button", { name: /^Qwen3.8 27B \(FP8\)/ }).click()
+    .then(() => more.innerText())), "what a preset set is counted while it is folded");
+  await field("model_id").fill("Qwen/Qwen2.5-7B-Instruct");
+  await more.click();
   await field("tool_call_parser").fill("mistral");
   await field("model_id").fill("Qwen/Qwen3.8-27B-FP8");
   is = await shows("16384 mistral qwen3");
