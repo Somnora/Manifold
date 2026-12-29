@@ -9,9 +9,12 @@ from ghcr, and the job burned a GPU boot just to die at `docker pull`.
 
 import time
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
-from app.image_checker import MockImageChecker, parse_image_ref
+from app import image_checker
+from app.image_checker import MockImageChecker, RealImageChecker, parse_image_ref
 from app.sidecar_client import MockSidecarClient
 from tests.test_auto_manage import _app, _fast, _queue_auto, _wait_lifecycle
 
@@ -37,6 +40,103 @@ def test_parse_image_ref_covers_the_template_registries():
     # No tag -> latest; digest refs split on @.
     assert parse_image_ref("nvidia/cuda")[2] == "latest"
     assert parse_image_ref("python@sha256:abc")[2] == "sha256:abc"
+    # Tag and digest together, as the tools that pin images write it.
+    assert parse_image_ref("vllm/vllm-openai:v1@sha256:abc") == (
+        "registry-1.docker.io", "vllm/vllm-openai", "sha256:abc")
+    assert parse_image_ref("localhost:5000/a/b@sha256:abc") == (
+        "localhost:5000", "a/b", "sha256:abc")
+
+
+# -- the real checker, against answers as the registries gave them on 2026-12-29 --
+
+DIGEST = "sha256:" + "4" * 64
+
+
+@pytest.fixture
+def registry(monkeypatch):
+    """A registry that hands out tokens. `has`: repository -> tags; `token`:
+    how it answers whoever asks for one; `requests`: what it was asked."""
+    class Registry:
+        has = {"library/python": {"3.11-slim", DIGEST}, "org/app": {"v1"}}
+        token = 200
+        requests: list[str] = []
+
+        def __call__(self, request):
+            path = request.url.path
+            self.requests.append(path)
+            if path == "/token":
+                return httpx.Response(self.token, json={"token": "t"} if self.token == 200
+                                      else {"errors": [{"code": "DENIED"}]})
+            repo, _, tag = path.removeprefix("/v2/").partition("/manifests/")
+            if repo not in self.has or "Authorization" not in request.headers:
+                return httpx.Response(401, headers={"WWW-Authenticate":
+                    f'Bearer realm="https://{request.url.host}/token",service="r",'
+                    f'scope="repository:{repo}:pull"'})
+            if tag not in self.has[repo]:
+                return httpx.Response(404, json={"errors": [{"code": "MANIFEST_UNKNOWN"}]})
+            return httpx.Response(200, headers={"Docker-Content-Digest": DIGEST})
+
+    answers, real = Registry(), httpx.AsyncClient
+    answers.requests = []
+    monkeypatch.setattr(image_checker.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(answers), **kw))
+    return answers
+
+
+async def test_an_image_that_is_there(registry):
+    checker = RealImageChecker()
+    found = await checker.image_exists("python:3.11-slim")
+    assert (found.exists, found.digest, found.needs_login) == (True, DIGEST, False)
+    asked = len(registry.requests)
+    assert await checker.image_exists("python:3.11-slim") is found
+    assert len(registry.requests) == asked
+    assert (await checker.image_exists(f"python:3.11-slim@{DIGEST}")).exists is True
+
+
+async def test_a_tag_that_is_not_there(registry):
+    checker = RealImageChecker()
+    missing = await checker.image_exists("python:3.11-slin")
+    assert missing.definitely_missing and "Docker Hub" in missing.detail
+    # Pushed a moment later: found at once, not after five minutes.
+    registry.has = {"library/python": {"3.11-slin"}}
+    assert (await checker.image_exists("python:3.11-slin")).exists is True
+
+
+@pytest.mark.parametrize("image,token", [
+    ("pyhton:3.11-slim", 200),              # Docker Hub: a token that opens nothing
+    ("ghcr.io/org/ap:v1", 403),             # ghcr.io: no token
+    ("registry.example.com/org/ap:v1", 401),
+])
+async def test_a_misspelled_repository_asks_for_a_login(registry, image, token):
+    registry.token = token
+    check = await RealImageChecker().image_exists(image)
+    assert check.exists is None and check.needs_login
+    assert "misspelled" in check.detail
+
+
+@pytest.mark.parametrize("token", [429, 503])
+async def test_a_registry_that_is_busy_says_nothing_about_the_image(registry, token):
+    registry.token = token
+    check = await RealImageChecker().image_exists("python:3.11-slim")
+    assert check.exists is None and not check.needs_login
+
+
+async def test_a_registry_with_a_password(monkeypatch):
+    real = httpx.AsyncClient
+    monkeypatch.setattr(image_checker.httpx, "AsyncClient", lambda **kw: real(
+        transport=httpx.MockTransport(lambda r: httpx.Response(
+            401, headers={"WWW-Authenticate": 'Basic realm="ours"'})), **kw))
+    assert (await RealImageChecker().image_exists("reg.example.com/a:1")).needs_login
+
+
+async def test_no_network_says_nothing_about_the_image(monkeypatch):
+    def gone(request):
+        raise httpx.ConnectError("no network")
+    real = httpx.AsyncClient
+    monkeypatch.setattr(image_checker.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(gone), **kw))
+    check = await RealImageChecker().image_exists("python:3.11-slim")
+    assert check.exists is None and not check.needs_login
 
 
 # -- auto-manage path: missing image -> failed, ZERO launches --------------------
@@ -57,6 +157,39 @@ def test_auto_managed_job_with_missing_image_never_launches(tmp_path):
         assert mock.launch_calls == []
         assert mock.instances == {}
         assert WHISPER_IMAGE in checker.checked
+
+
+def test_no_machine_is_launched_for_an_image_that_needs_a_login(tmp_path):
+    checker = MockImageChecker(private={WHISPER_IMAGE})
+    app, mock = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]),
+                     image_checker=checker)
+    with TestClient(app) as client:
+        failed = _wait_lifecycle(client, _queue_auto(client).json()["task"]["id"],
+                                 ("failed",))
+        assert "image cannot be pulled" in failed["lifecycle_detail"]
+        assert "No machine was launched" in failed["lifecycle_detail"]
+        assert mock.launch_calls == []
+
+
+def test_on_a_machine_that_runs_such_an_image_is_tried(tmp_path):
+    """Somebody may have logged in there, or built it there."""
+    from tests.test_reconcile import launch_connected
+
+    checker = MockImageChecker(private={GPU_SMOKE_IMAGE})
+    app, mock = _app(_fast(tmp_path), sidecar=MockSidecarClient(unpersisted=[]),
+                     image_checker=checker)
+    with TestClient(app) as client:
+        launch_connected(client)
+        task_id = client.post("/tasks", json={"template": "gpu-smoke", "parameters": {}}
+                              ).json()["task"]["id"]
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            task = client.get(f"/tasks/{task_id}").json()
+            if task["status"] in ("failed", "succeeded"):
+                break
+            time.sleep(0.02)
+        assert task["status"] == "succeeded", task["error"]
+        assert GPU_SMOKE_IMAGE in checker.checked
 
 
 # -- manual dispatch path: missing image -> failed before any docker run ---------

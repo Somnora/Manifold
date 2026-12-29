@@ -23911,3 +23911,26 @@ piece, and it had two faults that a test would have shown.
 
 **What this changes for a cleared warning:** it does not come back while its reason lasts. The machine's card, the budget
 under Spend and the settings page go on showing the state itself.
+
+## 2026-12-29 - Phase 428: an image that nobody can pull
+
+**Found** by the same list as 427: no test had ever run the code that asks a registry; all of them used the stand-in. So
+the real one was asked, about 28 names at eleven registries.
+
+**The faults**
+- A misspelled repository is not "not found" at Docker Hub, ghcr.io, nvcr.io, quay.io and GitLab. They answer as for a
+  private one: log in (401), or no token at all (403). The check called that "cannot tell" and let the job go on, so a
+  machine was launched and paid for until `docker pull` failed there. Only a wrong tag was caught. The case that this
+  check was written for in Phase 25, an image that vanished from ghcr.io, was among those it let pass.
+- `name:tag@sha256:...` was split into the wrong name and refused as missing, although Docker takes it.
+
+**Decided**
+- `needs_login` is a third answer between "missing" and "cannot tell". It stops a job for which a machine would be
+  launched: nobody has logged in to a registry there. On a machine that runs the job is sent as before, because somebody
+  may have logged in with `docker login` or built the image there.
+- A registry that is busy (429, 5xx) or a network that is gone still stops nothing.
+- Only what can be pulled is remembered for five minutes. An image that was pushed a moment ago is found at once.
+
+**Not done:** a login for private images on machines that Manifold launches. That needs a secret on the machine and a
+place to keep it; nobody has asked for it. Nor is the image asked for when a template is saved: a template may be written
+before its image is pushed.

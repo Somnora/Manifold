@@ -2705,10 +2705,12 @@ class Dispatcher:
 
     # -- image preflight ---------------------------------------------------------------
 
-    async def _image_preflight(self, template: JobTemplate) -> str | None:
+    async def _image_preflight(self, template: JobTemplate, *,
+                               new_machine: bool = False) -> str | None:
         """Verify the template's image exists in its registry BEFORE spending
         anything on it. Returns an error message when the image is
-        DEFINITIVELY missing; None to proceed.
+        DEFINITIVELY missing; None to proceed. `new_machine`: one is about to
+        be launched for this job, and nobody has logged in to a registry there.
 
         Fail-open on anything undetermined (network blip, gated registry):
         a flaky check must never become a wall in front of every launch. The
@@ -2725,6 +2727,11 @@ class Dispatcher:
         if check.definitely_missing:
             return (f"image not found: {template.image} ({check.detail}) — "
                     f"fix the template's image before re-queueing")
+        if new_machine and check.needs_login:
+            return (f"image cannot be pulled: {template.image} ({check.detail}). "
+                    f"No machine was launched. Correct the name in the template. "
+                    f"A private image runs on a machine that is up already, once "
+                    f"you have logged in there with `docker login`.")
         if check.exists is None:
             logger.warning("image preflight undetermined for %s: %s "
                            "(proceeding)", template.image, check.detail)
@@ -6266,7 +6273,7 @@ class Dispatcher:
         # docker-pull time that the template's image does not exist.
         template = self._template_for_task(job)
         if template is not None:
-            image_error = await self._image_preflight(template)
+            image_error = await self._image_preflight(template, new_machine=True)
             if image_error is not None:
                 self._fail(job, image_error)
                 return False

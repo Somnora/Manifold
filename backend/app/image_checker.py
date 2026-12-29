@@ -9,8 +9,14 @@ which is exactly what an instance does (no docker login is configured on
 instances).
 
 Policy: a definitive not-found / denied fails the job; anything we cannot
-determine (network error, a gated registry we cannot read anonymously) is
-fail-OPEN — a flaky check must never become a wall in front of every launch.
+determine (network error, a registry that is busy) is fail-OPEN — a flaky
+check must never become a wall in front of every launch.
+
+Between the two (Phase 428): Docker Hub, ghcr.io, nvcr.io, quay.io and GitLab
+do not say "not found" about a repository that they do not have. They ask for a
+login, as for a private one (`needs_login`). A machine that Manifold starts for
+one job has no login, so there it is as good as missing. On a machine that runs,
+somebody may have logged in, or built the image there, so the job is sent.
 """
 
 from __future__ import annotations
@@ -42,10 +48,16 @@ class ImageCheck:
     # Docker-Content-Digest header), "sha256:<64 hex>", or None when it did
     # not say. Phase 118: a cluster group pins every member to it.
     digest: str | None = None
+    # Nobody without a login gets it: a misspelled name, or a private image.
+    needs_login: bool = False
 
     @property
     def definitely_missing(self) -> bool:
         return self.exists is False
+
+
+def _named(api_host: str) -> str:
+    return "Docker Hub" if api_host == "registry-1.docker.io" else api_host
 
 
 def parse_image_ref(ref: str) -> tuple[str, str, str]:
@@ -54,6 +66,9 @@ def parse_image_ref(ref: str) -> tuple[str, str, str]:
     registry-1 API host) and bare tags vs digests."""
     if "@" in ref:                       # name@sha256:...
         name, reference = ref.split("@", 1)
+        # name:tag@sha256:...: Docker goes by the digest and leaves the tag.
+        head, slash, last = name.rpartition("/")
+        name = head + slash + last.split(":", 1)[0]
     else:
         last = ref.rsplit("/", 1)[-1]
         if ":" in last:                  # a tag on the final path component
@@ -105,7 +120,10 @@ class RealImageChecker(ImageChecker):
         if cached and now - cached[0] < self._ttl:
             return cached[1]
         result = await self._check(image)
-        self._cache[image] = (now, result)
+        # Not kept when it cannot be pulled: whoever pushes it, or makes it
+        # public, queues the job again right away.
+        if not (result.definitely_missing or result.needs_login):
+            self._cache[image] = (now, result)
         return result
 
     async def _check(self, image: str) -> ImageCheck:
@@ -120,14 +138,21 @@ class RealImageChecker(ImageChecker):
                                          follow_redirects=True) as client:
                 resp = await client.get(url, headers=headers)
                 if resp.status_code == 401:
-                    token = await self._anon_token(client, resp)
-                    if token is None:
+                    token, refused = await self._anon_token(client, resp)
+                    if token is not None:
+                        resp = await client.get(
+                            url, headers={**headers,
+                                          "Authorization": f"Bearer {token}"})
+                        refused = resp.status_code == 401
+                    if refused:
                         return ImageCheck(
                             image, None,
-                            "registry requires credentials we do not have")
-                    resp = await client.get(
-                        url, headers={**headers,
-                                      "Authorization": f"Bearer {token}"})
+                            f"{_named(api_host)} gives it to nobody without a login: "
+                            f"the name is misspelled, or the image is private",
+                            needs_login=True)
+                    if token is None:
+                        return ImageCheck(
+                            image, None, f"{_named(api_host)} gave no token to ask with")
                 result = self._classify(image, resp.status_code, api_host)
                 if result.exists:
                     result.digest = _digest_header(resp)
@@ -141,24 +166,25 @@ class RealImageChecker(ImageChecker):
             return ImageCheck(image, True, "manifest found")
         if status == 404:
             return ImageCheck(image, False,
-                              f"tag/repository not found in {api_host}")
+                              f"tag/repository not found in {_named(api_host)}")
         if status == 403:
             # ghcr and others return 403/denied for a missing OR private image.
             # Instances pull anonymously, so either way it will not pull.
             return ImageCheck(
                 image, False,
-                f"not pullable anonymously from {api_host} (missing or private)")
+                f"not pullable anonymously from {_named(api_host)} (missing or private)")
         return ImageCheck(image, None,
-                          f"unexpected registry status {status} from {api_host}")
+                          f"unexpected registry status {status} from {_named(api_host)}")
 
     @staticmethod
     async def _anon_token(client: httpx.AsyncClient,
-                          resp: httpx.Response) -> str | None:
+                          resp: httpx.Response) -> tuple[str | None, bool]:
         """Follow a Bearer WWW-Authenticate challenge to fetch an anonymous
-        pull token (docker.io, ghcr.io, ...)."""
+        pull token (docker.io, ghcr.io, ...). The second value: the registry
+        refused one, which is not the same as not getting one."""
         header = resp.headers.get("WWW-Authenticate", "")
         if not header.lower().startswith("bearer "):
-            return None
+            return None, header.lower().startswith("basic ")
         parts: dict[str, str] = {}
         for kv in header[len("bearer "):].split(","):
             if "=" in kv:
@@ -166,29 +192,31 @@ class RealImageChecker(ImageChecker):
                 parts[k.strip()] = v.strip().strip('"')
         realm = parts.get("realm")
         if not realm:
-            return None
+            return None, False
         params = {k: parts[k] for k in ("service", "scope") if parts.get(k)}
         try:
             tr = await client.get(realm, params=params)
             if tr.status_code != 200:
-                return None
+                return None, tr.status_code in (401, 403)
             data = tr.json()
-            return data.get("token") or data.get("access_token")
-        except (httpx.HTTPError, ValueError):
-            return None
+            return data.get("token") or data.get("access_token"), False
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None, False
 
 
 class MockImageChecker(ImageChecker):
     """Offline checker for tests and mock mode. Approves everything except a
-    configured set of missing/undetermined images. `digests` maps an image
+    configured set of missing/undetermined/private images. `digests` maps an image
     to the digest the mock registry answers with (none by default: a found
     image whose digest the registry did not report)."""
 
     def __init__(self, *, missing: set[str] = frozenset(),
                  undetermined: set[str] = frozenset(),
+                 private: set[str] = frozenset(),
                  digests: dict[str, str] | None = None):
         self.missing = set(missing)
         self.undetermined = set(undetermined)
+        self.private = set(private)
         self.digests = dict(digests or {})
         self.checked: list[str] = []
 
@@ -196,6 +224,8 @@ class MockImageChecker(ImageChecker):
         self.checked.append(image)
         if image in self.undetermined:
             return ImageCheck(image, None, "undetermined (mock)")
+        if image in self.private:
+            return ImageCheck(image, None, "needs a login (mock)", needs_login=True)
         if image in self.missing:
             return ImageCheck(image, False, "not found (mock)")
         return ImageCheck(image, True, "found (mock)",

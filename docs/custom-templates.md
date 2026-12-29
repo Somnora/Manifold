@@ -86,6 +86,11 @@ with less GPU memory is refused before it costs anything. The memory of all its
 GPUs counts together. On a machine that you launched yourself the job runs
 anyway.
 
+Before a machine is launched for a job, Manifold asks the registry whether the
+image can be downloaded without a login. If not, the job ends there and costs
+nothing. A private image works on a machine that is already running, once you
+have logged in there with `docker login`.
+
 If the image is not made for ARM processors, add `x86_only: true`. The job
 then never starts on a GH200, where it would end with "exec format error".
 
