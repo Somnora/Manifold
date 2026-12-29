@@ -23648,3 +23648,22 @@ A viewer may look at everything and act on nothing. The commands of jobs, their 
 **Measured:** 1.2 MB in 0.35 s, so answers above 100 KB are filtered in a thread. Of 95 different answers from a filled demo one was changed: the instructions for connecting an agent, where `unused` stands for a key. That form and OpenCode's `{env:NAME}` count as a placeholder now.
 
 **Alternatives:** a rule in each route. There are about 90 that a viewer reads, and the last three phases found a forgotten one each. Hiding commands from viewers altogether: then a viewer could not tell what a job does.
+
+## 2026-12-29 - Phase 414: names that are not there
+
+**Why.** Two checkers (ruff and ty) were run over the backend once, and each of their findings that could be a fault was
+read. Two were.
+- `gateway_load` in `GET /subagents/swarm/status` (`get_swarm_status` for agents) called two properties as functions. As
+  soon as one model server existed it was null, "not known". The only test of it was one where null is right.
+- When the record of a finished agent session could not be written, the line that logs it named a logger that does not
+  exist. The session had finished, and its last error read "internal error: NameError".
+
+**The load of a server is asked when somebody asks for it** (`Gateway.load_of_each`), and an old reading is waited for. The
+gateway itself reads it only for a model with two or more servers, and never waits for a newer one: a request must not.
+
+**A test looks at every global name that the code in `app/` uses** (19,330 places, 3 seconds). It finds the second fault
+and nothing else.
+
+**Rejected:** ruff and ty as a step on GitHub. Three of ty's 612 findings and one of the seven unknown names in ruff's
+stood for these two faults. The test finds the unknown names without the false ones. A property that is called as a
+function it does not find; only a test that uses the route does.

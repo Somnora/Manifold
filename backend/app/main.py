@@ -5703,14 +5703,15 @@ def create_app(
         active_harness = db.count_active_harness_subagents()
         gw_load: list[dict] | None = []
         try:
-            for ep in await gateway.endpoints():
-                load = getattr(ep, "load", None)
+            for ep, load in await gateway.load_of_each():
                 gw_load.append({
-                    "endpoint": ep.key(),
+                    "endpoint": ep.key,
                     "model_id": ep.model_id,
-                    "served_ids": list(ep.served_ids()),
+                    "served_ids": list(ep.served_ids),
+                    "ready": ep.ready,
                     "kv_cache_usage_pct": (
-                        load.kv_cache_usage_pct if load is not None else None
+                        round(load.kv_usage * 100, 1)
+                        if load is not None and load.kv_usage is not None else None
                     ),
                     "running_requests": (
                         load.running if load is not None else None

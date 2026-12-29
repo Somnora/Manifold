@@ -3263,7 +3263,8 @@ async def list_local_subagent_models(note: str = "") -> dict:
 @mcp.tool()
 async def get_swarm_status(note: str = "") -> dict:
     """Returns swarm health (idle: no model is served; degraded: none of those
-    served answers), queue depth, and active subagent stats."""
+    served answers), queue depth, active subagent stats, and in gateway_load how
+    busy each model server is (null: not known)."""
     return await _call("get_swarm_status", "GET", "/subagents/swarm/status", note=note)
 
 

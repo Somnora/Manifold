@@ -3405,7 +3405,8 @@ class HarnessRuntime:
             from app.agent_capsules import seal_session_capsule
             seal_session_capsule(self.db, sid, spend_fn=self._spend_fn)
         except Exception:
-            logger.debug("auto-seal agent capsule skipped for %s", sid, exc_info=True)
+            # The session finished all the same; only its record is missing.
+            log.warning("no agent run capsule was written for %s", sid, exc_info=True)
 
     async def seal_capsule(
         self,

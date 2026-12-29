@@ -1105,11 +1105,14 @@ class Gateway:
             return None                  # unreadable: unknown, not idle
         return parse_prometheus_load(text)
 
-    async def replica_loads(self, attempts: Sequence[Attempt]
+    async def replica_loads(self, attempts: Sequence[Attempt], *,
+                            wait: bool = False
                             ) -> dict[str, ReplicaLoad | None]:
         """Each replica's own /metrics gauges, at most metrics_ttl_seconds
         old. A page that could not be read is cached as None for the same
-        time, so a broken replica is not asked again on every request."""
+        time, so a broken replica is not asked again on every request.
+        `wait` is for who wants to know the load, and not to send a request:
+        an old reading is then waited for as well."""
         now = self._monotonic()
         ttl = self.tunables.metrics_ttl_seconds
         waiting: list[asyncio.Task] = []
@@ -1124,7 +1127,7 @@ class Gateway:
                 self._load_tasks[key] = task
                 task.add_done_callback(
                     lambda done, key=key: self._load_read(key, done))
-            if entry is None:
+            if entry is None or wait:
                 waiting.append(task)           # nothing to go on yet
         if waiting:
             # Only a replica never read before is waited for. One with an
@@ -1140,6 +1143,22 @@ class Gateway:
                 entry[1] if entry is not None
                 and self._monotonic() - entry[0] < 3 * ttl else None)
         return out
+
+    async def load_of_each(self) -> list[tuple[Endpoint, ReplicaLoad | None]]:
+        """Every model server and how busy it says it is now. None: it is not
+        ready, or its /metrics could not be read (llama.cpp has none unless
+        it was started with it)."""
+        endpoints = await self.endpoints()
+        attempts = []
+        for ep in endpoints:
+            client = self._model_client_for(ep.instance_id) if ep.ready else None
+            if client is not None:
+                attempts.append(Attempt(
+                    client=client, port=ep.port, upstream_model=ep.model_id,
+                    kind="instance", label=ep.model_id,
+                    instance_id=ep.instance_id, endpoint_key=ep.key))
+        loads = await self.replica_loads(attempts, wait=True)
+        return [(ep, loads.get(ep.key)) for ep in endpoints]
 
     def _load_read(self, key: str, task: asyncio.Task) -> None:
         if self._load_tasks.get(key) is task:
