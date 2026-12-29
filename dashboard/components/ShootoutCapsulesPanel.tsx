@@ -888,9 +888,11 @@ function ExportDatasetModal({
         </div>
 
         <p className="mt-1 text-xs text-zinc-500">
-          Secrets (Bearer tokens, API keys, .env values) are automatically
-          redacted before a single row is written. You get a recipe to review;
-          nothing is trained by itself.
+          API keys, tokens and passwords of known forms, and the values of
+          Manifold&apos;s own .env, are taken out before a row is written. Look
+          through the file before you share it: a secret of another form can
+          still be in it. You get a recipe to review; nothing is trained by
+          itself.
         </p>
 
         {err && (

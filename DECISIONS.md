@@ -23586,3 +23586,17 @@ Until Phase 406 a training beside a server that keeps the GPU failed, and the be
 - A failed job's notification has 500 characters of its error, not 200: since Phase 405 the reason stands at the end.
 
 **Alternatives:** `job_failed` for it. The job has not failed, and whoever switched that off for a noisy project still wants to know what costs money while nothing happens.
+
+## 2026-12-29 - Phase 410: keys in the texts that Manifold passes on
+
+Two things go through `redact_secrets`: the datasets made from agent sessions (Phase 123, released) and the errors of jobs, which go to the bell, the worklog and its copy in a notes folder (Phase 405, not released). It knew eight kinds of keys. Of fifteen invented ones in error messages, fourteen came through: a password in an address (`git clone https://me:...@host`, which git repeats when it fails), GitHub's newer tokens, those of GitLab, Google, Slack, NVIDIA, npm and Tailscale, Lambda's own keys, signed addresses, and `--api-key ...`.
+
+**Decided**
+- These kinds are known now, and a password goes by what stands around it: in an address, after a name such as `HF_TOKEN=`, `"password": "..."` or `--auth-key`.
+- A key between quotes is found in JSON text too, where the quotes have backslashes, at any depth. Before, it was missed there, and `bash -c "export TOKEN=..."` lost the backslash after it, so the text was no longer valid JSON.
+- In a dataset a value also goes by the name it is stored under (`{"env": {"WANDB_API_KEY": ...}}`), and the values of `.env` that are looked for word for word include those of S3 and Tailscale.
+- The page no longer promises that secrets are redacted. It says what is taken out, and to look through the file before it is shared.
+
+**What it costs:** code such as `api_key=settings.api_key` loses its right side, as before. On all of Manifold's own code and docs 13 lines more are changed than by the old filter.
+
+**Alternatives:** taking out everything that looks random. Commit hashes, checksums and ids are most of what looks like that in a session, and a model that learns from it needs them.

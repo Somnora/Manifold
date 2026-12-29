@@ -7,9 +7,8 @@ multi-LoRA vllm-serve`).
 
 Security & safety invariants:
 - Secret redaction runs unconditionally on EVERY row BEFORE writing a single
-  byte (catches Bearer tokens, sk-/sk-ant-/hf_/ghp_/AKIA keys, .env secret
-  assignments, PEM blocks, and literal loaded env secrets), returning the
-  exact redaction count.
+  byte (the known kinds in redact.py, and the values of our own .env word for
+  word), returning the exact redaction count.
 - Local exports are confined strictly to `DATA_ROOT/datasets/<name>.jsonl`.
 - An export to an instance goes to `{persistent}/datasets/<name>.jsonl` the
   way every upload goes there (uploads.py): the route refuses while the
@@ -33,7 +32,7 @@ from app.agent_capsules import (
 )
 from app.harness.context_engine import estimate_tokens_text
 from app.harness.prompts import without_tool_protocol
-from app.redact import redact_secrets
+from app.redact import GONE, names_a_secret, redact_secrets
 
 SUPPORTED_FORMATS = ("sharegpt_tools", "openai_messages", "dpo_pairs")
 _DATASET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.jsonl$")
@@ -49,6 +48,9 @@ _ENV_SECRET_NAMES = (
     "OPENAI_API_KEY",
     "GEMINI_API_KEY",
     "SHADEFORM_API_KEY",
+    "S3_ACCESS_KEY_ID",
+    "S3_SECRET_ACCESS_KEY",
+    "TAILSCALE_AUTHKEY",
 )
 
 
@@ -101,6 +103,8 @@ def redact_value(
         for k, v in value.items():
             ck, nk = redact_secrets(str(k), extra_secrets=extra_secrets)
             cv, nv = redact_value(v, extra_secrets=extra_secrets)
+            if isinstance(v, str) and len(v) >= 6 and not nv and names_a_secret(str(k)):
+                cv, nv = GONE, 1
             out_d[ck] = cv
             total += nk + nv
         return out_d, total
