@@ -27,6 +27,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
+from . import engine_options
 from .estimates import parse_model_params_b, parse_quant_bytes
 
 # -- GPU generations ------------------------------------------------------------
@@ -1863,6 +1864,22 @@ def has_to_start_with(model: dict, engine: str, values: dict) -> dict:
                 **({"enable_prefix_caching": False}
                    if values.get("enable_prefix_caching") else {})}
     return {} if fits else {"max_context": longest}
+
+
+def too_much_context(model: dict, values: dict, card_gb: float) -> bool:
+    """Whether one conversation of `max_context` tokens has no room beside this model
+    on GPUs with `card_gb` each, by the plan's arithmetic (Phase 404). vLLM ends at
+    its start then. False when nobody can tell. Without --gpu-memory-utilization it
+    takes all memory that is left once the model runs (since 0.34)."""
+    share = dict(engine_options.pairs(str(values.get("extra_args") or ""))).get(
+        "--gpu-memory-utilization")
+    card_gb *= float(share or 1.0) / ENGINE_MEMORY["vllm"].utilization
+    weights = model.get("weights_gb")
+    return values["max_context"] > 0 and compute_memory_budget(
+        weights_gb=weights and weights - _tables_in_ram(model, "vllm"), model=model,
+        target_context=values["max_context"],
+        tensor_parallel=values.get("tensor_parallel") or 1, gpu_vram_gb=card_gb,
+        kv_dtype=str(values.get("kv_cache_dtype") or "auto"))["verdict"] == "no"
 
 
 def least_on_gpu_gb(model: dict, engine: str) -> float | None:

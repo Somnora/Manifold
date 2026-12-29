@@ -23496,3 +23496,19 @@ A plan never chooses a machine that is too small. `run_job` with `vllm-serve` ha
 **Alternatives:** `-1` as the default of `vllm-serve`, which is "as long as the model reads and the memory allows". SGLang has nothing like it, and on a model that reads a million tokens nobody could say before the start what comes out.
 
 Read in the source of vLLM 0.36.0 and SGLang 1.0.1, and tried on the configs of 20 real models; no engine was started.
+
+## 2026-12-29 - Phase 404: a vLLM server whose context does not fit takes as much as fits
+
+vLLM needs room for one whole conversation beside the model and ends at its start without it, after the download. Qwen3 VL 8B (17.5 GB) on a card with 24 GB, the machine that most people begin with, has no room for the 32,768 tokens of `vllm-serve`. Llama 3.1 8B (16.1 GB) has, but not for the 131,072 that it reads and that an agent may well ask for.
+
+**Decided**
+- Before the command is built the dispatcher asks the machine for the memory of its GPUs and counts as a plan does. Without room for one conversation, the server is started with `max_context=-1`: vLLM measures what is left and takes the longest context that fits, at most what the model reads. The job's log says so.
+- vLLM chooses the number and not our arithmetic, because ours has 2.5 GB for each GPU that nobody measured. When ours is too careful, the context comes out longer than asked for, which costs nothing: vLLM shares its cache among all conversations by what they use.
+- All memory of the card counts, or the share in `--gpu-memory-utilization`. A plan counts with 90 percent, which was vLLM's rule before 0.34. Since then it takes everything that is left once the model runs, unless the driver cannot do that.
+- Also for a number that somebody asked for; the only other outcome is a server that ends.
+- With an option that changes what the weights take, nobody can tell, and nothing is changed.
+- SGLang keeps the number: it lowers its limit for one request to what its cache holds.
+
+**Alternatives:** always `-1`. Then nobody could say before the start how long the context will be, also where 32,768 tokens fit (Phase 403). Our own number, lowered to what we count: wrong by the 2.5 GB in either direction, and too high a guess ends the server again.
+
+Read in the source of vLLM 0.36.0 (`kv_cache_planning.py`, `config/cache.py`) and SGLang 1.0.1 (`get_request_length_limits`); no engine was started.

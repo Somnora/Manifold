@@ -40,9 +40,10 @@ def test_parameter_schema_is_served():
     assert ctx == {
         "name": "max_context", "type": "integer",
         "description": ("Maximum context length in tokens. 32768 suits "
-                        "agent work (Phase 115); a 24 GB card running an "
-                        "8B model in 16-bit has room for less - POST "
-                        "/models/plan computes what fits."),
+                        "agent work (Phase 115). When one conversation of "
+                        "that length has no room beside the model, the "
+                        "server starts with -1, as many as the model reads "
+                        "and the GPU memory holds."),
         "default": 32768, "required": False,
     }
 

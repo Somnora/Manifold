@@ -48,7 +48,7 @@ from .image_checker import ImageChecker
 from .lambda_api import LambdaAPIError, LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
 from .model_compiler import (cannot_load, has_to_start_with, least_on_gpu_gb,
-                             longest_text)
+                             longest_text, too_much_context)
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
                            Orchestrator, TerminationBlocked, TerminationRefused,
                            TurnedOff, launch_gone, nodes_are_separate_machines,
@@ -3975,7 +3975,8 @@ class Dispatcher:
                               error=exc.detail)
             return
 
-        parameters = await self._as_the_model_needs(task, template, parameters)
+        parameters = await self._as_the_model_needs(
+            conn, task, template, parameters)
 
         # Image preflight: a definitively-missing image fails the job here,
         # before any docker pull ever runs on the instance.
@@ -4532,26 +4533,43 @@ class Dispatcher:
                 logger.debug("looking for a model's room failed", exc_info=True)
         return None
 
-    async def _as_the_model_needs(self, task: dict, template: JobTemplate,
-                                  parameters: dict) -> dict:
+    async def _cards_gb(self, conn: ManagedConnection) -> list[float]:
+        """The memory of each GPU of this machine."""
+        _, out, _ = await conn.run("nvidia-smi --query-gpu=memory.total "
+                                   "--format=csv,noheader,nounits")
+        return [int(line) * 1048576 / 1e9 for line in out.split("\n") if line.strip()]
+
+    async def _as_the_model_needs(self, conn: ManagedConnection, task: dict,
+                                  template: JobTemplate, parameters: dict) -> dict:
         """The parameters that this server is started with: what was asked for, with
-        no more context than its model reads (Phase 403)."""
+        no more context than its model reads (Phase 403), and on vLLM as much as fits
+        when that much does not fit on the GPUs (Phase 404)."""
         ref = str(parameters.get("model_id") or "")
         if (template.name not in ("vllm-serve", "sglang-serve") or not ref
                 or ref.startswith("/") or self._model_lookup is None):
             return parameters
+        before = effective_parameters(template, parameters)
         try:
             model = await self._model_lookup(ref, self.settings.hf_token)
-            other = has_to_start_with(model, SERVER_ENGINES[template.name],
-                                      effective_parameters(template, parameters))
+            other = has_to_start_with(model, SERVER_ENGINES[template.name], before)
         except Exception:           # noqa: BLE001 - nobody can tell; the server will
             logger.debug("model lookup before a server failed", exc_info=True)
             return parameters
+        why = ("is an embedding or scoring model"
+               if model.get("gives") in ("embeddings", "scores") else
+               f"reads at most {longest_text(model)} tokens")
+        try:
+            values = {**before, **other}
+            if (template.name == "vllm-serve" and model.get("weights_gb")
+                    and engine_options.loads_less(template.name, values) is False
+                    and (cards := await self._cards_gb(conn))
+                    and too_much_context(model, values, max(cards))):
+                why = (f"leaves too little GPU memory for {values['max_context']} tokens "
+                       "by our arithmetic, so vLLM takes as many as fit")
+                other["max_context"] = -1
+        except Exception:           # noqa: BLE001 - nobody can tell; the server will
+            logger.debug("comparing a context with the GPUs failed", exc_info=True)
         if other:
-            before = effective_parameters(template, parameters)
-            why = ("is an embedding or scoring model"
-                   if model.get("gives") in ("embeddings", "scores") else
-                   f"reads at most {longest_text(model)} tokens")
             self.queue.append_log(task["id"], f"[manifold] {ref} {why}: started with "
                                   + " and ".join(f"{name}={value} instead of {before[name]}"
                                                  for name, value in other.items()))
@@ -4573,9 +4591,7 @@ class Dispatcher:
                                     SERVER_ENGINES[template.name])
             if least is None:
                 return None
-            _, out, _ = await conn.run("nvidia-smi --query-gpu=memory.total "
-                                       "--format=csv,noheader,nounits")
-            cards = [int(line) * 1048576 / 1e9 for line in out.split("\n") if line.strip()]
+            cards = await self._cards_gb(conn)
         except Exception:           # noqa: BLE001 - nobody can tell; the server will
             logger.debug("comparing a model with the GPUs failed", exc_info=True)
             return None
