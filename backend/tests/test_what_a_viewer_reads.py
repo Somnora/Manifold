@@ -3,7 +3,7 @@ let them act, so it is taken out of each answer they get (Phase 413)."""
 
 import asyncio
 import json
-import time
+import threading
 
 import pytest
 from starlette.responses import JSONResponse, Response, StreamingResponse
@@ -126,30 +126,29 @@ def test_a_stream_arrives_piece_by_piece():
     assert len(got) == 6
 
 
-def test_a_large_answer_does_not_stop_the_others():
-    """A second of looking through one answer must not be a second for everybody."""
-    rows = [{"id": str(n), "command": "python a.py --out /data/outputs/run"} for n in range(9000)]
-    body = json.dumps({"rows": rows, "last": KEY})
+def test_a_large_answer_does_not_stop_the_others(monkeypatch):
+    """A second of looking through one answer must not be a second for everybody.
+    Which thread looks is asked, not how long it takes: a busy computer pauses too."""
+    looked_in = []
 
-    async def look():
-        longest, last = 0.0, time.perf_counter()
+    def looks(text):
+        looked_in.append(threading.current_thread())
+        return without_secrets(text)
 
-        async def send(message):
-            pass
+    monkeypatch.setattr("app.viewer.without_secrets", looks)
+    sent = []
 
-        async def beat():
-            nonlocal longest, last
-            while True:
-                await asyncio.sleep(0.005)
-                now = time.perf_counter()
-                longest, last = max(longest, now - last), now
-        beats = asyncio.create_task(beat())
-        began = time.perf_counter()
+    async def send(message):
+        sent.append(message)
+
+    async def answer(rows: int):
+        body = json.dumps({"rows": ["python a.py --out /data/outputs/run"] * rows, "last": KEY})
         await Response(body, media_type="application/json")(
             {"type": "http"}, None, ForAViewer(send))
-        took = time.perf_counter() - began
-        beats.cancel()
-        return longest, took
 
-    longest, took = asyncio.run(look())
-    assert longest < took / 2
+    asyncio.run(answer(10))
+    asyncio.run(answer(9000))
+    small, large = looked_in
+    assert small is threading.main_thread()
+    assert large is not threading.main_thread()
+    assert KEY.encode() not in sent[-1]["body"] and GONE.encode() in sent[-1]["body"]
