@@ -1,0 +1,311 @@
+"""Phase 429: the Google provider with Google's own library, against a stand-in
+for Google that answers in its words.
+
+The other tests put a recorder in the place of the library. So nothing here had
+shown what the provider makes of an operation that fails, of one that takes too
+long, or of a connection that breaks while a machine is being made.
+
+The stand-in sits where the library hands a request to the network: nothing can
+get out, whatever a test forgets."""
+
+import json
+import re
+
+import google.auth
+import pytest
+import requests
+from google.auth.credentials import AnonymousCredentials
+from requests.adapters import HTTPAdapter
+from urllib3.exceptions import MaxRetryError, NewConnectionError
+
+from app.providers import gcp_provider
+from app.providers.base import (
+    ProviderCapacityError, ProviderCreateUnconfirmed, ProviderError, ProviderUnreachable,
+)
+
+ZONE = "us-central1-a"
+FULL = (f"The zone 'projects/p/zones/{ZONE}' does not have enough resources available "
+        f"to fulfill the request.  Try a different zone, or try again later.")
+NO_QUOTA = "Quota 'GPUS_ALL_REGIONS' exceeded.  Limit: 0.0 globally."
+
+
+def running(name="manifold-x", status="RUNNING", labels=None):
+    return {"name": name, "status": status, "labels": labels or {"manifold": "true"},
+            "machineType": f"https://x/zones/{ZONE}/machineTypes/g2-standard-4",
+            "networkInterfaces": [{"accessConfigs": [{"natIP": "203.0.113.7"}]}],
+            "disks": [{"boot": True, "diskSizeGb": "200"},
+                      {"deviceName": "crops", "diskSizeGb": "500"}]}
+
+
+def disk(name="crops", users=()):
+    return {"name": name, "sizeGb": "500", "status": "READY", "labels": {"manifold": "true"},
+            "type": f"https://x/zones/{ZONE}/diskTypes/pd-balanced", "users": list(users)}
+
+
+def order(status="DONE", **more):
+    return {"name": "operation-1", "status": status, **more}
+
+
+def refused(code, message, http, text):
+    return order(httpErrorStatusCode=http, httpErrorMessage=text,
+                 error={"errors": [{"code": code, "message": message}]})
+
+
+def no(code, message):
+    return code, {"error": {"code": code, "message": message}}
+
+
+BROKE = requests.exceptions.ConnectionError("Connection reset by peer")
+NO_NETWORK = requests.exceptions.ConnectionError(MaxRetryError(
+    None, "/", NewConnectionError(None, "nodename nor servname provided")))
+
+
+@pytest.fixture
+def google_says(monkeypatch):
+    """google_says("POST instances", answer, ...): the answers to such requests,
+    one after the other; the last one goes on. What was asked is in `.asked`."""
+    script: dict[str, list] = {}
+
+    def send(self, request, **kw):
+        path = re.sub(r"\?.*", "", request.url).split("/projects/p")[1]
+        what = f"{request.method} " + re.sub(rf"^/(zones/{ZONE}|aggregated|regions)?/?", "", path)
+        what = re.sub(r"operations/.*", "operations", what)
+        says.asked.append((what, request))
+        assert what in script, f"nobody expected {what}"
+        answer = script[what].pop(0) if len(script[what]) > 1 else script[what][0]
+        if isinstance(answer, Exception):
+            raise answer
+        code, body = answer if isinstance(answer, tuple) else (200, answer)
+        reply = requests.Response()
+        reply.status_code, reply.request, reply.url = code, request, request.url
+        reply.headers["content-type"] = "application/json"
+        reply._content = body if isinstance(body, bytes) else json.dumps(body).encode()
+        return reply
+
+    def says(what, *answers):
+        script[what] = list(answers)
+
+    says.asked = []
+    monkeypatch.setattr(HTTPAdapter, "send", send)
+    monkeypatch.setattr(google.auth, "default", lambda **kw: (AnonymousCredentials(), "p"))
+    return says
+
+
+@pytest.fixture
+def cloud(google_says, monkeypatch):
+    monkeypatch.setattr(gcp_provider, "ORDER_SECONDS", 1.5)
+    return gcp_provider.RealGCPProvider("p", ZONE, public_key_fn=lambda: "ssh-ed25519 AAAA t")
+
+
+def listed(kind, *things):
+    return {"items": {f"zones/{ZONE}": {kind: list(things)},
+                      "zones/us-east1-b": {"warning": {"code": "NO_RESULTS_ON_PAGE"}}}}
+
+
+def launch(cloud):
+    return cloud.launch_instance(ZONE, "g2-standard-4", ["k"], ["crops"], name="manifold-x",
+                                  user_data="#cloud-config")
+
+
+# -- a launch --------------------------------------------------------------------------
+
+async def test_a_launch(cloud, google_says):
+    google_says("POST instances", order("RUNNING"))
+    google_says("GET operations", order("RUNNING"), order())
+    assert await launch(cloud) == "manifold-x"
+    sent = json.loads(google_says.asked[0][1].body)
+    assert [d.get("autoDelete") for d in sent["disks"]] == [True, False]
+    assert sent["metadata"]["items"] == [
+        {"key": "ssh-keys", "value": "ubuntu:ssh-ed25519 AAAA t"},
+        {"key": "user-data", "value": "#cloud-config"}]
+
+
+@pytest.mark.parametrize("answer", [
+    refused("ZONE_RESOURCE_POOL_EXHAUSTED", FULL, 503, "SERVICE UNAVAILABLE"),
+    refused("ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS", "no L4", 503, "SERVICE UNAVAILABLE")])
+async def test_a_full_zone_is_no_capacity(cloud, google_says, answer):
+    google_says("POST instances", order("RUNNING"))
+    google_says("GET operations", answer)
+    with pytest.raises(ProviderCapacityError):
+        await launch(cloud)
+    google_says("POST instances", no(503, FULL))
+    with pytest.raises(ProviderCapacityError):
+        await launch(cloud)
+
+
+async def test_the_quota_that_is_used_up_is_named(cloud, google_says):
+    """A new project has 0 of GPUS_ALL_REGIONS. The advice named the L4's own."""
+    google_says("POST instances", no(403, NO_QUOTA))
+    with pytest.raises(ProviderError, match=r"metric GPUS_ALL_REGIONS\)"):
+        await launch(cloud)
+    google_says("POST instances", order("RUNNING"))
+    google_says("GET operations", refused("QUOTA_EXCEEDED", NO_QUOTA, 403, "FORBIDDEN"))
+    with pytest.raises(ProviderError, match=r"metric GPUS_ALL_REGIONS\)"):
+        await launch(cloud)
+
+
+@pytest.mark.parametrize("answer", [
+    requests.exceptions.ReadTimeout("read timed out"), BROKE, no(503, "Backend Error"),
+    no(500, "Internal error"), (200, b"<html>")])
+async def test_a_launch_whose_answer_is_lost_may_have_a_machine(cloud, google_says, answer):
+    google_says("POST instances", answer)
+    with pytest.raises(ProviderCreateUnconfirmed) as told:
+        await launch(cloud)
+    assert told.value.instance_name == "manifold-x"
+    assert [what for what, _ in google_says.asked] == ["POST instances"]
+
+
+@pytest.mark.parametrize("wait", [order("RUNNING"), BROKE, no(401, "Reauthentication is needed")])
+async def test_a_launch_that_google_took_goes_on(cloud, google_says, wait):
+    """It took longer than we wait, or the connection broke meanwhile. That was
+    "GCE launch failed", and the machine ran and cost money."""
+    google_says("POST instances", order("RUNNING"))
+    google_says("GET operations", wait)
+    google_says("GET instances", listed("instances", running(status="STAGING")))
+    assert await launch(cloud) == "manifold-x"
+    google_says("GET instances", listed("instances"))
+    with pytest.raises(ProviderCreateUnconfirmed, match="Google took the launch"):
+        await launch(cloud)
+    google_says("GET instances", BROKE)
+    with pytest.raises(ProviderCreateUnconfirmed):
+        await launch(cloud)
+
+
+async def test_without_a_network_nothing_was_started(cloud, google_says):
+    """Said so, a launch is asked for again when the network is back."""
+    google_says("POST instances", NO_NETWORK)
+    with pytest.raises(ProviderUnreachable):
+        await launch(cloud)
+
+
+async def test_a_wrong_request_is_a_failed_launch(cloud, google_says):
+    google_says("POST instances", no(400, "Invalid value for field 'resource.name'"))
+    with pytest.raises(ProviderError, match="GCE launch failed: 400") as told:
+        await launch(cloud)
+    assert type(told.value) is ProviderError
+
+
+# -- the end of a machine ----------------------------------------------------------------
+
+async def test_a_machine_is_deleted(cloud, google_says):
+    google_says("GET instances", listed("instances", running()))
+    google_says("DELETE instances/manifold-x", order("RUNNING"))
+    google_says("GET operations", order())
+    assert await cloud.terminate_instance("manifold-x") is True
+
+
+@pytest.mark.parametrize("then", [(), (running(status="STOPPING"),)])
+async def test_a_deletion_that_takes_long_is_a_deletion(cloud, google_says, then):
+    google_says("GET instances", listed("instances", running()), listed("instances", *then))
+    google_says("DELETE instances/manifold-x", order("RUNNING"))
+    google_says("GET operations", order("RUNNING"))
+    assert await cloud.terminate_instance("manifold-x") is True
+
+
+async def test_a_machine_that_still_runs_is_not_called_deleted(cloud, google_says):
+    google_says("GET instances", listed("instances", running()))
+    google_says("DELETE instances/manifold-x", order("RUNNING"))
+    google_says("GET operations", BROKE)
+    with pytest.raises(ProviderUnreachable, match="still lists it as RUNNING"):
+        await cloud.terminate_instance("manifold-x")
+    google_says("GET operations", refused("RESOURCE_NOT_READY", "busy", 400, "BAD REQUEST"))
+    with pytest.raises(ProviderError, match="Google refused to delete manifold-x: .*busy"):
+        await cloud.terminate_instance("manifold-x")
+    google_says("DELETE instances/manifold-x", no(403, "Required permission"))
+    with pytest.raises(ProviderError, match="Required permission"):
+        await cloud.terminate_instance("manifold-x")
+    google_says("DELETE instances/manifold-x", BROKE)
+    with pytest.raises(ProviderUnreachable, match="no usable answer"):
+        await cloud.terminate_instance("manifold-x")
+
+
+async def test_a_restart(cloud, google_says):
+    google_says("GET instances", listed("instances", running()))
+    google_says("POST instances/manifold-x/reset", order("RUNNING"))
+    google_says("GET operations", order("RUNNING"))
+    await cloud.restart_instance("manifold-x")
+    assert google_says.asked[1][0] == "POST instances/manifold-x/reset"
+
+
+# -- what there is -----------------------------------------------------------------------
+
+async def test_the_machines(cloud, google_says):
+    google_says("GET instances", listed("instances", running(), running("b", "TERMINATED")))
+    ours, off = await cloud.list_instances()
+    assert (ours.id, ours.region, ours.status, ours.ip_address, ours.turned_off) == (
+        "manifold-x", ZONE, "active", "203.0.113.7", False)
+    assert ours.file_system_names == ["crops"] and off.turned_off is True
+    assert "labels.manifold" in google_says.asked[0][1].url
+    # Not one of ours, though it has the name.
+    google_says("GET instances", listed("instances", running(labels={"team": "b"})))
+    assert await cloud.get_instance("manifold-x") is None
+
+
+@pytest.mark.parametrize("answer", [BROKE, NO_NETWORK, no(
+    403, "Compute Engine API has not been used in project p before or it is disabled.")])
+async def test_a_list_that_cannot_be_read_is_not_an_empty_one(cloud, google_says, answer):
+    for what in ("GET instances", "GET disks", "GET acceleratorTypes", "GET "):
+        google_says(what, answer)
+    said = "disabled" if isinstance(answer, tuple) else "Google|Cloud"
+    for ask in (cloud.list_instances, cloud.list_volumes, cloud.list_instance_types,
+                lambda: cloud.gpu_quota("us-central1"), lambda: cloud.find_volume("crops")):
+        with pytest.raises(ProviderUnreachable, match=said):
+            await ask()
+
+
+async def test_the_types_with_their_zones(cloud, google_says):
+    google_says("GET acceleratorTypes", listed(
+        "acceleratorTypes", {"name": "nvidia-l4"},
+        {"name": "nvidia-tesla-t4", "deprecated": {"state": "DEPRECATED"}}))
+    types = {t.name: t for t in await cloud.list_instance_types()}
+    assert ZONE in types["g2-standard-4"].regions_available
+    assert not any(t.gpu_type == "T4" and t.regions_available for t in types.values())
+
+
+async def test_the_disks(cloud, google_says):
+    google_says("GET disks", listed("disks", disk(users=[f"https://x/zones/{ZONE}/instances/a"])))
+    [crops] = await cloud.list_volumes()
+    assert crops == {"name": "crops", "zone": ZONE, "size_gb": 500, "users": ["a"],
+                     "status": "READY", "disk_type": "pd-balanced"}
+    assert await cloud.find_volume("crops") == crops
+
+
+@pytest.mark.parametrize("end", [order(), order("RUNNING"), BROKE])
+async def test_a_disk_is_made(cloud, google_says, end):
+    google_says("POST disks", order("RUNNING"))
+    google_says("GET operations", end)
+    google_says("GET disks", listed("disks", disk()))
+    made = await cloud.create_volume(name="crops", zone=ZONE, size_gb=500)
+    assert made["name"] == "crops"
+    assert json.loads(google_says.asked[0][1].body)["sizeGb"] == "500"
+
+
+async def test_a_disk_that_is_not_made(cloud, google_says):
+    google_says("POST disks", no(409, "The resource 'crops' already exists"))
+    with pytest.raises(ProviderError, match="already exists in this project"):
+        await cloud.create_volume(name="crops", zone=ZONE, size_gb=500)
+    google_says("POST disks", BROKE)
+    with pytest.raises(ProviderUnreachable, match="is not known"):
+        await cloud.create_volume(name="crops", zone=ZONE, size_gb=500)
+
+
+async def test_a_disk_is_deleted(cloud, google_says):
+    google_says("DELETE disks/crops", order("RUNNING"))
+    google_says("GET operations", order())
+    assert await cloud.delete_volume("crops", zone=ZONE) is True
+    google_says("GET operations", order("RUNNING"))
+    google_says("GET disks", listed("disks"))
+    assert await cloud.delete_volume("crops", zone=ZONE) is True
+    google_says("GET disks", listed("disks", disk()))
+    with pytest.raises(ProviderUnreachable, match="still lists it"):
+        await cloud.delete_volume("crops", zone=ZONE)
+
+
+async def test_the_quota(cloud, google_says):
+    rows = [{"metric": "CPUS", "limit": 24, "usage": 0},
+            {"metric": "NVIDIA_L4_GPUS", "limit": 1, "usage": 0}]
+    google_says("GET ", {"quotas": [{"metric": "GPUS_ALL_REGIONS", "limit": 0, "usage": 0}]})
+    google_says("GET us-central1", {"quotas": rows})
+    assert await cloud.gpu_quota("us-central1") == [
+        {"metric": "GPUS_ALL_REGIONS", "limit": 0.0, "usage": 0.0, "scope": "global"},
+        {"metric": "NVIDIA_L4_GPUS", "limit": 1.0, "usage": 0.0, "scope": "us-central1"}]

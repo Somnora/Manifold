@@ -1,5 +1,7 @@
 import asyncio
+import contextlib
 import logging
+import re
 import threading
 import uuid
 from typing import List, Optional, Dict
@@ -9,6 +11,7 @@ from app.providers.base import (
     CloudInstanceTypeSpec,
     CloudProvider,
     ProviderAuthRefused,
+    ProviderCreateUnconfirmed,
     ProviderError,
     ProviderUnavailable,
     ProviderUnreachable,
@@ -46,6 +49,56 @@ async def _in_own_thread(fn):
 
     threading.Thread(target=work, name="google-read", daemon=True).start()
     return await answer
+
+
+# How long a launch, a deletion or a restart is watched until Google says how it
+# ended. Most take less than a minute; a large machine can take longer.
+ORDER_SECONDS = 180.0
+
+
+class _StillAtIt(Exception):
+    """Google took the order, and nobody saw how it ended: it took too long, or
+    the connection broke while we waited. Google goes on with it all the same."""
+
+
+def _wait_for(op) -> None:
+    """Wait for an operation of Google. One that ended with an error raises it."""
+    try:
+        op.result(timeout=ORDER_SECONDS)
+    except Exception as exc:
+        if getattr(op.status, "name", op.status) == "DONE":
+            raise
+        raise _StillAtIt(str(exc) or type(exc).__name__) from exc
+
+
+def _never_sent(exc: BaseException) -> bool:
+    """Did this error come before Google was asked anything? No connection was
+    made, or none to where the login is turned into a token."""
+    from google.auth.exceptions import TransportError
+    from requests.exceptions import ConnectionError as Broke, ConnectTimeout
+    if isinstance(exc, (ConnectTimeout, TransportError)):
+        return True
+    reason = getattr(exc.args[0], "reason", None) if exc.args else None
+    return isinstance(exc, Broke) and type(reason).__name__ in (
+        "NewConnectionError", "NameResolutionError", "ConnectTimeoutError")
+
+
+def _answer_lost(exc: BaseException) -> bool:
+    """Was the order sent, and its answer lost? Any other error is Google's no."""
+    from google.api_core.exceptions import RetryError, ServerError
+    from google.protobuf.json_format import ParseError
+    from requests.exceptions import RequestException
+    return (isinstance(exc, (RequestException, ServerError, RetryError, ParseError))
+            and not _is_full(str(exc)))
+
+
+def _in_short(exc: BaseException) -> str:
+    return " ".join(str(exc).split())[:400] or type(exc).__name__
+
+
+def _is_full(text: str) -> bool:
+    return ("RESOURCE_POOL_EXHAUSTED" in text.upper()
+            or "does not have enough resources" in text)
 
 
 class GCPProvider(CloudProvider):
@@ -340,13 +393,35 @@ class RealGCPProvider(GCPProvider):
             raise ProviderUnreachable(
                 f"Google did not answer within {READ_SECONDS:g} seconds."
             ) from exc
+        except (ProviderError, _StillAtIt):
+            raise
+        except Exception as exc:
+            # A 503, a broken connection, an API that is not enabled yet. As
+            # the library's own error it was a bare "Internal Server Error".
+            raise ProviderUnreachable(
+                f"Google gave no usable answer: {_in_short(exc)}") from exc
+
+    async def _order(self, what: str, fn):
+        """_run for a call that ends, restarts or deletes something. What Google
+        says when it refuses goes to whoever asked."""
+        try:
+            return await self._run(fn)
+        except (ProviderError, _StillAtIt):
+            raise
+        except Exception as exc:
+            if _never_sent(exc) or _answer_lost(exc):
+                raise ProviderUnreachable(
+                    f"Google was asked to {what} and gave no usable answer: "
+                    f"{_in_short(exc)}") from exc
+            raise ProviderError(
+                f"Google refused to {what}: {_in_short(exc)}") from exc
 
     async def _run(self, fn, *, in_thread=asyncio.to_thread):
         """Run one sync SDK call off the event loop, translating auth
         failures into the sentence that fixes them."""
         try:
             return await in_thread(fn)
-        except ProviderError:
+        except (ProviderError, _StillAtIt):
             raise
         except Exception as exc:
             text = str(exc)
@@ -611,13 +686,22 @@ class RealGCPProvider(GCPProvider):
             if user_data:
                 items.append(compute.Items(key="user-data", value=user_data))
             inst.metadata = compute.Metadata(items=items)
-            op = compute.InstancesClient().insert(
-                project=self.project_id, zone=zone, instance_resource=inst)
+            try:
+                op = compute.InstancesClient().insert(
+                    project=self.project_id, zone=zone, instance_resource=inst)
+            except Exception as exc:
+                if _never_sent(exc):
+                    raise ProviderUnreachable("Google cannot be reached.") from exc
+                if _answer_lost(exc):
+                    raise ProviderCreateUnconfirmed(
+                        "Google's answer to the launch did not arrive.",
+                        instance_name=instance_name) from exc
+                raise
             # Wait the operation out: quota and capacity failures surface on
             # the OPERATION, not the insert call, and returning an id for a
             # machine that will never exist would leave a launch row polling
             # forever.
-            op.result(timeout=180)
+            _wait_for(op)
             return instance_name
 
         try:
@@ -634,6 +718,18 @@ class RealGCPProvider(GCPProvider):
                                    image, str(exc)[:200])
         except ProviderError:
             raise
+        except _StillAtIt as exc:
+            # The name was free, or Google would have refused it: a machine of
+            # that name is this one. Its boot is watched from here on.
+            with contextlib.suppress(Exception):
+                if await self._find(instance_name) is not None:
+                    logger.info("%s is not finished (%s), but Google lists it",
+                                instance_name, exc)
+                    return instance_name
+            raise ProviderCreateUnconfirmed(
+                f"Google took the launch, and Manifold did not see how it ended "
+                f"({str(exc)[:200].rstrip('.')}).",
+                instance_name=instance_name) from exc
         except Exception as exc:
             text = str(exc)
             upper = text.upper()
@@ -651,18 +747,22 @@ class RealGCPProvider(GCPProvider):
                     f"Persistent Disk attaches to one instance at a time - "
                     f"terminate or detach the holder, then launch again. "
                     f"({text[:200]})") from exc
-            if "RESOURCE_POOL_EXHAUSTED" in upper or "does not have enough resources" in text:
+            if _is_full(text):
                 raise ProviderCapacityError(
                     f"GCE has no {entry.gpu_type} capacity in {zone} right "
                     f"now: {text[:200]}") from exc
             if "QUOTA" in upper:
+                # Google names the one that is used up. A new project has one
+                # for all regions together that is zero as well.
+                named = re.search(r"Quota '(\w+)' exceeded", text)
+                metric = named[1] if named else gcp_catalog.quota_metric(entry)
                 raise ProviderError(
                     f"GPU quota exceeded for {entry.gpu_type} in "
                     f"{gcp_catalog.zone_to_region(zone)}. Fresh projects "
                     f"hold ZERO GPU quota; request an increase at "
                     f"https://console.cloud.google.com/iam-admin/quotas"
                     f"?project={self.project_id} (metric "
-                    f"{gcp_catalog.quota_metric(entry)}). Google usually "
+                    f"{metric}). Google usually "
                     f"answers small requests in minutes to hours. "
                     f"({text[:200]})") from exc
             raise ProviderError(f"GCE launch failed: {text[:300]}") from exc
@@ -678,12 +778,20 @@ class RealGCPProvider(GCPProvider):
         compute = await asyncio.to_thread(self._compute)
 
         def delete():
-            op = compute.InstancesClient().delete(
-                project=self.project_id, zone=zone, instance=instance_id)
-            op.result(timeout=180)
+            _wait_for(compute.InstancesClient().delete(
+                project=self.project_id, zone=zone, instance=instance_id))
             return True
 
-        return await self._run(delete)
+        try:
+            return await self._order(f"delete {instance_id}", delete)
+        except _StillAtIt as exc:
+            pair = await self._find(instance_id)
+            if pair is None or pair[0].status == "STOPPING":
+                return True         # it goes, and nothing can keep it any more
+            raise ProviderUnreachable(
+                f"Google took the order to delete {instance_id}, but still "
+                f"lists it as {pair[0].status}. Look again in a few minutes: "
+                f"until it is gone it costs money.") from exc
 
     async def restart_instance(self, instance_id: str) -> None:
         if not self.project_id:
@@ -695,11 +803,11 @@ class RealGCPProvider(GCPProvider):
         compute = await asyncio.to_thread(self._compute)
 
         def reset():
-            compute.InstancesClient().reset(
-                project=self.project_id, zone=zone, instance=instance_id
-            ).result(timeout=180)
+            _wait_for(compute.InstancesClient().reset(
+                project=self.project_id, zone=zone, instance=instance_id))
 
-        await self._run(reset)
+        with contextlib.suppress(_StillAtIt):
+            await self._order(f"restart {instance_id}", reset)
 
     async def ensure_ssh_key(self, public_key: str, name: str) -> str:
         # GCE has no key registry to ensure anything in: material rides
@@ -806,15 +914,22 @@ class RealGCPProvider(GCPProvider):
             # Same reason the instance insert waits: a name returned for a
             # disk that will never exist would be admitted by the launch
             # path minutes later.
-            op.result(timeout=180)
+            _wait_for(op)
             return True
 
         try:
             await self._run(create)
         except ProviderError:
             raise
+        except _StillAtIt as exc:       # looked for below
+            logger.info("the disk %s was not seen to be finished: %s", name, exc)
         except Exception as exc:
             text = str(exc)
+            if _answer_lost(exc) and not _never_sent(exc):
+                raise ProviderUnreachable(
+                    f"Google's answer did not arrive, so whether the disk "
+                    f"'{name}' was made is not known. Look at your volumes "
+                    f"before you create it again.") from exc
             if "already exists" in text.lower():
                 raise ProviderError(
                     f"A disk named '{name}' already exists in this project. "
@@ -838,12 +953,18 @@ class RealGCPProvider(GCPProvider):
         compute = await asyncio.to_thread(self._compute)
 
         def delete():
-            op = compute.DisksClient().delete(
-                project=self.project_id, zone=zone, disk=name)
-            op.result(timeout=180)
+            _wait_for(compute.DisksClient().delete(
+                project=self.project_id, zone=zone, disk=name))
             return True
 
-        return await self._run(delete)
+        try:
+            return await self._order(f"delete the disk {name}", delete)
+        except _StillAtIt as exc:
+            if await self.find_volume(name) is None:
+                return True
+            raise ProviderUnreachable(
+                f"Google took the order to delete the disk {name}, but still "
+                f"lists it. Look again in a few minutes.") from exc
 
     # -- quota --------------------------------------------------------------------
 

@@ -23934,3 +23934,34 @@ the real one was asked, about 28 names at eleven registries.
 **Not done:** a login for private images on machines that Manifold launches. That needs a secret on the machine and a
 place to keep it; nobody has asked for it. Nor is the image asked for when a template is saved: a template may be written
 before its image is pushed.
+
+## 2026-12-29 - Phase 429: Google took the order
+
+**Found** by the list of code that no test runs. The tests of the Google provider replace Google's library by a recorder,
+so what the library does when something goes wrong had never been seen. It is installed anyway. `test_google_library.py`
+uses the real one and stands in for Google where a request would go out to the network.
+
+**The fault that costs money.** Google takes a launch and works on it. We wait three minutes for the end. When it took
+longer, when the connection broke while we waited, or when the answer to the launch itself was lost, the provider said
+"GCE launch failed". Everybody reads that as "nothing was started". The machine came up without a launch of ours: later it
+was adopted as somebody else's, without a cost, and its jobs were gone. Lambda and Shadeform have had an answer for this
+since Phase 117 (`ProviderCreateUnconfirmed`); Google never raised it.
+
+**Decided**
+- `_wait_for` tells two things apart that look alike: an operation that ended with an error (Google's no) and a wait that
+  ended without one (`_StillAtIt`: Google goes on).
+- After `_StillAtIt` Google is asked once whether it lists the machine. If so, the launch goes on as if nothing had
+  happened. The name was free, or Google would have refused it at once, so a machine of that name is ours. If not,
+  `ProviderCreateUnconfirmed`, and the sweep looks for it.
+- When the answer to the request itself is lost, nobody looks right away: a machine of that name can be an older one. The
+  sweep decides that, it knows the other launches.
+- Without a network nothing was sent. That is `ProviderUnreachable`, and the launch is asked for again (Phase 294).
+- A deletion that takes long counts as done once Google lists the machine as STOPPING or not at all. Otherwise the answer
+  says that it still costs money.
+- What Google says when it refuses goes to the user. A read that fails is `ProviderUnreachable`, as the contract in
+  `base.py` has asked for since Phase 117; it was the library's own error and became a bare 500 for volumes and deletions.
+
+**Not chosen:** sending the launch again with the same `request_id`, which Google would recognise. The sweep is needed
+anyway, for a Manifold that was closed meanwhile, and a second way to the same end would have to be kept right as well.
+
+**Not tried:** the real Google. The words of the stand-in come from its documentation and from what is on record here.
