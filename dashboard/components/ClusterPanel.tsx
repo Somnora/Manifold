@@ -16,8 +16,9 @@ import {
 import { endAnyway } from "@/lib/endAnyway";
 import { formatBytes } from "@/lib/format";
 import { ask } from "@/components/Ask";
-import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
+import { LambdaOnlyNote, NeedsLambda } from "@/components/LambdaOnlyNote";
 import { ModalPortal } from "@/components/ModalPortal";
+import { useLambda } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { motion, AnimatePresence } from "framer-motion";
 import { Terminal, Server, Cpu, Database, Network, Power, RefreshCw, Layers, Sparkles } from "lucide-react";
@@ -69,8 +70,10 @@ export function ClusterPanel() {
   // the catalog routes answer for Lambda, the launch route for the account
   // default, and a GCP-default account was offered a list whose every
   // option was refused.
+  const lambda = useLambda();
   const { data: offer, error: offerError } = usePolling(
     async () => {
+      if (!lambda) return null;
       const [types, regions, filesystems] = await Promise.all([
         api.instanceTypes(LAMBDA_PROVIDER),
         api.regions(LAMBDA_PROVIDER),
@@ -79,6 +82,7 @@ export function ClusterPanel() {
       return { types, regions, filesystems };
     },
     ONCE,
+    String(lambda),
   );
   const nothingYet = offerError ? "not loaded" : "loading...";
   const types = offer?.types ?? NO_TYPES;
@@ -233,13 +237,18 @@ export function ClusterPanel() {
             One guarded instance; multi-GPU shapes work inside that machine
           </p>
         </div>
-        <button
-          onClick={() => setShowLaunchModal(true)}
-          className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 transition-colors"
-        >
-          + Launch Workspace
-        </button>
+        {lambda !== false && (
+          <button
+            onClick={() => setShowLaunchModal(true)}
+            className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 transition-colors"
+          >
+            + Launch Workspace
+          </button>
+        )}
       </div>
+      {lambda === false && (
+        <NeedsLambda what="A new workspace is launched at" className="mt-4" />
+      )}
 
       {error && (
         <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
@@ -281,8 +290,10 @@ export function ClusterPanel() {
           <p className="rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-4 py-3 text-xs text-zinc-500">
             {clusters
               ? (clusters.length ? "No GPU workspace is running. " : "No GPU workspaces yet. ") +
-                "Launch one instance for tensor-parallel serving or " +
-                "single-node multi-GPU training."
+                (lambda === false
+                  ? ""
+                  : "Launch one instance for tensor-parallel serving or " +
+                    "single-node multi-GPU training.")
               : error
                 ? "Not known: the workspaces could not be loaded."
                 : "Loading the workspaces..."}

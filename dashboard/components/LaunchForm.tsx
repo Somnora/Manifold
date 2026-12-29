@@ -288,6 +288,9 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   // asynchronously, so without this a preference landing a moment after
   // the click would silently move the launch to another cloud.
   const providerPicked = useRef(false);
+  // Whether that default was read, or could not be. Until then no cloud is
+  // asked: it was always Lambda first, also for somebody without a key for it.
+  const [settled, setSettled] = useState(false);
   // null: Google has not answered yet. "failed" is not an empty list either:
   // the picker says "could not ask Google", never "you have none".
   const [volumeAnswer, setVolumeAnswer] = useState<Volume[] | "failed" | null>(
@@ -313,7 +316,11 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
     data: loaded,
     error: loadError,
     refresh: loadAgain,
-  } = usePolling(() => offersOf(provider), ONCE, provider);
+  } = usePolling(
+    async () => (settled ? offersOf(provider) : null),
+    ONCE,
+    settled ? provider : "",
+  );
   const [taken, setTaken] = useState<typeof loaded>(null);
   if (loaded && loaded !== taken) {
     setTaken(loaded);
@@ -323,10 +330,14 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
   const types = loaded?.types ?? NO_TYPES;
   const regions = loaded?.regions ?? NO_REGIONS;
 
+  // Lambda takes the name of a key. The other clouds get this computer's own
+  // and make no use of a choice, so there is none to show.
+  const namesAKey = settled && provider === LAMBDA_PROVIDER;
   // null: not known (yet). The backend then uses its default key.
   const { data: sshKeys, refresh: askForKeys } = usePolling(
-    () => api.sshKeys(),
+    async () => (namesAKey ? api.sshKeys() : null),
     ONCE,
+    String(namesAKey),
   );
   const sshKey =
     keyPick ||
@@ -350,7 +361,8 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
         // A preferences read that fails leaves the tab where it is. The
         // launch still carries whatever the tab shows, so nothing is
         // silently redirected.
-      });
+      })
+      .finally(() => !cancelled && setSettled(true));
     return () => {
       cancelled = true;
     };
@@ -570,7 +582,7 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
             ? undefined
             : extraFilesystems,
         connection_mode: mode,
-        ssh_key_name: sshKey || undefined,
+        ssh_key_name: (namesAKey && sshKey) || undefined,
         idle_timeout_seconds: idleTimeout ? parseFloat(idleTimeout) : undefined,
         max_lifetime_seconds: maxLifetime ? parseFloat(maxLifetime) : undefined,
         max_active_seconds: maxActive ? parseFloat(maxActive) : undefined,
@@ -779,28 +791,28 @@ export function LaunchForm({ onLaunched }: { onLaunched: () => void }) {
             </option>
           </select>
         </label>
-        <label className="block text-xs font-medium text-zinc-600">
-          SSH key
-          <select
-            className={`${field} mt-1`}
-            value={sshKey}
-            onChange={(e) => setKeyPick(e.target.value)}
-          >
-            {!sshKeys?.ssh_keys.length && (
-              <option value="">
-                {sshKeys ? "No keys registered" : "The default key"}
-              </option>
-            )}
-            {sshKeys?.ssh_keys.map((k) => (
-              <option key={k} value={k}>
-                {k}
-                {sshKeys.opens[k] === false && " (not on this computer)"}
-              </option>
-            ))}
-          </select>
-        </label>
-        {/* Lambda takes the name of a key. The other clouds get this
-            computer's own, and make no use of this choice. */}
+        {provider === LAMBDA_PROVIDER && (
+          <label className="block text-xs font-medium text-zinc-600">
+            SSH key
+            <select
+              className={`${field} mt-1`}
+              value={sshKey}
+              onChange={(e) => setKeyPick(e.target.value)}
+            >
+              {!sshKeys?.ssh_keys.length && (
+                <option value="">
+                  {sshKeys ? "No keys registered" : "The default key"}
+                </option>
+              )}
+              {sshKeys?.ssh_keys.map((k) => (
+                <option key={k} value={k}>
+                  {k}
+                  {sshKeys.opens[k] === false && " (not on this computer)"}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {provider === LAMBDA_PROVIDER && (
           <AddThisKey
             sshKeys={sshKeys}

@@ -13,8 +13,9 @@ import {
 } from "@/lib/api";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
-import { LambdaOnlyNote } from "@/components/LambdaOnlyNote";
+import { LambdaOnlyNote, NeedsLambda } from "@/components/LambdaOnlyNote";
 import { formatDate } from "@/lib/format";
+import { useLambda } from "@/lib/useClouds";
 
 const NOTHING: [Record<string, InstanceTypeInfo>, Filesystem[], Region[]] = [{}, [], []];
 
@@ -39,14 +40,18 @@ export function WatchPanel() {
   // create() names the same cloud, because left to defaults the two
   // disagree (catalog routes: Lambda; POST /watches: the account default)
   // and a GCP-default account had every option here refused.
+  const lambda = useLambda();
   const { data: offer, error: offerError } = usePolling(
-    () =>
-      Promise.all([
-        api.instanceTypes(LAMBDA_PROVIDER),
-        api.filesystems(),
-        api.regions(LAMBDA_PROVIDER),
-      ]),
+    async () =>
+      lambda
+        ? await Promise.all([
+            api.instanceTypes(LAMBDA_PROVIDER),
+            api.filesystems(),
+            api.regions(LAMBDA_PROVIDER),
+          ])
+        : null,
     ONCE,
+    String(lambda),
   );
   const [types, filesystems, regions] = offer ?? NOTHING;
   const machines = useMemo(() => machinesByPrice(types), [types]);
@@ -107,7 +112,12 @@ export function WatchPanel() {
 
   return (
     <div className="rounded-lg border border-zinc-200 bg-white p-4">
-      <form onSubmit={create} className="flex flex-wrap items-end gap-3">
+      {lambda === false && <NeedsLambda what="Capacity watches work with" />}
+      <form
+        onSubmit={create}
+        hidden={lambda === false}
+        className="flex flex-wrap items-end gap-3"
+      >
         <label className="block text-xs font-medium text-zinc-600">
           GPU to watch for
           <select
@@ -174,7 +184,7 @@ export function WatchPanel() {
           Watch
         </button>
       </form>
-      <LambdaOnlyNote className="mt-2" />
+      {lambda !== false && <LambdaOnlyNote className="mt-2" />}
       {offer && autoLaunch && !filesystem && (
         <p className="mt-2 text-xs text-amber-700">
           Auto-launch attaches a filesystem, and you have none in {region}.
@@ -184,7 +194,7 @@ export function WatchPanel() {
       {autoLaunch && data && !data.auto_launch_enabled && (
         <p className="mt-2 text-xs text-amber-700">
           Note: auto-launch is disabled in config.yaml
-          (watches.auto_launch_enabled) — this watch will only notify.
+          (watches.auto_launch_enabled), so this watch will only notify.
         </p>
       )}
       {(error || (!offer && offerError)) && (

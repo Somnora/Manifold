@@ -10,11 +10,31 @@ import {
 } from "@/lib/api";
 import { formatBytes, formatDate } from "@/lib/format";
 import { ONCE, usePolling } from "@/lib/usePolling";
+import { useLambda } from "@/lib/useClouds";
+import { NeedsLambda } from "@/components/LambdaOnlyNote";
 import { VolumesPanel } from "@/components/VolumesPanel";
+
+export default function StoragePage() {
+  const lambda = useLambda();
+  return (
+    <div className="space-y-4">
+      {lambda === false && (
+        <NeedsLambda what="Filesystems whose files one can browse here come from" />
+      )}
+      {lambda === null && <p className="text-xs text-zinc-500">Loading...</p>}
+      {lambda && <Filesystems />}
+      {/* GCP data volumes, below everything above and separate from it: a
+          volume is not a filesystem kind, and the browser above cannot show
+          one. Its own panel is what keeps the two from being read as the
+          same thing with a different label. */}
+      <VolumesPanel />
+    </div>
+  );
+}
 
 // Browse and delete files on a persistent filesystem via the backend's S3
 // adapter endpoints. Works with no instance running: that is the point.
-export default function StoragePage() {
+function Filesystems() {
   const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
   const [selected, setSelected] = useState("");
   // Create a filebase without leaving for the Lambda console: pick a
@@ -438,7 +458,7 @@ export default function StoragePage() {
                     : fsLoaded === "error"
                       ? "The filesystem list could not be read, so it is unknown (not necessarily empty)."
                       : filesystems.length === 0
-                        ? "No filesystems yet. Create one above — creation is free."
+                        ? "No filesystems yet. Create one above: creation is free."
                         : !known && !failure
                           ? `Loading the files of ${selected}...`
                           : failure
@@ -466,12 +486,6 @@ export default function StoragePage() {
         ) : (
           <p className="text-xs text-zinc-400">File count unavailable.</p>
         ))}
-
-      {/* GCP data volumes, below everything above and separate from it: a
-          volume is not a filesystem kind, and the browser above cannot show
-          one. Its own panel is what keeps the two from being read as the
-          same thing with a different label. */}
-      <VolumesPanel />
     </div>
   );
 }

@@ -81,7 +81,7 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
           setDecideError(
             `${approve ? "Approve" : "Deny"} did not reach the backend (${
               e instanceof Error ? e.message : String(e)
-            }). The action is STILL PENDING — retry before auto-deny.`,
+            }). The action is STILL PENDING: retry before auto-deny.`,
           );
         }
       } finally {

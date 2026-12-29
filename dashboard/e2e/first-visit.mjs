@@ -193,8 +193,10 @@ const install = async (status) => {
   const status = { demo: false, demo_command: null };
   const { page, welcome } = await install(status);
   const missing = "Lambda API: No Lambda API key configured.";
-  await page.route((url) => url.pathname === "/instance-types" && !url.search.includes("gcp"),
-    (route) => route.fulfill({ status: 503, json: { detail: missing } }));
+  let atLambda = 0;
+  await page.route((url) => ["/filesystems", "/ssh-keys"].includes(url.pathname) ||
+      ["/instance-types", "/regions"].includes(url.pathname) && !url.search.includes("gcp"),
+    (route) => { atLambda += 1; return route.fulfill({ status: 503, json: { detail: missing } }); });
   const settings = await (await fetch(`${BASE}/preferences`)).json();
   settings.preferences.onboarding = { completed: false, dismissed_at: "" };
   await page.route(`${BASE}/preferences`, (route) => route.fulfill({ json: settings }));
@@ -233,6 +235,30 @@ const install = async (status) => {
        .locator("option", { hasText: "L4" }).first()
        .waitFor({ state: "attached", timeout: 5000 }).then(() => true, () => false),
      "the launch form behind it is at Google by itself");
+  ok(await page.locator("form", { hasText: "Which GPU do I need?" }).getByText("SSH key").count() === 0,
+     "and does not ask for an SSH key of Lambda");
+  await page.getByRole("button", { name: "Save limits" }).click();
+  await page.getByRole("button", { name: "Start using Manifold" }).click();
+  await welcome.waitFor({ state: "detached" });
+
+  // The pages went on asking Lambda, and showed its missing key as an error.
+  const main = page.locator("main");
+  for (const [path, said] of [
+    ["", "Capacity watches work with Lambda AI, which is not set up here"],
+    ["jobs", "Estimated cost"],
+    ["storage", "one can browse here come from Lambda AI, which is not set up here"],
+  ]) {
+    atLambda = 0;
+    await page.goto(`${BASE}/${path}`, { waitUntil: "domcontentloaded" });
+    await main.getByText(said).waitFor();
+    await page.waitForTimeout(700);
+    ok(await main.getByText("No Lambda API key").count() === 0 && atLambda === 0,
+       `/${path} works without Lambda, and does not ask it (${atLambda})`);
+  }
+  await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+  await main.getByText("A new workspace is launched at Lambda AI").waitFor();
+  ok(await page.getByRole("button", { name: "+ Launch Workspace" }).count() === 0,
+     "nor is a form offered that could launch nothing");
   await page.close();
 }
 {
@@ -303,9 +329,11 @@ const install = async (status) => {
 {
   // Lambda also sells a machine without a GPU, often in stock and for $0.20 an
   // hour. As the cheapest it was what every form proposed.
-  const { page, welcome } = await install({});
+  const status = {};
+  const { page, welcome } = await install(status);
   await page.getByRole("button", { name: "Skip for now" }).click();
   await welcome.waitFor({ state: "detached" });
+  status.lambda_configured = true;
   const types = await (await fetch(`${BASE}/instance-types?provider=lambda`)).json();
   types.cpu_4x_general.regions_with_capacity = ["us-east-1"];
   await page.route((url) => url.pathname === "/instance-types" &&
@@ -342,6 +370,7 @@ const install = async (status) => {
   name = await proposes(page.locator("label", { hasText: /^GPU/ }));
   ok(cheapest(name), `and a GPU is rented for it (${name})`);
 
+  status.lambda_configured = false;
   await visit(page, `${BASE}/settings`, "/preferences");
   const clouds = page.locator("label", { has: page.locator('input[name="default-provider"]') });
   await clouds.first().waitFor();

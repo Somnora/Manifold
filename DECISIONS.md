@@ -24207,3 +24207,18 @@ open and said "no managed connection to 03d4f00d...", as they did for a machine 
 
 **A mistake of mine on the way**: a test of the settings route starts a real-mode app. With the new question to Google
 one run of it tried to renew the Google login of whoever ran the tests. `conftest.py` hides that login from every test now.
+
+## 2026-12-29 - Phase 442: the pages without Lambda
+
+**Found** with the pages open as somebody whose only cloud is Google. Capacity watches, GPU workspaces, the Storage page
+and the cost estimate of a job asked Lambda and showed "No Lambda API key configured" as an error. The launch form asked
+Lambda first each time, and listed the SSH keys of a Lambda account for a machine at Google, where the choice does nothing.
+
+**Decided**
+- What works with Lambda alone says so in one sentence when no key for it is set up, and does not ask it (`useLambda` in
+  `lib/useClouds.ts`). While nobody has answered whether there is one, nothing is asked and nothing claimed.
+- The estimate of a job is about the default cloud (`useUsualCloud`), as the job's own machine is.
+- The launch form asks a cloud once it knows which one is the default, or that this cannot be read.
+- The SSH key is chosen for Lambda only. The other clouds get this computer's own key.
+- Watches and workspaces were not built for the other clouds here. Google does not publish what is free, so a watch would
+  fire at once.

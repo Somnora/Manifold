@@ -125,7 +125,7 @@ export default function InstancesPage() {
           <Link href="/settings" className="font-medium underline">
             Settings
           </Link>{" "}
-          to launch cloud GPUs — or open{" "}
+          to launch cloud GPUs, or open{" "}
           <Link href="/models?action=runner" className="font-medium underline">
             Model Hub
           </Link>{" "}
@@ -180,7 +180,7 @@ export default function InstancesPage() {
           {stale && lastSuccess && (
             <span className="mt-1 block font-medium">
               Everything below is a snapshot from{" "}
-              {lastSuccess.toLocaleTimeString()} — NOT live. Instances may
+              {lastSuccess.toLocaleTimeString()}, NOT live. Instances may
               have changed (or been terminated) since; check the Lambda
               console for current billing truth until the backend is back.
             </span>
@@ -255,7 +255,7 @@ export default function InstancesPage() {
       {/* GPU workspaces — always shown: the legacy cluster-shaped API now
           launches one instance whose GPUs can work together locally. */}
       <section>
-        <ClusterPanel />
+        <ClusterPanel key={`w${setupChanges}`} />
       </section>
 
       {/* The task graph and live telemetry are pure views. Mount each only
@@ -286,7 +286,7 @@ export default function InstancesPage() {
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-zinc-500">
           Capacity watches
         </h2>
-        <WatchPanel />
+        <WatchPanel key={setupChanges} />
       </section>
     </div>
   );

@@ -246,7 +246,7 @@ export function PolicySettings() {
           <Toggle
             checked={ds.to_filesystem}
             onChange={(v) => save({ data_safety: { to_filesystem: v } })}
-            label="To my Lambda filesystem"
+            label="To the storage attached to the machine"
             hint="A copy inside the datacenter. Fast, free, and it covers everything."
           />
           <Toggle

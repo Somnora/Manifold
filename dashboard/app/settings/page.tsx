@@ -226,7 +226,7 @@ export default function SettingsPage() {
         {show("cloud") && (
           <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-600">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-              Where do these come from?
+              Where the Lambda keys come from
             </h2>
             <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs">
               <li>

@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { api, LAMBDA_PROVIDER } from "@/lib/api";
+import Link from "next/link";
+
+import { LAMBDA_PROVIDER } from "@/lib/api";
 import { cloudName } from "@/lib/format";
+import { useUsualCloud } from "@/lib/useClouds";
 
 // One line saying which cloud a Lambda-only form works with.
 //
@@ -17,22 +19,7 @@ import { cloudName } from "@/lib/format";
 // preferences read that fails adds nothing: the form still names its own
 // cloud, and it makes no claim about a default it could not read.
 export function LambdaOnlyNote({ className = "" }: { className?: string }) {
-  const [defaultProvider, setDefaultProvider] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .preferences()
-      .then((r) => {
-        if (!cancelled) {
-          setDefaultProvider(r.preferences.providers.default_provider);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const defaultProvider = useUsualCloud();
 
   const other =
     defaultProvider && defaultProvider !== LAMBDA_PROVIDER
@@ -49,6 +36,20 @@ export function LambdaOnlyNote({ className = "" }: { className?: string }) {
       ) : (
         <>Works with {cloudName(LAMBDA_PROVIDER)}.</>
       )}
+    </p>
+  );
+}
+
+// In the place of such a form when there is no Lambda key.
+export function NeedsLambda({ what, className = "" }: { what: string; className?: string }) {
+  return (
+    <p className={`text-xs text-zinc-500 ${className}`}>
+      {what} {cloudName(LAMBDA_PROVIDER)}, which is not set up here. A key for it
+      goes into{" "}
+      <Link href="/settings" className="underline">
+        Settings
+      </Link>
+      .
     </p>
   );
 }

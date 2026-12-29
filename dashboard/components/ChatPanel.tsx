@@ -235,7 +235,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
         </Link>{" "}
         or queue a <span className="font-mono text-xs">vllm-serve</span> job on
         the Jobs page; once it is ready, the chat opens automatically. (First
-        run downloads the weights to persistent storage — subsequent serves
+        run downloads the weights to persistent storage; subsequent serves
         start much faster.)
       </div>
     );
@@ -251,7 +251,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
           <span className="font-mono">{model.model_id}</span> is loading on
           this instance: downloading the weights (a 7B model is ~15 GB on
           first serve) and warming up the GPU. Chat opens automatically when
-          it is ready — this can take several minutes. Watch real progress in
+          it is ready. This can take several minutes. Watch real progress in
           the job&apos;s <span className="font-medium">Logs</span> on the Jobs
           page (look for the model shards downloading).
           {model.status_detail ? (
@@ -329,7 +329,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
         <div className="space-y-3">
           {messages.length === 0 && (
             <p className="text-sm text-zinc-400">
-              Say something — tokens are generated on this GPU and streamed back
+              Say something: tokens are generated on this GPU and streamed back
               over the managed SSH connection. With Tools on, the model can list
               and read files on the instance&apos;s filesystems and queue jobs.
               Drag an image in to send it (vision models only).
@@ -401,7 +401,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
             Clear
           </button>
           <span className="text-[11px] text-zinc-400">
-            Sent as image input — the served model must be a vision model
+            Sent as image input: the served model must be a vision model
             (e.g. Qwen2.5-VL) or it will error.
           </span>
         </div>

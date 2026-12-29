@@ -14,11 +14,11 @@ import {
   type Task,
   type Template,
   type RunCapsule,
-  LAMBDA_PROVIDER,
 } from "@/lib/api";
 import { ask } from "@/components/Ask";
 import { ModalPortal } from "@/components/ModalPortal";
 import { endAnyway } from "@/lib/endAnyway";
+import { useUsualCloud } from "@/lib/useClouds";
 import { usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -80,6 +80,10 @@ export default function JobsPage() {
     region: "",
     filesystem: "",
   });
+
+  // The cloud whose machines the estimate is about.
+  const usual = useUsualCloud();
+  const estimatedAt = (auto.enabled && auto.provider) || usual;
 
   // error/stale are taken, not discarded: `(tasks ?? [])` renders "No active
   // jobs." out of a request that never returned, which is a manufactured
@@ -586,13 +590,15 @@ export default function JobsPage() {
 
               {/* Advisory pre-launch estimate: what a run of this template is
                   likely to cost. When auto-manage is on it follows that GPU. */}
-              <EstimateWidget
-                template={template.name}
-                instanceType={
-                  auto.enabled && auto.gpu_type ? auto.gpu_type : undefined
-                }
-                provider={(auto.enabled && auto.provider) || LAMBDA_PROVIDER}
-              />
+              {estimatedAt && (
+                <EstimateWidget
+                  template={template.name}
+                  instanceType={
+                    auto.enabled && auto.gpu_type ? auto.gpu_type : undefined
+                  }
+                  provider={estimatedAt}
+                />
+              )}
 
               {isVllm && presets.length > 0 && (
                 <div className="mb-4 rounded border border-zinc-100 bg-zinc-50 p-2.5">
