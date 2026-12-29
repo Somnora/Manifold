@@ -954,7 +954,10 @@ def gcp_orchestrator(tmp_path, db, provider=None):
     registry = ProviderRegistry()
     from app.providers import LambdaProvider
     registry.register("lambda", LambdaProvider(MockLambdaClient()))
-    registry.register("gcp", provider or MockGCPProvider())
+    google = provider or MockGCPProvider()
+    registry.register("gcp", google)
+    for disk in getattr(google, "volumes", {}).values():    # as main.py does
+        db.create_volume(name=disk["name"], zone=disk["zone"], size_gb=disk["size_gb"])
     # A real connect_fn matters here: the admitted launches below run their
     # whole pipeline in a background task, and without one it would dial
     # the mock provider's fixture IP for real.
@@ -1320,7 +1323,7 @@ def test_the_demo_volume_is_usable_in_the_zero_credential_demo(
         tmp_path, monkeypatch):
     """The seeded disk is there so the demo has something to pick, and
     without Manifold's OWN row it was the opposite: `known_to_manifold`
-    false, which the Volumes page renders as "not created by Manifold -
+    false, which the Volumes page renders as "Manifold has no record of it -
     unusable here" and the launch path refuses outright. Mock mode writes
     the row for its own fixture disks, so the demo opens on a working
     combination instead of a blocker."""

@@ -1451,7 +1451,7 @@ def create_app(
         # catalog and instances that live in memory. No key, no network.
         providers.register('shadeform', MockShadeformProvider())
         # The demo disk needs Manifold's OWN row to be usable. Without one
-        # it lists as "not created by Manifold - unusable here" and the
+        # it lists as "Manifold has no record of it - unusable here" and the
         # launch form disables it, so the zero-credential demo opened on the
         # blocker the fixture exists to avoid. Mock only (this writes to the
         # '<stem>-mock.db' the branch above derived), and idempotent.

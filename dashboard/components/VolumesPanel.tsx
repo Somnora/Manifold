@@ -26,7 +26,7 @@ const DEFAULT_SIZE_GB = 200;
 // no record of it" lead to completely different next actions.
 function volumeState(v: Volume): string {
   if (v.attached_to.length > 0) return `attached to ${v.attached_to[0]}`;
-  if (!v.known_to_manifold) return "not created by Manifold - unusable here";
+  if (!v.known_to_manifold) return "Manifold has no record of it - unusable here";
   if (!v.formatted_at) return "new - formatted on first launch";
   return `ready (${v.fstype ?? "formatted"})`;
 }

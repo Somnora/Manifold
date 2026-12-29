@@ -24474,3 +24474,19 @@ Found by reading what no test had ever run.
   A launch that is active or ended by then stays that: only what is still under way can break.
 - Not done: leaving a broken launch "booting" for the next sweep. Nobody knows what broke, and a launch that waits for
   ever says less than one that failed.
+
+## 2026-12-29 - Phase 458: a Google disk and Manifold's record of it
+
+- A launch (or a job, or an agent's call) that named a disk without a record was admitted. The machine started, cost money,
+  and was refused the disk when it was up, for certain. It is refused before the launch now, with the reason that the
+  machine's own check gives.
+- Google can make a disk and its answer can be lost, or Manifold can be closed in that moment. The disk then cost money,
+  was called "not created by Manifold", and could not be used. What Google is asked for is written down before the order
+  (`volumes_asked`), and a disk of that name, zone and size gets its record when it is seen. Asking for the same again
+  gives the disk that is there.
+- Why that is safe: Google is asked for the name before the order, and one that is there already is refused, so a disk that
+  appears afterwards is the one that was ordered. And a record is no permission to write over anything: a disk that holds
+  a filesystem Manifold did not make is still refused on the machine (`volumes.plan_prepare`).
+- The pages say "Manifold has no record of it" where they said "not created by Manifold": every disk they list has
+  Manifold's label, so one from an earlier installation was made by Manifold.
+- Not done: taking over a disk without a record on request. Nobody can see from outside what is on it.

@@ -13,6 +13,6 @@ export function regionOfZone(zone: string): string {
 // things the user can act on (terminate the holder; create one here).
 export function volumeBlocker(v: Volume): string | null {
   if (v.attached_to.length > 0) return `in use by ${v.attached_to[0]}`;
-  if (!v.known_to_manifold) return "not created by Manifold";
+  if (!v.known_to_manifold) return "Manifold has no record of it";
   return null;
 }

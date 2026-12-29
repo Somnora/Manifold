@@ -973,7 +973,7 @@ class RealGCPProvider(GCPProvider):
         if created is None:
             # The insert operation succeeded and the disk is not listable:
             # say that, rather than fabricating the record we expected.
-            raise ProviderError(
+            raise ProviderUnreachable(
                 f"Google accepted the disk '{name}' but it is not listable "
                 f"yet, so Manifold cannot confirm what was created. Check "
                 f"the Google Cloud console before creating it again.")

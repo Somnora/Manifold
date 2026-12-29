@@ -39,7 +39,12 @@ def use_mock_gcp(client) -> MockGCPProvider:
     the same seam tests/test_reconcile.py builds registries with.
     """
     provider = MockGCPProvider()
-    client.app.state.orchestrator.providers.register("gcp", provider)
+    orchestrator = client.app.state.orchestrator
+    orchestrator.providers.register("gcp", provider)
+    for disk in provider.volumes.values():      # as main.py does in mock mode
+        if orchestrator.db.get_volume(disk["name"]) is None:
+            orchestrator.db.create_volume(
+                name=disk["name"], zone=disk["zone"], size_gb=disk["size_gb"])
     return provider
 
 
@@ -534,7 +539,7 @@ def test_launch_options_are_lambda_and_say_so_by_default(client):
 
 
 def test_launch_options_follow_the_default_provider(client):
-    use_mock_gcp(client)
+    use_mock_gcp(client).volumes.clear()
     set_default_provider(client, "gcp")
 
     body = client.get("/launch-options").json()
@@ -543,8 +548,7 @@ def test_launch_options_follow_the_default_provider(client):
     from app.providers import gcp_catalog
     assert {t["instance_type"] for t in body["targets"]} == set(
         gcp_catalog.BY_NAME)
-    # Persistent filesystems are a Lambda feature; every GCP target is
-    # honestly scratch-only rather than pretending co-location.
+    # A project without data volumes: every target is honestly scratch-only.
     assert all(t["filesystem"] is None for t in body["targets"])
     # A target copied straight into a launch works, which is the whole
     # reason this route had to follow the toggle.

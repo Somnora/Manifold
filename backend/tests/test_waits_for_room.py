@@ -91,6 +91,7 @@ async def test_a_job_waits_for_a_volume_that_another_machine_holds(rig, queue, r
     gcp = MockGCPProvider()
     rig.orch.providers.register("gcp", gcp)
     gcp.volumes[VOLUME]["users"].append("manifold-other")
+    rig.db.create_volume(name=VOLUME, zone="us-central1-a", size_gb=200)
     task_id, = queue("g2-standard-4", provider="gcp")
     rig.db._execute("UPDATE tasks SET region = 'us-central1-a', filesystem = ?", (VOLUME,))
     await rig.dispatcher._auto_manage_once()

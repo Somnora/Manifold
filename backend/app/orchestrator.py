@@ -2448,13 +2448,7 @@ class Orchestrator:
                 f"Manifold cannot attach '{name}'. Launch without a volume "
                 f"(scratch only).",
                 reason_code="provider")
-        try:
-            disk = await provider.find_volume(name)
-        except ProviderUnavailable as exc:
-            raise LaunchRejected(503, str(exc), reason_code="provider") from exc
-        except ProviderError as exc:
-            raise LaunchRejected(502, str(exc), reason_code="provider") from exc
-
+        disk = await self._ask_for_volume(provider, name)
         if disk is None:
             known = ", ".join(sorted(v["name"] for v in self.db.list_volumes()))
             raise LaunchRejected(
@@ -2462,6 +2456,15 @@ class Orchestrator:
                 f"No data volume named '{name}' in this Google Cloud "
                 f"project. Volumes Manifold has created: {known or '(none)'}"
                 f" - or launch without one (scratch only).")
+        if self.db.get_volume(name) is None:
+            # Said by the machine's own check as well (volumes.plan_prepare),
+            # but by then it had started and cost money for nothing.
+            raise LaunchRejected(
+                409,
+                f"Manifold has no record of volume '{name}', so it would "
+                f"neither format nor mount it: it could be somebody's data. "
+                f"No machine was started. Choose a volume that was created "
+                f"through this Manifold, or launch without one (scratch only).")
         if disk["zone"] != zone:
             raise LaunchRejected(
                 400,
@@ -2476,6 +2479,38 @@ class Orchestrator:
                 409, await self._volume_holder_detail(name, users[0],
                                                       cloud_provider),
                 room_later=True)
+
+    async def _ask_for_volume(self, provider, name: str) -> dict | None:
+        """What Google says about one data volume. None: it has none."""
+        try:
+            disk = await provider.find_volume(name)
+        except ProviderUnavailable as exc:
+            raise LaunchRejected(503, str(exc), reason_code="provider") from exc
+        except ProviderError as exc:
+            raise LaunchRejected(502, str(exc), reason_code="provider") from exc
+        self._know_asked_volumes([disk] if disk else [])
+        return disk
+
+    def _know_asked_volumes(self, disks: list[dict]) -> None:
+        """Give the disks their record that Manifold asked for without getting
+        to see them (Phase 458): Google's answer was lost, or Manifold was
+        closed. Without one a disk costs money and is never used. The name was
+        free when it was asked for (create_volume), and what is on a disk is
+        looked at again before it is formatted."""
+        asked = self.db.asked_volumes()
+        for disk in disks:
+            wish = asked.get(disk["name"])
+            if wish is None or (wish["zone"], wish["size_gb"]) != (
+                    disk["zone"], int(disk["size_gb"])):
+                continue
+            if self.db.get_volume(disk["name"]) is None:
+                self.db.create_volume(name=disk["name"], zone=disk["zone"],
+                                      size_gb=int(disk["size_gb"]))
+                self.db.record_audit(
+                    "backend", "volume_created",
+                    f"{disk['name']}: {disk['size_gb']} GiB in {disk['zone']}, "
+                    f"asked for at {wish['asked_at']} without seeing it made")
+            self.db.forget_asked_volume(disk["name"])
 
     async def _volume_holder_detail(self, name: str, holder: str,
                                     cloud_provider) -> str:
@@ -2571,7 +2606,8 @@ class Orchestrator:
         row for a disk that does not exist would let a launch be admitted
         against nothing, while a disk with no row simply refuses to be
         formatted (which is the safe direction, and is what
-        volumes.plan_prepare says).
+        volumes.plan_prepare says). That Google is asked is written down
+        before: see _know_asked_volumes.
         """
         name = (name or "").strip()
         problem = vol.validate_name(name) or vol.validate_size_gb(size_gb)
@@ -2589,15 +2625,28 @@ class Orchestrator:
                 409,
                 f"Manifold already has a volume named '{name}'. Pick another "
                 f"name, or delete that one first.")
+        there = await self._ask_for_volume(provider, name)
+        if there is not None:
+            row = self.db.get_volume(name)
+            if row and (row["zone"], row["size_gb"]) == (zone, size_gb):
+                return self._volume_payload(there, row)     # asked for before
+            raise LaunchRejected(
+                409,
+                f"A disk named '{name}' already exists in this Google Cloud "
+                f"project ({there['size_gb']} GiB in {there['zone']}). Pick "
+                f"another name.")
+        self.db.ask_for_volume(name=name, zone=zone, size_gb=size_gb)
         try:
             disk = await provider.create_volume(
                 name=name, zone=zone, size_gb=size_gb)
-        except ProviderUnavailable as exc:
+        except ProviderUnavailable as exc:      # it may have been made
             raise LaunchRejected(503, str(exc), reason_code="provider") from exc
         except ProviderError as exc:
+            self.db.forget_asked_volume(name)
             raise LaunchRejected(502, str(exc), reason_code="provider") from exc
         row = self.db.create_volume(name=name, zone=disk["zone"],
                                     size_gb=int(disk["size_gb"]))
+        self.db.forget_asked_volume(name)
         self.db.record_audit(
             caller, "volume_created",
             f"{name}: {disk['size_gb']} GiB in {disk['zone']}")
@@ -2626,6 +2675,7 @@ class Orchestrator:
             raise LaunchRejected(503, str(exc), reason_code="provider") from exc
         except ProviderError as exc:
             raise LaunchRejected(502, str(exc), reason_code="provider") from exc
+        self._know_asked_volumes(disks)
         rows = {r["name"]: r for r in self.db.list_volumes()}
         return {
             "volumes": [self._volume_payload(d, rows.get(d["name"]))
@@ -2733,12 +2783,7 @@ class Orchestrator:
         disk GCE reports free is free.
         """
         provider = self._configured_gcp_volumes("delete a data volume")
-        try:
-            disk = await provider.find_volume(name)
-        except ProviderUnavailable as exc:
-            raise LaunchRejected(503, str(exc), reason_code="provider") from exc
-        except ProviderError as exc:
-            raise LaunchRejected(502, str(exc), reason_code="provider") from exc
+        disk = await self._ask_for_volume(provider, name)
         if disk is None:
             # The list is SQLite's, so the sentence says so. It said "Have:"
             # under a sentence about the Google project, and then listed the

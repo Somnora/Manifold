@@ -526,6 +526,15 @@ CREATE TABLE IF NOT EXISTS volumes (
     used_at         TEXT
 );
 
+-- A volume that Google was asked for and that was not seen since: its answer was
+-- lost, or Manifold was closed. A disk without a row in volumes is never mounted.
+CREATE TABLE IF NOT EXISTS volumes_asked (
+    name            TEXT PRIMARY KEY,
+    zone            TEXT NOT NULL,
+    size_gb         INTEGER NOT NULL,
+    asked_at        TEXT NOT NULL
+);
+
 -- What the copies of ended machines (<filesystem>/ephemeral-backup/) took when
 -- a machine that had the filesystem last ended. Only a running machine can
 -- look, so this is kept, with its time (Phase 157).
@@ -2124,6 +2133,19 @@ class Database:
         return cur.rowcount
 
     # -- volumes (Phase 112): Manifold's private facts about a GCP disk ----
+
+    def ask_for_volume(self, *, name: str, zone: str, size_gb: int) -> None:
+        """Remember that Google is about to be asked for this disk."""
+        self._execute(
+            """INSERT OR REPLACE INTO volumes_asked (name, zone, size_gb, asked_at)
+               VALUES (?, ?, ?, ?)""", (name, zone, size_gb, utcnow()))
+
+    def asked_volumes(self) -> dict[str, dict]:
+        rows = self._execute("SELECT * FROM volumes_asked").fetchall()
+        return {r["name"]: dict(r) for r in rows}
+
+    def forget_asked_volume(self, name: str) -> None:
+        self._execute("DELETE FROM volumes_asked WHERE name = ?", (name,))
 
     def create_volume(self, *, name: str, zone: str, size_gb: int) -> dict:
         """Record a volume Manifold just created at Google.
