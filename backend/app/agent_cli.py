@@ -1103,7 +1103,7 @@ class AgentCLI:
             iid = None
         elif remote_instance_id:
             wk = "remote_gpu"
-            wroot = workspace_root or "/workspace"
+            wroot = workspace_root          # without one the backend takes the scratch disk
             iid = remote_instance_id
         else:
             wk = "local"
@@ -1425,9 +1425,9 @@ class AgentCLI:
         if cmd == "/help":
             self.ui.line(
                 "Slash commands:\n"
-                "  /model [deep_model]   list ready models, or set hybrid deep escalation model\n"
+                "  /model [name]         list the models that are ready, or let this one take the next turn\n"
                 "  /gpu                  show live GPU instances, $/hr, and local runners\n"
-                "  /swarm [goal]         show live swarm tree, or spawn a parallel coder subagent\n"
+                "  /swarm [goal]         list the session's helpers, or start one that writes code\n"
                 "  /diff                 show files changed across session checkpoints\n"
                 "  /undo [checkpoint_id] undo the last change (again: the one before), or go to a checkpoint\n"
                 "  /compact              show context usage and compaction status\n"
@@ -1439,7 +1439,7 @@ class AgentCLI:
                 "                        save-here copies them to the computer that runs Manifold\n"
                 "                        (add lose-home-files if those may be deleted)\n"
                 "  /clients [name]       print copy-paste wiring for claude-code/codex/opencode/aider/cursor/curl\n"
-                "  /exit                 leave manifold-agent (session remains persisted in SQLite)"
+                "  /exit                 leave manifold-agent (the session is kept: --resume goes on with it)"
             )
             return "continue"
 
@@ -1453,8 +1453,8 @@ class AgentCLI:
                 )
                 pol = res.get("policy") or {}
                 self.ui.line(
-                    f"Armed next-turn escalation -> {pol.get('deep_model')} "
-                    f"(fast model remains {res.get('fast_model')})."
+                    f"The next turn runs on {pol.get('deep_model')}, "
+                    f"the ones after it on {res.get('fast_model')} again."
                 )
                 return "continue"
             brains = await self._req("GET", "/brains")
@@ -1519,7 +1519,7 @@ class AgentCLI:
                     json_body={"role": "coder", "goal": arg},
                 )
                 self.ui.line(
-                    f"Spawned subagent {res.get('subagent_id')} (role={res.get('role')}, "
+                    f"Started helper {res.get('subagent_id')} (role={res.get('role')}, "
                     f"mode={res.get('workspace_mode')})"
                 )
             return "continue"
@@ -1825,7 +1825,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("-y", "--yes", action="store_true", help="Skip --auto-gpu confirmation prompt")
     p.add_argument("--remote", metavar="INSTANCE_ID", help="Bind workspace to a remote GPU instance")
-    p.add_argument("--workspace-root", help="Workspace directory path (default: cwd for local, /workspace for remote)")
+    p.add_argument("--workspace-root", help="Workspace directory path (default: cwd for local, /workspace/ephemeral for remote)")
     p.add_argument("--no-workspace", action="store_true", help="Run with no workspace (chat, GPUs and --mcp servers only)")
     p.add_argument("--sandbox", choices=("auto", "docker", "host"), default="auto",
                    help="Where a new local session runs its commands: docker (a container that "

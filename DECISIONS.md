@@ -24591,3 +24591,13 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   when it is worse than a change. A list of all programs that start others would never be complete.
 - `git rm -r` stays what it was: what it removes is in the history. `git worktree remove --force` is destructive now.
 - Too careful in rare cases (`npm rm -r x`): it asks once more. The other way round it would not have asked.
+
+## 2026-12-29 - Phase 467: an agent on a machine, from the terminal
+
+`manifold-agent --remote <machine>` asked for the folder `/workspace`. No session may use that one, only
+`/workspace/ephemeral` or a mounted filesystem, so every such start was refused unless `--workspace-root` was given.
+
+- The terminal names no folder now, and the backend takes its default. A client that repeats a default gets it wrong when
+  the backend's changes, or, as here, from the first day on.
+- No test had run `--remote`, `/model <name>`, `/swarm` or `/swarm <goal>` against the real routes. The other three work;
+  what they print is in plain words, as on the pages (Phase 463).
