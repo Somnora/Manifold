@@ -5580,6 +5580,9 @@ class Orchestrator:
             "gpu_description": inst.gpu_description,
             "hourly_rate_usd": inst.hourly_rate_cents / 100,
             "filesystems": inst.file_system_names,
+            # What no_place_for_files goes by. None: nobody knows.
+            "has_filesystem": (None if (there := self.db.filesystem_of(inst.id)) is None
+                               else bool(there)),
             "connection_mode": launch["connection_mode"] if launch else None,
             "connection_state": conn.state.value if conn else "disconnected",
             "connection_error": conn.last_error if conn else "",

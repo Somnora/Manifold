@@ -427,6 +427,8 @@ export type Instance = {
   gpu_description: string;
   hourly_rate_usd: number;
   filesystems: string[];
+  // Jobs that keep their files on one do not run without. null: nobody knows.
+  has_filesystem: boolean | null;
   connection_mode: string | null;
   connection_state: string;
   connection_error: string;
@@ -661,6 +663,9 @@ export type Template = {
   // own list of server names, which went stale the day llamacpp-serve
   // shipped. Optional: absent means "not told", never "batch".
   role?: "server" | "batch";
+  // false: it keeps its files on a filesystem, and the backend refuses it on a
+  // machine that has none.
+  runs_without_filesystem?: boolean;
   // Published loopback ports. A server with none (ray-cluster) has no API
   // to probe, so it gets no readiness chip. host/container may still be
   // unrendered "{{port}}" placeholders here; only the count is used.

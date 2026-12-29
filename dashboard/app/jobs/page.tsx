@@ -173,6 +173,14 @@ export default function JobsPage() {
   }, []);
 
   const template = templates.find((t) => t.name === selected);
+  // The backend refuses such a job there; here it is said before.
+  const noPlaceFor = (t: Template | undefined, i: Instance) =>
+    t?.runs_without_filesystem === false && i.has_filesystem === false;
+  const nowhere = (t: Template | undefined) =>
+    connected.length > 0 && connected.every((i) => noPlaceFor(t, i));
+  const target = connected.find((i) => i.id === targetInstance);
+  const label = (t: Template) =>
+    nowhere(t) ? `${t.name} (needs a filesystem)` : t.name;
   const offersToStop =
     !auto.enabled &&
     targetInstance !== "" &&
@@ -449,7 +457,7 @@ export default function JobsPage() {
                       .filter((t) => t.favorite)
                       .map((t) => (
                         <option key={t.name} value={t.name}>
-                          {t.name}
+                          {label(t)}
                         </option>
                       ))}
                   </optgroup>
@@ -458,7 +466,7 @@ export default function JobsPage() {
                       .filter((t) => !t.favorite)
                       .map((t) => (
                         <option key={t.name} value={t.name}>
-                          {t.name}
+                          {label(t)}
                         </option>
                       ))}
                   </optgroup>
@@ -466,7 +474,7 @@ export default function JobsPage() {
               ) : (
                 templates.map((t) => (
                   <option key={t.name} value={t.name}>
-                    {t.name}
+                    {label(t)}
                   </option>
                 ))
               )}
@@ -483,6 +491,9 @@ export default function JobsPage() {
                     Needs a GPU with ≥{template.gpu.min_vram_gib} GiB VRAM.
                   </p>
                 ) : null}
+                {template.runs_without_filesystem === false && (
+                  <p className="mt-1">Keeps its files on a filesystem.</p>
+                )}
                 {template.warnings?.map((w) => (
                   <p key={w} className="mt-1 text-amber-700">
                     Warning: {w}
@@ -514,14 +525,32 @@ export default function JobsPage() {
                       first free instance ({connected.length} connected)
                     </option>
                     {connected.map((i: Instance) => (
-                      <option key={i.id} value={i.id}>
+                      <option
+                        key={i.id}
+                        value={i.id}
+                        disabled={noPlaceFor(template, i)}
+                      >
                         {i.name} · {i.gpu_description || i.instance_type} ·{" "}
                         {i.region}
+                        {noPlaceFor(template, i) ? " · no filesystem" : ""}
                       </option>
                     ))}
                   </select>
                 </label>
               )}
+              {!auto.enabled &&
+                (target ? noPlaceFor(template, target) : nowhere(template)) && (
+                  <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    {target
+                      ? `${target.name} has no filesystem, so this job cannot run there.`
+                      : "No connected instance has a filesystem, so this job cannot run on them. It waits if one that has a filesystem is starting, and fails otherwise."}{" "}
+                    A filesystem cannot be attached later: launch an instance
+                    with one
+                    {template.role === "server"
+                      ? "."
+                      : ", or turn on auto-manage above."}
+                  </p>
+                )}
               {offersToStop && (
                 <label className="flex items-start gap-2 text-xs text-zinc-600">
                   <input

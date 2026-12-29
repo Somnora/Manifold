@@ -45,15 +45,27 @@ def test_its_files_are_saved_before_it_ends(client, machine, mock_sidecar):
     assert "mountpoint -q /lambda/nfs/research" in copies[-1]
 
 
+def listed(client):
+    return next(row for row in client.get("/instances").json()["instances"]
+                if row["id"] == "i-theirs")
+
+
 def test_one_without_any_is_named_as_that(client, machine):
     machine("", names=())
     refused = client.post("/tasks", json={**KEEPS_FILES, "target_instance_id": "i-theirs"})
     assert refused.status_code == 409 and "without a filesystem" in refused.json()["detail"]
+    assert listed(client)["has_filesystem"] is False    # what the Jobs page goes by
+
+
+def test_the_list_says_what_the_refusal_goes_by(client, machine):
+    machine("research")
+    assert listed(client)["has_filesystem"] is True
 
 
 def test_one_that_is_mounted_elsewhere_is_not_guessed_at(client, machine):
     machine(None)
     assert client.app.state.orchestrator.db.filesystem_of("i-theirs") is None
+    assert listed(client)["has_filesystem"] is None
     assert "has no filesystem" in client.post("/instances/i-theirs/sync").json()["detail"]
 
 

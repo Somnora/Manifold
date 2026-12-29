@@ -620,6 +620,47 @@ async function deployedModel() {
 }
 
 // A machine for one job, at the account's default cloud or at the other one.
+// A machine without a filesystem takes no job that keeps its files on one. The
+// page said so only after the job had been queued.
+async function jobWithoutAFilesystem() {
+  const page = await newPage();
+  const machine = (id, has) => ({
+    id, name: id, status: "active", ip: "127.0.0.1", region: "r1", provider: "shadeform",
+    instance_type: "small", gpu_description: "", hourly_rate_usd: 1, filesystems: [],
+    has_filesystem: has, connection_mode: "direct-ssh", connection_state: "connected",
+    connection_error: "", restart_asked_at: null, setup_problem: null, saving_files: false,
+    launch_id: null, idle: null,
+  });
+  let fleet = [machine("bare", false)];
+  await page.route(`${BASE}/instances`, (route) =>
+    route.fulfill({ json: { instances: fleet, clouds_not_answering: [] } }));
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  const templates = page.getByLabel("Template", { exact: true });
+  const named = (name) => templates.locator(`option[value="${name}"]`);
+  const warning = page.getByText("so this job cannot run");
+  await until(async () => /needs a filesystem/.test(await named("script-run").textContent()));
+  ok(await named("vllm-serve").textContent() === "vllm-serve",
+     "a job that needs no filesystem is not marked");
+  await templates.selectOption("script-run");
+  await warning.waitFor();
+  const on = page.locator("label", { hasText: /^Run on/ }).locator("select");
+  ok(await on.locator('option[value="bare"]').isDisabled(),
+     "a machine without a filesystem is not offered for a job that needs one");
+  await templates.selectOption("vllm-serve");
+  ok(await until(async () => (await warning.count()) === 0) &&
+     !(await on.locator('option[value="bare"]').isDisabled()), "but for the others it is");
+  await on.selectOption("bare");
+  await templates.selectOption("script-run");
+  ok(await page.getByText("bare has no filesystem, so this job cannot run there").count() === 1,
+     "a machine that was chosen before is named");
+  await on.selectOption("");
+  fleet = [machine("bare", false), machine("unknown", null)];
+  ok(await until(async () => (await warning.count()) === 0, 9000) &&
+     await named("script-run").textContent() === "script-run",
+     "what nobody knows is not called missing");
+  await page.close();
+}
+
 async function jobOnItsOwnMachine() {
   const page = await newPage();
   await smallWorld(page);
@@ -827,7 +868,7 @@ async function launchedTwice() {
   await page.close();
 }
 
-const checks = [launchedTwice, presetOfAModel, deployWizard, deployedModel, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, launchForm, launchChoices, regionalPrice, stopTheServer, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+const checks = [launchedTwice, presetOfAModel, deployWizard, deployedModel, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, jobWithoutAFilesystem, launchForm, launchChoices, regionalPrice, stopTheServer, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

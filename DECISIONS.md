@@ -24239,3 +24239,17 @@ without saying so, and nobody else could reach it.
 - The panel for Google's volumes is there when Google Cloud is set up. Everybody with Lambda alone had an error there.
 
 **Not tried:** a real launch at Shadeform.
+
+## 2026-12-29 - Phase 444: the Jobs page says which jobs need a filesystem
+
+**Found** on the walk of Phase 443. Most templates keep their files on a filesystem, and machines at Shadeform have none. The
+page offered all of them for such a machine. One that named the machine was refused with a good sentence; one that named none
+was queued and ended with the same sentence as its error.
+
+**Decided**
+- `/instances` says `has_filesystem` of each machine, from the same source as the refusal (`filesystem_of`). null is "nobody
+  knows", and the page then says nothing. `filesystems` beside it is the cloud's own list, which can be empty for a machine
+  whose filesystem we know.
+- The page marks the templates when no connected machine can take them, does not offer such a machine for them, and says
+  below what will happen. It does not keep anybody from queueing: a machine with a filesystem may be starting, and the
+  refusal is the backend's.
