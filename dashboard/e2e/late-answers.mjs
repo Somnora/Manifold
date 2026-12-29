@@ -637,7 +637,7 @@ async function jobOnItsOwnMachine() {
 // the GPU, on a machine that was chosen, and only for the one job.
 async function stopTheServer() {
   const page = await newPage();
-  await page.route(`${BASE}/instances`, (route) => route.fulfill({ json: { instances: [{
+  await page.route(`${BASE}/instances`, (route) => route.fulfill({ json: { clouds_not_answering: [], instances: [{
     id: "box-1", name: "box", status: "active", connection_state: "connected", region: "r1",
     instance_type: "gpu_1x_a10", gpu_description: "A10", ip: null, hourly_rate_cents: 100,
   }] } }));
