@@ -23439,3 +23439,20 @@ The llama.cpp that Manifold runs on this computer had the fault of phase 397: an
 - A file that cannot be read as GGUF is started as before; llama.cpp says what is wrong with it.
 
 **Checked** with the real llama.cpp 1.1.1 on the CPU: nomic-embed-text and bge-small give vectors, SmolLM2 says "exceeds the training context of the model (8192) - capping".
+
+## 2026-12-29 - Phase 400: a model that does something else gets no machine
+
+Phase 396 refused repos without a config.json. Most models that are no language models have one, and a plan put them on an A10: detectors, picture classifiers, T5 and BART, and `all-mpnet-base-v2`, the embedding model that most guides name. No server of ours has code for them. Of the 1,000 most downloaded repos with safetensors 93 were refused; now it is 246, and none of them is one that vLLM can load.
+
+**Decided**
+- The name of the architecture decides when it says what the model does (`...ForObjectDetection`, `...ForCTC`). Otherwise HuggingFace's task does, unless the architecture is one for text or the engine is known to have it.
+- Two lists of kinds that no server has code for. vLLM falls back to the class in the transformers library, and for 20 older encoders (MPNet, DeBERTa) that class is written in a way it cannot use. Models of an encoder and a decoder (T5, BART, Marian) it removed, apart from Whisper and its like. The fallback still takes 13 of those 15 classes, but it never passes an input for the decoder, so no right answer can come of it.
+- Speech recognition is refused only by the architecture's name: the engines learn new ones often.
+- An embedding model that is refused names one that vLLM has code for.
+- `check-model-families.py` asks every Monday whether vLLM or SGLang has code for something that a plan refuses, and whether it can use one of the 20 classes by now.
+
+**Alternatives:** the list of all 449 architectures in vLLM's registry. Every new language model would be missing in an installed app, so a plan would refuse the ones people want most.
+
+**Left:** 61 of the 1,000 are neither known to work nor to fail (DistilBERT, ALBERT, Jina's own BERT) and are planned as before. A job that somebody queues by hand is not refused.
+
+Read in the source of vLLM 0.36.0, SGLang 1.0.1 and transformers 5.27.1, not run.

@@ -147,6 +147,27 @@ NOT_IN_ENGINE = {
         "deepseek_v41", "glm", "glm_loop", "hy_v4_vl", "minicpm5_moe",
         "mistral_large5", "olmo3", "qwen4_moe", "ricursive", "seed_oss"}),
 }
+# The model types that neither has code for, and whose class in the transformers
+# library is no way out (Phase 400): of the older encoders vLLM cannot use it, because
+# of how their attention is written; the others it takes, and then never gives the
+# decoder an input of its own. Read on 2026-12-29 in vLLM 0.36.0, SGLang 1.0.1 and
+# transformers 5.27.1; scripts/check-model-families.py looks again every Monday.
+OLD_ENCODERS = frozenset({
+    "big_bird", "blip", "canine", "convbert", "deberta", "deberta-v2", "flaubert",
+    "fnet", "funnel", "ibert", "luke", "megatron-bert", "mpnet", "nystromformer",
+    "perceiver", "rembert", "roformer", "squeezebert", "xlm", "xlnet"})
+ENCODER_DECODERS = frozenset({
+    "bart", "blenderbot", "florence2", "led", "longt5", "m2m_100", "marian", "mbart",
+    "mt5", "pegasus", "prophetnet", "t5", "t5gemma", "umt5", "vision-encoder-decoder"})
+# What vLLM does have code for among the models that HuggingFace lists under one of
+# _OTHER_TASKS (below).
+SERVED_ANYWAY = frozenset({
+    "Alpamayo2Edge", "Alpamayo2Super", "BagelForConditionalGeneration", "CLIPModel",
+    "Cosmos3EdgeForConditionalGeneration", "Cosmos3ForConditionalGeneration",
+    "Lfm3AudioForConditionalGeneration", "Lfm3OmniForConditionalGeneration",
+    "MiDashengLMModel", "MossAudioModel", "OpenVLAForActionPrediction",
+    "ShieldGemma2ForImageClassification", "Siglip2Model", "SiglipModel", "Terratorch",
+    "UltravoxModel"})
 # The model types that vLLM and SGLang can only read with the Python that lies in
 # the model's repo: a config or a tokenizer that neither they nor transformers
 # has. Tried on 2026-12-28 with transformers 5.27.1;
@@ -1507,6 +1528,19 @@ def engine_has(engine: str, model_type: str | None) -> bool | None:
     return None
 
 
+def _is_no_text_model(model: dict, engine: str) -> bool:
+    """Whether the architecture is one for something else than text (Phase 400): its
+    name says so, or HuggingFace does and the engine is not known to have it. Speech
+    recognition is left out, because the engines have many models for that."""
+    from .hf_lookup import DOES_SOMETHING_ELSE
+    name, task = (model.get("architectures") or [""])[0], model.get("task")
+    if (not name or name in SERVED_ANYWAY or engine_has(engine, model.get("model_type"))
+            or name.endswith(("ForCausalLM", "LMHeadModel", "ChatModel"))):
+        return False
+    return bool(DOES_SOMETHING_ELSE.search(name)) or (
+        task in _OTHER_TASKS and task != "automatic-speech-recognition")
+
+
 def cannot_load(model: dict, engine: str) -> str | None:
     """Why this engine cannot load the model on any machine (Phase 396). None when
     it can, and when nobody can tell: a new kind of language model is no reason,
@@ -1539,6 +1573,15 @@ def cannot_load(model: dict, engine: str) -> str | None:
             and not model.get("architectures")):
         why = (f"HuggingFace lists it under {task}, and its config.json names no "
                f"architecture, as {_ENGINE_NAMES[engine]} needs")
+    elif (model.get("model_type") or "") in OLD_ENCODERS | ENCODER_DECODERS:
+        why = (f"{_ENGINE_NAMES[engine]} has no code for its kind, "
+               f"'{model['model_type']}'" + (
+                   ". BAAI/bge-m3 is an embedding model that it does have code for"
+                   if model.get("gives") == "embeddings" else ""))
+    elif _is_no_text_model(model, engine):
+        why = (f"{_ENGINE_NAMES[engine]} serves models that write text or give "
+               f"embeddings, and this one is a {model['architectures'][0]}"
+               + (f", listed under {task}" if task else ""))
     else:
         return None
     job = _OTHER_TASKS.get(task)

@@ -123,6 +123,12 @@ _DRAFTS = re.compile(r"(?i)draft|d-?spark|dspine|d-?flash|eagle|medusa|speculato
                      r"assistant(model|forcausallm)|xpress|dfly")
 _SCORES = ("Classification", "ClassificationModel", "RewardModel", "ForRewardModeling")
 _EMBEDS = ("feature-extraction", "sentence-similarity")
+# Architectures whose name says that they give neither text nor a vector of one:
+# DetrForObjectDetection, Wav2Vec2ForCTC, ChronosBoltModelForForecasting (Phase 400).
+DOES_SOMETHING_ELSE = re.compile(
+    r"For(\w*(Image|Video|Audio|Speech|AudioFrame)Classification|\w*Detection|"
+    r"\w*Segmentation|DepthEstimation|PoseEstimation|ImageMatting|CTC|RNNT|TDT|TTS|"
+    r"\w*Forecasting|Prediction|QuestionAnswering|MultipleChoice|PreTraining)$")
 _ENCODERS = ("bert", "gemma-embedding", "llama-embed", "t5encoder")     # parts of llama.cpp's names
 
 
@@ -145,11 +151,14 @@ def _gives(repo: str, api: dict, names: list[str], architecture: str) -> str | N
                 or "embed" in repo.lower()):
             return "embeddings"
         return "text" if kind else None
+    if DOES_SOMETHING_ELSE.search(architecture):
+        return None
     if _DRAFTS.search(architecture) and not architecture.endswith("ConditionalGeneration"):
         return "drafts"
     if task == "text-ranking" or architecture.endswith(_SCORES):
         return "scores"
-    if "modules.json" in names or (task in _EMBEDS and architecture.endswith("Model")):
+    if ("modules.json" in names or (task in _EMBEDS and architecture.endswith("Model"))
+            or architecture.endswith("ForMaskedLM")):
         return "embeddings"
     return "text" if architecture else None
 

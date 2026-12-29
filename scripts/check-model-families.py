@@ -11,7 +11,8 @@ asks whether they are the right ones.
 
 It also asks the newest vLLM and SGLang which of these models they have code
 for, and compares that with NOT_IN_ENGINE, which decides the engine (Phase 380),
-and whether vLLM still leaves n-gram tables in ordinary memory (Phase 382).
+whether vLLM still leaves n-gram tables in ordinary memory (Phase 382), and
+whether a plan refuses a model that one of them can load by now (Phase 400).
 
 Reads the recipes, the config.json of each model and the two engines' source
 (SGLang's is an archive of 53 MB). Costs nothing.
@@ -34,7 +35,8 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from app.model_compiler import (  # noqa: E402
-    engine_has, match_recipe, resolve_parsers)
+    ENCODER_DECODERS, OLD_ENCODERS, SERVED_ANYWAY, cannot_load, engine_has,
+    match_recipe, resolve_parsers)
 
 # The recipes had a repository of their own and are moving into vLLM's. Each has
 # some that the other lacks; vLLM's is read last, so it wins (Phase 381).
@@ -164,6 +166,45 @@ def architectures() -> dict[str, tuple[str, set[str]]]:
             "sglang": (sglang, set(re.findall(r"\w+", entries)))}
 
 
+def check_refusals(engine: str, release: str, has: set[str]) -> int:
+    """Whether the engine can load something that a plan refuses by its kind."""
+    wrong = [f"{name} is refused by its name" for name in has if cannot_load(
+        {"architectures": [name], "repo_form": "model", "config_available": True}, engine)]
+    refused = {kind.replace("-", "").replace("_", ""): kind
+               for kind in OLD_ENCODERS | ENCODER_DECODERS}
+    for name in has:
+        kind = refused.get(re.sub(r"(For[A-Z]\w*|\w*Model)$", "", name).lower()
+                           or name.removesuffix("Model").lower())
+        if kind:
+            wrong.append(f"{name}: it has code for {kind}")
+    if engine == "vllm":
+        wrong += [f"{name} is in SERVED_ANYWAY, and vLLM does not have it"
+                  for name in SERVED_ANYWAY - has] + usable_classes()
+    for said in sorted(wrong):
+        print(f"FAIL  {engine} {release}: {said}: correct model_compiler.py")
+    if not wrong:
+        print(f"      {engine} {release}: none of its {len(has)} kinds is refused")
+    return len(wrong)
+
+
+def usable_classes() -> list[str]:
+    """The older encoders whose class in the newest transformers vLLM can use."""
+    library = newest("huggingface/transformers")
+
+    def usable(kind: str) -> bool:
+        """As vLLM asks a class of the library whether it can use it."""
+        folder = kind.replace("-", "_")
+        text = get(f"https://raw.githubusercontent.com/huggingface/transformers/{library}"
+                   f"/src/transformers/models/{folder}/modeling_{folder}.py").decode()
+        return ("_supports_attention_backend = True" in text
+                or "ALL_ATTENTION_FUNCTIONS.get_interface(" in text)
+
+    with ThreadPoolExecutor(4) as pool:
+        return [f"{kind}: vLLM can use the class in transformers {library}"
+                for kind, now in zip(sorted(OLD_ENCODERS), pool.map(
+                    usable, sorted(OLD_ENCODERS))) if now]
+
+
 def check_engines(kinds: dict[str, tuple[str | None, str]]) -> int:
     """How many types stand on the wrong side of NOT_IN_ENGINE. `kinds` is each
     model's (type, architecture)."""
@@ -188,6 +229,7 @@ def check_engines(kinds: dict[str, tuple[str | None, str]]) -> int:
         failed += len(wrong)
         print(f"      {engine} {release}: {len(types) - len(wrong)} of {len(types)} "
               "model types are as our table says")
+        failed += check_refusals(engine, release, has)
     return failed
 
 
