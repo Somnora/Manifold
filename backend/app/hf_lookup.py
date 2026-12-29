@@ -200,9 +200,16 @@ _PACKED_METHODS = frozenset({"awq", "gptq", "bnb-4bit", "mxfp4", "nvfp4",
 
 _GGUF_QUANT_RE = re.compile(
     r"(?:^|[-_./])((?:UD-)?(?:IQ[1-4]_(?:XXS|XS|S|M|NL)"
-    r"|Q[2-8]_K(?:_(?:S|M|L|XL))?|Q[4-8]_[01]|TQ[12]_0"
-    r"|MXFP4(?:_MOE)?|BF16|F16|F32))(?=[-_.]|$)", re.I)
+    r"|Q[2-8]_K(?:_(?:S|M|L|XL))?|P?T?Q[1-8]_[01]"
+    r"|MXFP4(?:_MOE)?|NVFP4|BF16|F16|F32))(?=[-_.]|$)", re.I)
 _GGUF_SHARD_RE = re.compile(r"-\d{5}-of-\d{5}(?=\.gguf$)", re.I)
+# Files beside a model that llama.cpp never takes for the model (Phase 393): what
+# it drafts tokens with, and what a quantizer measured. Written as in its
+# common/download.cpp, small letters only: a model with the draft part inside is
+# called ...-MTP-Q4_K_M.gguf. scripts/check-engine-names.py compares them.
+GGUF_HELPERS = ("mmproj", "mtp-", "dflash-", "eagle3-", "dspark-", "imatrix")
+# The quant it takes when none is named; then the first file.
+GGUF_DEFAULT_TAGS = ("Q4_K_M", "Q4_K", "Q8_0")
 
 METADATA_FIELDS = (
     "params_b", "weights_gb", "gated", "architectures", "model_type",
@@ -223,13 +230,40 @@ def split_model_ref(model_ref: str) -> tuple[str, str | None]:
     return repo, (quant.strip() or None)
 
 
+def gguf_of_tag(entries: list[dict], tag: str | None) -> dict | None:
+    """The one of these gguf_files that llama-server loads for owner/repo:TAG, or
+    for owner/repo without a tag: the first by name that has the tag in its path."""
+    in_order = sorted(entries, key=_first_file)
+    for wanted in ((tag,) if tag else GGUF_DEFAULT_TAGS):
+        if found := _first_with(in_order, wanted):
+            return found
+    return in_order[0] if in_order and not tag else None
+
+
+def _first_file(entry: dict) -> str:
+    return entry["files"][0]
+
+
+def _first_with(in_order: list[dict], tag: str) -> dict | None:
+    has_it = re.compile(rf"(?:^|[-./]){re.escape(tag)}[-.]", re.I)
+    return next((entry for entry in in_order if has_it.search(_first_file(entry))), None)
+
+
+def gguf_load_gb(entry: dict) -> float | None:
+    """What llama-server loads for one of the gguf_files, with the vision part
+    that it takes by itself; None when a size is not known."""
+    sizes = [entry["size_gb"]]
+    if entry.get("projector"):
+        sizes.append(entry["projector"]["size_gb"])
+    return None if None in sizes else round(sum(sizes), 2)
+
+
 def least_download_gb(meta: dict, model_ref: str) -> float | None:
     """What a server downloads of this model at least; None when nobody can
-    tell. A GGUF reference without a quant leaves the choice to the server, so
-    the smallest file counts."""
-    quant = (split_model_ref(model_ref)[1] or "").lower()
-    sizes = [entry["size_gb"] for entry in meta.get("gguf_files") or []
-             if not quant or entry["quant"].lower() == quant]
+    tell."""
+    quant = split_model_ref(model_ref)[1]
+    loaded = gguf_of_tag(meta.get("gguf_files") or [], quant)
+    sizes = [gguf_load_gb(loaded)] if loaded else []
     if not quant and not meta.get("is_gguf"):
         sizes.append(meta.get("weights_gb"))
     return min(sizes) if sizes and None not in sizes else None
@@ -591,13 +625,22 @@ def normalize_quantization(raw: Any) -> dict | None:
 def _group_gguf(siblings: list[dict]) -> list[dict]:
     """One entry per GGUF model, shards summed. A repo that offers a quant
     both as one file and in parts has two entries for it: added up, it was
-    twice as large as it is. mmproj files (vision projectors) are not model
-    weights and are left out."""
+    twice as large as it is. The files beside a model (GGUF_HELPERS) are left
+    out: a plan took a draft of 0.24 GB for a model of 35 (Phase 393).
+
+    `tag` is what makes llama-server load this one as owner/repo:TAG, None when
+    it would load another; `projector` the vision part that it takes with it."""
     groups: dict[str, dict] = {}
+    projectors: list[tuple[str, float | None]] = []
     for sib in siblings:
         name = str(sib.get("rfilename") or "")
-        lowered = name.lower()
-        if not lowered.endswith(".gguf") or "mmproj" in lowered:
+        base = name.rsplit("/", 1)[-1]
+        if not name.lower().endswith(".gguf"):
+            continue
+        if "mmproj" in base.lower():
+            projectors.append((name, _size_gb(sib)))
+            continue
+        if any(word in base for word in GGUF_HELPERS):
             continue
         key = _GGUF_SHARD_RE.sub("-in-parts", name)
         m = None
@@ -605,26 +648,56 @@ def _group_gguf(siblings: list[dict]) -> list[dict]:
             pass                               # the LAST quant-shaped token
         quant = (m.group(1).upper() if m
                  else _GGUF_SHARD_RE.sub("", name).rsplit("/", 1)[-1])
-        size = sib.get("size")
-        if size is None and isinstance(sib.get("lfs"), dict):
-            size = sib["lfs"].get("size")
-        entry = groups.setdefault(key, {"quant": quant, "files": [],
-                                        "_bytes": 0, "_known": True})
+        entry = groups.setdefault(key, {"quant": quant, "files": [], "sizes": []})
         entry["files"].append(name)
-        if isinstance(size, int) and size > 0:
-            entry["_bytes"] += size
-        else:
-            entry["_known"] = False
+        entry["sizes"].append(_size_gb(sib))
     out = []
     for entry in groups.values():
+        sizes, files = entry["sizes"], sorted(entry["files"])
         out.append({
-            "quant": entry["quant"],
-            "files": sorted(entry["files"]),
-            "size_gb": (round(entry["_bytes"] / 1e9, 2)
-                        if entry["_known"] else None),
-        })
+            "quant": entry["quant"], "files": files,
+            "size_gb": None if None in sizes else round(sum(sizes), 2),
+            "projector": _projector_of(files[0], projectors)})
+    out.sort(key=_first_file)
+    loaded: dict[str, dict | None] = {}
+    for entry in out:
+        stem = _GGUF_SHARD_RE.sub("", _first_file(entry))[:-len(".gguf")]
+        tags = [entry["quant"], *re.findall(r"\w+$", stem, re.ASCII)]
+        for tag in tags:
+            if tag not in loaded:
+                loaded[tag] = _first_with(out, tag)
+        entry["tag"] = next((tag for tag in tags if loaded[tag] is entry), None)
     return sorted(out, key=lambda e: (e["size_gb"] is None,
                                       e["size_gb"] or 0, e["quant"]))
+
+
+def _size_gb(sibling: dict) -> float | None:
+    """The size of a file as the Hub lists it."""
+    size = sibling.get("size")
+    if size is None and isinstance(sibling.get("lfs"), dict):
+        size = sibling["lfs"].get("size")
+    return size / 1e9 if isinstance(size, int) and size > 0 else None
+
+
+def _projector_of(model: str, projectors: list[tuple[str, float | None]]) -> dict | None:
+    """The vision part that llama-server loads with this model by itself: from the
+    model's folder or one above it, the nearest, and with the most similar quant."""
+    def bits(path: str) -> int:
+        end = re.search(r"[-.]([A-Z0-9_]+)\.gguf$", _GGUF_SHARD_RE.sub("", path), re.I)
+        number = re.search(r"\d+", end[1]) if end else None
+        return int(number[0]) if number else 0
+
+    folder = model.split("/")[:-1]
+    best = None
+    for name, size_gb in sorted(projectors):
+        above = name.split("/")[:-1]
+        if above != folder[:len(above)]:
+            continue
+        rank = (-len(above), abs(bits(name) - bits(model)))
+        if best is None or rank < best[0]:
+            best = rank, {"file": name,
+                          "size_gb": None if size_gb is None else round(size_gb, 2)}
+    return best and best[1]
 
 
 def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
@@ -652,7 +725,8 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
     has_safetensors = any(n.endswith(".safetensors") for n in names)
     meta["gguf_files"] = _group_gguf(siblings)
     if siblings:
-        meta["is_gguf"] = bool(meta["gguf_files"]) and not has_safetensors
+        meta["is_gguf"] = (any(n.lower().endswith(".gguf") for n in names)
+                           and not has_safetensors)
     elif "gguf" in tags or api.get("gguf"):
         meta["is_gguf"] = True
     # else: no file list in the answer -> stays None (unknown)

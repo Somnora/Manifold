@@ -101,7 +101,8 @@ def test_the_files_of_a_repository_are_listed(http, tmp_path):
 def test_the_parts_are_listed_where_there_is_no_single_file(settings, tmp_path):
     async def inspect(repo, token):
         return {"reachable": True, "error": None, "gguf_files": [
-            {"quant": "Q4_0", "files": ["m-1.gguf", "m-2.gguf"], "size_gb": 5.0},
+            {"quant": "Q4_0", "files": ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"],
+             "size_gb": 5.0},
             {"quant": "Q4_0", "files": ["m.gguf"], "size_gb": 5.0},
             {"quant": "Q8_0", "files": ["n-1.gguf", "n-2.gguf"], "size_gb": 9.0}]}
     said = client(settings, tmp_path, inspect).get(
@@ -130,7 +131,7 @@ def test_one_file_and_the_same_in_parts_are_not_added_up():
             ("Q4_K_M", 5.0, names), ("Q4_K_M", 5.0, ["m-q4_k_m.gguf"])]
         choice, _warnings = _gguf_choice(
             {"gguf_files": groups}, PlanRequest(model_id="org/m-GGUF"))
-        assert choice["files"] == ["m-q4_k_m.gguf"]
+        assert choice["files"] == names          # the first by name is what loads
     [only] = _group_gguf([{"rfilename": f"fp16-0000{i}-of-00002.gguf", "size": 5}
                           for i in (1, 2)])
     assert only["quant"] == "fp16.gguf" and len(only["files"]) == 2
@@ -211,7 +212,8 @@ async def test_an_older_mlx_server_starts_without_the_option_it_does_not_know(tm
     runners = LocalRunnerManager(library_dir_fn=lambda: tmp_path, apple_silicon=True,
                                  which=lambda name: f"/bin/{name}", spawn_fn=spawn)
     await runners.start_runner(engine="mlx", model="org/m")
-    runner = await settled(runners, lambda r: r["log_tail"] or r["status"] != "running")
+    runner = await settled(runners, lambda r: "Starting httpd" in str(r["log_tail"])
+                           or r["status"] != "running")     # not what the first one says
     if lm.memory_gb():         # not on Windows, and there is no MLX there
         [first, second] = started
         at = first.index("--prompt-cache-bytes")

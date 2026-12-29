@@ -1412,7 +1412,8 @@ class PlanRequest:
     prefer_persistent: bool = False
 
 
-GGUF_PREFERENCE = ("Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0", "UD-Q4_K_XL",
+# UD-Q4_K_M is Unsloth's Q4_K_M, and so are the others.
+GGUF_PREFERENCE = ("Q4_K_M", "Q4_K_XL", "Q5_K_M", "Q6_K", "Q8_0",
                    "Q4_K_S", "IQ4_XS", "Q4_0", "BF16", "F16")
 _ONLINE_QUANTS = frozenset({"auto", "none", "fp8"})
 _VERDICT_RANK = {"fits": 0, "tight": 1, "unknown": 2, "no": 3}
@@ -1491,29 +1492,39 @@ def select_engine(model: dict, request: PlanRequest
 
 def _gguf_choice(model: dict, request: PlanRequest
                  ) -> tuple[dict | None, list[str]]:
+    """(the file that llama-server will load, warnings). Its `tag` is what the
+    server is asked for; None leaves the choice to the server."""
+    from .hf_lookup import gguf_of_tag, split_model_ref
     files = model.get("gguf_files") or []
     warnings: list[str] = []
     if not files:
+        if model.get("is_gguf"):
+            warnings.append("this repo has no GGUF file that llama.cpp takes for a "
+                            "model, only files that belong beside one: the server "
+                            "will not start")
         return None, warnings
-    # Of one quant as one file and in parts, the one file (the later wins).
-    by_quant = {f["quant"].upper(): f
-                for f in sorted(files, key=lambda f: -len(f["files"]))}
-    from .hf_lookup import split_model_ref
     _repo, ref_quant = split_model_ref(request.model_id)
     wanted = ref_quant or (request.quant_preference
                            if request.quant_preference.lower()
                            not in _ONLINE_QUANTS else None)
     if wanted:
-        hit = by_quant.get(wanted.upper())
+        hit = gguf_of_tag(files, wanted)
         if hit:
-            return hit, warnings
+            return {**hit, "tag": wanted}, warnings
+        has = sorted({f["quant"] for f in files})
         warnings.append(f"quant {wanted} is not in this repo (has "
-                        f"{', '.join(sorted(by_quant))}); picked by the "
+                        f"{', '.join(has)}); picked by the "
                         f"default order instead")
+    # A file with less than a tenth of the largest one is no whole model, whatever
+    # its name: a LoRA, a draft in a form that llama.cpp does not know as one.
+    largest = max((f["size_gb"] or 0 for f in files), default=0)
+    whole = [f for f in files if f["tag"]
+             and (f["size_gb"] is None or f["size_gb"] >= largest / 10)]
+    by_quant = {f["quant"].upper().removeprefix("UD-"): f for f in reversed(whole)}
     for quant in GGUF_PREFERENCE:
         if quant in by_quant:
             return by_quant[quant], warnings
-    return files[0], warnings
+    return whole[0] if whole else {**gguf_of_tag(files, None), "tag": None}, warnings
 
 
 def _weights(model: dict, request: PlanRequest, engine: str
@@ -1524,12 +1535,18 @@ def _weights(model: dict, request: PlanRequest, engine: str
     if engine == "llamacpp":
         choice, warnings = _gguf_choice(model, request)
         if choice is not None:
-            if choice.get("size_gb") is None:
+            from .hf_lookup import gguf_load_gb
+            size_gb, vision = gguf_load_gb(choice), choice.get("projector")
+            if size_gb is None:
                 return None, "the GGUF file sizes are not listed", \
                     choice, warnings, False
-            return choice["size_gb"], (
-                f"exact: size of {choice['quant']} GGUF file(s)"), \
+            return size_gb, (
+                f"exact: size of {choice['quant']} GGUF file(s)"
+                + (f" and of the vision part ({vision['size_gb']:g} GB), which "
+                   f"llama-server loads with it" if vision else "")), \
                 choice, warnings, False
+        if model.get("is_gguf"):
+            return None, "unknown: the repo has no GGUF model", None, warnings, False
         return None, ("a local GGUF file's size is not readable before "
                       "the server starts"), None, warnings, False
     if model.get("weights_gb") is not None:
@@ -1899,7 +1916,7 @@ def _parameters(engine: str, model: dict, request: PlanRequest,
         if repo.startswith("/"):
             serve_ref = repo
         elif gguf is not None:
-            serve_ref = f"{repo}:{gguf['quant']}"
+            serve_ref = f"{repo}:{gguf['tag']}" if gguf["tag"] else repo
         # ctx_size is the TOTAL across the slots, all allocated at startup:
         # the slot count is the one the memory budget found room for.
         slots = fit["parallel_slots"] or concurrency

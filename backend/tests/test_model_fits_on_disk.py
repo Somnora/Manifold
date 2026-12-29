@@ -15,7 +15,8 @@ from tests.test_model_refused import API, Hub
 from tests.test_template_values import REPO
 
 BUNDLED = load_templates(REPO / "templates")[0]
-GGUF = [{"quant": "Q4_K_M", "size_gb": 5.0}, {"quant": "Q8_0", "size_gb": 9.0}]
+GGUF = [{"quant": "Q4_K_M", "files": ["m-Q4_K_M.gguf"], "size_gb": 5.0},
+        {"quant": "Q8_0", "files": ["m-Q8_0.gguf"], "size_gb": 9.0}]
 
 
 @pytest.mark.parametrize("meta, ref, least", [
@@ -27,7 +28,7 @@ GGUF = [{"quant": "Q4_K_M", "size_gb": 5.0}, {"quant": "Q8_0", "size_gb": 9.0}]
     ({"weights_gb": None, "is_gguf": True, "gguf_files": GGUF}, "org/m:Q2_K", None),
     ({"weights_gb": 16.4, "gguf_files": GGUF}, "org/m", 5.0),
     ({"weights_gb": None, "is_gguf": True,
-      "gguf_files": [*GGUF, {"quant": "Q2_K", "size_gb": None}]}, "org/m", None),
+      "gguf_files": [{**GGUF[0], "size_gb": None}, GGUF[1]]}, "org/m", None),
 ])
 def test_what_is_downloaded_at_least(meta, ref, least):
     assert least_download_gb(meta, ref) == least

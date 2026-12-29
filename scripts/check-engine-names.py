@@ -9,8 +9,9 @@ options that a server job may add were gone as well (Phase 284). Looks at the
 parser names of the two engines, at every option that our start scripts pass or
 allow, llama.cpp's too, at the options of the two robot trainings, and at the
 settings and dataset types of a training with Axolotl: it had dropped `sharegpt`,
-which the export of agent runs still named (Phase 286). Reads a few files of the
-newest releases. Costs nothing.
+which the export of agent runs still named (Phase 286). And whether llama.cpp
+still tells the model of a repo from the files beside it as we do (Phase 393).
+Reads a few files of the newest releases. Costs nothing.
 
     cd backend && uv run python ../scripts/check-engine-names.py
 """
@@ -28,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from app import distill  # noqa: E402
 from app.harness import distill_export  # noqa: E402
+from app.hf_lookup import GGUF_DEFAULT_TAGS, GGUF_HELPERS  # noqa: E402
 from app.model_compiler import (  # noqa: E402
     _READS_FORM, FALLBACK_RECIPE, RECIPES)
 
@@ -211,8 +213,27 @@ def check_axolotl() -> int:
     return failed
 
 
+def check_gguf_files() -> int:
+    """Which file of a repo llama-server loads. When it learns of one more kind of
+    helper, a plan can count that file as the model."""
+    path = "common/download.cpp"
+    tag = newest("ggml-org/llama.cpp")
+    text = get(f"https://raw.githubusercontent.com/ggml-org/llama.cpp/{tag}/{path}")
+    helpers = set(re.findall(r'^ +\{ "\w+", +"([\w-]+)", +(?:true|false),', text, re.M))
+    helpers |= set(re.findall(r'filename\.find\("(\w+)"\) == std::string::npos', text))
+    tags = re.search(r"^ +tags = \{([^}]+)\};", text, re.M)
+    theirs = tuple(re.findall(r'"(\w+)"', tags[1])) if tags else ()
+    if helpers == set(GGUF_HELPERS) and theirs == GGUF_DEFAULT_TAGS:
+        print(f"      llamacpp {tag}: takes the same files for a model as we do")
+        return 0
+    print(f"FAIL  llamacpp {tag}: {path} names the helpers {sorted(helpers)} and the "
+          f"quants {list(theirs)}, and we have {sorted(GGUF_HELPERS)} and "
+          f"{list(GGUF_DEFAULT_TAGS)} in hf_lookup.py")
+    return 1
+
+
 def main() -> int:
-    failed = check_lerobot() + check_axolotl() + check_options()
+    failed = check_lerobot() + check_axolotl() + check_options() + check_gguf_files()
     for engine, (repo, files) in ENGINES.items():
         for tag, (kind, path) in itertools.product(
                 versions(engine, repo), files.items()):

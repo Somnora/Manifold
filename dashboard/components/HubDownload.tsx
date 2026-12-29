@@ -129,7 +129,7 @@ export function HubDownload() {
       )}
       {found?.reachable && found.files.length === 0 && (
         <p className="mt-3 text-zinc-600">
-          {found.repo} has no .gguf file. Look for a repository of the same model
+          {found.repo} has no GGUF model. Look for a repository of the same model
           whose name ends in GGUF.
         </p>
       )}

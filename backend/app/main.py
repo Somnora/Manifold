@@ -5936,10 +5936,11 @@ def create_app(
         here = {p.name.casefold()
                 for p in _library().glob("*" + localmodels.GGUF_SUFFIX)}
         files = []
-        whole = {g["quant"] for g in meta["gguf_files"] if len(g["files"]) == 1}
+        whole = {g["files"][0] for g in meta["gguf_files"] if len(g["files"]) == 1}
         for group in meta["gguf_files"]:
             one = group["files"][0] if len(group["files"]) == 1 else None
-            if one is None and group["quant"] in whole:
+            if one is None and re.sub(r"-\d{5}-of-\d{5}(?=\.gguf$)", "",
+                                      group["files"][0]) in whole:
                 continue                # the same model, as one file, is listed
             files.append({
                 "quant": group["quant"], "file": one,

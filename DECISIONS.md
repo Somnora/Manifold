@@ -23315,3 +23315,24 @@ the surveyed models write them: 291 different texts. It read 100. It overlooked 
 line breaks in a Python call without triple quotes (LFM2 and Llama 4 write that): there the quotes cannot be told apart, and the model is shown a form without quotes.
 
 **Not tried** with a real model.
+
+## 2026-12-28 - Phase 393: the model among the files of a GGUF repo
+
+I put the 60 most downloaded GGUF repos on HuggingFace through a plan and compared the file that it counted with the one that `llama-server -hf` loads. In 17 they were
+different ones. unsloth/Qwen4-35B-A3B-GGUF, the first of all, holds small files beside the model that llama.cpp drafts tokens with, and one of them has Q4_K_M in its name:
+the plan counted 0.24 GB for a model of 35. In 12 of the 17 there is nothing under the tag that we asked for but such a file, or the tag was a file name, and llama-server
+ends at once, on a machine that costs money.
+
+**Decided**
+- `hf_lookup.py` follows the rule of llama.cpp's `common/download.cpp`: the same six words mark a file that is never the model, and a tag loads the first file by name that has
+  it between two marks in its path. Each entry of `gguf_files` now has the `tag` that loads it, or none. The weekly check compares the words and the default quants.
+- The words count in small letters only, as there. A model with the draft part inside is called ...-MTP-Q4_K_M.gguf.
+- Q4_K_M finds Unsloth's UD-Q4_K_M, as it does there. We used to say that it is not in the repo.
+- llama-server loads the vision part (mmproj) by itself. It is 0.9 to 3.9 GB on the GPU and was not counted; it is now, and the plan says so.
+- Nothing is picked by default that is smaller than a tenth of the largest file: LoRAs and drafts that llama.cpp does not know as such. If one is asked for, it is what loads.
+- The download form for this computer leaves the draft files out too.
+
+**Alternative:** passing the file by its name (`--hf-file`), which would reach a second file of the same quant as well. It needs one more parameter that has to agree with the
+model, and a job that somebody writes by hand would still go by the tag.
+
+**Not tried** with a real machine.

@@ -60,7 +60,7 @@ await page.goto(`${BASE}/models?tab=local`, { waitUntil: "domcontentloaded" });
 await address.fill("org/unknown");
 await look.click();
 ok(await says("org/unknown: "), "a repository that cannot be read says so");
-ok(!(await main()).includes("has no .gguf file"), "and is not called empty");
+ok(!(await main()).includes("has no GGUF model"), "and is not called empty");
 await address.fill(`https://huggingface.co/${REPO}/blob/main/${FILE}`);
 await look.click();
 await files.waitFor();
