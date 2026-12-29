@@ -48,9 +48,9 @@ import posixpath
 import re
 from typing import Callable, Mapping, NamedTuple
 
+from app.chat_templates import NO_ANSWER
 from app.gateway_middleware import (
     ESTIMATE_BYTES_PER_TOKEN,
-    NO_ANSWER,
     _partial_tag_suffix,
     answer_only,
     declared_tools as declared_tools_of,

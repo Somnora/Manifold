@@ -457,6 +457,12 @@ ways. The gateway corrects only what it can correct without guessing:
 - **Empty replies.** An earlier reply of the model without text and without a
   tool call becomes `(no answer)`. Ministral 3 refuses every request that
   still has an empty one in it.
+- **Conversations that a model's chat template refuses.** Llama 3 does not take
+  two tool calls in one reply, Gemma 2 has no system role, and Gemma 3 refuses
+  two user messages behind each other. When a server says so, the gateway
+  changes the form of the conversation and sends it again. Nothing is left out,
+  and other models get it as it was. `X-Manifold-Raw: 1` turns this off, like
+  the two rules before it.
 - **Leaked tool calls.** A `<tool_call>{...}</tool_call>` left in the text
   becomes a real tool call only when it is complete, names a tool the
   request declared, carries every field that tool's schema requires,

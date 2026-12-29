@@ -23212,3 +23212,36 @@ friendly text and nothing ever happens. That was found out after the launch, by 
 - vLLM's image holds templates with tools for some of these (Gemma 3, Phi-4-mini, DeepSeek R1 and V3.1, Hunyuan A13B). Passing one would let agents work with
   them. That needs a new option with a fixed list of files and a look at each of them with the real engine.
 - The Jobs page goes by the model's name alone and says nothing about this.
+
+## 2026-12-28 - Phase 389: a refused conversation is sent again in another form
+
+The survey of Phase 387 had one model of each kind and missed the ones that most people run. HuggingFace's list gives the templates of many models at once, so
+I took the 1,800 most downloaded ones: 680 have a template, 233 of them different. I rendered 74 forms of conversations with each.
+
+**What was refused there**
+- Llama 3.1, 3.2 and 3.3: a reply with two tool calls in it ("This model only supports single tool-calls at once!"), also one that the model wrote itself. The
+  message stays in the conversation, so a session or Claude Code was refused from then on.
+- Gemma 2 and a few older ones: every request with a system message, so every session, every Autopilot run and every request of Claude Code.
+- Gemma 3 and older Llama and Mistral models: two user messages behind each other.
+
+**Decided**
+- The gateway reads the template's words in the refusal, changes the conversation and sends it again (`cure_for` in the new chat_templates.py, `_until_taken` in
+  gateway_router.py). The calls are taken apart, each with its answer behind it. The system message goes in front of the user's first words, as Gemma's makers
+  tell people to do it. Messages behind each other become one.
+- Only after a refusal. Other models do better with their calls together and with a system message, and we would have to know every template to ask before.
+  A refusal costs nothing: the template is read before the model does anything.
+- The words decide and not the number: vLLM answers with 400, llama.cpp with 500 and MLX with 404 (read in their code).
+- At most three changes for one request (the form twice, the size of the answer once), and none that changes nothing.
+- `short_answer` does the same, because Autopilot and the config writer talk to a model without the gateway.
+- A request with `X-Manifold-Raw: 1` and the APIs of Anthropic, OpenAI and Google are left alone, as in Phase 387.
+- The functions of Phase 387 moved into the same file.
+
+**With the same 233 templates afterwards:** 150 of the refused conversations are taken, after one change each, and nothing that a person or the system said is
+missing from the prompt. What is still refused has a tool's answer in it and a template that knows none (Gemma 2 and 3, Llama 2, Mistral 0.2), or belongs to a
+translation model and a few that are broken on HuggingFace.
+
+**Not done**
+- DeepSeek R1, V3 and V3.1 refuse a tool call whose arguments are an object, which is what vLLM makes of them. Their templates do not show the model any tools
+  either. vLLM's image has a template for them that does both, and there is no option for it here yet.
+- Remembering what a model refused: the refusal takes milliseconds, and another model may stand behind the same name tomorrow.
+- Not tried with a real server.

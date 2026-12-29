@@ -49,6 +49,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import AsyncIterator, Callable, Mapping, Sequence
 
+from .chat_templates import cure_for, name_empty_replies, one_system_first
 from .circles import IN_THOUGHT, Circles
 from .config import GatewaySettings
 from .frontier import ROOM_TO_THINK
@@ -56,8 +57,7 @@ from .gateway_anthropic import (
     context_overflow_message,
     parse_context_overflow,
 )
-from .gateway_middleware import (
-    ThinkSplitter, answer_only, name_empty_replies, one_system_first, sse_data)
+from .gateway_middleware import ThinkSplitter, answer_only, sse_data
 from .gateway_balance import (
     Balance,
     ReplicaLoad,
@@ -621,6 +621,10 @@ def route_error_from_upstream(exc: ModelClientError) -> RouteError:
 # refusal and the retry (a date in the template, a generation prompt).
 CLAMP_MARGIN_TOKENS = 16
 
+# How often one request is changed for a server that says what is wrong with
+# it: the form of the conversation, at most twice, and the size of the answer.
+MAX_CHANGES = 3
+
 
 def clamped_max_tokens(exc: ModelClientError, payload: dict) -> int | None:
     """A smaller max_tokens that makes `payload` fit, or None.
@@ -692,6 +696,21 @@ class ShortAnswer:
     window_full: bool = False       # and that limit was what the window had left
 
 
+def cured(exc: ModelClientError, payload: dict) -> dict | None:
+    """The same conversation in the form that the model's chat template asks
+    for, when that is why the server refused it, or None. Nothing has run
+    then. The words decide and not the number: vLLM says 400, others 500."""
+    messages = payload.get("messages")
+    if (exc.status is None or not isinstance(messages, list)
+            or not all(isinstance(m, dict) for m in messages)):
+        return None
+    cure = cure_for(upstream_error_message(exc.body) or str(exc))
+    if cure is None:
+        return None
+    changed = cure(messages)
+    return None if changed == messages else {**payload, "messages": changed}
+
+
 async def short_answer(client, port: int, payload: dict, tokens: int,
                        silence: float | None = None) -> ShortAnswer:
     """One answer of about `tokens` at most, with room beside it for what the
@@ -703,15 +722,18 @@ async def short_answer(client, port: int, payload: dict, tokens: int,
     TimeoutError when nothing came from it for `silence` seconds, however long
     the whole answer takes: a slow model that thinks is at work (Phase 350)."""
     body = {**payload, "max_tokens": tokens + ROOM_TO_THINK}
-    try:
-        return await _read_short(client, port, body, tokens, silence)
-    except ModelClientError as exc:
-        fits = clamped_max_tokens(exc, body)
-        if fits is None:
-            raise
-        reply = await _read_short(client, port, with_max_tokens(body, fits),
-                                  tokens, silence)
-        return replace(reply, window_full=reply.cut)
+    smaller = False
+    while True:
+        try:
+            reply = await _read_short(client, port, body, tokens, silence)
+            return replace(reply, window_full=reply.cut) if smaller else reply
+        except ModelClientError as exc:
+            fits = None if smaller else clamped_max_tokens(exc, body)
+            again = (cured(exc, body) if fits is None
+                     else with_max_tokens(body, fits))
+            if again is None:
+                raise
+            body, smaller = again, smaller or fits is not None
 
 
 async def _read_short(client, port: int, body: dict, tokens: int,
@@ -1356,6 +1378,34 @@ class Gateway:
                 one_system_first(body["messages"]))
         return body
 
+    @staticmethod
+    def _again(exc: ModelClientError, plan: Plan, attempt: Attempt,
+               body: dict) -> dict | None:
+        """The request as the server that just refused it would take it, or
+        None when there is nothing that we may change."""
+        fits = clamped_max_tokens(exc, body)
+        if fits is not None:
+            # The prompt fits; only the requested output did not.
+            plan.clamped_max_tokens = fits
+            return with_max_tokens(body, fits)
+        if attempt.kind == "api" or plan.as_sent:
+            return None
+        return cured(exc, body)
+
+    async def _until_taken(self, plan: Plan, attempt: Attempt, body: dict, ask):
+        """What `ask` returns for this request, which is sent again as long as
+        the server names something that we can change. Each change is made
+        once, so a server that repeats itself ends this."""
+        for _ in range(MAX_CHANGES):
+            try:
+                return await ask(body)
+            except ModelClientError as exc:
+                again = self._again(exc, plan, attempt, body)
+                if again is None:
+                    raise
+                body = again
+        return await ask(body)
+
     async def chat_completion(self, plan: Plan, payload: dict,
                               log: RequestLog | None = None) -> dict:
         """One non-streamed chat completion. A replica that is unreachable
@@ -1366,16 +1416,9 @@ class Gateway:
             body.pop("stream", None)
             # vLLM refuses stream_options on a request that does not stream.
             body.pop("stream_options", None)
-            try:
-                return await attempt.client.chat_completion(attempt.port,
-                                                            body)
-            except ModelClientError as exc:
-                fits = clamped_max_tokens(exc, body)
-                if fits is None:
-                    raise
-                plan.clamped_max_tokens = fits
-                return await attempt.client.chat_completion(
-                    attempt.port, with_max_tokens(body, fits))
+            return await self._until_taken(
+                plan, attempt, body,
+                lambda body: attempt.client.chat_completion(attempt.port, body))
         return await self._call(plan, log, send)
 
     async def embeddings(self, plan: Plan, payload: dict,
@@ -1396,8 +1439,9 @@ class Gateway:
             if not hasattr(attempt.client, "tokenize"):
                 continue
             try:
-                result = await attempt.client.tokenize(
-                    attempt.port, self._body(plan, attempt, payload))
+                result = await self._until_taken(
+                    plan, attempt, self._body(plan, attempt, payload),
+                    lambda body: attempt.client.tokenize(attempt.port, body))
             except ModelClientError:
                 continue
             count = result.get("count") if isinstance(result, dict) else None
@@ -1424,30 +1468,21 @@ class Gateway:
             options["include_usage"] = True
             body = {**self._body(plan, attempt, payload), "stream_options": options}
             body.pop("stream", None)
-            stream = attempt.client.chat_stream(attempt.port, body)
+
+            async def begin(body: dict):
+                stream = attempt.client.chat_stream(attempt.port, body)
+                return stream, await self._first_event(stream)
+
             try:
-                first = await self._first_event(stream)
+                stream, first = await self._until_taken(plan, attempt, body, begin)
             except StopAsyncIteration:
                 return
             except ModelClientError as exc:
-                fits = clamped_max_tokens(exc, body)
-                if fits is not None:
-                    # The prompt fits; only the requested output did not.
-                    plan.clamped_max_tokens = fits
-                    stream = attempt.client.chat_stream(
-                        attempt.port, with_max_tokens(body, fits))
-                    try:
-                        first = await self._first_event(stream)
-                    except StopAsyncIteration:
-                        return
-                    except ModelClientError as again:
-                        raise route_error_from_upstream(again)
-                else:
-                    last = exc
-                    if is_retriable(exc):
-                        self._gave_up_on(attempt)
-                        continue
-                    raise route_error_from_upstream(exc)
+                last = exc
+                if is_retriable(exc):
+                    self._gave_up_on(attempt)
+                    continue
+                raise route_error_from_upstream(exc)
             try:
                 yield first
                 async for event in stream:

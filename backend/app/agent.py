@@ -32,11 +32,11 @@ from typing import Any
 
 from . import own_machine, serving
 from .auth import bind_principal, current_principal
+from .chat_templates import NO_ANSWER
 from .config import Settings
 from .db import LIVE_LAUNCH_STATUSES, Database, utcnow
 from .dispatcher import ParameterError, coerce_parameters
 from .lambda_api import LambdaAPIError
-from .gateway_middleware import NO_ANSWER
 from .gateway_router import (RouteError, ShortAnswer, route_error_from_upstream,
                              short_answer)
 from .model_client import ModelClientError
