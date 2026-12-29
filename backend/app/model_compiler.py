@@ -896,6 +896,16 @@ def kv_bytes_per_token(model: dict, kv_dtype: str
                              "count: the KV cache cannot be sized")
 
 
+# The architectures whose layers llama.cpp keeps in different ways, as our count
+# has them (Phase 395; read in 1.2.0: src/models/*.cpp and create_memory). Any
+# other one is counted in full there.
+LLAMACPP_LAYERED = frozenset({
+    "gemma3", "gemma4", "gpt-oss", "muse-glimmer", "spark2_5",      # windows
+    "qwen3next", "qwen35", "qwen35moe", "qwen4exp",                 # states
+    "nemotron_h", "nemotron_h_moe", "granitehybrid"})
+LLAMACPP_BATCH = 512            # its --ubatch-size, which the template leaves alone
+
+
 @dataclass(frozen=True)
 class KvNeed:
     """What ONE conversation takes in the KV cache, in bytes."""
@@ -957,7 +967,9 @@ def layered_kv_need(model: dict, kv_dtype: str, engine: str, *,
       - SGLang: windowed layers are counted in full, because its pool for
         them grows with the other one. With state layers it gives them 0.9
         of what it gives the KV cache.
-      - llama.cpp: not known here, so its models stay counted in full.
+      - llama.cpp: a windowed layer needs the window and one batch, in
+        steps of 256 tokens; a state layer one state, for each slot. It keeps
+        two index keys for each token, the key and its group's.
     vLLM keeps the inputs of Inkling's short convolutions like a windowed
     layer, one for each cache and with more bytes than the cache itself: 13 GB
     for one conversation with Inkling 2 Mini, and it does not start without
@@ -966,10 +978,14 @@ def layered_kv_need(model: dict, kv_dtype: str, engine: str, *,
     heads = model.get("num_key_value_heads") or model.get("num_attention_heads")
     dim = model.get("head_dim")
     if not layers or not layers["full"] or not heads or not dim \
-            or _is_mla(model) or engine not in ("vllm", "sglang"):
+            or _is_mla(model) or engine not in ("vllm", "sglang", "llamacpp"):
+        return None
+    llamacpp = engine == "llamacpp"
+    if llamacpp and model.get("gguf_architecture") not in LLAMACPP_LAYERED:
         return None
     b = _KV_DTYPE_BYTES.get(kv_dtype, 2.0)
-    tp = max(1, int(tensor_parallel or 1))
+    # llama.cpp gives whole layers to each GPU, which copies nothing.
+    tp = 1 if llamacpp else max(1, int(tensor_parallel or 1))
     full_heads = layers.get("full_kv_heads") or heads
     full_dim = layers.get("full_head_dim") or dim
     # Every rank keeps at least one head: see kv_copies_under_tp.
@@ -986,6 +1002,8 @@ def layered_kv_need(model: dict, kv_dtype: str, engine: str, *,
         basis += (f", x {copies:g}: {full_heads} KV heads on {tp} "
                   f"tensor-parallel ranks, and each rank keeps one")
     index = layers.get("index_bytes") or 0
+    if llamacpp:
+        index = 2 * b * (layers.get("index_dim") or 0)
     if index:               # every rank keeps the whole index
         per_token += layers["full"] * index * tp
         basis += (f"; and {index:g} bytes for the index of the tokens"
@@ -994,7 +1012,11 @@ def layered_kv_need(model: dict, kv_dtype: str, engine: str, *,
     if windowed:
         per_window_token = (2 * windowed * heads * dim * b
                             * max(1.0, tp / heads))
-        if engine == "vllm":
+        if llamacpp:
+            window = 256 * math.ceil((layers["window"] + LLAMACPP_BATCH) / 256)
+            basis += (f"; {layers['windowed']} keep the last {layers['window']} "
+                      f"and the batch that is being read, {window} at most")
+        elif engine == "vllm":
             batch = 16_384 if (gpu_vram_gb or 0) >= 160 else 8_192
             window = (layers["window"]
                       + (max(1, int(pipeline_parallel or 1)) + 1) * batch)
@@ -1012,8 +1034,9 @@ def layered_kv_need(model: dict, kv_dtype: str, engine: str, *,
             basis += (f"; an upper bound - {layers['windowed']} "
                       f"sliding-window layers are counted at full context")
     if layers["state"]:
-        if engine == "vllm":
-            fixed = 3.0 * layers["state"] * layers["state_bytes"]
+        if engine != "sglang":
+            states = 1.0 if llamacpp else 3.0
+            fixed = states * layers["state"] * layers["state_bytes"]
             basis += (f"; {layers['state']} keep a state of one size, "
                       f"{fixed / 1e9:.2f} GB for each conversation")
         else:

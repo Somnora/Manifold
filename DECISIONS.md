@@ -23352,3 +23352,22 @@ downloaded GGUF repos are like that.
 **Alternative:** leaving out safetensors in folders and those called adapter. Six of the 35 have others in the first folder, under names of their own.
 
 **Not tried** with a real machine.
+
+## 2026-12-29 - Phase 395: a GGUF model's memory is counted by its layers
+
+A GGUF repo has no config.json, so a plan guessed from the number of parameters how much memory a conversation takes. For Qwen3.8 27B that was so much that the plan took an
+A100 for a model that an A10 holds, at 0.70 USD an hour more.
+
+**Decided**
+- HuggingFace says of most of these repos which one model they are a quantized copy of (319 of the 400 most downloaded). The layers are read from its config.json, and the plan
+  names the source. How the original is stored (its quantization, its dtype, its Python) says nothing about the copy and is left out. The context limit stays the file's own.
+- When the original asks for a license, or the repo names none or several, the plan guesses as before. That is no refusal: the copy itself can be downloaded.
+- llama.cpp keeps a windowed layer for its window and one batch of 512 tokens, and a state layer as one state for each slot. That is now counted for the kinds of model whose code I
+  read there; counted in full, Gemma 4 31B took 60 GB where it takes 7.5. Any other kind is still counted in full.
+
+**Checked** with the real llama.cpp 1.1.1 and twelve real models, without a GPU and without loading one: `llama-fit-params` prints what it would reserve, and it needs
+only the first 24 MB of a file when the rest is a hole of the right length. Our counts are within 0.7 percent of it. Seven of these numbers stand in `test_gguf_layers.py`.
+
+**Alternative:** reading the layers from the file's own first bytes. It would serve the other 81 repos too, but needs a reader for that format and one more download for each plan.
+
+**Not tried** on a GPU. What llama.cpp takes there beside the cache is still our estimate of 1.5 GB; without a GPU it says 0.5 to 1.2.

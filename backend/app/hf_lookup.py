@@ -395,6 +395,7 @@ def empty_metadata(model_id: str, source: str, *,
         "quantization_config": None,
         "is_gguf": None,
         "gguf_files": [],
+        "gguf_architecture": None,    # llama.cpp's own name for the kind of model
         "hf_commit_sha": None,
         "custom_code": None,          # the repo brings Python for its model
         "custom_tokenizer": None,     # and for its tokenizer
@@ -595,6 +596,7 @@ def _kv_layers(sources: list[dict], layers: int | None) -> dict | None:
                             * (_int_field(sources, "indexer_kv_heads") or 1)
                             / (_int_field(sources, "indexer_compress_ratio")
                                or 1)),
+            "index_dim": index_dim,
             # Gemma 4 gives its full layers other heads than the rest.
             "full_kv_heads": _int_field(sources, "num_global_key_value_heads"),
             "full_head_dim": _int_field(sources, "global_head_dim")}
@@ -713,13 +715,35 @@ def _projector_of(model: str, projectors: list[tuple[str, float | None]]) -> dic
     return best and best[1]
 
 
+def _shape_only(config: dict) -> dict:
+    """A config.json without what it says about its own files."""
+    stored = ("quantization_config", "torch_dtype", "dtype", "auto_map")
+    return {key: _shape_only(value) if key == "text_config" and isinstance(value, dict)
+            else value for key, value in config.items() if key not in stored}
+
+
+def _made_from(api: dict) -> str | None:
+    """The repo that this one is a quantized copy of, as HuggingFace has it. None
+    when it names none or several."""
+    prefix = "base_model:quantized:"
+    named = {str(tag)[len(prefix):] for tag in api.get("tags") or []
+             if str(tag).startswith(prefix)}
+    [repo] = named if len(named) == 1 else [""]
+    return repo if _REPO_ID_RE.match(repo) and ".." not in repo else None
+
+
 def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
                          source: str = "huggingface",
                          config_note: str | None = None,
-                         tokenizer: dict | None = None) -> dict:
+                         tokenizer: dict | None = None,
+                         made_from: tuple[str, dict] | None = None) -> dict:
     """Pure: the HF model API payload (+ config.json when readable, and
     tokenizer_config.json where it was read) -> the metadata dict. No I/O, so
-    every branch is a unit test."""
+    every branch is a unit test.
+
+    `made_from` is (repo, its config.json) of the model that a repo without a
+    config.json is a quantized copy of. Only the shape of the model is read from it:
+    how it was stored there says nothing about the copy."""
     meta = empty_metadata(model_id, source)
     meta["reachable"] = True
     sha = api.get("sha")
@@ -747,6 +771,11 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
     meta["config_available"] = cfg is not None
     if cfg is None and config_note:
         meta["notes"].append(config_note)
+    if cfg is None and made_from:
+        repo, whole = made_from
+        cfg = _shape_only(whole)
+        meta["notes"].append(f"its layers are read from the config.json of {repo}, "
+                             "which it was made from")
     if cfg is not None:
         text = cfg.get("text_config") if isinstance(
             cfg.get("text_config"), dict) else {}
@@ -805,6 +834,7 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
         meta["quantization_config"] = normalize_quantization(
             cfg.get("quantization_config")
             or text.get("quantization_config"))
+    if meta["config_available"]:
         meta["custom_tokenizer"] = (
             bool(tokenizer.get("auto_map")) if tokenizer is not None
             else None if _has_python(api) else False)
@@ -816,9 +846,10 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
     # -- GGUF summary from the API, where config.json is usually absent --
     gguf = api.get("gguf") if isinstance(api.get("gguf"), dict) else {}
     if gguf:
+        meta["gguf_architecture"] = gguf.get("architecture") or None
         if meta["model_type"] is None and gguf.get("architecture"):
             meta["model_type"] = str(gguf["architecture"])
-        if (meta["max_position_embeddings"] is None
+        if ((meta["max_position_embeddings"] is None or made_from)
                 and isinstance(gguf.get("context_length"), int)):
             meta["max_position_embeddings"] = gguf["context_length"]
 
@@ -1026,7 +1057,7 @@ class ModelInspector:
             return unknown, True
         revision = _revision(api)
         await _read_index(self._fetch, self._base, repo, api, headers)
-        config, note, refused = None, None, None
+        config, note, refused, made_from = None, None, None, None
         retry_soon = _index_decides(api) and not api.get("indexed_files")
         try:
             # At the pinned sha, not main: the architecture read must be
@@ -1043,6 +1074,9 @@ class ModelInspector:
                 if cstatus in (401, 403):
                     refused = _no_files(repo, gated=bool(api.get("gated")),
                                         has_token=bool(token))
+                if cstatus == 404 and _made_from(api):
+                    made_from, again = await self._config_of(_made_from(api), headers)
+                    retry_soon = retry_soon or again
         except Exception as exc:   # noqa: BLE001 - config is optional
             note = f"config.json not fetched ({type(exc).__name__})"
             config = None
@@ -1061,9 +1095,24 @@ class ModelInspector:
             except Exception:   # noqa: BLE001 - custom_code stays unknown
                 retry_soon = True
         meta = parse_model_metadata(repo, api, config, source="huggingface",
-                                    config_note=note, tokenizer=tokenizer)
+                                    config_note=note, tokenizer=tokenizer,
+                                    made_from=made_from)
         meta["refused"] = refused
         return meta, retry_soon
+
+    async def _config_of(self, repo: str, headers: dict
+                         ) -> tuple[tuple[str, dict] | None, bool]:
+        """((repo, its config.json) or None, ask again soon) for the model that a
+        GGUF repo was made from (Phase 394): GGUF repos have no config.json, and
+        without the layers nobody can say how much memory a conversation takes."""
+        try:
+            status, config = await self._fetch(
+                f"{self._base}/{repo}/resolve/main/config.json", headers)
+        except Exception:   # noqa: BLE001 - the layers stay unknown
+            return None, True
+        if status < 400 and isinstance(config, dict):
+            return (repo, config), False
+        return None, status == 429 or status >= 500
 
 
 _DEFAULT_INSPECTOR = ModelInspector()
