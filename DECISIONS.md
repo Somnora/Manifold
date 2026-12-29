@@ -24329,3 +24329,13 @@ place that was asked for. The launch form and our own lists name zones, so only 
 - *Trying the other zones by itself*: a price can be another one there, and somebody chose this one. Not without being asked.
 
 **Not tried:** a real launch at Google.
+
+## 2026-12-29 - Phase 448: a path on the machine is not sent to HuggingFace
+
+**Found** by running the tests with the network blocked. The size lookup behind the Jobs page's fit hint skipped names without
+a slash, "local paths and bare names". A path has a slash: `/data/models/my-model` was asked at huggingface.co, with the token
+when there is one. The answer, "not found", gave the same result as not asking, so the test passed.
+
+**Decided**
+- Only what has the form of a repo id is asked, as `inspect_model` has done from the start.
+- The test counts the questions now, and not only the result.

@@ -207,8 +207,8 @@ async def lookup_weights_gb(model_id: str, token: str = "") -> dict | None:
     when the repo needs a license acceptance - useful for the note when the
     lookup succeeds via token but a later download on the instance would
     still need HF_TOKEN in the job environment."""
-    if "/" not in (model_id or ""):
-        return None          # local paths and bare names have no HF repo
+    if not _REPO_ID_RE.match(model_id or "") or ".." in model_id:
+        return None          # a path on the machine or a bare name is asked nowhere
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
         status, data = await _httpx_fetch(

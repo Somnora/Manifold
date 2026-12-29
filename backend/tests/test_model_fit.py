@@ -219,8 +219,18 @@ def test_hf_dtype_math(safetensors, expected):
     assert out == expected
 
 
-def test_hf_lookup_fails_open():
-    import asyncio
+@pytest.mark.parametrize("name, asked", [
+    ("/data/models/merged", 0), ("merged", 0), ("", 0), ("a/../../x", 0), ("a/b?c=d", 0),
+    ("org/model", 1)])
+async def test_only_a_repo_is_looked_up(monkeypatch, name, asked):
+    """A path has a slash too: it was sent to HuggingFace, with the token, whose
+    "not found" looked like not having asked (Phase 448)."""
     from app import hf_lookup
-    # No repo slash -> no lookup at all (local paths, bare names).
-    assert asyncio.run(hf_lookup.lookup_weights_gb("/data/models/merged")) is None
+    urls = []
+
+    async def fetch(url, headers):
+        urls.append(url)
+        return 404, None
+    monkeypatch.setattr(hf_lookup, "_httpx_fetch", fetch)
+    assert await hf_lookup.lookup_weights_gb(name, "hf_x") is None
+    assert len(urls) == asked
