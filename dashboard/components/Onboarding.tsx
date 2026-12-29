@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import { CloudKeyForm, GoogleForm } from "@/components/CloudLogin";
 import { CommandLine } from "@/components/ConnectAgentPanel";
 import { DemoButton } from "@/components/DemoButton";
 import { ApiError, api } from "@/lib/api";
+import { cloudName } from "@/lib/format";
 
 // The first run.
 //
@@ -79,16 +81,12 @@ export function Onboarding({
         )}
         {step === "key" && (
           <KeyStep
-            busy={busy}
-            setBusy={setBusy}
-            error={error}
-            setError={setError}
-            onNext={(saved) => {
-              setConnected(saved);
+            connected={connected}
+            onSaved={(works) => {
+              setConnected(works);
               onSetupChanged();
-              setError("");
-              setStep("guardrails");
             }}
+            onNext={() => setStep("guardrails")}
           />
         )}
         {step === "guardrails" && (
@@ -195,80 +193,62 @@ function Welcome({
         onClick={onNext}
         className="mt-4 rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700"
       >
-        Connect a Lambda account
+        Connect a cloud
       </button>
     </>
   );
 }
 
+const CLOUDS = ["lambda", "gcp", "shadeform"] as const;
+
 function KeyStep({
-  busy,
-  setBusy,
-  error,
-  setError,
+  onSaved,
   onNext,
+  connected,
 }: {
-  busy: boolean;
-  setBusy: (b: boolean) => void;
-  error: string;
-  setError: (e: string) => void;
-  onNext: (saved: boolean) => void;
+  onSaved: (works: boolean) => void;
+  onNext: () => void;
+  connected: boolean;
 }) {
-  const [key, setKey] = useState("");
-  const [notice, setNotice] = useState("");
-
-  async function save() {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const res = await api.setLambdaKey(key.trim());
-      setNotice(
-        `Key validated: ${res.instance_types_visible} instance types visible.`,
-      );
-      setTimeout(() => onNext(true), 700);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
+  const [cloud, setCloud] = useState<(typeof CLOUDS)[number]>("lambda");
   return (
     <>
-      <h2 className="text-lg font-medium text-zinc-900">
-        Your Lambda API key
-      </h2>
+      <h2 className="text-lg font-medium text-zinc-900">Connect a cloud</h2>
       <p className="mt-2 text-sm text-zinc-600">
-        Manifold checks the key against Lambda before saving it, so you find
-        out now rather than at the first launch. From the Lambda Cloud console,
-        under API keys. Google Cloud and Shadeform are set up under Settings.
+        Whose GPUs do you rent? One is enough, and the others can be added
+        under Settings later.
       </p>
-      <input
-        type="password"
-        autoComplete="off"
-        value={key}
-        onChange={(e) => setKey(e.target.value)}
-        placeholder="secret_..."
-        className="mt-3 w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-      />
-      {notice && <p className="mt-2 text-xs text-emerald-700">{notice}</p>}
-      {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
-      <div className="mt-4 flex items-center gap-3">
-        <button
-          onClick={save}
-          disabled={busy || key.trim().length < 8}
-          className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
-        >
-          {busy ? "Checking..." : "Validate and save"}
-        </button>
-        <button
-          onClick={() => onNext(false)}
-          className="text-xs text-zinc-500 underline hover:text-zinc-900"
-        >
-          I will add it later
-        </button>
+      <div className="my-3 flex gap-1.5">
+        {CLOUDS.map((name) => (
+          <button
+            key={name}
+            aria-pressed={cloud === name}
+            onClick={() => setCloud(name)}
+            className={`rounded border px-3 py-1 text-xs font-medium ${
+              cloud === name
+                ? "border-zinc-900 bg-zinc-900 text-white"
+                : "border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-50"
+            }`}
+          >
+            {cloudName(name)}
+          </button>
+        ))}
       </div>
+      {cloud === "gcp" ? (
+        <GoogleForm onSaved={onSaved} />
+      ) : (
+        <CloudKeyForm key={cloud} cloud={cloud} onSaved={onSaved} />
+      )}
+      <button
+        onClick={onNext}
+        className={
+          connected
+            ? "mt-4 rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700"
+            : "mt-4 text-xs text-zinc-500 underline hover:text-zinc-900"
+        }
+      >
+        {connected ? "Continue" : "I will add it later"}
+      </button>
     </>
   );
 }

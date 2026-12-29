@@ -178,11 +178,13 @@ class UnconfiguredLambdaClient(LambdaClient):
     the old behavior (crash at startup, blank dropdowns, no explanation).
     """
 
+    REASON = ("No Lambda API key configured. Open the dashboard's "
+              "Settings page to add one (or edit .env).")
+
     def _err(self) -> LambdaAPIError:
         return LambdaAPIError(
             code="manifold/not-configured",
-            message="No Lambda API key configured. Open the dashboard's "
-                    "Settings page to add one (or edit .env).",
+            message=self.REASON,
             status=503,
         )
 

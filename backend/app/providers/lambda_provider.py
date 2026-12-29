@@ -1,12 +1,18 @@
 from typing import List, Optional
 from datetime import datetime, timezone
-from app.lambda_api import LambdaAPIError, LambdaClient
+from app.lambda_api import LambdaAPIError, LambdaClient, UnconfiguredLambdaClient
 from app.providers.base import (CloudInstanceInfo, CloudInstanceTypeSpec,
                                 CloudProvider, ProviderUnreachable)
 
 class LambdaProvider(CloudProvider):
     def __init__(self, client: LambdaClient):
         self.client = client
+
+    def unconfigured_reason(self) -> Optional[str]:
+        """Without a key it answered like a cloud that is down, and every
+        launch at Google noted that its spend there could not be counted."""
+        client = getattr(self.client, "inner", self.client)
+        return client.REASON if isinstance(client, UnconfiguredLambdaClient) else None
 
     async def list_instance_types(self) -> List[CloudInstanceTypeSpec]:
         types = await self.client.list_instance_types()

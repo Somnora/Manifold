@@ -2151,6 +2151,23 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(422, f"Not saved: {exc}") from exc
 
+    def _default_follows(name: str) -> str | None:
+        """Make the cloud that was just set up the default one, when the
+        default is not set up itself. Every launch that named no cloud was
+        refused then, an agent's too, until somebody found the setting."""
+        usual = prefs.get().providers.default_provider
+        try:
+            if mock or usual == name or not orchestrator.providers.get_provider(
+                    usual).unconfigured_reason():
+                return None
+        except ValueError:
+            pass                        # a cloud that this version does not know
+        prefs.update({"providers": {"default_provider": name}})
+        db.record_audit(
+            current_principal(), "preferences_update",
+            f"providers.default={name}, because {usual} is not set up")
+        return name
+
     @app.post("/settings/lambda-key")
     async def set_lambda_key(req: LambdaKeyRequest):
         """Validate a Lambda API key against the live API, persist it to
@@ -2208,6 +2225,7 @@ def create_app(
             "valid": True,
             "instance_types_visible": len(types),
             "applied_live": not mock,
+            "new_default": _default_follows("lambda"),
         }
 
     @app.post("/settings/shadeform-key")
@@ -2269,10 +2287,17 @@ def create_app(
             "key_length": len(api_key),
             "manifold_instances_visible": len(visible),
             "applied_live": applied_live,
+            "new_default": _default_follows("shadeform") if applied_live else None,
         }
 
     @app.post("/settings/gcp-config")
     async def set_gcp_config(req: GCPConfigRequest):
+        """Save which Google project pays, use it from now on, and ask Google
+        once whether it lets us in. `problem` is what stands in the way, and
+        no reason to forget the project: the login is made in a terminal,
+        before or after this. Another project than the one in use needs a
+        restart (applied_live false)."""
+        nonlocal settings
         creds = req.credentials_file.strip()
         if len(req.project_id.strip()) < 4:
             # The model's min_length counts spaces; a blank id would replace
@@ -2324,12 +2349,30 @@ def create_app(
         if creds:
             updates["GOOGLE_APPLICATION_CREDENTIALS"] = creds
         _save_env(updates)
+        project = req.project_id.strip()
+        zone = req.default_zone.strip() or settings.gcp.default_zone
+        creds = creds or settings.gcp.credentials_file
+        cloud = None if mock else orchestrator.providers.get_provider("gcp")
+        applied_live = bool(hasattr(cloud, "use_project")
+                            and cloud.use_project(project, zone, creds))
         db.record_audit(
             current_principal(), "settings_gcp_config",
-            f"GCP configuration saved to .env (project "
-            f"{req.project_id.strip()}); takes effect on next backend start",
-        )
-        return {"valid": True, "applied_live": False}
+            f"GCP configuration saved to .env (project {project})"
+            + ("" if applied_live else "; takes effect on next backend start"))
+        answer: dict = {"valid": True, "applied_live": applied_live,
+                        "problem": None, "new_default": None}
+        if applied_live:
+            settings = replace(settings, gcp=replace(
+                settings.gcp, project_id=project, default_zone=zone,
+                credentials_file=creds))
+            orchestrator.settings = settings
+            dispatcher.settings = settings
+            answer["new_default"] = _default_follows("gcp")
+            try:
+                await cloud.list_instance_types()
+            except ProviderError as exc:
+                answer["problem"] = str(exc)
+        return answer
 
     @app.post("/settings/s3-keys")
     async def set_s3_keys(req: S3KeysRequest):

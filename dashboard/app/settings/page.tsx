@@ -4,6 +4,7 @@ import { useState, useSyncExternalStore } from "react";
 import { api, ApiError, type AutowakeAlias } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { Badge } from "@/components/Badge";
+import { CloudKeyForm, GoogleForm } from "@/components/CloudLogin";
 import { ConnectAgentPanel } from "@/components/ConnectAgentPanel";
 import {
   readDemoCursorEnabled,
@@ -36,6 +37,11 @@ export default function SettingsPage() {
     5000,
   );
   const [section, setSection] = useState<SettingsSection>("all");
+  const [changes, setChanges] = useState(0);
+  const saved = () => {
+    refresh();
+    setChanges((n) => n + 1);
+  };
   const show = (s: Exclude<SettingsSection, "all">) =>
     section === "all" || section === s;
 
@@ -155,8 +161,21 @@ export default function SettingsPage() {
           beneath it. Each stack flows tightly; reading order is the left
           column then the right, which suits settings. */}
       <div className="space-y-6">
-        {show("cloud") && <LambdaKeyForm onSaved={refresh} />}
-        {show("cloud") && <ShadeformKeyForm onSaved={refresh} />}
+        {show("cloud") && (
+          <CloudCard title="Lambda API key">
+            <CloudKeyForm cloud="lambda" onSaved={saved} />
+          </CloudCard>
+        )}
+        {show("cloud") && (
+          <CloudCard title="Google Cloud Configuration">
+            <GoogleForm onSaved={saved} />
+          </CloudCard>
+        )}
+        {show("cloud") && (
+          <CloudCard title="Shadeform API key">
+            <CloudKeyForm cloud="shadeform" onSaved={saved} />
+          </CloudCard>
+        )}
         {show("cloud") && <S3KeysForm onSaved={refresh} />}
         {show("models") && <ResearchKeysPanel />}
         {show("guardrails") && <PrincipalsPanel />}
@@ -187,11 +206,12 @@ export default function SettingsPage() {
       </div>
 
       <div className="space-y-6">
-        {show("cloud") && <GcpConfigForm onSaved={refresh} />}
-        {/* Right under the two clouds' credential forms: the choice of
-            which one a launch defaults to only makes sense beside them. */}
+        {/* Beside the clouds' own forms: which one a launch defaults to only
+            makes sense there. Read again after a cloud was set up, which can
+            change it. */}
         {show("cloud") && (
           <DefaultProviderPanel
+            key={changes}
             // Mock clouds need no keys, so there is nothing to say then.
             lambdaConfigured={status?.mock ? undefined : status?.lambda_configured}
             gcpConfigured={status?.mock ? undefined : status?.gcp_configured}
@@ -333,122 +353,20 @@ function VersionLine() {
   );
 }
 
-function LambdaKeyForm({ onSaved }: { onSaved: () => void }) {
-  const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
-  const [error, setError] = useState("");
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const result = await api.setLambdaKey(key.trim());
-      setNotice(
-        `Key validated (${result.instance_types_visible} instance types visible)` +
-          (result.applied_live
-            ? " and applied; the launch form is live now."
-            : " and saved for real mode."),
-      );
-      setKey("");
-      onSaved();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
+// One cloud's login. The form itself is the same as in the first-run guide.
+function CloudCard({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
   return (
     <section className="rounded-lg border border-zinc-200 bg-white p-4">
-      <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-        Lambda API key
+      <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-zinc-500">
+        {title}
       </h2>
-      <form onSubmit={submit} className="mt-3 flex gap-2">
-        <input
-          type="password"
-          className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-          placeholder="paste your Lambda Cloud API key"
-          value={key}
-          onChange={(e) => setKey(e.target.value)}
-          autoComplete="off"
-          required
-          minLength={8}
-        />
-        <button
-          type="submit"
-          disabled={busy || key.trim().length < 8}
-          className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
-        >
-          {busy ? "Validating..." : "Validate & save"}
-        </button>
-      </form>
-      {notice && <p className="mt-2 text-xs text-emerald-700">{notice}</p>}
-      {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
-    </section>
-  );
-}
-
-function ShadeformKeyForm({ onSaved }: { onSaved: () => void }) {
-  const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
-  const [error, setError] = useState("");
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const result = await api.setShadeformKey(key.trim());
-      setNotice(
-        "Shadeform API key validated" +
-          (result.applied_live
-            ? " and applied live."
-            : " and saved to .env for real mode."),
-      );
-      setKey("");
-      onSaved();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <section className="rounded-lg border border-zinc-200 bg-white p-4">
-      <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-        Shadeform API key
-      </h2>
-      <p className="mt-1 text-xs text-zinc-500">
-        Multi-cloud GPU marketplace (H100/B200/A100 across partners). Validated
-        with one read-only call and written to <span className="font-mono">.env</span>.
-      </p>
-      <form onSubmit={submit} className="mt-3 flex gap-2">
-        <input
-          type="password"
-          className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-          placeholder="paste your Shadeform API key"
-          value={key}
-          onChange={(e) => setKey(e.target.value)}
-          autoComplete="off"
-          required
-          minLength={8}
-        />
-        <button
-          type="submit"
-          disabled={busy || key.trim().length < 8}
-          className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
-        >
-          {busy ? "Validating..." : "Validate & save"}
-        </button>
-      </form>
-      {notice && <p className="mt-2 text-xs text-emerald-700">{notice}</p>}
-      {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
+      {children}
     </section>
   );
 }
@@ -974,86 +892,6 @@ function S3KeysForm({ onSaved }: { onSaved: () => void }) {
           <button
             type="submit"
             disabled={busy || !accessKey.trim() || secretKey.trim().length < 8}
-            className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
-          >
-            {busy ? "Saving..." : "Save"}
-          </button>
-        </div>
-      </form>
-      {notice && <p className="mt-2 text-xs text-emerald-700">{notice}</p>}
-      {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
-    </section>
-  );
-}
-
-function GcpConfigForm({ onSaved }: { onSaved: () => void }) {
-  const [projectId, setProjectId] = useState("");
-  const [zone, setZone] = useState("");
-  const [credentialsPath, setCredentialsPath] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
-  const [error, setError] = useState("");
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      await api.setGcpConfig(projectId.trim(), zone.trim(), credentialsPath.trim());
-      // The clouds are set up when the backend starts.
-      setNotice(
-        "Saved. Restart Manifold to use Google Cloud; until then it is shown as missing.",
-      );
-      setProjectId("");
-      setZone("");
-      setCredentialsPath("");
-      onSaved();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <section className="rounded-lg border border-zinc-200 bg-white p-4">
-      <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-        Google Cloud Configuration
-      </h2>
-      <form onSubmit={submit} className="mt-3 space-y-2">
-        <input
-          type="text"
-          className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-          placeholder="Project ID (e.g. manifold-ai)"
-          value={projectId}
-          onChange={(e) => setProjectId(e.target.value)}
-          autoComplete="off"
-        />
-        <div className="flex gap-2">
-          <input
-            type="text"
-            className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-            placeholder="Default zone (optional, e.g. us-central1-a)"
-            value={zone}
-            onChange={(e) => setZone(e.target.value)}
-            autoComplete="off"
-          />
-          <input
-            type="text"
-            className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-            placeholder="Credentials JSON path (optional; blank uses gcloud ADC)"
-            value={credentialsPath}
-            onChange={(e) => setCredentialsPath(e.target.value)}
-            autoComplete="off"
-          />
-          <button
-            type="submit"
-            // Only the project id is required (the backend's own rule): an
-            // ADC setup (`gcloud auth application-default login`) has no
-            // credentials file, and the zone has a default. Requiring all
-            // three kept the recommended setup from ever being saved.
-            disabled={busy || !projectId.trim()}
             className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
           >
             {busy ? "Saving..." : "Save"}

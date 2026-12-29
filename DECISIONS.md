@@ -24184,3 +24184,26 @@ open and said "no managed connection to 03d4f00d...", as they did for a machine 
 - The tabs stay open. Somebody may be reading what stands there.
 
 **Also** the file browser called the scratch disk `/workspace`; it shows `/workspace/ephemeral`.
+
+## 2026-12-29 - Phase 441: the first cloud is not always Lambda
+
+**Found** by walking through the first start as somebody with Google Cloud alone.
+1. The guide knew Lambda only. Everybody else was left with "Skip for now".
+2. The form for Google under Settings was three empty boxes. That it uses the login of `gcloud` stood in the docs.
+3. The project counted after a restart only. Whether Google let Manifold in came out at the first launch.
+4. The default cloud went on being Lambda, without a key. A launch that named no cloud, so nearly every one of an agent,
+   was refused until somebody found that setting.
+
+**Decided**
+- The guide asks whose GPUs one rents, and uses the same forms as Settings (`components/CloudLogin.tsx`).
+- `POST /settings/gcp-config` puts a project to use at once, when none was in use or it is the same one, and asks Google
+  one thing that only reads. What stands in the way comes back as `problem`; the project is saved all the same, because
+  the login is made in a terminal, before or after. Another project still needs a restart: the machines of the first
+  would look as if they were gone.
+- The cloud that was just set up becomes the default, when the default one is not set up itself. It is said in the
+  answer, on the page and in the audit log. A default that works is never changed.
+- Lambda without a key is a cloud that nobody set up (`unconfigured_reason`), like the two others. It counted as one that
+  does not answer, so every launch at Google noted that the spend there could not be counted.
+
+**A mistake of mine on the way**: a test of the settings route starts a real-mode app. With the new question to Google
+one run of it tried to renew the Google login of whoever ran the tests. `conftest.py` hides that login from every test now.

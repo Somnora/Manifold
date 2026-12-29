@@ -60,6 +60,13 @@ def _programs_work_elsewhere(tmp_path_factory):
         # The SSH keys of whoever runs the tests are none of their business.
         ours.setattr("app.ssh_keys.FOLDER", str(tmp_path_factory.getbasetemp() / "no-keys"))
         ours.delenv("SSH_AUTH_SOCK", raising=False)
+        # Nor is their Google login: a test that gives a real-mode app a project
+        # asked Google with it (Phase 441). Set first, so that what the app
+        # puts there is taken back as well.
+        ours.setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+        ours.delenv("GOOGLE_APPLICATION_CREDENTIALS")
+        ours.setenv("CLOUDSDK_CONFIG", str(tmp_path_factory.getbasetemp() / "no-google"))
+        ours.setenv("NO_GCE_CHECK", "true")
         yield
 
 

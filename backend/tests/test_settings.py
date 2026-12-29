@@ -49,7 +49,8 @@ def test_unconfigured_backend_starts_and_explains(tmp_path):
             "instance_type": "gpu_1x_a10", "region": "us-east-1",
             "filesystem": "manifold-data",
         })
-        assert resp.status_code == 503
+        # 400 like the other clouds that nobody set up (Phase 441).
+        assert resp.status_code == 400 and "Settings" in resp.json()["detail"]
 
 
 def test_invalid_key_rejected_and_not_saved(tmp_path):

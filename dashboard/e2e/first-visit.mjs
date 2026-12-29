@@ -126,7 +126,7 @@ const install = async (status) => {
   const { page, sent } = await install({ demo: false, demo_command: null });
   ok(await page.getByText("uv run uvicorn").waitFor().then(() => true, () => false),
      "a checkout is told how to start mock mode");
-  await page.getByRole("button", { name: "Connect a Lambda account" }).click();
+  await page.getByRole("button", { name: "Connect a cloud" }).click();
   await page.getByRole("button", { name: "I will add it later" }).click();
   await page.getByLabel("Maximum hourly burn").fill("4,00");
   await page.getByRole("button", { name: "Save limits" }).click();
@@ -158,13 +158,16 @@ const install = async (status) => {
       : route.fulfill({ status: 503, json: { detail: missing } }));
   await page.route(`${BASE}/settings/lambda-key`, (route) => {
     status.lambda_configured = true;
-    return route.fulfill({ json: { valid: true, instance_types_visible: 2, applied_live: true } });
+    return route.fulfill({ json: { valid: true, instance_types_visible: 2, applied_live: true,
+                                   new_default: null } });
   });
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "Connect a Lambda account" }).click();
+  await page.getByRole("button", { name: "Connect a cloud" }).click();
   await page.getByText(missing).first().waitFor();
-  await page.getByPlaceholder("secret_...").fill("secret_of_the_check");
+  await page.getByPlaceholder("paste your Lambda Cloud API key").fill("secret_of_the_check");
   await page.getByRole("button", { name: "Validate and save" }).click();
+  await page.getByText("The key works and is in use.").waitFor();
+  await page.getByRole("button", { name: "Continue" }).click();
   await page.getByText("Set your limits").waitFor();
   ok(await page.getByText("No cloud provider key yet:").waitFor({ state: "detached", timeout: 3000 })
        .then(() => true, () => false), "once the key is saved, the page does not say that there is none");
@@ -181,6 +184,55 @@ const install = async (status) => {
   await page.getByRole("button", { name: "Start using Manifold" }).click();
   await welcome.waitFor({ state: "detached" });
   ok(sent.at(-1)?.onboarding?.completed === true, "at its end it counts as completed");
+  await page.close();
+}
+{
+  // Somebody with Google Cloud alone. The guide knew Lambda only, the form
+  // under Settings had no word about the login that it needs, and launches
+  // went on going to Lambda.
+  const status = { demo: false, demo_command: null };
+  const { page, welcome } = await install(status);
+  const missing = "Lambda API: No Lambda API key configured.";
+  await page.route((url) => url.pathname === "/instance-types" && !url.search.includes("gcp"),
+    (route) => route.fulfill({ status: 503, json: { detail: missing } }));
+  const settings = await (await fetch(`${BASE}/preferences`)).json();
+  settings.preferences.onboarding = { completed: false, dismissed_at: "" };
+  await page.route(`${BASE}/preferences`, (route) => route.fulfill({ json: settings }));
+  const login = "No Google credentials found. Run `gcloud auth application-default login`";
+  let problem = login;
+  const projects = [];
+  await page.route(`${BASE}/settings/gcp-config`, (route) => {
+    projects.push(route.request().postDataJSON().project_id);
+    status.gcp_configured = true;
+    settings.preferences.providers.default_provider = "gcp";
+    return route.fulfill({ json: { valid: true, applied_live: true, problem,
+                                   new_default: projects.length === 1 ? "gcp" : null } });
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Connect a cloud" }).click();
+  await welcome.locator("xpath=../..").getByRole("button", { name: "Google Cloud" }).click();
+  ok(await page.getByText("gcloud auth application-default login").count() === 1 &&
+     await page.getByPlaceholder("paste your Lambda Cloud API key").count() === 0,
+     "the guide knows Google, and says which login it uses");
+  await page.getByPlaceholder("Project ID").fill("crop-models");
+  await page.getByRole("button", { name: "Save project" }).click();
+  ok(await page.getByText(`Saved, but it does not work yet. ${login}`).waitFor()
+       .then(() => true, () => false) &&
+     await page.getByRole("button", { name: "Continue" }).count() === 0,
+     "a login that is missing is said at once");
+  problem = null;
+  await page.getByRole("button", { name: "Save project" }).click();
+  await page.getByText("Saved. Google let Manifold in.").waitFor();
+  ok(projects.join() === "crop-models,crop-models", "and the same again asks again");
+  await page.waitForTimeout(500);     // the link turns into a button, slowly
+  const low = await unreadable(welcome.locator("xpath=../.."));
+  ok(low.length === 0, `one can read all of it (${low.join("; ")})`);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByText("Set your limits").waitFor();
+  ok(await page.locator("form", { hasText: "Which GPU do I need?" })
+       .locator("option", { hasText: "L4" }).first()
+       .waitFor({ state: "attached", timeout: 5000 }).then(() => true, () => false),
+     "the launch form behind it is at Google by itself");
   await page.close();
 }
 {

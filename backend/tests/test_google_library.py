@@ -67,7 +67,7 @@ def google_says(monkeypatch):
     script: dict[str, list] = {}
 
     def send(self, request, **kw):
-        path = re.sub(r"\?.*", "", request.url).split("/projects/p")[1]
+        path = re.split(r"/projects/[^/]+", re.sub(r"\?.*", "", request.url), maxsplit=1)[1]
         what = f"{request.method} " + re.sub(rf"^/(zones/{ZONE}|aggregated|regions)?/?", "", path)
         what = re.sub(r"operations/.*", "operations", what)
         says.asked.append((what, request))

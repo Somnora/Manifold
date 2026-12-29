@@ -1226,6 +1226,14 @@ export type Notification = {
 
 // What a rescue actually did. `unsaved` is the load-bearing field: it is only
 // empty when the data is genuinely safe, and it is what a block keys on.
+export type CloudSaved = {
+  valid: boolean;
+  applied_live: boolean;
+  // The cloud that launches go to from now on when they name none. null: that
+  // did not change.
+  new_default: string | null;
+};
+
 export type RescueReport = {
   instance_id: string;
   attempted: boolean;
@@ -1629,19 +1637,19 @@ export const api = {
     }),
 
   setLambdaKey: (apiKey: string) =>
-    request<{ valid: boolean; instance_types_visible: number; applied_live: boolean }>(
+    request<CloudSaved & { instance_types_visible: number }>(
       "/settings/lambda-key",
       { method: "POST", body: JSON.stringify({ api_key: apiKey }) },
     ),
 
   setShadeformKey: (apiKey: string) =>
-    request<{ valid: boolean; instances_visible?: number; applied_live: boolean }>(
+    request<CloudSaved & { instances_visible?: number }>(
       "/settings/shadeform-key",
       { method: "POST", body: JSON.stringify({ api_key: apiKey }) },
     ),
 
   setGcpConfig: (projectId: string, zone: string, credentialsPath: string) =>
-    request<{ valid: boolean; applied_live: boolean }>("/settings/gcp-config", {
+    request<CloudSaved & { problem: string | null }>("/settings/gcp-config", {
       method: "POST",
       body: JSON.stringify({
         project_id: projectId,

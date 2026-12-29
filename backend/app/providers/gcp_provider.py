@@ -348,6 +348,21 @@ class RealGCPProvider(GCPProvider):
         self._public_key_fn = public_key_fn
         self._warned = False
 
+    def use_project(self, project_id: str, default_zone: str,
+                    credentials_file: str) -> bool:
+        """Start to work with a project, without a restart. False, and nothing
+        changed, when another one is in use: its machines may be running, and
+        Manifold would take them for gone."""
+        import os
+        if self.project_id not in ("", project_id):
+            return False
+        self.default_zone = default_zone
+        self.credentials_file = credentials_file
+        if credentials_file:
+            os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = credentials_file
+        self.project_id = project_id
+        return True
+
     def unconfigured_reason(self) -> Optional[str]:
         """No project id means nothing here can work, and the catalog says
         so by being empty (list_instance_types returns [] rather than

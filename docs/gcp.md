@@ -20,11 +20,13 @@ Google's schedule - when they do, Manifold's error says exactly the
 command above instead of a traceback. A computer without a browser can use a
 service account's JSON file instead.
 
-Then tell Manifold which project pays: Settings, **Google Cloud
-Configuration**. Only the project ID is needed; the default zone and the path
-of a service account's file are optional. It is saved in `.env` as
-`GCP_PROJECT_ID`, `GCP_DEFAULT_ZONE` and `GOOGLE_APPLICATION_CREDENTIALS`.
-**Restart Manifold**: the clouds are set up when it starts.
+Then tell Manifold which project pays: in the guide of the first start, or
+under Settings, **Google Cloud Configuration**. Only the project ID is needed;
+the default zone and the path of a service account's file are optional.
+Manifold asks Google at once and says what is still missing, the login for
+example. It is saved in `.env` as `GCP_PROJECT_ID`, `GCP_DEFAULT_ZONE` and
+`GOOGLE_APPLICATION_CREDENTIALS`. Changing to **another** project needs a
+restart of Manifold.
 
 Anything launched bills that project - which is exactly how GCP credits
 get used.

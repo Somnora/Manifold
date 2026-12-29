@@ -1438,7 +1438,8 @@ def test_a_valid_key_is_saved_applied_and_never_shown(tmp_path, caplog):
         assert body == {"valid": True, "configured": True,
                         "key_length": len(KEY),
                         "manifold_instances_visible": 0,
-                        "applied_live": True}
+                        "applied_live": True,
+                        "new_default": None}      # Lambda has a key here
         assert KEY not in resp.text
         assert seen == [KEY]
 
