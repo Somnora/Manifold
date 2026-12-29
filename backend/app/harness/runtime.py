@@ -231,6 +231,11 @@ TEXT_CALLS_KEY = "text_calls"
 SUMMARY_MAX_TOKENS = 8192
 # How long model_info may take at session creation (DESIGN 11.6).
 MODEL_INFO_TIMEOUT_SECONDS = 5.0
+# The question that shows whether a model ever reads the tools of a request.
+_A_QUESTION = {"messages": [{"role": "user", "content": "Hello."}]}
+_A_TOOL = {"tools": [{"type": "function", "function": {
+    "name": "read_file", "description": "Reads a file.",
+    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}]}
 # last_error of a session that paused although its own count said that it fits.
 REFUSED_AS_TOO_LONG = ("The model server refused the request as too long, and nothing more "
                        "of the conversation could be summarized.")
@@ -1650,7 +1655,9 @@ class HarnessRuntime:
             model,
             principal=principal,
             context_window=parent_session.get("context_window"),
-            tool_mode=parent_session.get("tool_mode", "auto"),
+            # What is right for the parent's model says nothing about another.
+            tool_mode=(parent_session.get("tool_mode", "auto")
+                       if model == parent_session.get("model_ref") else "auto"),
         )
         schemas = ce.storable_value(registry.schemas())
         tools_json = ce.canonical_json(schemas)
@@ -2247,6 +2254,8 @@ class HarnessRuntime:
             mode, reason = "native", "agent probe verified tool calling"
         elif tool_calling is False:
             mode, reason = "fallback", "agent probe: no tool calls"
+        elif await self._hides_tools(attempt):
+            mode, reason = "fallback", "the model's chat template does not show it any tools"
         else:
             mode, reason = "native", "assumed: OpenAI-compatible engine"
         return {"context_window": window, "context_window_source": source,
@@ -2280,6 +2289,31 @@ class HarnessRuntime:
                 if value is not None:
                     return value
         return None
+
+    @staticmethod
+    async def _hides_tools(attempt) -> bool:
+        """Whether the server takes the tools of a request and its model never
+        sees them, as with Gemma 3 and Phi-4: then a prompt is as long with a
+        tool as without one. False when nobody can count: a server that refuses
+        tools says so at the first request (_switch_to_fallback)."""
+        client = attempt.client
+        if attempt.kind not in REPLAY_REASONING_KINDS:
+            return False                # an API elsewhere, paid for each question
+
+        async def tokens(more: dict) -> int | None:
+            ask = {"model": attempt.upstream_model, **_A_QUESTION, **more}
+            if hasattr(client, "count_short_prompt"):
+                return await client.count_short_prompt(attempt.port, ask)
+            return (await client.tokenize(attempt.port, ask)).get("count")
+
+        try:
+            without, with_one = await _within(
+                asyncio.gather(tokens({}), tokens(_A_TOOL)), MODEL_INFO_TIMEOUT_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return False
+        return without is not None and without == with_one
 
     async def _probe_verdict(self, attempt) -> bool | None:
         """The dispatcher's finished agent probe for an instance endpoint:

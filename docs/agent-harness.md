@@ -59,7 +59,7 @@ The other fields, all optional:
 | `max_output_tokens` | per reply (default `harness.max_output_tokens`, 16384) |
 | `context_window` | the context window to assume. When the model server reports its own, the smaller of the two is used; with neither, 200000 for a current model of Claude, OpenAI or Gemini and `harness.default_context_window` (32768) for every other, lowered to what the server read if it is then seen to cut a prompt short |
 | `temperature` | 0 to 2. Current models of Claude, OpenAI and Gemini choose their own: it is not sent to them |
-| `tool_mode` | `auto` (default), `native` or `fallback` (tool calls written as text, for models without native tool calling) |
+| `tool_mode` | `auto` (default), `native` or `fallback` (tool calls written as text, for models without native tool calling). `auto` asks the model's own server whether a prompt with a tool in it is longer than one without: Gemma 3, Phi-4 and others never see the tools of a request, and get `fallback` |
 | `token_budget` | pause once this many tokens are used |
 | `spend_limit_usd` | pause once the instances this session launched reach this cost |
 | `gated_classes` | approval classes to ADD to `harness.gated_classes` for this session (never remove). The session keeps the resulting set for its life. A fork gates its parent's set plus every class `harness.gated_classes` holds when the fork is made |

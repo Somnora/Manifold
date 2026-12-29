@@ -23245,3 +23245,23 @@ translation model and a few that are broken on HuggingFace.
   either. vLLM's image has a template for them that does both, and there is no option for it here yet.
 - Remembering what a model refused: the refusal takes milliseconds, and another model may stand behind the same name tomorrow.
 - Not tried with a real server.
+
+## 2026-12-28 - Phase 390: a session asks whether its model sees the tools
+
+Phase 388 found 20 models whose chat template never shows them a tool, and said that an agent session works with them all the same, because it can have a model
+write its calls as text. That was wrong. A session changed to that only when the server refused tools, or when somebody had looked at the model's readiness
+before. vLLM started by our template accepts the tools and leaves them out of the prompt, so the session went on with a model that did not know that it could
+do anything. The same for Gemma 3 in MLX on this computer.
+
+**Decided**
+- When nobody chose a `tool_mode` and there is no finished probe, the session asks the server for the length of two prompts, with one tool and without. The same
+  length means that the model never sees tools, and the session starts in `fallback`.
+- The server's own count, and not the template on HuggingFace as in the deploy plan: a server may have been started with another template, and a model on this
+  computer or behind a registered address has no repo that we know.
+- vLLM, SGLang and llama.cpp have a way to count (looked up in their code: all three put the tools in). MLX, Ollama and LM Studio say a prompt's length with
+  every answer, so they are asked for one token (`count_short_prompt`). It is not called `tokenize`, because `/v1/messages/count_tokens` would then have a local
+  model read a whole conversation to count it.
+- No answer within five seconds, or none that says it, leaves everything as it was. APIs elsewhere are not asked: they cost money, and all of them know tools.
+- A helper took over its parent's way of calling tools, also on another model. It is now asked by itself when its model is another one.
+
+**Not tried** with a real server.

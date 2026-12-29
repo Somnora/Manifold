@@ -85,6 +85,7 @@ npm run dev     # then open http://localhost:3000
   - `harness/` - the agent harness (Phase 119, docs/agent-harness.md): durable coding-agent sessions on any model the gateway routes, in a local folder (admin only), on a GPU instance, or with no workspace. Routes are in main.py (`/harness/*`)
     - `runtime.py` - `HarnessRuntime`: create/run/steer/interrupt/resume/fork/rollback sessions, one asyncio task per running session; enforces who may see and control a session (local = admin only); restart recovery
     - `budgets.py` - pure over the database: what a session and all its helpers used together (tokens, launched cost), which limit above it is used up, and what a new helper may still use (Phase 134)
+    - `tool_mode` of a session (`_hides_tools` in runtime.py, Phase 390): a model whose chat template leaves the tools out (its server counts the same tokens with a tool as without one) writes its calls as text from the start; a helper on another model than its parent's is asked by itself
     - `persistence.py` - `HarnessStore`: domain layer over db.py's harness_* tables; restart recovery with honest synthetic tool results; fork at a coherent step
     - `events.py` - `EventHub`: the durable per-session event feed (SSE and long-poll read it), in-process wakeups, delta coalescing and pruning
     - `loop_guard.py` - pure: counts how often one call failed with nothing changed in between; the runtime hints from the third and pauses at `max_repeated_failures` (Phase 127)

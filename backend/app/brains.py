@@ -210,6 +210,15 @@ class ExternalBrainClient:
         refuse_half(body)
         return body
 
+    async def count_short_prompt(self, port: int, payload: dict) -> int | None:
+        """The tokens of a short prompt. MLX, Ollama and LM Studio have no way
+        to ask for them, but say them with every answer, so this has the model
+        write one token. Not `tokenize`: whoever counts a long conversation
+        must not have it read for that."""
+        body = await self.chat_completion(port, {**payload, "max_tokens": 1})
+        count = (body.get("usage") or {}).get("prompt_tokens")
+        return count if isinstance(count, int) else None
+
     async def embeddings(self, port: int, payload: dict) -> dict:
         """POST <base>/embeddings (Ollama and LM Studio both serve it)."""
         return await self._post_json("/embeddings", payload)
