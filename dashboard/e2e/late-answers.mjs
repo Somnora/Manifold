@@ -595,8 +595,9 @@ async function deployedModel() {
   await page.getByTestId("compile-plan-btn").click();
   const add = page.getByRole("button", { name: /^Add this computer/ });
   await add.click();
-  ok(await until(async () => !(await add.count()))
-     && await page.getByText('Added to your Lambda account as "mine".').count() === 1,
+  // The button is called "Adding..." meanwhile.
+  ok(await until(async () => !(await add.count())
+       && await page.getByText('Added to your Lambda account as "mine".').count() === 1),
      "a missing SSH key can be added where the model is deployed");
   await page.getByRole("button", { name: "Launch & Serve Model" }).click();
   const row = page.getByTestId("server-not-yet");
@@ -644,11 +645,13 @@ async function jobWithoutAFilesystem() {
   await templates.selectOption("script-run");
   await warning.waitFor();
   const on = page.locator("label", { hasText: /^Run on/ }).locator("select");
-  ok(await on.locator('option[value="bare"]').isDisabled(),
+  // Not isDisabled(): Playwright 1.62 answers false for every option.
+  const taken = () => on.locator('option[value="bare"]').evaluate((option) => option.disabled);
+  ok(await taken(),
      "a machine without a filesystem is not offered for a job that needs one");
   await templates.selectOption("vllm-serve");
   ok(await until(async () => (await warning.count()) === 0) &&
-     !(await on.locator('option[value="bare"]').isDisabled()), "but for the others it is");
+     !(await taken()), "but for the others it is");
   await on.selectOption("bare");
   await templates.selectOption("script-run");
   ok(await page.getByText("bare has no filesystem, so this job cannot run there").count() === 1,

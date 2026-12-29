@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
+from app.brains import BrainRegistry
 from app.config import Guardrails, LaunchPolicy, Settings, SSHSettings
 from app.connections import MockSSHConnection
 from app.db import Database
@@ -57,6 +58,11 @@ def _programs_work_elsewhere(tmp_path_factory):
     what the test had put in its place."""
     with pytest.MonkeyPatch.context() as ours:
         ours.setattr("app.brains.WORK_FOLDER", tmp_path_factory.getbasetemp() / "scratch")
+        # Nor are they looked for: a test that needs one says where it is. One
+        # counted on the programs of the Mac it was written on (Phase 455).
+        made = BrainRegistry.__init__
+        ours.setattr(BrainRegistry, "__init__", lambda self, *args, which=None, **more: made(
+            self, *args, which=which or (lambda name: None), **more))
         # The SSH keys of whoever runs the tests are none of their business.
         ours.setattr("app.ssh_keys.FOLDER", str(tmp_path_factory.getbasetemp() / "no-keys"))
         ours.delenv("SSH_AUTH_SOCK", raising=False)

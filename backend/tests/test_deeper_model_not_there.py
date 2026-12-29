@@ -170,6 +170,7 @@ def test_the_first_policy_needs_a_model(tmp_path, monkeypatch):
 def test_the_terminal_agent_lists_only_what_a_session_can_use(client, mock_model):
     """It offered cli:claude, which every session then failed on."""
     serve_model(client)
+    client.app.state.brains._which = lambda name: f"/fake/{name}"
     offered = [b["kind"] for b in client.get("/brains").json()["brains"]]
     assert "cli" in offered and "instance" in offered
     said: list[str] = []

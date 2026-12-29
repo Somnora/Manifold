@@ -24438,3 +24438,15 @@ frontier API is never chosen for the user". The commands for other agents (Conne
 - Connect Any Agent puts them last and says so when it takes one: it shows a command and sends nothing.
 - The Workbench puts them last in its list. The form shows the choice with its target before anything starts.
 - `/model` in `manifold-agent` listed no aliases at all. It does now, since a session can run on them.
+
+## 2026-12-29 - Phase 455: the checks do not depend on the computer they were written on
+
+**Found** by GitHub's first run of phases 305 to 454: one backend test and two page checks failed there and passed on the
+author's Mac. The product was right each time.
+
+**Decided**
+- The tests' `conftest.py` hides installed `claude`, `codex` and `gemini` from the model list, as it hides SSH keys and the
+  Google login. One test had counted on them. A test that needs a program says where it is.
+- Whether an `<option>` is disabled is read from the element. Playwright 1.62, which GitHub installs, answers `false` for
+  every option with `isDisabled()`; 1.66, which ran here, does not. Local runs take 1.62 as well now, as CLAUDE.md says.
+- A check that waits for a button to go waits for what replaces it too: "Adding..." had already taken its name away.
