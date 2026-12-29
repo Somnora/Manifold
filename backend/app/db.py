@@ -366,7 +366,10 @@ CREATE TABLE IF NOT EXISTS notifications (
     title       TEXT NOT NULL,
     body        TEXT NOT NULL DEFAULT '',
     ref         TEXT,                   -- task/approval/run/instance id
-    read        INTEGER NOT NULL DEFAULT 0
+    read        INTEGER NOT NULL DEFAULT 0,
+    -- Taken out of the bell by the user. The row stays without its text, so
+    -- that what is said only once is not said again (Phase 427).
+    cleared     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_unread
     ON notifications(read, at);
@@ -1237,6 +1240,7 @@ class Database:
         self._ensure_column("agent_runs", "approval_policy", "TEXT")
         # Phase 144: where to go on reading a job's log after the link broke.
         self._ensure_column("task_logs", "box_line", "INTEGER")
+        self._ensure_column("notifications", "cleared", "INTEGER NOT NULL DEFAULT 0")
         self._migrate_clusters_phase118()
         self._summarize_unsummarized_capsule_results()
         self._lock = threading.Lock()
@@ -3164,9 +3168,10 @@ class Database:
 
     def list_notifications(self, *, unread_only: bool = False,
                            limit: int = 50) -> list[dict]:
-        where = "WHERE read = 0 " if unread_only else ""
+        where = "AND read = 0 " if unread_only else ""
         rows = self._execute(
-            f"SELECT * FROM notifications {where}ORDER BY at DESC, id LIMIT ?",
+            f"""SELECT id, at, kind, title, body, ref, read FROM notifications
+                WHERE cleared = 0 {where}ORDER BY at DESC, id LIMIT ?""",
             (limit,),
         ).fetchall()
         return [{**dict(r), "read": bool(r["read"])} for r in rows]
@@ -3178,7 +3183,8 @@ class Database:
         rather than an event - "this instance is idle" is true on every
         telemetry tick, and a ping per tick is how a bell becomes noise a
         user learns to ignore. Stored in the table rather than in memory so
-        a backend restart does not re-ping what you already dismissed.
+        a backend restart does not re-ping what you already dismissed; what
+        was cleared from the bell counts as well.
         """
         row = self._execute(
             "SELECT 1 FROM notifications WHERE kind = ? AND ref = ? LIMIT 1",
@@ -3207,8 +3213,17 @@ class Database:
         return cur.rowcount
 
     def clear_notifications(self) -> int:
-        cur = self._execute("DELETE FROM notifications")
-        return cur.rowcount
+        """Empty the bell; returns how many were in it. What has a ref leaves
+        its row for two months, without a word of what it said: deleted, an
+        idle machine rang again a minute after its warning was cleared."""
+        two_months_ago = datetime.now(timezone.utc) - timedelta(days=60)
+        self._execute("DELETE FROM notifications WHERE cleared = 1 AND at < ?",
+                      (two_months_ago.isoformat(),))
+        without = self._execute(
+            "DELETE FROM notifications WHERE cleared = 0 AND ref IS NULL").rowcount
+        return without + self._execute(
+            """UPDATE notifications SET cleared = 1, read = 1, title = '', body = ''
+               WHERE cleared = 0""").rowcount
 
     # -- /v1 gateway (Phase 116) ----------------------------------------------------
 

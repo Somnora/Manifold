@@ -28,10 +28,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Callable
 
 from .harness.workspace import host_locale
+from .redact import live_env_secrets, redact_secrets
+
+# What a program sends to the terminal and nobody reads: colors, cursor, the
+# title of the window, the other control characters but for \b, \r and \n.
+_CODES = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b[ -/]*[0-~]"
+    r"|[\x00-\x07\x0b\x0c\x0e-\x1f\x7f]")
+# A letter that was gone back over: a shell writes the first one twice.
+_GONE_BACK = re.compile(r"[^\n\r\x08]?\x08")
 
 logger = logging.getLogger("manifold.terminal")
 
@@ -245,9 +257,18 @@ class TerminalSession:
     # -- input path (called by the WS handler) ---------------------------------
 
     def tail_text(self, chars: int = 120) -> str:
-        """The last `chars` of recorded output - the closest thing to
-        "what was it doing" when a teardown has to escalate."""
-        return "".join(self._scrollback)[-chars:]
+        """The last words on the screen, `chars` at most - the closest thing
+        to "what was it doing" once the shell is gone. As somebody read them:
+        without the codes for colors and the cursor (they were nearly all of
+        it), of a line that was written over only what stood there last, and
+        without keys, because this goes into the audit log."""
+        raw = _CODES.sub("", "".join(self._scrollback)[-(chars * 25):])
+        while "\b" in raw:
+            raw = _GONE_BACK.sub("", raw)
+        lines = (line.rstrip("\r").rsplit("\r", 1)[-1] for line in raw.split("\n"))
+        said, _ = redact_secrets(" ".join(" ".join(lines).split()),
+                                 extra_secrets=live_env_secrets())
+        return said[-chars:]
 
     def write_input(self, data: str) -> None:
         self._write_input(data)

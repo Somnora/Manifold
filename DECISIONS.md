@@ -23888,3 +23888,26 @@ at the same time helps those who left it at one. Jobs, servers and sessions have
 **Not chosen:** recognising a repeated launch by its arguments in the backend. Two equal machines a minute apart are a
 normal wish, and refusing that would be a guess. **Not covered:** `manifold-agent`, which ends with its session after such
 a break and starts with new names; the harness's own tools ask no route.
+
+## 2026-12-29 - Phase 427: what is said once stays said
+
+**Found** by listing the code that the complete test run never enters. The warning about the monthly budget was one such
+piece, and it had two faults that a test would have shown.
+
+**The faults**
+- Which share of the budget was announced stood in memory. After every start of the app the same warning came again, as a
+  new row and a new ping.
+- `notify_once` asks the table of the bell whether something was said, and "Clear" emptied that table. So an idle GPU rang
+  again a minute after its warning was cleared. `updates.py` knew this and kept its own note; the other callers did not.
+- The notice about a closed terminal shell ends with the last words on its screen. In a real zsh those were 160 characters
+  of codes for colors and the cursor. The same text goes into the audit log, and a key that was typed there went with it.
+
+**Decided**
+- The budget warning goes through `notify_once`, with the month, the share and the budget as its name. Another budget is
+  another question, so changing it can ring again.
+- "Clear" leaves a row for whatever has a name (`cleared = 1`), without title and text, for 60 days. No list and no count
+  shows it. A second table for the names was the alternative: more to keep in step for the same effect.
+- `tail_text` gives the words as a person read them, and takes keys out before it cuts, so that no half of one is left.
+
+**What this changes for a cleared warning:** it does not come back while its reason lasts. The machine's card, the budget
+under Spend and the settings page go on showing the state itself.

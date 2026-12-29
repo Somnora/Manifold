@@ -1587,7 +1587,7 @@ def create_app(
         every one of them was. The tail of the screen goes in the body so
         the row answers "what did I lose" rather than only "something died".
         """
-        tail = " ".join(session.tail_text(160).split())[-160:]
+        tail = session.tail_text(160)
         minutes = detached_seconds / 60
         db.record_audit(
             "backend", "terminal_reaped",

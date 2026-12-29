@@ -103,8 +103,8 @@ class UpdateCheck:
             raise ValueError("the newest release has no version number")
         self._asked_at = now
         self.latest = ".".join(map(str, found))
-        # Not notify_once: that forgets when somebody clears the bell, and
-        # would tell the same version again after every start.
+        # Not notify_once: until Phase 427 that forgot when somebody cleared
+        # the bell. Which version was told stands in the preferences instead.
         told = (self._db.get_preferences(TOLD_KEY) or {}).get("version")
         if self.state()["newer"] and told != self.latest and self._notifier.notify(
                 "update_available", f"Manifold {self.latest} is available",

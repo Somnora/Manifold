@@ -1304,9 +1304,6 @@ class Dispatcher:
         # themselves stay in the orchestrator (hard rule) - this loop never
         # refuses anything, it only tells you where you are.
         self.prefs = prefs
-        # Highest budget threshold already announced this local month, keyed
-        # "YYYY-MM" so a new month starts quiet without any reset job.
-        self._budget_announced: tuple[str, float] | None = None
         self._clock = clock
         self._model_lookup = model_lookup
         self._cloud_silent_since: dict[str, float] = {}     # by job id
@@ -6715,11 +6712,6 @@ class Dispatcher:
             return
         highest = max(crossed)
 
-        month = utcnow()[:7]                 # "YYYY-MM"
-        if self._budget_announced == (month, highest):
-            return                              # already said this, this month
-        self._budget_announced = (month, highest)
-
         spent = status["month_to_date_usd"]
         if highest >= 1.0:
             title = f"Monthly budget spent: ${spent:.2f} of ${budget:.2f}"
@@ -6731,7 +6723,11 @@ class Dispatcher:
         if status["exhausted_on"]:
             body = (f"At the current burn it runs out on "
                     f"{status['exhausted_on'][:10]}. " + body)
-        self.notifier.notify("budget_threshold", title, body, ref=month)
+        # Once for each share of this budget in this month. It was remembered in
+        # memory, so it was said again after every start of the app.
+        self.notifier.notify_once(
+            "budget_threshold", title, body,
+            ref=f"budget:{utcnow()[:7]}:{highest:g}:{budget:g}")
 
     @staticmethod
     def _reported(gpus: list[dict], key: str) -> list[float]:
