@@ -268,6 +268,7 @@ const install = async (status) => {
   ]) {
     atLambda = 0;
     await page.goto(`${BASE}/${path}`, { waitUntil: "domcontentloaded" });
+    if (path === "jobs") await main.getByRole("button", { name: "Check that the GPU works" }).click();
     await main.getByText(said).waitFor();
     await page.waitForTimeout(700);
     ok(await main.getByText("No Lambda API key").count() === 0 && atLambda === 0,

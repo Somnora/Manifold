@@ -73,7 +73,7 @@ const FIELDS: Record<string, string> = {
   dataset: "Folder with the dataset",
   env_file: "File with keys (.env)",
   eval_name: "File with the held-back questions",
-  extra_args: "More options for the engine",
+  extra_args: "Engine options, as it calls them",
   holdout_pct: "Percent held back for the test",
   input_dir: "Folder with the recordings",
   input_name: "File to score",

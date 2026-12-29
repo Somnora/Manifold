@@ -659,7 +659,7 @@ async function jobWithoutAFilesystem() {
   await on.selectOption("");
   fleet = [machine("bare", false), machine("unknown", null)];
   ok(await until(async () => (await warning.count()) === 0, 9000) &&
-     await named("script-run").textContent() === "script-run",
+     await named("script-run").textContent() === "Run a Python script · script-run",
      "what nobody knows is not called missing");
   await page.close();
 }
