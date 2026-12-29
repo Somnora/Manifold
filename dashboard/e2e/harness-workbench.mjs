@@ -370,7 +370,7 @@ await title(/Ping me when/).waitFor({ timeout: 5000 });
 await page.reload({ waitUntil: "networkidle" });
 await title(/Ping me when/).waitFor({ timeout: 15000 });
 ok(await title(/Shadeform API key/i).count() === 0, "each part has an address, and a reload stays there");
-const money = page.locator("details", { hasText: "Money" });
+const money = page.locator("details", { has: page.locator("summary", { hasText: /^Money/ }) });
 ok(/\d of 5 on/.test(await money.locator("summary").innerText())
    && !(await money.getByText("An instance is billing while idle").isVisible()),
    "the notifications are grouped, and say how many are on");

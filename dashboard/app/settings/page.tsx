@@ -73,7 +73,7 @@ function SettingsTabs() {
             // The address alone changes: nothing is loaded for it, and a
             // reload or a bookmark comes back to the same part.
             onClick={() => window.history.replaceState(null, "", `?tab=${t.id}`)}
-            className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+            className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left transition-colors ${
               tab === t.id
                 ? "border-teal-400 bg-teal-50"
                 : "border-zinc-200 bg-white hover:border-zinc-400"
