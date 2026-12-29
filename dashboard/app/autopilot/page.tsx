@@ -411,7 +411,7 @@ export default function AutopilotPage() {
               <ul className="mt-2 list-inside list-disc space-y-1 text-xs">
                 <li>
                   Save the API key of Anthropic, OpenAI or Google{" "}
-                  <Link href="/settings#model-keys" className="underline">
+                  <Link href="/settings?tab=models#model-keys" className="underline">
                     under Settings
                   </Link>
                   . Its model appears here at once, and that company bills you for

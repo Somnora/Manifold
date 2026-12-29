@@ -287,7 +287,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   ok(requests.length === askedBefore + 1, "without the limit, Resume goes on");
 
   // 7. Settings lists the folder; removing it closes the session's folder.
-  await visit(page, `${base}/settings/`, "/harness/local-folders");
+  await visit(page, `${base}/settings/?tab=agents`, "/harness/local-folders");
   const card = page.locator("#local-folders");
   await card.getByText(repo, { exact: true }).waitFor();
   await card.scrollIntoViewIfNeeded();
@@ -304,7 +304,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   await shot("7-removed-folder");
 
   // 8. And back, typed in Settings this time.
-  await visit(page, `${base}/settings/`, "/harness/local-folders");
+  await visit(page, `${base}/settings/?tab=agents`, "/harness/local-folders");
   await card.getByLabel("Folder to allow").fill(home);
   await card.getByRole("button", { name: "Allow folder" }).click();
   await card.getByText("can never be a workspace").waitFor();
@@ -350,8 +350,8 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
 
   // 10. An external MCP server. Settings listed them, and nothing in the page
   // could give one to a session.
-  const settings = `${base}/settings/?token=${token}`;
-  await visit(page, settings, "/harness/mcp-servers");
+  const settings = (tab) => `${base}/settings/?tab=${tab}&token=${token}`;
+  await visit(page, settings("agents"), "/harness/mcp-servers");
   const servers = page.locator("section", { hasText: "External MCP Servers" }).last();
   await servers.getByText('"command": "/path/to/server"').waitFor();
   ok(true, "without a server, Settings shows what an entry looks like");
@@ -397,7 +397,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
 
   // 11. Limits. With every key a new limit was saved, "12" was $1 in between,
   // and 0 was the default. A cap that is no number made a token without one.
-  await visit(page, settings, "/preferences");
+  await visit(page, settings("limits"), "/preferences");
   const limit = page.getByLabel("Max hourly spend (USD)");
   const saved = async () =>
     (await call("GET", "/preferences")).body.preferences.guardrails.max_hourly_spend_usd;

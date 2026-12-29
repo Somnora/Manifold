@@ -24521,6 +24521,19 @@ The owner asked what would make Manifold easier to find one's way in. At 1280 x 
 - Not done: removing watches, workspaces or their routes. One installation's use says what to fold away, not what to delete.
 - The README's pictures show the old page: take them again (`e2e/support/readme-pictures.mjs`) before a release.
 
+## 2026-12-29 - Phase 461: Settings opens one topic at a time
+
+Settings showed everything at once: 5.6 screens and 22 cards at 1280 x 800, 20 of its checkboxes about notifications. A row of
+filters stood above, with "All settings" chosen.
+
+- It opens on the clouds, which is what a newcomer needs. The other parts are one click away, and each says which cards are
+  in it, by their titles: messages of the backend say "Settings, Gateway Aliases" (`lib/settingsTabs.ts`).
+- Each part has an address (`/settings?tab=limits`). Links in the app go to the part they mean, the command palette finds
+  a part by what is in it, and a reload stays there. "All settings" is still there, to search in.
+- The notifications are in four groups that say how many are on. A new kind without a group does not build.
+- "Guardrails & Team" is "Limits & team" now, and notifications have a part of their own.
+- Nothing was removed. The recording cursor and the research keys have no use so far, and that is the owner's decision.
+
 ## 2026-12-29 - Phase 462: a picture for a model that gets text alone
 
 `claude`, `codex` and `gemini` as models of Manifold's own get one prompt of text. A picture in the conversation was left

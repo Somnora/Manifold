@@ -183,7 +183,7 @@ export function NotificationBell() {
 
           <p className="border-t border-zinc-200 px-3 py-2 text-[11px] text-zinc-400">
             Choose what pings you in{" "}
-            <a href="/settings" className="text-teal-400 hover:underline">
+            <a href="/settings?tab=notifications" className="text-teal-400 hover:underline">
               Settings
             </a>
             .

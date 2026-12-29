@@ -359,15 +359,36 @@ await page.waitForFunction(
 );
 ok(true, "/history Worklog tab loads live worklog state");
 
-// 5. Settings (/settings) Shadeform, Gateway Aliases, External MCP Servers + filter bar
+// 5. Settings (/settings), one topic at a time (Phase 461)
 await page.goto(`${BASE}/settings`, { waitUntil: "networkidle" });
-await page.getByRole("heading", { name: /Shadeform API key/i }).waitFor({ timeout: 15000 });
+const title = (name) => page.getByRole("heading", { name });
+await title(/Shadeform API key/i).waitFor({ timeout: 15000 });
+ok(await title(/Gateway Aliases|External MCP Servers|Spending guardrails|Ping me/i).count() === 0,
+   "Settings opens on the clouds alone");
+const parts = page.getByRole("navigation", { name: "Settings" });
+await parts.getByRole("button", { name: "Notifications" }).click();
+await title(/Ping me when/).waitFor({ timeout: 5000 });
+await page.reload({ waitUntil: "networkidle" });
+await title(/Ping me when/).waitFor({ timeout: 15000 });
+ok(await title(/Shadeform API key/i).count() === 0, "each part has an address, and a reload stays there");
+const money = page.locator("details", { has: page.locator("summary", { hasText: /^Money/ }) });
+ok(/\d of 5 on/.test(await money.locator("summary").innerText())
+   && !(await money.getByText("An instance is billing while idle").isVisible()),
+   "the notifications are grouped, and say how many are on");
+await money.locator("summary").click();
+await money.getByLabel("An instance is billing while idle").waitFor({ timeout: 5000 });
+// A link to another part, from Settings itself.
+await page.keyboard.press("ControlOrMeta+k");
+const looked = page.getByRole("dialog").getByRole("textbox");
+await looked.fill("spending guardrails");
+await looked.press("Enter");
+await title("Spending guardrails").waitFor({ timeout: 10000 });
+ok(await title(/Ping me when/).count() === 0, "the command palette finds a part by what is in it");
+await parts.getByRole("button", { name: "All settings" }).click();
+await title(/Shadeform API key/i).waitFor({ timeout: 15000 });
 await page.getByRole("heading", { name: /Gateway Aliases/i }).waitFor({ timeout: 15000 });
 await page.getByRole("heading", { name: /External MCP Servers/i }).waitFor({ timeout: 15000 });
-await page.getByRole("button", { name: "Models & Gateway" }).click();
-await page.getByRole("heading", { name: /Gateway Aliases/i }).waitFor({ timeout: 5000 });
-await page.getByRole("button", { name: "All settings" }).click();
-ok(true, "/settings renders Shadeform, Gateway Aliases & Auto-Wake, External MCP Servers, and category filter");
+ok(true, "All settings shows them together");
 
 // 5b. An alias that gave up says why, and a person can let it wake again
 // (Phase 273). The save goes to the real route, which checks every field.
@@ -392,7 +413,7 @@ await page.route(ALIASES, async (route) => {
   }
   return route.fulfill({ response, json: body });
 });
-await page.goto(`${BASE}/settings`, { waitUntil: "domcontentloaded" });
+await page.goto(`${BASE}/settings?tab=models`, { waitUntil: "domcontentloaded" });
 await page.getByText(`Not woken: ${why}`).waitFor({ timeout: 10000 });
 ok(true, "an alias that gave up says why on the settings page");
 if (process.env.SHOTS) {

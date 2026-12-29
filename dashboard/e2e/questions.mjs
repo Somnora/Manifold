@@ -127,7 +127,7 @@ async function settings() {
   }] });
   const key = await record(page, `${BASE}/research-keys/YOUTUBE_KEY`, "DELETE", { json: {} });
   const token = await record(page, `${BASE}/principals/night-agent`, "DELETE", { json: {} });
-  await page.goto(`${BASE}/settings`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${BASE}/settings?tab=all`, { waitUntil: "domcontentloaded" });
   const row = (name) => page.getByRole("listitem").filter({ hasText: name });
   await row("YOUTUBE_KEY").waitFor();
   names(await asks(page, "a research key",
@@ -171,7 +171,7 @@ async function modelKeys() {
   const page = await newPage();
   const removed = await record(page, (url) => url.pathname === "/settings/model-key/HF_TOKEN",
                                "DELETE", null);
-  await page.goto(`${BASE}/settings#model-keys`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${BASE}/settings?tab=models#model-keys`, { waitUntil: "domcontentloaded" });
   const row = page.locator("#model-keys li", { hasText: "Hugging Face" });
   await row.getByText("not set").waitFor();
   await sleep(300);

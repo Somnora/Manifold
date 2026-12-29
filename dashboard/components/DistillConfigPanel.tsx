@@ -154,7 +154,7 @@ export function DistillConfigPanel({
               <span className="font-mono">vllm-serve</span> above), a local
               model server on this machine (Ollama or LM Studio, detected
               automatically), or the model of a company whose API key is saved{" "}
-              <Link href="/settings#model-keys" className="underline">
+              <Link href="/settings?tab=models#model-keys" className="underline">
                 under Settings
               </Link>
               .

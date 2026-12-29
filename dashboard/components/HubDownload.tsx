@@ -74,7 +74,7 @@ export function HubDownload() {
         A model as one .gguf file. A download that broke off goes on where it
         stopped, and the file is checked against Hugging Face&apos;s own
         checksum. A model with a license needs your Hugging Face token, saved{" "}
-        <Link href="/settings#model-keys" className="underline">
+        <Link href="/settings?tab=models#model-keys" className="underline">
           under Settings
         </Link>
         .

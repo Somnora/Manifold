@@ -55,7 +55,7 @@ No config opt-in needed; the plaintext wall only watches `http`.
 
 ## Tokens: one per person, one per agent
 
-In Settings, under Guardrails & Team, "API access" makes a token per
+In Settings, under Limits & team, "API access" makes a token per
 teammate and per agent, each with a role and, where it makes sense, an
 hourly ceiling:
 

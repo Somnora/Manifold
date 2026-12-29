@@ -1603,7 +1603,7 @@ function NewSessionModal({
             </Link>
             . The models of Anthropic, OpenAI and Google can be used too, with their
             API key{" "}
-            <Link href="/settings#model-keys" onClick={onClose} className="font-medium underline">
+            <Link href="/settings?tab=models#model-keys" onClick={onClose} className="font-medium underline">
               under Settings
             </Link>
             .

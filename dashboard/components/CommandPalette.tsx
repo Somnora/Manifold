@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ModalPortal } from "@/components/ModalPortal";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { useApprovals } from "@/components/GlobalApprovalBanner";
+import { SETTINGS_TABS } from "@/lib/settingsTabs";
 
 type PaletteItem = {
   id: string;
@@ -175,14 +176,14 @@ export function CommandPaletteButton() {
         keywords: "history spend audit worklog cost",
         run: () => go("/history"),
       },
-      {
-        id: "nav-settings",
-        label: "Settings",
-        detail: "Cloud keys, gateway aliases, external MCP servers, guardrails",
-        group: "Navigate",
-        keywords: "settings api keys lambda gcp shadeform mcp aliases policy",
-        run: () => go("/settings"),
-      },
+      ...SETTINGS_TABS.map((t) => ({
+        id: `nav-settings-${t.id}`,
+        label: `Settings: ${t.label}`,
+        detail: t.holds,
+        group: "Navigate" as const,
+        keywords: "settings api keys gcp mcp aliases policy budget",
+        run: () => go(`/settings?tab=${t.id}`),
+      })),
     ];
   }, [waiting, router, setApprovalsOpen, toggleLocal]);
 
