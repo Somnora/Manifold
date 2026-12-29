@@ -6460,6 +6460,7 @@ def create_app(
         if db.get_watch(watch_id) is None:
             raise HTTPException(404, f"watch {watch_id} not found")
         db.update_watch(watch_id, status="cancelled")
+        db.record_audit(current_principal(), "watch_cancelled", watch_id)
         return {"watch": db.get_watch(watch_id)}
 
     # -- autopilot (agent runs driven by a model served on an instance) ------------
@@ -6644,6 +6645,7 @@ def create_app(
         if run["status"] != "running":
             raise HTTPException(409, f"run is already {run['status']}")
         autopilot.cancel_run(run_id)
+        db.record_audit(current_principal(), "run_cancelled", run_id)
         return {"cancelling": True}
 
     # -- the agent harness (Phase 119) ------------------------------------------------

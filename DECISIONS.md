@@ -24150,3 +24150,20 @@ could download the file and was refused all the same, since it was still only on
   home connection while the GPU bills, so somebody has to say yes.
 
 **Also** a test of `test_premerge_routes.py` failed since Phase 432: its machine had no filesystem, and its job needs one.
+
+## 2026-12-29 - Phase 439: the audit log says who launched and who ended a machine
+
+**Found** in the audit log of a walk through the pages: it named the rescue of a machine's files, but nobody who had
+ended it, and nobody who had launched it. The README says "Every launch, job, command, and agent tool call lands in one
+audit log". True for agents, whose bridge writes a row for each call, and for what Manifold ends by itself. A launch or a
+termination from the dashboard, Autopilot, a watch or a queued job left a row only when something was odd about it.
+
+**Decided**
+- One row where each of them happens, whoever asked: `launch_requested` when a launch is admitted (type, region, cloud,
+  price, purpose), `instance_terminated` when the cloud has ended the machine (the reason, and what became of its files).
+  An agent's call keeps its own row: that one says what was asked, this one what was done.
+- Asked for twice, ended once: one row.
+- `watch_cancelled` and `run_cancelled` too, for the capacity watches and Autopilot runs that a person stops.
+- `launch_requested` is written by `note`, which goes on when the disk is full. The machine is already on its way then.
+
+**Not covered**: clearing finished jobs from the list, reading the bell, and the demo.

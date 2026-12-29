@@ -1867,6 +1867,11 @@ class Orchestrator:
         plan = self._plan_for(admission, launch_id,
                               name or f"manifold-{launch_id}")
         self._launch_tasks[launch_id] = asyncio.create_task(self._run_launch(plan))
+        self.db.note(
+            admission.created_by or "api", "launch_requested",
+            f"{launch_id}: {admission.instance_type} in {admission.region} on "
+            f"{admission.provider} at ${admission.price_cents / 100:.2f}/hr"
+            + (f", for: {admission.purpose}" if admission.purpose else ""))
         launch = self.db.get_launch(launch_id)
         self._note_capacity_warnings(admission.capacity_warnings,
                                      admission.created_by,
@@ -4629,6 +4634,10 @@ class Orchestrator:
         finally:
             self._ending.discard(instance_id)
         launch = self.db.find_launch_by_instance(instance_id)
+        if instance_id not in self._ended:      # asked for twice, ended once
+            self.db.note(caller or "backend", "instance_terminated", "; ".join(filter(None, (
+                instance_id, reason, "with force=true, nothing was saved"
+                if report is None else summarize(report)))))
         if report is not None and report["files_found"] is None:
             self._say_nobody_looked(instance_id, launch, report)
         if home is not None and (home["count"] or report["files_found"] is not None):
