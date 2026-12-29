@@ -3871,6 +3871,7 @@ class Dispatcher:
         instance_id = task.get("instance_id") or ""
         resynced = False
         not_listed_since = unmounted_since = None
+        stopped = False
         while True:
             conn = self.orchestrator.connections.get(instance_id)
             if conn is None or conn.state != ConnectionState.CONNECTED:
@@ -3945,6 +3946,13 @@ class Dispatcher:
                 if not self._waited_for_the_mount(unmounted_since):
                     await asyncio.sleep(LOOK_AGAIN_SECONDS)
                     continue
+            if state == "exited" and not stopped:
+                # Docker removes the container now, and the job's shell writes
+                # down how it ended. Asking the container for its code came too
+                # late, and a job that had succeeded was failed with -1.
+                stopped = True
+                await asyncio.sleep(LOOK_AGAIN_SECONDS)
+                continue
             ended = (state in ("gone", "restarted", "unmounted", "exited")
                      or state.lstrip("-").isdigit())
             if ended and not await log.finish(conn):
@@ -3985,15 +3993,16 @@ class Dispatcher:
                                   error=error)
                 return
             if state == "exited":
-                # Container exists but stopped, and no exit file (old wrap):
-                # the exit code is still on the container itself.
+                # It is still there and its shell wrote nothing (an old wrap,
+                # or somebody ended the shell): the container has the code.
                 try:
                     _, code_out, _ = await conn.run(
                         f"docker inspect -f '{{{{.State.ExitCode}}}}' "
                         f"manifold-task-{task_id}")
                     exit_code = int(code_out.strip())
-                except Exception:
-                    exit_code = -1
+                except Exception:   # noqa: BLE001 - no answer is no exit code
+                    await asyncio.sleep(LOOK_AGAIN_SECONDS)
+                    continue
                 self._finish_task(
                     task_id, exit_code=exit_code, output_paths=outputs,
                     error=self._how_it_ended(task_id, exit_code))

@@ -24459,3 +24459,18 @@ author's Mac. The product was right each time.
 - The launch form asked Google for the data volumes once. After a failure it said "could not ask" until the cloud was
   changed. It asks until there is an answer, as every other list there does (`usePolling` with `ONCE`).
 - The form sent people to "Settings > data safety". That section is called "When an instance shuts down".
+
+## 2026-12-29 - Phase 457: two ends that were none
+
+Found by reading what no test had ever run.
+
+- After a restart of Manifold, or a break, a job is followed by asking its machine every five seconds. Docker calls a
+  container "exited" for a moment before it removes it. A look in that moment then asked the container for its exit code
+  when it was gone, and wrote -1: a job that had succeeded was failed, the jobs after it were skipped, and the machine of
+  an auto-managed one was ended. "Exited" is looked at once more now, when the job's shell has written the code, and no
+  answer about the code is never one: it is asked again, as after every other question that got none.
+- A mistake of Manifold's own during a launch closed it with "internal error" alone. When there is a machine already, the
+  launch now says that it may run on and cost money, and the bell rings, as for every other launch that did not get ready.
+  A launch that is active or ended by then stays that: only what is still under way can break.
+- Not done: leaving a broken launch "booting" for the next sweep. Nobody knows what broke, and a launch that waits for
+  ever says less than one that failed.

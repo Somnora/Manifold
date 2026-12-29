@@ -6274,10 +6274,22 @@ class Orchestrator:
             raise
         except Exception as exc:
             logger.exception("launch %s crashed", plan.launch_id)
-            self.db.update_launch(
-                plan.launch_id, status="failed",
-                error=f"internal error: {exc}",
-            )
+            self._launch_crashed(plan.launch_id, f"internal error: {exc}")
+
+    def _launch_crashed(self, launch_id: str, error: str) -> None:
+        """A mistake of Manifold's own ended a launch (Phase 457). Its machine
+        may run all the same: that was said nowhere. One that is ready already,
+        or was ended meanwhile, stays what it is."""
+        launch = self.db.get_launch(launch_id)
+        if launch is None or launch["status"] not in ("launching", "retrying", "booting"):
+            return
+        machine = launch["lambda_instance_id"]
+        if machine:
+            error = (f"{error.rstrip('.')}; instance {machine} may still be running "
+                     f"and billing; check the dashboard and terminate it if unwanted.")
+        self.db.update_launch(launch_id, status="failed", error=error)
+        if machine:
+            self._ring_unfinished(launch_id)
 
     async def _launch_with_retry(self, plan: LaunchPlan) -> tuple[str, str] | None:
         """Try candidates with backoff. Returns (instance_id, type) or None.
@@ -7729,10 +7741,7 @@ class Orchestrator:
             raise
         except Exception as exc:
             logger.exception("resume of launch %s crashed", plan.launch_id)
-            self.db.update_launch(
-                plan.launch_id, status="failed",
-                error=f"internal error during resume: {exc}",
-            )
+            self._launch_crashed(plan.launch_id, f"internal error during resume: {exc}")
 
     # -- test/introspection helpers ----------------------------------------------
 
