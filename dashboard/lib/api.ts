@@ -2676,6 +2676,7 @@ export type HubFiles = {
     size_gb: number | null;
     in_library: boolean;
   }[];
+  cannot_run: string | null; // why llama.cpp cannot load any of them
   memory_gb: number | null; // of this computer
 };
 

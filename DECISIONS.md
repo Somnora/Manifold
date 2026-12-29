@@ -23371,3 +23371,23 @@ only the first 24 MB of a file when the rest is a hole of the right length. Our 
 **Alternative:** reading the layers from the file's own first bytes. It would serve the other 81 repos too, but needs a reader for that format and one more download for each plan.
 
 **Not tried** on a GPU. What llama.cpp takes there beside the cache is still our estimate of 1.5 GB; without a GPU it says 0.5 to 1.2.
+
+## 2026-12-29 - Phase 396: a model that no server here loads gets no machine
+
+A plan for FLUX.2, Wan 2.2, a speech model or a diffusers pipeline said "deployable" and named a machine. The server on it would have stopped at once, after the machine had
+been paid for. Of the 1,000 most downloaded GGUF repos that were 123, and of the 1,000 most downloaded repos with safetensors 69.
+
+**Decided**
+- GGUF: refused when HuggingFace lists the repo under a task that is no chat (images, video, speech, 3D) and llama.cpp has no code for the kind of model that its file names, or the
+  file names none. Both have to be true. Some speech models run on llama.cpp, and the task is only what the author chose.
+- vLLM and SGLang start from config.json, or from Mistral's params.json. A repo that has neither is refused. A LoRA is told to go through `lora-merge`.
+- A kind of language model that is not in `LLAMACPP_HAS` is only named in a warning. llama.cpp learns one every week and an installed app is older than that, so a refusal there would
+  keep people from new models. For the same reason the weekly check fails only when ten are missing.
+- When HuggingFace could not read the file, or lists no files, nothing is refused.
+- A job that somebody queues by hand is not checked: that is the way around a list that is too old.
+- The download box on the Models page says it as well, but still downloads: other programs run these files.
+
+**Checked** with the lists of the 2,000 repos: every one that is refused is an image, video, speech, 3D or CLIP model, a LoRA, or has no config. vLLM 0.36.0 stops with "Could not
+detect config format" there (read in its source, not run).
+
+**Left:** a repo that holds only a draft model (DFlash) or steering vectors is still planned as if it were the model.

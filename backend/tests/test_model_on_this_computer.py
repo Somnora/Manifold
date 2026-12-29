@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import localmodels as lm
-from app.hf_lookup import FixtureInspector, _group_gguf
+from app.hf_lookup import FixtureInspector, _group_gguf, parse_model_metadata
 from app.lambda_api import MockLambdaClient
 from app.local_runners import LocalRunnerManager, why_it_failed
 from app.main import create_app
@@ -109,6 +109,18 @@ def test_the_parts_are_listed_where_there_is_no_single_file(settings, tmp_path):
         "/models/hub-files", params={"repo": "org/m"}).json()
     assert [(f["quant"], f["file"], f["parts"]) for f in said["files"]] == [
         ("Q4_0", "m.gguf", 1), ("Q8_0", None, 2)]
+
+
+@pytest.mark.parametrize("kind, why", [("flux", "no code for its kind"), ("qwen3", None)])
+def test_a_model_that_llamacpp_cannot_load_says_so(settings, tmp_path, kind, why):
+    async def inspect(repo, token):
+        return parse_model_metadata(repo, {
+            "pipeline_tag": "text-to-image", "gguf": {"total": 9, "architecture": kind},
+            "siblings": [{"rfilename": "m-Q4_0.gguf", "size": 5}]}, None)
+    said = client(settings, tmp_path, inspect).get(
+        "/models/hub-files", params={"repo": "org/m"}).json()
+    assert len(said["files"]) == 1
+    assert (why in said["cannot_run"]) if why else said["cannot_run"] is None
 
 
 def test_a_lookup_that_failed_is_no_empty_list(http):

@@ -169,6 +169,44 @@ _OWN_PROMPT = frozenset({"deepseek_v32", "deepseek_v4", "deepseek_v41", "kimi_k3
 _PLAIN_TYPES = frozenset({"gemma2", "gemma3", "phi3", "olmo2", "mixtral",
                           "qwen2_moe", "deepseek_v2"})
 _ENGINE_NAMES = {"vllm": "vLLM", "sglang": "SGLang"}
+# The kinds of model that llama.cpp has code for (general.architecture in a GGUF
+# file): src/llama-arch.cpp on 2026-12-29, 1.2.0 and what came after it.
+# scripts/check-engine-names.py compares them every Monday (Phase 396).
+LLAMACPP_HAS = frozenset("""
+    afmoe aion apertus arcee arctic arwkv7 baichuan bailingmoe bailingmoe2
+    bailingmoe3 beam bert bienenelfe1 bitnet bloom chameleon chatglm clef
+    clef-omni clef2 clip clover_moe codeshell cogvlm cohere2 cohere2moe
+    cohere_asr_v2 command-r dbrx deci deepseek deepseek2 deepseek2-ocr
+    deepseek32 deepseek4 deepseek41 dflash domynedge dots1 dots3note dream
+    eagle3 ergo ernie4_5 ernie4_5-moe eurobert exaone exaone-moe exaone4
+    falcon falcon-h1 flint gemma gemma-embedding gemma-embedding2 gemma2
+    gemma3 gemma3n gemma4 gemma4-assistant glm-dsa glm-loop glm4 glm4moe
+    glm5-next gpt-oss gpt2 gptj gptneox granite granite_swa granitehybrid
+    granitemoe graniteswitch grok grovemoe hrm_text hunyuan-dense hunyuan-moe
+    hunyuan_vl hy_v3 hy_v4 hy_v4_flash inkling2 inkling2_loop internlm2 jais
+    jais2 jamba jina-bert-v2 jina-bert-v3 k2-horizon kimi-k3 kimi-k31
+    kimi-linear kokoro kolibri1 laguna lfm2 lfm2moe lfm3 limite llada
+    llada-moe llama llama-embed llama4 maincoder maion-coder mamba mamba2
+    maple mellum metis16 mimo2 minicpm minicpm3 minicpm5_moe minimax-01
+    minimax-m2 minimax-m3 mistral-large4 mistral3 mistral4 modern-bert moshi
+    mpt muse-glimmer muse-spark nanbeige nemochonk nemotron nemotron_h
+    nemotron_h_moe neo-bert nomic-bert nomic-bert-moe olmo olmo2 olmoe openelm
+    orion paddleocr pangu-embedded phi2 phi3 phimoe plamo plamo2 plamo3 plm
+    pockettts quark qwen qwen2 qwen2moe qwen2vl qwen3 qwen35 qwen35moe
+    qwen3moe qwen3next qwen3tts qwen3vl qwen3vlmoe qwen4exp raon1 refact
+    ricursive rnd1 rwkv6 rwkv6qwen2 rwkv7 seed_oss sensenova_u1 smallthinker
+    smollm3 spark2_5 stablelm starcoder starcoder2 step35 t5 t5encoder talkie
+    tiny-voca vllm-decision2 wavtokenizer-dec xing4_0 xverse zaya1 zonos3
+""".split())
+# What a chat server is not for, in HuggingFace's words, and the job of ours that is.
+_OTHER_TASKS = {
+    "text-to-image": "The sdxl-generate job makes images",
+    "automatic-speech-recognition": "The whisper-batch job transcribes audio files",
+    **dict.fromkeys((
+        "image-to-image", "image-text-to-image", "unconditional-image-generation",
+        "text-to-video", "image-to-video", "image-text-to-video", "video-to-video",
+        "text-to-speech", "text-to-audio", "audio-to-audio", "audio-classification",
+        "voice-activity-detection", "text-to-3d", "image-to-3d"), "")}
 
 _KV_DTYPE_BYTES = {
     "auto": 2.0, "bf16": 2.0, "fp16": 2.0, "f16": 2.0,
@@ -1462,6 +1500,33 @@ def engine_has(engine: str, model_type: str | None) -> bool | None:
     return None
 
 
+def cannot_load(model: dict, engine: str) -> str | None:
+    """Why this engine cannot load the model on any machine (Phase 396). None when
+    it can, and when nobody can tell: a new kind of language model is no reason,
+    because llama.cpp learns one every week and our list is older."""
+    name, task, form = model.get("model_id"), model.get("task"), model.get("repo_form")
+    if engine == "llamacpp":
+        kind = model.get("gguf_architecture")
+        if kind is None or kind in LLAMACPP_HAS or task not in _OTHER_TASKS:
+            return None
+        why = (f"HuggingFace lists it under {task}, and " + (
+            f"llama.cpp has no code for its kind, '{kind}', in a release that Manifold "
+            f"knows" if kind else
+            "its file does not name a kind of model, as llama.cpp needs"))
+    elif form == "adapter":
+        return (f"{name} cannot be served by itself: it is a LoRA adapter. Merge it into "
+                f"its base model with the lora-merge job, or load it into a server that "
+                f"runs that model")
+    elif form in ("diffusers", "no config"):
+        why = (f"{_ENGINE_NAMES[engine]} starts from a config.json, and this repo has none"
+               + (": it is a pipeline for the diffusers library" if form == "diffusers"
+                  else ""))
+    else:
+        return None
+    job = _OTHER_TASKS.get(task)
+    return f"{name} cannot be served here: {why}" + (f". {job}" if job else "")
+
+
 def select_engine(model: dict, request: PlanRequest
                   ) -> tuple[str, list[str]]:
     """(engine, warnings). GGUF always goes to llama.cpp; otherwise the
@@ -2115,6 +2180,18 @@ def compile_serving_plan(model: dict, request: PlanRequest,
             "this model never sees the tools of a request, because its chat template "
             "leaves them out: Claude Code, Codex and other agents cannot work with it. "
             "An agent session in Manifold can, with calls that the model writes as text")
+    no_engine = cannot_load(model, engine)
+    if no_engine:
+        warnings.insert(0, no_engine)       # the rest does not matter then
+    elif model.get("task") in _OTHER_TASKS:
+        warnings.append(f"HuggingFace lists this repo under {model['task']}: the server "
+                        f"may not load it, or not answer a chat")
+    elif (engine == "llamacpp" and model.get("gguf_architecture")
+            and model["gguf_architecture"] not in LLAMACPP_HAS):
+        warnings.append(
+            f"HuggingFace calls a file of this repo '{model['gguf_architecture']}', a "
+            f"kind of model that llama.cpp has no code for in a release that Manifold "
+            f"knows: the server may refuse to load it")
     if model.get("refused"):
         if not model.get("error"):          # said above, in the same words
             warnings.append(model["refused"])
@@ -2154,7 +2231,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
                  if engine in ("vllm", "sglang") else False)
     # Not on any machine, also one that the caller names (Phase 314).
     deployable = (best is not None and not cluster_refusal
-                  and not model.get("refused"))
+                  and not model.get("refused") and not no_engine)
     if cluster_refusal:
         warnings.append(cluster_refusal)
     if repo_code and not request.allow_remote_code:

@@ -151,8 +151,8 @@ from . import placement
 from . import cluster_jobs
 from . import autowake as autowake_module
 from .model_compiler import (SERVING_TEMPLATES, HardwareOption, PlanRequest,
-                             compile_serving_plan, gpu_arch, parser_advice,
-                             parsers_by_name)
+                             cannot_load, compile_serving_plan, gpu_arch,
+                             parser_advice, parsers_by_name)
 from .ide_attach import write_ssh_config_block, get_ide_urls
 from .terminal_sessions import (
     WS_NO_CONNECTION,
@@ -5949,6 +5949,7 @@ def create_app(
             })
         return {"repo": name, "asked": asked, "reachable": meta["reachable"],
                 "error": meta["error"], "files": files,
+                "cannot_run": cannot_load(meta, "llamacpp") if files else None,
                 "memory_gb": localmodels.memory_gb()}
 
     @app.post("/models/pull")

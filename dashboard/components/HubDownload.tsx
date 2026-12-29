@@ -140,6 +140,11 @@ export function HubDownload() {
             ones need less memory and answer less well; Q4_K_M is a common
             middle.
           </p>
+          {found.cannot_run && (
+            <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
+              {found.cannot_run}.
+            </p>
+          )}
           <ul
             data-testid="hub-files"
             className="mt-2 max-h-80 divide-y divide-zinc-100 overflow-y-auto rounded border border-zinc-200"

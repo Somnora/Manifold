@@ -31,7 +31,7 @@ from app import distill  # noqa: E402
 from app.harness import distill_export  # noqa: E402
 from app.hf_lookup import GGUF_DEFAULT_TAGS, GGUF_HELPERS  # noqa: E402
 from app.model_compiler import (  # noqa: E402
-    _READS_FORM, FALLBACK_RECIPE, RECIPES)
+    _READS_FORM, FALLBACK_RECIPE, LLAMACPP_HAS, RECIPES)
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 
@@ -213,6 +213,22 @@ def check_axolotl() -> int:
     return failed
 
 
+def check_llamacpp_kinds() -> int:
+    """Whether our list of what llama.cpp has code for is about as long as its own.
+    It learns one every week, and that alone is no fault: a plan refuses only what is
+    no language model, and says of the others that it does not know."""
+    tag = newest("ggml-org/llama.cpp")
+    text = get("https://raw.githubusercontent.com/ggml-org/llama.cpp/"
+               f"{tag}/src/llama-arch.cpp")
+    theirs = set(re.findall(r'\{ *LLM_ARCH_\w+, *"([\w.-]+)" *\}', text))
+    new = sorted(theirs - LLAMACPP_HAS)
+    wrong = len(theirs) < 100 or len(new) >= 10
+    print(f"{'FAIL ' if wrong else '     '} llamacpp {tag}: has code for {len(theirs)} "
+          f"kinds of model" + (f", not in LLAMACPP_HAS: {', '.join(new)}" if new else
+                               ", all in LLAMACPP_HAS"))
+    return int(wrong)
+
+
 def check_gguf_files() -> int:
     """Which file of a repo llama-server loads. When it learns of one more kind of
     helper, a plan can count that file as the model."""
@@ -233,7 +249,8 @@ def check_gguf_files() -> int:
 
 
 def main() -> int:
-    failed = check_lerobot() + check_axolotl() + check_options() + check_gguf_files()
+    failed = (check_lerobot() + check_axolotl() + check_options() + check_gguf_files()
+              + check_llamacpp_kinds())
     for engine, (repo, files) in ENGINES.items():
         for tag, (kind, path) in itertools.product(
                 versions(engine, repo), files.items()):

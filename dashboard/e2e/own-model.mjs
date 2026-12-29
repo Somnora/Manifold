@@ -67,6 +67,19 @@ await files.waitFor();
 ok((await files.locator("li").count()) > 2, "a link lists the files of its repository");
 ok(/ GB/.test(await row.innerText()), "with their sizes", await row.innerText());
 
+await page.route(`${BASE}/models/hub-files?repo=org%2Fpictures`, (route) => route.fulfill({ json: {
+  repo: "org/pictures", asked: null, reachable: true, error: null, memory_gb: 16,
+  cannot_run: "org/pictures cannot be served here: it makes images",
+  files: [{ quant: "Q4_0", file: "p-Q4_0.gguf", parts: 1, size_gb: 2, in_library: false }] } }));
+ok(!(await main()).includes("cannot be served here"), "nothing is said against a model that runs");
+await address.fill("org/pictures");
+await look.click();
+ok(await says("org/pictures cannot be served here: it makes images."),
+  "a model that llama.cpp cannot load is named before the download");
+await address.fill(`https://huggingface.co/${REPO}/blob/main/${FILE}`);
+await look.click();
+await row.waitFor();
+
 // 2. Download it.
 await row.getByRole("button", { name: "Download" }).click();
 ok(await until(() => sent.length === 1) && sent[0][2].hf_repo === REPO

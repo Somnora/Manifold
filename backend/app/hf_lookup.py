@@ -103,6 +103,17 @@ def _is_gguf(names: list[str]) -> bool:
     return not loads and any(name.lower().endswith(".gguf") for name in names)
 
 
+def _repo_form(names: list[str]) -> str:
+    """What an engine finds in a repo with these files. vLLM and SGLang read
+    config.json first, or Mistral's params.json, and stop without one (Phase 396)."""
+    if _is_gguf(names):
+        return "gguf"
+    if "config.json" in names or "params.json" in names:
+        return "model"
+    return ("diffusers" if "model_index.json" in names else
+            "adapter" if "adapter_config.json" in names else "no config")
+
+
 def _published_bytes(api: dict) -> int | None:
     """The size of the weight files that vLLM loads (Phase 383): Mistral's
     consolidated ones where there are any, else those that the index names, and
@@ -395,7 +406,9 @@ def empty_metadata(model_id: str, source: str, *,
         "quantization_config": None,
         "is_gguf": None,
         "gguf_files": [],
-        "gguf_architecture": None,    # llama.cpp's own name for the kind of model
+        "gguf_architecture": None,    # llama.cpp's name for the kind; "": none in the file
+        "task": None,                 # what it is for, in HuggingFace's words
+        "repo_form": None,            # what an engine finds there: _repo_form
         "hf_commit_sha": None,
         "custom_code": None,          # the repo brings Python for its model
         "custom_tokenizer": None,     # and for its tokenizer
@@ -752,6 +765,7 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
     if "gated" in api:
         meta["gated"] = bool(api.get("gated"))
     tags = [str(t).lower() for t in (api.get("tags") or [])]
+    meta["task"] = api.get("pipeline_tag") or None
     template = _chat_template(api)
     meta["template_shows_tools"] = _template_shows_tools(template)
     meta["template_call_form"] = _template_call_form(template)
@@ -762,6 +776,7 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
     meta["gguf_files"] = _group_gguf(siblings)
     if siblings:
         meta["is_gguf"] = _is_gguf(names)
+        meta["repo_form"] = "model" if isinstance(config, dict) else _repo_form(names)
     elif "gguf" in tags or api.get("gguf"):
         meta["is_gguf"] = True
     # else: no file list in the answer -> stays None (unknown)
@@ -846,7 +861,8 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
     # -- GGUF summary from the API, where config.json is usually absent --
     gguf = api.get("gguf") if isinstance(api.get("gguf"), dict) else {}
     if gguf:
-        meta["gguf_architecture"] = gguf.get("architecture") or None
+        meta["gguf_architecture"] = gguf.get("architecture") or (
+            "" if gguf.get("total") else None)
         if meta["model_type"] is None and gguf.get("architecture"):
             meta["model_type"] = str(gguf["architecture"])
         if ((meta["max_position_embeddings"] is None or made_from)
