@@ -363,7 +363,8 @@ after a live test, and a cluster of more nodes is refused until then.
   until ALL of them succeed, settling as `skipped` if any fails. No
   polling loop needed to sequence a pipeline; enqueue the whole chain up
   front. Servers cannot be parents (they never exit); to use a live
-  server, just run the batch job - server and batch coexist per instance.
+  server, just run the batch job beside it. One that needs the GPU itself
+  (training, merging) waits until a vLLM or SGLang server there is stopped.
 - `upload_file` and `download_file` move inputs and results; outputs belong
   on the persistent filesystem ("Commands and files" above says why).
 

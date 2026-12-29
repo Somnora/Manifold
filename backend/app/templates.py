@@ -1066,6 +1066,21 @@ def model_port(template: JobTemplate | None, raw: dict | None):
     return values.get(need.port)
 
 
+LITTLE_GPU_MEMORY = 2       # GB: a job that needs less runs beside anything
+
+
+def gpu_memory_needed(template: JobTemplate | None, raw: dict | None) -> float:
+    """The GB of GPU memory that a batch job with these parameters needs for itself
+    (Phase 406). 0: none worth speaking of, or nobody can tell. A job that asks the
+    server on its own machine has to run beside it."""
+    if template is None or template.is_server or model_port(template, raw) is not None:
+        return 0
+    if effective_parameters(template, raw or {}).get("student_device") == "cpu":
+        return 0
+    needed = float(template.gpu.get("min_vram_gib") or 0)
+    return needed if needed >= LITTLE_GPU_MEMORY else 0
+
+
 def substitute_parameters(text: str, parameters: dict, quote=None) -> str:
     """Replace every {{name}} in `text` with its parameter value, in ONE
     pass over the template's own text.

@@ -61,7 +61,8 @@ from . import awake, engine_options, instance_disks, needs_files, serving
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
 from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
-                        effective_parameters, model_port, resolve_ports,
+                        effective_parameters, gpu_memory_needed, model_port,
+                        resolve_ports,
                         runs_without_filesystem)
 from . import volumes
 from .templates import (PLAIN_VALUE_HINT, is_plain_value, mount_escape,
@@ -587,6 +588,8 @@ def storage_plan(template: JobTemplate, filesystem: str | None) -> tuple[str, st
 GROUP_HOLD_SECONDS = 30.0
 # How often a job without its log stream is asked about on its box.
 LOOK_AGAIN_SECONDS = 5.0
+LOOK_AT_GPUS_SECONDS = 60.0     # how often a waiting job has a machine asked, and
+LOOK_AT_GPUS_TIMEOUT = 10.0     # how long all others wait for the answer
 
 # How long a job stays in the queue whose machine took no command although it
 # is connected: it has too many open, or its connection broke this moment.
@@ -1403,6 +1406,9 @@ class Dispatcher:
         # weights, and load the GPU before its API answers. This tracks
         # "actually answering", probed via GET /v1/models with a TTL.
         self._readiness: dict[str, dict] = {}
+        # {task: (when, GB)}: what a server that takes all GPU memory has left on its
+        # machine, None while it is loading (_look_at_the_gpus).
+        self._gpu_left: dict[str, tuple[float, float | None]] = {}
         # Agent-readiness probe results (Phase 115): task_id -> the probe's
         # verdict, and the probe tasks still in flight. Dropped when the
         # model stops answering (a restarted server is re-verified) and when
@@ -1997,6 +2003,7 @@ class Dispatcher:
         # task reusing the id space never does, but the cache is also what
         # /v1/models reads, and a dead server must drop off it now.
         self._readiness.pop(task_id, None)
+        self._gpu_left.pop(task_id, None)
         self._drop_agent_probe(task_id)
 
         if task_id in self._cancel_requested:
@@ -2865,6 +2872,55 @@ class Dispatcher:
               for slot in self._server_slots(task) & needed),
             return_exceptions=True)
 
+    def _gpu_memory(self, task: dict) -> float:
+        return gpu_memory_needed(self._template_for_task(task), task.get("parameters"))
+
+    def _takes_the_gpus(self, task: dict, iid: str) -> bool:
+        """Whether this task is a server that leaves no memory on any GPU of `iid`."""
+        template = self._template_for_task(task)
+        if template is None:
+            return False
+        values = effective_parameters(template, task.get("parameters") or {})
+        if not engine_options.takes_all_memory(template.name, values):
+            return False
+        has = self.orchestrator.gpus_of(iid)
+        return has is not None and engine_options.gpus(template.name, values) >= has
+
+    async def _look_at_the_gpus(self) -> None:
+        """Ask the machines whose server takes all GPU memory what is left there, once
+        a minute while a job needs some (Phase 406). A server that gives embeddings
+        keeps little, and one that is still loading has not taken its part yet."""
+        if not any(map(self._gpu_memory, self.db.queued_tasks())):
+            return
+
+        async def look(task: dict, iid: str, conn: ManagedConnection) -> None:
+            left = None
+            try:
+                ready = await self.model_ready(iid, task["id"], self._server_port(task))
+                if ready["ready"]:
+                    _, out, _ = await asyncio.wait_for(conn.run(
+                        "nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits"),
+                        LOOK_AT_GPUS_TIMEOUT)
+                    left = min(int(line) for line in out.split()) / 1024
+            except Exception:       # noqa: BLE001 - nobody can tell
+                logger.debug("asking for free GPU memory failed", exc_info=True)
+            self._gpu_left[task["id"]] = (self._clock(), left)
+
+        looks = []
+        for task in self.db.running_tasks():
+            iid = task.get("instance_id")
+            conn = self.orchestrator.connections.get(iid)
+            asked, _ = self._gpu_left.get(task["id"], (float("-inf"), None))
+            if (conn is not None and conn.state == ConnectionState.CONNECTED
+                    and self._clock() - asked >= LOOK_AT_GPUS_SECONDS
+                    and self._takes_the_gpus(task, iid)):
+                looks.append(look(task, iid, conn))
+        await asyncio.gather(*looks)
+
+    def _server_port(self, task: dict) -> int:
+        slot = next(iter(self._server_slots(task)))
+        return int(slot.removeprefix("port:"))
+
     def _loading_models(self) -> dict[tuple[str, str], str]:
         """{(instance, slot): who} for the servers that run and have not
         answered yet, as far as anybody has looked."""
@@ -3084,6 +3140,35 @@ class Dispatcher:
         auto_owned = self.db.auto_managed_instance_ids()
         busy_batch, server_slots = self._busy_map()
         loading = self._loading_models()
+        # Who takes all GPU memory of an instance, and who needs some of it.
+        takes: dict[str, dict] = {}
+        needs: dict[str, dict] = {}
+
+        def on_the_gpus(task: dict, iid: str) -> None:
+            if self._takes_the_gpus(task, iid):
+                takes[iid] = task
+            elif self._gpu_memory(task):
+                needs[iid] = task
+
+        def no_room(iid: str, task: dict) -> str | None:
+            """Why there is no GPU memory for `task` there (Phase 406)."""
+            if iid in needs and self._takes_the_gpus(task, iid):
+                return (f"{iid} runs {_job(needs[iid])}, which needs GPU memory, and "
+                        f"this server would take all of it")
+            needed = self._gpu_memory(task)
+            if not needed or iid not in takes:
+                return None
+            _, left = self._gpu_left.get(takes[iid]["id"], (0.0, None))
+            # nvidia-smi shows 22.5 GB on a card that is sold with 24.
+            if left is not None and left >= 0.9 * needed:
+                return None
+            return (f"{iid} runs {_job(takes[iid])}, which takes all GPU memory there, "
+                    f"and this job needs {needed:g} GB. It starts when that server is "
+                    f"stopped")
+
+        for task in self.db.running_tasks():
+            if task.get("instance_id"):
+                on_the_gpus(task, task["instance_id"])
         picks: list[tuple[dict, str, ManagedConnection]] = []
 
         def held(iid: str, task: dict, server: bool) -> str | None:
@@ -3099,15 +3184,16 @@ class Dispatcher:
                     return f"{iid} runs {busy_batch[iid]}"
                 who = loading.get((iid, self._model_slot(task)))
                 return (f"the model it asks is still loading on {iid}: {who}"
-                        if who else None)
+                        if who else no_room(iid, task))
             slots = server_slots.get(iid, {})
             for slot in sorted(self._server_slots(task) & slots.keys()):
                 what = ("" if slot == "portless" else
                         f" on port {slot.removeprefix('port:')}")
                 return f"{iid} runs {slots[slot]}{what}"
-            return None
+            return no_room(iid, task)
 
         def hold(task: dict, iid: str, server: bool) -> None:
+            on_the_gpus(task, iid)
             if server:
                 slots = dict.fromkeys(self._server_slots(task), _job(task))
                 server_slots.setdefault(iid, {}).update(slots)
@@ -3524,6 +3610,7 @@ class Dispatcher:
         while True:
             try:
                 await self._look_at_models()
+                await self._look_at_the_gpus()
                 self._dispatch_once()
             except asyncio.CancelledError:
                 raise

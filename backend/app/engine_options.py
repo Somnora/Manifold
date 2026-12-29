@@ -116,6 +116,20 @@ def gpus(template: str, values: dict) -> int:
     return _count(values.get("tensor_parallel")) * max(map(_count, copies))
 
 
+def takes_all_memory(template: str, values: dict) -> bool:
+    """Whether this server keeps the memory of its GPUs for itself (Phase 406): vLLM
+    takes all that is left unless it is told a share, SGLang is told 88 percent."""
+    if template not in COPIES:
+        return False
+    options = dict(pairs(str(values.get("extra_args") or "")))
+    share = (options.get("--gpu-memory-utilization") if template == "vllm-serve"
+             else values.get("mem_fraction_static"))
+    try:
+        return float(share or 1.0) > 0.8
+    except ValueError:
+        return False        # it ends at its start
+
+
 def loads_less(template: str, values: dict) -> bool | None:
     """Whether an option makes the model take less of the GPUs than its files say.
     None for a template whose options are not known here."""

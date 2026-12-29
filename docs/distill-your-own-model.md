@@ -116,9 +116,12 @@ Jobs -> `vllm-serve` -> pick a preset sized to your GPU. When its chat panel
 opens, the teacher is answering. The jobs below that ask it wait for that in
 the queue.
 
-Leave this job RUNNING. It is a server, and servers do not finish. Every
-other job in this guide is a batch job and coexists with it on the same
-instance.
+Leave this job RUNNING while the next two steps ask it. It is a server, and
+servers do not finish. Stop it (**Cancel** on its job card) before you train:
+vLLM keeps all the memory of the GPU for itself, so `axolotl-finetune`,
+`lora-merge` and `llm-eval` wait in the queue until it is stopped, and say so.
+An instance whose server nobody asks any more is ended after the idle timeout,
+with the jobs that wait there.
 
 ## 3. Generate the training set, with a holdout
 
@@ -376,12 +379,12 @@ measurement.
 ### VRAM: read this before you queue llm-eval
 
 `llm-eval` loads the student IN-PROCESS with transformers. It is
-deliberately not a second server: one server per instance is a house rule,
-and a scorecard run is a batch job, not a service.
+deliberately not a second server: a scorecard run is a batch job, not a
+service.
 
-That means it wants the card. vLLM takes 90% of the GPU by default, so on a
-24GB A10 a live `vllm-serve` teacher is holding about 21.6GB, and loading a
-3B student beside it is a guaranteed CUDA out-of-memory. Three ways through:
+That means it wants the card. vLLM takes what is free on the GPU by default, so
+a live `vllm-serve` teacher leaves next to nothing, and loading a 3B student
+beside it is a guaranteed CUDA out-of-memory. Three ways through:
 
 1. **Recommended: run it after the teacher is stopped.** Cancel the
    `vllm-serve` job from its job card (Manifold can stop a running server),
@@ -476,7 +479,8 @@ Two things the chain cannot include, and why:
   server job with "a server that never exits on its own: 'after it
   succeeds' would mean never", and it is right. Start `vllm-serve` first,
   then bind the batch jobs to that box with the **Run on** picker instead.
-  A server and a batch job coexist on one instance by design.
+  Jobs that ask the server run beside it; those that need the GPU themselves
+  wait until it is stopped.
 - **`llm-eval` only joins the chain if there is no local teacher.** Chained
   behind `lora-merge`, it would start while the teacher server was still
   holding the card (see the VRAM section). With an API teacher and an API

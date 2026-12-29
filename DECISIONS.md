@@ -23527,3 +23527,20 @@ A job whose container ended with an error said "container exited 1", on its card
 **Alternatives:** the last ten lines of the log. That is what everybody already gets from the log, and vLLM's last ten lines do not have the reason.
 
 Tried on the logs of four failed jobs and a real `llama-server`; the texts of vLLM 0.36.0 and SGLang 1.0.1 are written after their source.
+
+## 2026-12-29 - Phase 406: a job that needs the GPU does not start beside a server that has all of it
+
+A server and a batch job may share a machine since the first phases: the job usually asks the server. But a training needs the memory of the GPU itself, and since 0.34 vLLM takes all that is left there (SGLang 88 percent). A training sent to the machine of a running server downloaded its image and its model, and ended with "CUDA out of memory". The other way round was worse: a server that started beside a training took the memory that the training needed a moment later. The guide for distilling a model told people to leave the teacher running for all steps.
+
+**Decided**
+- A batch job whose template names 2 GB or more as `min_vram_gib` waits while a server takes all GPU memory of the machine, and says which server and how much it needs. Without a machine of its own choice it goes to another one. Such a server waits until a job of that kind is done.
+- "Takes all" is known from the server's own parameters: `vllm-serve` without `--gpu-memory-utilization`, or either engine with more than 80 percent. Whoever gives a server a smaller share can run a job beside it, as before.
+- A server that answers can still have left memory: one for embeddings keeps no more than its model. So while such a job waits, the machine is asked for its free memory once a minute, and the job starts when nine tenths of what it names is free (a card sold with 24 GB shows 22.5).
+- A job that asks the server on its own machine is not held: it could never run. `llm-eval` with a judge there and its student on the GPU still runs out of memory; the guide names three ways around it.
+- On a machine with more GPUs than the server uses nobody can tell which of them the job takes, so nothing is held.
+- Two servers on one machine stay as Phase 114 left them. Whoever serves two models gives each its share, and the deploy plan does it.
+- A waiting job does not keep the machine: the idle timeout ends one whose server nobody uses, and the job with it, as before.
+
+**Alternatives:** refusing such a job when it is queued. The server may be stopped by the time it is its turn, and a chain of jobs is queued in one go. Stopping the server for the job: somebody may be using it.
+
+Not tried with a real vLLM on a GPU.
