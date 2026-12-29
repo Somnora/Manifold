@@ -1008,7 +1008,6 @@ function DeployModelWizard({
                             </td>
                             <td className="px-2.5 py-1.5">
                               {c.blocked ||
-                                c.blocked_reason ||
                                 c.verdict ||
                                 (c.fits ? "fits" : "—")}
                             </td>

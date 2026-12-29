@@ -23680,3 +23680,28 @@ and the other program ends when it needs more. The number stays in the command, 
 through a large answer. Measured on this occasion: while 600 KB in 9,000 values are filtered, nobody waits longer than 30
 ms. One single text of 2.5 MB holds everybody up for 0.6 s, because Python does nothing else during one search. That is a
 viewer who opens one very long text, and it stays so: cut into pieces, a key could stand across a cut.
+
+## 2026-12-29 - Phase 416: tests that invent what they should ask
+
+**`manifold-agent --auto-gpu` was written for answers that nobody sends.** It read `hardware.source`, `memory.total_gb`
+and `memory.available_gb` from a plan. The plan says `kind`, `total_required_gb` and `capacity_gb`. Its test gave it an
+invented plan with the same wrong names, and passed.
+- With a machine running that had room for the model, it launched a second one and paid for it.
+- As soon as one other model was ready, whatever it was, it said that this one was.
+- A plan that cannot be deployed was refused with "plan is not deployable: fits". Now the plan's reasons stand there.
+- When the wait ends, by its limit or by Ctrl-C, it says that the machine goes on and what it costs.
+
+**Ctrl-C in `manifold-agent` ended the program with a traceback, and the session went on.** Since Python 3.11
+`asyncio.run` turns the first Ctrl-C into a cancellation of the main task. The program waited for a `KeyboardInterrupt`,
+and its test raised one itself. Now each press cancels what is being waited for (`on_ctrl_c`), a turn is interrupted and
+the prompt comes back. While a line is typed, the first press ends the program.
+
+**Both are tested with the real thing now:** the routes of the real app, and a real process that gets a real signal. The
+two invented tests are gone.
+
+**The dashboard's types were compared with real answers once:** 193 answers to 98 of the 150 calls in `lib/api.ts`, from a
+demo with invented data. Seven types were wrong, in fields that can be null, have another name or are not sent. No page
+showed anything wrong because of it. The other 52 calls need something that the demo does not have.
+
+**Rejected:** that comparison as a check on GitHub. It needs a list of sensible arguments for each call, which somebody
+would have to keep up, and it found nothing that a person could notice.

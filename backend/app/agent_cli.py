@@ -18,11 +18,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import platform
 import re
+import signal
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -36,6 +39,28 @@ REST_STATUSES = frozenset({"idle", "completed", "failed", "paused", "cancelled"}
 # How long to go on asking when the connection broke: half a minute in all,
 # which is enough for a backend that is started again.
 WAITS_AFTER_A_BREAK = (0.5, 1, 2, 4, 8, 15)
+
+
+@contextlib.contextmanager
+def on_ctrl_c(handler: Callable) -> Iterator[None]:
+    """What Ctrl-C does meanwhile. asyncio.run by itself cancels the main task
+    at the first press, which does not end the wait for a typed line, and ends
+    the whole program at the second."""
+    if threading.current_thread() is not threading.main_thread():
+        yield                       # only the main thread may set it
+        return
+    before = signal.signal(signal.SIGINT, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
+def stop_this() -> Callable:
+    """For on_ctrl_c: every press cancels the task that is running now. Who
+    catches the CancelledError and goes on has to call `uncancel`."""
+    task, loop = asyncio.current_task(), asyncio.get_running_loop()
+    return lambda *_: loop.call_soon_threadsafe(task.cancel)
 
 
 def discover_api_url(
@@ -606,12 +631,16 @@ class AgentCLI:
             base_url=self.api_url,
             timeout=httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0),
         )
-        self._input = input_fn or input
+        self._read_line = input_fn or input
         self.ui = Renderer(output_fn=output_fn, use_color=use_color, json_mode=json_mode)
         self.json_mode = json_mode
         self.use_sse = use_sse
         self.session_id: str | None = None
         self.cursor: int = 0
+
+    def _input(self, prompt: str) -> str:
+        with on_ctrl_c(signal.default_int_handler):     # KeyboardInterrupt, here
+            return self._read_line(prompt)
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -707,8 +736,9 @@ class AgentCLI:
         poll_interval: float = 1.5,
         max_wait_seconds: float = 1800.0,
     ) -> dict:
-        """Plan via POST /models/plan -> show GPU recommendation & $/hr ->
-        confirm -> POST /models/deploy -> wait until ready."""
+        """Plan via POST /models/plan -> show the machine & $/hr -> confirm ->
+        POST /models/deploy -> wait until the model answers. A machine that
+        runs already and has room is used, not a second one paid for."""
         plan = await self._req("POST", "/models/plan", json_body={
             "model_id": model_id,
             "workload": "agent",
@@ -716,84 +746,100 @@ class AgentCLI:
         hw = plan.get("hardware") or {}
         mem = plan.get("memory") or {}
         rate = plan.get("hourly_cost_usd")
-        engine = plan.get("engine") or plan.get("template") or "auto"
+        price = f"${float(rate):.2f}/hr" if rate is not None else "an unknown price"
+        running = hw.get("instance_id") if hw.get("kind") == "existing" else None
         self.ui.banner("GPU Serving Plan", model_id)
-        self.ui.line(f"  verdict:   {plan.get('verdict', 'unknown')}  (engine: {engine})")
         if hw:
-            loc = hw.get("instance_type") or hw.get("instance_id") or "auto"
-            prov = hw.get("provider") or ""
-            reg = hw.get("region") or ""
-            self.ui.line(f"  hardware:  {loc}" + (f" ({prov}/{reg})" if prov or reg else ""))
-        if rate is not None:
-            self.ui.line(f"  est cost:  ${float(rate):.2f}/hr")
-        if isinstance(mem, dict) and mem.get("total_gb") is not None:
-            self.ui.line(
-                f"  VRAM math: {mem.get('total_gb')} GB required / "
-                f"{mem.get('available_gb', '?')} GB available"
-            )
-        if not plan.get("deployable", True):
-            raise CliHttpError(409, f"plan is not deployable: {plan.get('verdict')}")
+            machine = f"{hw.get('instance_type')} ({hw.get('provider')})"
+            if running:
+                self.ui.line(f"  machine:   {running}, a {machine} that runs already")
+                self.ui.line(f"  est cost:  nothing on top of the {price} it costs now")
+            else:
+                self.ui.line(f"  machine:   a new {machine}")
+                self.ui.line(f"  est cost:  {price}")
+            self.ui.line(f"  engine:    {plan.get('engine')}")
+        if mem.get("total_required_gb") is not None and mem.get("capacity_gb") is not None:
+            self.ui.line(f"  memory:    {mem['total_required_gb']:.0f} GB needed, "
+                         f"{mem['capacity_gb']:.0f} GB usable ({mem.get('verdict')})")
+        notes = [str(note) for note in plan.get("warnings") or []]
+        if not plan.get("deployable"):
+            raise CliHttpError(409, "not deployable: " + ("; ".join(notes) or "no machine fits"))
+        for note in notes:
+            self.ui.warn(note)
 
         if not assume_yes:
             ans = self._input("Deploy and serve this model? [y/N]: ").strip().lower()
             if ans not in ("y", "yes"):
                 raise CliHttpError(0, "aborted by user before GPU deployment")
 
-        use_connected = hw.get("source") == "connected" and hw.get("instance_id")
         deploy_body: dict[str, Any] = {
             "model_id": model_id,
             "purpose": f"manifold-agent --auto-gpu ({model_id})",
             "workload": "agent",
         }
-        if use_connected:
-            deploy_body["target_instance_id"] = hw["instance_id"]
+        if running:
+            deploy_body["target_instance_id"] = running
         else:
-            deploy_body["auto_launch"] = True
-            if hw.get("provider"):
-                deploy_body["provider"] = hw["provider"]
-            if hw.get("instance_type"):
-                deploy_body["instance_type"] = hw["instance_type"]
-            if hw.get("region"):
-                deploy_body["region"] = hw["region"]
-
+            deploy_body.update(auto_launch=True, provider=hw.get("provider"),
+                               instance_type=hw.get("instance_type"))
         deployed = await self._req("POST", "/models/deploy", json_body=deploy_body)
-        self.ui.line("  deploy accepted; waiting for model readiness...")
-
-        deadline = asyncio.get_event_loop().time() + max_wait_seconds
         launch_id = (deployed.get("launch") or {}).get("id")
-        task_id = (deployed.get("task") or {}).get("id")
+        self.ui.line("  deploy accepted; waiting until the model answers...")
+        try:
+            async with asyncio.timeout(max_wait_seconds):
+                await self._until_it_answers(
+                    model_id, deployed["task"]["id"], launch_id, poll_interval)
+        except TimeoutError:
+            raise CliHttpError(504, f"{model_id} does not answer yet. "
+                                    + self._what_runs_on(launch_id, price)) from None
+        except asyncio.CancelledError:
+            self.ui.warn("No longer waiting. " + self._what_runs_on(launch_id, price))
+            raise
+        return deployed
+
+    @staticmethod
+    def _what_runs_on(launch_id: str | None, price: str) -> str:
+        """The deploy goes on without this program, and so does its price."""
+        return ("It goes on loading"
+                + (f", on a machine at {price} (launch {launch_id})" if launch_id else "")
+                + ". Manifold's Fleet page shows it and can end it.")
+
+    async def _until_it_answers(self, model_id: str, task_id: str,
+                                launch_id: str | None, poll_interval: float) -> None:
+        """Returns when the server of this very job answers. Another model
+        that is ready says nothing about it."""
         said = None
-        while asyncio.get_event_loop().time() < deadline:
-            if launch_id:
-                try:
-                    lrow = await self._req("GET", f"/launches/{launch_id}")
-                    if lrow.get("status") in ("failed", "terminated"):
-                        raise CliHttpError(502, f"GPU launch {launch_id} ended with {lrow.get('status')}")
-                except CliHttpError as exc:
-                    if exc.status == 502:
-                        raise
-            if task_id:
-                try:
-                    trow = await self._req("GET", f"/tasks/{task_id}")
-                    if trow.get("status") == "failed":
-                        raise CliHttpError(502, f"serving task {task_id} failed: {trow.get('error')}")
-                    why = trow.get("waiting_reason")
-                    if why and why != said:
-                        said = why
-                        self.ui.line(f"  still queued: {why}")
-                except CliHttpError as exc:
-                    if exc.status == 502:
-                        raise
+        while True:
             try:
-                v1 = await self._req("GET", "/v1/models")
-                ids = [m.get("id") for m in (v1.get("data") or []) if isinstance(m, dict)]
-                if model_id in ids or (len(ids) == 1 and ids[0]):
-                    self.ui.line(f"  ready: {model_id}")
-                    return deployed
-            except CliHttpError:
-                pass
+                if launch_id:
+                    launch = await self._req("GET", f"/launches/{launch_id}")
+                    if launch.get("status") in ("failed", "terminated"):
+                        raise CliHttpError(502, f"the launch of its machine {launch['status']}: "
+                                                f"{launch.get('error') or 'no reason on record'}")
+                task = await self._req("GET", f"/tasks/{task_id}")
+                if task.get("status") in ("failed", "succeeded", "skipped"):
+                    raise CliHttpError(502, f"its server ended ({task['status']}): "
+                                            f"{task.get('error') or 'no reason on record'}")
+                why = task.get("waiting_reason")
+                if why and why != said:
+                    said = why
+                    self.ui.line(f"  {why}")
+                if task.get("status") == "running":
+                    model = await self._req(
+                        "GET", f"/instances/{task['instance_id']}/model",
+                        params={"port": (task.get("parameters") or {}).get("port")})
+                    if (model.get("task_id") == task_id and model.get("ready")
+                            and model.get("agent_probe") == "done"):
+                        self.ui.line(f"  ready: {model_id}")
+                        if not model.get("agent_ready"):
+                            self.ui.warn("it answers, but an agent cannot work with it: "
+                                         f"{model.get('probe_error')}")
+                        return
+            except CliHttpError as exc:
+                if 400 <= exc.status < 500 or exc.status == 502:
+                    raise
+                # No answer this time (Manifold is starting again): ask again.
             await asyncio.sleep(poll_interval)
-        raise CliHttpError(504, f"timed out waiting for {model_id} to become ready")
 
     # -- session setup & event streaming ---------------------------------------
 
@@ -1001,29 +1047,31 @@ class AgentCLI:
         assert self.session_id is not None
         sid = self.session_id
         try:
-            while True:
-                try:
-                    if self.use_sse:
-                        await self._consume_sse_pass(sid, interactive=interactive)
-                    else:
-                        settled = await self._consume_poll_pass(sid, interactive=interactive)
-                        if settled:
-                            break
-                    view = await self._req("GET", f"/harness/sessions/{sid}")
-                except (httpx.HTTPError, CliHttpError) as exc:
-                    if isinstance(exc, CliHttpError) and exc.status:
-                        raise               # an answer, and it was no
-                    view = await self._after_a_break(sid)
-                status = view.get("status")
-                if status == "waiting_approval":
-                    decided = await self.handle_pending_approvals(interactive=interactive)
-                    if not decided:
+            with on_ctrl_c(stop_this()):
+                while True:
+                    try:
+                        if self.use_sse:
+                            await self._consume_sse_pass(sid, interactive=interactive)
+                        else:
+                            settled = await self._consume_poll_pass(sid, interactive=interactive)
+                            if settled:
+                                break
+                        view = await self._req("GET", f"/harness/sessions/{sid}")
+                    except (httpx.HTTPError, CliHttpError) as exc:
+                        if isinstance(exc, CliHttpError) and exc.status:
+                            raise               # an answer, and it was no
+                        view = await self._after_a_break(sid)
+                    status = view.get("status")
+                    if status == "waiting_approval":
+                        decided = await self.handle_pending_approvals(interactive=interactive)
+                        if not decided:
+                            return view
+                        continue
+                    if status in REST_STATUSES and not view.get("running"):
                         return view
-                    continue
-                if status in REST_STATUSES and not view.get("running"):
-                    return view
-                await asyncio.sleep(0.05)
-        except KeyboardInterrupt:
+                    await asyncio.sleep(0.05)
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            asyncio.current_task().uncancel()
             self.ui.warn("Interrupting session cleanly (Ctrl-C)...")
             await self.interrupt_session(cancel=False)
             return await self._req("GET", f"/harness/sessions/{sid}")
@@ -1487,25 +1535,24 @@ class AgentCLI:
                 return 0
             if not user_line:
                 continue
-            if user_line.startswith("/"):
-                try:
-                    action = await self.handle_slash_command(user_line)
-                except CliHttpError as exc:
-                    self.ui.error(exc.detail)
-                    continue
-                if action == "exit":
-                    return 0
-                continue
             try:
-                await self._req(
-                    "POST",
-                    f"/harness/sessions/{self.session_id}/messages",
-                    json_body={"content": user_line},
-                )
-                settled = await self.follow_until_settled(interactive=True)
-                self.ui.status_footer(settled)
+                with on_ctrl_c(stop_this()):
+                    if user_line.startswith("/"):
+                        if await self.handle_slash_command(user_line) == "exit":
+                            return 0
+                        continue
+                    await self._req(
+                        "POST",
+                        f"/harness/sessions/{self.session_id}/messages",
+                        json_body={"content": user_line},
+                    )
+                    settled = await self.follow_until_settled(interactive=True)
+                    self.ui.status_footer(settled)
             except CliHttpError as exc:
                 self.ui.error(exc.detail)
+            except asyncio.CancelledError:
+                asyncio.current_task().uncancel()
+                self.ui.warn("Stopped waiting for Manifold's answer.")
 
 
 # -- CLI entrypoint ------------------------------------------------------------
@@ -1605,7 +1652,10 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.mcp and args.resume:
         parser.error("--mcp is for a new session: one that exists keeps its tools")
-    code = asyncio.run(_async_main(args))
+    try:
+        code = asyncio.run(_async_main(args))
+    except KeyboardInterrupt:
+        code = 130                  # as a shell counts it
     sys.exit(code)
 
 

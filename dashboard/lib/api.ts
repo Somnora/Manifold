@@ -1255,7 +1255,7 @@ export const api = {
     request<GcpQuota>(`/gcp/quota${region ? `?region=${region}` : ""}`),
 
   createFilesystem: (name: string, region: string) =>
-    request<Filesystem>("/filesystems", {
+    request<Omit<Filesystem, "saved_copies">>("/filesystems", {
       method: "POST",
       body: JSON.stringify({ name, region }),
     }),
@@ -1402,7 +1402,11 @@ export const api = {
     dependsOn?: string[],
     stopServer?: boolean,
   ) =>
-    request<{ task: Task; advice?: string }>("/tasks", {
+    request<{
+      // What it cost is only in the list.
+      task: Omit<Task, "runtime_seconds" | "actual_cost_cents">;
+      advice?: string;
+    }>("/tasks", {
       method: "POST",
       body: JSON.stringify({
         template,
@@ -2045,7 +2049,7 @@ export const api = {
     instanceId: string,
     body: { port: number; model_id: string; note?: string },
   ) =>
-    request<{ endpoint: RegisteredEndpoint }>(
+    request<{ instance_id: string; port: number; model_id: string }>(
       `/instances/${instanceId}/endpoints`,
       { method: "POST", body: JSON.stringify(body) },
     ),
@@ -2404,7 +2408,7 @@ export type ClusterNode = {
   lambda_instance_id?: string | null;
   role: "head" | "worker";
   node_index: number;
-  ip?: string;
+  ip?: string | null;
   status: string;
 };
 
@@ -2415,8 +2419,9 @@ export type Cluster = {
   region: string;
   filesystem: string;
   node_count: number;
-  head_instance_id?: string;
-  head_ip?: string;
+  // null until the head has them.
+  head_instance_id?: string | null;
+  head_ip?: string | null;
   status: string;
   // Why the cluster has this status (one reason per node that is not
   // well), or null when there is nothing to add. Written by the backend's
@@ -2489,7 +2494,7 @@ export type GatewayReplicaSnapshot = {
   load: {
     running?: number | null;
     waiting?: number | null;
-    kv_cache_pct?: number | null;
+    kv_usage?: number | null; // the part of the KV cache in use, 0 to 1
   } | null;
   age_seconds?: number | null;
 };
@@ -2567,14 +2572,13 @@ export type ModelPlanCandidate = {
   kind?: string;
   provider?: string;
   instance_type?: string;
-  instance_id?: string;
+  instance_id?: string | null;
   description?: string;
   region?: string;
   regions_with_capacity?: string[];
   regions_offered?: string[];
   capacity?: string;
   gpus?: number | null;
-  vram_total_gb?: number | null;
   vram_per_gpu_gb?: number | null;
   price_usd_per_hour?: number | null;
   price_basis_region?: string;
@@ -2582,7 +2586,6 @@ export type ModelPlanCandidate = {
   fits?: boolean;
   verdict?: string;
   blocked?: string;
-  blocked_reason?: string | null;
   storage?: string | null;
   memory?: Record<string, unknown> | null;
   notes?: string[];
@@ -2595,7 +2598,7 @@ export type ModelPlanResponse = {
   parameters?: Record<string, unknown>;
   hardware?: ModelPlanCandidate | null;
   memory?: Record<string, unknown> | null;
-  verdict?: string;
+  verdict?: string | null; // null: there is no machine to judge
   deployable?: boolean;
   // Whether the server needs the Python from the model's repo. null: the repo
   // brings some, and Manifold does not know.
@@ -2607,7 +2610,7 @@ export type ModelPlanResponse = {
   prefix_caching?: string;
   warnings?: string[];
   candidates?: ModelPlanCandidate[];
-  unavailable_providers?: string[];
+  unavailable_providers?: Record<string, string>; // cloud -> why it could not be read
 };
 
 export type ModelDeployRequest = {
