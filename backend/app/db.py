@@ -1691,6 +1691,15 @@ class Database:
         ).fetchall()
         return [self._launch_dict(r) for r in rows]
 
+    def live_launches_on(self, provider: str) -> list[dict]:
+        """Every launch on this cloud that is under way or has a machine that
+        did not end. One without a machine yet has no instance id."""
+        marks = ",".join("?" for _ in LIVE_LAUNCH_STATUSES)
+        rows = self._execute(
+            f"SELECT * FROM launches WHERE provider = ? AND status IN ({marks})",
+            (provider, *LIVE_LAUNCH_STATUSES)).fetchall()
+        return [self._launch_dict(r) for r in rows]
+
     def principal_pending_spend_cents(self, created_by: str) -> int:
         """pending_launch_spend_cents, filtered to one principal's
         admitted-but-not-yet-visible launches (Phase 81: the per-principal

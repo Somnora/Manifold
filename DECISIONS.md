@@ -24285,3 +24285,26 @@ that about 50 GB written an hour ago. A count that Lambda left out was made into
 **Also:** `files-panel.mjs` still waited for "1 files", which Phase 440 had corrected on the page, and failed since then.
 
 **Not tried:** a real volume at Google and a real filesystem at Lambda.
+
+## 2026-12-29 - Phase 446: another account, another project
+
+**Found** on the same walk. Whoever mistyped the id of the first Google project was told so. The right one was then "saved,
+restart Manifold to use it", because the wrong one counted as in use, and nobody asked Google about it. The reason for that
+restart was good: machines in the project before would not be listed any more, and the sync takes a machine that its cloud
+does not list for ended. But a restart does the same to them. And a key of another account at Lambda or Shadeform was taken
+at once, without a word: the machines were closed as ended, the bell said "Manifold did not end it", and they went on costing
+money where nobody looked.
+
+**Decided**
+- A new key or project that hides a machine of ours is refused before anything is saved (409, `left_running`), with the
+  machine's name and price. With Lambda and Shadeform the new key is asked what runs in its account, so a renewed key of the
+  same account is nothing to ask about. Another Google project never shows the machines of the one before.
+- `leave_running: true` is the yes, and the page asks for it. The way out has to be there: the account can be closed, or its
+  key be lost. Such a machine is not written down as seen to end: its costs stay open, and the bell says where it runs on.
+- Another project counts at once, whatever was used before, and Google is asked about it at once. Its data volumes are
+  named: they stay behind and cost money.
+- While a launch is under way at Google the project cannot be changed. Its machine would be made in one project and looked
+  for in the other.
+- Nobody else lists what is in the account before: Manifold's own machines are the ones it is responsible for.
+
+**Not tried:** two real accounts.

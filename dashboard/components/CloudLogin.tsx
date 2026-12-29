@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 
+import { ask } from "@/components/Ask";
 import { CommandLine } from "@/components/ConnectAgentPanel";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, type CloudSaved } from "@/lib/api";
 import { cloudName } from "@/lib/format";
 
 // How a cloud is connected, in the first-run guide and under Settings.
@@ -29,6 +30,25 @@ function newDefault(name: string | null | undefined) {
   return name ? ` ${cloudName(name)} is now the cloud for launches that name none.` : "";
 }
 
+// A key of another account, or another project: machines that Manifold started
+// run on there, unseen. null: not saved.
+async function unlessLeftRunning<T>(
+  save: (leaveRunning: boolean) => Promise<T>,
+): Promise<T | null> {
+  try {
+    return await save(false);
+  } catch (err) {
+    if (!(err instanceof ApiError) || !err.body?.left_running) throw err;
+    const yes = await ask({
+      title: "Leave machines running?",
+      text: err.message,
+      action: "Save, and leave them running",
+      no: "Do not save",
+    });
+    return yes ? save(true) : null;
+  }
+}
+
 export function CloudKeyForm({
   cloud,
   onSaved,
@@ -47,10 +67,12 @@ export function CloudKeyForm({
     setError("");
     setNotice("");
     try {
-      const answer =
+      const answer = await unlessLeftRunning<CloudSaved>((leave) =>
         cloud === "lambda"
-          ? await api.setLambdaKey(key.trim())
-          : await api.setShadeformKey(key.trim());
+          ? api.setLambdaKey(key.trim(), leave)
+          : api.setShadeformKey(key.trim(), leave),
+      );
+      if (!answer) return;
       setNotice(
         (answer.applied_live
           ? "The key works and is in use."
@@ -105,8 +127,9 @@ export function GoogleForm({ onSaved }: { onSaved: Saved }) {
     setError("");
     setNotice("");
     try {
-      const answer = await api.setGcpConfig(
-        projectId.trim(), zone.trim(), credentialsPath.trim());
+      const answer = await unlessLeftRunning((leave) =>
+        api.setGcpConfig(projectId.trim(), zone.trim(), credentialsPath.trim(), leave));
+      if (!answer) return;
       if (answer.problem) {
         // What was typed stays: the same again is how one asks Google again.
         setError(`Saved, but it does not work yet. ${answer.problem}`);
@@ -114,7 +137,8 @@ export function GoogleForm({ onSaved }: { onSaved: Saved }) {
         setNotice(
           (answer.applied_live
             ? "Saved. Google let Manifold in."
-            : "Saved. Restart Manifold to use it.") + newDefault(answer.new_default),
+            : "Saved for real mode.") +
+            newDefault(answer.new_default) + (answer.note ? ` ${answer.note}` : ""),
         );
         setProjectId("");
         setZone("");

@@ -389,6 +389,11 @@ class TerminationRefused(Exception):
         self.caller = caller
 
 
+class MachinesLeftRunning(Exception):
+    """Machines of ours run where the new key or project does not look (Phase
+    446). leave_running=true is the answer that leaves them."""
+
+
 class RestartRefused(Exception):
     """Why a machine is not restarted (Phase 264), said for a person."""
 
@@ -5607,6 +5612,57 @@ class Orchestrator:
             f"{f', about ${cost:.0f} a month' if cost else ''}. Its files are "
             f"on it. The Instances page says how to get them, or deletes it.",
             ref=launch["id"])
+
+    def machines_left(self, provider: str, where: str, *,
+                      visible: set[str] = frozenset(),
+                      leave_running: bool = False) -> list[dict]:
+        """The machines that Manifold started on this cloud and would lose sight
+        of with another key or project: all but `visible`. The sync would take
+        them for ended while they go on costing money, so somebody has to say
+        that this is meant. Changes nothing: leave_behind does, once the new
+        login is saved."""
+        rows = [launch for launch in self.db.live_launches_on(provider)
+                if launch["lambda_instance_id"] not in visible]
+        if any(row["lambda_instance_id"] is None for row in rows):
+            if not visible:
+                raise LaunchRejected(
+                    409, f"Nothing was saved: a launch is under way in {where}. "
+                         f"Wait until it has its machine, or cancel it.")
+            rows = [row for row in rows if row["lambda_instance_id"]]
+        if rows and not leave_running:
+            named = ", ".join(self._name_and_price(row) for row in rows)
+            raise MachinesLeftRunning(
+                f"{named}: running in {where}, where Manifold no longer looks "
+                f"after this change. It could not end what runs there, and it "
+                f"goes on costing money. Nothing was saved yet. Better end it first.")
+        return rows
+
+    def _name_and_price(self, launch: dict) -> str:
+        kind = launch["launched_type"] or launch["requested_type"]
+        name = self.db.instance_names().get(launch["lambda_instance_id"])
+        cents = launch["hourly_rate_cents"]
+        about = [kind] * bool(name) + [f"${cents / 100:.2f} an hour"] * bool(cents)
+        return (name or kind) + (f" ({', '.join(about)})" if about else "")
+
+    def leave_behind(self, provider: str, where: str, launches: list[dict]) -> None:
+        """Another key or project is in use, and these machines run on without
+        us. Not `terminated_at`: nobody saw them end, so what they cost stays
+        open (spend.py)."""
+        self.clouds.forget(provider)
+        for launch in launches:
+            named = self._name_and_price(launch)
+            self.db.update_launch(
+                launch["id"], status="terminated", resolved_at=utcnow(),
+                error=f"left running in {where}, where Manifold no longer looks")
+            self.db.record_audit(
+                current_principal(), "machine_left_running",
+                f"{launch['lambda_instance_id']}: {named} in {where}")
+            if self.notifier is not None:
+                self.notifier.notify(
+                    "instance_gone", f"{named} runs on without Manifold",
+                    f"It is in {where}, where Manifold no longer looks. It costs "
+                    f"money until somebody ends it on the cloud's own page.",
+                    ref=launch["id"])
 
     def _fleet_row(self, inst, aliases: dict) -> dict:
         conn = (self.connections.get(inst.id)

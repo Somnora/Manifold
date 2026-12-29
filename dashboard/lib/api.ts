@@ -1644,25 +1644,27 @@ export const api = {
       method: "DELETE",
     }),
 
-  setLambdaKey: (apiKey: string) =>
+  // leaveRunning: yes to a refusal with left_running (CloudLogin.tsx).
+  setLambdaKey: (apiKey: string, leaveRunning: boolean) =>
     request<CloudSaved & { instance_types_visible: number }>(
       "/settings/lambda-key",
-      { method: "POST", body: JSON.stringify({ api_key: apiKey }) },
+      { method: "POST", body: JSON.stringify({ api_key: apiKey, leave_running: leaveRunning }) },
     ),
 
-  setShadeformKey: (apiKey: string) =>
+  setShadeformKey: (apiKey: string, leaveRunning: boolean) =>
     request<CloudSaved & { instances_visible?: number }>(
       "/settings/shadeform-key",
-      { method: "POST", body: JSON.stringify({ api_key: apiKey }) },
+      { method: "POST", body: JSON.stringify({ api_key: apiKey, leave_running: leaveRunning }) },
     ),
 
-  setGcpConfig: (projectId: string, zone: string, credentialsPath: string) =>
-    request<CloudSaved & { problem: string | null }>("/settings/gcp-config", {
+  setGcpConfig: (projectId: string, zone: string, credentialsPath: string, leaveRunning: boolean) =>
+    request<CloudSaved & { problem: string | null; note: string | null }>("/settings/gcp-config", {
       method: "POST",
       body: JSON.stringify({
         project_id: projectId,
         default_zone: zone,
         credentials_file: credentialsPath,
+        leave_running: leaveRunning,
       }),
     }),
 

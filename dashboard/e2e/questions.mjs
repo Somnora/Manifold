@@ -136,6 +136,34 @@ async function settings() {
   await page.close();
 }
 
+// A key of another account: what runs in the one before is out of sight.
+async function anotherAccount() {
+  const page = await newPage();
+  const sent = [];
+  const left = "night-box (gpu_1x_a10, $1.29 an hour): running in the Lambda account of the key before this one.";
+  await page.route(`${BASE}/settings/lambda-key`, (route) => {
+    sent.push(route.request().postDataJSON());
+    return sent.at(-1).leave_running
+      ? route.fulfill({ json: { valid: true, applied_live: true, new_default: null, instance_types_visible: 3 } })
+      : route.fulfill({ status: 409, json: { detail: left, left_running: true } });
+  });
+  await page.goto(`${BASE}/settings`, { waitUntil: "domcontentloaded" });
+  const key = page.getByPlaceholder("paste your Lambda Cloud API key");
+  await key.fill("a-key-of-another-account");
+  const save = page.locator("form", { has: key }).getByRole("button", { name: "Validate and save" });
+  const question = page.getByRole("dialog");
+  await save.click();
+  names(await question.innerText(), left);
+  await question.getByRole("button", { name: "Do not save" }).click();
+  await sleep(200);
+  ok(sent.length === 1 && (await key.inputValue()) !== "", "a no saves nothing, and the key is still there");
+  await save.click();
+  await question.getByRole("button", { name: "Save, and leave them running" }).click();
+  ok(await page.getByText("The key works and is in use.").waitFor().then(() => true, () => false)
+     && sent.length === 3 && sent[2].leave_running === true, "a yes saves it");
+  await page.close();
+}
+
 async function workspace() {
   const page = await newPage();
   await answer(page, "/clusters", { clusters: [{
@@ -283,7 +311,7 @@ async function storage() {
   ok(/What is on it is not known\./.test(unknown), `and a volume that nobody looked at (${unknown})`);
 }
 
-const checks = [jobs, settings, workspace, somebodyElses, storage];
+const checks = [jobs, settings, anotherAccount, workspace, somebodyElses, storage];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

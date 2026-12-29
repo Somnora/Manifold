@@ -41,7 +41,8 @@ def test_a_project_is_used_at_once_and_is_the_default(newcomer, google_says):  #
     google_says(ASKED, listed("acceleratorTypes", L4))
     assert default(newcomer) == "lambda"
     assert save(newcomer) == {
-        "valid": True, "applied_live": True, "problem": None, "new_default": "gcp"}
+        "valid": True, "applied_live": True, "problem": None, "note": None,
+        "new_default": "gcp"}
     assert newcomer.get("/settings/status").json()["gcp_configured"] is True
     assert default(newcomer) == "gcp"
     types = newcomer.get("/instance-types", params={"provider": "gcp"}).json()
@@ -74,17 +75,20 @@ def test_what_google_refuses_is_passed_on(newcomer, google_says):  # noqa: F811
     assert "Compute Engine API has not been used" in save(newcomer)["problem"]
 
 
-def test_another_project_waits_for_a_restart(newcomer, google_says, tmp_path):  # noqa: F811
-    """What runs in the first one would look as if it were gone."""
+def test_a_mistyped_project_is_put_right_without_a_restart(newcomer, google_says,  # noqa: F811
+                                                           tmp_path):
+    google_says(ASKED, no(404, "The resource 'projects/crop-modls' was not found"))
+    assert "crop-modls" in save(newcomer, "crop-modls")["problem"]
     google_says(ASKED, listed("acceleratorTypes", L4))
-    save(newcomer)
-    asked = len(google_says.asked)
-    assert save(newcomer, "another-one") == {
-        "valid": True, "applied_live": False, "problem": None, "new_default": None}
+    said = save(newcomer)
+    assert (said["applied_live"], said["problem"], said["note"]) == (True, None, None)
     cloud = newcomer.app.state.orchestrator.providers.get_provider("gcp")
-    assert cloud.project_id == "crop-models" and len(google_says.asked) == asked
-    assert "GCP_PROJECT_ID=another-one" in (tmp_path / ".env").read_text(encoding="utf-8")
-    # A key file for the project that is in use counts at once.
+    assert cloud.project_id == "crop-models"
+    assert "GCP_PROJECT_ID=crop-models" in (tmp_path / ".env").read_text(encoding="utf-8")
+    # And one that Google does not know is said at once, not after a restart.
+    google_says(ASKED, no(404, "The resource 'projects/another-one' was not found"))
+    assert "another-one" in save(newcomer, "another-one")["problem"]
+    # A key file counts at once too.
     key = tmp_path / "sa.json"
     key.write_text("{}", encoding="utf-8")
     assert save(newcomer, credentials_file=str(key))["applied_live"] is True

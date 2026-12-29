@@ -137,6 +137,13 @@ class CloudListing:
             self._last[name] = replace(last, instances=[
                 box for box in last.instances if box.id != ended])
 
+    def forget(self, name: str) -> None:
+        """This cloud is asked with another login or project from now on: what
+        it listed before belongs to the other one."""
+        self.changed(name)
+        self._last.pop(name, None)
+        self._silent.pop(name, None)
+
     def cloud_of(self, instance_id: str) -> str | None:
         """The cloud that listed this instance, if one did since Manifold
         started. For one that Manifold did not launch, nothing else says."""

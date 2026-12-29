@@ -126,6 +126,7 @@ from .orchestrator import (
     LaunchRejected,
     Orchestrator,
     HomeFilesAtRisk,
+    MachinesLeftRunning,
     TerminationBlocked,
     RestartRefused,
     TerminationRefused,
@@ -882,16 +883,22 @@ class ChatRequest(RequestModel):
     port: int | None = Field(default=None, ge=1, le=65535)
 
 
-class LambdaKeyRequest(RequestModel):
+class CloudLoginRequest(RequestModel):
+    # Yes to a refusal with `left_running`: machines run on that Manifold no
+    # longer sees with this key or project (Phase 446).
+    leave_running: bool = False
+
+
+class LambdaKeyRequest(CloudLoginRequest):
     api_key: str
 
 
-class ShadeformKeyRequest(RequestModel):
+class ShadeformKeyRequest(CloudLoginRequest):
     # repr=False: a validation error or a debug print of the request must
     # not show the key.
     api_key: str = Field(repr=False)
 
-class GCPConfigRequest(RequestModel):
+class GCPConfigRequest(CloudLoginRequest):
     # Only the project id is required. ADC (`gcloud auth application-default
     # login`) is the PRIMARY auth path and involves no credentials file, so
     # zone and file are optional - the original required-with-min-length
@@ -1982,6 +1989,12 @@ def create_app(
             },
         )
 
+    @app.exception_handler(MachinesLeftRunning)
+    async def _machines_left(request, exc: MachinesLeftRunning):
+        return SafeJSONResponse(status_code=409, content={
+            "detail": str(exc), "left_running": True,
+            "override": {"leave_running": True}})
+
     @app.exception_handler(LambdaAPIError)
     async def _lambda_error(request, exc: LambdaAPIError):
         return SafeJSONResponse(
@@ -2200,9 +2213,21 @@ def create_app(
                 502, f"Could not validate the key with Lambda "
                      f"({type(exc).__name__}); nothing was saved.")
 
+        account = "the Lambda account of the key before this one"
+        left: list[dict] = []
         try:
+            if not mock and db.live_launches_on("lambda"):
+                try:
+                    seen = {box.id for box in await candidate.list_instances()}
+                except Exception as exc:   # noqa: BLE001 - its text can quote the key
+                    raise HTTPException(
+                        502, f"The key works, but Lambda did not say what runs "
+                             f"in its account ({type(exc).__name__}), so nothing "
+                             f"was saved. Try again.")
+                left = orchestrator.machines_left(
+                    "lambda", account, visible=seen, leave_running=req.leave_running)
             _save_env({"LAMBDA_API_KEY": api_key})
-        except HTTPException:
+        except Exception:
             await candidate.close()
             raise
         settings = replace(settings, lambda_api_key=api_key)
@@ -2211,6 +2236,7 @@ def create_app(
         if not mock and isinstance(lambda_client, SwappableLambdaClient):
             old = lambda_client.inner
             lambda_client.inner = candidate
+            orchestrator.leave_behind("lambda", account, left)
             await old.close()
         else:
             # Mock mode keeps serving the demo catalog; the key is saved
@@ -2264,6 +2290,10 @@ def create_app(
             raise HTTPException(
                 400, f"Shadeform did not accept this key: {exc}")
 
+        account = "the Shadeform account of the key before this one"
+        left = [] if mock else orchestrator.machines_left(
+            "shadeform", account, visible={box.id for box in visible},
+            leave_running=req.leave_running)
         _save_env({"SHADEFORM_API_KEY": api_key})
         settings = replace(settings, shadeform_api_key=api_key)
         orchestrator.settings = settings
@@ -2273,6 +2303,7 @@ def create_app(
             live = orchestrator.providers.get_provider("shadeform")
             if hasattr(live, "set_api_key"):
                 live.set_api_key(api_key)
+                orchestrator.leave_behind("shadeform", account, left)
                 applied_live = True
         # In mock mode the demo catalog keeps serving; the key is saved for
         # the next real-mode start.
@@ -2295,8 +2326,7 @@ def create_app(
         """Save which Google project pays, use it from now on, and ask Google
         once whether it lets us in. `problem` is what stands in the way, and
         no reason to forget the project: the login is made in a terminal,
-        before or after this. Another project than the one in use needs a
-        restart (applied_live false)."""
+        before or after this. `note`: what stays in the project before."""
         nonlocal settings
         creds = req.credentials_file.strip()
         if len(req.project_id.strip()) < 4:
@@ -2339,28 +2369,41 @@ def create_app(
                          f"application-default login), the normal path.")
             creds = str(checked)
             _require_one_line("A Google Cloud setting", creds)
+        project = req.project_id.strip()
+        cloud = None if mock else orchestrator.providers.get_provider("gcp")
+        applied_live = hasattr(cloud, "use_project")
+        before = cloud.project_id if applied_live else ""
+        moves = before not in ("", project)
+        left = orchestrator.machines_left(
+            "gcp", f"the project {before}",
+            leave_running=req.leave_running) if moves else []
         # Only the keys actually provided are written. Writing an empty
         # GOOGLE_APPLICATION_CREDENTIALS would OVERRIDE working ADC with a
         # broken pointer - the SDK treats the variable's presence as an
         # instruction.
-        updates = {"GCP_PROJECT_ID": req.project_id.strip()}
+        updates = {"GCP_PROJECT_ID": project}
         if req.default_zone.strip():
             updates["GCP_DEFAULT_ZONE"] = req.default_zone.strip()
         if creds:
             updates["GOOGLE_APPLICATION_CREDENTIALS"] = creds
         _save_env(updates)
-        project = req.project_id.strip()
         zone = req.default_zone.strip() or settings.gcp.default_zone
         creds = creds or settings.gcp.credentials_file
-        cloud = None if mock else orchestrator.providers.get_provider("gcp")
-        applied_live = bool(hasattr(cloud, "use_project")
-                            and cloud.use_project(project, zone, creds))
+        if applied_live:
+            cloud.use_project(project, zone, creds)
         db.record_audit(
             current_principal(), "settings_gcp_config",
             f"GCP configuration saved to .env (project {project})"
             + ("" if applied_live else "; takes effect on next backend start"))
         answer: dict = {"valid": True, "applied_live": applied_live,
-                        "problem": None, "new_default": None}
+                        "problem": None, "note": None, "new_default": None}
+        if moves:
+            orchestrator.leave_behind("gcp", f"the project {before}", left)
+            volumes = ", ".join(row["name"] for row in db.list_volumes())
+            if volumes:
+                answer["note"] = (
+                    f"Data volumes stay in the project they were made in and "
+                    f"cost money there until they are deleted: {volumes}.")
         if applied_live:
             settings = replace(settings, gcp=replace(
                 settings.gcp, project_id=project, default_zone=zone,

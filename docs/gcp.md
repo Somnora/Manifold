@@ -25,8 +25,10 @@ under Settings, **Google Cloud Configuration**. Only the project ID is needed;
 the default zone and the path of a service account's file are optional.
 Manifold asks Google at once and says what is still missing, the login for
 example. It is saved in `.env` as `GCP_PROJECT_ID`, `GCP_DEFAULT_ZONE` and
-`GOOGLE_APPLICATION_CREDENTIALS`. Changing to **another** project needs a
-restart of Manifold.
+`GOOGLE_APPLICATION_CREDENTIALS`. You can change to **another** project at any
+time. Manifold sees only the project in use, so it names the machines it started
+in the one before, and asks, before it saves the change. Data volumes stay in the
+project they were made in and go on costing money there.
 
 Anything launched bills that project - which is exactly how GCP credits
 get used.
