@@ -343,16 +343,24 @@ CLI_ADAPTERS = {
 }
 
 
+_PART_NAMES = {"image_url": "a picture", "input_audio": "a sound recording", "file": "a file"}
+_LEFT_OUT = "[{} was sent here. You cannot see it: only text reaches you this way. Say so if it matters.]"
+
+
 def _flatten_messages(messages: list[dict]) -> str:
     """One prompt string from a chat history - frontier CLIs take a single
     prompt, not a message array. Roles are labeled so the model keeps the
-    system/user/assistant structure."""
+    system/user/assistant structure. What is no text (a picture) cannot go with
+    it, and the model is told so where it stood (Phase 462): without a word it
+    answered as if nobody had sent one."""
     parts = []
     for m in messages:
         content = m.get("content", "")
-        if isinstance(content, list):   # OpenAI content-parts -> text only
-            content = " ".join(p.get("text", "") for p in content
-                               if p.get("type") == "text")
+        if isinstance(content, list):   # OpenAI content-parts
+            content = " ".join(
+                str(p.get("text") or "") if p.get("type") == "text"
+                else _LEFT_OUT.format(_PART_NAMES.get(p.get("type"), "an attachment"))
+                for p in content if isinstance(p, dict))
         parts.append(f"[{m.get('role', 'user')}]\n{content}")
     return "\n\n".join(parts)
 
