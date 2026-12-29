@@ -23,8 +23,8 @@ agent is scaffolding, not a dependency.
   dir (next to `manifold.db`). They are files, not database rows: back
   them up, commit them to your own repo, share them.
 
-Saved templates are live immediately (no restart), appear in the Jobs
-template picker, and work with every existing mechanism: parameter
+Saved templates are live immediately (no restart), appear on the Jobs
+page under "Your own templates", and work with every existing mechanism: parameter
 validation at enqueue, auto-manage, the cost estimate, Autopilot's
 `run_job`, image preflight. A custom template with the same name as a
 bundled one overrides it; deleting the custom copy restores the original.
