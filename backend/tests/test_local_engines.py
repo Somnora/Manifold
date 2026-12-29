@@ -293,6 +293,8 @@ def test_local_runner_http_lifecycle_brains_and_gateway_discovery(tmp_path):
             for m in v1_models
         )
 
+        assert "embeddings only" not in ready_entry["label"]
+
         # Start an MLX runner too so lifespan stop_all() is exercised on exit.
         mlx_resp = client.post("/local-runners/start", json={
             "engine": "mlx",

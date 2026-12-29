@@ -735,13 +735,14 @@ class BrainRegistry:
                 base_url = ep["base_url"]
                 engine = ep["engine"]
                 ctx_len = ep.get("context_length")
+                only = ", embeddings only" if ep.get("embeddings") else ""
                 models = await self._http_get(f"{base_url}/models")
                 if models:
                     for model in models:
                         ref = f"local:{ep_name}/{model}"
                         out.append((ep_name, BrainInfo(
                             ref=ref, kind="local",
-                            label=f"{model} ({engine}, managed local)",
+                            label=f"{model} ({engine}, managed local{only})",
                             model=model, detail=base_url,
                             ready=True,
                             context_length=ctx_len,
@@ -757,7 +758,7 @@ class BrainRegistry:
                     ref = f"local:{ep_name}/{model}"
                     out.append((ep_name, BrainInfo(
                         ref=ref, kind="local",
-                        label=f"{model} ({engine}, managed local)",
+                        label=f"{model} ({engine}, managed local{only})",
                         model=model, detail=f"{base_url} (loading)",
                         ready=False,
                         context_length=ctx_len,

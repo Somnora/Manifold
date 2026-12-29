@@ -23413,8 +23413,6 @@ detect config format" there (read in its source, not run).
 batch takes up to 1.9 GB of buffers (Qwen3-Embedding-8B), of which the plan counts 1.5; the 5 percent of the card that a plan leaves free cover the rest. vLLM's behaviour is read in the source of
 0.36.0, not run.
 
-**Left:** the llama.cpp that Manifold runs on this computer does not get the switch.
-
 ## 2026-12-29 - Phase 398: a running embedding server says that it cannot chat
 
 `deploy_model` tells an agent to wait until `agent_ready` is true. An embedding model never calls a tool, so it waited for good. The chat, the gateway and the lists of models took such a server for a chat model too, and handed on whatever the server said ("the current context does not support logits computation").
@@ -23429,3 +23427,15 @@ batch takes up to 1.9 GB of buffers (Qwen3-Embedding-8B), of which the plan coun
 **Alternatives:** going by the model's name (a guess), or a new parameter on `vllm-serve` (whoever starts a server by hand would not set it).
 
 **Left:** nobody knows it before the readiness check has run, which happens when somebody looks at the model's status. Until then everything is as it was.
+
+## 2026-12-29 - Phase 399: the header of a GGUF file on this computer is read
+
+The llama.cpp that Manifold runs on this computer had the fault of phase 397: an embedding model was started like a chat model and answered `/v1/embeddings` with 501. Beside it stood another one: every model was said to read 32,768 tokens, although llama.cpp gives it no more than it was made for. SmolLM2 takes 8,192, so an agent session with it would have filled a window that is not there.
+
+**Decided**
+- `gguf_facts` reads the start of the file, up to the tokenizer. `<kind>.pooling_type` means embeddings (1 to 3; 4 is a reranker), `<kind>.context_length` is the longest window.
+- An embedding model gets `--embeddings` and reads up to 4,096 tokens in one piece. llama.cpp keeps memory for the whole piece, and 32,768 tokens would take about 8 GB for the largest one.
+- Of a repo that llama.cpp downloads itself only the name is known, so "embed" in it decides, and the window stays as asked.
+- A file that cannot be read as GGUF is started as before; llama.cpp says what is wrong with it.
+
+**Checked** with the real llama.cpp 1.1.1 on the CPU: nomic-embed-text and bge-small give vectors, SmolLM2 says "exceeds the training context of the model (8192) - capping".

@@ -167,6 +167,28 @@ def build_mlx_argv(
     return [*argv, "--max-tokens", str(int(max_tokens))]
 
 
+# The longest text for an embedding, in tokens. llama.cpp reads it in one piece and
+# keeps memory for that: 1 GB for Qwen3-Embedding-8B.
+LONGEST_EMBEDDED = 4096
+
+
+def _said_by(model: str, library_dir: Path, what: str):
+    """One fact from the header of a file in the library; None for a repo."""
+    if "/" in model:
+        return None
+    facts = localmodels.gguf_facts(library_dir / model)
+    return facts.get(f"{facts.get('general.architecture')}.{what}")
+
+
+def gives_embeddings(model: str, library_dir: Path) -> bool:
+    """Whether llama-server has to be told that this model gives embeddings
+    (Phase 399). A file in the library says it: it names how the vectors of the
+    words become one (4 is a reranker's way). Of a repo we know only the name."""
+    if "/" in model:
+        return "embed" in model.lower() and "rerank" not in model.lower()
+    return _said_by(model, library_dir, "pooling_type") in (1, 2, 3)
+
+
 def build_llamacpp_argv(
     cmd_prefix: list[str],
     *,
@@ -238,6 +260,9 @@ def build_llamacpp_argv(
     ]
     if flash_attn:
         argv.extend(["--flash-attn", "on"])
+    if gives_embeddings(raw, library_dir):
+        longest = str(min(int(ctx_size) // int(parallel), LONGEST_EMBEDDED))
+        argv.extend(["--embeddings", "--batch-size", longest, "--ubatch-size", longest])
     return argv, served_name
 
 
@@ -411,6 +436,7 @@ class LocalRunnerManager:
                 "engine": r.engine,
                 "model": r.served_model,
                 "context_length": r.context_length,
+                "embeddings": "--embeddings" in r.argv,
             })
         return out
 
@@ -489,6 +515,11 @@ class LocalRunnerManager:
             # llama-server divides --ctx-size across --parallel slots, so the
             # truthful per-request context window is ctx_size // parallel.
             ctx_len = max(1, int(ctx_size) // max(1, int(parallel)))
+            if "--embeddings" in argv:
+                ctx_len = min(ctx_len, LONGEST_EMBEDDED)
+            # And it takes no more than the model was made for (Phase 399).
+            ctx_len = min(ctx_len, _said_by(
+                served_name, self._library_dir_fn(), "context_length") or ctx_len)
 
         # Defense-in-depth: guarantee loopback host flag is present in argv.
         if "--host" not in argv or argv[argv.index("--host") + 1] != "127.0.0.1":
