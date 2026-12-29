@@ -2331,8 +2331,8 @@ def compile_serving_plan(model: dict, request: PlanRequest,
             warnings.append(model["refused"])
     elif model.get("gated") or (recipe.gated_hint
                                 and not model.get("reachable")):
-        warnings.append("gated repo: the server downloads it with HF_TOKEN "
-                        "from .env, and the license must be accepted on "
+        warnings.append("gated repo: the server downloads it with the HF_TOKEN "
+                        "saved under Settings, and the license must be accepted on "
                         "HuggingFace first")
 
     max_pos = longest_text(model)

@@ -168,12 +168,8 @@ export default function AutopilotPage() {
           </p>
         ) : brains.length === 0 ? (
           <p className="mt-3 text-sm text-zinc-500">
-            No brain available. A brain can be: a model served on a running
-            instance (queue{" "}
-            <span className="font-mono text-xs">vllm-serve</span> on the Jobs
-            page), a local model server on this machine (start Ollama or LM
-            Studio and it appears here automatically), or a frontier API
-            (add an Anthropic/OpenAI/Gemini key in Settings).
+            No brain available. A run needs a model that decides what to do. The
+            ways to get one are listed under Brains, below.
           </p>
         ) : (
           <form onSubmit={start} className="mt-3 space-y-3">
@@ -392,9 +388,19 @@ export default function AutopilotPage() {
               <p className="font-medium text-zinc-600">No brains found yet.</p>
               <ul className="mt-2 list-inside list-disc space-y-1 text-xs">
                 <li>
-                  Serve a model on a GPU instance (Jobs page,{" "}
-                  <span className="font-mono">vllm-serve</span>) - it appears
-                  here once running.
+                  Save the API key of Anthropic, OpenAI or Google{" "}
+                  <Link href="/settings#model-keys" className="underline">
+                    under Settings
+                  </Link>
+                  . Its model appears here at once, and that company bills you for
+                  each request.
+                </li>
+                <li>
+                  Serve a model on a GPU machine from the{" "}
+                  <Link href="/models?action=deploy" className="underline">
+                    Models page
+                  </Link>
+                  . It appears here once it runs.
                 </li>
                 <li>
                   Start Ollama or LM Studio on this machine - detected
@@ -404,11 +410,6 @@ export default function AutopilotPage() {
                   Log into a frontier CLI once (claude, codex, or gemini) -
                   it appears here via your own subscription, no API key
                   needed.
-                </li>
-                <li>
-                  Or add an Anthropic / OpenAI / Gemini API key to .env
-                  (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY) - the
-                  frontier brain appears on the next refresh.
                 </li>
               </ul>
             </div>

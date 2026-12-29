@@ -38,13 +38,14 @@ const newPage = async () => {
 const answer = (page, path, json) => page.route(`${BASE}${path}`, (route) =>
   route.request().method() === "GET" && route.request().resourceType() !== "document"
     ? route.fulfill({ json }) : route.fallback());
-// Keeps what is asked of `match` with that method, and answers it.
+// Keeps what is asked of `match` with that method, and answers it; without a
+// reply the backend does.
 const record = async (page, match, method, reply) => {
   const sent = [];
   await page.route(match, (route) => {
     if (route.request().method() !== method) return route.fallback();
     sent.push(new URL(route.request().url()).pathname);
-    return route.fulfill(reply);
+    return reply ? route.fulfill(reply) : route.fallback();
   });
   return sent;
 };
@@ -161,6 +162,36 @@ async function anotherAccount() {
   await question.getByRole("button", { name: "Save, and leave them running" }).click();
   ok(await page.getByText("The key works and is in use.").waitFor().then(() => true, () => false)
      && sent.length === 3 && sent[2].leave_running === true, "a yes saves it");
+  await page.close();
+}
+
+// Three pages said "add a key in Settings", and Settings had no place for one.
+// Saved for real, in the mock backend's own folder.
+async function modelKeys() {
+  const page = await newPage();
+  const removed = await record(page, (url) => url.pathname === "/settings/model-key/HF_TOKEN",
+                               "DELETE", null);
+  await page.goto(`${BASE}/settings#model-keys`, { waitUntil: "domcontentloaded" });
+  const row = page.locator("#model-keys li", { hasText: "Hugging Face" });
+  await row.getByText("not set").waitFor();
+  await sleep(300);
+  const seen = await row.evaluate((e) => {
+    const { top, bottom } = e.getBoundingClientRect();
+    return top >= 0 && bottom <= window.innerHeight;
+  });
+  ok(seen, "a link to the keys for models ends there");
+  await row.getByRole("button", { name: "Add key" }).click();
+  await row.getByLabel("Hugging Face key").fill("hf_not_a_real_one");
+  await row.getByRole("button", { name: "Try and save" }).click();
+  ok(await row.getByText("In mock mode nobody was asked").waitFor().then(() => true, () => false)
+     && await row.getByText("saved", { exact: true }).waitFor().then(() => true, () => false),
+     "a Hugging Face token is saved, and the page says what is known about it");
+  ok(!(await page.content()).includes("hf_not_a_real_one"), "the page does not show it again");
+  names(await asks(page, "the key of a model service",
+                   row.getByRole("button", { name: "Remove" }), "Remove it", removed),
+        "stays valid until you delete it");
+  ok(await row.getByText("not set").waitFor().then(() => true, () => false),
+     "a yes takes it away");
   await page.close();
 }
 
@@ -311,7 +342,7 @@ async function storage() {
   ok(/What is on it is not known\./.test(unknown), `and a volume that nobody looked at (${unknown})`);
 }
 
-const checks = [jobs, settings, anotherAccount, workspace, somebodyElses, storage];
+const checks = [jobs, settings, anotherAccount, modelKeys, workspace, somebodyElses, storage];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

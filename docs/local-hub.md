@@ -73,9 +73,11 @@ OpenAI-compatible interface:
 - On Windows a CLI is offered when it is an `.exe`. Installed with npm it is a
   `.cmd` file, which Windows runs with its command shell. Manifold leaves it
   out, because that has not been tried yet.
-- API brains use each provider's OpenAI-compatible endpoint. Keys live in
-  .env (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) and are
-  never stored anywhere else. No key -> the option simply is not offered.
+- API brains use each provider's OpenAI-compatible endpoint. Save the key
+  under Settings, "Keys for models". It is tried with a question that costs
+  nothing, and counts at once. Keys live in .env (`ANTHROPIC_API_KEY`,
+  `OPENAI_API_KEY`, `GEMINI_API_KEY`) and are never stored anywhere else.
+  No key -> the option simply is not offered.
   Which model of each is asked stands in `config.yaml` under
   `hub.api_brains`: `claude-sonnet-5-6`, `gpt-6-luna` and `gemini-3.8-flash`.
   For another one, write `api:claude/claude-opus-5-6` wherever a model is

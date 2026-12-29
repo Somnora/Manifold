@@ -893,7 +893,7 @@ class BrainRegistry:
                     key = os.environ.get(brain.api_key_env, "")
                     if not key:
                         raise ValueError(
-                            f"{brain.api_key_env} is not set - add it in "
+                            f"{brain.api_key_env} is not set - add it under "
                             f"Settings to use the {brain.name} brain")
                     chosen_model = model_override if sep else brain.model
                     return (self._external_client(brain.base_url, api_key=key),

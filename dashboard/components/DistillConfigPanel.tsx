@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import {
   api,
   ApiError,
@@ -152,7 +153,11 @@ export function DistillConfigPanel({
               a running instance (queue{" "}
               <span className="font-mono">vllm-serve</span> above), a local
               model server on this machine (Ollama or LM Studio, detected
-              automatically), or a frontier API with a key added in Settings.
+              automatically), or the model of a company whose API key is saved{" "}
+              <Link href="/settings#model-keys" className="underline">
+                under Settings
+              </Link>
+              .
             </p>
           ) : (
             <>

@@ -310,7 +310,8 @@ hub:
   local_endpoints:
     - { name: ollama, base_url: "http://127.0.0.1:11434/v1" }
     - { name: lmstudio, base_url: "http://127.0.0.1:1234/v1" }
-  # Frontier APIs usable as brains once their key env var is in .env.
+  # Frontier APIs usable as brains once their key is saved: in the app under
+  # Settings, or in .env under the name in api_key_env.
   api_brains:
     - { name: claude, base_url: "https://api.anthropic.com/v1",
         model: claude-sonnet-5-6, api_key_env: ANTHROPIC_API_KEY }

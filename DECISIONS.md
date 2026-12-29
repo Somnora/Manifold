@@ -24339,3 +24339,28 @@ when there is one. The answer, "not found", gave the same result as not asking, 
 **Decided**
 - Only what has the form of a repo id is asked, as `inspect_model` has done from the start.
 - The test counts the questions now, and not only the result.
+
+## 2026-12-29 - Phase 449: the keys for models are saved under Settings
+
+**Found** by asking what Autopilot tells somebody who has a cloud key and no model. "Add an Anthropic/OpenAI/Gemini key in
+Settings", said the page, the config writer and an error of the backend. Settings had no place for one, and none for the
+Hugging Face token without which Llama and Gemma cannot be downloaded. Another sentence on the same page named the .env file.
+In the app that is a hidden folder, and the file is read at the start only.
+
+**Decided**
+- One route for all of them, by the name that the key has in .env: `POST` and `DELETE /settings/model-key`. Which there are
+  comes from `hub.api_brains` in config.yaml. Any other name is refused, or the route could set `PATH`.
+- A key is tried before it is saved, with a question that costs nothing: who am I at Hugging Face, the list of models at the
+  others. 400 and 401 mean that it is wrong (Google says 400). Any other refusal does not: OpenAI has keys that may answer
+  and not list models. Such a key is saved, and the page says that nobody knows yet.
+- What a service answers is never passed on. OpenAI's refusal repeats the key. Redirects are not followed, because the key
+  would go along in Anthropic's own header.
+- The key counts at once. It goes into our environment, as `.env` does at a start, and `for_programs()` keeps it from the
+  programs that we start (Phase 212).
+- A key that stands in the environment that Manifold was started in cannot be changed here: it would count again after the
+  next start. The page says so.
+- It can be taken away again, because whoever saves one pays for each request.
+- A Hugging Face token that may write is saved with the advice to use one that reads: it goes to GPU machines.
+- In mock mode nobody is asked.
+
+**Not tried:** a real key at any of the four. How they answer a wrong one was asked on 2026-12-29.

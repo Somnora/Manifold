@@ -1234,6 +1234,13 @@ export type Notification = {
 
 // What a rescue actually did. `unsaved` is the load-bearing field: it is only
 // empty when the data is genuinely safe, and it is what a block keys on.
+// Whether the key of a service with models is saved, never the key itself.
+export type ModelKey = {
+  name: string; // as it is called in .env
+  title: string;
+  configured: boolean;
+};
+
 export type CloudSaved = {
   valid: boolean;
   applied_live: boolean;
@@ -1609,6 +1616,7 @@ export const api = {
       doctor_command: string;
       lambda_configured: boolean;
       s3_configured: boolean;
+      model_keys: ModelKey[];
       gcp_configured: boolean;
       shadeform_configured?: boolean;
       tailscale_available: boolean;
@@ -1675,6 +1683,18 @@ export const api = {
         access_key_id: accessKeyId,
         secret_access_key: secretAccessKey,
       }),
+    }),
+
+  // `works` null: saved, and nobody knows yet whether it works; `note` says why.
+  setModelKey: (name: string, key: string) =>
+    request<{ saved: boolean; works: true | null; note: string }>("/settings/model-key", {
+      method: "POST",
+      body: JSON.stringify({ name, key }),
+    }),
+
+  removeModelKey: (name: string) =>
+    request<{ removed: string }>(`/settings/model-key/${encodeURIComponent(name)}`, {
+      method: "DELETE",
     }),
 
   brains: () => request<{ brains: Brain[] }>("/brains").then((r) => r.brains),

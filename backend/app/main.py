@@ -61,7 +61,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .safe_json import SafeJSONResponse
 from .sidecar_client import SidecarError, SidecarRefused
 
-from .config import DATA_ROOT, Settings, for_programs, load_settings, opens_in
+from .config import (DATA_ROOT, STARTED_WITH, Settings, for_programs, load_settings,
+                     opens_in)
 from .connections import CommandTimeout, ConnectionState, MockSSHConnection
 from .db import (LIVE_LAUNCH_STATUSES, SQLITE_MAX_INTEGER, SQLITE_MIN_INTEGER,
                  Database, not_finite, unstorable_json, unstorable_number, utcnow)
@@ -100,6 +101,7 @@ from .auth import (
 )
 from . import folder_download
 from . import localmodels
+from . import model_keys
 from . import uploads
 from . import volumes
 from .dispatcher import Dispatcher, ParameterError, coerce_parameters
@@ -913,6 +915,11 @@ class GCPConfigRequest(CloudLoginRequest):
 class S3KeysRequest(RequestModel):
     access_key_id: str = Field(min_length=4)
     secret_access_key: str = Field(min_length=8)
+
+
+class ModelKeyRequest(RequestModel):
+    name: str                   # as it is called in .env
+    key: str = Field(min_length=8)
 
 
 class KeepAliveRequest(RequestModel):
@@ -2112,6 +2119,10 @@ def create_app(
             # Presence only, like everything above: IS a token enforced,
             # never what it is.
             "auth_required": bool(settings.api_token),
+            "model_keys": [
+                {"name": name, "title": service.title,
+                 "configured": bool(os.environ.get(name))}
+                for name, service in model_keys.services(settings.hub).items()],
             "env_path": str(env_file),
             # The max-lifetime ceiling's bounds, so the launch form can state
             # the real minimum instead of letting the user discover it as a
@@ -2474,6 +2485,57 @@ def create_app(
             f"({'validated' if opened else 'not validated'}: {note})",
         )
         return {"saved": True, "validated": bool(opened), "note": note}
+
+    def _model_service(name: str) -> model_keys.Service:
+        """The one whose key is called `name` and can be changed here."""
+        known = model_keys.services(settings.hub)
+        if name not in known:
+            raise HTTPException(404, f"'{name[:80]}' is not the key of a service with "
+                                     f"models. There are: {', '.join(known)}.")
+        if STARTED_WITH.get(name):
+            raise HTTPException(
+                409, f"{name} is set in the environment that Manifold was started in, "
+                     f"and that counts before what is saved here. Change it there.")
+        return known[name]
+
+    def _use_model_key(name: str, key: str) -> None:
+        """Save it, and have it count at once. "" takes it away."""
+        nonlocal settings
+        _save_env({name: key})
+        os.environ[name] = key
+        if name == model_keys.HF_TOKEN:
+            settings = replace(settings, hf_token=key)
+            orchestrator.settings = settings
+            dispatcher.settings = settings
+
+    @app.post("/settings/model-key")
+    async def set_model_key(req: ModelKeyRequest):
+        """Try the key of Hugging Face or of a frontier API, save it to .env and
+        use it from now on. It is never logged, audited or returned."""
+        service, key = _model_service(req.name), req.key.strip()
+        _require_header_safe_key(key, service.title)
+        _require_one_line(f"The {service.title} key", key)
+        works, note = False, "In mock mode nobody was asked whether it works."
+        if not mock:
+            try:
+                works, note = await model_keys.try_key(service, key)
+            except model_keys.KeyRefused as exc:
+                raise HTTPException(400, str(exc)) from None
+            except model_keys.KeyNotTried as exc:
+                raise HTTPException(502, str(exc)) from None
+        _use_model_key(req.name, key)
+        db.record_audit(current_principal(), "settings_model_key",
+                        f"{req.name} saved to .env ({'it works' if works else note})")
+        return {"saved": True, "works": works or None, "note": note}
+
+    @app.delete("/settings/model-key/{name}")
+    async def remove_model_key(name: str):
+        """Take the key out of .env and stop using it."""
+        _model_service(name)
+        _use_model_key(name, "")
+        db.record_audit(current_principal(), "settings_model_key",
+                        f"{name} taken out of .env")
+        return {"removed": name}
 
     # -- preferences (the Settings-page policies; not secrets) ---------------------
 

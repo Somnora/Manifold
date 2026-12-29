@@ -13,6 +13,7 @@ import {
 import { DefaultProviderPanel } from "@/components/DefaultProviderPanel";
 import { DemoButton } from "@/components/DemoButton";
 import { LocalFoldersCard } from "@/components/LocalFolders";
+import { ModelKeys } from "@/components/ModelKeys";
 import { PolicyCard } from "@/components/PolicyCard";
 import { PolicySettings } from "@/components/PolicySettings";
 import { PrincipalsPanel } from "@/components/PrincipalsPanel";
@@ -177,6 +178,9 @@ export default function SettingsPage() {
           </CloudCard>
         )}
         {show("cloud") && <S3KeysForm onSaved={refresh} />}
+        {show("models") && status && (
+          <ModelKeys keys={status.model_keys} onChanged={refresh} />
+        )}
         {show("models") && <ResearchKeysPanel />}
         {show("guardrails") && <PrincipalsPanel />}
         {show("guardrails") && <PolicySettings />}
