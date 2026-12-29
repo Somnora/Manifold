@@ -149,8 +149,7 @@ class ChatToolExecutor:
         allowed root that points at /etc passes here; the read itself
         re-checks the REAL path on the instance (confined_read_command)."""
         if not path.startswith("/"):
-            launch = self.db.find_launch_by_instance(self.instance_id)
-            filesystem = (launch or {}).get("filesystem")
+            filesystem = self.db.filesystem_of(self.instance_id)
             if not filesystem:
                 return None
             path = f"/lambda/nfs/{filesystem}/{path}"

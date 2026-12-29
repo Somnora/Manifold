@@ -447,6 +447,11 @@ CREATE TABLE IF NOT EXISTS registered_endpoints (
 -- the task, clearing a stopped server's row made its box unreapable (the
 -- weights counted as unsaved data again, with no filesystem to save them
 -- to). The directory lives as long as the box does, so its row does too.
+CREATE TABLE IF NOT EXISTS adopted_filesystems (
+    instance_id  TEXT PRIMARY KEY,  -- one that Manifold did not launch
+    filesystem   TEXT NOT NULL      -- as its cloud says; '': it has none
+);
+
 CREATE TABLE IF NOT EXISTS scratch_caches (
     instance_id  TEXT NOT NULL,
     path         TEXT NOT NULL,     -- absolute, under /workspace/ephemeral/cache/
@@ -1579,6 +1584,23 @@ class Database:
         return self._execute(
             f"SELECT 1 FROM launches WHERE status IN ({marks}) LIMIT 1",
             LIVE_LAUNCH_STATUSES).fetchone() is not None
+
+    def note_adopted_filesystem(self, instance_id: str, filesystem: str) -> None:
+        self._execute(
+            "INSERT OR REPLACE INTO adopted_filesystems VALUES (?, ?)",
+            (instance_id, filesystem))
+
+    def filesystem_of(self, instance_id: str) -> str | None:
+        """The filesystem of a machine, as it was launched with or, for one
+        that Manifold did not launch, as its cloud says (Phase 433). '': it
+        has none. None: nobody knows."""
+        launch = self.find_launch_by_instance(instance_id)
+        if launch is not None:
+            return launch.get("filesystem") or ""
+        row = self._execute(
+            "SELECT filesystem FROM adopted_filesystems WHERE instance_id = ?",
+            (instance_id,)).fetchone()
+        return row["filesystem"] if row else None
 
     def launches_with_filesystem(self) -> list[dict]:
         """The machines that run or are coming up with a filesystem."""
@@ -2756,7 +2778,7 @@ class Database:
                 "provider": (launch or {}).get("provider"),
                 "gpu_type": (launch or {}).get("launched_type"),
                 "region": (launch or {}).get("region"),
-                "filesystem": (launch or {}).get("filesystem")
+                "filesystem": self.filesystem_of(task.get("instance_id") or "")
                     or task.get("filesystem"),
             },
         }

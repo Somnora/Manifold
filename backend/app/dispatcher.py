@@ -3801,7 +3801,7 @@ class Dispatcher:
         instance_id = task.get("instance_id") or ""
         self.db.record_task_event(task_id, "resumed", instance_id=instance_id, detail=reason)
         launch = self.db.find_launch_by_instance(instance_id)
-        filesystem = (launch or {}).get("filesystem")
+        filesystem = self.db.filesystem_of(instance_id)
         # Where the wrapper wrote the log and exit file is recorded by the
         # storage mode chosen at dispatch (Phase 114): a scratch-only box
         # keeps them under /workspace/ephemeral. A task with no recorded
@@ -4084,7 +4084,7 @@ class Dispatcher:
             return
 
         launch = self.db.find_launch_by_instance(instance_id)
-        filesystem = (launch or {}).get("filesystem") or None
+        filesystem = self.db.filesystem_of(instance_id) or None
         storage_mode, refusal = storage_plan(template, filesystem)
         if refusal is not None:
             self._finish_task(

@@ -99,6 +99,9 @@ class InstanceInfo:
     hourly_rate_cents: int
     gpu_description: str = ""
     file_system_names: list[str] = field(default_factory=list)
+    # The one that is where Manifold looks for it, under /lambda/nfs. "": the
+    # machine has none. None: whoever launched it had it mounted elsewhere.
+    filesystem: str | None = None
 
     @property
     def is_running(self) -> bool:
@@ -503,7 +506,15 @@ class RealLambdaClient(LambdaClient):
             hourly_rate_cents=inst["instance_type"]["price_cents_per_hour"],
             gpu_description=inst["instance_type"].get("gpu_description", ""),
             file_system_names=inst.get("file_system_names", []),
+            filesystem=RealLambdaClient._filesystem_there(inst),
         )
+
+    @staticmethod
+    def _filesystem_there(inst: dict) -> str | None:
+        names = inst.get("file_system_names") or []
+        mounts = [m.get("mount_point") for m in inst.get("file_system_mounts") or []]
+        return next((n for n in names if not mounts or f"/lambda/nfs/{n}" in mounts),
+                    None if names else "")
 
     async def list_instances(self, *, fresh: bool = False) -> list[InstanceInfo]:
         data = await self._read("/instances", "the running machines")
@@ -775,6 +786,7 @@ class MockLambdaClient(LambdaClient):
             hourly_rate_cents=type_info.price_cents_per_hour,
             gpu_description=type_info.gpu_description,
             file_system_names=list(filesystem_names),
+            filesystem=next(iter(filesystem_names), ""),
         )
         return instance_id
 

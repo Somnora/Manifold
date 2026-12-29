@@ -1018,7 +1018,7 @@ def _validate_scratch_behavior(mount: VolumeMount, template_name: str) -> None:
 
 
 # Completes "instance <id> is ...".
-NO_FILESYSTEM = ("scratch-only (launched without a filesystem), "
+NO_FILESYSTEM = ("scratch-only (launched without a filesystem under /lambda/nfs), "
                  "and this template mounts persistent storage, so there is "
                  "nowhere to put its files. Launch an instance with a filesystem "
                  "attached to run it - or use a template that only touches "

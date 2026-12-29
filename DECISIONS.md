@@ -24046,3 +24046,20 @@ paid machine and boot another.
   starting. It used to be given to the first free one and failed there, while the right one was busy. When there is no
   other, it still fails at once and says why: waiting would have no end.
 - The rule that a job's results never go to scratch by themselves stays (Phase 114).
+
+## 2026-12-29 - Phase 433: the filesystem it has
+
+**Found** with the trial of Phase 432, for somebody whose machine was already running when they installed Manifold. The
+instance card showed its filesystem, because Lambda names it. Everything else asked the launch row, which such a machine
+does not have. So Manifold said "launched without a filesystem", refused 15 of 21 templates there, and could not save the
+scratch files before a termination: it was blocked, and the way out it offered was to force it and lose them.
+
+**Decided**
+- `db.filesystem_of(instance_id)` is the one place to ask. The launch row counts where there is one. Otherwise it is what
+  Lambda says about the machine, written down when it is connected to (`adopted_filesystems`): a job that runs there is
+  found again after a restart, also while Lambda does not answer.
+- Only a filesystem that is mounted where Manifold looks for it, `/lambda/nfs/<name>`. Lambda lets a launch choose another
+  place. That is "nobody knows", and nothing is written to a guess. Of several, the first one that Lambda names.
+- Lambda only. Google lists the disks of a machine, and nobody but Manifold mounts them.
+- Its copies go to `ephemeral-backup/undated-<instance id>/`: Lambda does not say when a machine was started.
+- The check that the filesystem is really mounted stays in front of every job and every copy.

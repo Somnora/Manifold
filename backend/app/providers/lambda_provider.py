@@ -46,6 +46,7 @@ class LambdaProvider(CloudProvider):
                 price_cents_per_hour=i.hourly_rate_cents,
                 gpu_description=i.gpu_description,
                 file_system_names=i.file_system_names,
+                filesystem=i.filesystem,
             ) for i in instances
         ]
 
@@ -80,6 +81,7 @@ class LambdaProvider(CloudProvider):
             price_cents_per_hour=i.hourly_rate_cents,
             gpu_description=i.gpu_description,
             file_system_names=i.file_system_names,
+            filesystem=i.filesystem,
         )
 
     async def launch_instance(self, region: str, instance_type: str, ssh_key_names: List[str], filesystem_names: List[str], name: str = "", user_data: str = "") -> str:

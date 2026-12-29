@@ -1951,9 +1951,8 @@ class Orchestrator:
     def no_place_for_files(self, template, instance_id: str) -> str | None:
         """Why a job cannot keep its files on this machine: it was launched
         without a filesystem, and none can be attached later (Phase 432).
-        None also when nobody knows (one that Manifold did not launch)."""
-        launch = self.db.find_launch_by_instance(instance_id)
-        if (template is None or launch is None or launch.get("filesystem")
+        None also when nobody knows."""
+        if (template is None or self.db.filesystem_of(instance_id) != ""
                 or templates_mod.runs_without_filesystem(template)):
             return None
         return f"instance {instance_id} is {templates_mod.NO_FILESYSTEM}"
@@ -5105,7 +5104,7 @@ class Orchestrator:
         """How much storage the copies of all ended machines take, asked of a
         machine that has their filesystem and is about to end: afterwards
         nobody can look. None when it does not say; nothing depends on it."""
-        filesystem = self.db.find_launch_by_instance(instance_id)["filesystem"]
+        filesystem = self.db.filesystem_of(instance_id)
         try:
             code, out, _err = await self.connections[instance_id].run(
                 measure_copies_command(filesystem), timeout=MEASURE_COPIES_SECONDS)
@@ -5224,7 +5223,7 @@ class Orchestrator:
         if conn is None:
             raise LaunchRejected(409, f"no managed connection to {instance_id}")
         launch = self.db.find_launch_by_instance(instance_id)
-        filesystem = launch["filesystem"] if launch else None
+        filesystem = self.db.filesystem_of(instance_id)
         if not filesystem:
             raise LaunchRejected(
                 409, f"no filesystem recorded for {instance_id}; cannot sync"
@@ -5235,7 +5234,9 @@ class Orchestrator:
             dest = (backup_destination(filesystem,
                                        cluster_id=node["cluster_id"],
                                        node_rank=node["node_index"])
-                    if node else backup_destination(filesystem, launch))
+                    if node else
+                    # One that Manifold did not launch goes by its cloud's id.
+                    backup_destination(filesystem, launch or {"id": instance_id}))
         except ValueError as exc:
             raise LaunchRejected(409, f"cannot sync {instance_id}: {exc}")
         guard = f"{vol.mount_guard(filesystem)} && mkdir -p {dest} && "
@@ -7255,6 +7256,10 @@ class Orchestrator:
     def _open_connection(self, connection_mode: str, instance: InstanceInfo) -> None:
         """Build and start a ManagedConnection for a live instance. Shared by
         the launch pipeline and reconnect-on-startup."""
+        attached = getattr(instance, "filesystem", None)
+        if attached is not None and \
+                self.db.find_launch_by_instance(instance.id) is None:
+            self.db.note_adopted_filesystem(instance.id, attached)
         manager = self.managers[connection_mode]
         host = manager.dial_target(instance)   # the only mode-specific step
         # ...and who to log in as there, on which port (Phase 117). Still

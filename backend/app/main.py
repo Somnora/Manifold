@@ -4605,8 +4605,7 @@ def create_app(
         mount — no traversal out of them."""
         import posixpath
         if not path.startswith("/"):
-            launch = db.find_launch_by_instance(instance_id)
-            filesystem = (launch or {}).get("filesystem")
+            filesystem = db.filesystem_of(instance_id)
             if not filesystem:
                 raise HTTPException(
                     409,
@@ -5293,7 +5292,7 @@ def create_app(
             template=template,
             parameters=parameters,
             filesystem=(req.filesystem if req.auto_manage else
-                        (launch or {}).get("filesystem")) or "<filesystem>",
+                        db.filesystem_of(req.target_instance_id or "")) or "<filesystem>",
             auto_manage=req.auto_manage,
             gpu_type=(req.gpu_type if req.auto_manage else
                       (launch or {}).get("launched_type")),
@@ -6978,8 +6977,7 @@ def create_app(
                 raise HTTPException(
                     422, "instance_id is required when destination is 'remote'"
                 )
-            launch = db.find_launch_by_instance(req.instance_id)
-            if not (launch or {}).get("filesystem"):
+            if not db.filesystem_of(req.instance_id):
                 raise HTTPException(
                     409,
                     f"instance {req.instance_id} has no persistent filesystem attached",
@@ -8396,7 +8394,8 @@ def create_app(
                          if target_instance else launch)
         snapshot = build_capsule_snapshot(
             template=template, parameters=parameters,
-            filesystem=((target_launch or {}).get("filesystem")
+            filesystem=((db.filesystem_of(target_instance) if target_instance
+                         else (target_launch or {}).get("filesystem"))
                         or "<filesystem>"),
             auto_manage=False,
             gpu_type=(target_launch or {}).get("launched_type"),

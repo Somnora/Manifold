@@ -171,6 +171,8 @@ class CloudInstanceInfo(BaseModel):
     gpu_description: str = ""
     gpu_type: Optional[str] = None
     file_system_names: List[str] = []
+    # As in lambda_api.InstanceInfo. None: the cloud does not mount by itself.
+    filesystem: Optional[str] = None
     # How to log in to THIS instance, when the cloud says (Phase 117).
     # Dial-target data only: the connection layer reads these to choose
     # the SSH user and port, and nothing else may branch on them.
