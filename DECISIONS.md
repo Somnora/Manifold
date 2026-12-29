@@ -23617,3 +23617,18 @@ Five of the owner's 19 launch scripts failed. Manifold kept "exit 1" and a point
 - A script that had not ended when its machine did is `vanished`: that it ended is known, and how is not.
 
 **Alternatives:** the whole log kept with the launch. It is what has the secrets that no filter knows, and nobody needs most of it.
+
+## 2026-12-29 - Phase 412: what only says where a key is
+
+The filter of Phases 123 and 410 took everything behind a name such as `token =`. So `token = os.environ["HF_TOKEN"]` became `token = [REDACTED]"HF_TOKEN"]`, and `"pad_token": "<|endoftext|>"` lost its value. A dataset made from agent sessions is mostly code, and a model that learns from it learns to write that. In 525 files of installed packages it took out 261 places, nearly all of them code.
+
+**Decided: a reference stays**
+- A variable of the shell, a placeholder (`<your key>`, `{token}`), and, outside of quotes, a call or a lookup in code (`get_token()`, `settings.api_key`, `None`). A tokenizer's own tokens and the next token of an answer are no secrets by their name.
+- The value has to end where the reference ends. `PASSWORD=$O(hXyG?` begins like one and is a password.
+- In doubt it is a secret. `my_password`, `self.token = token_from_env` and `"correcthorse"` are taken out as before. In the package files 54 places are left, most of them example passwords.
+
+**What it costs:** a password that looks like a whole call or variable stays in the text. Of a million invented ones the filter knew before, none made of letters and digits stays, and 22 of 164,484 with signs do (`PASSWORD=cM(-+OZ.p7blm!1z3lo5)`), or 135 of 170,000 when most of its characters are brackets and signs.
+
+**Decided: no key enters the audit log.** An agent's command stands in it with its first 200 characters, every viewer reads it, and nothing is ever deleted from it. Texts that are a key by their own form (`hf_...`, `sk-...`, a private key) are replaced before they are written. Phase 100 decided against guessing there, because the log has to say what was done. That stays: `PASSWORD=...` in a command is written down as it was. Rows from before are not changed. In the owner's 4,179 there is none.
+
+**Alternatives:** the whole filter on what a viewer reads. A viewer reads commands in many places (jobs, run records, logs), so this needs one rule for all of them and is not decided here.

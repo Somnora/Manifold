@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from .redact import without_known_keys
+
 # What this database, and the JSON every answer is written in, can hold.
 # - SQLite stores integers as signed 64 bits; a larger one fails the
 #   statement with OverflowError.
@@ -2231,9 +2233,11 @@ class Database:
         )
 
     def record_audit(self, actor: str, action: str, detail: str = "") -> None:
+        """One line of the log that is never pruned and that every viewer reads.
+        A key that stood in a command does not go into it (Phase 412)."""
         self._execute(
             "INSERT INTO audit_log (at, actor, action, detail) VALUES (?, ?, ?, ?)",
-            (utcnow(), actor, action, detail),
+            (utcnow(), actor, action, without_known_keys(detail)),
         )
 
     def note(self, actor: str, action: str, detail: str = "") -> None:

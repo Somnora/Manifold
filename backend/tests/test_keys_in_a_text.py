@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from app.db import Database
 from app.harness.distill_export import _ENV_SECRET_NAMES, redact_value
 from app.job_errors import what_the_log_says
 from app.redact import GONE, redact_secrets
@@ -49,6 +50,66 @@ def test_what_is_no_key_stays(text):
     assert redact_secrets(text) == (text, 0)
 
 
+REFERENCES = [
+    'docker run -e HF_TOKEN="$HF_TOKEN" x', "export HF_TOKEN=${HF_TOKEN}", "TOKEN=%HF_TOKEN%",
+    "HF_TOKEN=$(gcloud auth print-access-token)", "$env:HF_TOKEN=$env:OTHER_NAME",
+    'token = os.environ["HF_TOKEN"]', 'token = os.environ.get("HF_TOKEN", "")',
+    'token = os.getenv(\n    "HF_TOKEN")', "password = getpass.getpass()",
+    'api_key = load(str(Path.home() / "x"))', "login(token=hf_token, api_key=settings.api_key)",
+    "ACCESS_KEY=process.env.ACCESS_KEY", "self.token = args.hub_login",
+    "https://${USER}:${PASS}@host/x", "https://oauth2:$GITLAB_TOKEN@gitlab.com/x",
+    'key = X(password=password, token=None)', "def f(self, token=None): pass",
+    'api_key = (os.environ.get("X_API_KEY") or "").strip()', "`x/?token=${TOKEN}`",
+    'token = line.split("=")[1]', "curl x?token=$TOKEN&n=1", "TOKEN=$TOKEN; ls",
+    "if x: f(api_key=os.environ.get('A_KEY', '').strip())",
+    '--api-key "$OPENAI_KEY"', 'token: "your-token-here"', "API_KEY=<your-key>",
+    'api_key="not-needed"', "tokenizer.pad_token = tokenizer.eos_token",
+    '{"pad_token": "<|endoftext|>"}', 'mask_token = "[MASK_ME]"', 'eos_token="im_end_of_it"',
+    "next_token = logits.argmax(-1)", "uses Bearer authentication for it",
+]
+
+
+@pytest.mark.parametrize("text", REFERENCES)
+def test_what_only_says_where_a_key_is_stays(text):
+    """`token = os.environ["HF_TOKEN"]` lost its middle, and a model learned from it."""
+    for form in (text, json.dumps({"c": text}), json.dumps({"a": json.dumps({"c": text})})):
+        assert redact_secrets(form) == (form, 0)
+
+
+@pytest.mark.parametrize("text", [
+    "HF_TOKEN=realvalue123abc", 'password: "correcthorse"', "PASSWORD=abX9(kk2vv",
+    "PASSWORD=topsecret", "PASSWORD=abc[def]ghi", 'password="$2b$12$KIXabcdefgh"', 'password: "$ecret99x"',
+    "PASSWORD=my_password", "TOKEN=${HF_TOKEN:-realone1}", "token=abc.def.ghi12",
+    "PASSWORD={abc123!}", "PASSWORD=password1",
+    "PASSWORD=$O(hXyG?", 'password: "$B)($MudpMnx|y:r"', "PASSWORD=amp[DBJut])4n95B",
+    'password: "hXuN[UsMZx]"', "TOKEN='c(cbbY)'", "login --api-key Xa([XXZ])",
+    "token='<b{})9>]a.$c.a>a('", "export X_TOKEN=D().HaOHs_L$Ks*ol7g",
+    "Authorization: Bearer authentic8ed77", 'password=make(api_key="abc123456")',
+    "SECRET=<abc>def123",
+    "TOKEN=$ABCdef12", "https://me:$Abc12x@h/", "HF_TOKEN=a.b(c)d9e8f7", "access_token=tokenXk29",
+])
+def test_what_looks_a_little_like_a_reference_goes(text):
+    for form in (text, json.dumps({"c": text})):
+        said, count = redact_secrets(form)
+        assert count == 1 and GONE in said
+
+
+def test_a_reference_under_a_name_stays_too():
+    given = {"HF_TOKEN": "$HF_TOKEN", "pad_token": "[PAD_ME]", "password": "$2b$12$KIXab"}
+    assert redact_value(given) == ({**given, "password": GONE}, 1)
+
+
+def test_no_key_enters_the_audit_log(tmp_path):
+    """Every viewer reads it, and nothing is ever deleted from it. What only might be a
+    secret stays: the log says what was done (Phase 100)."""
+    db = Database(tmp_path / "a.db")
+    db.record_audit("mcp", "run_command", json.dumps({"command": f'x --login "hf_{KEY}"', "n": 1}))
+    db.record_audit("owner", "instance_command", "i-1: 'PASSWORD=correcthorse x' -> exit 0")
+    said = [row["detail"] for row in db.list_audit()]
+    assert json.loads(said[1]) == {"command": f'x --login "{GONE}"', "n": 1}
+    assert said[0] == "i-1: 'PASSWORD=correcthorse x' -> exit 0"
+
+
 @pytest.mark.parametrize("command", [
     f'bash -c "export HF_TOKEN={KEY}"', f'HF_TOKEN="{KEY}"\nls', f'password: "{KEY}"',
     f"client = X(api_key='{KEY}')", f'git clone "https://me:{KEY}@x.y/z"',
@@ -82,7 +143,8 @@ def test_each_key_counts_once():
     assert redact_secrets(redact_secrets(text)[0])[1] == 0
 
 
-@pytest.mark.parametrize("piece", ["a", "\\", "://", "a-", "token", "x.", "token=\\", "secret_a"])
+@pytest.mark.parametrize("piece", ["a", "\\", "://", "a-", "token", "x.", "token=\\", "secret_a",
+                                   "token=a(", "token=a()", "token=a((()", "a.", "token=$(", "token={a "])
 def test_a_long_line_takes_no_time(piece):
     began = time.perf_counter()
     redact_secrets("--token=" + piece * (200_000 // len(piece)))

@@ -32,7 +32,7 @@ from app.agent_capsules import (
 )
 from app.harness.context_engine import estimate_tokens_text
 from app.harness.prompts import without_tool_protocol
-from app.redact import GONE, names_a_secret, redact_secrets
+from app.redact import GONE, is_secret, redact_secrets
 
 SUPPORTED_FORMATS = ("sharegpt_tools", "openai_messages", "dpo_pairs")
 _DATASET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.jsonl$")
@@ -103,7 +103,7 @@ def redact_value(
         for k, v in value.items():
             ck, nk = redact_secrets(str(k), extra_secrets=extra_secrets)
             cv, nv = redact_value(v, extra_secrets=extra_secrets)
-            if isinstance(v, str) and len(v) >= 6 and not nv and names_a_secret(str(k)):
+            if isinstance(v, str) and not nv and is_secret(str(k), v):
                 cv, nv = GONE, 1
             out_d[ck] = cv
             total += nk + nv

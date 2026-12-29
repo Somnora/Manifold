@@ -7370,7 +7370,8 @@ def create_app(
         # Phase 100 belt-and-suspenders: the research-key tools redact the
         # value in their own audit args, but a version-drifted bridge might
         # not. Exact tool+field match only - heuristic secret-sniffing
-        # would silently rewrite honest history, which is worse.
+        # would silently rewrite honest history, which is worse. (What is a
+        # key by its own form never gets in: db.record_audit.)
         if (req.tool.endswith("research_key") and isinstance(args, dict)
                 and isinstance(args.get("value"), str)):
             args = {**args,
