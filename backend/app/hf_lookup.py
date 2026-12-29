@@ -192,6 +192,7 @@ def empty_metadata(model_id: str, source: str, *,
         "qk_rope_head_dim": None,
         "sliding_window": None,
         "kv_layers": None,
+        "kv_caches": None,
         "torch_dtype": None,
         "quantization_config": None,
         "is_gguf": None,
@@ -260,6 +261,10 @@ def _layer_kinds(sources: list[dict], layers: int) -> list[str] | None:
         pattern = src.get("hybrid_override_pattern")
         if isinstance(pattern, str):
             return [_NEMOTRON_LETTERS.get(letter, letter) for letter in pattern]
+        local = src.get("local_layer_ids")
+        if isinstance(local, list):     # Inkling gives the windowed ones
+            return ["sliding_attention" if i in local else "full_attention"
+                    for i in range(layers)]
     interval = _int_field(sources, "full_attention_interval")
     if interval:                        # Qwen3-Next names no layer
         return ["linear_attention" if (i + 1) % interval else "full_attention"
@@ -267,34 +272,75 @@ def _layer_kinds(sources: list[dict], layers: int) -> list[str] | None:
     return None
 
 
+def _loop(sources: list[dict], layers: int) -> tuple[slice, int, int] | None:
+    """(the layers that run more than once for each token, how often, and how
+    many tokens the later runs keep: 0 for all of them). Every run has a cache
+    of its own, in vLLM 0.36.0 and in SGLang (Phase 379). None without a loop,
+    and when the config does not say what the runs keep (Dory 2, GLM-5.4)."""
+    for src in sources:
+        loop = src.get("loop_config")
+        if isinstance(loop, dict):                          # Inkling 2 Mini
+            start, end, runs = (_int_field([loop], key) for key in (
+                "core_start", "core_end", "num_passes"))
+            if start is not None and end and (runs or 0) > 1:
+                return slice(start, end), runs, 0
+        if src.get("recurrent_kv_cache_mode") == "per_loop":        # Dory 1
+            start, count, runs = (_int_field([src], key) for key in (
+                "n_input_layers", "n_recurrent_layers", "n_recurrent_loops"))
+            if start is not None and count and (runs or 0) > 1:
+                return slice(start, start + count), runs, 0
+    runs = _int_field(sources, "num_loops") or 1            # Nanbeige 4.2
+    if runs > 1:
+        return slice(0, layers), runs, 0
+    runs = _int_field(sources, "loop_num") or 1             # IQuest Coder Loop
+    if runs > 1:
+        return (slice(0, layers), runs,
+                _int_field(sources, "loop_window_size") or 64)
+    return None
+
+
 def _kv_layers(sources: list[dict], layers: int | None) -> dict | None:
     """What the layers keep of a conversation, when they are not all alike
     (Phase 223): `full` layers keep every token, `windowed` ones only the
-    last `sliding_window`, `state` ones a state of `state_bytes`, however
-    long the conversation is. None when all are alike, and when one is of a
-    kind that is not known here: the plan then counts every layer in full."""
+    last `window`, `state` ones a state of `state_bytes`, however long the
+    conversation is. A layer that runs three times for each token counts three
+    times. None when all are alike, and when one is of a kind that is not
+    known here: the plan then counts every layer in full."""
+    loop = _loop(sources, layers) if layers else None
     kinds = _layer_kinds(sources, layers) if layers else None
+    if kinds is None and loop and loop[2]:
+        kinds = ["full_attention"] * layers
     if kinds is None or len(kinds) < layers:
         return None
     kinds = kinds[:layers]              # what follows are helper layers
+    window = _int_field(sources, "sliding_window", "sliding_window_size")
+    if loop:
+        looped, runs, window_of_later_runs = loop
+        again = kinds[looped] * (runs - 1)
+        if window_of_later_runs:
+            again = ["sliding_attention"] * len(again)
+            window = window_of_later_runs
+        kinds = kinds + again
     mamba = _mamba_state_bytes(sources)
     if mamba:
         # These models list their MLP and expert layers too, which keep
         # nothing. Elsewhere such a name stays unknown: Dory 2 has it, and
-        # runs through its layers four times (Phase 229).
+        # does not say what its four runs keep (Phase 229). Dory 1 does.
         names = {"attention": "full", "full_attention": "full",
                  "mamba": "state", "linear_attention": "state",
                  "moe": "nothing", "mlp": "nothing"}
     else:
         names = {"full_attention": "full", "sliding_attention": "windowed",
                  "linear_attention": "state"}
+        if loop:
+            names["mlp"] = "nothing"
     kept = [names.get(kind) if isinstance(kind, str) else None
             for kind in kinds]
     full, windowed, state = (kept.count(what) for what in (
         "full", "windowed", "state"))
-    if None in kept or full == layers:
+    if None in kept or full == len(kinds):
         return None
-    if windowed and not _int_field(sources, "sliding_window"):
+    if windowed and not window:
         return None
     state_bytes = 0
     if state:
@@ -308,6 +354,9 @@ def _kv_layers(sources: list[dict], layers: int | None) -> dict | None:
     index_dim = _int_field(sources, "indexer_head_dim") or 0
     return {"full": full, "windowed": windowed, "state": state,
             "state_bytes": state_bytes,
+            "window": window if windowed else None,
+            # Inkling keeps the inputs of its short convolutions as well.
+            "convolutions": bool(_int_field(sources, "sconv_kernel_size")),
             "index_bytes": (2 * index_dim
                             * (_int_field(sources, "indexer_kv_heads") or 1)
                             / (_int_field(sources, "indexer_compress_ratio")
@@ -460,7 +509,7 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
                 "transformers rule when config.json omits head_dim)")
         meta["max_position_embeddings"] = _int_field(
             srcs, "max_position_embeddings", "n_positions",
-            "max_sequence_length", "seq_length")
+            "max_sequence_length", "seq_length", "model_max_length")
         meta["num_local_experts"] = _int_field(
             srcs, "num_local_experts", "num_experts", "n_routed_experts",
             "moe_num_experts")
@@ -468,6 +517,11 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
             srcs, "num_experts_per_tok", "moe_topk", "num_experts_per_token")
         meta["sliding_window"] = _int_field(srcs, "sliding_window")
         meta["kv_layers"] = _kv_layers(srcs, meta["num_hidden_layers"])
+        loop = _loop(srcs, meta["num_hidden_layers"] or 0)
+        if loop and meta["num_hidden_layers"]:
+            looped = range(meta["num_hidden_layers"])[loop[0]]
+            meta["kv_caches"] = (meta["num_hidden_layers"]
+                                 + len(looped) * (loop[1] - 1))
         dtype = cfg.get("torch_dtype") or cfg.get("dtype") or text.get(
             "torch_dtype")
         meta["torch_dtype"] = str(dtype) if dtype else None

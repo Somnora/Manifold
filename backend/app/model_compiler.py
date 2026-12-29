@@ -729,6 +729,15 @@ def _is_mla(model: dict) -> bool:
                 and model.get("qk_rope_head_dim") is not None)
 
 
+def _layers_word(model: dict) -> str:
+    """"layers", or what the caches belong to when some layers run several
+    times for each token."""
+    if model.get("kv_caches"):
+        return (f"layer runs ({model['num_hidden_layers']} layers that run "
+                f"more than once)")
+    return "layers"
+
+
 def kv_bytes_per_token(model: dict, kv_dtype: str
                        ) -> tuple[float | None, str, str]:
     """(KV-cache bytes per token for ONE copy of the whole model, kind,
@@ -739,7 +748,8 @@ def kv_bytes_per_token(model: dict, kv_dtype: str
     documented default applied), "heuristic" (no config: scaled from the
     parameter count) or "unknown"."""
     b = _KV_DTYPE_BYTES.get(kv_dtype, 2.0)
-    layers = model.get("num_hidden_layers")
+    # A layer that runs twice for each token keeps two caches (Phase 379).
+    layers = model.get("kv_caches") or model.get("num_hidden_layers")
     rank, rope = model.get("kv_lora_rank"), model.get("qk_rope_head_dim")
     if _is_mla(model):
         per = layers * (rank + rope) * b
@@ -750,8 +760,8 @@ def kv_bytes_per_token(model: dict, kv_dtype: str
                      model.get("num_key_value_heads"), model.get("head_dim"))
     if layers and hd and (kv or heads):
         per = 2 * layers * (kv or heads) * hd * b
-        basis = (f"GQA: 2 (K,V) x {layers} layers x {kv or heads} KV heads "
-                 f"x {hd} head_dim x {b:g} bytes")
+        basis = (f"GQA: 2 (K,V) x {layers} {_layers_word(model)} x "
+                 f"{kv or heads} KV heads x {hd} head_dim x {b:g} bytes")
         if model.get("sliding_window"):
             basis += ("; an upper bound - sliding-window layers are counted "
                       "at full context")
@@ -807,6 +817,16 @@ def _in_equal_groups(full: int, windowed: int) -> tuple[int, int]:
     return tuple(math.ceil(count / size) * size for count in (full, windowed))
 
 
+def _inkling_convolutions(model: dict, heads: int, dim: int, tp: int) -> int:
+    """Bytes that vLLM 0.36.0 keeps for one token and one cache of Inkling,
+    on all ranks together. Each KV head gets a row of a power of two, always
+    in 16 bits. Inkling 2 keeps the whole hidden state on every rank."""
+    local = max(1, heads // tp)
+    whole = str(model.get("model_type") or "").startswith("inkling2")
+    row = 2 * dim + 2 * (model["hidden_size"] // (local if whole else heads))
+    return tp * local * 2 * (1 << (row - 1).bit_length())
+
+
 def layered_kv_need(model: dict, kv_dtype: str, engine: str, *,
                     tensor_parallel: int, pipeline_parallel: int,
                     gpu_vram_gb: float | None
@@ -825,7 +845,11 @@ def layered_kv_need(model: dict, kv_dtype: str, engine: str, *,
       - SGLang: windowed layers are counted in full, because its pool for
         them grows with the other one. With state layers it gives them 0.9
         of what it gives the KV cache.
-      - llama.cpp: not known here, so its models stay counted in full."""
+      - llama.cpp: not known here, so its models stay counted in full.
+    vLLM keeps the inputs of Inkling's short convolutions like a windowed
+    layer, one for each cache and with more bytes than the cache itself: 13 GB
+    for one conversation with Inkling 2 Mini, and it does not start without
+    (Phase 379)."""
     layers = model.get("kv_layers")
     heads = model.get("num_key_value_heads") or model.get("num_attention_heads")
     dim = model.get("head_dim")
@@ -842,7 +866,8 @@ def layered_kv_need(model: dict, kv_dtype: str, engine: str, *,
     if windowed and engine == "vllm":
         full, windowed = _in_equal_groups(full, windowed)
     per_token = 2 * full * full_heads * full_dim * b * copies
-    basis = (f"{layers['full']} of {model['num_hidden_layers']} layers keep "
+    caches = model.get("kv_caches") or model["num_hidden_layers"]
+    basis = (f"{layers['full']} of {caches} {_layers_word(model)} keep "
              f"every token: 2 (K,V) x {full_heads} KV heads x {full_dim} "
              f"head_dim x {b:g} bytes each")
     if copies > 1:
@@ -859,11 +884,16 @@ def layered_kv_need(model: dict, kv_dtype: str, engine: str, *,
                             * max(1.0, tp / heads))
         if engine == "vllm":
             batch = 16_384 if (gpu_vram_gb or 0) >= 160 else 8_192
-            window = (model["sliding_window"]
+            window = (layers["window"]
                       + (max(1, int(pipeline_parallel or 1)) + 1) * batch)
             basis += (f"; {layers['windowed']} keep the last "
-                      f"{model['sliding_window']} and what is being worked "
+                      f"{layers['window']} and what is being worked "
                       f"on, {window} at most")
+            if layers["convolutions"]:
+                conv = caches * _inkling_convolutions(model, heads, dim, tp)
+                per_window_token += conv
+                basis += (f"; and {conv / 1024:.0f} KiB for each of those "
+                          f"tokens for the short convolutions")
         else:
             per_token += per_window_token
             per_window_token = 0.0

@@ -23037,3 +23037,20 @@ Now 11 differ, each for a reason that `check-model-families.py` names.
 - The weekly check asks only about vLLM. On SGLang an unknown family is told `auto`, which reads the format from the chat template.
 - *Taking the recipes from vLLM at run time*: they name what the newest vLLM can do, change without notice, and a deployment would
   depend on GitHub. A list in the code is reviewed, and the check says when it is behind.
+
+## 2026-12-28 - Phase 379: layers that run more than once
+
+Some new models run part of their layers several times for each token, and each run keeps its own cache in vLLM and in SGLang. The
+plan read only the number of layers. Nanbeige 4.3, which runs all 22 twice, got half of the memory it needs, so vLLM would have
+refused the context that we chose, on a machine that is already paid for. For Inkling 2 Mini the plan was wrong in both directions.
+
+- **The runs are counted from the config** (`_loop` in hf_lookup.py): `loop_config` (Inkling 2 Mini), `num_loops` (Nanbeige), `loop_num`
+  (IQuest Coder Loop) and `recurrent_kv_cache_mode` (Dory 1). `kv_caches` is their sum; `num_hidden_layers` stays what the config says.
+- **Inkling names its windowed layers in another way** (`local_layer_ids`, `sliding_window_size`), and its longest context as `model_max_length`.
+- **Inkling's short convolutions count as well.** vLLM keeps their inputs for all tokens of the batches on their way: 768 KiB a token
+  for Inkling 2 Mini, about 13 GB, more than all its attention caches. vLLM asks for that room before it starts.
+- **Not counted**: the second run of GLM-5.4 keeps 128 tokens in a pool of its own in SGLang, about 4% more than we say. Dory 2 does not say
+  what its runs keep, and neither engine serves it.
+- With the real config, vLLM and 32k tokens, a 32 GB GPU used to "fit" Inkling 2 Mini, and vLLM does not start there. 48 GB do.
+- For SGLang the plan stays careful: it counts windows in full, so it says at most 30k tokens on 32 GB where SGLang's cookbook runs 64k.
+- Read in vLLM 0.36.0 and SGLang's main branch of today, not measured on a GPU.
