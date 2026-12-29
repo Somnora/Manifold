@@ -23017,3 +23017,23 @@ told the model that its call was not run and asked again, and after the third ri
   and half of an answer that is folded away as a thought is worse than a thought that stays.
 - The text was already streamed as an answer. The Workbench shows the stored turn instead, and `manifold-agent` does not print the
   answer a second time.
+
+## 2026-12-28 - Phase 378: the families that Manifold did not know
+
+A family that is missing in `RECIPES` gets a guess: `hermes`, and no reasoning parser. vLLM publishes a recipe for each model it
+cares about, and for 125 of the 357 models there our guess was another parser than theirs: the server starts, and an agent's
+tool calls arrive as text. Among them were Gemma 4 12B, Mistral Small 4 (its thoughts), GLM-4.6V, Ling 3, Hy3, Laguna and LFM2.5.
+Now 11 differ, each for a reason that `check-model-families.py` names.
+
+- The table grew from vLLM's guide in phase 221, which lists only some families. The sources are now also vLLM's recipes, SGLang's
+  cookbook and the makers' own cards. A family that none of them confirms is still a guess and is called one.
+- **A model that answers directly by default must not get vLLM's `qwen3` parser**, whatever the recipe says: it takes a text without a
+  closing tag for a thought, and the answer is empty. MiniCPM-V has a parser that knows this; MiMo-V2-Flash and MiniCPM5-2B get none.
+- **Some configs name another family's type.** `bailing_hybrid` is Ling 3 and also Ling 2.x, whose calls look different; GigaChat 3 and
+  copies of Kimi K2 say `deepseek_v3`; MiniCPM5 says `llama`. Such a recipe asks for the name as well.
+- **Left out on purpose**: Cohere (its parser needs a package that vLLM's image does not have, so the server would not start), Apertus and
+  Phi-4-mini (their parsers need another chat template), Nemotron Nano v2 (its parser is a file to load), and families that
+  only SGLang serves. Gemma 3 and Qwen2.5-VL have no tool format of their own.
+- The weekly check asks only about vLLM. On SGLang an unknown family is told `auto`, which reads the format from the chat template.
+- *Taking the recipes from vLLM at run time*: they name what the newest vLLM can do, change without notice, and a deployment would
+  depend on GitHub. A list in the code is reviewed, and the check says when it is behind.

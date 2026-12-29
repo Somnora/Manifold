@@ -145,7 +145,7 @@ parameters:
   - name: tool_call_parser
     type: string
     default: hermes
-    description: Tool-call format parser, needed for structured output / agent frameworks. hermes fits Qwen and Hermes models; use mistral or llama3_json for those families.
+    description: Tool-call format parser, needed for structured output / agent frameworks. hermes fits Qwen3 and Hermes models; almost every other family has a parser of its own, and a wrong one leaves the calls in the text.
   - name: enable_lora
     type: boolean
     default: false

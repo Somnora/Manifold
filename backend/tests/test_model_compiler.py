@@ -25,7 +25,8 @@ from app.hf_fixtures import FIXTURES
 from app.hf_lookup import (FixtureInspector, ModelInspector,
                            parse_model_metadata, split_model_ref)
 from app.model_compiler import (
-    FALLBACK_RECIPE, HardwareOption, PlanRequest, choose_tensor_parallel,
+    FALLBACK_RECIPE, RECIPES, HardwareOption, PlanRequest,
+    choose_tensor_parallel,
     compile_serving_plan, compute_memory_budget, gpu_arch, kv_bytes_per_token,
     match_recipe, resolve_parsers,
 )
@@ -414,10 +415,131 @@ def test_models_of_2026_get_their_own_parsers(model_id, model_type, vllm, sglang
     assert resolve_parsers(recipe, "sglang", model_id, model_type) == sglang
 
 
+# Types read on 2026-12-28; the parsers are those of vLLM's recipes, SGLang's
+# cookbook, or the maker's own card. "auto": SGLang has no page for it.
+@pytest.mark.parametrize("model_id, model_type, vllm, sglang", [
+    ("moonshotai/Kimi-K3.1-Pro", "kimi_k31", ("kimi_k3", "kimi_k3"),
+     ("kimi_k3", "kimi_k3")),
+    ("Qwen/Qwen3.8-Flash-Next", "qwen4_exp", ("qwen3_coder", "qwen3"),
+     ("qwen3_coder", "qwen3")),
+    ("Qwen/Qwen3.8-2.4T-A95B", "qwen3_5_moe_text", ("qwen3_coder", "qwen3"),
+     ("qwen3_coder", "qwen3")),
+    ("zai-org/GLM-5.4", "glm_loop", ("glm47", "glm47"), ("glm47", "glm45")),
+    ("zai-org/GLM-4.6V", "glm4v_moe", ("glm45", "glm45"), ("glm", "glm45")),
+    ("google/gemma-4-12B-it", "gemma4_unified", ("gemma4", "gemma4"),
+     ("gemma4", "gemma4")),
+    ("google/diffusiongemma-26B-A4B-it", "diffusion_gemma", ("gemma4", "gemma4"),
+     ("auto", "auto")),
+    ("XiaomiMiMo/MiMo-V2.5-Pro", "mimo_v2", ("mimo", "mimo"), ("mimo", "mimo")),
+    ("stepfun-ai/Step-5-Preview", "step5_vl", ("step5", "step5"), ("step5", "step5")),
+    ("nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16",
+     "NemotronH_Nano_Omni_Reasoning_V3",
+     ("qwen3_coder", "nemotron_v3"), ("qwen3_coder", "nemotron_3")),
+    ("ibm-granite/granite-4.0-h-small", "granitemoehybrid", ("granite4", ""),
+     ("auto", "")),
+    ("ibm-granite/granite-4.1-8b", "granite", ("granite4", ""), ("auto", "")),
+    ("meta-models/Muse-Glimmer-1.5-30B", "muse_glimmer",
+     ("muse_glimmer", "muse_glimmer"), ("muse", "muse")),
+    ("meta-models/Muse-Spark-Open-816B-A42B", "muse_spark", ("muse", "muse"),
+     ("muse", "muse")),
+    ("thinkingmachines/Inkling-2-Mini", "inkling2_loop", ("inkling", "inkling"),
+     ("inkling2", "inkling")),
+    ("thinkingmachines/Inkling-Small", "inkling_mm_model", ("inkling", "inkling"),
+     ("inkling", "inkling")),
+    ("inclusionAI/Ling-3.0-tiny", "bailing_hybrid", ("ling3", "ling3"),
+     ("ling3", "ling3")),
+    ("inclusionAI/Ling-3.3-flash", "bailing_moe_v3_vl", ("ling3", "ling3"),
+     ("ling3", "ling3")),
+    ("poolside/Laguna-XS-2.1", "laguna", ("poolside_v1", "poolside_v1"),
+     ("poolside_v1", "poolside_v1")),
+    ("IFM/K2-Horizon-7B", "k2_horizon", ("k2_horizon", "k2_horizon"),
+     ("k2_horizon", "k2_horizon")),
+    ("tencent/Hy3", "hy_v3", ("hy_v3", "hy_v3"), ("hunyuan", "hunyuan")),
+    ("tencent/Hy4.1-flash", "hy_v4_flash", ("hy_v4", "hy_v4"),
+     ("hunyuan", "hunyuan")),
+    ("LiquidAI/LFM2.5-1.2B-Instruct", "lfm2", ("lfm2", ""), ("lfm2", "")),
+    ("LiquidAI/LFM2.5-1.2B-Thinking", "lfm2", ("lfm2", "qwen3"),
+     ("lfm2", "qwen3-thinking")),
+    ("LiquidAI/LFM2.5-8B-A1B", "lfm2_moe", ("lfm2", "qwen3"), ("lfm2", "qwen3")),
+    ("LiquidAI/LFM2-8B-A1B", "lfm2_moe", ("lfm2", ""), ("lfm2", "")),
+    ("LiquidAI/LFM3-1.7B", "lfm3", ("qwen3_coder", "qwen3"),
+     ("qwen3_coder", "qwen3")),
+    ("openbmb/MiniCPM5-15B-A2.5B", "minicpm5_moe", ("minicpm5", "qwen3"),
+     ("minicpm5", "qwen3")),
+    ("internlm/Intern-S2-Preview", "intern_s2_preview", ("qwen3_coder", "qwen3"),
+     ("qwen3_coder", "qwen3")),
+    ("arcee-ai/Trinity-Large-Thinking", "afmoe", ("qwen3_coder", "deepseek_r1"),
+     ("auto", "deepseek-r1")),
+    ("arcee-ai/Trinity-Mini", "afmoe", ("hermes", "deepseek_r1"),
+     ("auto", "deepseek-r1")),
+    ("allenai/Olmo-3-32B-Think", "olmo3", ("olmo3", "olmo3"), ("auto", "auto")),
+    ("allenai/Olmo-3-7B-Instruct", "olmo3", ("olmo3", ""), ("auto", "")),
+    ("baidu/ERNIE-4.5-21B-A3B-Thinking", "ernie4_5_moe", ("ernie45", "ernie45"),
+     ("auto", "auto")),
+    ("dots-studio/dots3-note-prev", "dots3_note", ("dots", "qwen3"),
+     ("dots", "dots")),
+    ("mistralai/Mistral-Small-4-119B-2603", "mistral3", ("mistral", "mistral"),
+     ("mistral", "mistral")),
+    ("mistralai/Ministral-3-8B-Reasoning-2512", "mistral3", ("mistral", "mistral"),
+     ("mistral", "mistral")),
+    ("mistralai/Ministral-3-14B-Instruct-2512", "mistral3", ("mistral", ""),
+     ("mistral", "")),
+    ("mistralai/Mistral-Large-4-1T-A52B", "mistral_large4", ("mistral", "mistral"),
+     ("mistral", "mistral")),
+])
+def test_the_families_that_came_after_or_were_left_out(
+        model_id, model_type, vllm, sglang):
+    """Each of them got the guess, and its calls came out as text (Phase 378)."""
+    recipe, confidence = match_recipe(model_id, model_type)
+    assert confidence == "known"
+    assert resolve_parsers(recipe, "vllm", model_id, model_type) == vllm
+    assert resolve_parsers(recipe, "sglang", model_id, model_type) == sglang
+
+
+@pytest.mark.parametrize("model_id, model_type, tool", [
+    ("RedHatAI/Kimi-K2-Thinking-FP8-Block", "deepseek_v3", "kimi_k2"),
+    ("ai-sage/GigaChat3-10B-A1.8B", "deepseek_v3", "gigachat3"),
+    ("openbmb/MiniCPM5-2B", "llama", "minicpm5")])
+def test_a_model_that_borrows_the_type_of_another_keeps_its_own_calls(
+        model_id, model_type, tool):
+    recipe, _ = match_recipe(model_id, model_type)
+    assert recipe.vllm_tool_parser == tool
+
+
+@pytest.mark.parametrize("model_id, model_type, vllm", [
+    ("XiaomiMiMo/MiMo-V2-Flash", "mimo_v2_flash", ""),
+    ("openbmb/MiniCPM5-2B", "llama", ""),
+    ("openbmb/MiniCPM-V-4.6", "minicpmv4_6", "minicpmv"),
+    ("openbmb/MiniCPM-V-4.7-35B-A3B", "minicpmv4_7", "minicpmv")])
+def test_a_model_that_answers_directly_does_not_lose_its_answer(
+        model_id, model_type, vllm):
+    """vLLM's qwen3 parser takes a text without a closing tag for a thought, so
+    the answer would be empty. SGLang's waits for the opening tag."""
+    recipe, _ = match_recipe(model_id, model_type)
+    assert resolve_parsers(recipe, "vllm", model_id, model_type)[1] == vllm
+    assert resolve_parsers(recipe, "sglang", model_id, model_type)[1] == "qwen3"
+
+
+def test_no_family_hides_another_one():
+    """A type stands in two recipes only when the first asks for a name as well,
+    and each alias leads to a recipe that has it."""
+    for i, recipe in enumerate(RECIPES):
+        for later in RECIPES[i + 1:]:
+            shared = set(recipe.model_types) & set(later.model_types)
+            assert not shared or recipe.require_markers, (recipe.family, later.family)
+    for recipe in RECIPES:
+        for alias in recipe.name_aliases:
+            asked = next((m for m in recipe.require_markers if m not in alias
+                          and alias not in recipe.require_markers), "")
+            found, _ = match_recipe(f"someone/{alias}-{asked or 'x'}", None)
+            assert alias in found.name_aliases, (alias, found.family)
+
+
 @pytest.mark.parametrize("model_id, model_type", [
     ("nvidia/NVIDIA-Nemotron-Nano-9B-v2", "nemotron_h"),
     ("ibm-granite/granite-3.3-8b-instruct", "granite"),
-    ("XiaomiMiMo/MiMo-V2-Flash", "mimo_v2")])
+    ("inclusionAI/Ling-2.6-1T", "bailing_hybrid"),
+    ("baidu/ERNIE-4.5-21B-A3B-PT", "ernie4_5_moe")])
 def test_an_older_model_of_the_same_type_is_not_taken_for_the_new_one(
         model_id, model_type):
     assert match_recipe(model_id, model_type) == (FALLBACK_RECIPE, "fallback")
@@ -426,9 +548,18 @@ def test_an_older_model_of_the_same_type_is_not_taken_for_the_new_one(
 @pytest.mark.parametrize("model_id, family", [
     ("someone/Qwen3.6-27B-AWQ", "qwen3.5"), ("someone/GLM-4.7-FP8", "glm-5"),
     ("someone/DeepSeek-V3.1", "deepseek_v3.1"), ("someone/DeepSeek-V3", "deepseek"),
-    ("someone/Kimi-K2.6", "kimi_k2.5"), ("someone/Qwen3-8B", "qwen3")])
+    ("someone/Kimi-K2.6", "kimi_k2.5"), ("someone/Qwen3-8B", "qwen3"),
+    ("someone/Inkling-2-Mini-FP8", "inkling2"), ("someone/Inkling-FP8", "inkling"),
+    ("someone/GLM-4.5-Air-FP8", "glm"), ("ornith-ai/Ornith-1.5-9B", "qwen3.5"),
+    ("someone/DeepSeek-R1-Distill-Qwen-32B-AWQ", "qwen2.5")])
 def test_the_name_decides_when_the_type_could_not_be_read(model_id, family):
     assert match_recipe(model_id, None)[0].family == family
+
+
+def test_glm_4_5_thinks_also_when_only_its_name_is_known():
+    recipe, _ = match_recipe("someone/GLM-4.5-Air-FP8", None)
+    assert resolve_parsers(recipe, "vllm", "someone/GLM-4.5-Air-FP8",
+                           None) == ("glm45", "glm45")
 
 
 def test_thinking_variants_switch_reasoning_on():

@@ -188,16 +188,27 @@ class AgentRecipe:
 
 _KIMI_NOTE = ("Kimi ships its tokenizer as repo code: serving it needs "
               "--trust-remote-code, which policy.yaml must permit")
+_INTERN_NOTE = _KIMI_NOTE.replace("Kimi", "Intern")
 
-# Where the names come from (Phase 221): vLLM 0.36's docs/features/
-# tool_calling.md and reasoning_outputs.md, SGLang 1.0.1's docs/cookbook, and
-# each model's own config.json and chat template. A wrong name is worse than it
-# looks: the engine starts, and every tool call arrives as plain text.
+# Where the names come from (Phases 221 and 378): vLLM 0.36's docs/features/
+# tool_calling.md and reasoning_outputs.md, vLLM's recipes (github.com/
+# vllm-project/recipes), SGLang 1.0.1's docs/cookbook, and each model's own
+# card, config.json and chat template. A wrong name is worse than it looks: the
+# engine starts, and every tool call arrives as plain text.
 # `scripts/check-engine-names.py` asks the newest versions whether they still
-# take these. A narrower recipe stands before the wider one of its type.
+# take these, `scripts/check-model-families.py` whether the engines' own
+# recipes name others. A narrower recipe stands before the wider one of its
+# type. Where SGLang's cookbook has no page for a family, SGLang is told
+# "auto": it reads the format from the chat template.
+#
+# On vLLM the qwen3 reasoning parser takes an answer without a closing tag for
+# a thought. A model that answers directly unless it is asked to think must
+# not get it there: MiniCPM-V has its own, and MiMo-V2-Flash and MiniCPM5-2B
+# get none.
 RECIPES: tuple[AgentRecipe, ...] = (
     AgentRecipe(
-        "kimi_k3", model_types=("kimi_k3",), name_aliases=("kimi-k3",),
+        "kimi_k3", model_types=("kimi_k3", "kimi_k31"),
+        name_aliases=("kimi-k3", "kimi-k3.1"),
         vllm_tool_parser="kimi_k3", sglang_tool_parser="kimi_k3",
         vllm_reasoning_parser="kimi_k3", sglang_reasoning_parser="kimi_k3",
         reasoning="always", needs_remote_code=True,
@@ -216,6 +227,17 @@ RECIPES: tuple[AgentRecipe, ...] = (
         reasoning="markers", thinking_markers=("thinking",),
         prefer_expert_parallel=True, needs_remote_code=True,
         note=_KIMI_NOTE),
+    AgentRecipe(       # copies of Kimi K2 that say they are a DeepSeek V3
+        "kimi_k2", model_types=("deepseek_v3",), require_markers=("kimi-k2",),
+        vllm_tool_parser="kimi_k2", sglang_tool_parser="kimi_k2",
+        vllm_reasoning_parser="kimi_k2", sglang_reasoning_parser="kimi_k2",
+        reasoning="markers", thinking_markers=("thinking",),
+        prefer_expert_parallel=True, needs_remote_code=True,
+        note=_KIMI_NOTE),
+    AgentRecipe(       # its config says deepseek_v3 as well
+        "gigachat3", model_types=("deepseek_v3",),
+        name_aliases=("gigachat3",), require_markers=("gigachat3",),
+        vllm_tool_parser="gigachat3", sglang_tool_parser="gigachat3"),
     AgentRecipe(
         "deepseek_v4.1", model_types=("deepseek_v41",),
         name_aliases=("deepseek-v4.1",),
@@ -256,9 +278,12 @@ RECIPES: tuple[AgentRecipe, ...] = (
         vllm_reasoning_parser="qwen4", sglang_reasoning_parser="qwen4",
         reasoning="always"),
     # Qwen3.5 to 3.8 write their calls as Qwen3-Coder does, not as Qwen3.
+    # qwen4_exp is Qwen3.8-Flash-Next, whatever its type says.
     AgentRecipe(
-        "qwen3.5", model_types=("qwen3_5", "qwen3_5_moe"),
-        name_aliases=("qwen3.5", "qwen3.6", "qwen3.7", "qwen3.8"),
+        "qwen3.5", model_types=("qwen3_5", "qwen3_5_moe", "qwen3_5_text",
+                                "qwen3_5_moe_text", "qwen4_exp"),
+        name_aliases=("qwen3.5", "qwen3.6", "qwen3.7", "qwen3.8",
+                      "ornith-1.0", "ornith-1.5"),
         vllm_tool_parser="qwen3_coder", sglang_tool_parser="qwen3_coder",
         vllm_reasoning_parser="qwen3", sglang_reasoning_parser="qwen3",
         reasoning="always"),
@@ -277,14 +302,16 @@ RECIPES: tuple[AgentRecipe, ...] = (
              "variants do not"),
     AgentRecipe(
         "qwen2.5", model_types=("qwen2", "qwen2_moe"),
-        name_aliases=("qwen2.5", "qwq"),
+        name_aliases=("qwen2.5", "qwq", "deepseek-r1-distill-qwen"),
         vllm_tool_parser="hermes", sglang_tool_parser="qwen",
         vllm_reasoning_parser="deepseek_r1",
         sglang_reasoning_parser="deepseek-r1",
         reasoning="markers", thinking_markers=("r1", "qwq", "thinking")),
     AgentRecipe(
-        "glm-5", model_types=("glm4_moe_lite", "glm_moe_dsa", "glm5_next"),
-        name_aliases=("glm-4.7", "glm-5", "glm-5.1", "glm-5.2", "glm-5.3"),
+        "glm-5", model_types=("glm4_moe_lite", "glm_moe_dsa", "glm5_next",
+                              "glm_loop"),
+        name_aliases=("glm-4.7", "glm-5", "glm-5.1", "glm-5.2", "glm-5.3",
+                      "glm-5.4"),
         vllm_tool_parser="glm47", sglang_tool_parser="glm47",
         vllm_reasoning_parser="glm47", sglang_reasoning_parser="glm45",
         reasoning="always"),
@@ -294,12 +321,14 @@ RECIPES: tuple[AgentRecipe, ...] = (
         vllm_reasoning_parser="glm47", sglang_reasoning_parser="glm45",
         reasoning="always"),
     AgentRecipe(
-        "glm", model_types=("glm4_moe", "glm4", "glm", "chatglm"),
-        name_aliases=("glm-4.5", "glm-4.6", "glm-z1"),
+        "glm", model_types=("glm4_moe", "glm4v_moe", "glm4", "glm", "chatglm"),
+        name_aliases=("glm-4.5", "glm-4.6", "glm-4.5v", "glm-4.6v", "glm-z1"),
         vllm_tool_parser="glm45", sglang_tool_parser="glm",
         vllm_reasoning_parser="glm45", sglang_reasoning_parser="glm45",
-        reasoning="markers", thinking_markers=("z1", "thinking"),
-        reasoning_model_types=("glm4_moe",),
+        reasoning="markers",
+        thinking_markers=("z1", "thinking", "glm-4.5", "glm-4.6", "glm-4.5v",
+                          "glm-4.6v"),
+        reasoning_model_types=("glm4_moe", "glm4v_moe"),
         note="GLM-4.5/4.6 reason by default; their model cards name the "
              "glm45 reasoning parser (see DECISIONS.md)"),
     AgentRecipe(
@@ -318,26 +347,45 @@ RECIPES: tuple[AgentRecipe, ...] = (
         note="MiniMax M2 needs its thinking back with the next message, so "
              "its parser leaves it in the answer between <think> tags"),
     AgentRecipe(
-        "gemma4", model_types=("gemma4",), name_aliases=("gemma-4",),
+        "gemma4", model_types=("gemma4", "gemma4_unified", "gemma4_text"),
+        name_aliases=("gemma-4",),
         vllm_tool_parser="gemma4", sglang_tool_parser="gemma4",
         vllm_reasoning_parser="gemma4", sglang_reasoning_parser="gemma4",
         reasoning="always"),
     AgentRecipe(
-        "mimo-v2.6", model_types=("mimo_v2",), name_aliases=("mimo-v2.6",),
-        require_markers=("mimo-v2.6",),
+        "diffusiongemma", model_types=("diffusion_gemma",),
+        name_aliases=("diffusiongemma",),
+        vllm_tool_parser="gemma4", sglang_tool_parser="auto",
+        vllm_reasoning_parser="gemma4", sglang_reasoning_parser="auto",
+        reasoning="always"),
+    AgentRecipe(
+        "mimo-v2.5", model_types=("mimo_v2",),
+        name_aliases=("mimo-v2.5", "mimo-v2.6"),
+        require_markers=("mimo-v2.5", "mimo-v2.6"),
         vllm_tool_parser="mimo", sglang_tool_parser="mimo",
         vllm_reasoning_parser="mimo", sglang_reasoning_parser="mimo",
         reasoning="always"),
+    AgentRecipe(
+        "mimo-v2-flash", model_types=("mimo_v2_flash",),
+        name_aliases=("mimo-v2-flash",),
+        vllm_tool_parser="mimo", sglang_tool_parser="mimo",
+        sglang_reasoning_parser="qwen3", reasoning="always"),
     AgentRecipe(
         "step3.5", model_types=("step3p5", "step3p7"),
         name_aliases=("step-3.5", "step-3.7"),
         vllm_tool_parser="step3p5", sglang_tool_parser="step3p5",
         vllm_reasoning_parser="step3p5", sglang_reasoning_parser="step3p5",
         reasoning="always"),
+    AgentRecipe(
+        "step5", model_types=("step5_vl",), name_aliases=("step-5",),
+        vllm_tool_parser="step5", sglang_tool_parser="step5",
+        vllm_reasoning_parser="step5", sglang_reasoning_parser="step5",
+        reasoning="always"),
     AgentRecipe(       # nemotron_h is also the type of older ones
-        "nemotron_3", model_types=("nemotron_h",),
-        name_aliases=("nemotron-3", "nemotron-3.5"),
-        require_markers=("nemotron-3", "nemotron-3.5"),
+        "nemotron_3", model_types=("nemotron_h", "nemotron_h_omni",
+                                   "nemotronh_nano_omni_reasoning_v3"),
+        name_aliases=("nemotron-3", "nemotron-3.5", "cascade-3"),
+        require_markers=("nemotron-3", "nemotron-3.5", "cascade-3"),
         vllm_tool_parser="qwen3_coder", sglang_tool_parser="qwen3_coder",
         vllm_reasoning_parser="nemotron_v3",
         sglang_reasoning_parser="nemotron_3", reasoning="always"),
@@ -348,6 +396,181 @@ RECIPES: tuple[AgentRecipe, ...] = (
         sglang_tool_parser="granite_toolcall_parser",
         vllm_reasoning_parser="granite_thinking_parser",
         sglang_reasoning_parser="granite_thinking_parser",
+        reasoning="always"),
+    AgentRecipe(       # 4.1 writes its calls word for word as 4.0 does
+        "granite-4", model_types=("granite", "granitemoehybrid"),
+        name_aliases=("granite-4.0", "granite-4.1"),
+        require_markers=("granite-4.0", "granite-4.1"),
+        vllm_tool_parser="granite4", sglang_tool_parser="auto"),
+    AgentRecipe(
+        "muse_glimmer", model_types=("muse_glimmer",),
+        name_aliases=("muse-glimmer",),
+        vllm_tool_parser="muse_glimmer", sglang_tool_parser="muse",
+        vllm_reasoning_parser="muse_glimmer", sglang_reasoning_parser="muse",
+        reasoning="always"),
+    AgentRecipe(
+        "muse_spark", model_types=("muse_spark",),
+        name_aliases=("muse-spark",),
+        vllm_tool_parser="muse", sglang_tool_parser="muse",
+        vllm_reasoning_parser="muse", sglang_reasoning_parser="muse",
+        reasoning="always"),
+    AgentRecipe(
+        "inkling2", model_types=("inkling2", "inkling2_loop"),
+        name_aliases=("inkling-2",),
+        vllm_tool_parser="inkling", sglang_tool_parser="inkling2",
+        vllm_reasoning_parser="inkling", sglang_reasoning_parser="inkling",
+        reasoning="always"),
+    AgentRecipe(
+        "inkling", model_types=("inkling_mm_model",),
+        name_aliases=("inkling",),
+        vllm_tool_parser="inkling", sglang_tool_parser="inkling",
+        vllm_reasoning_parser="inkling", sglang_reasoning_parser="inkling",
+        reasoning="always"),
+    AgentRecipe(       # bailing_hybrid is also the type of Ling 2.x and Ring
+        "ling3", model_types=("bailing_hybrid", "bailing_moe_v3_vl"),
+        name_aliases=("ling-3.0", "ling-3.1", "ling-3.2", "ling-3.3"),
+        require_markers=("ling-3.0", "ling-3.1", "ling-3.2", "ling-3.3"),
+        vllm_tool_parser="ling3", sglang_tool_parser="ling3",
+        vllm_reasoning_parser="ling3", sglang_reasoning_parser="ling3",
+        reasoning="always"),
+    AgentRecipe(
+        "laguna", model_types=("laguna",), name_aliases=("laguna",),
+        vllm_tool_parser="poolside_v1", sglang_tool_parser="poolside_v1",
+        vllm_reasoning_parser="poolside_v1",
+        sglang_reasoning_parser="poolside_v1", reasoning="always"),
+    AgentRecipe(
+        "k2_horizon", model_types=("k2_horizon",),
+        name_aliases=("k2-horizon", "jais-3"),
+        vllm_tool_parser="k2_horizon", sglang_tool_parser="k2_horizon",
+        vllm_reasoning_parser="k2_horizon",
+        sglang_reasoning_parser="k2_horizon", reasoning="always"),
+    AgentRecipe(
+        "hy3", model_types=("hy_v3",), name_aliases=("hy3",),
+        vllm_tool_parser="hy_v3", sglang_tool_parser="hunyuan",
+        vllm_reasoning_parser="hy_v3", sglang_reasoning_parser="hunyuan",
+        reasoning="always"),
+    AgentRecipe(
+        "hy4", model_types=("hy_v4", "hy_v4_flash"),
+        name_aliases=("hy4", "hy4.1"),
+        vllm_tool_parser="hy_v4", sglang_tool_parser="hunyuan",
+        vllm_reasoning_parser="hy_v4", sglang_reasoning_parser="hunyuan",
+        reasoning="always"),
+    AgentRecipe(
+        "hunyuan-a13b", model_types=("hunyuan_v1_moe",),
+        name_aliases=("hunyuan-a13b",),
+        vllm_tool_parser="hunyuan_a13b", sglang_tool_parser="auto",
+        vllm_reasoning_parser="hunyuan_a13b", sglang_reasoning_parser="auto",
+        reasoning="always"),
+    AgentRecipe(       # the 8B-A1B thinks, though its name does not say so
+        "lfm2.5-moe", model_types=("lfm2_moe",),
+        name_aliases=("lfm2.5-8b-a1b",), require_markers=("lfm2.5-8b-a1b",),
+        vllm_tool_parser="lfm2", sglang_tool_parser="lfm2",
+        vllm_reasoning_parser="qwen3", sglang_reasoning_parser="qwen3",
+        reasoning="always"),
+    AgentRecipe(
+        "lfm2", model_types=("lfm2", "lfm2_moe"),
+        name_aliases=("lfm2", "lfm2.5"),
+        vllm_tool_parser="lfm2", sglang_tool_parser="lfm2",
+        vllm_reasoning_parser="qwen3",
+        sglang_reasoning_parser="qwen3-thinking",
+        reasoning="markers", thinking_markers=("thinking",)),
+    AgentRecipe(
+        "lfm3", model_types=("lfm3",), name_aliases=("lfm3",),
+        vllm_tool_parser="qwen3_coder", sglang_tool_parser="qwen3_coder",
+        vllm_reasoning_parser="qwen3", sglang_reasoning_parser="qwen3",
+        reasoning="always"),
+    AgentRecipe(
+        "minicpm5-moe", model_types=("minicpm5_moe",),
+        name_aliases=("minicpm5-15b",),
+        vllm_tool_parser="minicpm5", sglang_tool_parser="minicpm5",
+        vllm_reasoning_parser="qwen3", sglang_reasoning_parser="qwen3",
+        reasoning="always"),
+    AgentRecipe(       # the small ones say they are a llama
+        "minicpm5", model_types=("llama",), name_aliases=("minicpm5",),
+        require_markers=("minicpm5",),
+        vllm_tool_parser="minicpm5", sglang_tool_parser="minicpm5",
+        sglang_reasoning_parser="qwen3", reasoning="always"),
+    AgentRecipe(
+        "minicpm-v", model_types=("minicpmv4_6", "minicpmv4_7"),
+        name_aliases=("minicpm-v-4.6", "minicpm-v-4.7"),
+        vllm_tool_parser="qwen3_coder", sglang_tool_parser="qwen3_coder",
+        vllm_reasoning_parser="minicpmv", sglang_reasoning_parser="qwen3",
+        reasoning="always"),
+    AgentRecipe(
+        "intern-s2", model_types=("intern_s2_preview", "interns2_mobius"),
+        name_aliases=("intern-s2",),
+        vllm_tool_parser="qwen3_coder", sglang_tool_parser="qwen3_coder",
+        vllm_reasoning_parser="qwen3", sglang_reasoning_parser="qwen3",
+        reasoning="always", needs_remote_code=True, note=_INTERN_NOTE),
+    AgentRecipe(
+        "intern-s1", model_types=("interns1",), name_aliases=("intern-s1",),
+        vllm_tool_parser="internlm", sglang_tool_parser="interns1",
+        vllm_reasoning_parser="deepseek_r1",
+        sglang_reasoning_parser="interns1",
+        reasoning="always", needs_remote_code=True, note=_INTERN_NOTE),
+    AgentRecipe(
+        "trinity-large", model_types=("afmoe",),
+        name_aliases=("trinity-large-thinking",),
+        require_markers=("trinity-large-thinking",),
+        vllm_tool_parser="qwen3_coder", sglang_tool_parser="auto",
+        vllm_reasoning_parser="deepseek_r1",
+        sglang_reasoning_parser="deepseek-r1", reasoning="always"),
+    AgentRecipe(
+        "trinity-mini", model_types=("afmoe",),
+        name_aliases=("trinity-mini",), require_markers=("trinity-mini",),
+        vllm_tool_parser="hermes", sglang_tool_parser="auto",
+        vllm_reasoning_parser="deepseek_r1",
+        sglang_reasoning_parser="deepseek-r1", reasoning="always"),
+    AgentRecipe(
+        "mellum2", model_types=("mellum",), name_aliases=("mellum2",),
+        vllm_tool_parser="hermes", sglang_tool_parser="auto",
+        vllm_reasoning_parser="qwen3", sglang_reasoning_parser="auto",
+        reasoning="markers", thinking_markers=("thinking",)),
+    AgentRecipe(
+        "nanbeige", model_types=("nanbeige",), name_aliases=("nanbeige4.3",),
+        vllm_tool_parser="qwen3_coder", sglang_tool_parser="nanbeige",
+        vllm_reasoning_parser="qwen3", sglang_reasoning_parser="nanbeige",
+        reasoning="always"),
+    AgentRecipe(
+        "olmo3", model_types=("olmo3",), name_aliases=("olmo-3", "olmo-3.1"),
+        vllm_tool_parser="olmo3", sglang_tool_parser="auto",
+        vllm_reasoning_parser="olmo3", sglang_reasoning_parser="auto",
+        reasoning="markers", thinking_markers=("think",)),
+    AgentRecipe(
+        "ernie-4.5", model_types=("ernie4_5_moe",),
+        name_aliases=("ernie-4.5",), require_markers=("thinking",),
+        vllm_tool_parser="ernie45", sglang_tool_parser="auto",
+        vllm_reasoning_parser="ernie45", sglang_reasoning_parser="auto",
+        reasoning="always"),
+    AgentRecipe(
+        "seed_oss", model_types=("seed_oss",), name_aliases=("seed-oss",),
+        vllm_tool_parser="seed_oss", sglang_tool_parser="auto",
+        vllm_reasoning_parser="seed_oss", sglang_reasoning_parser="auto",
+        reasoning="always"),
+    AgentRecipe(
+        "dots3", model_types=("dots3_note",), name_aliases=("dots3-note",),
+        vllm_tool_parser="dots", sglang_tool_parser="dots",
+        vllm_reasoning_parser="qwen3", sglang_reasoning_parser="dots",
+        reasoning="always"),
+    AgentRecipe(
+        "ergo", model_types=("ergo",), name_aliases=("ergo",),
+        vllm_tool_parser="ergo", sglang_tool_parser="ergo",
+        vllm_reasoning_parser="ergo", sglang_reasoning_parser="ergo",
+        reasoning="always"),
+    AgentRecipe(
+        "beam", model_types=("beam",), name_aliases=("beam-1.0",),
+        vllm_tool_parser="beam", sglang_tool_parser="beam",
+        vllm_reasoning_parser="beam", sglang_reasoning_parser="beam",
+        reasoning="always"),
+    AgentRecipe(
+        "zaya", model_types=("zaya",), name_aliases=("zaya1", "zaya1.5"),
+        vllm_tool_parser="zaya", sglang_tool_parser="auto",
+        vllm_reasoning_parser="zaya", sglang_reasoning_parser="auto",
+        reasoning="always"),
+    AgentRecipe(
+        "ripple", model_types=("ricursive",), name_aliases=("ripple-65b",),
+        vllm_tool_parser="ripple", sglang_tool_parser="auto",
+        vllm_reasoning_parser="ripple", sglang_reasoning_parser="auto",
         reasoning="always"),
     AgentRecipe(
         "llama4", model_types=("llama4",), name_aliases=("llama-4",),
@@ -361,10 +584,17 @@ RECIPES: tuple[AgentRecipe, ...] = (
         reasoning="markers", thinking_markers=("r1", "thinking"),
         gated_hint=True),
     AgentRecipe(
-        "mistral", model_types=("mistral", "mixtral", "mistral3"),
+        "mistral", model_types=("mistral", "mixtral", "mistral3",
+                                "ministral3", "mistral_large4",
+                                "mistral_large5"),
         name_aliases=("mistral", "mixtral", "ministral", "devstral",
                       "magistral"),
-        vllm_tool_parser="mistral", sglang_tool_parser="mistral"),
+        vllm_tool_parser="mistral", sglang_tool_parser="mistral",
+        vllm_reasoning_parser="mistral", sglang_reasoning_parser="mistral",
+        reasoning="markers",
+        thinking_markers=("magistral", "reasoning", "mistral-small-4",
+                          "mistral-medium-3.5", "mistral-large-4"),
+        reasoning_model_types=("mistral_large4", "mistral_large5")),
     AgentRecipe(
         "gpt_oss", model_types=("gpt_oss",), name_aliases=("gpt-oss",),
         vllm_tool_parser="openai", sglang_tool_parser="gpt-oss",

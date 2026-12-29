@@ -21,6 +21,7 @@ on:
     paths:                      # so that a change here is tried at once
       - .github/workflows/outside.yml
       - scripts/check-engine-names.py
+      - scripts/check-model-families.py
       - scripts/check-agent-commands.py
       - scripts/check-lambda-api.py
       - scripts/check-shadeform-api.py
@@ -29,6 +30,7 @@ on:
       - scripts/check-google-prices.py
       - scripts/check-google-machine.py
       - backend/app/brains.py
+      - backend/app/model_compiler.py
       - backend/app/providers/gcp_catalog.py
       - backend/app/providers/gcp_provider.py
       - backend/app/cloud_init.py
@@ -53,6 +55,10 @@ jobs:
       - name: Ask the newest releases
         working-directory: backend
         run: uv run python ../scripts/check-engine-names.py
+      - name: Compare our table of model families with vLLM's recipes
+        if: always()
+        working-directory: backend
+        run: uv run python ../scripts/check-model-families.py
 
   lambda:
     name: Lambda takes what we send, and sends what we read
