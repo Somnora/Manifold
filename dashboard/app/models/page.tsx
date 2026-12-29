@@ -703,7 +703,7 @@ function DeployModelWizard({
         enable_lora: enableLora,
         allow_remote_code: allowCode,
         ...(runsAlready(hw)
-          ? { target_instance_id: hw?.instance_id }
+          ? { target_instance_id: hw?.instance_id ?? undefined }
           : {
               auto_launch: true,
               provider: hw?.provider,

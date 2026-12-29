@@ -88,7 +88,7 @@ export default function StoragePage() {
     setCreateNote("");
     try {
       const fs = await api.createFilesystem(newName.trim(), newRegion);
-      setFilesystems((prev) => [...prev, fs]);
+      setFilesystems((prev) => [...prev, { ...fs, saved_copies: null }]);
       setSelected(fs.name);
       setNewName("");
       setCreateNote(
