@@ -24490,3 +24490,13 @@ Found by reading what no test had ever run.
 - The pages say "Manifold has no record of it" where they said "not created by Manifold": every disk they list has
   Manifold's label, so one from an earlier installation was made by Manifold.
 - Not done: taking over a disk without a record on request. Nobody can see from outside what is on it.
+
+## 2026-12-29 - Phase 460: what was typed while an answer was on its way
+
+GitHub's run of 458 failed in one page check: a click on "Start run" that never came through. The page was at fault. It
+empties the goal box when the run has started, and a next goal written before that went with it; the button stayed grey.
+The Workbench did the same to a message that somebody wrote on while the one before was being sent.
+
+- Autopilot: the goal box is locked until the answer is there. It is a form, and the next goal is a new one.
+- Workbench: only what was sent goes. People write on while they wait, so a lock would swallow their keys.
+- Not done: letting the check wait longer. It had waited ten seconds for a button that would never have come back.

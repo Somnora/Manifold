@@ -107,6 +107,30 @@ async function approvals() {
   await page.close();
 }
 
+// The goal box is emptied when a run has started. A next goal that was written before the
+// answer went with it, and the button stayed grey (Phase 460; seen on GitHub).
+async function nextGoal() {
+  const page = await newPage();
+  await autopilot(page);
+  let answer;
+  await page.route((url) => url.pathname === "/autopilot/runs", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await new Promise((resolve) => (answer = resolve));
+    return route.fulfill({ json: { run: { id: "r1" } } });
+  });
+  await page.goto(`${BASE}/autopilot`, { waitUntil: "domcontentloaded" });
+  const goal = page.locator("form textarea").first();
+  await goal.fill("Do something");
+  await page.getByRole("button", { name: "Start run" }).click();
+  ok(await until(() => answer) && !(await goal.isEditable()), "no next goal is taken while a run starts");
+  answer();
+  await goal.fill("The next one");
+  await sleep(300);
+  ok(await goal.inputValue() === "The next one" && await page.getByRole("button", { name: "Start run" }).isEnabled(),
+     "and one written after it stays");
+  await page.close();
+}
+
 async function brief() {
   const page = await newPage();
   await autopilot(page);
@@ -434,7 +458,7 @@ async function volumes() {
   await page.close();
 }
 
-const checks = [volumes, noFilesystem, sshKey, approvals, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage];
+const checks = [volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

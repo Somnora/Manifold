@@ -321,10 +321,14 @@ export default function WorkbenchPage() {
     setSending(true);
     setActionErr("");
     setActionMsg("");
+    const sent = composer.trim();
     try {
-      await api.sendHarnessMessage(activeId, composer.trim());
-      setComposer("");
-      if (composerRef.current) composerRef.current.style.height = "auto";
+      await api.sendHarnessMessage(activeId, sent);
+      // Only what was sent goes: somebody may have written on meanwhile.
+      const now = (composerRef.current?.value ?? "").trimStart();
+      const left = now.startsWith(sent) ? now.slice(sent.length).trimStart() : now;
+      setComposer(left);
+      if (!left && composerRef.current) composerRef.current.style.height = "auto";
       follow();
       refreshSession();
       refreshSessions();

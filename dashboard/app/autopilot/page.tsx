@@ -240,6 +240,9 @@ export default function AutopilotPage() {
               placeholder='e.g. "Run the gpu-smoke job on this instance and report whether the GPU is healthy, then stop."'
               value={goal}
               onChange={(e) => setGoal(e.target.value)}
+              // It is emptied when the run has started: a next goal written
+              // before that would go with it.
+              readOnly={starting}
               required
               minLength={4}
             />

@@ -27,7 +27,7 @@ const session = (id, title) => ({
   turns: [{ step_index: 0, role: "user", content: `This is the talk of ${title}.` }],
 });
 const views = { a: session("a", "Alpha"), b: session("b", "Beta"), c: session("c", "Gamma") };
-const delay = { a: 0, b: 0, c: 0 };
+const delay = { a: 0, b: 0, c: 0, messages: 0 };
 const broken = new Set();
 const asked = [];
 const sentTo = [];
@@ -47,7 +47,10 @@ await page.route(/\/harness\/sessions(\/|$|\?)/, async (route) => {
   if (part === "events") return route.fulfill({ contentType: "text/event-stream", body: ": ok\n\n" });
   if (part === "swarm") return json({ tree: null });
   if (part) {
-    if (part === "messages") sentTo.push(id);
+    if (part === "messages") {
+      sentTo.push(id);
+      await sleep(delay.messages);
+    }
     return json({});
   }
   asked.push(id);
@@ -119,6 +122,20 @@ ok(await talk("Alpha").isVisible(), "a new session does not take the place of th
 await page.locator("textarea").press("Enter");
 await sleep(500);
 ok(sentTo.join() === "a", `the message goes to it (${sentTo.join()})`);
+
+// 6. Somebody writes on while a message is on its way. All of it went when the
+// answer came (Phase 460).
+delay.messages = 1200;
+const box = page.locator("textarea");
+await box.fill("Run the tests");
+await box.press("Enter");
+await box.pressSequentially(" and fix what fails");
+await page.getByRole("button", { name: "Send", exact: true }).waitFor({ timeout: 10000 });
+ok(await box.inputValue() === "and fix what fails",
+   `what was written meanwhile stays (${await box.inputValue()})`);
+await box.press("Enter");
+await page.getByRole("button", { name: "Send", exact: true }).waitFor({ timeout: 10000 });
+ok(await box.inputValue() === "" && sentTo.length === 3, "and what was sent goes");
 
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");
