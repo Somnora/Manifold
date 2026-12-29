@@ -116,6 +116,15 @@ def gpus(template: str, values: dict) -> int:
     return _count(values.get("tensor_parallel")) * max(map(_count, copies))
 
 
+def loads_less(template: str, values: dict) -> bool | None:
+    """Whether an option makes the model take less of the GPUs than its files say.
+    None for a template whose options are not known here."""
+    if template not in OPTIONS:
+        return None
+    return any(name in ("--quantization", "--dtype", "--cpu-offload-gb")
+               for name, _ in pairs(str(values.get("extra_args") or "")))
+
+
 def _count(value) -> int:
     return max(1, int(value)) if _WHOLE.fullmatch(str(value)) else 1
 

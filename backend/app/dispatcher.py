@@ -47,7 +47,7 @@ from .disk import disk_is_full
 from .image_checker import ImageChecker
 from .lambda_api import LambdaAPIError, LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
-from .model_compiler import cannot_load
+from .model_compiler import cannot_load, least_on_gpu_gb
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
                            Orchestrator, TerminationBlocked, TerminationRefused,
                            TurnedOff, launch_gone, nodes_are_separate_machines,
@@ -55,7 +55,7 @@ from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected,
 from .providers.base import ProviderError
 from . import detached as det
 from .hf_lookup import least_download_gb, split_model_ref
-from . import awake, instance_disks, needs_files, serving
+from . import awake, engine_options, instance_disks, needs_files, serving
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
 from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
@@ -4410,7 +4410,8 @@ class Dispatcher:
         said = (said or await self._refused_model(conn, template, refs, filesystem)
                 or await self._no_model_for_it(template, parameters)
                 or await self._no_room_for(conn, template, refs, filesystem,
-                                           parameters.get("revision")))
+                                           parameters.get("revision"))
+                or await self._larger_than_its_gpus(conn, template, parameters))
         for path in needs_files.configs(template, parameters) if filesystem else ():
             if said or self._stop_reason(task_id) is not None:
                 break
@@ -4527,6 +4528,43 @@ class Dispatcher:
             except Exception:       # noqa: BLE001 - nobody can tell; the job will
                 logger.debug("looking for a model's room failed", exc_info=True)
         return None
+
+    async def _larger_than_its_gpus(self, conn: ManagedConnection, template: JobTemplate,
+                                    parameters: dict) -> str | None:
+        """Why this server would end while it loads its model: the weights alone take
+        more than the memory of the GPUs that it uses (Phase 402). It ended there
+        after all of them had been downloaded."""
+        values = effective_parameters(template, parameters)
+        ref = str(values.get("model_id") or "")
+        if (self._model_lookup is None or not ref or ref.startswith("/")
+                or engine_options.loads_less(template.name, values) is not False):
+            return None
+        try:
+            least = least_on_gpu_gb(await self._model_lookup(ref, self.settings.hf_token),
+                                    SERVER_ENGINES[template.name])
+            if least is None:
+                return None
+            _, out, _ = await conn.run("nvidia-smi --query-gpu=memory.total "
+                                       "--format=csv,noheader,nounits")
+            cards = [int(line) * 1048576 / 1e9 for line in out.split("\n") if line.strip()]
+        except Exception:           # noqa: BLE001 - nobody can tell; the server will
+            logger.debug("comparing a model with the GPUs failed", exc_info=True)
+            return None
+        # With several copies of the model each has its own share of the GPUs.
+        used = engine_options.gpus(template.name, {
+            "tensor_parallel": values.get("tensor_parallel")})
+        copies = engine_options.gpus(template.name, values) // used
+        if not cards or least <= max(cards) * used:
+            return None
+        more = next((n for n in (2, 4, 8) if n * copies <= len(cards)
+                     and least <= 0.8 * max(cards) * n), None)
+        return (f"The job did not run: the weights of {ref} take at least {least:.0f} GB "
+                f"of GPU memory, and it was to use {used} GPU{'s' * (used != 1)} with "
+                f"{max(cards):.0f} GB" + (" each" if used != 1 else "") + ". " + (
+                    f"This machine has {len(cards)} of them: queue it again with "
+                    f"tensor_parallel={more}." if more else
+                    "It needs a machine with more GPU memory, or a smaller or quantized "
+                    "version of the model."))
 
     async def _stream_run(self, conn: ManagedConnection, command: str,
                           task_id: str) -> tuple[int, str, str]:

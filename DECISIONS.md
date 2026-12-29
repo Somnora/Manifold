@@ -23468,3 +23468,16 @@ Phases 396, 397 and 400 taught the plan which models no engine loads. An agent m
 - The draft model of `speculative_model` is not asked about: it is never served by itself.
 
 **Alternatives:** refusing the job when it is queued. It would be sooner, and queueing would then wait for HuggingFace, which today it never does.
+
+## 2026-12-29 - Phase 402: a server whose model is larger than its GPUs is not sent
+
+A plan never chooses a machine that is too small. `run_job` with `vllm-serve` has no plan: a model of 32 billion parameters on an A10 was downloaded, 65 GB of it, and the server ended while it loaded. The dispatcher knew that there was room on the disk (Phase 316) and not that there was none on the GPU.
+
+**Decided**
+- Only what is certain is refused: the weights alone are larger than all the memory of the GPUs that the server uses. Whether the context fits as well is left to vLLM and to the plan.
+- The least that the weights can take counts: 32-bit weights as 16-bit ones, 5 percent less for layers that are only loaded on request, and nothing is said about Omni models, a repo whose parameters HuggingFace did not count, or a job with `--quantization`, `--dtype` or `--cpu-offload-gb`.
+- The machine itself is asked, with nvidia-smi: it is connected at that moment, and a catalog's 24 GB are 25.8 GB in the unit that the weights are counted in.
+- When the machine has enough GPUs for it, the error names the `tensor_parallel` that would do.
+- Only `vllm-serve` and `sglang-serve`: llama.cpp leaves in ordinary memory what does not fit, and a cluster has more GPUs than one machine shows.
+
+**Alternatives:** keeping the job in the queue until a larger machine is there, as for too few GPUs (Phase 312). HuggingFace would have to be asked while the queue is looked through, every few seconds and for every job.

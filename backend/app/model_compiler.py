@@ -1844,6 +1844,18 @@ def _tables_in_ram(model: dict, engine: str) -> float:
     return tables if engine in ("vllm", "sglang") else 0.0
 
 
+def least_on_gpu_gb(model: dict, engine: str) -> float | None:
+    """What the weights take on the GPUs at least, in GB; None when nobody can tell
+    (Phase 402). Lower than what a plan counts with, because a job is refused by
+    it: 32-bit weights are loaded as 16-bit ones, and some 5 percent of a repo can
+    be layers for guessing ahead, which are only loaded on request."""
+    weights, params = model.get("weights_gb"), model.get("params_b")
+    names = " ".join(model.get("architectures") or [])
+    if not weights or not params or model.get("is_gguf") or "Omni" in names:
+        return None             # of an Omni model only the part that listens is loaded
+    return 0.95 * (min(weights, 2.0 * params) - _tables_in_ram(model, engine))
+
+
 def _ram(tables_gb: float, option: HardwareOption) -> tuple[str, str]:
     """(why the tables cannot be there, a note) for the ordinary memory."""
     if not tables_gb:
