@@ -23762,3 +23762,16 @@ for an id. The answer was printed as JSON, and so was `/swarm`.
 - Taking an undo back (`/undo <id>`, named in the answer) makes its change count again.
 - A fork takes these notes along, and what each checkpoint knew about merged helpers. It lost the second until now, so work
   that was in the folder could be offered for merging once more.
+
+## 2026-12-29 - Phase 420: an answer needs its question
+
+**What happened.** `manifold-agent` reads the terminal a line at a time, and a terminal keeps what is typed while nobody
+reads. Whoever pasted several lines, or typed on while the model worked, had a line waiting when an approval card came up,
+and an `a` or `y` among them approved it: the command ran before anybody could have read the question. The same for `a`
+pressed twice with two cards in a row, and for "Deploy and serve this model?", which spends money.
+
+**Decided**
+- Before each of these two questions everything that is waiting is thrown away, and the program says so when it was a whole
+  line. It may have been the next message. Losing that costs a retype; running an unseen command cannot be taken back.
+- Only in a terminal. What a program sends through a pipe is written before the question on purpose.
+- The test runs the program in a real terminal (a pty). With a made-up input function there is nothing waiting to drop.

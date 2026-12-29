@@ -23,6 +23,7 @@ import json
 import os
 import platform
 import re
+import select
 import signal
 import sys
 import threading
@@ -673,6 +674,25 @@ def _extract_error(resp: httpx.Response) -> str:
     return (resp.text or f"HTTP {resp.status_code}").strip()[:300]
 
 
+def drop_typed_ahead() -> bool:
+    """Throw away what was typed or pasted and not read yet. True when a
+    whole line was among it. Only in a terminal: what a program sends through
+    a pipe is meant to be read later."""
+    if not sys.stdin or not sys.stdin.isatty():
+        return False
+    try:
+        import termios
+    except ImportError:             # Windows
+        import msvcrt
+        typed = ""
+        while msvcrt.kbhit():
+            typed += msvcrt.getwch()
+        return "\r" in typed
+    waiting = bool(select.select([sys.stdin], [], [], 0)[0])
+    termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    return waiting
+
+
 class AgentCLI:
     """Thin-client controller for `manifold-agent` (strictly HTTP/SSE)."""
 
@@ -708,6 +728,15 @@ class AgentCLI:
     def _input(self, prompt: str) -> str:
         with on_ctrl_c(signal.default_int_handler):     # KeyboardInterrupt, here
             return self._read_line(prompt)
+
+    def _decide(self, question: str) -> str:
+        """The answer to a question that spends money or runs something. It
+        has to come after the question: a line that was pasted, or typed too
+        early, approved a command that nobody had seen."""
+        if drop_typed_ahead():
+            self.ui.warn("What was typed before this question is not its answer, "
+                         "and was dropped.")
+        return self._input(question).strip().lower()
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -836,7 +865,7 @@ class AgentCLI:
 
         if not assume_yes:
             try:
-                ans = self._input("Deploy and serve this model? [y/N]: ").strip().lower()
+                ans = self._decide("Deploy and serve this model? [y/N]: ")
             except EOFError:
                 raise CliHttpError(0, "nobody is there to say yes: --yes says it beforehand"
                                    ) from None
@@ -1043,7 +1072,7 @@ class AgentCLI:
                       if can_allow else "[a]pprove / [d]eny / [v]iew full: ")
             while True:
                 try:
-                    choice = self._input(prompt).strip().lower()
+                    choice = self._decide(prompt)
                 except EOFError:            # the input is closed: nobody decides here
                     return self._leave_pending(cid)
                 if choice in ("v", "view"):
