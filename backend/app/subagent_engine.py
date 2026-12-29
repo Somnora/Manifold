@@ -34,12 +34,16 @@ class SubagentEndpoint:
     `key` is the stable identity used for dedup and deregistration.
     `engine` is the runtime-LoRA dialect the server speaks ("vllm" or
     "sglang") when the registrant knows it; None means "find out by asking".
+    `client_for` makes the client for `connection`, as the orchestrator does
+    for everything else (mock mode has a made-up model there); None means
+    RealModelClient.
     """
     key: str
     connection: Any = None
     remote_port: Optional[int] = None
     url: Optional[str] = None
     engine: Optional[str] = None
+    client_for: Any = None
 
     @property
     def is_local(self) -> bool:
@@ -82,7 +86,8 @@ class LocalSubagentEngine:
                           remote_port: Optional[int] = None,
                           url: Optional[str] = None,
                           key: Optional[str] = None,
-                          engine: Optional[str] = None) -> None:
+                          engine: Optional[str] = None,
+                          client_for: Any = None) -> None:
         """Advertise a model endpoint. Pass a ManagedConnection + remote_port
         for an instance-served model (reached over the SSH forward), or a url
         for a local brain. `key` is the stable identity used to deregister
@@ -94,7 +99,7 @@ class LocalSubagentEngine:
             return
         endpoints.append(SubagentEndpoint(
             key=key, connection=connection, remote_port=remote_port, url=url,
-            engine=engine))
+            engine=engine, client_for=client_for))
         logger.info(f"Registered subagent endpoint {model} ({key})")
 
     def deregister_endpoint(self, model: str, key: str) -> None:
@@ -117,7 +122,8 @@ class LocalSubagentEngine:
             self.endpoints.pop(model, None)
         logger.info(f"Deregistered subagent endpoint {model} ({key})")
 
-    def sync_instance_endpoints(self, desired: Dict[str, tuple]) -> None:
+    def sync_instance_endpoints(self, desired: Dict[str, tuple],
+                                client_for: Any = None) -> None:
         """Reconcile every INSTANCE-served endpoint with `desired`:
         {key: (model, connection, remote_port)}.
 
@@ -143,7 +149,14 @@ class LocalSubagentEngine:
                     and have[2] == port:
                 continue
             self.register_endpoint(model, connection=conn, remote_port=port,
-                                   key=key)
+                                   key=key, client_for=client_for)
+
+    def _client(self, endpoint: SubagentEndpoint):
+        """The only way to a model on an instance: RealModelClient rides the
+        managed connection's pooled tunnel to its loopback port, as the chat
+        panel and the /v1 gateway do."""
+        from .model_client import RealModelClient
+        return (endpoint.client_for or RealModelClient)(endpoint.connection)
 
     # -- health --------------------------------------------------------------
 
@@ -157,10 +170,7 @@ class LocalSubagentEngine:
                     resp = await client.get(
                         f"{endpoint.url.rstrip('/')}/v1/models")
                     return resp.status_code == 200
-            # Instance-served: the ONLY path to the model is the managed
-            # connection's SSH forward. RealModelClient owns that forward.
-            from .model_client import RealModelClient
-            await RealModelClient(endpoint.connection).model_info(
+            await self._client(endpoint).model_info(
                 endpoint.remote_port)
             return True
         except Exception:
@@ -204,8 +214,7 @@ class LocalSubagentEngine:
                 resp.raise_for_status()
                 body = resp.json()
         else:
-            from .model_client import RealModelClient
-            body = await RealModelClient(endpoint.connection).model_info(
+            body = await self._client(endpoint).model_info(
                 endpoint.remote_port)
         if endpoint.engine is None:
             endpoint.engine = engine_hint(body)
@@ -217,8 +226,7 @@ class LocalSubagentEngine:
                             name: str, path: str) -> None:
         """One load attempt in one engine's dialect. Raises on refusal."""
         if not endpoint.is_local:
-            from .model_client import RealModelClient
-            await RealModelClient(endpoint.connection).load_lora_adapter(
+            await self._client(endpoint).load_lora_adapter(
                 endpoint.remote_port, name, path, engine=engine)
             return
         from .loras import path_for_this_load
@@ -411,12 +419,9 @@ class LocalSubagentEngine:
 
     async def _dispatch_over_connection(self, endpoint: SubagentEndpoint,
                                         body: dict) -> dict:
-        # RealModelClient rides the managed connection's pooled tunnel to the
-        # instance's loopback port - the same path the chat panel and the /v1
-        # gateway use. Nothing new listens off-loopback on the box.
-        from .model_client import ModelClientError, RealModelClient
+        from .model_client import ModelClientError
         try:
-            return await RealModelClient(endpoint.connection).chat_completion(
+            return await self._client(endpoint).chat_completion(
                 endpoint.remote_port, body)
         except ModelClientError as exc:
             raise SubagentDispatchError(str(exc)) from exc
@@ -448,9 +453,9 @@ class LocalSubagentEngine:
                 async for event in self._stream_local(endpoint, body):
                     yield event
                 return
-            from .model_client import ModelClientError, RealModelClient
+            from .model_client import ModelClientError
             try:
-                async for line in RealModelClient(endpoint.connection).chat_stream(
+                async for line in self._client(endpoint).chat_stream(
                         endpoint.remote_port, body):
                     yield line
             except ModelClientError as exc:

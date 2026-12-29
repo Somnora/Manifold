@@ -1258,7 +1258,7 @@ class Orchestrator:
         self._sidecar_factory = sidecar_factory or RealSidecarClient
         # model_client_factory(conn) reaches a model served on the instance
         # (vllm-serve etc.) over the same managed connection.
-        self._model_client_factory = model_client_factory or RealModelClient
+        self.model_client_factory = model_client_factory or RealModelClient
         self.managers: dict[str, ConnectionManager] = {
             m.mode: m
             for m in (DirectSSHConnectionManager(), TailscaleConnectionManager())
@@ -4334,7 +4334,7 @@ class Orchestrator:
         conn = self.connections.get(instance_id)
         if conn is None:
             return None
-        return self._model_client_factory(conn)
+        return self.model_client_factory(conn)
 
     def _data_safety(self) -> "DataSafetyPrefs":
         from .preferences import DataSafetyPrefs

@@ -23708,3 +23708,17 @@ showed anything wrong because of it. The other 52 calls need something that the 
 
 **Rejected:** that comparison as a check on GitHub. It needs a list of sensible arguments for each call, which somebody
 would have to keep up, and it found nothing that a person could notice.
+
+## 2026-12-29 - Phase 417: helpers in the demo, and how the agents' side was looked through
+
+**Two ways to find what tests with invented answers hide** (Phase 416 found two such tests):
+- All 88 tools of the MCP bridge were called once against a filled demo, and each refusal was read.
+- While the 78 test files of the bridge, `manifold-agent` and the doctor ran, each field that these programs read from an
+  answer of the real app was noted, and whether it was there: 289 places. The nine that never found theirs read fields
+  that are sent only now and then, or that the bridge itself adds when nobody answers.
+
+**Found, and fixed**
+- `dispatch_local_subagent` answered "No healthy endpoint" in the demo, and the swarm was "degraded" beside a model that
+  worked everywhere else. Helpers made their own way to a model, past the made-up one of mock mode. They now take the
+  client that the orchestrator makes for everything else. With a real machine nothing changes.
+- A decision about an approval that never existed was "already decided (or expired)". It is "not found" now.

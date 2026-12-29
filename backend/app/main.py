@@ -6529,7 +6529,9 @@ def create_app(
         # operators ("operators": true). Both need the admin role. Autopilot
         # cards are unchanged: the route's operator role decides them.
         card = db.get_approval(approval_id)
-        if (card is not None and harness.approval_needs_admin(card)
+        if card is None:
+            raise HTTPException(404, f"approval {approval_id} not found")
+        if (harness.approval_needs_admin(card)
                 and not role_allows(current_role(), "admin")):
             raise HTTPException(
                 403, f"{current_principal()} has role {current_role()}; deciding "

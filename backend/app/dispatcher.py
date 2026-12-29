@@ -3033,7 +3033,8 @@ class Dispatcher:
                     connections=self.orchestrator.connections):
                 conn = self.orchestrator.connections.get(ep.instance_id)
                 desired[ep.key] = (ep.model_id, conn, ep.port)
-            subagent_engine.sync_instance_endpoints(desired)
+            subagent_engine.sync_instance_endpoints(
+                desired, self.orchestrator.model_client_factory)
         except Exception:   # noqa: BLE001 - see docstring
             logger.exception("subagent registry resync failed; the next "
                              "idle sweep retries")
